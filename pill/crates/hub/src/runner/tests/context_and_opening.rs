@@ -4114,9 +4114,10 @@ fn a_reply_to_a_routines_or_another_threads_message_names_it_and_where_it_came_f
 /// A reply's note names the routine a message was sent from only to a
 /// thread that sees that routine: a project's thread that sees the run of
 /// a routine held from it (one of the owner's assistant's) is told the
-/// run's thread alone, never the routine's name or id, in a message of its
-/// own or one of several joined. A routine it sees is still named, and the
-/// assistant is told both.
+/// run's thread alone, never named as its routine's, nor its id (the
+/// thread's own title is told as it is), in a message of its own or one of
+/// several joined. A routine it sees is still named, and the assistant is
+/// told both.
 #[test]
 fn a_reply_note_names_a_routine_only_to_a_thread_that_sees_it() {
     let mut w = HiveWorld::new();
@@ -4153,6 +4154,114 @@ fn a_reply_note_names_a_routine_only_to_a_thread_that_sees_it() {
     // The assistant sees its own routine, so it is told it by name.
     assert_eq!(replying(&mine, "h-1"), format!("[replying to h-1 (sent from routine \"Weekly summary\", thread {run}): \"Three items need a look\"]"));
     assert_eq!(replying(&mine, "r-1"), named);
+}
+
+/// A routine's words name it only to a thread that sees that routine, by
+/// the record's own commands. One whose scope is the told thread's may
+/// still be held from it: proposed in the owner's conversation with his
+/// assistant, or his assistant's own, and sent to a Home thread; or
+/// proposed by a Hive's thread under a project's that was sealed since, and
+/// run in the open project. Each is told as a routine's, never which. One
+/// it sees is still named, and his assistant is told his own.
+#[test]
+fn a_routines_words_name_it_only_to_a_thread_that_sees_it() {
+    use pill_proto::command::*;
+    let mut w = HiveWorld::new();
+    let command = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    // Proposed by `by`, and made by the member's yes.
+    let proposed = |w: &mut HiveWorld, by: &ThreadId, scope: &Scope, name: &str, to: serde_json::Value| -> pill_proto::RoutineId {
+        let propose = command("routine.propose", serde_json::json!({ "scope": scope, "name": name, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up", "to": to } }));
+        let Output::Raised { ask } = w.send(agent(by), propose).unwrap().output else { panic!("{name} is asked of the member") };
+        w.send(w.me.clone(), command("ask.answer", serde_json::json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "the app" }))).unwrap();
+        let row = w.store.all::<pill_proto::Routine>().unwrap().into_iter().find(|routine| routine.name == name).expect("his yes makes it");
+        assert_eq!(row.proposed_in.as_ref(), Some(by), "{name}");
+        row.id
+    };
+    let starts = |w: &mut HiveWorld, routine: &pill_proto::RoutineId| {
+        w.send(Actor::Hub, Command::HubRunStarted(RunStart { id: None, routine: routine.clone(), asked: true, cause: None })).unwrap();
+    };
+    let sends = |w: &mut HiveWorld, routine: &pill_proto::RoutineId, to: &ThreadId| {
+        starts(w, routine);
+        w.send(Actor::Routine { routine: routine.clone() }, command("thread.send", serde_json::json!({ "thread": to, "text": "Three items need a look" }))).unwrap();
+    };
+    // What `told` is told of the routine's words: its tag, the line they
+    // are joined under, and the note of what waits.
+    let told_of = |w: &HiveWorld, routine: &pill_proto::RoutineId, told: &ThreadId| -> [String; 3] {
+        let by = Actor::Routine { routine: routine.clone() };
+        let names = sender_names(&w.store, &by, told).unwrap();
+        let mut row = w.row(told);
+        row.queued.retain(|message| message.by == by);
+        assert!(!row.queued.is_empty(), "the premise: its words wait in {told}");
+        [
+            sender_message_context(&by, told, "Three items need a look", None, None, &names, SentWhen::default()).unwrap(),
+            joined_by(&by, told, &names),
+            pending_queue_note_of(&w.store, &row, None, QueueReader::List).unwrap(),
+        ]
+    };
+    let unnamed = |w: &HiveWorld, routine: &pill_proto::RoutineId, told: &ThreadId, name: &str| {
+        let [tag, joined, waiting] = told_of(w, routine, told);
+        assert_eq!((tag, joined.as_str()), (system_tag(ROUTINE_RAN), "a routine"), "{name}");
+        assert!(waiting.contains("\n- a routine: Three items need a look\n"), "{name}: {waiting}");
+        assert!(!waiting.contains(name) && !waiting.contains(routine.as_str()), "{name}: {waiting}");
+    };
+    let named = |w: &HiveWorld, routine: &pill_proto::RoutineId, told: &ThreadId, name: &str| {
+        let [tag, joined, waiting] = told_of(w, routine, told);
+        assert_eq!((tag, joined), (system_tag(&format!("Routine \"{name}\" ran")), format!("routine \"{name}\"")));
+        assert!(waiting.contains(&format!("\n- routine \"{name}\": Three items need a look\n")), "{waiting}");
+    };
+    let mine = owners_assistant_thread(&mut w);
+    let (home, talk, project) = (w.home.clone(), w.talk.clone(), w.project.clone());
+    let to_home = serde_json::json!({ "kind": "thread", "thread": home });
+    let of_project = Scope::Project { project: project.clone() };
+
+    // Home's own, and the project's Hive's own: seen, so named.
+    let errands = proposed(&mut w, &home, &Scope::Workspace, "Errand sweep", to_home.clone());
+    sends(&mut w, &errands, &home);
+    named(&w, &errands, &home, "Errand sweep");
+    let digest = proposed(&mut w, &talk, &of_project, "Nightly digest", serde_json::json!({ "kind": "thread", "thread": talk }));
+    sends(&mut w, &digest, &talk);
+    named(&w, &digest, &talk, "Nightly digest");
+
+    // Proposed in his conversation with his assistant: a workspace's, as
+    // Home is, and it sends there; held from Home all the same.
+    let private = proposed(&mut w, &mine, &Scope::Workspace, "Divorce paperwork", to_home.clone());
+    sends(&mut w, &private, &home);
+    assert!(routine_named_to(&Scope::Workspace, &w.row(&home)), "the premise: its scope alone would name it");
+    unnamed(&w, &private, &home, "Divorce paperwork");
+    let names = sender_names(&w.store, &Actor::Routine { routine: private }, &mine).unwrap();
+    assert_eq!(names.routine.as_deref(), Some("Divorce paperwork"), "his assistant sees it");
+
+    // His assistant's own, sent there too.
+    let upsert = command("assistant.routine.upsert", serde_json::json!({ "name": "Clinic follow-up", "line": "imessage", "when": { "kind": "manual" }, "text": "Sum up", "on": true, "to": to_home }));
+    w.send(w.me.clone(), upsert).unwrap();
+    let clinic = w.store.all::<pill_proto::Routine>().unwrap().into_iter().find(|routine| routine.name == "Clinic follow-up").unwrap().id;
+    sends(&mut w, &clinic, &home);
+    unnamed(&w, &clinic, &home, "Clinic follow-up");
+    let names = sender_names(&w.store, &Actor::Routine { routine: clinic }, &mine).unwrap();
+    assert_eq!(names.routine.as_deref(), Some("Clinic follow-up"), "his assistant sees its own");
+
+    // Proposed by a Hive's thread of the open project that came from
+    // another's, sealed only once the routine was made (a thread across a
+    // wall proposes none): the thread its run opens in the project no
+    // longer sees where it was proposed.
+    let client: pill_proto::ProjectId = w.made(w.me.clone(), command("project.create", serde_json::json!({ "name": "Client A" }))).parse().unwrap();
+    let audit = plain_thread(&mut w, Some(client.clone()), "Client A audit", None);
+    let across = hive_role_thread(&mut w, "From the audit", pill_proto::ThreadOrigin::Hub { why: "a handoff".into(), hidden: false, scope: None }, Some(pill_proto::ThreadParent { thread: audit, parent_as: pill_proto::ParentAs::Handoff }));
+    let walled = proposed(&mut w, &across, &of_project, "Client A findings", serde_json::json!({ "kind": "new_thread" }));
+    // And the assistant's own for a contact kept for that project: named
+    // to his assistant until the project is sealed.
+    let buyer = w.made(w.me.clone(), command("contact.add", serde_json::json!({ "name": "Their buyer", "projects": [client] })));
+    let upsert = command("assistant.routine.upsert", serde_json::json!({ "name": "Buyer check-in", "owner": buyer, "line": "imessage", "when": { "kind": "manual" }, "text": "Sum up", "on": true }));
+    let checkin: pill_proto::RoutineId = w.made(w.me.clone(), upsert).parse().unwrap();
+    let to_mine = |w: &HiveWorld| sender_names(&w.store, &Actor::Routine { routine: checkin.clone() }, &mine).unwrap().routine;
+    assert_eq!(to_mine(&w).as_deref(), Some("Buyer check-in"), "an open contact's");
+    let sealed = w.made(w.me.clone(), command("compartment.create", serde_json::json!({ "name": "Clients", "sealed": true })));
+    w.send(w.me.clone(), command("project.set_compartment", serde_json::json!({ "project": client, "compartment": sealed }))).unwrap();
+    assert_eq!(to_mine(&w), None, "a sealed contact's");
+    starts(&mut w, &walled);
+    let run: ThreadId = w.made(Actor::Routine { routine: walled.clone() }, command("thread.create", serde_json::json!({ "project": project, "title": "A run", "first_message": "Three items need a look" }))).parse().unwrap();
+    assert!(routine_named_to(&of_project, &w.row(&run)), "the premise: its scope alone would name it");
+    unnamed(&w, &walled, &run, "Client A findings");
 }
 
 /// Latency Wave A3: `turn_channel_bounded`, what a turn's start reads on
@@ -7672,6 +7781,29 @@ fn what_waits_in_the_queue_is_told_in_a_few_lines() {
         reads: false,
     });
     assert_eq!(note(&row, None, QueueReader::List), None, "never a contact's");
+}
+
+/// However many tries a note takes to fit, and however many of the messages
+/// it shows are one sender's, each sender's name is read once, and none of
+/// a sender whose messages it does not show.
+#[test]
+fn a_note_of_what_waits_reads_each_senders_name_once() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.talk);
+    let mut ids = IdGen::new();
+    let [daily, weekly, oldest] = [1, 2, 3].map(|n| Actor::Routine { routine: ids.id(n) });
+    let waits = |n: i64, by: &Actor| ChannelSteer::default().message(&format!("m{n}"), &"\u{6f22}".repeat(400), by, 1_798_298_325_000 + n, Vec::new());
+    row.queued = vec![waits(1, &oldest), waits(2, &daily), waits(3, &weekly), waits(4, &daily)];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let note = pending_queue_note(&row, None, QueueReader::List, |by| {
+        asked.borrow_mut().push(by.clone());
+        ("a routine".to_owned(), true)
+    })
+    .unwrap();
+    // The premise: three of 80 such letters each do not fit, so it is
+    // built more than once.
+    assert!(!note.contains(&"\u{6f22}".repeat(79)), "{note}");
+    assert_eq!(asked.into_inner(), [daily, weekly], "{note}");
 }
 
 /// The word that a file of the member's was opened waits as Pill's, though

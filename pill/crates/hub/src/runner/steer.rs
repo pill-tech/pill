@@ -2235,7 +2235,11 @@ impl Runner {
     pub(super) async fn joined_words(&self, thread: &ThreadId, said: Vec<(Actor, Option<Millis>, String)>) -> String {
         let (who, at) = (said.iter().map(|(by, ..)| by.clone()).collect::<Vec<_>>(), thread.clone());
         // One whose names can not be read is still told apart, by its id.
-        let names: Vec<SenderNames> = self.record.read_fast(move |store| Ok(who.iter().map(|by| sender_names(store, by, &at).unwrap_or_default()).collect())).await.unwrap_or_default();
+        let read = move |store: &SqliteStore| -> Result<Vec<SenderNames>, StoreError> {
+            let names = once_each(|by| sender_names(store, by, &at).unwrap_or_default());
+            Ok(who.iter().map(names).collect())
+        };
+        let names = self.record.read_fast(read).await.unwrap_or_default();
         let named = |n: usize, by: &Actor| joined_by(by, thread, names.get(n).unwrap_or(&SenderNames::default()));
         said.iter().enumerate().map(|(n, (by, at, text))| pill_record::joined_since(&named(n, by), *at, text)).collect::<Vec<_>>().join("\n\n")
     }
