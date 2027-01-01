@@ -253,23 +253,65 @@ impl World {
     /// Its node gone, as the hub knows, for `away`; `words` sent to the
     /// thread meanwhile; then back, with nothing of the thread's running.
     async fn away(mut self, words: Option<&str>, away: Duration) -> World {
-        self.node.hang_up().await;
-        let client = &mut self.client;
-        wait("the node, gone", SOON, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
-        // A turn of the record's keeps it served meanwhile, a compaction alone
-        // never does.
-        if self.row()["turn"].is_null() {
-            self.closed("with its node's link");
-        }
+        self.gone().await;
         if let Some(words) = words {
             self.client.done("thread.send", json!({ "thread": self.thread, "text": words }));
         }
         tokio::time::sleep(away).await;
+        self.returns().await;
+        self
+    }
+
+    /// Its node's link dropped, as the hub knows.
+    async fn gone(&mut self) {
+        self.node.hang_up().await;
+        let client = &mut self.client;
+        wait("the node, gone", SOON, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
+    }
+
+    /// Its node back, with nothing of the thread's running there.
+    async fn returns(&mut self) {
         self.node = match StandIn::hello_full(&self.address, &self.node_id, &self.node_key, Some(&[]), false, FEATURES).await {
             Greeted::Welcomed(node, _) => node,
             Greeted::Refused(why) => panic!("not welcomed again: {why}"),
         };
-        self
+    }
+
+    /// Its node's place takes one turn at a time, and another thread, in no
+    /// project, has it: a turn wanted now waits in line for it. That thread.
+    async fn room_taken(&mut self) -> ThreadId {
+        let places = self.client.get("rows", json!({ "kind": "place" }));
+        let of_node = |rows: &Vec<Value>| rows.iter().find(|row| row["row"]["node"] == self.node_id.as_str()).map(|row| row["row"]["id"].clone());
+        let place = places.as_array().and_then(of_node).unwrap_or_else(|| panic!("no place for its node: {places}"));
+        let holder: ThreadId = self.client.created("thread.create", json!({ "title": "Hold the room", "harness": "claude-code", "model": MODEL })).parse().unwrap();
+        self.client.done("thread.send", json!({ "thread": holder, "text": "Hold the room" }));
+        let turn = turn_of(&mut self.node, &holder).await;
+        begun(&mut self.node, &holder, &turn, 1).await;
+        self.client.done("place.update", json!({ "place": place, "at_once": 1 }));
+        holder
+    }
+
+    /// `holder`'s turn ends, and the thread is handed the one it waited in
+    /// line for ([`World::room_taken`]): about then, so neither is passed over.
+    async fn room_freed(&mut self, holder: &ThreadId) -> StartTurn {
+        let mark = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
+        self.node.send(&NodeFrame::Entry(mark_piece(holder, 2, mark))).await;
+        turn_of(&mut self.node, &self.thread).await
+    }
+
+    /// Parked no longer and waiting in line for room, its node having said
+    /// nothing since it was told to end it: no model request with its token is
+    /// served, now or in the moment its seat may take to follow its row.
+    async fn closed_in_line(&mut self, what: &str) {
+        let client = &mut self.client;
+        let thread = self.thread.clone();
+        wait(&format!("in line for room, {what}"), SOON, || (client.thread(thread.as_str()).0["state"] == "queued").then_some(()));
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            assert!(!self.served(), "{what}: served while it waits in line, no turn of it running");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(self.row()["state"], "queued", "{what}: the premise, still in line");
     }
 
     /// What the hub holds of the thread beside its row.
@@ -585,6 +627,7 @@ async fn a_thread_settled_during_its_idle_compaction_stops_it() {
     let (_, seq, _) = w.ran(900_000).await;
     let compact = turn_of(&mut w.node, &thread).await;
     begun(&mut w.node, &thread, &compact, seq).await;
+    w.says(LiveState::Running, seq).await;
     assert!(w.served(), "as it runs");
     w.client.done("thread.archive", json!({ "thread": thread }));
     let stop = stop_of(&mut w.node, &thread).await;
@@ -1065,7 +1108,8 @@ async fn an_idle_compaction_a_pause_finds_running_is_served_until_it_ends() {
 
 /// Parked while its idle compaction runs (its project stopped): its node is
 /// told to stop it, and it is never tried again. Its token is served for it
-/// no longer, nor once its project is started again and a message after ran.
+/// no longer: not parked, nor once it is taken up again and waits in line for
+/// room, whatever its node last said it ran; and then for its own turn alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_parked_during_its_idle_compaction_stops_it() {
     let mut w = world("pre-expiry-race-park", Some("idle"), json!({})).await;
@@ -1073,6 +1117,7 @@ async fn a_thread_parked_during_its_idle_compaction_stops_it() {
     let (_, seq, _) = w.ran(900_000).await;
     let compact = turn_of(&mut w.node, &thread).await;
     begun(&mut w.node, &thread, &compact, seq).await;
+    w.says(LiveState::Running, seq).await;
     assert!(w.served(), "as it runs");
     let project = w.row()["project"].as_str().expect("its project").to_owned();
     w.client.done("project.stop", json!({ "project": project, "reason": "for the night" }));
@@ -1090,15 +1135,74 @@ async fn a_thread_parked_during_its_idle_compaction_stops_it() {
     wait("parked", SOON, || (client.thread(thread.as_str()).0["state"] == "parked").then_some(()));
     w.closed("once parked");
     no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
-    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Interrupted).await;
+    let holder = w.room_taken().await;
     w.client.done("project.start", json!({ "project": project }));
-    assert!(!w.served(), "nor is it open again as its project is started");
-    // No longer parked, it is served for its own turn alone.
     w.send("Where were we?");
-    let next = turn_of(&mut w.node, &thread).await;
-    assert!(next.message.text.contains("Where were we?"), "{}", next.message.text);
+    w.closed_in_line("its node's last word that it runs").await;
+    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Interrupted).await;
+    w.says(LiveState::Warm, seq + 1).await;
+    let next = w.room_freed(&holder).await;
+    assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{:?} {}", next.compact, next.message.text);
+    assert!(w.served(), "for its own turn");
     w.runs(&next, seq + 2).await;
     w.closed("with the message's turn");
+}
+
+/// Parked with a message attached to its idle compaction: no end of that
+/// message's turn is told, and the compaction is let go of all the same. Its
+/// token is closed, and stays so once the thread is taken up again and waits
+/// in line for room; the message is kept, and runs as itself, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_parked_with_a_message_attached_to_its_idle_compaction_lets_it_go() {
+    let mut w = world("pre-expiry-race-park-attached", Some("idle"), json!({})).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    let compact = turn_of(&mut w.node, &thread).await;
+    begun(&mut w.node, &thread, &compact, seq).await;
+    w.says(LiveState::Running, seq).await;
+    let project = w.row()["project"].as_str().expect("its project").to_owned();
+    w.send("Where were we?");
+    let client = &mut w.client;
+    wait("the record's turn, started", SOON, || (client.thread(thread.as_str()).0["state"] == "running").then_some(()));
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(300)).await;
+    assert!(w.served(), "as it runs");
+
+    w.client.done("project.stop", json!({ "project": project, "reason": "for the night" }));
+    let stop = stop_of(&mut w.node, &thread).await;
+    assert!(stop.id.contains(":parked:"), "stopped as its turn is: {}", stop.id);
+    let client = &mut w.client;
+    wait("parked", SOON, || (client.thread(thread.as_str()).0["state"] == "parked").then_some(()));
+    w.closed("once parked");
+    assert_eq!(w.queued(), ["Where were we?"], "kept, never run");
+
+    // Nothing asks for it as its project is started: the next message does.
+    let holder = w.room_taken().await;
+    w.client.done("project.start", json!({ "project": project }));
+    w.send("And the totals?");
+    w.closed_in_line("the compaction it was parked with").await;
+
+    // The compaction's late end is no end of the turn that waits.
+    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Interrupted).await;
+    w.says(LiveState::Warm, seq + 1).await;
+    let next = w.room_freed(&holder).await;
+    assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{:?} {}", next.compact, next.message.text);
+    assert!(w.served(), "for its own turn");
+    let (mut ran, mut at) = (next.message.text.clone(), seq + 2);
+    begun(&mut w.node, &thread, &next, at).await;
+    ended_at(&mut w.node, &thread, at + 1, TurnOutcome::Completed).await;
+    at += 2;
+    if !ran.contains("And the totals?") {
+        let after = turn_of(&mut w.node, &thread).await;
+        ran = format!("{ran}\n\n{}", after.message.text);
+        begun(&mut w.node, &thread, &after, at).await;
+        ended_at(&mut w.node, &thread, at + 1, TurnOutcome::Completed).await;
+        at += 2;
+    }
+    w.client.at_rest(thread.as_str(), at - 2, SOON);
+    for words in ["Where were we?", "And the totals?"] {
+        assert_eq!(ran.matches(words).count(), 1, "run once: {ran:?}");
+    }
+    w.closed("with its last turn");
 }
 
 /// What its harness was seen writing (one-hour cache tokens, off its node's
@@ -1253,20 +1357,30 @@ async fn a_wider_setting_looks_again_at_the_threads_it_passed_over() {
 /// last heard) is stopped there and says nothing of the thread: its last
 /// turn ended as it did, no turn of the record's runs, and a message after
 /// runs as itself. Its end coming late, as one that ended while its node was
-/// away, changes nothing of that. Its token is closed as the link drops, and
-/// stays so.
+/// away, changes nothing of that. Its node said it runs, so its token is kept
+/// served while the node may be back in a moment: it is closed once the node
+/// is back without it, before the node is told to stop it, or once it has
+/// stayed away too long; and stays so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_compaction_its_node_comes_back_without_leaves_the_thread_as_it_was() {
-    for (name, late_end) in [("pre-expiry-lost", false), ("pre-expiry-lost-late-end", true)] {
-        let mut w = world(name, Some("idle"), json!({})).await;
+    for (name, late_end, long) in [("pre-expiry-lost", false, false), ("pre-expiry-lost-late-end", true, false), ("pre-expiry-lost-long", false, true)] {
+        let env: &[(&str, &str)] = if long { &[("PILL_HUB_NODE_AWAY_MS", "1500")] } else { &[] };
+        let mut w = world_with(name, Some("idle"), json!({}), env).await;
         let thread = w.thread.clone();
         let (_, mut seq, _) = w.ran(900_000).await;
         let compact = turn_of(&mut w.node, &thread).await;
         begun(&mut w.node, &thread, &compact, seq).await;
+        w.says(LiveState::Running, seq).await;
         seq += 1;
         let (before, started) = (w.row(), turns_started(&mut w));
         assert!(w.served(), "{name}: as it runs");
-        let mut w = w.away(None, Duration::ZERO).await;
+        w.gone().await;
+        if long {
+            w.closed("with its node away too long");
+        } else {
+            assert!(w.served(), "{name}: its node may be back in a moment");
+        }
+        w.returns().await;
         let stop = stop_of(&mut w.node, &thread).await;
         assert!(stop.id.contains(":away:"), "{name}: {}", stop.id);
         assert!(!w.served(), "{name}: its node back without it");
@@ -1287,6 +1401,27 @@ async fn an_idle_compaction_its_node_comes_back_without_leaves_the_thread_as_it_
     }
 }
 
+/// The same of a thread that waits on a blocking ask of its own: it may start
+/// no work, so what its node said it runs keeps it served no longer than the
+/// compaction is held, and its token is closed as the link drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_threads_idle_compaction_is_served_no_longer_once_its_link_drops() {
+    let mut w = world("pre-expiry-lost-held", Some("idle"), json!({})).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    w.asks();
+    let compact = turn_of(&mut w.node, &thread).await;
+    begun(&mut w.node, &thread, &compact, seq).await;
+    w.says(LiveState::Running, seq).await;
+    assert!(w.served(), "as it runs");
+    w.gone().await;
+    w.closed("with its node's link");
+    w.returns().await;
+    let stop = stop_of(&mut w.node, &thread).await;
+    assert!(stop.id.contains(":away:"), "{}", stop.id);
+    assert!(!w.served(), "its node back without it");
+}
+
 /// A message sent while the node of an idle compaction is away, the node
 /// then back without it: the message's own turn runs, as itself, never cut,
 /// told to pick up or ended for that compaction; nor by its end coming
@@ -1300,6 +1435,7 @@ async fn a_message_sent_while_a_lost_idle_compactions_node_is_away_runs_as_itsel
         let (_, mut seq, _) = w.ran(900_000).await;
         let compact = turn_of(&mut w.node, &thread).await;
         begun(&mut w.node, &thread, &compact, seq).await;
+        w.says(LiveState::Running, seq).await;
         seq += 1;
         let (before, started) = (w.row(), turns_started(&mut w));
         let mut w = w.away(Some("Where were we?"), Duration::from_millis(if long { 3_000 } else { 300 })).await;
@@ -1312,6 +1448,7 @@ async fn a_message_sent_while_a_lost_idle_compactions_node_is_away_runs_as_itsel
         };
         assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{name}: {:?} {}", next.compact, next.message.text);
         assert!(!next.message.id.starts_with("again-"), "{name}: never a carry-on: {}", next.message.id);
+        assert!(w.served(), "{name}: for the turn its message runs in");
         w.runs(&next, seq).await;
         let row = w.row();
         assert_eq!(row["last_turn"]["how"], "completed", "{name}: {row}");
@@ -1334,7 +1471,9 @@ async fn an_idle_compaction_never_seen_begun_is_let_go_once_its_node_is_back() {
         let compact = turn_of(&mut w.node, &thread).await;
         assert!(compact.compact.is_some());
         let (before, started) = (w.row(), turns_started(&mut w));
-        let mut w = w.away(None, Duration::ZERO).await;
+        w.gone().await;
+        w.closed("with its node's link");
+        w.returns().await;
         if ran_away {
             w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq, pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }))).await;
             w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, compaction(900_000, 40_000)))).await;
@@ -1684,6 +1823,7 @@ async fn a_message_attached_to_a_compaction_lost_with_its_node_runs_as_itself() 
         let (_, mut seq, _) = w.ran(900_000).await;
         let compact = turn_of(&mut w.node, &thread).await;
         begun(&mut w.node, &thread, &compact, seq).await;
+        w.says(LiveState::Running, seq).await;
         seq += 1;
         let started = turns_started(&mut w);
         w.send("Where were we?");
@@ -1699,6 +1839,7 @@ async fn a_message_attached_to_a_compaction_lost_with_its_node_runs_as_itself() 
         };
         assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{name}: {:?} {}", next.compact, next.message.text);
         assert!(!next.message.id.starts_with("again-"), "{name}: never a carry-on: {}", next.message.id);
+        assert!(w.served(), "{name}: for the turn its message runs in");
         assert_eq!(w.view()["outcome"], "completed", "{name}: nothing interrupted");
         w.runs(&next, seq).await;
         let row = w.row();

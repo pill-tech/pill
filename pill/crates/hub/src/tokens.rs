@@ -78,7 +78,8 @@ struct SeatNow {
     /// The accounts it is put on first ([`SeatReach::prefer`]).
     prefer: Vec<String>,
     ended: bool,
-    /// Parked: closed whatever its node says, until it is taken up again.
+    /// Parked: closed whatever its node says, until it is taken up again,
+    /// and then opened by nothing said or held before.
     parked: bool,
     /// It may start no new work now (`SeatReach::held`): what its node
     /// says it holds does not open it.
@@ -1113,6 +1114,7 @@ impl Tokens {
         let before = seats.open(&row.id);
         let was_ended = seats.rows.get(&row.id).is_some_and(|seat| seat.ended);
         let changed = seats.rows.get(&row.id) != Some(&seat);
+        let parked = seat.parked;
         // A turn of the record's that ended cleanly leaves its grace; a turn
         // opening, or the thread ended, parked or held, ends one.
         let was_running = seats.rows.get(&row.id).is_some_and(|seat| seat.running);
@@ -1126,6 +1128,14 @@ impl Tokens {
             seats.side_grace.insert(row.id.clone(), Instant::now() + Duration::from_millis(POST_TURN_SIDE_GRACE_MS));
         }
         seats.rows.insert(row.id.clone(), seat);
+        // A parked thread's node is told to end it: nothing it ran or held,
+        // nor a compaction of the hub's own, opens it as it is taken up again.
+        if parked {
+            seats.holds_work.remove(&row.id);
+            seats.holds_background.remove(&row.id);
+            seats.unconfirmed.remove(&row.id);
+            seats.hub_compacts.remove(&row.id);
+        }
         // An archived thread's work is over for good; one that comes back
         // (unarchived) starts with none: nothing said before opens it.
         if ended || was_ended {
@@ -1210,7 +1220,9 @@ impl Tokens {
     /// does, and a refusal is over. Its word is in, so it no longer waits
     /// on a reconnection ([`Tokens::await_word`]). `holds_background`, work
     /// of any kind, opens nothing by itself: it is kept for
-    /// [`Tokens::whose_asks_wait`]. True when that changed
+    /// [`Tokens::whose_asks_wait`]. Of a parked thread, which its node is
+    /// told to end, what it runs or holds is not kept: said late, it would
+    /// open the thread as it is taken up again. True when that changed
     /// whether the token is served: the gateway is then told to ask again.
     pub fn note_node_state(&self, thread: &ThreadId, state: wire::LiveState, holds_work: bool, holds_background: bool) -> bool {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1230,9 +1242,10 @@ impl Tokens {
                 false
             }
         };
+        let parked = seats.rows.get(thread).is_some_and(|seat| seat.parked);
         seats.unconfirmed.remove(thread);
-        seats.mark(thread, holds_background && state != wire::LiveState::Asleep, |seats| &mut seats.holds_background);
-        let changed = seats.mark(thread, works, |seats| &mut seats.holds_work);
+        seats.mark(thread, holds_background && !parked && state != wire::LiveState::Asleep, |seats| &mut seats.holds_background);
+        let changed = seats.mark(thread, works && !parked, |seats| &mut seats.holds_work);
         let ended = before.ends_a_wait(seats.wake_stands(thread));
         drop(seats);
         self.stir(ended);
@@ -1748,7 +1761,11 @@ mod tests {
             tokens.set_hub_compacts(&thread, true);
             seat(ThreadState::Parked);
             assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: parked");
-            seat(ThreadState::Warm);
+            for state in [ThreadState::Queued, ThreadState::Warm] {
+                seat(state);
+                assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: nor is it served for it once {state:?}");
+            }
+            assert!(tokens.set_hub_compacts(&thread, true), "held {held}: one handed since is");
             assert!(tokens.refuse_node_turn(&thread, 3), "held {held}: refused, and told");
             assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "held {held}: refused");
         }
@@ -1895,10 +1912,23 @@ mod tests {
         assert!(tokens.seat(&row(&thread, ThreadState::Warm), SeatReach::default()), "freed: what it holds is served");
         assert!(tokens.turn_open(&thread));
 
-        // Parked: closed whatever its node says.
-        assert!(tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default()));
-        assert!(!tokens.note_node_state(&thread, Warm, true, false));
-        assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+        // Parked: closed whatever its node says, and taken up again it is
+        // opened by nothing said before, or while it was parked.
+        for (said, holds) in [(None, false), (Some(Running), false), (Some(Warm), true)] {
+            tokens.note_node_state(&thread, Running, false, true);
+            assert!(tokens.turn_open(&thread), "the premise: {said:?}");
+            assert!(tokens.seat(&row(&thread, ThreadState::Parked), SeatReach::default()));
+            if let Some(said) = said {
+                assert!(!tokens.note_node_state(&thread, said, holds, true));
+            }
+            assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()));
+            for state in [ThreadState::Queued, ThreadState::Warm] {
+                tokens.seat(&row(&thread, state), SeatReach::default());
+                assert_eq!(tokens.whose_asks(&token), Whose::Closed(thread.clone()), "{said:?}, then {state:?}");
+                assert!(!tokens.holds_work(&thread), "{said:?}, then {state:?}");
+            }
+            assert!(tokens.note_node_state(&thread, Running, false, false), "{said:?}: what it runs from then on is served");
+        }
 
         // Ended: no mark taken at all.
         tokens.seat(&row(&thread, ThreadState::Archived), SeatReach::default());

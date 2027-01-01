@@ -386,14 +386,16 @@ impl Runner {
         self.handed.contains_key(thread) && !self.compacting.get(thread).is_some_and(|compacting| compacting.turn.is_none())
     }
 
-    /// A thread settled or parked (`thread.archived`, `thread.parked`) while
-    /// a standalone compaction of it runs: its node is told to stop it, and
-    /// it is let go of. One attached to a turn ends with that turn. An
-    /// Agent-Managed server that does not take its work is told nothing.
-    pub(super) async fn stop_standalone_compaction(&mut self, thread: &ThreadId) {
-        let Some(compacting) = self.compacting.get(thread).filter(|compacting| compacting.turn.is_none()).cloned() else { return };
-        self.compacting.remove(thread);
-        if !server_refuses(&self.record, thread, &compacting.node).await {
+    /// A thread settled, parked or removed (`thread.archived`,
+    /// `thread.parked`) while a compaction of it is handed or runs: it is let
+    /// go of, and its token served for it no longer. A standalone one's node
+    /// is told to stop it; one of a turn of the record's is stopped there as
+    /// that turn is, by what its caller sends next, and no end of that turn
+    /// is told here to let go of it. An Agent-Managed server that does not
+    /// take its work is told nothing.
+    pub(super) async fn stop_compaction(&mut self, thread: &ThreadId) {
+        let Some(compacting) = self.compacting.remove(thread) else { return };
+        if compacting.turn.is_none() && !server_refuses(&self.record, thread, &compacting.node).await {
             let id = format!("interrupt:{thread}:standalone:{}", compacting.message);
             self.transcripts.send_after(&compacting.node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
@@ -401,7 +403,7 @@ impl Runner {
         self.handed.remove(thread);
         self.handed_over.remove(thread);
         self.clear_compaction_sent(thread, &compacting.message);
-        eprintln!("pill-hub: thread {thread} was settled while its idle compaction ran; it is stopped");
+        eprintln!("pill-hub: thread {thread} was settled while its compaction ran; it is stopped");
     }
 
     /// A compaction turn the hub handed for the record's running turn
@@ -794,8 +796,13 @@ impl Runner {
         let begun = self.transcripts.view(thread).is_some_and(|view| view.turn_open || (view.started_seq > after && view.ended_seq > view.started_seq));
         // Closed before the node is told, as every refusal is. One of a turn
         // of the record's is served as that turn is.
-        if begun && standalone {
-            self.refuse_node_turn(thread, None);
+        let mut never_begun = None;
+        if standalone {
+            if begun {
+                self.refuse_node_turn(thread, None);
+            } else {
+                never_begun = self.compacting.remove(thread);
+            }
         }
         let id = format!("interrupt:{thread}:over:{message}");
         self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
@@ -803,8 +810,7 @@ impl Runner {
             return;
         }
         // A standalone one holds no message back: the thread is left idle.
-        if standalone {
-            let never_begun = self.compacting.remove(thread).expect("held");
+        if let Some(never_begun) = never_begun {
             Box::pin(self.standalone_compaction_over(thread, &never_begun, None)).await;
             return;
         }
@@ -985,6 +991,10 @@ impl Runner {
         self.lost_compactions.insert(thread.clone(), view.started_seq);
         self.transcripts.set(thread, Meta::Cut(view.started_seq));
         self.transcripts.set(thread, Meta::Sent(String::new()));
+        // Closed before its node is told, as every refusal is: what its node
+        // said it runs there is this compaction. A turn waiting behind it is
+        // served as the record's own, and lets go of this as it is handed.
+        self.refuse_node_turn(thread, Some(view.started_seq));
         if !server_refuses(&self.record, thread, node).await {
             let id = format!("interrupt:{thread}:away:{}", view.started_seq);
             self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));

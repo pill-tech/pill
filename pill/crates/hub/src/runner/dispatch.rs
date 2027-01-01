@@ -6850,9 +6850,9 @@ impl Runner {
         self.moved_off_retried.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
-        // A standalone compaction of it is stopped; nothing more is looked
+        // A compaction of it is stopped and let go of; nothing more is looked
         // at for it until a turn of it ends again.
-        self.stop_standalone_compaction(thread).await;
+        self.stop_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
         self.cache_ran.remove(thread);
@@ -6983,9 +6983,9 @@ impl Runner {
         self.moved_off_retried.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
-        // A standalone compaction of it is stopped; nothing more is looked
+        // A compaction of it is stopped and let go of; nothing more is looked
         // at for it until a turn of it ends again.
-        self.stop_standalone_compaction(thread).await;
+        self.stop_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
         self.cache_ran.remove(thread);
