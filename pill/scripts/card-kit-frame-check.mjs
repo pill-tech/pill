@@ -303,9 +303,11 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
   const errors = [];
   // The device's own mode. Playwright's `colorScheme` is forced on every frame in Chromium, over the scheme a frame has
   // from its element, which no device does: there the browser is started in that mode instead, and nothing is forced.
+  // Nor are its letters fitted to whole pixels by the machine's font settings, as Chromium's are on Linux: the same typeface
+  // is then wider at 11px than it is in the other two browsers.
   const started = async (device) => {
     const own = name === "chromium";
-    const browser = await type.launch(own ? { args: [`--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
+    const browser = await type.launch(own ? { args: ["--font-render-hinting=none", `--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
     const page = await (await browser.newContext({ viewport: { width: 390, height: 600 }, colorScheme: own ? null : device })).newPage();
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
