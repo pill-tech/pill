@@ -10,9 +10,14 @@
 //     bar      the same through the formula bar
 //     open     the inline editor opened (F2 on a picked cell, in view) until the page is still: its blocks, and the
 //              grid's focus and scroll calls in it, the editor's input's own focus apart
+//     of each edit, as the page itself saw it: `drawnMs` from the Enter until the cell's words changed, `paintedMs` until
+//     the frame holding them was handed on, and whether the editor was built again after it (`rebuilt`)
 //     each frame's interval (rAF to rAF), the layout forced at its start (what the last task left to lay out) and, in
 //     Chromium, its long-animation-frame entries (script, style and layout); and the grid's own focus and scroll calls
 //     in it (N1b), timed: the style and layout each forces, and how many scroll.
+//   --mode pairs            two builds (`--dist` against `--against`) edited by turns on one machine, a pair of the same
+//     edit at a time: each figure the median of the pairs' own differences, so a machine that slows as the run goes
+//     slows both. `drawMs` is the drawing alone (from the file engine's last answer), `busyDraw` its longest block.
 //   --mode dom              the grid read after each of a few steps (sheet-cell-edit-dom-diff.mjs compares two builds),
 //     then the reveal steps below (`--reveal 0` leaves them out).
 //   --mode reveal           off-screen moves (arrows past every fold, Enter and Tab commits from the last cell in view,
@@ -49,8 +54,8 @@
 //     (Chromium) a trace of what each slow Layout holds.
 //
 //   PLAYWRIGHT_DIR=<folder with node_modules/playwright> node test/webkit-qa/sheet-cell-edit-perf.mjs \
-//     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots|freeze] [--engines chromium,webkit,firefox]
-//     [--views desktop,ipad (tablet,split,phone: --mode reveal, shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--steps caret,clipboard,wide,wide-merged,wide-list,zoom,hung,keys,fast,away,... (--mode reveal)] [--zooms 75,100,150 (its zoom, hung and keys steps)] [--runs 4 (its fast step's, at each pace)] [--shots <folder>] [--scheme dark (--mode reveal: or light)]
+//     --out <file.json> [--label before] [--dist <built app>] [--mode bench|pairs|diag|dom|reveal|shots|freeze] [--against <built app> (--mode pairs)] [--engines chromium,webkit,firefox]
+//     [--views desktop,ipad (tablet,split,phone: --mode reveal, shots, freeze)] [--edits 8] [--book frozen|large (--mode bench: panes frozen; 2,000 rows with formulas)] [--gap 2500 (--mode bench: each edit's save lands before the next)] [--strict-reveal 1] [--steps caret,clipboard,wide,wide-merged,wide-list,zoom,hung,keys,fast,away,... (--mode reveal)] [--zooms 75,100,150 (its zoom, hung and keys steps)] [--runs 4 (its fast step's, at each pace)] [--shots <folder>] [--scheme dark (--mode reveal: or light)]
 //
 // Needs a built app (dist/, or --dist) and the hub and stand-in node in pill/target/release (sheet-cell-edit-perf-boat.sh).
 
@@ -79,7 +84,11 @@ const arg = (name, fallback) => {
 const OUT = resolve(arg("out", join(tmpdir(), "sheet-cell-edit.json")));
 const LABEL = arg("label", "run");
 const DIST = arg("dist", "");
+/** `--against <built app>`: the build `--mode pairs` times `--dist` against, edit by edit. */
+const AGAINST = arg("against", "");
 const MODE = arg("mode", "bench");
+/** `--gap 2500`: how long each edit of `--mode bench` is left alone once drawn, so its save lands before the next, ms. */
+const GAP = Number(arg("gap", "0"));
 const ENGINES = arg("engines", "chromium,webkit").split(",").filter(Boolean);
 const VIEW_IDS = arg("views", "desktop,ipad").split(",").filter(Boolean);
 const EDITS = Number(arg("edits", "8"));
@@ -124,11 +133,11 @@ function freePort() {
 }
 
 /**
- * The demo's hub folder and process, taken down however the run ends: done, failed, or stopped by a signal. The demo
- * runs in a process group of its own (spawned detached) with the hub and the stand-in node it starts, and the whole
+ * Each demo's hub folder and process (two in `--mode pairs`), taken down however the run ends: done, failed, or stopped
+ * by a signal. A demo runs in a process group of its own (spawned detached) with the hub and the stand-in node it starts, and the whole
  * group goes: demo/run.mjs only signals its children as it exits, never waits for them.
  */
-const live = { dir: "", demo: null };
+const lives = [];
 /** Signals the demo's whole group; whether any of it was still there. */
 const signalGroup = (demo, sig) => {
   try {
@@ -138,10 +147,8 @@ const signalGroup = (demo, sig) => {
     return false;
   }
 };
-async function stopDemo() {
-  const { demo, dir } = live;
-  live.demo = null;
-  live.dir = "";
+const stopDemo = () => Promise.all(lives.splice(0).map(stopOne));
+async function stopOne({ demo, dir }) {
   if (demo?.pid) {
     if (demo.exitCode === null && demo.signalCode === null) {
       const gone = new Promise((r) => demo.once("exit", r));
@@ -160,8 +167,10 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => void 
 // Whatever ends the process, an uncaught exception too: only synchronous work runs here, the demo's whole group (the
 // hub and the node with it) killed before its folder goes.
 process.on("exit", () => {
-  if (live.demo?.pid) signalGroup(live.demo, "SIGKILL");
-  if (live.dir) rmSync(live.dir, { recursive: true, force: true, maxRetries: 3 });
+  for (const { demo, dir } of lives) {
+    if (demo?.pid) signalGroup(demo, "SIGKILL");
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
 });
 
 /**
@@ -281,10 +290,12 @@ const filled = (sheet) => [
 /** The wide workbooks' columns (from 0) and their widths in characters: past a phone's room, or past what panes leave. */
 const WIDE_COLS = { 3: 80, 6: 55, 9: 30, 12: 45 };
 
-async function startDemo() {
+async function startDemo(dist = DIST) {
+  const live = { dir: "", demo: null };
+  lives.push(live);
   const port = await freePort();
   const dir = (live.dir = mkdtempSync(join(tmpdir(), "pill-sheet-cell-edit-")));
-  const args = [join(APP, "demo/run.mjs"), "--port", String(port), "--dir", dir, "--threads", "0", "--realistic", ...(DIST ? ["--dist", resolve(DIST)] : [])];
+  const args = [join(APP, "demo/run.mjs"), "--port", String(port), "--dir", dir, "--threads", "0", "--realistic", ...(dist ? ["--dist", resolve(dist)] : [])];
   const demo = (live.demo = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
   let log = "";
   demo.stderr.on("data", (d) => (log += d));
@@ -334,6 +345,11 @@ async function startDemo() {
   const held = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 held.xlsx", mime, bytes: heldBytes });
   const bordered = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 regions.xlsx", mime, bytes: await borderedBook() });
   const merged = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 plan.xlsx", mime, bytes: await mergedBook() });
+  // A long one with formulas (2,000 rows of 18 columns, each row summed beside it): what opening a workbook again
+  // costs. Its styles name Normal: IronCalc 0.9.1 traps on a file whose styles name none, and with no results
+  // recalculated every edit would open the workbook whole, whatever the build.
+  const summed = zipOf(zipEntries(workbook([table[0], ...Array.from({ length: 1999 }, (_, r) => table[1 + (r % 39)])])).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace(/<row r="(\d+)">(.*?)<\/row>/g, (all, r, cells) => (r === "1" ? all : `<row r="${r}">${cells}<c r="S${r}"><f>SUM(B${r}:R${r})</f><v>${table[1 + ((r - 2) % 39)].slice(1).reduce((a, b) => a + b, 0)}</v></c></row>`)), "utf8") } : e.name === "xl/styles.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("</styleSheet>", `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`), "utf8") } : e)));
+  const large = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 lines.xlsx", mime, bytes: summed });
   const books = {};
   const keep = (id, bytes) => (books[id] = registerKept(hub, { project: file.project, thread: file.thread, name: `${id}.xlsx`, mime, bytes }));
   if (MODE === "freeze") {
@@ -344,7 +360,7 @@ async function startDemo() {
     for (const [id, o] of Object.entries(BESIDE)) keep(id, await panesBook(o, (sheet) => [...mergedPlain(o.plain)(sheet), ...outlined(o.merges)(sheet)]));
     keep("filled", await panesBook(FILLED, filled));
   }
-  return { port, dir, file: { ...file, editable, frozen, wide, wideFrozen, wideMerged, wideList, wideKeys, hung, tall, held, bordered, merged, ...books }, demo };
+  return { port, dir, file: { ...file, editable, frozen, wide, wideFrozen, wideMerged, wideList, wideKeys, hung, tall, held, bordered, merged, large, ...books }, demo };
 }
 
 // --------------------------------------------------------------------------------------------------------- in the page
@@ -374,6 +390,27 @@ const INIT = `(() => {
   }
 })()`;
 
+/**
+ * `--mode bench` and `pairs`: every call the page makes of its Office workers (the file's own engine, IronCalc, the drawing engine),
+ * when it was sent and answered. So an edit says itself whether its workbook was opened again to be drawn, and how much
+ * of its time was the drawing: the same measure on any build, told from outside it.
+ */
+const CALLS = `(() => {
+  const C = (window.__calls = []), W = window.Worker;
+  window.Worker = class extends W {
+    constructor(url, o) {
+      super(url, o);
+      this.__name = String((o && o.name) || '').replace(/^pill-(office-)?/, '');
+      this.__sent = new Map();
+      this.addEventListener('message', (e) => { const c = this.__sent.get(e.data && e.data.id); if (c) { c.done = performance.now(); this.__sent.delete(e.data.id); } });
+    }
+    postMessage(m, t) {
+      if (m && typeof m.id === 'number') { const c = { to: this.__name, what: String(m.method || m.type), at: performance.now(), done: 0 }; C.push(c); this.__sent.set(m.id, c); }
+      return super.postMessage(m, t);
+    }
+  };
+})()`;
+
 /** Each frame from now on: its rAF time, the interval, and the layout forced at its start (what the last task left). */
 const REC_START = `(() => {
   const R = (window.__rec = { frames: [], on: true });
@@ -389,6 +426,27 @@ const REC_START = `(() => {
   })(0);
   return true;
 })()`;
+/**
+ * When the cell drew the edit, told by the page itself and not by the 80 ms between two looks at it (`shownMs`): from
+ * the Enter's own time until its words changed (`drawn`), and until the frame that holds them was handed on (`painted`).
+ */
+const WATCH = (sel, value) => `(() => {
+  const W = (window.__watch = { key: 0, drawn: 0, painted: 0 });
+  addEventListener('keydown', (e) => { if (e.key === 'Enter' && !W.key) W.key = performance.now(); }, { capture: true, once: true });
+  const says = () => !!document.querySelector(${J(sel + " .dlv-cell-v")})?.textContent?.includes(${J(value)});
+  const mo = new MutationObserver(() => {
+    if (!W.key || W.drawn || !says()) return;
+    W.drawn = performance.now();
+    mo.disconnect();
+    requestAnimationFrame(() => { const ch = new MessageChannel(); ch.port1.onmessage = () => (W.painted = performance.now()); ch.port2.postMessage(0); });
+  });
+  mo.observe(document.querySelector('.dlp') ?? document.body, { subtree: true, childList: true, characterData: true });
+  // The editor as it stands: one built again (its whole workbook opened anew) is another element.
+  const office = document.querySelector('.dlp .dlv-office');
+  if (office) office.__stood = true;
+  return true;
+})()`;
+const REBUILT = `!document.querySelector('.dlp .dlv-office')?.__stood`;
 const REC_STOP = `(() => { const R = window.__rec; R.on = false; const B = window.__busy; B.on = false; const V = window.__reveal; V.on = false; return { frames: R.frames.slice(1), gaps: B.gaps, reveal: V.calls }; })()`;
 /**
  * The main thread's blocks, the same in every engine: a task posted again as soon as it runs (a MessageChannel ping),
@@ -585,6 +643,25 @@ function commitTrace(events) {
     });
 }
 
+/**
+ * What had the browser style elements again during a commit, the most first: the element a change was made on, the change,
+ * and `all` where everything in it was then styled (one of those on the grid is every cell drawn).
+ */
+function restyled(events) {
+  const by = new Map();
+  for (const e of events) {
+    if (!/^(StyleRecalc|StyleInvalidator|ScheduleStyle)InvalidationTracking$/.test(e.name)) continue;
+    const d = e.args?.data ?? {};
+    const set = d.invalidationList?.[0];
+    const all = d.subtree || set?.allDescendantsMightBeInvalid || /subtree/i.test(d.reason ?? "");
+    const what = [d.reason, d.extraData, d.invalidationSet, d.changedClass, d.changedId, d.changedAttribute, d.changedPseudo, d.selectorPart].filter(Boolean).join(" ");
+    const k = `${e.name.replace("InvalidationTracking", "")} ${String(d.nodeName ?? "?").slice(0, 90)}: ${what.slice(0, 120)}${all ? " all" : ""}`;
+    by.set(k, (by.get(k) ?? 0) + 1);
+  }
+  const most = [...by.entries()].sort((a, b) => Number(b[0].endsWith(" all")) - Number(a[0].endsWith(" all")) || b[1] - a[1]);
+  return most.slice(0, 24).map(([k, n]) => `${n}x ${k}`);
+}
+
 // ------------------------------------------------------------------------------------------------------------ the page
 
 /** A browser for `view`: Firefox's pointer is set as it starts (1 a coarse one, 6 a fine one that hovers). */
@@ -600,6 +677,7 @@ async function openPage(browser, view, scheme = "dark") {
   const mobile = browser.browserType().name() === "firefox" ? {} : { isMobile: view.coarse };
   const ctx = await browser.newContext({ viewport: { width: view.width, height: view.height }, deviceScaleFactor: view.dsf, hasTouch: view.coarse, ...mobile, ...(view.ua ? { userAgent: view.ua } : {}), colorScheme: scheme });
   await ctx.addInitScript(INIT);
+  if (MODE === "bench" || MODE === "pairs") await ctx.addInitScript(CALLS);
   const page = await ctx.newPage();
   const errors = [];
   // WebKit's ResizeObserver loop notice is no error: the late callbacks run on the next frame (sheet-select-fill-e2e.mjs).
@@ -702,9 +780,10 @@ async function realEdit(p, how, i, engine) {
   }
   await p.page.keyboard.type(value);
   await p.run(STILL);
-  await p.run(`(window.__loaf.length = 0, true)`);
+  await p.run(`(window.__loaf.length = 0, window.__calls.length = 0, true)`);
   await p.run(REC_START);
   await p.run(BUSY_START);
+  await p.run(WATCH(sel, value));
   const t0 = await p.run(`performance.now()`);
   await p.page.keyboard.press("Enter");
   const ok = await p
@@ -715,6 +794,11 @@ async function realEdit(p, how, i, engine) {
   await p.run(STILL);
   await sleep(150);
   const { frames: all, gaps: allGaps, reveal } = await p.run(REC_STOP);
+  const watch = await p.run(`window.__watch`);
+  const calls = await p.run(`window.__calls.map((c) => ({ ...c }))`);
+  // Its save lands before the next edit starts, where `--gap` leaves it the time.
+  if (GAP) await sleep(GAP);
+  const rebuilt = await p.run(REBUILT);
   const frames = all.filter((f) => f.at >= t0);
   const gaps = allGaps.filter((g) => g.at >= t0 - 1).map((g) => g.g);
   const loaf = engine === "chromium" ? await p.run(`window.__loaf.filter((e) => e.start + e.dur >= ${t0})`) : [];
@@ -725,6 +809,11 @@ async function realEdit(p, how, i, engine) {
     entered,
     ok,
     shownMs: r1(tShown - t0),
+    drawnMs: watch.drawn ? r1(watch.drawn - watch.key) : null,
+    paintedMs: watch.painted ? r1(watch.painted - watch.key) : null,
+    rebuilt,
+    ...callsOf(calls, watch),
+    busyDraw: busyDrawOf(calls, watch, allGaps),
     frames: frames.length,
     dtP50: r1(pct(dts, 50)),
     dtP95: r1(pct(dts, 95)),
@@ -749,6 +838,31 @@ async function realEdit(p, how, i, engine) {
 }
 
 /**
+ * An edit's calls to the Office workers until its cell drew it: whether the drawing engine opened the workbook again
+ * (`opened`; null when it was not drawn), and the time from the last answer of the file's engine or IronCalc until the
+ * cell drew it (`drawMs`: the drawing alone, what comes before it is the edit's own).
+ */
+function callsOf(calls, { key, drawn }) {
+  if (!key || !drawn) return { opened: null, drawMs: null, calls: [] };
+  const until = calls.filter((c) => c.at >= key && c.at <= drawn);
+  const file = until.filter((c) => c.to !== "engine" && c.done && c.done <= drawn);
+  return {
+    opened: until.some((c) => c.to === "engine" && c.what === "open"),
+    drawMs: file.length ? r1(drawn - Math.max(...file.map((c) => c.done))) : null,
+    calls: until.map((c) => `${c.to}.${c.what} ${r1(c.at - key)}+${c.done ? r1(c.done - c.at) : "?"}`),
+  };
+}
+
+/** An edit's longest main-thread block once the file's engine and IronCalc had answered: the drawing's, and what follows it. */
+function busyDrawOf(calls, { key, drawn }, gaps) {
+  if (!key || !drawn) return null;
+  const file = calls.filter((c) => c.at >= key && c.to !== "engine" && c.done && c.done <= drawn);
+  if (!file.length) return null;
+  const from = Math.max(...file.map((c) => c.done));
+  return r1(Math.max(0, ...gaps.filter((g) => g.at + g.g > from).map((g) => g.g)));
+}
+
+/**
  * The grid's focus and scroll calls in an edit's record (N1b): how many, how long in all (the style and layout each
  * forced), how many scrolled (scrollIntoView, or a focus without preventScroll, which scrolls as it focuses).
  */
@@ -763,11 +877,20 @@ function revealOf(calls = []) {
 function summarizeEdits(xs) {
   const ok = xs.filter((x) => !x.error);
   const k = (f, q) => r1(pct(ok.map(f), q));
+  const at = (key, q) => r1(pct(ok.map((x) => x[key]).filter((v) => v !== null), q));
   return {
     n: ok.length,
     failed: xs.length - ok.length,
     shown: xs.filter((x) => x.ok).length,
     shownP50: k((x) => x.shownMs, 50),
+    drawnP50: at("drawnMs", 50),
+    drawnP95: at("drawnMs", 95),
+    paintedP50: at("paintedMs", 50),
+    paintedP95: at("paintedMs", 95),
+    rebuilt: ok.filter((x) => x.rebuilt).length,
+    opened: ok.filter((x) => x.opened).length,
+    drawP50: at("drawMs", 50),
+    drawP95: at("drawMs", 95),
     dtP50: k((x) => x.dtP50, 50),
     dtP95: k((x) => x.dtP95, 95),
     dtMax: r1(Math.max(0, ...ok.map((x) => x.dtMax))),
@@ -918,7 +1041,7 @@ async function bench(browser, view, demo, engine, report) {
         const events = await traced(p, async () => (one = await realEdit(p, "inline", 50, engine)));
         const { profile: prof } = await cdp.send("Profiler.stop");
         await cdp.detach();
-        profile = { edit: one, top: topSelf(prof), trace: commitTrace(events) };
+        profile = { edit: one, top: topSelf(prof), trace: commitTrace(events), restyled: restyled(events) };
         console.log(`${LABEL} ${engine} ${view.id} PROFILE ${J(profile)}`);
       } catch (e) {
         console.log(`${LABEL} ${engine} ${view.id} PROFILE ERROR ${String(e?.message ?? e).slice(0, 300)}`);
@@ -926,6 +1049,11 @@ async function bench(browser, view, demo, engine, report) {
     }
     const row = { label: LABEL, engine, view: view.id, raw, inline: summarizeEdits(edits.inline), bar: summarizeEdits(edits.bar), open, opens, move, census, edits, profile, errors: p.errors.slice(0, 5) };
     report.bench.push(row);
+    // Each edit's drawing (`!`: the workbook opened again for it), and one edit's calls in full.
+    for (const how of ["inline", "bar"]) {
+      const drew = edits[how].filter((x) => !x.error);
+      console.log(`${LABEL} ${engine} ${view.id} DRAW ${how} ${drew.map((x) => `${x.drawMs ?? "-"}${x.opened ? "!" : ""}/${x.drawnMs ?? "-"}`).join(" ")} CALLS ${drew.at(-1)?.calls.join(", ") ?? ""}`);
+    }
     console.log(`${LABEL} ${engine} ${view.id} raw ${J(raw)}`);
     console.log(`${LABEL} ${engine} ${view.id} inline ${J(row.inline)}`);
     console.log(`${LABEL} ${engine} ${view.id} bar ${J(row.bar)}`);
@@ -938,6 +1066,56 @@ async function bench(browser, view, demo, engine, report) {
     console.log(`${LABEL} ${engine} ${view.id}: ERROR ${e?.message ?? e}`);
   } finally {
     await p.ctx.close();
+  }
+}
+
+/** What `pairs` compares of each edit: the drawing alone, the edit whole, and the main thread's longest blocks. */
+const PAIRED = ["drawMs", "drawnMs", "shownMs", "busyDraw", "busyMax"];
+/**
+ * Two builds' edits by turns on one machine (`--against` the one, `--dist` the other), each in a browser and a demo of its
+ * own, the same edit on both a few seconds apart and either first as often: what the machine does meanwhile (another
+ * job's load, a clock that drops) falls on both. Each figure is the median of the pairs' own differences, with the pairs
+ * in which the second build took less, and the two builds' medians beside it.
+ */
+async function pairs(pw, view, demos, engine, report) {
+  const sides = [];
+  try {
+    for (const [label, demo] of Object.entries(demos)) {
+      const browser = await launchFor(pw, engine, view);
+      const side = { label, browser };
+      sides.push(side);
+      side.p = await openPage(browser, view);
+      await openFile(side.p, demo, true, demo.file[arg("book", "editable")]);
+    }
+    for (const how of ["inline", "bar"]) {
+      for (const s of sides) await realEdit(s.p, how, 99, engine);
+      const got = [];
+      for (let i = 0; i < EDITS; i++) {
+        const pair = {};
+        for (const s of i % 2 ? [...sides].reverse() : sides) pair[s.label] = await realEdit(s.p, how, i, engine).catch((e) => ({ error: String(e?.message ?? e).slice(0, 300) }));
+        got.push(pair);
+      }
+      const both = got.filter((x) => Object.values(x).every((e) => !e.error && e.ok));
+      const row = { engine, view: view.id, how, pairs: got.length, both: both.length, opened: {}, notShown: {} };
+      for (const { label } of sides) {
+        row.opened[label] = got.filter((x) => x[label].opened).length;
+        row.notShown[label] = got.filter((x) => !x[label].error && !x[label].ok).length;
+        for (const x of got) if (x[label].error) console.log(`${label} ${engine} ${view.id} EDIT ERROR ${x[label].error}`);
+      }
+      for (const k of PAIRED) {
+        const of = both.filter((x) => x.before[k] !== null && x.after[k] !== null);
+        const diff = of.map((x) => x.after[k] - x.before[k]);
+        row[k] = { before: r1(pct(of.map((x) => x.before[k]), 50)), after: r1(pct(of.map((x) => x.after[k]), 50)), diff: r1(pct(diff, 50)), less: `${diff.filter((d) => d < 0).length}/${diff.length}` };
+      }
+      report.bench.push({ ...row, edits: got });
+      console.log(`PAIR ${arg("book", "editable")} ${J(row)}`);
+      console.log(`EACH ${engine} ${view.id} ${how} ${both.map((x) => PAIRED.map((k) => `${x.before[k]}>${x.after[k]}`).join(",")).join(" ")}`);
+    }
+  } catch (e) {
+    report.bench.push({ engine, view: view.id, error: String(e?.message ?? e).slice(0, 500) });
+    console.log(`PAIR ${engine} ${view.id}: ERROR ${e?.message ?? e}`);
+  } finally {
+    for (const s of sides) await s.browser.close();
   }
 }
 
@@ -3375,9 +3553,10 @@ function table(report) {
 async function main() {
   const req = createRequire(join(resolve(process.env.PLAYWRIGHT_DIR || "/tmp/pw-webkit"), "package.json"));
   const pw = req("playwright");
-  let demo;
+  let demo, before;
   try {
     demo = await startDemo();
+    if (MODE === "pairs") before = await startDemo(AGAINST);
   } catch (e) {
     await stopDemo();
     throw e;
@@ -3387,6 +3566,11 @@ async function main() {
   try {
     for (const engine of ENGINES) {
       for (const view of VIEWS) {
+        if (MODE === "pairs") {
+          await pairs(pw, view, { before, after: demo }, engine, report);
+          writeFileSync(OUT, J(report, null, 1));
+          continue;
+        }
         const browser = await launchFor(pw, engine, view);
         report.browsers[engine] = browser.version();
         try {

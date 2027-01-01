@@ -51,6 +51,8 @@ import type { OfficeEditorProps } from "./officeEditor";
 import { OFFICE_FONT_CHOICES } from "./officeFonts";
 import { addSheetOps, cellInputOps, cellStyleOps, hexColor, nextSheetName, renameSheetOps, sheetNameProblem } from "./officeOps";
 import type { CellStyle, OfficePatch } from "./officeTypes";
+import { deltaInputs, mergeRows, patchSheet, type PatchEngine } from "./sheetDelta";
+import type { SessionView } from "./editSession";
 import { GRID_COLS_MOST, cellIndex, cellInput, cellStyle, gridExtent, gridFit, isBold, keptIn, sheetMarkers, sheetOutline, standsLeft, standsRight, styleText, type EngineCell, type EngineRow } from "./sheetModel";
 import {
   BORDER_PRESETS,
@@ -193,6 +195,8 @@ import "./sheets-parity.css";
 
 /** Rows drawn per step; "Show more rows" adds another step. */
 const ROW_STEP = 200;
+/** How long the grid rests after edits drawn alone before its rows are read again whole (`settleRows`), ms. */
+const SETTLE_AFTER = 600;
 
 type Sheet = { index: number; name: string };
 /** The sheet's own filter (`<autoFilter>`): its cells, the first row its header row. */
@@ -716,9 +720,30 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     rowsLanded(from, block.complete);
   }
 
-  /** Opens bytes in the engine and draws the sheet in view; false when a newer open overtook it. */
-  async function draw(bytes: Uint8Array, turn: number): Promise<boolean> {
+  /**
+   * The hash of the bytes the engine holds once all asked of it is done: what an edit must have been made on to be typed
+   * into it (`drawDelta`). Null while that is not known, and while an open is on its way: the rows drawn are still those of
+   * the bytes before it, so an edit made meanwhile is opened whole with it.
+   */
+  let engineAt: string | null = null;
+  /** Opens asked of the engine so far: an edit typed into an earlier one is drawn by the open after it. */
+  let opens = 0;
+  /** Formulas ran since the rows were last read whole: they are read again once edits rest. */
+  let unsettled = false;
+  /** Cells changed by edits drawn alone, what follows them (`followDelta`) not read yet. */
+  const unfollowed: { r: number; c: number }[] = [];
+  let settling: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(settling));
+
+  /** Opens bytes (`hash`: theirs) in the engine and draws the sheet in view; false when a newer open overtook it. */
+  async function draw(bytes: Uint8Array, hash: string, turn: number): Promise<boolean> {
+    const open = ++opens;
+    engineAt = null;
+    unsettled = false;
+    unfollowed.length = 0;
+    clearTimeout(settling);
     const info = await proj.open(bytes, untrack(() => props.deliverable.name));
+    if (info && open === opens) engineAt = hash;
     if (turn !== latest.view) return false;
     if (!info) {
       const why = proj.error();
@@ -774,26 +799,101 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   // again recalculated: nothing is staged for it, so the session stays clean. Keyed on a memo (effects never compare,
   // `engineering/solid-2-ui-hazards` §1): a session update that keeps the view (a save landing by itself) draws nothing
   // again, and never turns a Find or Replace all still reading the workbook stale, so what it found is still replaced.
+  // An edit of a few plain cells is typed into the workbook the engine holds instead, and its rows alone drawn again
+  // (`drawDelta`).
   const viewNow = createMemo(() => props.api.view());
   createEffect(
     viewNow,
     (view) => {
       const turn = ++latest.view;
-      void (async () => {
-        if (!(await draw(view.bytes, turn))) return;
-        if (!wantsProjection(view)) {
-          viewOpened(view.bytes, view.bytes);
-          // An editable workbook with formulas: IronCalc starts now, so the first edit never waits for its module.
-          if (!props.compact && untrack(props.api.canEdit)) bridge.warm(view);
-          return;
-        }
-        // A view that will not be edited here (a card, Compare, an old revision) ends its worker once drawn.
-        const fresh = await bridge.project(view, { release: props.compact || !untrack(props.api.canEdit) });
-        if (fresh && turn === latest.view) await draw(fresh.bytes, turn);
-        if (turn === latest.view) viewOpened(view.bytes, fresh?.bytes ?? view.bytes);
-      })().catch(fail);
+      void (drawDelta(view, turn) ?? drawView(view, turn)).catch(fail);
     },
   );
+  /** A view opened in the engine and drawn whole. */
+  async function drawView(view: SessionView, turn: number): Promise<void> {
+    if (!(await draw(view.bytes, view.inspection.base_hash, turn))) return;
+    if (!wantsProjection(view)) {
+      viewOpened(view.bytes, view.bytes);
+      // An editable workbook with formulas: IronCalc starts now, so the first edit never waits for its module.
+      if (!props.compact && untrack(props.api.canEdit)) bridge.warm(view);
+      return;
+    }
+    // A view that will not be edited here (a card, Compare, an old revision) ends its worker once drawn.
+    const fresh = await bridge.project(view, { release: props.compact || !untrack(props.api.canEdit) });
+    if (fresh && turn === latest.view) await draw(fresh.bytes, fresh.inspection.base_hash, turn);
+    if (turn === latest.view) viewOpened(view.bytes, fresh?.bytes ?? view.bytes);
+  }
+  /**
+   * An edit drawn alone (`sheetDelta.ts`): typed into the workbook the engine holds, the rows it changed read back and put
+   * among those drawn. Null, with nothing asked of the engine, where it can't be: the view is then opened whole, as it is
+   * once the engine is found to hold anything else than the file does. Edits made one after another are each typed in, in
+   * order, whichever is the latest by the time they are drawn.
+   */
+  function drawDelta(view: SessionView, turn: number): Promise<void> | null {
+    const delta = view.delta;
+    const cl = proj.client();
+    // On the very bytes the engine holds, and the sheet in view, its rows all read; a view filter reads every row again.
+    if (!delta || !cl || props.compact || engineAt !== delta.from || untrack(phase) !== "ready") return null;
+    const index = untrack(active);
+    if (untrack(sheet).name !== delta.sheet || rowsOf !== index || !rowsFrom || rowsFrom !== untrack(proj.opened) || untrack(viewFilter).length > 0) return null;
+    // The rows drawn end one short of `rowsMost` (`loadSheet`'s block is up to its last row, not with it).
+    const to = untrack(rowsMost) - 1;
+    const looks = untrack(formats);
+    const inputs = deltaInputs(delta, untrack(rows), looks, to);
+    if (!inputs) return null;
+    engineAt = view.inspection.base_hash;
+    clearTimeout(settling);
+    const open = opens;
+    return patchSheet(cl as unknown as PatchEngine, index, delta, inputs, () => untrack(rows), looks, to).then((got) => {
+      // Opened again since: that draws this edit too.
+      if (open !== opens || proj.client() !== cl) return;
+      // Not as the file has it, or another sheet or more rows asked for meanwhile: the latest view, whole.
+      if (!got || untrack(active) !== index || untrack(rowsMost) - 1 !== to) return drawView(untrack(viewNow), latest.view);
+      proj.adopt(view.bytes);
+      setRows(got.rows as EngineRow[]);
+      rowsDrawn(index);
+      rowsLanded(view.bytes, true);
+      unsettled ||= got.recalc;
+      // A newer edit is on its way: what follows an edit is read once, after it, for both.
+      unfollowed.push(...delta.cells, ...delta.results);
+      if (turn !== latest.view) return;
+      followDelta();
+      viewOpened(view.bytes, view.bytes);
+      if (unsettled) settling = setTimeout(() => void settleRows(index).catch(() => undefined), SETTLE_AFTER);
+    });
+  }
+  /** What `draw` reads again after an edit, as far as the edit reaches it: the bar's text, the foot's figures, the list. */
+  function followDelta() {
+    const changed = unfollowed.splice(0);
+    const s = untrack(sel);
+    const a = untrack(activeAt);
+    if (a && (!cd.heldKnown || (!cd.open && cd.text === cd.held && changed.some((x) => x.r === a.r && x.c === a.c)))) void loadDraft(a.r, a.c, true);
+    if (!s) return;
+    const o = ordered(s);
+    if (changed.some((x) => x.r >= o.r0 && x.r <= o.r1 && x.c >= o.c0 && x.c <= o.c1)) void loadStats(s);
+    if (hasListRules()) void loadList(s, false);
+  }
+  /**
+   * The sheet's rows read again once edits rest, every row that says the same kept: a formula the engine calculates and
+   * IronCalc says did not change (one of the few functions the two differ on) is then drawn as the workbook opened shows it.
+   */
+  async function settleRows(index: number): Promise<void> {
+    const cl = proj.client();
+    if (!cl || index !== untrack(active)) return;
+    const [token, open, view] = [latest.sheet, opens, latest.view];
+    const to = untrack(rowsMost) - 1;
+    const block = await cl.call("xlsx.block", index, 0, to);
+    // (A newer view settles itself, or opens the workbook again: these rows may be older than it.)
+    if (token !== latest.sheet || open !== opens || view !== latest.view || proj.client() !== cl || !block.complete) return;
+    unsettled = false;
+    const was = untrack(rows);
+    const next = mergeRows(was, block.rows as unknown as EngineRow[], [[0, to]]);
+    if (next === was) return;
+    setRows(next as EngineRow[]);
+    rowsDrawn(index);
+    const s = untrack(sel);
+    if (s) void loadStats(s);
+  }
   // A view drawn read-only that may be edited later in the same mount (a proposal accepted in place: the same revision,
   // now the head) warms IronCalc as it turns editable, so the first edit after Accept never waits for its module either.
   createEffect(
@@ -967,7 +1067,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   });
   // Read again after every edit: kept while they say the same, so an edit that changed no merge never runs the grid's
   // merge layout again, nor one that changed no frozen pane wakes the panes' measure through `frozen`. That measure still
-  // runs after an edit, on purpose: `measureFreeze` tracks `rows()` too, since an edit can change a row's height.
+  // runs after an edit with panes frozen, on purpose: `measureFreeze` tracks `rows()` then, since an edit can change a row's height.
   const merges = createMemo(() => mergesOf(facts()), { equals: sameData });
   const frozen = createMemo(() => freezeOf(facts()), { equals: (a, b) => a.rows === b.rows && a.cols === b.cols });
   /** The active cell's font, as the toolbar reads it back: its own family and size, else the workbook's default. */
@@ -2475,7 +2575,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The most rows a merge drawn spans: how far up from the selection's foot a cell can reach it. */
   const tallest = createMemo(() => Math.max(1, ...[...mergeGrid().spans.values()].map((x) => x.rows)));
   /** The frozen panes' places and lines as drawn (`measureFreeze`). */
-  const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[]; line: number; rule: number; medium: number }>({ tops: [], lefts: [], line: 1, rule: 2, medium: 2 }, { ownedWrite: true });
+  const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[]; line: number; rule: number; medium: number }>({ tops: [], lefts: [], line: 1, rule: 2, medium: 2 }, { ownedWrite: true, equals: sameData });
   /** What of a sheet with frozen panes lies over what: the levels `freezeCss` gives its cells, and what `ringAt` stands clear of. Null with none frozen. */
   const paneOrder = createMemo(() => {
     const f = frozen();
@@ -3755,7 +3855,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     });
   };
   createEffect(
-    () => [frozen(), sheetSizes(), zoom(), rows(), extent(), gridEl()] as const,
+    () => {
+      const f = frozen();
+      // With nothing frozen the measure reads the zoom alone: an edit's new rows never lay the grid out for it.
+      return [f, sheetSizes(), zoom(), f.rows > 0 || f.cols > 0 ? rows() : null, extent(), gridEl()] as const;
+    },
     ([, , , , , el]) => {
       const raf = requestAnimationFrame(measureFreeze);
       if (!el || typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(raf);

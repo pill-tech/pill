@@ -72,6 +72,8 @@ export interface RecalcResult {
   mode: "incremental" | "reload";
   /** More results changed than one operation writes: the rest are left to the next open's full calculation. */
   truncated: boolean;
+  /** Some result IronCalc gives otherwise than the file was kept back (one it cannot calculate, or no plain value). */
+  heldBack?: boolean;
 }
 
 // ------------------------------------------------------------------------------------------------- A1
@@ -231,20 +233,27 @@ export class CalcCore {
     this.sent.clear();
     const entries: CacheEntry[] = [];
     let truncated = false;
+    let heldBack = false;
     for (const k of this.formulas) {
       const [s, r, c] = k.split(":").map(Number) as [number, number, number];
       const now = this.read(s, r, c);
-      if (!now) continue;
+      if (!now) {
+        heldBack = true;
+        continue;
+      }
       const had = this.stored.get(k) ?? EMPTY;
       if (sameValue(now, had)) continue;
-      if (now.type === "error") {
-        if (!FORMULA_ERRORS.has(now.value)) continue;
-        if (PROTECTED_ERRORS.has(now.value) && had.type !== "empty" && had.type !== "error") continue;
+      if (now.type === "error" && (!FORMULA_ERRORS.has(now.value) || (PROTECTED_ERRORS.has(now.value) && had.type !== "empty" && had.type !== "error"))) {
+        heldBack = true;
+        continue;
       }
       const where = `${this.names[s]!}!${toA1(r, c)}`;
       const seen = this.guarded.get(where);
       if (seen !== undefined) {
-        if (seen === m.getCellContent(s, r, c)) continue;
+        if (seen === m.getCellContent(s, r, c)) {
+          heldBack = true;
+          continue;
+        }
         this.guarded.delete(where);
       }
       if (entries.length >= MAX_CACHE_ENTRIES) {
@@ -254,7 +263,7 @@ export class CalcCore {
       entries.push({ sheet: this.names[s]!, cell: toA1(r, c), value: now });
       this.sent.set(where, { k, value: now });
     }
-    return { entries, mode, truncated };
+    return { entries, mode, truncated, heldBack };
   }
 
   /**
@@ -579,10 +588,12 @@ export class IronCalcBridge {
     this.failures = 0;
     const dropped = result.entries.filter((e) => this.refused.has(`${e.sheet}!${e.cell}`)).map((e) => `${e.sheet}!${e.cell}`);
     let entries = result.entries.filter((e) => !this.refused.has(`${e.sheet}!${e.cell}`));
+    /** Every result that changed is written with these entries: what the grid may draw of the edit alone. */
+    const whole = () => !result.truncated && !result.heldBack && dropped.length === 0;
     if (entries.length === 0) {
       client.commit(true, key, dropped);
       this.at = key;
-      return { ...view, recalculated: true };
+      return { ...view, recalculated: true, calc: { entries: [], whole: whole() } };
     }
     for (let attempt = 0; ; attempt++) {
       try {
@@ -592,7 +603,7 @@ export class IronCalcBridge {
         if (this.gone) return null;
         client.commit(true, inspection.base_hash, dropped);
         this.at = inspection.base_hash;
-        return { bytes: out.bytes, inspection, recalculated: true };
+        return { bytes: out.bytes, inspection, recalculated: true, calc: { entries, whole: whole() } };
       } catch (e) {
         const message = refusalMessage(e);
         const where = message ? refusedCell(message) : null;
@@ -604,7 +615,7 @@ export class IronCalcBridge {
           if (entries.length === 0) {
             client.commit(true, key, dropped);
             this.at = key;
-            return { ...view, recalculated: true };
+            return { ...view, recalculated: true, calc: { entries: [], whole: false } };
           }
         }
         // The edit stands without fresh results: the file still recalculates on open.

@@ -16,6 +16,7 @@ import { isSaveConflict } from "../hostContext";
 import { JOURNAL_MOST_STEPS, OpJournal, type JournalStep } from "./opJournal";
 import type { DocumentInspection, OfficePatch, OperationOutcome } from "./officeTypes";
 import { failureWords, SESSION_WORDS } from "./refusalWords";
+import { deltaOf, type CalcWritten, type SheetDelta } from "./sheetDelta";
 import { isRefusal, isWasmCrash, WASM_WORDS, type OfficeWasmClient } from "./wasmClient";
 import "../../i18n/catalogs/en/deliverables";
 import { t } from "../../i18n/t";
@@ -31,6 +32,10 @@ export interface SessionView {
   inspection: DocumentInspection;
   /** A post-apply pass (`setPostApply`) ran on these bytes: a workbook's formula results are fresh. */
   recalculated?: boolean;
+  /** The results that pass wrote, for a workbook's. */
+  calc?: CalcWritten;
+  /** A staged edit of plain cells: what it changed in the view before it, for the grid to draw that alone. */
+  delta?: SheetDelta;
 }
 
 /** What a post-apply pass is told: the view before, the user's operations just applied, and whether only they changed. */
@@ -391,6 +396,15 @@ export class OfficeEditSession {
     return this.cursor < JOURNAL_MOST_STEPS && this.opCount(this.done()) + ops <= SESSION_MOST_OPS;
   }
 
+  /** What an edit changed, for it to be drawn alone. The edit is made by then: whatever fails here, it is only drawn whole. */
+  private deltaFrom(made: SessionView, ops: readonly OfficePatch[]): SheetDelta | null {
+    try {
+      return deltaOf(this.view, made, ops);
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Stages one edit: applied on the view at once (only its own operations), kept when the engine takes it; the steps
    * undone are dropped (a saved cursor among them is then reached by no step). A refusal stages nothing and says why.
@@ -416,7 +430,9 @@ export class OfficeEditSession {
       }
       const why = refuse ? await refuse(this.view, view).catch(() => SESSION_WORDS.editFailed) : null;
       if (why !== null) return { ok: false, message: why };
-      this.view = await this.after(view, { prev: this.view, ops: step.ops, incremental: true });
+      const made = await this.after(view, { prev: this.view, ops: step.ops, incremental: true });
+      const delta = this.deltaFrom(made, step.ops);
+      this.view = delta ? { ...made, delta } : made;
       if (this.savedCursor > this.cursor) this.savedCursor = UNREACHABLE;
       this.history = [...this.done(), { label: step.label, ops: [...step.ops] }];
       this.cursor = this.history.length;

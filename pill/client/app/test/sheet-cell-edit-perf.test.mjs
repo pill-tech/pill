@@ -2307,7 +2307,7 @@ test("every box read in the zoomed grid is put in the viewport's px", () => {
 });
 
 test("measureFreeze: the panes' offsets and the line are the same whichever way the boxes are told, at every zoom", () => {
-  const code = strip(span("  const measureFreeze = () => {", "  createEffect(\n    () => [frozen(), sheetSizes(), zoom()"));
+  const code = strip(span("  const measureFreeze = () => {", "  createEffect(\n    () => {\n      const f = frozen();"));
   for (const pct of ZOOMS) {
     const z = pct / 100;
     // Laid out as WebKit does it: sizes in whole 1/64px at the zoom, a line in whole device pixels, one at least.
@@ -3221,4 +3221,34 @@ test("the fill handle double-clicked on a wide cell leaves the grid where it is 
     assert.equal(g.picked.length, 1, "filled");
     assert.equal(across, 0);
   }
+});
+
+test("(d): an edit of plain cells never opens the workbook again nor reads every row; what is not certain does", () => {
+  const body = (from, to) => {
+    const at = src.indexOf(from);
+    assert.ok(at > 0, from);
+    return src.slice(at, src.indexOf(to, at));
+  };
+  assert.match(src, /void \(drawDelta\(view, turn\) \?\? drawView\(view, turn\)\)\.catch\(fail\);/, "asked first of every view drawn");
+  const alone = body("  function drawDelta(", "\n  }\n");
+  for (const whole of ["proj.open(", "loadSheet(", "refreshSheet(", "xlsx.load", "xlsx.block", "setStyles(", "measureFreeze("]) assert.ok(!alone.includes(whole), `drawDelta never calls ${whole}`);
+  // Only on the bytes the engine holds, the sheet in view, its rows all read, with no view filter.
+  assert.match(alone, /engineAt !== delta\.from/);
+  assert.match(alone, /untrack\(sheet\)\.name !== delta\.sheet/);
+  assert.match(alone, /rowsFrom !== untrack\(proj\.opened\)/);
+  assert.match(alone, /untrack\(viewFilter\)\.length > 0\) return null;/);
+  // An open asked meanwhile draws the edit itself; an edit the engine holds otherwise opens the latest view.
+  assert.match(alone, /if \(open !== opens \|\| proj\.client\(\) !== cl\) return;/);
+  assert.match(alone, /if \(!got \|\|[^\n]*\) return drawView\(untrack\(viewNow\), latest\.view\);/);
+  // An edit overtaken by a newer one is still followed (the bar, the figures), after that one.
+  assert.match(alone, /unfollowed\.push\(\.\.\.delta\.cells, \.\.\.delta\.results\);\s*if \(turn !== latest\.view\) return;\s*followDelta\(\);/);
+  // What the engine holds is known once an open lands, never while it is on its way.
+  assert.match(body("  async function draw(", "\n  }\n"), /const open = \+\+opens;\s*engineAt = null;[^}]*= await proj\.open\([^\n]*\n\s*if \(info && open === opens\) engineAt = hash;/, "every open says what the engine holds");
+});
+
+test("(d): with nothing frozen, an edit's rows never have the panes measured again", () => {
+  const at = src.indexOf("const raf = requestAnimationFrame(measureFreeze);");
+  const deps = src.slice(src.lastIndexOf("createEffect(", at), at);
+  assert.match(deps, /f\.rows > 0 \|\| f\.cols > 0 \? rows\(\) : null/);
+  assert.equal(deps.split("rows()").length - 1, 1, "read there alone");
 });

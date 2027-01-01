@@ -56,6 +56,8 @@ export interface EngineProjection {
   error: Accessor<string | null>;
   /** Opens these bytes (a copy crosses to the worker); an older open that lands later is dropped. */
   open: (bytes: Uint8Array, name: string) => Promise<EngineOpenResult | null>;
+  /** The engine holds these bytes now without opening them: the edit that made them was typed into it (`sheetDelta.ts`). */
+  adopt: (bytes: Uint8Array) => void;
 }
 
 export function createEngineProjection(factory?: EngineWorkerFactory, draw?: DrawBytes): EngineProjection {
@@ -67,6 +69,8 @@ export function createEngineProjection(factory?: EngineWorkerFactory, draw?: Dra
   let engine: OfficeEngineClient | null = null;
   let turn = 0;
   let gone = false;
+  /** The open the engine has not answered yet, settled either way as it does. */
+  let opening: Promise<void> | null = null;
 
   const open = async (bytes: Uint8Array, name: string): Promise<EngineOpenResult | null> => {
     if (gone) return null;
@@ -77,12 +81,19 @@ export function createEngineProjection(factory?: EngineWorkerFactory, draw?: Dra
       const drawn = draw ? await draw(bytes) : bytes;
       // Newer bytes came while the copy was made: their open draws, this one never lands after it.
       if (t !== turn || gone) return null;
+      // The engine runs two opens at once, and holds the bytes of whichever ends last: one is asked at a time, and bytes
+      // overtaken while they wait are never opened.
+      if (opening) await opening;
+      if (t !== turn || gone) return null;
       // The engine's worker takes the buffer it is given: a draw copy is handed over as it is, and the view's own
       // bytes (or any other view over their buffer, or a view into a larger buffer) are copied first, so they are
       // never taken from the session.
       const whole = drawn.buffer !== bytes.buffer && drawn.byteOffset === 0 && drawn.buffer instanceof ArrayBuffer && drawn.byteLength === drawn.buffer.byteLength;
       const copy = whole ? (drawn.buffer as ArrayBuffer) : drawn.slice().buffer;
-      const result = await e.open(copy, { name });
+      const asked = e.open(copy, { name });
+      const done = () => void (opening = null);
+      opening = asked.then(done, done);
+      const result = await asked;
       if (t !== turn || gone) return null;
       setInfo(result);
       setClient(e);
@@ -96,11 +107,17 @@ export function createEngineProjection(factory?: EngineWorkerFactory, draw?: Dra
     }
   };
 
+  const adopt = (bytes: Uint8Array): void => {
+    if (gone) return;
+    setOpened(bytes);
+    setVersion((v) => v + 1);
+  };
+
   onCleanup(() => {
     gone = true;
     engine?.destroy();
     engine = null;
   });
 
-  return { client, info, version, opened, error, open };
+  return { client, info, version, opened, error, open, adopt };
 }

@@ -5,9 +5,11 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
+import { zipOf } from "./docx-fixture.mjs";
 
 const [M] = await loadMany(["deliverables/office/sheetEditorModel"]);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1428,33 +1430,38 @@ test("#53387 Minor 1: A1's read landing with the tools away, B2 picked: a key ty
 // reads it again. `refreshSheet` and its listener are taken out of `SpreadsheetEditor.tsx` and compiled alone, so what
 // runs here is the editor's own code.
 
-const refillOf = await (async () => {
+/** The editor's own source from `from` to the first `end` after it. */
+const cut = (() => {
   const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
-  const cut = (from, end) => {
+  return (from, end = "\n  }\n") => {
     const a = src.indexOf(from);
     const b = src.indexOf(end, a);
     assert.ok(a >= 0 && b > a, `${from} is found in SpreadsheetEditor.tsx`);
     return src.slice(a, b + end.length);
   };
-  const ts = (await import("typescript")).default;
-  const js = ts.transpileModule(
-    `export function editor({ proj, active, rowsMost, setRows, sheetFilters, setSheetFilters, latest, ordered }) {
-      const untrack = (f) => f();
-      // A note's jump waiting for its row (#55923): not what is tested here.
-      const rowsDrawn = () => {};
-      // Nor the cell kept as it was drawn while it is typed in (inline-edit-no-jump.test.mjs).
-      const rowsLanded = () => {};
-      let listening = false;
-      ${cut("async function refreshSheet(", "\n  }\n")}
-      return () => {
-        const c = proj.client();
-        ${cut("if (c && !listening) {", "\n    }\n")}
-      };
-    }`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } },
-  ).outputText;
-  return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).editor;
 })();
+/** `editor`, as a module's TypeScript exports it. */
+async function editorOf(source) {
+  const ts = (await import("typescript")).default;
+  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).editor;
+}
+
+const refillOf = await editorOf(
+  `export function editor({ proj, active, rowsMost, setRows, sheetFilters, setSheetFilters, latest, ordered }) {
+    const untrack = (f) => f();
+    // A note's jump waiting for its row (#55923): not what is tested here.
+    const rowsDrawn = () => {};
+    // Nor the cell kept as it was drawn while it is typed in (inline-edit-no-jump.test.mjs).
+    const rowsLanded = () => {};
+    let listening = false;
+    ${cut("async function refreshSheet(", "\n  }\n")}
+    return () => {
+      const c = proj.client();
+      ${cut("if (c && !listening) {", "\n    }\n")}
+    };
+  }`,
+);
 
 describe("a sheet still being parsed when first read fills in as the engine reports progress", () => {
   const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -1917,7 +1924,9 @@ describe("#55923: a cell edited before its text is read", () => {
     assert.match(src, /void loadDraft\(range\.r0, range\.c0\);\s*scrollJumpTo\(range\.r0, range\.c0\);/);
     assert.doesNotMatch(src, /scrollToCell\((?:at\.r|range\.r0)/);
     // Every place that sets rows says so, with the sheet they are of.
-    assert.equal((src.match(/\bsetRows\(/g) ?? []).length, 2);
+    assert.equal((src.match(/\bsetRows\(/g) ?? []).length, 4);
+    // An edit's rows drawn alone, and the rows read again once edits rest.
+    assert.equal((src.match(/setRows\((?:got\.rows|next) as EngineRow\[\]\);\s*rowsDrawn\(index\);/g) ?? []).length, 2);
     assert.equal((src.match(/setRows\(block\.rows as unknown as EngineRow\[\]\);\s*rowsDrawn\(index\);/g) ?? []).length, 2);
     // Drawn, of its own sheet and still the active cell: forgotten first, then scrolled to.
     assert.match(src, /if \(untrack\(active\) !== due\.sheet \|\| a\?\.r !== due\.r \|\| a\.c !== due\.c\) return dropJumpScroll\(\);\s*const el = rowsOf === due\.sheet \? cellEl\(due\.r, due\.c\) : null;\s*if \(!el\) return;\s*dropJumpScroll\(\);\s*revealNow\(el, "nearest"\);/);
@@ -2027,4 +2036,689 @@ describe("#55923: a cell edited before its text is read", () => {
     assert.equal(ed.drawn.text, "West");
     ed.dispose();
   });
+});
+
+// ------------------------------------------------------------------------------- an edit drawn alone (`sheetDelta.ts`)
+//
+// The engines themselves, in Node: `crates/office` writing the file, IronCalc its results, and the drawing engine twice:
+// one held open and typed into (`patchSheet`), one opened afresh on the file each time, as every edit was drawn before.
+
+const OFFICE_DIR = resolve(HERE, "../src/deliverables/office");
+const [D, B, S, J, E, SM, OPS] = await loadMany([
+  "deliverables/office/sheetDelta",
+  "deliverables/office/ironcalcBridge",
+  "deliverables/office/editSession",
+  "deliverables/office/opJournal",
+  "deliverables/office/engineClient",
+  "deliverables/office/sheetModel",
+  "deliverables/office/officeOps",
+]);
+const wasm = await import(pathToFileURL(resolve(OFFICE_DIR, "wasm/pill_office_wasm.js")).href);
+wasm.initSync({ module: readFileSync(resolve(OFFICE_DIR, "wasm/pill_office_wasm_bg.wasm")) });
+const icDir = dirname(createRequire(import.meta.url).resolve("@ironcalc/wasm-xlsx/package.json"));
+const ironcalc = await import(pathToFileURL(resolve(icDir, "wasm.js")).href);
+ironcalc.initSync({ module: readFileSync(resolve(icDir, "wasm_bg.wasm")) });
+const { Engine } = await import("@p10node/office-engine/core");
+
+const sheetOf = (name) => ({ name });
+const typed = (cell, input, sheet = "Sheet1") => OPS.cellInputOps(sheet, cell, input);
+const applyOps = (bytes, ops) => wasm.apply_operations(bytes, JSON.stringify(ops));
+const officeEngine = {
+  inspectDocument: async (bytes) => wasm.inspect_document(bytes),
+  applyOperationsDetailed: async (bytes, batch) => ({ bytes: wasm.apply_operations(bytes, JSON.stringify(batch)) }),
+};
+const calcClient = () => {
+  const core = new B.CalcCore((b) => ironcalc.Model.fromXlsx(b, "Workbook", "en", "UTC", "en"));
+  return { recalc: async (req) => core.recalc(req), commit: (...a) => core.commit(...a), dispose: () => core.dispose() };
+};
+/** The engine itself as its worker answers; `sent`: every method that reached it, `say`: how an answer is handed over. */
+function workerOver(sent = [], say = (tell) => tell()) {
+  const worker = { onmessage: null, onerror: null, terminate() {} };
+  const tell = (data) => say(() => worker.onmessage?.({ data }), data);
+  const engine = new Engine((event, data) => queueMicrotask(() => tell({ event, data })));
+  worker.postMessage = ({ id, method, args }) => {
+    sent.push(method);
+    engine.call(method, args).then(
+      (result) => tell({ id, ok: true, result: structuredClone(result) }),
+      (e) => tell({ id, ok: false, error: e.message }),
+    );
+  };
+  return worker;
+}
+/** The engine's client over it. */
+const engineOver = (sent = []) => new E.OfficeEngineClient(() => workerOver(sent));
+/** A workbook opened, a sheet of it read and calculated: its rows, and the formats of its styles. */
+async function openedIn(cl, bytes, index = 0, to = 199) {
+  const done = new Promise((r) => {
+    const off = cl.on("xlsx:progress", (p) => p.sheet === index && p.done && (off(), r()));
+  });
+  const info = await cl.open(bytes.slice().buffer, { name: "a.xlsx" });
+  await cl.call("xlsx.load", index);
+  await done;
+  await cl.call("xlsx.stats", index, { r0: 0, c0: 0, r1: 0, c1: 0 });
+  return { rows: (await cl.call("xlsx.block", index, 0, to)).rows, formats: info.xlsx.formats };
+}
+async function sessionOn(bytes) {
+  const { session } = await S.OfficeEditSession.open(bytes, officeEngine, new J.OpJournal({ deliverableId: "", baseRevisionId: null, baseSha256: null }, null));
+  session.setPostApply(new B.IronCalcBridge(officeEngine, calcClient).postApply);
+  return session;
+}
+/** The grid as `drawDelta` keeps it: an edit typed into the engine where it can be, else the file opened again. */
+async function gridOn(session) {
+  const sent = [];
+  const cl = engineOver(sent);
+  const g = { cl, sent, at: null, rows: [], formats: [], alone: 0, whole: 0, refused: [] };
+  g.draw = async (view) => {
+    const d = view.delta;
+    const inputs = d && d.from === g.at && d.sheet === "Sheet1" ? D.deltaInputs(d, g.rows, g.formats, 199) : null;
+    const got = inputs && (await D.patchSheet(cl, 0, d, inputs, () => g.rows, g.formats, 199));
+    g.at = view.inspection.base_hash;
+    if (got) {
+      g.alone++;
+      g.rows = got.rows;
+      return true;
+    }
+    g.whole++;
+    // Typed in and found otherwise than the file has it (never sent at all: no delta, or no input).
+    if (inputs) g.refused.push(d);
+    Object.assign(g, await openedIn(cl, view.bytes));
+    return false;
+  };
+  await g.draw(session.view);
+  return g;
+}
+/** What is drawn, and what the engine answers of it, is what the file opened afresh gives. */
+async function sameAsOpened(g, view, said) {
+  const cl = engineOver();
+  const fresh = await openedIn(cl, view.bytes);
+  assert.deepEqual(g.rows, fresh.rows, `${said}: the rows drawn`);
+  const all = { r0: 0, c0: 0, r1: 60, c1: 12 };
+  assert.deepEqual(await g.cl.call("xlsx.stats", 0, all), await cl.call("xlsx.stats", 0, all), `${said}: the figures`);
+  for (const row of fresh.rows) for (const c of row.cells) assert.deepEqual(await g.cl.call("xlsx.cell", 0, row.r, c[0]), await cl.call("xlsx.cell", 0, row.r, c[0]), `${said}: the cell ${row.r}:${c[0]}`);
+  cl.destroy();
+}
+/** A budget with a currency, a percentage, a date, an accounting and a text column, totals and a second sheet. */
+function books() {
+  let b = wasm.create_blank("xlsx");
+  const ops = [typed("A1", "Item"), typed("B1", "Q1"), typed("C1", "Q2"), typed("D1", "Total"), typed("E1", "Share")].flat();
+  for (let r = 2; r <= 9; r++) ops.push(...typed(`A${r}`, `Line ${r}`), ...typed(`B${r}`, String(r * 100)), ...typed(`C${r}`, String(r * 10.5)), ...typed(`D${r}`, `=B${r}+C${r}`), ...typed(`E${r}`, `=D${r}/D10`));
+  ops.push(...typed("B10", "=SUM(B2:B9)"), ...typed("C10", "=SUM(C2:C9)"), ...typed("D10", "=SUM(D2:D9)"), ...typed("G2", "0.25"), ...typed("H2", "45000"), ...typed("I2", "12"), ...typed("J2", "12"));
+  b = applyOps(b, ops);
+  b = applyOps(b, [
+    { op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "D2:D10", format_code: "\"$\"#,##0.00" },
+    { op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "E2:E9", format_code: "0.0%" },
+    { op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "G2:G4", format_code: "0%" },
+    { op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "H2:H4", format_code: "yyyy-mm-dd" },
+    { op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "I2:I4", format_code: "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)" },
+    { op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "J2:J4", format_code: "@" },
+    { op: "xlsx_set_cell_style", sheet: sheetOf("Sheet1"), range: "A1:E1", style: { bold: true } },
+    { op: "xlsx_add_sheet", name: "Other" },
+  ]);
+  return b;
+}
+
+test("an edit drawn alone draws what the file opened again would: values, text, formulas and what they feed, clears", async () => {
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  const edit = async (cell, input, alone) => {
+    assert.equal((await session.stage({ label: "Edit", ops: typed(cell, input) })).ok, true, `${cell} ${input}`);
+    const did = await g.draw(session.view);
+    if (alone !== undefined) assert.equal(did, alone, `${cell} "${input}" ${alone ? "drawn alone" : "opened again"}`);
+    await sameAsOpened(g, session.view, `${cell} "${input}"`);
+  };
+  // The first settles the file's results (the engine opened it before it asked to be calculated, or as it was).
+  await edit("B2", "250");
+  await edit("B3", "1234.5", true);
+  await edit("A4", "Travel", true);
+  await edit("A5", "Line 5 (revised)", true);
+  await edit("C6", "", true);
+  await edit("F2", "Note", true);
+  await edit("F3", "=B3*2", true);
+  await edit("F4", "=ROUND(SUM(B2:B9)/3,2)", true);
+  await edit("F3", "7", true);
+  await edit("G2", "0.5", true);
+  await edit("H2", "45100", true);
+  await edit("I2", "1500", true);
+  await edit("I3", "none", true);
+  await edit("J2", "'007", true);
+  await edit("B4", "true", true);
+  // Results no cell shows in full, one typed where a format was waiting for it, TRUE and FALSE.
+  await edit("F10", "=B3/7", true);
+  await edit("F11", "=B3/90000000", true);
+  await edit("F12", "=B3*1000000000", true);
+  await edit("G4", "=C3/B3", true);
+  await edit("F13", "=B3>C3", true);
+  // Below zero the minus sign takes a digit's place: held by how it shows once B3 changes.
+  await edit("F14", "=B3/-7", true);
+  await edit("B3", "8.25", true);
+  // Read otherwise by the engine than the file holds it, or not told by its cells: opened again, the same all the same.
+  await edit("G2", "50", false);
+  await edit("J3", "12", false);
+  await edit("F5", "2026-01-15", false);
+  await edit("F6", "1,234", false);
+  await edit("F7", "50%", false);
+  await edit("F8", "+A1", false);
+  await edit("F9", "=B2:B4", false);
+  await edit("F9", "=Other!A1", false);
+  await edit("I4", "''note", false);
+  await edit("B5", "77", true);
+  assert.ok(g.alone >= 14, `${g.alone} drawn alone, ${g.whole} opened`);
+});
+
+test("an edit drawn alone opens nothing, reads only the rows it changed, and keeps every other row the object it was", async () => {
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  for (const [cell, input] of [["B2", "1"], ["B3", "2"]]) {
+    await session.stage({ label: "Edit", ops: typed(cell, input) });
+    await g.draw(session.view);
+  }
+  const was = g.rows;
+  const index = SM.cellIndex(was);
+  g.sent.length = 0;
+  await session.stage({ label: "Edit", ops: typed("A7", "Rent") });
+  assert.equal(await g.draw(session.view), true);
+  assert.deepEqual(g.sent, ["xlsx.set", "xlsx.block"]);
+  assert.deepEqual(g.rows.filter((x, i) => x !== was[i]).map((x) => x.r), [6]);
+  const now = SM.cellIndex(g.rows);
+  for (const [r, m] of index) assert.equal(now.get(r) === m, r !== 6, `row ${r}'s cells`);
+});
+
+test("Undo and Redo after edits drawn alone open the file again, and the next edit is drawn alone once more", async () => {
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  for (const [cell, input] of [["B2", "1"], ["B3", "2"], ["B4", "3"]]) {
+    await session.stage({ label: "Edit", ops: typed(cell, input) });
+    await g.draw(session.view);
+  }
+  for (const way of ["undo", "undo", "redo"]) {
+    await session[way]();
+    assert.equal(session.view.delta, undefined, `${way}: nothing said of cells alone`);
+    assert.equal(await g.draw(session.view), false);
+    await sameAsOpened(g, session.view, way);
+  }
+  await session.stage({ label: "Edit", ops: typed("B5", "9") });
+  assert.equal(await g.draw(session.view), true);
+  await sameAsOpened(g, session.view, "after Redo");
+  await session.discard();
+  assert.equal(session.view.delta, undefined);
+});
+
+test("Replace all and a sort (many cells, one step) are drawn alone when all are plain; a format, rows or a sheet never", async () => {
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  await session.stage({ label: "Edit", ops: typed("B2", "1") });
+  await g.draw(session.view);
+  await session.stage({ label: "Replace all", ops: [2, 3, 4, 5, 8].flatMap((r) => typed(`A${r}`, `Cost ${r}`)) });
+  assert.equal(await g.draw(session.view), true);
+  await sameAsOpened(g, session.view, "Replace all");
+  await session.stage({ label: "Sort", ops: [2, 3, 4, 5].flatMap((r) => [...typed(`B${r}`, String(900 - r)), ...typed(`C${r}`, String(r))]) });
+  assert.equal(await g.draw(session.view), true);
+  await sameAsOpened(g, session.view, "Sort");
+  for (const [said, ops] of [
+    ["a format", [{ op: "xlsx_set_number_format", sheet: sheetOf("Sheet1"), range: "B2", format_code: "0.00" }]],
+    ["a look and a value", [...typed("B3", "4"), { op: "xlsx_set_cell_style", sheet: sheetOf("Sheet1"), range: "B3", style: { bold: true } }]],
+    ["rows", [{ op: "xlsx_insert_rows", sheet: sheetOf("Sheet1"), row: 3, count: 1 }]],
+    ["two sheets", [...typed("A2", "x"), ...typed("A1", "y", "Other")]],
+    ["a new sheet", [{ op: "xlsx_add_sheet", name: "Third" }]],
+  ]) {
+    assert.equal((await session.stage({ label: said, ops })).ok, true, said);
+    assert.equal(session.view.delta, undefined, said);
+    assert.equal(await g.draw(session.view), false, said);
+    await sameAsOpened(g, session.view, said);
+  }
+});
+
+test("edits made one on another before any is drawn are each typed in, in order", async () => {
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  await session.stage({ label: "Edit", ops: typed("B2", "1") });
+  await g.draw(session.view);
+  const views = [];
+  for (const [cell, input] of [["B2", "10"], ["B2", "20"], ["B3", "=B2*2"], ["B2", "30"], ["A2", "last"]]) {
+    await session.stage({ label: "Edit", ops: typed(cell, input) });
+    views.push(session.view);
+  }
+  // All asked at once: each patch reads the rows as they are when it lands, never as they were when it was asked.
+  const got = views.map((v) => D.patchSheet(g.cl, 0, v.delta, D.deltaInputs(v.delta, g.rows, g.formats, 199), () => g.rows, g.formats, 199).then((x) => ((g.rows = x?.rows ?? g.rows), !!x)));
+  assert.deepEqual(await Promise.all(got), [true, true, true, true, true]);
+  await sameAsOpened(g, session.view, "five edits in flight");
+});
+
+test("a circular formula: opened again while it is there, drawn alone once it is gone", async () => {
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  const edit = async (cell, input) => {
+    await session.stage({ label: "Edit", ops: typed(cell, input) });
+    const alone = await g.draw(session.view);
+    await sameAsOpened(g, session.view, `${cell} "${input}"`);
+    return alone;
+  };
+  await edit("B2", "1");
+  assert.equal(await edit("F2", "=SUM(F1:F3)"), false);
+  assert.equal(await edit("A2", "Rent"), false);
+  await edit("F2", "3");
+  assert.equal(await edit("A2", "Travel"), true);
+});
+
+test("a run of random edits: the grid is the file's at every step", async () => {
+  let seed = 20261231;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8) % n;
+  const session = await sessionOn(books());
+  const g = await gridOn(session);
+  // The first edit writes results the file was made without: the engine had them already.
+  await session.stage({ label: "Edit", ops: typed("B2", "1") });
+  await g.draw(session.view);
+  g.refused.length = 0;
+  let opened = 0;
+  const inputs = [() => String(rnd(5000)), () => String(rnd(1000) / 100), () => `Word ${rnd(50)}`, () => "", () => `=B${2 + rnd(8)}+${rnd(9)}`, () => `=SUM(B${2 + rnd(3)}:C${6 + rnd(3)})`, () => `=IF(B${2 + rnd(8)}>300,"high","low")`, () => String(-rnd(300)), () => "TRUE", () => "x\ny", () => "3/4/2026"];
+  for (let i = 0; i < 80; i++) {
+    const cell = `${"ABCFGHIJ"[rnd(8)]}${2 + rnd(12)}`;
+    const input = inputs[rnd(inputs.length)]();
+    const r = await session.stage({ label: "Edit", ops: typed(cell, input) });
+    if (!r.ok) continue;
+    // Opened again only for what is never sent: a circular formula in the workbook, a text read as a date or of two lines,
+    // a number in a percentage or text cell.
+    if (!(await g.draw(session.view)) && session.view.calc?.whole !== false) {
+      opened++;
+      assert.ok(/[\n/]/.test(input) || /^[GJ]/.test(cell), `step ${i}: ${cell} "${input}" opened again`);
+    }
+    await sameAsOpened(g, session.view, `step ${i}: ${cell} "${input}"`);
+  }
+  assert.deepEqual(g.refused, [], "nothing typed in was found otherwise than the file has it");
+  assert.ok(g.alone >= 30 && opened > 0, `${g.alone} drawn alone, ${opened} opened for what was typed`);
+});
+
+test("what is read otherwise typed than kept, and formulas that may fill cells, are never typed into the engine", () => {
+  const text = (value) => ({ r: 0, c: 0, value: { type: "text", value } });
+  const num = (value) => ({ r: 0, c: 0, value: { type: "number", value } });
+  for (const v of ["1,234", "$50", "50 ₫", "12%", "2024-01-15", "15/01/2024 10:30", "2024-01-15T10:00", "1e5", "+A1", "-A1", "@SUM(A1)", "=1", "#N/A", "TRUE", " false ", "a\nb", "", "  ", "'quoted", "'"]) assert.equal(D.engineInput(text(v), ""), null, JSON.stringify(v));
+  for (const v of ["Rent", "Line 5", "5 apples", "Q1 2026", "a = b", "it's"]) assert.equal(D.engineInput(text(v), ""), v);
+  assert.equal(D.engineInput(text("007"), "@"), "007");
+  // An apostrophe in front, in any format: text's own, or one that words it its own way.
+  for (const format of ["@", "_(@_)", "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)"]) {
+    assert.equal(D.engineInput(text("'note"), format), null, format);
+    assert.equal(D.engineInput(text("note"), format), "note", format);
+  }
+  assert.equal(D.engineInput(num(50), "0%"), null);
+  assert.equal(D.engineInput(num(0.5), "0%"), "0.5");
+  assert.equal(D.engineInput(num(5), "@"), null);
+  assert.equal(D.engineInput(num(12345678901234567000), ""), null);
+  assert.equal(D.engineInput({ r: 0, c: 0, formula: "A1" }, "@"), null);
+  for (const f of ["A1", "$B$2*-3", "SUM(A1:A3,C1:C3)", "IF(A1>=2,\"a:b\",LOWER(B1))&\"x\"", "(A1+B1)/2%", "sum(a1:a3)", "ROUND(SUM(A1:B2)/3,2)"]) assert.equal(D.plainFormula(f), true, f);
+  for (const f of ["A1:A3", "A1:A3*2", "SUM(A1:A3*2)", "SUM((A1:A3))", "ROUND(A1:A3,2)", "Rate*2", "Other!A1", "'My sheet'!A1", "{1,2}", "Sales[Q1]", "A1#", "SUM(A1:A3", "A1 A2", "1+", "NOW()", "SEQUENCE(3)", "SUMIF(A1:A3,B1:B3)", "SUM(A:A)", "LOG10(5)", "A1,B1", ""]) assert.equal(D.plainFormula(f), false, f);
+});
+
+test("a result kept back, one on another sheet and a workbook just asked to calculate say nothing of cells alone", async () => {
+  const wb = (flag, formulas = 1) => ({ base_hash: "h", kind: "xlsx", capabilities: { features: [] }, workbook: { sheets: [], full_calc_on_load: flag, total_formula_count: formulas } });
+  const view = (flag, calc, formulas) => ({ bytes: new Uint8Array(), inspection: wb(flag, formulas), calc });
+  const ops = typed("A1", "5");
+  const ok = { entries: [{ sheet: "Sheet1", cell: "B1", value: { type: "number", value: 5 } }], whole: true };
+  assert.deepEqual(D.deltaOf(view(true), view(true, ok), ops)?.results, [{ r: 0, c: 1, value: { type: "number", value: 5 } }]);
+  assert.equal(D.deltaOf(view(true), view(true, { ...ok, whole: false }), ops), null, "kept back");
+  assert.equal(D.deltaOf(view(true), view(true), ops), null, "no results known");
+  assert.equal(D.deltaOf(view(false), view(true, ok), ops), null, "just asked to calculate");
+  assert.equal(D.deltaOf(view(true), view(true, { entries: [{ ...ok.entries[0], sheet: "Other" }], whole: true }), ops), null, "another sheet's");
+  assert.equal(D.deltaOf(view(true), view(true, { entries: [{ ...ok.entries[0], value: { type: "error", value: "#SPILL!" } }], whole: true }), ops), null, "a spill");
+  assert.ok(D.deltaOf(view(false, undefined, 0), view(false, undefined, 0), ops), "no formula at all");
+  const arrays = { ...view(true, ok), inspection: { ...wb(true), capabilities: { features: [{ feature: "array_formulas" }] } } };
+  assert.equal(D.deltaOf(arrays, arrays, ops), null, "array formulas");
+  // The bridge says so itself: an Excel-only formula keeps the file's result.
+  let b = applyOps(wasm.create_blank("xlsx"), [...typed("A1", "1"), { op: "xlsx_set_cell_formula", sheet: sheetOf("Sheet1"), cell: "B1", formula: "_xlfn.FOOBAR(A1)", cached_value: { type: "number", value: 7 } }]);
+  const session = await sessionOn(b);
+  await session.stage({ label: "Edit", ops: typed("A1", "2") });
+  await session.stage({ label: "Edit", ops: typed("A1", "3") });
+  assert.equal(session.view.calc?.whole, false);
+  assert.equal(session.view.delta, undefined);
+});
+
+test("a read asked while an edit is typed into the engine waits for it, in the order asked; a failed edit lets them go", async () => {
+  const sent = [];
+  const worker = { onmessage: null, onerror: null, terminate() {}, postMessage: (m) => sent.push(m) };
+  const cl = new E.OfficeEngineClient(() => worker);
+  const answer = (method, ok = true) => {
+    const m = sent.find((x) => x.method === method && !x.done);
+    m.done = true;
+    worker.onmessage({ data: { id: m.id, ok, result: {}, error: "no" } });
+    return new Promise((r) => setTimeout(r));
+  };
+  const said = () => sent.map((m) => m.method).join(" ");
+  const ask = (...a) => void cl.call(...a).catch(() => undefined);
+  ask("xlsx.cell", 0, 0, 0);
+  const first = cl.call("xlsx.set", 0, []);
+  ask("xlsx.cell", 0, 0, 0);
+  const second = cl.call("xlsx.set", 0, []);
+  ask("xlsx.stats", 0, {});
+  void cl.open(new ArrayBuffer(1)).catch(() => undefined);
+  assert.equal(said(), "xlsx.cell xlsx.set");
+  await answer("xlsx.set");
+  await first;
+  assert.equal(said(), "xlsx.cell xlsx.set xlsx.cell xlsx.set");
+  const failed = assert.rejects(second);
+  await answer("xlsx.set", false);
+  await failed;
+  assert.equal(said(), "xlsx.cell xlsx.set xlsx.cell xlsx.set xlsx.stats open");
+  ask("xlsx.find", 0, "x");
+  assert.equal(sent.at(-1).method, "xlsx.find", "nothing under way: sent at once");
+  cl.destroy();
+});
+
+test("the engine refusing an edit, or holding something else than the file, gives nothing to draw", async () => {
+  const rows = [{ r: 0, cells: [[0, "1", 0, 1], [1, "2", 0, 1]] }];
+  const delta = { from: "h", sheet: "Sheet1", cells: [{ r: 0, c: 0, value: { type: "number", value: 5 } }], results: [{ r: 0, c: 1, value: { type: "number", value: 6 } }] };
+  const run = (set, block) => D.patchSheet({ call: async (m) => (m === "xlsx.set" ? set() : { rows: block, complete: true }) }, 0, delta, [{ r: 0, c: 0, input: "5" }], () => rows, ["General"], 199);
+  const good = [{ r: 0, cells: [[0, "5", 0, 1], [1, "6", 0, 1]] }];
+  assert.deepEqual((await run(() => ({}), good))?.rows, good);
+  assert.equal(await run(() => Promise.reject(new Error("protected")), good), null, "refused");
+  assert.equal(await run(() => ({ styles: [{}] }), good), null, "a format of its own");
+  assert.equal(await run(() => ({}), [{ r: 0, cells: [[0, "5", 0, 0], [1, "6", 0, 1]] }]), null, "held as text");
+  assert.equal(await run(() => ({}), [{ r: 0, cells: [[0, "5", 3, 1], [1, "6", 0, 1]] }]), null, "another look");
+  assert.equal(await run(() => ({}), [{ r: 0, cells: [[0, "5", 0, 1], [1, "2", 0, 1]] }]), null, "a result it did not calculate");
+  // In a format, by its own value: one rounded to what it said before is drawn, one the engine holds otherwise never.
+  const share = [{ r: 0, cells: [[0, "1", 0, 1], [1, "20%", 1, 1]] }];
+  const now = [{ r: 0, cells: [[0, "5", 0, 1], [1, "20%", 1, 1]] }];
+  const d = { ...delta, results: [{ r: 0, c: 1, value: { type: "number", value: 0.2011 } }] };
+  const held = (value) => D.patchSheet({ call: async (m) => (m === "xlsx.set" ? {} : m === "xlsx.cell" ? { value } : { rows: now, complete: true }) }, 0, d, [{ r: 0, c: 0, input: "5" }], () => share, ["General", "0%"], 199);
+  assert.deepEqual((await held("0.2011"))?.rows, now);
+  assert.equal(await held("0.1999"), null);
+  assert.equal(await held(""), null);
+});
+
+/**
+ * `patchSheet` over an engine that answers a row `now` (`[text, style, kind]` a cell) where `was` was drawn, and `held` of
+ * the cells asked for: whether the edit is drawn. Styles: 0 no format, 1 a percentage.
+ */
+async function drawnAlone({ cells = [], results = [], was, now, held = {} }) {
+  const row = (cs) => [{ r: 0, cells: cs.flatMap((c, i) => (c ? [[i, ...c]] : [])) }];
+  const delta = { from: "h", sheet: "Sheet1", cells, results };
+  const formats = ["General", "0%"];
+  const inputs = cells.map((c) => ({ r: c.r, c: c.c, input: D.engineInput(c, "") }));
+  const engine = { call: async (m, _sheet, _r, c) => (m === "xlsx.set" ? {} : m === "xlsx.cell" ? { value: held[c] ?? "" } : { rows: row(now), complete: true }) };
+  return (await D.patchSheet(engine, 0, delta, inputs, () => row(was), formats, 199)) !== null;
+}
+
+test("TRUE and FALSE are held against what the engine draws: an error and the other one are of the same kind", async () => {
+  for (const value of [true, false]) {
+    const cell = { r: 0, c: 0, value: { type: "bool", value } };
+    const [right, other] = value ? ["TRUE", "FALSE"] : ["FALSE", "TRUE"];
+    for (const [text, drawn] of [[right, true], [other, false], ["#N/A", false], ["#VALUE!", false]]) {
+      assert.equal(await drawnAlone({ cells: [cell], was: [["1", 0, 1]], now: [[text, 0, 2]] }), drawn, `${right} typed, ${text} drawn`);
+      assert.equal(await drawnAlone({ results: [cell], was: [["1", 0, 1]], now: [[text, 0, 2]] }), drawn, `${right} calculated, ${text} drawn`);
+      assert.equal(await drawnAlone({ cells: [{ r: 0, c: 0, formula: "B1>1" }], results: [cell], was: [], now: [[text, 0, 2]] }), drawn, `${right} of a formula typed, ${text} drawn`);
+    }
+  }
+});
+
+test("a number calculated in a cell of no format is held against how it shows, rounded as the engine rounds it", async () => {
+  for (const [value, text, drawn] of [
+    [6, "6", true], [6, "7", false], [6, "", false], [-2.5, "-2.5", true], [-2.5, "2.5", false],
+    [1 / 3, "0.333333333", true], [1 / 3, "0.333333334", false], [0.0123456789012, "0.012345679", true], [1234567.891234, "1234567.891", true], [1234567.891234, "1234567.9", false],
+    [1.23456789e-7, "1.23457E-07", true], [1.23456789e-7, "1.23467E-07", false], [123456789012345, "1.23457E+14", true], [123456789012345, "1.23458E+14", false], [1.23456789e120, "1.2346E+120", true],
+    [-1 / 3, "-0.33333333", true], [-1 / 3, "-0.33333334", false], [-4 / 3, "-1.33333333", true], [-4 / 3, "-1.33333334", false],
+    [-27888073000, "-2.7888E+10", true], [-27888073000, "-2.7889E+10", false],
+    [3e-10, "0", false], [0, "0", true],
+  ]) {
+    const result = { r: 0, c: 0, value: { type: "number", value } };
+    assert.equal(await drawnAlone({ results: [result], was: [["1", 0, 1]], now: [[text, 0, 1]] }), drawn, `${value} calculated, "${text}" drawn`);
+    // Typed just now, drawn already or not: its own number is asked for where no cell was drawn.
+    const typedIn = { cells: [{ r: 0, c: 0, formula: "B1/3" }], results: [result], now: [[text, 0, 1]] };
+    assert.equal(await drawnAlone({ ...typedIn, was: [["1", 0, 1]] }), drawn, `${value} of a formula typed, "${text}" drawn`);
+  }
+});
+
+test("a formula typed into a cell of a format not drawn yet is held against its own number", async () => {
+  const edit = { cells: [{ r: 0, c: 1, formula: "A1/3" }], results: [{ r: 0, c: 1, value: { type: "number", value: 0.2011 } }], was: [["1", 0, 1]], now: [["1", 0, 1], ["20%", 1, 1]] };
+  assert.equal(await drawnAlone({ ...edit, held: { 1: "0.2011" } }), true);
+  assert.equal(await drawnAlone({ ...edit, held: { 1: "0.1999" } }), false);
+  assert.equal(await drawnAlone(edit), false, "nothing held");
+  // One in no format when it was asked, and in one now, so never asked for: not taken on trust.
+  const fed = { ...edit, cells: [{ r: 0, c: 0, value: { type: "number", value: 1 } }], held: { 1: "0.2011" } };
+  assert.equal(await drawnAlone({ ...fed, was: [["2", 0, 1], ["0.4", 1, 1]] }), true);
+  assert.equal(await drawnAlone({ ...fed, was: [["2", 0, 1], ["0.4", 0, 1]] }), false);
+});
+
+test("more results in a format than are asked for: the workbook is opened again, nothing typed in", async () => {
+  const sheet = (n) => {
+    const rows = (say) => Array.from({ length: n + 1 }, (_, r) => ({ r, cells: [[0, r ? say : "1", r ? 1 : 0, 1]] }));
+    const results = Array.from({ length: n }, (_, i) => ({ r: i + 1, c: 0, value: { type: "number", value: 0.5 } }));
+    return { delta: { from: "h", sheet: "Sheet1", cells: [{ r: 0, c: 0, value: { type: "number", value: 1 } }], results }, was: rows("10%"), now: rows("50%") };
+  };
+  const formats = ["General", "0%"];
+  const input = [{ r: 0, c: 0, input: "1" }];
+  for (const [n, alone] of [[D.DELTA_MOST_ASKED, true], [D.DELTA_MOST_ASKED + 1, false]]) {
+    const { delta, was, now } = sheet(n);
+    assert.deepEqual(D.deltaInputs(delta, was, formats, 999), alone ? input : null, `${n} results`);
+    let asked = 0;
+    const engine = { call: async (m) => (m === "xlsx.set" ? {} : m === "xlsx.cell" ? (asked++, { value: "0.5" }) : { rows: now, complete: true }) };
+    const got = await D.patchSheet(engine, 0, delta, input, () => was, formats, 999);
+    assert.equal(got !== null, alone, `${n} results, typed in all the same: those past the most are not taken on trust`);
+    assert.equal(asked, D.DELTA_MOST_ASKED);
+  }
+  // Those in no format are told by how they show, however many.
+  const { delta, was } = sheet(D.DELTA_MOST_ASKED + 1);
+  assert.deepEqual(D.deltaInputs(delta, was, ["General", "General"], 999), input);
+});
+
+// The editor's own drawing (`draw`, `drawView`, `drawDelta` and what they set), taken out of `SpreadsheetEditor.tsx` and
+// compiled alone, over the engine and its projection: what an edit made while another is on its way leaves drawn.
+
+const [P] = await loadMany(["deliverables/office/engineProjection"], {
+  "solid-js": "const createSignal = (v) => [() => v, (n) => (v = typeof n === 'function' ? n(v) : n)], onCleanup = () => {};",
+});
+const drawingOf = await editorOf(
+  `export function editor({ proj, wantsProjection, deltaInputs, patchSheet, mergeRows, ordered, viewNow }) {
+    const untrack = (f) => f();
+    const signal = (v) => [() => v, (n) => (v = typeof n === "function" ? n(v) : n)];
+    const nothing = () => {};
+    const props = { compact: false, deliverable: { name: "a.xlsx" }, api: { canEdit: () => true } };
+    const bridge = { warm: nothing };
+    const [phase, setPhase] = signal("opening"), [sheets, setSheets] = signal([]), [activeName, setActiveName] = signal(null), [active, setActive] = signal(0);
+    const [rows, setRows] = signal([]), [rowsMost] = signal(200), [formats, setFormats] = signal([]), [viewFilter, setViewFilter] = signal([]);
+    const [sheetFilters, setSheetFilters] = signal(new Map());
+    const setStyles = nothing, setBaseFont = nothing, setAllNames = nothing, setFound = nothing, setScan = nothing, setRule = nothing, setStats = nothing;
+    // No cell is picked: nothing follows a redraw but the rows.
+    const sel = () => null, activeAt = () => null, setSel = nothing, hasListRules = () => false, scanFilter = nothing, loadStats = nothing, loadList = nothing, loadDraft = nothing;
+    const cd = { open: null, heldKnown: true, text: "", held: "", barDone: nothing, leave: nothing }, drawDraft = nothing, dropJumpScroll = nothing, sheetOutline = () => [];
+    const latest = { sheet: 0, view: 0 }, SETTLE_AFTER = 600;
+    let listening = false, firstOpen = true, finding = false, shiftFrom = null, opening = null, rowsOf = -1, openedView = null, gone = nothing;
+    const onCleanup = (f) => (gone = f), rowsDrawn = (index) => void (rowsOf = index), letKeptGo = nothing;
+    const fail = (e) => { throw e; };
+    ${cut("const sheet = () =>", ";\n")}
+    ${cut("let rowsFrom: Uint8Array | null = null;", "\n")}
+    ${["async function loadSheet(", "async function refreshSheet(", "async function drawView(", "function drawDelta(", "function followDelta(", "async function settleRows(", "function viewOpened(", "function rowsLanded("].map((f) => cut(f)).join("\n")}
+    ${cut("let engineAt: string | null = null;", "\n    return true;\n  }\n")}
+    return {
+      rows,
+      /** The rows drawn are all of their workbook's. */
+      whole: () => rowsFrom !== null,
+      dispose: () => gone(),
+      /** What the view's effect does. */
+      show(view) {
+        ${cut("const turn = ++latest.view;", ".catch(fail);").replace("void (drawDelta", "return (drawDelta")}
+      },
+    };
+  }`,
+);
+
+/** The editor drawing a session's views; `hold()`: the engine's answers wait, in order, until `release()`. */
+async function drawingOn(session) {
+  const sent = [];
+  let held = null;
+  const proj = P.createEngineProjection(() => workerOver(sent, (tell, data) => (held ? void held.push({ tell, data }) : tell())));
+  const ed = drawingOf({ proj, wantsProjection: B.wantsProjection, deltaInputs: D.deltaInputs, patchSheet: D.patchSheet, mergeRows: D.mergeRows, ordered: M.ordered, viewNow: () => session.view });
+  const tick = () => new Promise((r) => setTimeout(r));
+  const shown = [];
+  const g = {
+    sent,
+    hold: () => void (held = []),
+    /** The engine has done what it was asked: its answer is among those held. */
+    async answered() {
+      const has = () => held.some((x) => x.data.ok);
+      for (let i = 0; i < 500 && !has(); i++) await tick();
+      assert.ok(has(), "the engine has answered");
+    },
+    async release() {
+      for (let next; (next = held.shift()); await tick()) next.tell();
+      held = null;
+    },
+    async edit(ops) {
+      const r = await session.stage({ label: "Edit", ops });
+      assert.equal(r.ok, true, r.message);
+      shown.push(ed.show(session.view));
+    },
+    /** Every view asked to be drawn is, its rows all in. */
+    async drawn() {
+      await Promise.all(shown.splice(0));
+      for (let i = 0; i < 500 && !ed.whole(); i++) await tick();
+      assert.ok(ed.whole(), "the rows drawn are all in");
+    },
+    text: (r, c) => ed.rows().find((x) => x.r === r)?.cells.find((x) => x[0] === c)?.[1],
+    /** Each row's texts, by its number in the grid. */
+    words: () => ed.rows().filter((x) => x.cells.some((c) => c[1] !== "")).map((x) => `${x.r + 1}:${x.cells.map((c) => c[1]).filter(Boolean).join(",")}`).join(" "),
+    async sameAsFile(said) {
+      const cl = engineOver();
+      assert.deepEqual(ed.rows(), (await openedIn(cl, session.view.bytes)).rows, said);
+      cl.destroy();
+    },
+    dispose: () => ed.dispose(),
+  };
+  shown.push(ed.show(session.view));
+  await g.drawn();
+  return g;
+}
+const list = () => applyOps(wasm.create_blank("xlsx"), [...typed("A1", "Item"), ...typed("A2", "Rent"), ...typed("A3", "Food")]);
+
+describe("an edit made while the workbook is being opened for the one before it", () => {
+  const rowIn = [{ op: "xlsx_insert_rows", sheet: sheetOf("Sheet1"), row: 2, count: 1 }];
+  for (const [said, first, cell, words] of [
+    ["a row inserted", rowIn, "B6", "1:Item 3:Rent 4:Food 6:5"],
+    ["a date typed", typed("A3", "2026-01-15"), "B5", "1:Item 2:Rent 3:2026-01-15 5:5"],
+  ]) {
+    for (const opened of [true, false]) {
+      test(`${said}, ${opened ? "opened by the engine, its answer on its way" : "not opened yet"}: both are drawn, and so is an edit drawn alone after them`, async () => {
+        const g = await drawingOn(await sessionOn(list()));
+        g.sent.length = 0;
+        g.hold();
+        await g.edit(first);
+        if (opened) await g.answered();
+        assert.deepEqual(g.sent, ["open"], "the first is opened whole");
+        await g.edit(typed(cell, "5"));
+        await g.release();
+        await g.drawn();
+        assert.equal(g.words(), words);
+        await g.sameAsFile("both edits");
+        g.sent.length = 0;
+        await g.edit(typed("B1", "Cost"));
+        await g.drawn();
+        assert.deepEqual(g.sent, ["xlsx.set", "xlsx.block"], "the next is drawn alone");
+        assert.equal(g.words(), words.replace("1:Item", "1:Item,Cost"));
+        await g.sameAsFile("the edit after them");
+        g.dispose();
+      });
+    }
+  }
+
+  test("a third edit made before either is drawn", async () => {
+    const g = await drawingOn(await sessionOn(list()));
+    g.sent.length = 0;
+    g.hold();
+    await g.edit(typed("A3", "2026-01-15"));
+    await g.answered();
+    await g.edit(typed("B5", "5"));
+    await g.edit(typed("B1", "Cost"));
+    await g.release();
+    await g.drawn();
+    assert.equal(g.words(), "1:Item,Cost 2:Rent 3:2026-01-15 5:5");
+    assert.equal(g.sent.filter((m) => m === "open").length, 2, "the second, overtaken as it waited, is never opened");
+    await g.sameAsFile("three edits");
+    g.dispose();
+  });
+});
+
+test("one open is asked of the engine at a time: bytes overtaken as they wait are never opened, a failed one lets the next go", async () => {
+  const sent = [];
+  const worker = { onmessage: null, onerror: null, terminate() {}, postMessage: (m) => sent.push(m) };
+  const proj = P.createEngineProjection(() => worker);
+  const answer = (i, ok = true) => worker.onmessage({ data: { id: sent[i].id, ok, result: { n: i }, error: "no" } });
+  const tick = () => new Promise((r) => setTimeout(r));
+  const bytes = [1, 2, 3, 4].map((n) => new Uint8Array([n]));
+  const held = () => sent.map((m) => new Uint8Array(m.args[0])[0]);
+  const [a, b, c] = bytes.slice(0, 3).map((x) => proj.open(x, "a.xlsx"));
+  await tick();
+  assert.deepEqual(held(), [1]);
+  answer(0);
+  assert.deepEqual([await a, await b], [null, null]);
+  await tick();
+  assert.deepEqual(held(), [1, 3]);
+  const d = proj.open(bytes[3], "a.xlsx");
+  answer(1, false);
+  assert.equal(await c, null);
+  await tick();
+  assert.deepEqual(held(), [1, 3, 4]);
+  answer(2);
+  assert.deepEqual(await d, { n: 2 });
+  assert.equal(proj.opened(), bytes[3]);
+  assert.equal(proj.error(), null);
+});
+
+/** "Item" and "Rent" down column A, and column C formatted 0% whole: no cell of it is in the file. */
+const percentColumn = () => {
+  const [main, rel, pkg] = ["spreadsheetml/2006/main", "officeDocument/2006/relationships", "package/2006"].map((x) => `http://schemas.openxmlformats.org/${x}`);
+  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+  const text = (cell, words) => `<c r="${cell}" t="inlineStr"><is><t>${words}</t></is></c>`;
+  return zipOf({
+    "[Content_Types].xml": `<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/></Types>`,
+    "_rels/.rels": `<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    "xl/workbook.xml": `<workbook xmlns="${main}" xmlns:r="${rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
+    "xl/styles.xml": `<styleSheet xmlns="${main}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`,
+    "xl/worksheets/sheet1.xml": `<worksheet xmlns="${main}"><cols><col min="3" max="3" width="12" style="1" customWidth="1"/></cols><sheetData><row r="1">${text("A1", "Item")}</row><row r="2">${text("A2", "Rent")}</row></sheetData></worksheet>`,
+  });
+};
+
+for (const first of ["n/a", "0"]) {
+  test(`"${first}", then 50, typed into an empty cell of a percentage column before the first is drawn: 5000%, as the file has it`, async () => {
+    const g = await drawingOn(await sessionOn(percentColumn()));
+    assert.equal(g.text(1, 2), undefined, "C2 is not there yet");
+    g.sent.length = 0;
+    g.hold();
+    await g.edit(typed("C2", first));
+    await g.edit(typed("C2", "50"));
+    await g.release();
+    await g.drawn();
+    assert.equal(g.sent.filter((m) => m === "xlsx.set").length, 2, "both were typed in");
+    assert.equal(g.text(1, 2), "5000%");
+    await g.sameAsFile("the cell typed twice");
+    g.dispose();
+  });
+}
+
+test("an edit made while the rows are read again after the last: that read is dropped, and they are read after it", async () => {
+  const session = await sessionOn(books());
+  // The first settles the file's results, so the next are drawn alone.
+  for (const input of ["1", "2"]) assert.equal((await session.stage({ label: "Edit", ops: typed("B2", input) })).ok, true);
+  const g = await drawingOn(session);
+  const settled = () => new Promise((r) => setTimeout(r, 700));
+  await g.edit(typed("B2", "3"));
+  await g.drawn();
+  g.sent.length = 0;
+  g.hold();
+  await settled();
+  assert.deepEqual(g.sent, ["xlsx.block"], "the rows are read again");
+  // No formula runs for this one: nothing but the edit before it asks for the rows.
+  await g.edit(typed("A2", "Travel"));
+  await g.release();
+  await g.drawn();
+  await settled();
+  assert.deepEqual(g.sent, ["xlsx.block", "xlsx.set", "xlsx.block", "xlsx.block"], "the edit, its row, then every row once more");
+  await g.sameAsFile("both edits");
+  await settled();
+  assert.equal(g.sent.length, 4, "read once");
+  g.dispose();
+});
+
+test("an edit whose change can't be told is made all the same, and drawn whole", async () => {
+  const { session } = await S.OfficeEditSession.open(list(), { ...officeEngine, applyOperationsDetailed: async (bytes) => ({ bytes }) }, new J.OpJournal({ deliverableId: "", baseRevisionId: null, baseSha256: null }, null));
+  assert.equal((await session.stage({ label: "Edit", ops: [{ op: "xlsx_clear_cell", cell: "A1" }] })).ok, true);
+  assert.equal(session.state.staged, 1);
+  assert.equal(session.view.delta, undefined);
 });

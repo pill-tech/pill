@@ -180,12 +180,18 @@ export function gridExtent(rows: readonly EngineRow[], rowsMost: number, fit?: {
   };
 }
 
-/** Cells by row then column, for drawing. */
-export function cellIndex(rows: readonly EngineRow[]): Map<number, Map<number, EngineCell>> {
-  const out = new Map<number, Map<number, EngineCell>>();
+/** Each row's cells by column, made once a row: a row never changes, an edit gives another in its place (`mergeRows`). */
+const byColumn = new WeakMap<EngineRow, Map<number, EngineCell>>();
+
+/** Cells by row then column, for drawing: a row that is the same object has the same cells' map. */
+export function cellIndex(rows: readonly EngineRow[]): Map<number, ReadonlyMap<number, EngineCell>> {
+  const out = new Map<number, ReadonlyMap<number, EngineCell>>();
   for (const row of rows) {
-    const m = new Map<number, EngineCell>();
-    for (const c of row.cells) m.set(c[0], c);
+    let m = byColumn.get(row);
+    if (!m) {
+      m = new Map(row.cells.map((c) => [c[0], c]));
+      byColumn.set(row, m);
+    }
     out.set(row.r, m);
   }
   return out;

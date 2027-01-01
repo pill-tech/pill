@@ -32,6 +32,8 @@ export class OfficeEngineClient {
   private seq = 0;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private listeners = new Map<keyof Events, Set<(d: unknown) => void>>();
+  /** An edit the worker has not answered yet, settled either way as it does. */
+  private writing: Promise<void> | null = null;
   info: OpenResult | null = null;
 
   constructor(factory: EngineWorkerFactory = moduleWorker) {
@@ -50,7 +52,26 @@ export class OfficeEngineClient {
     return this.info;
   }
 
+  /**
+   * One call to the engine. The worker answers a read while an edit before it still waits for the workbook's other sheets,
+   * with the cells as they were: so what is asked after an `xlsx.set` is sent once that is answered, in the order asked.
+   */
   call<M extends keyof Methods>(method: M, ...args: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {
+    const run = this.writing ? this.writing.then(() => this.send(method, ...args)) : this.send(method, ...args);
+    if (method === "xlsx.set") {
+      const done: Promise<void> = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      this.writing = done;
+      void done.then(() => {
+        if (this.writing === done) this.writing = null;
+      });
+    }
+    return run;
+  }
+
+  private send<M extends keyof Methods>(method: M, ...args: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {
     const worker = this.worker;
     if (!worker) return Promise.reject(new Error("Document closed"));
     const id = ++this.seq;
