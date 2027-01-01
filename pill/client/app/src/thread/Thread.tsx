@@ -251,7 +251,7 @@ import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
 import { Inline, titled } from "../md/inline";
 import { Words } from "../md/Words";
-import { markFile } from "../files/explorer";
+import { markFile, pairedMachine } from "../files/explorer";
 import { FILE_HASH, filesPlaceAt, filesPlaceOf, openKeptFile, openThreadFile, parseFileHash, threadNode } from "../files/threadFile";
 import type { ActionDetail, Block, HandoffTurn, SubagentRun, SubagentTraceItem, TraceRow, Turn, WorkItem } from "./blocks";
 import { HandoffSeam } from "./HandoffSeam";
@@ -6978,11 +6978,17 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
            */
           let was: Beside | null = null;
           const b = (): Beside => (was = beside() ?? was)!;
+          const machines = useRowsLoaded("node", () => ({ kind: "node" }));
           /**
            * A machine's file's address in Files: none while its path is the thread's own (`out/index.html`) and the
-           * thread's folder is not known here (its node chose one). Files can't read such a path; the thread can.
+           * thread's folder is not known here (its node chose one). Files can't read such a path; the thread can. None
+           * either where its machine is no paired one (`pairedMachine`): a thread's cloud sandbox's link, so a file there
+           * is never offered Files (Open in Files, Expanded at its Files address) or a pin to the sidebar.
            */
-          const nodeFilesAt = (t: DeliverableTarget) => (t.kind === "node" ? filesPlaceAt(props.id, t.path, t.node) : null);
+          const nodeFilesAt = (t: DeliverableTarget) => {
+            const at = t.kind === "node" ? filesPlaceAt(props.id, t.path, t.node) : null;
+            return at && pairedMachine(at.node, machines.rows(), machines.loaded()) ? at : null;
+          };
           /** Goes to that address. It is a file, shown here already: Files opens it in its reader, no folder read first. */
           const toFiles = (at: { node: string; path: string }, view?: "expanded" | "compare") => {
             markFile(at.node, at.path);

@@ -774,6 +774,17 @@ const MANAGER = "files.reveal.manager";
 export const revealWhere = (label: string): string => [FINDER, EXPLORER, MANAGER].map((key) => tr(key as typeof FINDER)).find((where) => label === tr("files.reveal.show", { where })) ?? label.replace(/^Show in /, "");
 
 /**
+ * Whether a file's machine is one of the workspace's paired machines (`nodes`: their rows; `loaded`: the list has come):
+ * a thread's cloud sandbox's link (come and gone with its job, as the hub names the machine a piece was read on) is
+ * none, so what works only on a paired machine (Open in Files, Expanded at its Files address, Pin to sidebar) is not
+ * offered for a file there. Before the list has come every machine named is taken for one, so nothing flickers away.
+ */
+export function pairedMachine(node: string | null | undefined, nodes: ReadonlyArray<{ id?: unknown } | null | undefined>, loaded: boolean): boolean {
+  if (!node) return false;
+  return !loaded || nodes.some((n) => n?.id === node);
+}
+
+/**
  * Whether a file or folder can be shown in its machine's file manager (`files.reveal`): only on a machine that is
  * online and says `can_reveal` in `files.volumes` (one with a desktop; never a headless server or a cloud sandbox),
  * and only for a path on it, never a file the hub keeps (`att_…`), which lives in the hub's uploads, not a folder of

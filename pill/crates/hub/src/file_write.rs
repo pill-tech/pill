@@ -1404,6 +1404,8 @@ pub fn is_agent_write_tool(tool: &str) -> bool {
 
 /// What a thread in a contact's conversation is told.
 const CONTACT_WRITES_NOTHING: &str = "this conversation can't change files on the owner's machines";
+/// What a thread in a cloud sandbox is told where its change would land there.
+const OWN_SANDBOX_NEVER_WRITTEN: &str = "this thread runs in a cloud sandbox, never written through files_*: change files there with your own tools, or name one of the owner's machines as `node`";
 /// What a thread naming the hub is told.
 const HUB_NEVER_WRITTEN: &str = "the hub's own machine is never written through files_*: name a connected machine";
 
@@ -1804,7 +1806,12 @@ impl Writes<'_> {
         let node = self.files.node_resolved(&way.record, &actor, node, found.as_ref()).await?;
         self.files.managed_read_ok(&way.record, &actor, &node).await?;
         // A cloud sandbox's link is a thread's own disk, never one of the
-        // owner's machines: said so, never told to update.
+        // owner's machines: said so, never told to update. Its own, meant
+        // by naming no machine or by its link's id, is told how to write
+        // there and on a machine, never that raw id.
+        if self.files.runs_in_sandbox_at(&way.record, thread, &node).await? {
+            return Err(OWN_SANDBOX_NEVER_WRITTEN.into());
+        }
         if self.files.is_sandbox_link(&node) {
             return Err(format!("{} is a cloud sandbox: never written through files_*", self.files.name_of(&node)));
         }

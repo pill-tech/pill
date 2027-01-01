@@ -7050,6 +7050,13 @@ pub(crate) fn command_answer(applied: &pill_proto::Applied) -> Value {
     answer
 }
 
+/// A command's answer, as [`command_answer`] gives it, for a call the
+/// record had done already: its output as recorded then, and the record's
+/// revision now.
+fn replayed_answer(output: pill_proto::Output, revision: pill_proto::Revision) -> Value {
+    json!({ "output": output, "revision": revision, "replayed": true })
+}
+
 /// What the ask in a thread's answer is brought down to where a long text
 /// in it is cut, in bytes of JSON: with what goes around it (its revision,
 /// a note), under 2 KB.
@@ -9738,6 +9745,21 @@ impl Tools {
         if start.cancelled() {
             std::future::pending::<()>().await;
         }
+        // A file in the thread's cloud sandbox registered as a machine's:
+        // read there now and kept by the hub, registered as that kept file
+        // (a deliverable never names a sandbox's link); the same file
+        // registered before, that deliverable; the call sent again, what
+        // it did the first time.
+        let kept_from_sandbox = if frame.tool == "deliverable_register" {
+            match Box::pin(self.deliverables.register_from_sandbox(&self.way, &frame.thread, &id, &mut arguments)).await {
+                Ok(crate::deliverables::FromSandbox::Kept(kept)) => Some(kept),
+                Ok(crate::deliverables::FromSandbox::Recorded(output)) => return (replayed_answer(*output, self.way.record.revision()).to_string(), None, ArgsWrong::None),
+                Ok(crate::deliverables::FromSandbox::Unchanged) => None,
+                Err(err) => return (String::new(), Some(err.to_json().to_string()), if err.arguments_wrong() { ArgsWrong::Refused } else { ArgsWrong::None }),
+            }
+        } else {
+            None
+        };
         // A blocking peer question is watched for before it is sent: an
         // answer however quick is never missed.
         let watch = (frame.tool == "thread_ask_peer" && arguments["blocking"] == json!(true)).then(|| self.peer_waits.watch(&frame.thread, &frame.call));
@@ -9756,12 +9778,19 @@ impl Tools {
         let read_as = (arguments != frame.arguments).then(|| arguments.clone());
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
-        let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id), command, arguments, Vec::new())).await;
+        let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id.clone()), command, arguments, Vec::new())).await;
         // Known for this thread's own before its call answers with its
         // handle, blocking or not: an `op_wait` finds it even between the
         // record closing it and the runner settling it.
         if let Ok(pill_proto::Applied { output: pill_proto::Output::PeerAsked { question }, .. }) = &sent {
             self.peer_waits.note_asked(&frame.thread, question);
+        }
+        if let Some(kept) = &kept_from_sandbox {
+            // Sent again meanwhile: what the first try registered, this
+            // try's copy let go.
+            if let Some(output) = Box::pin(crate::deliverables::registered_from_sandbox(&self.way, &frame.thread, &id, kept, &sent)).await {
+                return (replayed_answer(output, self.way.record.revision()).to_string(), None, ArgsWrong::None);
+            }
         }
         match sent {
             Ok(applied) => match (watch, &applied.output) {
@@ -9828,6 +9857,9 @@ impl Tools {
                     } = output
                     {
                         self.deliverables.warm_node_snapshot(&self.way, &frame.thread, deliverable).await;
+                    }
+                    if kept_from_sandbox.is_some() {
+                        add_note(&mut answer, crate::deliverables::SANDBOX_REGISTERED);
                     }
                     // An operation `op_wait` and `op_cancel` reach, named by
                     // its handle: a peer question (its record's id is kept

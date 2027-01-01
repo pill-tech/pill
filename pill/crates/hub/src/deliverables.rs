@@ -4124,6 +4124,174 @@ fn commit_read_error(err: ByteSourceError) -> ToolError {
     }
 }
 
+/// What the answer to a `deliverable_register` of a file in the thread's
+/// sandbox says, once its bytes are kept by the hub ([`FromSandbox::Kept`]).
+pub(crate) const SANDBOX_REGISTERED: &str = "registered a copy of the file as it is now, kept by the hub (the sandbox goes, the copy stays): send later versions to this deliverable with `deliverable_commit`; registering the changed file again makes another deliverable";
+
+/// What [`Deliverables::register_from_sandbox`] made of a `deliverable_register`.
+#[derive(Debug)]
+pub(crate) enum FromSandbox {
+    /// Not a file in the thread's own sandbox: sent as it was.
+    Unchanged,
+    /// The call was sent before and the record did it: what it answered.
+    Recorded(Box<Output>),
+    /// Its file kept by the hub, the source now that kept file: settled
+    /// once the record answered ([`registered_from_sandbox`]).
+    Kept(pill_proto::AttachmentId),
+}
+
+impl Deliverables {
+    /// `deliverable_register` by a thread whose files are in its cloud sandbox
+    /// ([`file_at`]: its own, or the one it helps in), naming a file there as
+    /// a machine's: `source: {kind: "node", path}` with `node` its sandbox's
+    /// link (as a read's answer names it), or none. No deliverable names a
+    /// sandbox's link as its machine, come and gone with its job as it is, so:
+    /// - the call sent before (its command `id` done): what the record
+    ///   answered then ([`FromSandbox::Recorded`]), the sandbox never read
+    ///   again;
+    /// - else the file is read there now, as a commit's `file_path` is
+    ///   ([`Self::commit_file`]: inside the sandbox's workspace and the thread's
+    ///   own folders, at most [`COMMIT_BYTES_MOST`]);
+    /// - the same file registered by this thread before (a kept file of the
+    ///   same name and bytes, in the same project): that kept file is the
+    ///   source sent on, nothing kept again, so the record finds the
+    ///   deliverable by its source, as a machine's file registered twice, and
+    ///   links it to an `outcome` named by the same rule;
+    /// - else its bytes are kept by the hub and the source sent on is that
+    ///   kept file (`artifact`, [`FromSandbox::Kept`]); unnamed, it goes by its
+    ///   file name and, its type unsaid, the one its name says.
+    ///
+    /// Any other `node` (a paired machine, by id or name, or one no machine
+    /// goes by) is sent as it was, for the record to resolve or refuse
+    /// ([`FromSandbox::Unchanged`]), as is any other source or a thread that
+    /// runs on the owner's machines. A file not read is said, and nothing is
+    /// kept.
+    pub(crate) async fn register_from_sandbox(&self, way: &WayIn, thread: &ThreadId, id: &str, args: &mut Value) -> Result<FromSandbox, ToolError> {
+        if args.get("deliverable").is_some_and(|d| !d.is_null()) {
+            return Ok(FromSandbox::Unchanged);
+        }
+        let Some(source) = args.get("source").and_then(Value::as_object) else { return Ok(FromSandbox::Unchanged) };
+        if source.get("kind").and_then(Value::as_str) != Some("node") {
+            return Ok(FromSandbox::Unchanged);
+        }
+        let Some(path) = source.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned) else { return Ok(FromSandbox::Unchanged) };
+        let node = source.get("node").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned();
+        let links = way.places.sandbox_links().map_err(|gone| ToolError::new("read_refused", String::from(gone)))?;
+        // Its own sandbox's link, or none named: any other is the record's.
+        if !node.is_empty() && links.as_ref().and_then(|links| links.thread_link(thread)).is_none_or(|sb| sb.link.as_str() != node) {
+            return Ok(FromSandbox::Unchanged);
+        }
+        let helps_in_sandbox = links.as_ref().is_some_and(|links| links.helps_in_sandbox(thread));
+        let of = thread.clone();
+        let at = way
+            .record
+            .read(move |store| match store.find::<Thread>(of.as_str())? {
+                Some(row) => Ok(Some((file_at(store, &row, helps_in_sandbox)? == FileAt::Sandbox, row.project.clone()))),
+                None => Ok(None),
+            })
+            .await
+            .map_err(|err| ToolError::new("record_unread", err.to_string()))?;
+        let Some((true, own_project)) = at else { return Ok(FromSandbox::Unchanged) };
+        // Sent before and done: never read or kept again.
+        if let Some(output) = recorded(&way.record, id).await {
+            return Ok(FromSandbox::Recorded(Box::new(output)));
+        }
+        let named = args.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
+        let name = named.unwrap_or_else(|| path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|base| !base.is_empty()).unwrap_or("file").to_owned());
+        let said = args.get("media_type").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned);
+        let media_type = said.unwrap_or_else(|| crate::file_stream::media_type_of(&name).to_owned());
+        // Its share of the memory commits hold files in, kept until its bytes are.
+        let (bytes, _held) = Box::pin(self.commit_file(way, thread, &path, false, 0, COMMIT_HELD_WAIT)).await?;
+        if bytes.is_empty() {
+            return Err(ToolError::new("invalid_arguments", "the file is empty: a deliverable holds at least one byte"));
+        }
+        let project = match args.get("project").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
+            Some(named) => Some(named.to_owned()),
+            None => own_project.map(|p| p.to_string()),
+        };
+        if let Some(kept) = registered_before(way, thread, project.as_deref(), &name, &pill_proto::sha256_hex(&bytes)).await {
+            // By its source, never its id, which would move one linked to
+            // another outcome; the rest of the call left for the record.
+            args["source"] = json!({ "kind": "artifact", "attachment": kept });
+            return Ok(FromSandbox::Unchanged);
+        }
+        // A thread of work's is carried into its own project, the only one
+        // the record places it in, so it may name it
+        // (`WayIn::named_unusable`), as [`Self::commit_new`]'s is. Any
+        // other's is kept in no project yet: carried into the one the record
+        // places it in, never one the thread only named.
+        let own = match way.sender_of(&Actor::Thread { thread: thread.clone() }).await {
+            crate::attachments::Sender::Work(project) => project,
+            _ => None,
+        };
+        // Kept outside the record, so the call is begun first: one given up
+        // on before now keeps nothing.
+        crate::record::begin_call().await;
+        let kept = keep_new_owned(way, bytes, &name, &media_type, own.as_ref()).await.map_err(bytes_error)?;
+        args["name"] = json!(name);
+        args["media_type"] = json!(media_type);
+        args["source"] = json!({ "kind": "artifact", "attachment": kept });
+        Ok(FromSandbox::Kept(kept))
+    }
+}
+
+/// The kept file of a deliverable `thread` registered before in `project`
+/// (none: of no project) from a file in its sandbox: one named `name` whose
+/// bytes are those of `sha256` now, read as the thread, archived ones
+/// passed over. The newest, if any.
+async fn registered_before(way: &WayIn, thread: &ThreadId, project: Option<&str>, name: &str, sha256: &str) -> Option<pill_proto::AttachmentId> {
+    let (actor, of, wanted) = (Actor::Thread { thread: thread.clone() }, thread.clone(), project.map(str::to_owned));
+    let listed = way
+        .record
+        .read(move |store| {
+            let args = pill_proto::DeliverablesListArgs { thread: Some(of), limit: Some(500), ..pill_proto::DeliverablesListArgs::default() };
+            Ok(store.deliverables_list(&actor, &args).ok())
+        })
+        .await
+        .ok()
+        .flatten()?;
+    let rows: Vec<Deliverable> = serde_json::from_value(listed.get("deliverables")?.clone()).ok()?;
+    let uploads = stores_of(way).uploads;
+    rows.into_iter()
+        .filter(|d| d.name == name && d.project.as_ref().map(ToString::to_string) == wanted)
+        .find_map(|d| match &d.source {
+            DeliverableSource::Artifact { attachment } if crate::attachments::recall(&uploads, attachment).is_some_and(|meta| meta.sha256 == sha256) => Some(attachment.clone()),
+            _ => None,
+        })
+}
+
+/// Settles a file [`Deliverables::register_from_sandbox`] kept once the
+/// record answered the registration sent under command `id` (`sent`):
+/// - registered as that kept file: carried into the deliverable's project;
+/// - a deliverable the record could not be read back for: kept as it is,
+///   never let go of under a deliverable that may name it;
+/// - the record answered with another file's deliverable: this try's copy
+///   let go of;
+/// - the call sent again meanwhile (its id used already): this try's copy
+///   let go of, and what the first try registered given back to answer;
+/// - refused: let go of.
+pub(crate) async fn registered_from_sandbox(way: &WayIn, thread: &ThreadId, id: &str, kept: &pill_proto::AttachmentId, sent: &Result<pill_proto::Applied, Rejected>) -> Option<Output> {
+    let applied = match sent {
+        Ok(applied) => applied,
+        Err(refused) => {
+            forget_kept(way, kept).await;
+            return replayed(&way.record, refused, id).await;
+        }
+    };
+    let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = &applied.output else { return None };
+    let Ok(Loaded { deliverable }) = Deliverables::load(&way.record, thread, deliverable).await else { return None };
+    match &deliverable.source {
+        DeliverableSource::Artifact { attachment } if attachment == kept => {
+            if let Some(project) = deliverable.project.clone() {
+                let (stores, attachment) = (stores_of(way), kept.clone());
+                let _ = tokio::task::spawn_blocking(move || crate::attachments::carry(&stores.uploads, &attachment, &project)).await;
+            }
+        }
+        _ => forget_kept(way, kept).await,
+    }
+    None
+}
+
 /// Where `thread` reads `path`, and the folders it reads it inside there,
 /// for an order that reads the file on that machine itself (AppDrop's
 /// `integration_appdrop_publish`, whose build is read and uploaded where it

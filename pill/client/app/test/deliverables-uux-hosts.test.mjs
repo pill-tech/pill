@@ -220,7 +220,7 @@ const thread = read("thread/Thread.tsx");
 const WIRING = js(`${cut(thread, "const nodeFilesAt =", "// On a phone a file opens its Full screen")}\n${cut(thread, "const sidebarPin = () =>", "return (\n            <FileFrame")}`);
 
 /** The Side Panel of `thread` showing `target`, its pieces as `Thread.tsx` writes them; what they did is in `did`. */
-function panel(threadId, target, { phone = false, stays = false } = {}) {
+function panel(threadId, target, { phone = false, stays = false, machines = [{ id: "nod_mac" }], loaded = true } = {}) {
   const did = { views: [], went: [], kept: [], pins: [] };
   const deps = {
     props: { id: threadId },
@@ -228,6 +228,8 @@ function panel(threadId, target, { phone = false, stays = false } = {}) {
     phone: () => phone,
     filesPlaceAt: files.filesPlaceAt,
     markFile: known.markFile,
+    pairedMachine: known.pairedMachine,
+    machines: { rows: () => machines, loaded: () => loaded },
     go: (p) => did.went.push(p),
     setBesideView: (_t, v) => did.views.push(v),
     mayLeaveBeside: async () => !stays,
@@ -295,6 +297,22 @@ describe("a machine's file goes to Files only by a whole path", () => {
     const phone = panel("thr_loose", node(path), { phone: true });
     await phone.expand("fullpage");
     assert.deepEqual([phone.did.views, phone.did.went], [["expanded"], []], "a phone's is in place");
+  });
+
+  test("a file on a thread's cloud sandbox link, by a whole path: in place; no Open in Files, no pin, once the machines have come", async () => {
+    const path = "/workspace/out/report.html";
+    const file = node(path, "nod_sandboxlink");
+    const p = panel("thr_loose", file);
+    assert.equal(p.routedOf(file), false);
+    await p.expand("fullpage");
+    await p.expand("compare");
+    assert.deepEqual([p.did.views, p.did.went], [["expanded", "compare"], []], "never sent to Files, where no such machine is");
+    assert.equal(p.openFiles(), undefined);
+    assert.equal(p.sidebarPin(), null);
+    p.toggleSidebarPin(true);
+    assert.deepEqual(p.did.pins, []);
+    // Before the list of machines has come, one named is taken for a machine: nothing flickers away from a paired one.
+    assert.equal(panel("thr_loose", node("/srv/a.html"), { machines: [], loaded: false }).routedOf(node("/srv/a.html")), true);
   });
 
   test("a file opened with no thread: Files by a whole path alone; a page is known a file, a folder a reply links to is not", async () => {

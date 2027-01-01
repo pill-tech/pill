@@ -185,6 +185,9 @@ const FIRST_PIECE: u64 = 64 << 10;
 /// Why a file a thread in a cloud sandbox names is not read: its sandbox's
 /// link is not connected now ([`Files::thread_file`]).
 pub const SANDBOX_AWAY: &str = "the thread's sandbox is away";
+/// Why a file in a thread's cloud sandbox is not shown in a file manager
+/// (`files.reveal`): a sandbox has no desktop.
+pub const SANDBOX_NOT_SHOWN: &str = "this file is in the thread's cloud sandbox, which has no file manager to show it in";
 
 /// What a machine that went away mid-read is said to have done
 /// ([`Files::ask`]); one that never answered in time; none at all to read
@@ -864,16 +867,16 @@ impl Files {
             _ => return Ok(Some(HashSet::new())),
         };
         let id = thread.clone();
-        let (mut reached, confined) = record
+        let (mut reached, in_sandbox) = record
             .read(move |store| {
-                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok((HashSet::new(), true)) };
+                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok((HashSet::new(), None)) };
                 let confined = row.contact_conversation() || crate::file_write::runs_in_vm(store, &row)?;
-                Ok((crate::targets::machines_reached(store, &row)?, confined))
+                Ok((crate::targets::machines_reached(store, &row)?, (!confined).then_some(row)))
             })
             .await
             .map_err(|err| err.to_string())?;
-        if let Some(link) = self.sandbox_of(&thread).filter(|_| !confined) {
-            reached.insert(link.link);
+        if let Some(link) = in_sandbox.and_then(|row| self.runs_in_of(&row).link) {
+            reached.insert(link);
         }
         Ok(Some(reached))
     }
@@ -1000,7 +1003,7 @@ impl Files {
             return self.confirm_view_file(record, page, member, op, node, paths).await;
         }
         let Actor::Thread { thread } = actor else { return Ok(false) };
-        if self.sandbox_of(thread).is_some_and(|sandbox| &sandbox.link == node) {
+        if self.runs_in_sandbox_at(record, thread, node).await? {
             return Ok(false);
         }
         let id = thread.clone();
@@ -1956,6 +1959,13 @@ impl Files {
         Ok(row.map(|row| self.runs_in_of(&row)).unwrap_or_default())
     }
 
+    /// Whether `node` is the link of the cloud sandbox `thread` runs in now
+    /// ([`Files::runs_in_of`]): its own disk there, never one of the owner's
+    /// machines, nor a sandbox of its own that another's link runs it beside.
+    pub(crate) async fn runs_in_sandbox_at(&self, record: &Record, thread: &ThreadId, node: &NodeId) -> Result<bool, String> {
+        Ok(self.sandbox_link_kept(node) && self.runs_in(record, thread).await?.link.as_ref() == Some(node))
+    }
+
     /// Whether `link` is the link of a cloud sandbox some thread still has,
     /// awake or asleep: never one being destroyed or gone, nor any once the
     /// hub that ran the sandboxes is gone (nothing then runs there).
@@ -1988,6 +1998,13 @@ impl Files {
     /// taken to once the hub that ran the sandboxes is gone.
     pub(crate) fn helps_in_sandbox(&self, thread: &ThreadId) -> bool {
         self.sandbox_links.now().map_or(true, |links| links.is_some_and(|links| links.helps_in_sandbox(thread)))
+    }
+
+    /// Whether the hub's links say `thread` has a cloud sandbox, in any
+    /// state (one going or gone too), or helps in another thread's. For one
+    /// that lives on no machine, its files are then there or nowhere.
+    fn sandboxed_now(&self, thread: &ThreadId) -> bool {
+        self.has_sandbox_binding(thread) || self.helps_in_sandbox(thread)
     }
 
     /// Whether a line to `node` (a paired machine or a sandbox's link) is
@@ -2096,6 +2113,12 @@ impl Files {
     /// restore ([`crate::file_write::Writes`]).
     pub fn writes(&self) -> crate::file_write::Writes<'_> {
         crate::file_write::Writes { files: self, state: &self.write }
+    }
+
+    /// Whether `node` is one the hub has paired, revoked or not: never a
+    /// cloud sandbox's link, come and gone with its job.
+    fn is_paired(&self, node: &NodeId) -> bool {
+        self.keys.nodes().iter().any(|known| &known.id == node)
     }
 
     /// The paired machines connected now, none revoked: never an
@@ -2227,6 +2250,9 @@ impl Files {
     /// who may know of it ([`Files::node_named_for`]).
     pub(crate) async fn node_resolved(&self, record: &Record, actor: &Actor, named: Option<&str>, place: Option<&Place>) -> Result<NodeId, String> {
         let named = named.map(str::trim).filter(|named| !named.is_empty());
+        if let Some(own) = self.own_sandbox_node(record, actor, named, place).await? {
+            return Ok(own);
+        }
         if let (None, Some(place)) = (named, place) {
             return self.node_of_place(record, actor, place).await;
         }
@@ -2273,6 +2299,53 @@ impl Files {
             (None, None) => None,
         };
         node.map_or(Ok(()), |node| machines.allow(&node))
+    }
+
+    /// The cloud sandbox an agent's use of files goes to
+    /// ([`Files::node_resolved`]) when a thread that runs in one now, its
+    /// own or the one it helps in ([`Files::runs_in_of`]), names no machine
+    /// and no place, or names that sandbox's link by id (as a read's answer
+    /// gave it): there, over its link, never on the owner's machines
+    /// unasked. Its link away, or none while it is said to run in one
+    /// ([`runs_in_sandbox`]): [`SANDBOX_AWAY`]. `None` for any other,
+    /// routed as ever: a thread that moved to a machine (its sandbox kept,
+    /// should it come back) reads where it runs now, one in an Isolated VM
+    /// has no sandbox; a link is never found by a name, nor by another
+    /// thread ([`Files::node_named`]).
+    async fn own_sandbox_node(&self, record: &Record, actor: &Actor, named: Option<&str>, place: Option<&Place>) -> Result<Option<NodeId>, String> {
+        let Actor::Thread { thread } = actor else { return Ok(None) };
+        if place.is_some() || self.names_hub(named) {
+            return Ok(None);
+        }
+        // A name that is no sandbox's link: the owner's machines'.
+        if named.is_some_and(|named| !NodeId::parse(named).is_ok_and(|link| self.sandbox_link_kept(&link))) {
+            return Ok(None);
+        }
+        let id = thread.clone();
+        let row = record
+            .read_fast(move |store| {
+                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+                if crate::file_write::runs_in_vm(store, &row)? {
+                    return Ok(None);
+                }
+                let said = runs_in_sandbox(store, &row)?;
+                Ok(Some((row, said)))
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        let Some((row, said)) = row else { return Ok(None) };
+        let runs = self.runs_in_of(&row);
+        // The link of another's, or of one of its own it does not run in now.
+        if named.is_some_and(|named| runs.link.as_ref().is_none_or(|link| named != link.as_str())) {
+            return Ok(None);
+        }
+        if !runs.sandbox && !said {
+            return Ok(None);
+        }
+        match runs.link {
+            Some(link) if self.outbox.connected(&link) => Ok(Some(link)),
+            _ => Err(SANDBOX_AWAY.into()),
+        }
     }
 
     /// The machine a place reads on: the node it names, else the paired one
@@ -2436,7 +2509,12 @@ impl Files {
                         // The folder the record says it works in, whatever it is: a
                         // member's read is held to no folder.
                         let folder = works.clone().filter(|f| !f.trim().is_empty());
-                        Ok(Looked { thread_node: row.and_then(|t| t.node), place, project, folder, works })
+                        let in_sandbox = match &row {
+                            Some(t) => runs_in_sandbox(store, t)?,
+                            None => false,
+                        };
+                        let place_named = row.as_ref().is_none_or(|t| t.place.is_none()) && place.is_some();
+                        Ok(Looked { thread_node: row.and_then(|t| t.node), place, project, folder, works, in_sandbox, place_named })
                     })
                     .await
                     .map_err(|err| err.to_string())?;
@@ -2445,7 +2523,7 @@ impl Files {
                 }
                 looked
             }
-            None => Looked { thread_node: None, place: None, project, folder: None, works: None },
+            None => Looked { project, ..Looked::default() },
         };
         // A picture a thread's reply named, kept once its turn ended
         // ([`crate::reply_media`]): read from what was kept should its
@@ -2552,7 +2630,7 @@ impl Files {
     /// The rest of [`Files::read`], once the thread, place and project it
     /// names are looked up: routed to a machine, and read there.
     async fn read_looked(&self, record: &Record, wanted: Wanted, named: Option<NodeId>, thread: Option<ThreadId>, looked: Looked, machines: &Machines) -> Result<Read, String> {
-        let Looked { thread_node, place, project, folder, works } = looked;
+        let Looked { thread_node, place, project, folder, works, in_sandbox, place_named } = looked;
         // The machine named, or the thread's or the place's own: refused
         // before it is said whether it is away.
         machines.allow_some()?;
@@ -2560,11 +2638,14 @@ impl Files {
             machines.allow(node)?;
         }
         let for_thread = matches!(&wanted, Wanted::File { thread: Some(_), .. });
+        // A place the member names himself, for a thread at none: read
+        // there, as he asked, whatever the thread runs in.
+        let at_named_place = place_named && named.is_none();
         // A thread in a cloud sandbox (its own, or a helper over its
         // parent's link), with no machine of its own: its file is read on
         // its sandbox's link, connected or not ([`Files::sandbox_of`]).
         let thread_sandbox = match (&thread_node, &thread) {
-            (None, Some(id)) if for_thread => {
+            (None, Some(id)) if for_thread && !at_named_place => {
                 // The hub that ran the sandboxes gone, it may run in one:
                 // never read on another machine in its stead.
                 self.sandbox_links.now()?;
@@ -2572,6 +2653,11 @@ impl Files {
             }
             _ => None,
         };
+        // Its file is read in its sandbox alone: with no link to it now
+        // (asleep, not made yet, going or gone, or one the record still
+        // says it runs in, [`runs_in_sandbox`]), the read fails as away,
+        // never sent to the owner's machines unasked.
+        let sandboxed = for_thread && thread_node.is_none() && !at_named_place && (in_sandbox || thread.as_ref().is_some_and(|id| thread_sandbox.is_some() || self.sandboxed_now(id)));
         let link_connected = thread_sandbox.as_ref().is_some_and(|sb| self.outbox.connected(&sb.link));
         // A path not absolute is in the folder it works in there, for
         // every piece alike while its link is connected, whichever machine
@@ -2585,6 +2671,10 @@ impl Files {
             _ => None,
         };
         let is_link = |node: &NodeId| thread_sandbox.as_ref().is_some_and(|sb| &sb.link == node);
+        // A machine named (or that answered the first piece) that is no
+        // paired one, for a thread in a sandbox: a link of a sandbox since
+        // gone or replaced, away as its sandbox is.
+        let stale_link = |node: &NodeId| sandboxed && !self.is_paired(node);
         let route = match &named {
             // A sandbox's link is no paired machine: named, it is read on
             // only for its own thread's file (a later piece names the
@@ -2596,6 +2686,7 @@ impl Files {
                 }
                 Route::One(node.clone())
             }
+            Some(node) if stale_link(node) => return Err(SANDBOX_AWAY.into()),
             Some(_) => self.member_route(named.as_ref(), thread_node.as_ref(), place.as_ref(), for_thread, &[])?,
             None => {
                 let winner = match &unpinned {
@@ -2609,8 +2700,10 @@ impl Files {
                         }
                         Route::One(winner)
                     }
+                    (Some(winner), _) if stale_link(&winner) => return Err(SANDBOX_AWAY.into()),
                     (Some(winner), _) => self.member_route(Some(&winner), None, None, true, &[])?,
                     (None, Some(sb)) if link_connected => sandbox_route(&sb.link, self.connected_nodes()),
+                    (None, _) if sandboxed => return Err(SANDBOX_AWAY.into()),
                     (None, _) => self.member_route(None, thread_node.as_ref(), place.as_ref(), for_thread, &[])?,
                 }
             }
@@ -3740,7 +3833,7 @@ impl Files {
         // The thread's machine and folder, and the place: rows looked up by
         // id, never a table read whole.
         let (of, at, who) = (asked.thread.clone(), asked.place.clone(), actor.clone());
-        let (thread_node, place, folder) = record
+        let (thread_node, place, folder, in_sandbox) = record
             .read(move |store| {
                 let row = match &of {
                     Some(id) => Some(store.find::<Thread>(id.as_str())?.ok_or_else(|| pill_record::StoreError::Other(format!("there is no thread {id}")))?),
@@ -3764,7 +3857,11 @@ impl Files {
                     (None, None) => None,
                 };
                 let folder = row.as_ref().and_then(|t| t.folder.clone()).filter(|f| !f.trim().is_empty());
-                Ok((row.and_then(|t| t.node), place, folder))
+                let in_sandbox = match &row {
+                    Some(t) => runs_in_sandbox(store, t)?,
+                    None => false,
+                };
+                Ok((row.and_then(|t| t.node), place, folder, in_sandbox))
             })
             .await
             .map_err(|err| err.to_string())?;
@@ -3772,6 +3869,20 @@ impl Files {
         match (named, &thread_node) {
             (None, Some(node)) => machines.allow(node)?,
             _ => self.named_among(machines, named, place.as_ref())?,
+        }
+        // A thread's file in its cloud sandbox: no desktop there to show it
+        // on, and never one of the owner's machines in its stead (a machine
+        // of his named is still shown on). Said so, never a link's raw id;
+        // and one that is not the caller's to know of reads as one not
+        // paired ([`Files::unsaid`]).
+        if let Some(thread) = asked.thread.as_ref().filter(|_| thread_node.is_none()) {
+            if in_sandbox || self.sandboxed_now(thread) {
+                let unsaid = self.unsaid(record, actor).await;
+                let paired_named = named.is_some_and(|named| self.keys.nodes().iter().any(|known| (known.id.as_str() == named || known.name == named) && !unsaid.contains(&known.id)));
+                if !paired_named {
+                    return Err(SANDBOX_NOT_SHOWN.into());
+                }
+            }
         }
         let node = match named {
             Some(named) => self.node_named_for(record, actor, Some(named), None).await?,
@@ -3929,9 +4040,10 @@ impl Files {
                     let own = row.folder.filter(|folder| in_own_folder(folder, &row.id));
                     return Ok((Some(host), None, own.iter().cloned().collect(), own, false, true));
                 }
-                // Its row says it runs in a cloud sandbox: a turn of its own
-                // ran there, or the one running now was placed in one.
-                let row_sandboxed = row.node.is_none() && (row.sandbox_provider.is_some() || row.turn_in_sandbox);
+                // It is said to run in a cloud sandbox: a turn of its own ran
+                // there, the one running now was placed in one, or it is set
+                // to run in one and none was made yet.
+                let row_sandboxed = runs_in_sandbox(store, &row)?;
                 let place = match &row.place {
                     Some(at) => store.find::<Place>(at.as_str())?,
                     None => None,
@@ -3973,12 +4085,12 @@ impl Files {
                 }
                 (sb.link, folder, within)
             }
-            // A thread in a cloud sandbox whose link is going or gone (its
-            // row says it runs in one, a binding of its own in any state, a
-            // helper's over another's): its files went with it, never read
+            // A thread in a cloud sandbox whose link is going or gone, or
+            // not made yet (it is said to run in one, a binding of its own
+            // in any state, a helper's over another's): never read
             // on the place's machine in its stead. One on a machine of its
             // own reads there, whatever binding it keeps asleep from before.
-            None if node.is_none() && (row_sandboxed || self.has_sandbox_binding(thread) || self.helps_in_sandbox(thread)) => {
+            None if node.is_none() && (row_sandboxed || self.sandboxed_now(thread)) => {
                 return Err(Machine(SANDBOX_AWAY.into()));
             }
             // The machine it runs on, else the place's: never another
@@ -6251,14 +6363,35 @@ pub(crate) fn place_seen_in(store: &SqliteStore, actor: &Actor, place: &Place) -
 /// What [`Files::read`] looks up of the thread and place a member's read
 /// names, each by its id: the thread's machine, the place, the project, the
 /// folder it works in (`folder`, held to none; `works`, as the record keeps
-/// it).
-#[derive(Clone, Debug)]
+/// it), whether the record says the thread runs in a cloud sandbox
+/// ([`runs_in_sandbox`]), and whether the place is one the read named
+/// itself, the thread being at none (`place_named`).
+#[derive(Clone, Debug, Default)]
 struct Looked {
     thread_node: Option<NodeId>,
     place: Option<Place>,
     project: Option<ProjectId>,
     folder: Option<String>,
     works: Option<String>,
+    in_sandbox: bool,
+    place_named: bool,
+}
+
+/// Whether the record says `row` runs in a cloud sandbox: no machine of
+/// its own, and its turn placed in one (`turn_in_sandbox`), it lives in
+/// one (`sandbox_provider`), or, at no place, what it runs by (its own
+/// target, else its role's, its project's, the workspace's) is one
+/// ([`crate::file_write::isolated_kind`]); never one in an Isolated VM,
+/// whatever it ran in before. Its files are read in that sandbox alone: with no live link to it (not made yet, going or gone),
+/// nowhere ([`SANDBOX_AWAY`]), never on the owner's machines instead.
+pub(crate) fn runs_in_sandbox(store: &SqliteStore, row: &Thread) -> Result<bool, pill_record::StoreError> {
+    if row.node.is_some() {
+        return Ok(false);
+    }
+    match crate::file_write::isolated_kind(store, row)? {
+        Some(pill_proto::targets::TargetKind::Vm) => Ok(false),
+        kind => Ok(row.turn_in_sandbox || row.sandbox_provider.is_some() || (row.place.is_none() && kind == Some(pill_proto::targets::TargetKind::Sandbox))),
+    }
 }
 
 /// Where a member's own read goes ([`Files::member_route`]).
@@ -9829,7 +9962,7 @@ mod waiting_tests {
         use super::{Looked, LookedCache, LookedKey, LOOKED_CACHE_CAP, LOOKED_CACHE_TTL};
         use std::time::Instant;
         let mut ids = pill_proto::IdGen::new();
-        let looked = |folder: &str| Looked { thread_node: None, place: None, project: None, folder: Some(folder.into()), works: None };
+        let looked = |folder: &str| Looked { folder: Some(folder.into()), ..Looked::default() };
         let keys: Vec<LookedKey> = (0..LOOKED_CACHE_CAP + 3).map(|n| (ids.id(n as pill_proto::Millis + 1), None, None)).collect();
         let start = Instant::now();
         let mut cache = LookedCache::default();

@@ -257,3 +257,20 @@ test("a narrow list (beside the reader) gives Name the row: Size and Modified go
   const fine = css.slice(css.indexOf("@media (any-hover: hover) and (pointer: fine) {"));
   assert.match(fine.slice(0, fine.indexOf("\n}\n")), /\.fx-split\.on \.fx-t tr\[data-selected\]:not\(:hover, :focus-within\) \.fx-ras:not\(:has\(\[aria-busy="true"\]\)\) \{\s*max-width: 0;/);
 });
+
+test("a file on a thread's cloud sandbox link is never offered Files or a pin: only a paired machine is, once the list has come", () => {
+  const nodes = [{ id: "nod_mac" }, { id: "nod_box" }];
+  assert.equal(X.pairedMachine("nod_mac", nodes, true), true, "a paired machine");
+  assert.equal(X.pairedMachine("nod_sandboxlink", nodes, true), false, "a sandbox's link names no paired machine");
+  assert.equal(X.pairedMachine("nod_sandboxlink", [], false), true, "before the list has come, nothing flickers away");
+  assert.equal(X.pairedMachine(null, nodes, true), false, "no machine named");
+  assert.equal(X.pairedMachine("", nodes, false), false);
+  assert.equal(X.pairedMachine(undefined, [null, undefined, { id: "nod_mac" }], true), false);
+  assert.equal(X.pairedMachine("nod_mac", [null, undefined, { id: "nod_mac" }], true), true, "holes in the list are passed over");
+});
+
+test("beside a thread, a file's Files address (Open in Files, Expanded there, Pin to sidebar) is held to a paired machine", () => {
+  const src = code(read("thread/Thread.tsx"));
+  assert.match(src, /const machines = useRowsLoaded\("node", \(\) => \(\{ kind: "node" \}\)\);/);
+  assert.match(src, /return at && pairedMachine\(at\.node, machines\.rows\(\), machines\.loaded\(\)\) \? at : null;/);
+});

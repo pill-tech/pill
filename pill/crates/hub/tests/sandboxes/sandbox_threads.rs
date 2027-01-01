@@ -7955,6 +7955,482 @@ async fn a_member_reads_a_sandbox_threads_file_piece_by_piece_on_its_link_as_cli
     drop(member);
 }
 
+/// `itm_01MA6NHMW4D34VAEW7V61W536C`: a thread in a cloud sandbox reads
+/// its own files with `files_*` naming no machine, or its sandbox's link
+/// by the id a read answered with: on that link, never the owner's Mac
+/// beside it, which it still reads by name; another thread naming none
+/// still reads the Mac, and never the link by its id. `deliverable_register`
+/// of a file there (a `node` source naming the link) reads it there and
+/// registers the hub's kept copy, never the link. A member's own place,
+/// named, is read there. Once its sandbox is away, or its binding gone, or
+/// none was ever made for a thread set to run in one: every read of its
+/// files (its own, an agent's naming none, a member's, a stale link named)
+/// fails as away, never read on the Mac; a reveal says the sandbox shows
+/// no files, never a link's raw id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_threads_own_files_are_read_there_unnamed_kept_when_registered_and_away_without_it() {
+    let mut s = setup("sandbox-thread-own-files", true).await;
+    let mac_id: NodeId = IdGen::new().id(7);
+    let mac_key = "the-macs-key";
+    s.member.done("node.pair", json!({ "id": mac_id, "name": "MacBook", "public_key": pill_hub::keys::digest(mac_key) }));
+    let (mut mac, _) = common::StandIn::welcomed(&format!("ws://{}", s.hub.node_address()), mac_id.as_str(), mac_key).await;
+    wait_for("the Mac, connected", || s.hub.nodes.outbox().connected(&mac_id)).await;
+
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let thread = s.member.created("thread.create", json!({ "project": project, "title": "Shots", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    let other = ThreadId::parse(&s.member.created("thread.create", json!({ "project": project, "title": "Elsewhere", "harness": "a-harness" }))).unwrap();
+    let links = s.hub.sandbox_links.clone();
+    let (l, t, p) = (links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let mut conn = s.sandboxd.next().await;
+    let link = made.await.unwrap().unwrap();
+    let mut b = links.binding(&thread).unwrap();
+    b.workspace = SANDBOX_WORK.into();
+    links.put_binding_for_tests(&b).unwrap();
+
+    let files = s.hub.way.files().expect("the hub reads files").clone();
+    let record = s.hub.record.clone();
+    let way = s.hub.way.clone();
+    let agent = |who: &ThreadId, tool: &'static str, args: serde_json::Value| {
+        let (files, record, way, who) = (files.clone(), record.clone(), way.clone(), who.clone());
+        tokio::spawn(async move { files.agent_read(&record, Some(&way), &pill_proto::Actor::Thread { thread: who }, tool, args).await })
+    };
+    let notes = format!("{SANDBOX_WORK}/notes.txt");
+
+    // Naming no machine: read in its own sandbox, over its link, and the
+    // answer names that link; named by it, the same.
+    for named in [None, Some(link.clone())] {
+        let mut args = json!({ "path": notes });
+        if let Some(link) = &named {
+            args["node"] = json!(link);
+        }
+        let pending = agent(&thread, "files.read_from_node", args);
+        let order = conn.until("the agent's read, in its sandbox", file_read_of).await;
+        assert_eq!(order.path, notes);
+        conn.send(&piece_for(&order, b"notes", None)).await;
+        let got = pending.await.unwrap().expect("read in its sandbox");
+        assert_eq!((got["node"].clone(), got["piece"]["text"].clone()), (json!(link), json!("notes")), "{named:?}: {got}");
+    }
+    nothing_read_on(&mut mac).await;
+    // The Mac, named, is still read.
+    let pending = agent(&thread, "files.read_from_node", json!({ "node": "MacBook", "path": "/Users/me/plan.txt" }));
+    let order = mac.until("the Mac, named", file_read_of).await;
+    mac.send(&piece_for(&order, b"plan", None)).await;
+    assert_eq!(pending.await.unwrap().expect("read on the Mac")["node"], json!(mac_id));
+    // Another thread naming none reads the Mac; naming the link, nothing.
+    let pending = agent(&other, "files.read_from_node", json!({ "path": "/Users/me/plan.txt" }));
+    let order = mac.until("another thread's read, on the Mac", file_read_of).await;
+    mac.send(&piece_for(&order, b"plan", None)).await;
+    assert_eq!(pending.await.unwrap().expect("read on the Mac")["node"], json!(mac_id));
+    let why = agent(&other, "files.read_from_node", json!({ "node": link, "path": notes })).await.unwrap().unwrap_err();
+    assert!(why.contains("no machine is paired"), "{why}");
+
+    // A write or an edit naming no machine, or its own link, means its own
+    // sandbox too: refused, told where to write, never with the link's raw
+    // id, and never made on the Mac it did not name.
+    for node in [None, Some(link.clone())] {
+        for (tool, mut args) in [
+            ("files_write_on_node", json!({ "path": "/Users/me/plan.txt", "content": "x" })),
+            ("files_edit_on_node", json!({ "path": "/Users/me/plan.txt", "old_text": "plan", "new_text": "x" })),
+        ] {
+            if let Some(link) = &node {
+                args["node"] = json!(link);
+            }
+            let (_, error) = pill_hub::file_write::call(&way, &thread, tool, &args).await;
+            let error = error.expect("refused");
+            assert!(error.contains("never written through files_*") && !error.contains(link.as_str()), "{tool}: {error}");
+        }
+    }
+    let until = tokio::time::Instant::now() + Duration::from_millis(300);
+    while let Ok(frame) = mac.next(until.saturating_duration_since(tokio::time::Instant::now())).await {
+        assert!(!matches!(frame, HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileEdit(_)), "the Mac was asked {frame:?}");
+    }
+
+    // `deliverable_register` of a file in its sandbox, named as the
+    // link's: read there and kept by the hub, never the link registered.
+    let report = format!("{SANDBOX_WORK}/out/report.txt");
+    let args = json!({ "name": "Report", "media_type": "text/plain", "source": { "kind": "node", "node": link, "path": report } });
+    let ((said, error), order) = tokio::join!(s.hub.tools.call_as_thread(&thread, "register-report", "deliverable_register", args), async {
+        let order = conn.until("the registered file, read in its sandbox", file_read_of).await;
+        conn.send(&piece_for(&order, b"the report", None)).await;
+        order
+    });
+    assert!(error.is_none(), "{error:?} {said}");
+    assert_eq!((order.path.as_str(), order.thread.as_ref()), (report.as_str(), Some(&thread)));
+    let registered = record.read(|store| store.all::<pill_proto::Deliverable>()).await.unwrap();
+    let registered = registered.into_iter().find(|d| d.name == "Report").expect("registered");
+    assert!(matches!(registered.source, pill_proto::DeliverableSource::Artifact { .. }), "the hub's kept file: {:?}", registered.source);
+    assert_eq!(registered.project.as_ref().map(|p| p.as_str()), Some(project.as_str()));
+    nothing_read_on(&mut mac).await;
+
+    // A member's read naming the Mac's place: read there, as asked.
+    let mac_place = record.read({
+        let mac_id = mac_id.clone();
+        move |store| Ok(store.all::<pill_proto::Place>()?.into_iter().find(|p| p.node.as_ref() == Some(&mac_id)).map(|p| p.id))
+    });
+    let mac_place = mac_place.await.unwrap().expect("the Mac's own place");
+    let wanted = |node: Option<NodeId>, place: Option<pill_proto::PlaceId>, path: &str, offset: u64| pill_proto::client::Wanted::File { node, place, project: None, path: path.into(), offset, length: Some(4), thread: Some(thread.clone()) };
+    let (got, order) = tokio::join!(files.read(&record, wanted(None, Some(mac_place.clone()), "/Users/me/plan.txt", 0)), async {
+        let order = mac.until("the member's read at the Mac's place", file_read_of).await;
+        mac.send(&piece_for(&order, b"plan", None)).await;
+        order
+    });
+    assert_eq!(order.path, "/Users/me/plan.txt");
+    let pill_sync::Read::Piece(piece) = got.unwrap() else { panic!("not a piece") };
+    assert_eq!(piece.node.as_ref(), Some(&mac_id));
+    // A reveal of its file: a sandbox shows none, said so.
+    let why = files.agent_read(&record, Some(&way), &pill_proto::Actor::Hub, "files.reveal", json!({ "path": "shots/home.txt", "thread": thread })).await.unwrap_err();
+    assert_eq!(why, pill_hub::files::SANDBOX_NOT_SHOWN);
+
+    // Its link away: its own, an agent's naming none (a read, a listing)
+    // and a member's reads all fail as away; nothing is kept for a
+    // registration; the Mac is never asked.
+    drop(conn);
+    wait_for("the dropped link to be seen", || links.live(&thread).is_none() && !s.hub.nodes.outbox().connected(&link)).await;
+    let away = |why: String| assert!(why.contains(pill_hub::files::SANDBOX_AWAY), "{why}");
+    away(agent(&thread, "files.read_from_node", json!({ "path": notes })).await.unwrap().unwrap_err());
+    away(agent(&thread, "files.list_on_node", json!({ "path": SANDBOX_WORK })).await.unwrap().unwrap_err());
+    away(files.read(&record, wanted(None, None, "shots/home.txt", 0)).await.unwrap_err());
+    let args = json!({ "name": "Report again", "media_type": "text/plain", "source": { "kind": "node", "node": link, "path": report } });
+    let (_, error) = s.hub.tools.call_as_thread(&thread, "register-again", "deliverable_register", args).await;
+    assert!(error.as_deref().is_some_and(|e| e.contains("cloud sandbox is not connected")), "{error:?}");
+    nothing_read_on(&mut mac).await;
+
+    // Its binding gone, a member's read naming the old link, or none, and
+    // its own read: away, never "not paired", never the Mac.
+    let mut b = links.binding(&thread).unwrap();
+    b.state = BindingState::Expired;
+    links.put_binding_for_tests(&b).unwrap();
+    assert!(links.thread_link(&thread).is_none(), "no sandbox to reach");
+    away(files.read(&record, wanted(Some(link.clone()), None, "shots/home.txt", 4)).await.unwrap_err());
+    away(files.read(&record, wanted(None, None, "shots/home.txt", 0)).await.unwrap_err());
+    away(files.thread_file(&record, &thread, "shots/home.txt", false, 8 << 20).await.unwrap_err().to_string());
+    away(agent(&thread, "files.read_from_node", json!({ "path": notes })).await.unwrap().unwrap_err());
+    // One set to run in a sandbox, none ever made for it: the same.
+    let fresh = ThreadId::parse(&s.member.created("thread.create", json!({ "project": project, "title": "Not yet", "harness": "a-harness" }))).unwrap();
+    s.member.done("thread.set_target", json!({ "thread": fresh, "target": format!("sandbox:{}", s.provider.id) }));
+    away(files.thread_file(&record, &fresh, "/tmp/x.txt", false, 8 << 20).await.unwrap_err().to_string());
+    nothing_read_on(&mut mac).await;
+    // Another thread's own read still goes to the Mac.
+    let pending = agent(&other, "files.read_from_node", json!({ "path": "/Users/me/plan.txt" }));
+    let order = mac.until("another thread's read, still on the Mac", file_read_of).await;
+    mac.send(&piece_for(&order, b"plan", None)).await;
+    assert_eq!(pending.await.unwrap().expect("read on the Mac")["node"], json!(mac_id));
+}
+
+/// The owner's Mac, paired and connected: its id and its stand-in.
+async fn paired_mac(s: &mut Setup) -> (NodeId, common::StandIn) {
+    let mac_id: NodeId = IdGen::new().id(7);
+    let mac_key = "the-macs-key";
+    s.member.done("node.pair", json!({ "id": mac_id, "name": "MacBook", "public_key": pill_hub::keys::digest(mac_key) }));
+    let (mac, _) = common::StandIn::welcomed(&format!("ws://{}", s.hub.node_address()), mac_id.as_str(), mac_key).await;
+    wait_for("the Mac, connected", || s.hub.nodes.outbox().connected(&mac_id)).await;
+    (mac_id, mac)
+}
+
+/// `itm_01MA6NHMW4D34VAEW7V61W536C` Step 4 (Review 1 P1-1): a thread that
+/// ran in a cloud sandbox and moved to the owner's Mac keeps its sandbox
+/// (it may come back to it), but runs on the Mac now: its agent's reads
+/// naming no machine go to the Mac, whether that sandbox's link is up
+/// (`Running`) or it sleeps, never to the sandbox, nor refused as away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_moved_off_its_sandbox_to_the_mac_reads_there_naming_no_machine_its_sandbox_kept() {
+    let mut s = setup("sandbox-thread-moved-reads", true).await;
+    let (mac_id, mut mac) = paired_mac(&mut s).await;
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let thread = ThreadId::parse(&s.member.created("thread.create", json!({ "project": project, "title": "Moved", "harness": "a-harness", "folder": MAC_REPO }))).unwrap();
+    // Its turn runs on the Mac, where it then lives.
+    s.member.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    turn_on_node(&mut mac, &mut s.member, &thread, 1).await;
+    assert_eq!(s.member.thread(thread.as_str()).0["node"], json!(mac_id), "the premise: it runs on the Mac");
+    // The sandbox it ran in before, kept (it may come back to it), its
+    // link up.
+    let links = s.hub.sandbox_links.clone();
+    let (l, t, p) = (links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let mut conn = s.sandboxd.next().await;
+    let link = made.await.unwrap().unwrap();
+    let mut b = links.binding(&thread).unwrap();
+    b.workspace = SANDBOX_WORK.into();
+    links.put_binding_for_tests(&b).unwrap();
+    assert_eq!(links.thread_link(&thread).map(|sb| sb.link), Some(link.clone()), "the premise: its sandbox kept");
+
+    let files = s.hub.way.files().expect("the hub reads files").clone();
+    let (record, way) = (s.hub.record.clone(), s.hub.way.clone());
+    let agent = |tool: &'static str, args: serde_json::Value| {
+        let (files, record, way, who) = (files.clone(), record.clone(), way.clone(), thread.clone());
+        tokio::spawn(async move { files.agent_read(&record, Some(&way), &pill_proto::Actor::Thread { thread: who }, tool, args).await })
+    };
+    for state in [BindingState::Running, BindingState::Sleeping] {
+        let mut b = links.binding(&thread).unwrap();
+        b.state = state;
+        links.put_binding_for_tests(&b).unwrap();
+        let pending = agent("files.read_from_node", json!({ "path": "/Users/me/plan.txt" }));
+        let order = mac.until("the read, on the Mac", file_read_of).await;
+        mac.send(&piece_for(&order, b"plan", None)).await;
+        let got = pending.await.unwrap().unwrap_or_else(|why| panic!("{state:?}: {why}"));
+        assert_eq!(got["node"], json!(mac_id), "{state:?}: {got}");
+        let pending = agent("files.list_on_node", json!({ "path": "/Users/me" }));
+        let order = mac
+            .until("the listing, on the Mac", |f| match f {
+                HubFrame::ListFolder(list) => Some(list.clone()),
+                _ => None,
+            })
+            .await;
+        mac.send(&NodeFrame::FolderPage(pill_proto::wire::FolderPage { id: order.id.clone(), path: order.path.clone(), ..pill_proto::wire::FolderPage::default() })).await;
+        let got = pending.await.unwrap().unwrap_or_else(|why| panic!("{state:?}: {why}"));
+        assert_eq!(got["node"], json!(mac_id), "{state:?}: {got}");
+        // Never asked of its sandbox.
+        let asked = tokio::time::timeout(Duration::from_millis(300), conn.until("nothing read in the sandbox", file_read_of)).await;
+        assert!(asked.is_err(), "{state:?}: its sandbox was asked");
+    }
+    // Its sandbox's link, named by id, is no machine of the owner's.
+    let why = agent("files.read_from_node", json!({ "node": link, "path": "/Users/me/plan.txt" })).await.unwrap().unwrap_err();
+    assert!(why.contains("no machine is paired"), "{why}");
+}
+
+/// `itm_01MA6NHMW4D34VAEW7V61W536C` Step 4 (Review 1 P2-1, P2-2, Minor 1):
+/// a file in a thread's sandbox registered as a deliverable is one
+/// deliverable and one kept file, however it is asked again: the same call
+/// sent again answers what it did, the sandbox never read again; the same
+/// file registered again is the deliverable already there, nothing kept
+/// again; the file changed is a new one, said so. A paired machine named
+/// is the record's to resolve, never read in the sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_file_registered_again_or_its_call_resent_is_one_deliverable_and_one_kept_file() {
+    let mut s = setup("sandbox-register-once", true).await;
+    let (_mac_id, mut mac) = paired_mac(&mut s).await;
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let thread = s.member.created("thread.create", json!({ "project": project, "title": "Report", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    let links = s.hub.sandbox_links.clone();
+    let (l, t, p) = (links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let mut conn = s.sandboxd.next().await;
+    let link = made.await.unwrap().unwrap();
+    let mut b = links.binding(&thread).unwrap();
+    b.workspace = SANDBOX_WORK.into();
+    links.put_binding_for_tests(&b).unwrap();
+
+    let report = format!("{SANDBOX_WORK}/out/report.txt");
+    let args = json!({ "name": "Report", "media_type": "text/plain", "source": { "kind": "node", "node": link, "path": report } });
+    let tools = s.hub.tools.clone();
+    let register = |call: &'static str, args: serde_json::Value| {
+        let (tools, thread) = (tools.clone(), thread.clone());
+        tokio::spawn(async move { tools.call_as_thread(&thread, call, "deliverable_register", args).await })
+    };
+    let reports = || {
+        let record = s.hub.record.clone();
+        async move { record.read(|store| store.all::<pill_proto::Deliverable>()).await.unwrap().into_iter().filter(|d| d.name == "Report").collect::<Vec<_>>() }
+    };
+    let uploads = pill_hub::attachments::Stores::under(&s.hub.config.data).uploads;
+    let kept_of = |bytes: &[u8]| pill_hub::attachments::ids_of_content(&uploads, &pill_proto::sha256_hex(bytes)).len();
+
+    // Registered: read in its sandbox, kept once, said as a copy.
+    let pending = register("register-1", args.clone());
+    let order = conn.until("the file, read in its sandbox", file_read_of).await;
+    assert_eq!(order.path, report);
+    conn.send(&piece_for(&order, b"the report", None)).await;
+    let (said, error) = pending.await.unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert!(said.contains("deliverable_commit"), "said to be a copy, updated by a commit: {said}");
+    let first = reports().await;
+    assert_eq!(first.len(), 1);
+    let id = first[0].id.clone();
+    assert_eq!(kept_of(b"the report"), 1);
+    // Carried into its own project alone: what lets it name the copy.
+    let pill_proto::DeliverableSource::Artifact { attachment } = &first[0].source else { panic!("not the hub's kept file: {:?}", first[0].source) };
+    assert_eq!(pill_hub::attachments::carried_projects(&uploads, attachment), [project.as_str()]);
+
+    // Another project named: refused by the record, its copy let go of.
+    let other = s.member.created("project.create", json!({ "name": "Shop" }));
+    let mut elsewhere = args.clone();
+    elsewhere["project"] = json!(other);
+    let pending = register("register-elsewhere", elsewhere);
+    let order = conn.until("the file, read for another project", file_read_of).await;
+    conn.send(&piece_for(&order, b"the report, elsewhere", None)).await;
+    let (said, error) = pending.await.unwrap();
+    assert!(error.as_deref().is_some_and(|error| error.contains(other.as_str())), "{error:?} {said}");
+    assert_eq!((reports().await.len(), kept_of(b"the report, elsewhere")), (1, 0), "nothing registered, nothing kept");
+
+    // The same call sent again: what it did, the sandbox never read again.
+    let pending = register("register-1", args.clone());
+    let asked = tokio::time::timeout(Duration::from_millis(400), conn.until("no second read", file_read_of)).await;
+    assert!(asked.is_err(), "the sandbox was read again for a call sent again");
+    let (said, error) = pending.await.unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert!(said.contains(id.as_str()) && said.contains("\"replayed\":true"), "{said}");
+
+    // The same file registered again, by a new call: the one already there.
+    let pending = register("register-2", args.clone());
+    let order = conn.until("the file, read again", file_read_of).await;
+    conn.send(&piece_for(&order, b"the report", None)).await;
+    let (said, error) = pending.await.unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert!(said.contains(id.as_str()), "{said}");
+    assert_eq!(reports().await.len(), 1, "no second deliverable");
+    assert_eq!(kept_of(b"the report"), 1, "nothing kept again");
+
+    // Changed since: a new deliverable, its own kept copy.
+    let pending = register("register-3", args.clone());
+    let order = conn.until("the changed file", file_read_of).await;
+    conn.send(&piece_for(&order, b"the report, v2", None)).await;
+    let (said, error) = pending.await.unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert!(!said.contains(id.as_str()) && said.contains("deliverable_commit"), "{said}");
+    assert_eq!(reports().await.len(), 2);
+    assert_eq!((kept_of(b"the report"), kept_of(b"the report, v2")), (1, 1));
+
+    // A paired machine named, by its name: the record's, never the sandbox's.
+    let named = json!({ "name": "Plan", "media_type": "text/plain", "source": { "kind": "node", "node": "MacBook", "path": "/Users/me/plan.txt" } });
+    let (_, error) = register("register-mac", named).await.unwrap();
+    assert!(error.is_some(), "a machine by name is no node id the record knows");
+    let asked = tokio::time::timeout(Duration::from_millis(300), conn.until("nothing read in the sandbox", file_read_of)).await;
+    assert!(asked.is_err(), "a paired machine named was read in the sandbox");
+    nothing_read_on(&mut mac).await;
+}
+
+/// `itm_01MA6NHMW4D34VAEW7V61W536C` (delta review P2-1): the same sandbox
+/// file registered again with an `outcome` links the deliverable already
+/// there, as a machine's file does: an outcome that is not there is refused,
+/// one linked already never moves by its source, and nothing is kept again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_file_registered_again_with_an_outcome_is_linked_to_it_and_never_moved_to_another() {
+    let mut s = setup("sandbox-register-outcome", true).await;
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let ship = s.member.created("outcome.create", json!({ "project": project, "title": "Ship the site" }));
+    let later = s.member.created("outcome.create", json!({ "project": project, "title": "Later" }));
+    let thread = s.member.created("thread.create", json!({ "project": project, "title": "Report", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    let links = s.hub.sandbox_links.clone();
+    let (l, t, p) = (links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let mut conn = s.sandboxd.next().await;
+    made.await.unwrap().unwrap();
+    let mut b = links.binding(&thread).unwrap();
+    b.workspace = SANDBOX_WORK.into();
+    links.put_binding_for_tests(&b).unwrap();
+
+    let uploads = pill_hub::attachments::Stores::under(&s.hub.config.data).uploads;
+    let gone: pill_proto::OutcomeId = IdGen::new().id(9);
+    let mut id = None;
+    // Its name and type left to the hub: neither is asked for again.
+    for (call, outcome, refused, linked) in [
+        ("plain", None, None, None),
+        ("not-there", Some(gone.as_str()), Some(gone.as_str()), None),
+        ("linked", Some(ship.as_str()), None, Some(ship.as_str())),
+        ("the-same", Some(ship.as_str()), None, Some(ship.as_str())),
+        ("another", Some(later.as_str()), Some("already linked"), Some(ship.as_str())),
+        ("none-named", None, None, Some(ship.as_str())),
+    ] {
+        let mut args = json!({ "source": { "kind": "node", "path": format!("{SANDBOX_WORK}/out/report.txt") } });
+        if let Some(outcome) = outcome {
+            args["outcome"] = json!(outcome);
+        }
+        let ((said, error), ()) = tokio::join!(s.hub.tools.call_as_thread(&thread, call, "deliverable_register", args), async {
+            let order = conn.until("the file, read in its sandbox", file_read_of).await;
+            conn.send(&piece_for(&order, b"the report", None)).await;
+        });
+        match refused {
+            Some(why) => assert!(error.as_deref().is_some_and(|error| error.contains(why)), "{call}: {error:?} {said}"),
+            None => assert!(error.is_none(), "{call}: {error:?}"),
+        }
+        let all = s.hub.record.read(|store| store.all::<pill_proto::Deliverable>()).await.unwrap();
+        assert_eq!(all.len(), 1, "{call}: one deliverable");
+        assert_eq!(id.get_or_insert_with(|| all[0].id.clone()), &all[0].id, "{call}");
+        assert_eq!(all[0].outcome.as_ref().map(|o| o.as_str()), linked, "{call}");
+        assert_eq!(pill_hub::attachments::ids_of_content(&uploads, &pill_proto::sha256_hex(b"the report")).len(), 1, "{call}: one kept file");
+    }
+}
+
+/// `itm_01MA6NHMW4D34VAEW7V61W536C` (delta review Minor 1): a helper with a
+/// cloud sandbox of its own that runs over its parent's link uses `files_*`
+/// where it runs: naming no machine, or that link by id, it reads in its
+/// parent's sandbox, the member never asked, and is told how to write there;
+/// its own sandbox's link is no machine it may name meanwhile. Its parent's
+/// away, it fails as away. Run by its own again, it reads there, and its
+/// parent's link is no machine to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_with_a_sandbox_of_its_own_uses_files_in_its_parents_while_run_there() {
+    let mut s = setup("sandbox-helper-own-files", true).await;
+    let (_mac_id, mut mac) = paired_mac(&mut s).await;
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let links = s.hub.sandbox_links.clone();
+    let mut placed = Vec::new();
+    for title in ["Build", "Helper"] {
+        let thread = s.member.created("thread.create", json!({ "project": project, "title": title, "harness": "a-harness" }));
+        s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+        let thread = ThreadId::parse(&thread).unwrap();
+        let (l, t, p) = (links.clone(), thread.clone(), s.provider.clone());
+        let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+        let conn = s.sandboxd.next().await;
+        let link = made.await.unwrap().unwrap();
+        let mut b = links.binding(&thread).unwrap();
+        b.workspace = SANDBOX_WORK.into();
+        links.put_binding_for_tests(&b).unwrap();
+        placed.push((thread, link, conn));
+    }
+    let (helper, own, mut own_conn) = placed.pop().unwrap();
+    let (_parent, link, mut conn) = placed.pop().unwrap();
+    links.bind_helper(&helper, &link);
+    s.hub.transcripts.set(&helper, Meta::Link(Some(link.clone())));
+    assert_eq!(links.thread_link(&helper).map(|sb| sb.link), Some(own.clone()), "the premise: it has one of its own");
+    assert_eq!(links.running_link(&helper), Some(link.clone()), "the premise: its parent's runs it");
+    // Its approvals ask of every file on a machine not its own.
+    s.member.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+
+    let files = s.hub.way.files().expect("the hub reads files").clone();
+    let (record, way) = (s.hub.record.clone(), s.hub.way.clone());
+    let notes = format!("{SANDBOX_WORK}/notes.txt");
+    let read = |node: Option<&NodeId>| {
+        let (files, record, way, who) = (files.clone(), record.clone(), way.clone(), helper.clone());
+        let mut args = json!({ "path": notes });
+        if let Some(node) = node {
+            args["node"] = json!(node);
+        }
+        tokio::spawn(async move { files.agent_read(&record, Some(&way), &pill_proto::Actor::Thread { thread: who }, "files.read_from_node", args).await })
+    };
+
+    for named in [None, Some(&link)] {
+        let pending = read(named);
+        let order = conn.until("the helper's read, in its parent's sandbox", file_read_of).await;
+        conn.send(&piece_for(&order, b"notes", None)).await;
+        let got = pending.await.unwrap().unwrap_or_else(|why| panic!("{named:?}: {why}"));
+        assert_eq!((got["node"].clone(), got["piece"]["text"].clone()), (json!(link), json!("notes")), "{named:?}: {got}");
+        let mut args = json!({ "path": notes, "content": "x" });
+        if let Some(node) = named {
+            args["node"] = json!(node);
+        }
+        let (_, error) = pill_hub::file_write::call(&way, &helper, "files_write_on_node", &args).await;
+        let error = error.expect("refused");
+        assert!(error.contains("this thread runs in a cloud sandbox"), "{named:?}: {error}");
+    }
+    let why = read(Some(&own)).await.unwrap().unwrap_err();
+    assert!(why.contains("no machine is paired"), "its own, not where it runs: {why}");
+
+    // Its parent's away: never its own, up beside it, nor the Mac.
+    drop(conn);
+    wait_for("the dropped link to be seen", || !s.hub.nodes.outbox().connected(&link)).await;
+    let why = read(None).await.unwrap().unwrap_err();
+    assert!(why.contains(pill_hub::files::SANDBOX_AWAY), "{why}");
+    let asked = tokio::time::timeout(Duration::from_millis(300), own_conn.until("nothing read in its own", file_read_of)).await;
+    assert!(asked.is_err(), "its own sandbox was asked");
+    nothing_read_on(&mut mac).await;
+
+    // Its own runs it again.
+    s.hub.transcripts.set(&helper, Meta::Link(Some(own.clone())));
+    let pending = read(None);
+    let order = own_conn.until("the helper's read, in its own sandbox", file_read_of).await;
+    own_conn.send(&piece_for(&order, b"mine", None)).await;
+    assert_eq!(pending.await.unwrap().expect("read in its own")["node"], json!(own));
+    let why = read(Some(&link)).await.unwrap().unwrap_err();
+    assert!(why.contains("no machine is paired"), "{why}");
+}
+
 /// A stand-in provider of its own, idle sandboxes let sleep after
 /// `idle_ms`.
 async fn setup_idle(name: &str, idle_ms: u64) -> Setup {
