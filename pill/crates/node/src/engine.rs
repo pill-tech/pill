@@ -1980,7 +1980,7 @@ impl Hooked {
         // Every server the harness starts is told from what its turns start,
         // and a launcher passes that on to the server it starts: a Stop
         // leaves it be ([`crate::process::left_by_turn`]).
-        for server in request.mcp.iter_mut().chain(&mut request.extra_mcp).filter(|server| server.url.is_none()) {
+        for server in request.extra_mcp.iter_mut().filter(|server| server.url.is_none()) {
             server.env.insert(crate::process::TOOL_SERVER.to_owned(), "1".to_owned());
         }
         // A server reached over HTTP goes only to a harness whose CLI speaks
