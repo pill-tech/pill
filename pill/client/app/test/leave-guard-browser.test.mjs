@@ -332,11 +332,10 @@ for (const surface of SURFACES) {
         assert.deepEqual([held.asking, held.place, held.address], [true, "D", "T"], "asked, the browser on the thread's entry");
         await page.evaluate((yes) => {
           const { R, at, answer } = window.t;
-          R.replacePlace({ ...at.D, screen: { ...at.D.screen, view: "compare" } });
+          R.replacePlace(at.compare);
           answer(yes);
         }, yes);
-        const compare = await page.evaluate(() => window.t.R.hashOf({ ...window.t.at.D, screen: { ...window.t.at.D.screen, view: "compare" } }));
-        assert.deepEqual(await settled(), yes ? { asks: 1, place: "T", address: "T", behind: "C", ahead: "D", length, asking: false } : { asks: 1, place: compare, address: compare, behind: "T", ahead: "X", length, asking: false });
+        assert.deepEqual(await settled(), yes ? { asks: 1, place: "T", address: "T", behind: "C", ahead: "D", length, asking: false } : { asks: 1, place: "compare", address: "compare", behind: "T", ahead: "X", length, asking: false });
         if (!yes) await walks(page, settled);
       });
     });
@@ -350,14 +349,13 @@ for (const surface of SURFACES) {
         // The route's own popstate listener has run: refused, its step back asked and not landed.
         addEventListener("popstate", () => {
           window.t.on0 = R.parseHash(location.hash).screen.kind;
-          R.replacePlace({ ...at.D, screen: { ...at.D.screen, view: "compare" } });
+          R.replacePlace(at.compare);
         }, { once: true });
       });
       await back();
       const now = await settled();
       assert.equal(await page.evaluate(() => window.t.on0), "thread", "picked with the browser on the thread's entry");
-      const compare = await page.evaluate(() => window.t.R.hashOf({ ...window.t.at.D, screen: { ...window.t.at.D.screen, view: "compare" } }));
-      assert.deepEqual(now, { asks: 1, place: compare, address: compare, behind: "T", ahead: "X", length, asking: false });
+      assert.deepEqual(now, { asks: 1, place: "compare", address: "compare", behind: "T", ahead: "X", length, asking: false });
       await walks(page, settled);
     });
   });
