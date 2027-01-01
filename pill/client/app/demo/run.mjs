@@ -64,6 +64,7 @@ import { createInterface } from "node:readline";
 import { dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { hubEvents } from "./hubEvents.mjs";
 import { parseHeaders, servedHeaders } from "./pagesHeaders.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -641,12 +642,26 @@ if (arg("also-node", "")) {
   // paused or off already takes no turn: it is left as it is, neither paused nor resumed.
   // This script's own pause is marked in the folder from before it until it is resumed: stopped in between (Ctrl-C takes
   // the hub too, so nothing can be undone as it goes), the next start finds Home paused with the mark, and resumes it.
+  // The mark holds the hub's revision from before that pause: where Home was resumed and paused again since (a resume of
+  // this script's own refused, then both by hand), the pause it is found in is somebody's, and stays.
   const pauseMark = join(DIR, "home-paused");
   const homeState = rows("node").find((r) => r.id === home.node)?.state ?? "running";
-  const pausedHere = homeState === "running" || (homeState === "paused" && existsSync(pauseMark));
+  const stillOurs = () => {
+    const since = existsSync(pauseMark) ? readFileSync(pauseMark, "utf8").trim() : null;
+    // one an older demo left says no more than that the pause was its own
+    if (!/^\d+$/.test(since ?? "")) return since !== null;
+    try {
+      const set = hubEvents(DATA, Number(since), (_, request) => cli(["get", "events", JSON.stringify(request)]));
+      return set.filter((e) => e.kind === "node.state_set" && e.row?.id === home.node).length <= 1;
+    } catch (e) {
+      console.error(`node: whose pause Home server is in could not be told (${e.message}); taken as the demo's own`);
+      return true;
+    }
+  };
+  const pausedHere = homeState === "running" || (homeState === "paused" && stillOurs());
   if (!pausedHere) rmSync(pauseMark, { force: true });
   if (homeState === "running") {
-    writeFileSync(pauseMark, "");
+    writeFileSync(pauseMark, String(cli(["get", "status", "{}"])?.result?.revision ?? ""));
     cmd("node.pause", { node: home.node });
   }
   const away = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", home.node, "--key", home.key, "--carries", JSON.stringify({ harnesses: [{ name: "claude-code", installed: true, version: "1" }] }), "--os", "Ubuntu 24.04", "--microvm", JSON.stringify(NO_KVM)], { stdio: ["ignore", "pipe", "ignore"] });

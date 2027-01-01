@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -171,6 +171,32 @@ test("the Dockerfile builds a review hub of made-up data for linux/amd64, with n
   for (const line of gitignore.map((l) => l.replace(/\/$/, ""))) assert.ok(ignore.split("\n").includes(line), `Dockerfile.dockerignore names ${line}`);
   // The reviewer link's QR is written beside pair-link.mjs, where both name it, never where it is run from.
   assert.match(read("pair-link.mjs"), /new URL\("review-link\.png", import\.meta\.url\)/);
+});
+
+test("the demo's script and every module it loads, from wherever, are in the image", () => {
+  const pill = join(here, "../../..");
+  const dockerfile = read("Dockerfile");
+  const script = /PILL_REVIEW_RUN=\/opt\/pill\/(\S+)/.exec(dockerfile)[1];
+  /** Each module the script loads, itself among them, by its path from pill/: what it imports, at once or later on. */
+  const loaded = new Set();
+  const follow = (path) => {
+    if (loaded.has(path)) return;
+    loaded.add(path);
+    const text = readFileSync(join(pill, path), "utf8");
+    for (const at of [/^(?:import|export)\b[^;'"]*?\bfrom\s*["'](\.[^"']+)["']/gm, /^import\s*["'](\.[^"']+)["']/gm, /\bimport\(\s*["'](\.[^"']+)["']/g]) {
+      for (const [, to] of text.matchAll(at)) follow(join(dirname(path), to));
+    }
+  };
+  follow(script);
+  for (const path of ["client/app/demo/seed.mjs", "client/app/demo/rich.mjs", "client/app/demo/hubEvents.mjs"]) assert.ok(loaded.has(path), `${path} is followed`);
+  /** Those `text`, a Dockerfile, does not copy from the context to where the script finds them (/opt/pill is pill/). */
+  const missing = (text) => {
+    const copied = [...text.matchAll(/^COPY (?!--)(\S+) (\S+)$/gm)].filter(([, from, to]) => from === to).map(([, from]) => from);
+    return [...loaded].filter((path) => !copied.some((c) => path === c || path.startsWith(`${c}/`)));
+  };
+  assert.deepEqual(missing(dockerfile), []);
+  assert.ok(missing(dockerfile.replace("COPY client/app/demo client/app/demo\n", "")).includes(script), "a folder left out is noticed");
+  for (const path of loaded) assert.ok(existsSync(join(pill, path)), path);
 });
 
 test("wrangler.toml runs one container behind one Durable Object, with no secret in it", () => {
