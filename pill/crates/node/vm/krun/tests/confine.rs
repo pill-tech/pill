@@ -18,7 +18,9 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pill-confine-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    // (A user's own on macOS is too long a path for a socket in it to be named.)
+    let temporary = if cfg!(target_os = "macos") { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    let dir = temporary.join(format!("pill-confine-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     // As pill-node names a folder it shares: resolved, and plainly.
     let real = std::fs::canonicalize(&dir).unwrap();
