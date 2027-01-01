@@ -4055,8 +4055,27 @@ mod tests {
         assert_eq!(check(&page("pill.contract.call('ledger', 'list');")), check_with_slots(&page("pill.contract.call('ledger', 'list');"), None, 3));
     }
 
+    /// This thread's CPU time so far: the lint's own cost, with none of the
+    /// time a loaded machine kept it waiting for a CPU.
+    #[cfg(unix)]
+    fn cpu_time() -> std::time::Duration {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid timespec for the call to fill.
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        assert_eq!(ok, 0, "the thread's CPU clock");
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
+    /// No thread CPU clock here: the time since the first ask of it.
+    #[cfg(not(unix))]
+    fn cpu_time() -> std::time::Duration {
+        static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        FIRST.get_or_init(std::time::Instant::now).elapsed()
+    }
+
     /// Review 1's worst cases (#9044 P1-3), each 2 MiB or near it: linear
-    /// now, so each is done in a moment even in a test build.
+    /// now, so each is done in a moment even in a test build. Held to the CPU
+    /// time it takes: beside the rest of the suite one waited past the bound.
     #[test]
     fn a_two_mebibyte_page_is_linted_in_linear_time() {
         let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
@@ -4129,11 +4148,11 @@ mod tests {
         ];
         for (what, html) in &cases {
             assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
-            let started = std::time::Instant::now();
+            let (started, began) = (std::time::Instant::now(), cpu_time());
             let linted = check(html);
             let _ = kit_needed(html, 3);
-            let took = started.elapsed();
-            eprintln!("{what}: {} bytes, {} problems, {took:?}", html.len(), linted.total);
+            let took = cpu_time() - began;
+            eprintln!("{what}: {} bytes, {} problems, {took:?} of CPU in {:?}", html.len(), linted.total, started.elapsed());
             assert!(linted.issues.len() <= PER_RULE_MOST * RULES.len());
             assert!(took < std::time::Duration::from_secs(10), "{what} took {took:?}");
         }
