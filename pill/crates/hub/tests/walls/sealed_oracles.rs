@@ -42,6 +42,15 @@ use serde_json::{json, Value};
 /// An id of the shape of a connection's that the record does not have.
 const MISSING: &str = "con_01M9A5T4XQ0S44Q5BAK8ENDVZC";
 
+/// A hub, its list of tools made. The list is made the first time anything
+/// asks for it, seconds on a machine under load: left to a thread's first
+/// call, [`as_thread`] would wait for it inside the time its token has.
+async fn start(config: Config, clock: Arc<ManualClock>) -> Hub {
+    let hub = Hub::start(config, clock).await.unwrap();
+    hub.tools.digest();
+    hub
+}
+
 /// A client speaking as a thread, with the token the hub gave it, once
 /// the token is good.
 fn as_thread(hub: &Hub, thread: &str, now: i64) -> Client {
@@ -102,7 +111,7 @@ async fn a_sealed_integration_reads_as_one_not_there_however_it_is_named() {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -255,7 +264,7 @@ async fn a_sealed_row_reads_as_one_not_there_as_a_wait_or_a_source() {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -332,7 +341,7 @@ async fn a_resource_is_read_by_its_reach_with_only_the_holders_seen() {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -441,7 +450,7 @@ async fn a_chosen_id_no_tool_shows_is_refused_alike_for_every_id() {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -601,7 +610,7 @@ async fn an_open_integration_reads_as_one_not_there_to_sealed_and_straddling_wor
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -839,7 +848,7 @@ async fn a_resource_is_told_with_only_the_reach_its_reader_sees() {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -993,7 +1002,7 @@ async fn a_place_across_a_sealed_wall_reads_as_one_not_there_to_every_read_of_fi
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     // A file the hub keeps (the member's upload), read through `node:
     // "hub"` by its own folder; carried below into the projects whose
     // threads read it, as a message there carries it.
@@ -1149,7 +1158,7 @@ async fn a_threads_place_across_a_sealed_wall_is_not_named_on_its_row() {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -1321,7 +1330,7 @@ async fn a_sealed_account_and_a_key_out_of_reach_read_as_ones_not_there() {
     config.tick_ms = 50;
     config.master_key = Some(pill_hub::keys::Kek::from_hex("0101010101010101010101010101010101010101010101010101010101010101").unwrap());
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -1537,7 +1546,7 @@ async fn a_members_notification_overrides_name_no_project_or_device_a_thread_doe
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 
@@ -1669,7 +1678,7 @@ async fn a_job_asked_for_on_a_place_past_a_sealed_wall_reads_as_one_not_there() 
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = start(config, clock.clone()).await;
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
 

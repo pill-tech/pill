@@ -40,6 +40,14 @@ fn result_of(frame: &HubFrame) -> Option<ToolResult> {
     }
 }
 
+/// Has the hub make its list of tools, and waits for it. Each start of a hub
+/// makes it once, the first time it is asked for, seconds on a machine under
+/// load: left to a thread's first turn, the wait for that turn holds it too.
+fn tools_made(client: &mut Client) {
+    let made = client.ask(json!({ "do": "tools" }));
+    assert_eq!(made["ok"], true, "{made}");
+}
+
 /// The next turn, and the list of tools sent before it, if one was.
 async fn next_turn(node: &mut StandIn) -> (Option<ToolsOrder>, StartTurn) {
     let mut tools = None;
@@ -147,6 +155,7 @@ async fn each_thread_is_offered_only_the_integrations_whose_scope_covers_it() {
     let hub = HubProcess::start(&scratch.dir, &[FULL_SURFACE]);
     let mut client = hub.client();
     client.harness("a-harness");
+    tools_made(&mut client);
     let (node_id, key) = hub.pair("the laptop");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
 
@@ -240,6 +249,7 @@ async fn two_level_integrations_are_both_offered_and_the_members_choice_holds() 
     let mut hub = HubProcess::start(&scratch.dir, &[FULL_SURFACE]);
     let mut client = hub.client();
     client.harness("a-harness");
+    tools_made(&mut client);
     let (node_id, key) = hub.pair("the laptop");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
     let work = inbox(&mut client, "Work email", "email");
@@ -286,6 +296,7 @@ async fn two_level_integrations_are_both_offered_and_the_members_choice_holds() 
     hub.stop();
     hub.start_again();
     let mut client = hub.client();
+    tools_made(&mut client);
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
     client.done("thread.send", json!({ "thread": thread, "text": "Once more" }));
     let (tools, _) = next_turn(&mut node).await;
@@ -310,7 +321,9 @@ async fn two_level_integrations_are_both_offered_and_the_members_choice_holds() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_hubs_asks_are_moved_into_the_record_once() {
     let scratch = Scratch::new("scope-moved");
-    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    // The thread gathers what it is told for longer than any test runs, so no
+    // turn of its own takes up the answer before it is taken off its queue.
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GATHER_MS", "3600000")]);
     let mut client = hub.client();
     client.harness("a-harness");
     let work = inbox(&mut client, "Work email", "email");
@@ -330,6 +343,13 @@ async fn an_older_hubs_asks_are_moved_into_the_record_once() {
     );
     let ask = raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("{raised}")).to_owned();
     client.done("ask.answer", json!({ "ask": ask, "part": "which", "value": { "kind": "chosen", "options": [home] } }));
+    // The answer told to the thread is taken off its queue: with a message
+    // waiting, a hub makes its whole list of tools before its socket is up,
+    // seconds on a machine under load, and none of that is looked at here.
+    let (row, _) = client.thread(&thread);
+    let told: Vec<Value> = row["queued"].as_array().cloned().unwrap_or_default();
+    assert_eq!(told.len(), 1, "{row}");
+    client.done("thread.queued_cancel", json!({ "thread": thread, "message": told[0]["id"] }));
     hub.stop();
     let old = hub.data.join("integration-asks.json");
     let gone = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -356,6 +376,7 @@ async fn a_connection_is_of_the_kind_it_was_made_or_updated_with() {
     let hub = HubProcess::start(&scratch.dir, &[FULL_SURFACE]);
     let mut client = hub.client();
     client.harness("a-harness");
+    tools_made(&mut client);
     let (node_id, key) = hub.pair("the laptop");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
     // Both read email; one is an email inbox, the other the team's chat.
@@ -443,6 +464,7 @@ async fn a_sealed_compartments_connection_is_not_found_and_never_named() {
     let hub = HubProcess::start(&scratch.dir, &[FULL_SURFACE]);
     let mut client = hub.client();
     client.harness("a-harness");
+    tools_made(&mut client);
     let (node_id, key) = hub.pair("the laptop");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
 
