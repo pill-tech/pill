@@ -1798,7 +1798,7 @@ const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-
  * - `crumb-current`: the title a trail leads to says it is the page the reader is on (`aria-current="page"`; in Files' path
  *   bar the last item), one for each trail, and no heading says so without one;
  * - `header-back`: no header, bar or file bar draws a back glyph, the sprite's, a plain arrow the same way, or the boards'
- *   own (a file bar's Previous file, a stepper's Previous, a revision's way back, a shape's step and the setup guide's previous step are none).
+ *   own (a file bar's Previous file, a revision's way back, a shape's step and the setup guide's previous step are none).
  */
 export const CRUMBS_EXPR = (finger) => `(() => {
   const out = [];

@@ -61,7 +61,7 @@ const READ = `(() => {
     }
     return { says: items.map((a) => a.querySelector(".u-cr-l")?.textContent ?? "…").concat([...nav.querySelectorAll(".u-cr-leaf")].map((e) => "[" + e.textContent + "]")).join(" › "), title: t?.textContent.trim().slice(0, 60) ?? "", shape: nav.dataset.shape, room: nav.dataset.room, head: Math.round(h.height) };
   });
-  const back = [...document.querySelectorAll('header use[href="#i-back"], .akv-nav use[href="#i-back"], .mh use[href="#i-back"]')].filter((e) => seen(e.closest("svg")) && !e.closest(".dlv-stepper")).map((e) => e.closest("button, a")?.getAttribute("aria-label"));
+  const back = [...document.querySelectorAll('header use[href="#i-back"], .akv-nav use[href="#i-back"], .mh use[href="#i-back"]')].filter((e) => seen(e.closest("svg")) && !e.closest(".dlv-sibs")).map((e) => e.closest("button, a")?.getAttribute("aria-label"));
   if (back.length) bad.push("a back glyph in a header: " + back);
   return { trails, bad };
 })()`;
