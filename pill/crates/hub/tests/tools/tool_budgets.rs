@@ -505,7 +505,10 @@ mod budget {
         // brings back and what to do past it, and that a cloud thread's
         // `folder` is persistent (+86 B); its sandbox's other words cut by
         // as much. Was 4608 (4604).
-        ("job_start", 4608), // 4601
+        // 2027-01-01 (itm_01MAJXDM4DYTWWB9GTXB7YJ8FQ): that a running
+        // `sandbox` names its `provider` unless kept (+23 B); `place` and
+        // `folder` say less by more. Was 4608 (4601).
+        ("job_start", 4608), // 4598
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification

@@ -5461,7 +5461,7 @@ pub struct JobStart {
     /// Runs under /bin/sh: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
     #[schemars(length(max = JOB_COMMAND_MOST))]
     pub command: String,
-    /// The thread's own place, no other machine. Not with `sandbox`.
+    /// The thread's own only. Not with `sandbox`.
     #[serde(default)]
     pub place: Option<PlaceId>,
     // Run it in a sandbox, not on the thread's machine (`JobSandbox` says
@@ -5486,7 +5486,7 @@ pub struct JobStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub node: Option<NodeId>,
-    /// Folder to run in (absolute or `~/...`); remote default: home. Not with `sandbox`.
+    /// To run in (absolute or `~/...`); remote default: home. Not with `sandbox`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// Run only if already allowed: never asks.
