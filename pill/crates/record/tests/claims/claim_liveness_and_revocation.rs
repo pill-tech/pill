@@ -13,6 +13,7 @@
 //!    wake of its own or on its item, a board watch, a live board schedule)
 //!    keeps its claim the same way (`check_in_ops::claim_kept_by`), but for
 //!    a dead one, and the wake that fires starts its idle clock afresh.
+//!    (`itm_01MAC8QK3DBVMHA63H8S45WNY3`, `waves/active #43802`.)
 //! 2. `item.hold`: the project's Hive never hands on another thread's
 //!    claim while that thread is at work, nor one its check-in does not
 //!    govern, nor one a dispatch just started, its first turn still to come
@@ -30,8 +31,7 @@
 //!    that one Hive thread alone, never an item worker beside it, and the
 //!    close it fires for is always named.
 //!
-//! `itm_01MABMAX4KHPVWGZD73P0SDV31` (`waves/active #51274`),
-//! `itm_01MAC8QK3DBVMHA63H8S45WNY3` (`waves/active #43802`).
+//! `itm_01MABMAX4KHPVWGZD73P0SDV31` (`waves/active #51274`).
 //!
 //! Run with `cargo test -p pill-record --test claims claim_liveness_and_revocation::`.
 

@@ -2415,10 +2415,10 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         (Some(claim), _) => Some(claim.clone()),
     };
     // The project's Hive never hands on a claim out from under a thread at
-    // work on it, set to be woken, or just started on it, nor one its check-in does not
-    // govern (as `item.batch`'s reclaim refuses both): a claim it may take
-    // is one whose thread is idle, parked, archived or gone. The member's
-    // word stands over any.
+    // work on it, set to be woken, or just started on it, nor one its
+    // check-in does not govern (as `item.batch`'s reclaim refuses both): a
+    // claim it may take is one whose thread is idle, parked, archived or
+    // gone. The member's word stands over any.
     if let (Some(claim), Actor::Thread { thread: by }) = (&other_claim, &ctx.actor) {
         if is_project_hive(ctx, &item, by)? {
             if let Some(holder) = ctx.get::<Thread>(claim.thread.as_str())? {
