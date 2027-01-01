@@ -108,6 +108,8 @@ const ASKS = `[...document.querySelectorAll('[role=alertdialog]')].find((d) => d
 const choice = (words) => `[...(${ASKS}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${J(words)})`;
 const title = (id) => `${view(id)}.querySelector('.nip :is(textarea.od-title, input[id$="-sub"])')`;
 const value = (app, id) => app.run(`${title(id)}?.value`);
+/** The screen right above the ask, in its breadcrumb (never the `…` of a path folded up). */
+const crumb = (id) => `[...(${view(id)}?.querySelectorAll('.u-cr-a:not(.u-cr-more)') ?? [])].filter((e) => e.getClientRects().length).at(-1)`;
 
 async function fromList(app, project, id) {
   await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
@@ -173,17 +175,23 @@ for (const h of [
         assert.equal(await value(app, a.id), "Changed by hand", `${key}: the edit is as it was`);
       }
       // The same ways out by mouse.
-      for (const [what, button] of [["the stepper", `button[aria-label^="${on === "j" ? "Next" : "Previous"}"]`], ["Close", ".akv-x"], ["the breadcrumb", ".u-cr-a"]]) {
-        if (!(await app.run(`!!${view(a.id)}.querySelector(${J(button)})`))) {
-          assert.equal(what, "Close", `${what} is there`);
-          continue;
-        }
-        await app.run(`(${view(a.id)}.querySelector(${J(button)}).click(), true)`);
+      const held = async (what, button) => {
+        await app.run(`(${button}.click(), true)`);
         await asked(app, what);
         await app.run(`(${choice("Keep editing")}.click(), true)`);
         await gone(app);
         assert.deepEqual([await app.run(SHOWN), await value(app, a.id)], [a.id, "Changed by hand"], `${what}: kept`);
-      }
+      };
+      await held("the stepper", `${view(a.id)}.querySelector('button[aria-label^="${on === "j" ? "Next" : "Previous"}"]')`);
+      await held("Close", `${view(a.id)}.querySelector('.akv-x')`);
+      // Beside the list the ask has no breadcrumb: expanded it has, and the edit is carried there and back.
+      await app.run(`(${view(a.id)}.querySelector('.akv-exp').click(), true)`);
+      await app.until(`!!${crumb(a.id)}`, 10_000);
+      assert.equal(await app.run(`!!${ASKS}`), false, "expanding it leaves nothing");
+      await held("the breadcrumb", crumb(a.id));
+      await app.run(`(${view(a.id)}.querySelector('.akv-col').click(), true)`);
+      await app.until(`!!${view(a.id)}?.querySelector('.akv-exp')`, 10_000);
+      assert.deepEqual([await app.run(`!!${ASKS}`), await value(app, a.id)], [false, "Changed by hand"], "beside the list again");
 
       if (h.now) {
         // The mouse's last press is a second old: the kit gives the focus back to a button just pressed, else to what had it.
@@ -359,7 +367,9 @@ test("the question and the thread's line at every frame, Dark and Light", { skip
             await mode(app, m);
             await fromList(app, w.project, open[0].id);
             await edit(app, open[0].id, "Q4 renewal: signed order form and next steps");
-            await press(app, "Escape");
+            // As it is left there: by its key, or by a finger on its breadcrumb.
+            if (f.finger) await app.run(`(${crumb(open[0].id)}.click(), true)`);
+            else await press(app, "Escape");
             await asked(app, `${f.name} ${m}`);
             await settled(app);
             const box = await app.run(`(() => { const r = ${ASKS}.getBoundingClientRect(); return { left: r.left, right: innerWidth - r.right, wide: document.documentElement.scrollWidth - innerWidth, small: [...${ASKS}.querySelectorAll('button')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().height < ${f.finger ? 44 : 28} && b.textContent.trim()).length }; })()`);
