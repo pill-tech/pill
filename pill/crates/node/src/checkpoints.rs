@@ -2317,12 +2317,14 @@ impl VmLooks {
     /// [`VmLooks::look`] off Tokio, and with no node running: of the threads in
     /// `store`, those kept in an Isolated VM on the node whose folder is `data`,
     /// but for those whose VM `is_over` says will write no more, and those of
-    /// `live_vms`, which have one now.
-    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, is_over: impl Fn(&str) -> bool, place: &Path) -> bool {
+    /// `live_vms`, which have one now, and of `left_vms`, one of which may not have
+    /// ended: asked after `is_over`, for a VM that ended no sooner than that. Where
+    /// it cannot tell (`None`), no VM is over.
+    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, is_over: impl Fn(&str) -> bool, left_vms: impl FnOnce() -> Option<HashSet<String>>, place: &Path) -> bool {
         let looked = threads_now(store, (self.version, self.threads.clone())).and_then(|(version, threads)| {
-            let mut direct = crate::vm::isolated_keys_at(data).map_err(kept_untold)?;
-            direct.retain(|key| !is_over(key));
+            let (over, mut direct): (HashSet<String>, HashSet<String>) = crate::vm::isolated_keys_at(data).map_err(kept_untold)?.into_iter().partition(|key| is_over(key));
             direct.extend(live_vms.iter().cloned());
+            direct.extend(left_vms().unwrap_or(over));
             let kept = crate::node::isolated_among_with(&threads, &direct);
             Ok((version, threads, kept, Some(direct)))
         });
@@ -4144,11 +4146,12 @@ mod tests {
         let (data, none) = (place.data(), HashSet::new());
 
         let never = |_: &str| false;
+        let none_left = || Some(HashSet::new());
 
         let mut looks = VmLooks::default();
         assert!(looks.thread_in_a_vm(&three.thread), "nothing was looked at yet");
         assert_eq!([looks.reach_sync(&data, &at("three")), looks.overlaps_sync(&data, &at("three"))], [Reach::Protected; 2], "nothing was looked at yet");
-        assert!(looks.look_sync(&data, &store, &none, never, &at("one")));
+        assert!(looks.look_sync(&data, &store, &none, never, none_left, &at("one")));
         assert!([&one.thread, &two.thread, &three.thread, &gone].iter().all(|thread| !looks.thread_in_a_vm(thread)));
         assert_eq!([looks.reach_sync(&data, &at("one")), looks.overlaps_sync(&data, &at("gone"))], [Reach::Safe; 2], "no VM: any place is safe");
 
@@ -4156,7 +4159,7 @@ mod tests {
         for thread in [&one.thread, &gone] {
             std::fs::write(kept.join(thread.as_str()), "").unwrap();
         }
-        assert!(looks.look_sync(&data, &store, &none, never, &at("one")));
+        assert!(looks.look_sync(&data, &store, &none, never, none_left, &at("one")));
         assert!(Arc::ptr_eq(&read, &looks.threads), "the threads were read again with nothing written");
         assert!([&one.thread, &two.thread, &gone].iter().all(|thread| looks.thread_in_a_vm(thread)) && !looks.thread_in_a_vm(&three.thread));
         for (name, reach, overlap) in [("one/sub", Reach::Protected, Reach::Protected), ("two", Reach::Protected, Reach::Protected), ("three", Reach::Safe, Reach::Safe), ("gone", Reach::Missing, Reach::Missing), ("", Reach::Safe, Reach::Protected)] {
@@ -4166,14 +4169,21 @@ mod tests {
         // One whose VM is over is in none, nor is one under it; but for a VM it
         // has now.
         let one_over = |key: &str| key == one.thread.as_str();
-        assert!(looks.look_sync(&data, &store, &none, one_over, &at("one")));
+        assert!(looks.look_sync(&data, &store, &none, one_over, none_left, &at("one")));
         assert!(looks.thread_in_a_vm(&gone) && ![&one.thread, &two.thread].iter().any(|thread| looks.thread_in_a_vm(thread)));
         assert_eq!(looks.reach_sync(&data, &at("one")), Reach::Safe);
-        assert!(looks.look_sync(&data, &store, &HashSet::from([one.thread.as_str().to_owned()]), one_over, &at("one")));
+        assert!(looks.look_sync(&data, &store, &HashSet::from([one.thread.as_str().to_owned()]), one_over, none_left, &at("one")));
         assert!(looks.thread_in_a_vm(&one.thread) && looks.thread_in_a_vm(&two.thread));
 
+        // Nor one of which a VM is still here, or may be: none is over then.
+        for left in [Some(HashSet::from([one.thread.as_str().to_owned()])), None] {
+            assert!(looks.look_sync(&data, &store, &none, one_over, || left, &at("one")));
+            assert!([&one.thread, &two.thread, &gone].iter().all(|thread| looks.thread_in_a_vm(thread)) && !looks.thread_in_a_vm(&three.thread));
+            assert_eq!(looks.reach_sync(&data, &at("one")), Reach::Protected);
+        }
+
         // By the VM it has alone.
-        assert!(looks.look_sync(&data, &store, &HashSet::from([three.thread.as_str().to_owned()]), never, &at("three")));
+        assert!(looks.look_sync(&data, &store, &HashSet::from([three.thread.as_str().to_owned()]), never, none_left, &at("three")));
         assert!(looks.thread_in_a_vm(&three.thread));
         assert_eq!(looks.reach_sync(&data, &at("three")), Reach::Protected);
 
@@ -4184,7 +4194,7 @@ mod tests {
         #[cfg(unix)]
         let _here = crate::test_log::listen(heard.clone());
         for name in ["one", "two", "three"] {
-            assert!(!looks.look_sync(&data, &store, &none, never, &at(name)), "which are kept in one does not read");
+            assert!(!looks.look_sync(&data, &store, &none, never, none_left, &at(name)), "which are kept in one does not read");
             assert!(looks.thread_in_a_vm(&gone) && looks.thread_in_a_vm(&three.thread));
             assert_eq!([looks.reach_sync(&data, &at(name)), looks.overlaps_sync(&data, &at(name))], [Reach::Protected; 2]);
         }

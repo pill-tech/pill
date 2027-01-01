@@ -199,15 +199,29 @@ fn pids_name(id: &str) -> String {
 /// How the name of what [`pids_path`] says ends.
 const PIDS: &str = ".pids";
 
+/// `<data>/vm` held open: `None` where there is none. It may be a link: a person may keep it
+/// on another disk. While that is away this is an error, for it says nothing of any VM, and
+/// so it is where the disk is back a moment later: what is asked of the folder held open is
+/// asked of that one disk, wherever it goes meanwhile.
+pub(super) fn open_vm_dir(data: &Path) -> std::io::Result<Option<at::Dir>> {
+    open_disk(&data.join("vm"))
+}
+
+/// [`open_vm_dir`], by where that folder is.
+pub(super) fn open_disk(vm: &Path) -> std::io::Result<Option<at::Dir>> {
+    match at::open_path(vm) {
+        Err(err) if super::is_missing(&err) && super::is_a_link(vm) => Err(disk_away()),
+        Err(err) if super::is_missing(&err) => Ok(None),
+        opened => opened.map(Some),
+    }
+}
+
 /// [`meta_dir`] held open, never through a link in its place: `None` where there
 /// is none, and [`InvalidData`](std::io::ErrorKind::InvalidData) where it is a link
-/// or no folder. (`<data>/vm` may be a link: a person may keep it on another disk. While
-/// that is away it says nothing of any VM, and none is taken for gone.)
+/// or no folder. An error too while the disk it is on is away ([`open_vm_dir`]), and no VM
+/// is taken for gone.
 fn open_meta_dir(data: &Path) -> std::io::Result<Option<at::Dir>> {
-    let vm = match at::open_path(&data.join("vm")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return if super::is_away(&data.join("vm")) { Err(disk_away()) } else { Ok(None) },
-        vm => vm?,
-    };
+    let Some(vm) = open_vm_dir(data)? else { return Ok(None) };
     match at::open_dir(&vm, META.as_ref()) {
         Ok(dir) => Ok(Some(dir)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),

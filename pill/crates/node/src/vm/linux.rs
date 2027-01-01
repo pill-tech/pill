@@ -149,19 +149,38 @@ fn held(instance: &Path) -> std::io::Result<Option<at::Dir>> {
     let (Some(all), Some(name)) = (instance.parent(), instance.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no folder of a VM's"));
     };
-    let opened = at::open_path(all).and_then(|all| let_in(&all, name, at::Kind::Dir, 0o700, || at::open_dir(&all, name)));
-    match opened {
-        Ok(dir) => {
-            if at::fstat(&dir)?.mode & 0o700 != 0o700 {
-                // Where it cannot be, what is asked of the folder next says why.
-                let _ = at::chmod(&dir, 0o700);
-            }
-            Ok(Some(dir))
-        }
+    match at::open_path(all).and_then(|all| held_in(&all, name)) {
+        Ok(dir) => Ok(Some(dir)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound || is_link_or_not_dir(&err) => Ok(None),
         Err(err) => Err(err),
     }
 }
+
+/// The folder `name` in `dir`, held open, and its owner let in again: [`held`].
+#[cfg(unix)]
+fn held_in(dir: &at::Dir, name: &std::ffi::OsStr) -> std::io::Result<at::Dir> {
+    let held = let_in(dir, name, at::Kind::Dir, 0o700, || at::open_dir(dir, name))?;
+    if at::fstat(&held)?.mode & 0o700 != 0o700 {
+        // Where it cannot be, what is asked of the folder next says why.
+        let _ = at::chmod(&held, 0o700);
+    }
+    Ok(held)
+}
+
+/// Lets its owner in again to the folder `instance` of a VM that has stopped, and to the
+/// scratch folder in it, for what is there to be taken out: the modes of both are the VMM's
+/// to change. What is a link, or no folder, stays as it is; and where either cannot be let
+/// in to, whoever looks there next says why.
+#[cfg(unix)]
+pub fn let_in_to_scratch(instance: &Path) {
+    if let Ok(Some(dir)) = held(instance) {
+        let _ = held_in(&dir, "tmp".as_ref());
+    }
+}
+
+/// Nothing to do: no modes keep an owner out here.
+#[cfg(not(unix))]
+pub fn let_in_to_scratch(_instance: &Path) {}
 
 /// What `open` gives of `name` in `dir`; where its modes refuse its owner, and it is a
 /// `kind`, once they are `mode`. The modes of anything else are left alone.
@@ -1241,7 +1260,7 @@ impl Running for LinuxVm {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Whether this kernel can hold a VMM: without it there is no VM here.
@@ -1502,7 +1521,7 @@ pub(super) mod tests {
     /// Stands in for a VM's process that was killed and has not ended: it is ending, for a
     /// minute, and nothing says whose it is.
     #[cfg(target_os = "linux")]
-    pub(in crate::vm) fn one_that_is_ending(python: &Path, instance: &Path) -> std::process::Child {
+    pub(crate) fn one_that_is_ending(python: &Path, instance: &Path) -> std::process::Child {
         let child = std::process::Command::new(python).arg("-c").arg(first_thread_ends()).spawn().unwrap();
         let ready = std::time::Instant::now();
         while !ending_unnamed(child.id(), instance) {
@@ -1676,6 +1695,40 @@ pub(super) mod tests {
             assert_eq!(reaped, Some(Reaped { killed: 1, left: 0 }), "{how}");
             std::fs::remove_dir(&dir).unwrap_or_else(|err| panic!("{how}: its pidfile is gone: {err}"));
         }
+    }
+
+    /// The owner of a VM's folder is let in to it and to its scratch folder whatever modes the
+    /// VMM gave them, and to nothing else: not to where a link in the place of either leads.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_vms_folder_and_its_scratch_folder_are_let_in_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let at = std::env::temp_dir().join(format!("pill-let-in-{}", uuid::Uuid::new_v4().simple()));
+        let (dir, outside) = (at.join("vm-a"), at.join("outside"));
+        let set = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        std::fs::create_dir_all(outside.join("tmp")).unwrap();
+        set(&dir.join("tmp"), 0o755);
+        let_in_to_scratch(&dir);
+        assert_eq!(mode(&dir.join("tmp")), 0o755, "one that lets its owner in stays as it is");
+        for (folder, tmp) in [(0o000, 0o000), (0o300, 0o300), (0o400, 0o400), (0o500, 0o500), (0o600, 0o600), (0o700, 0o000), (0o000, 0o700)] {
+            set(&dir.join("tmp"), tmp);
+            set(&dir, folder);
+            let_in_to_scratch(&dir);
+            assert_eq!((mode(&dir), mode(&dir.join("tmp"))), (0o700, 0o700), "{folder:o} {tmp:o}");
+        }
+        set(&outside.join("tmp"), 0o500);
+        set(&outside, 0o500);
+        std::fs::remove_dir(dir.join("tmp")).unwrap();
+        std::os::unix::fs::symlink(outside.join("tmp"), dir.join("tmp")).unwrap();
+        std::os::unix::fs::symlink(&outside, at.join("vm-b")).unwrap();
+        for id in ["vm-a", "vm-b", "vm-none"] {
+            let_in_to_scratch(&at.join(id));
+        }
+        assert_eq!((mode(&outside), mode(&outside.join("tmp"))), (0o500, 0o500));
+        set(&outside, 0o700);
+        let _ = std::fs::remove_dir_all(&at);
     }
 
     /// What is no plain file in a pidfile's place names nothing, though its modes let nobody
@@ -2011,7 +2064,7 @@ exec sleep 3600
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::vm) fn python() -> Option<PathBuf> {
+    pub(crate) fn python() -> Option<PathBuf> {
         find_program("python3", None)
     }
 

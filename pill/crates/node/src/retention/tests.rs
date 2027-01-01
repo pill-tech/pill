@@ -55,6 +55,8 @@ struct Fake {
     images_stuck: Mutex<HashSet<String>>,
     /// The threads that have an Isolated VM now.
     live_vms: HashSet<String>,
+    /// Who says which have one, and which one that is still here, in their place.
+    vms: Option<std::sync::Arc<crate::vm::VmManager>>,
     /// The files with no chat in their names each doc names.
     doc_files: Mutex<BTreeMap<String, zeron_doc::ChatMediaPaths>>,
     /// Those of them on disk.
@@ -100,6 +102,7 @@ impl Fake {
             image_looks: AtomicUsize::new(0),
             images_stuck: Mutex::new(HashSet::new()),
             live_vms: HashSet::new(),
+            vms: None,
             doc_files: Mutex::new(BTreeMap::new()),
             untagged: Mutex::new(BTreeSet::new()),
             previews: Mutex::new(BTreeSet::new()),
@@ -341,7 +344,10 @@ impl Host for Fake {
         self.engine_idle
     }
     fn live_vm_keys(&self) -> HashSet<String> {
-        self.live_vms.clone()
+        self.vms.as_ref().map_or_else(|| self.live_vms.clone(), |vms| vms.live_keys())
+    }
+    fn left_vm_keys(&self) -> Option<HashSet<String>> {
+        self.vms.as_ref().map_or_else(|| Some(HashSet::new()), |vms| vms.left_keys())
     }
     fn flush_usage(&self, harness: &str) -> bool {
         for path in &self.must_exist_at_flush {
@@ -6251,6 +6257,51 @@ fn an_archived_threads_vm_holds_back_no_worktree_once_it_is_settled() {
     fake.keep_in_vm(&own);
     assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1]);
     assert!(tree.symlink_metadata().is_err() && fake.kept_in_vm(&own).is_file());
+}
+
+/// Nor while a process of its VM outlived the stop that archived it: the VM is none
+/// of the node's any more, and git runs in no repository it worked in until that has
+/// ended, as the node starts again too.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_archived_threads_vm_holds_back_a_worktree_until_all_of_it_has_ended() {
+    use crate::vm::{VmManager, config::SystemClock, image, linux, mock::MockDriver};
+    let Some(python) = linux::tests::python().filter(|_| has_git()) else {
+        eprintln!("SKIPPED: python3 or git is not here");
+        return;
+    };
+    for restarted in [false, true] {
+        let mut fake = Fake::new("worktrees-vm-left");
+        let mut ids = IdGen::new();
+        let repo = repository(&fake, "app");
+        let (_, tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
+        let row = fake.archived_in(&mut ids, &repo);
+        let key = row.thread.as_str();
+        let dir = image::instances_dir(&fake.data).join("vm-a");
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        fake.keep_in_vm(&row.thread);
+        let meta = serde_json::json!({ "id": "vm-a", "key": key, "compartment": null, "label": "a", "folder": &repo, "started_at": 1, "driver": null });
+        image::write_meta(&fake.data, "vm-a", meta.to_string().as_bytes()).unwrap();
+        let node = || VmManager::new(&fake.data, std::sync::Arc::new(MockDriver::new()), std::sync::Arc::new(SystemClock), "pill-node".into());
+        let mut vms = node();
+        assert_eq!(vms.live_keys(), HashSet::from([key.to_owned()]), "the premise");
+        let mut left = linux::tests::one_that_is_ending(&python, &dir);
+        std::fs::write(dir.join(linux::VMM_PID), format!("{}\n", left.id())).unwrap();
+        let stopped = tokio::runtime::Runtime::new().unwrap().block_on(vms.stop_for(key));
+        if restarted {
+            vms = node();
+        }
+        let live = vms.live_keys();
+        fake.vms = Some(vms.clone());
+        let held = (fake.worktrees_taken(two_hours_on()), tree.join("page.ts").is_file(), is_kept_in_mind(&tree));
+        let runs = left.try_wait().unwrap().is_none();
+        let _ = (left.kill(), left.wait());
+        assert!(stopped.unwrap() && live.is_empty() && runs, "{restarted}: the premise");
+        assert_eq!(held, ([0, 0], true, false), "{restarted}: git ran where a VM may write");
+        vms.remove_leftovers();
+        assert!(!dir.exists() && fake.kept_in_vm(&row.thread).is_file(), "{restarted}");
+        assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1], "{restarted}");
+    }
 }
 
 /// A removed thread's folder does not go from around its worktree while a VM

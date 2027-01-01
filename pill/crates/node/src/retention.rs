@@ -53,7 +53,9 @@
 //!
 //! No git is run where an Isolated VM writes ([`outside_vms`]). A thread's VM is
 //! ended as it is archived: one archived with nothing left to do writes no more
-//! ([`vm_is_over`]), though it is kept that its next turn runs in one.
+//! ([`vm_is_over`]), though it is kept that its next turn runs in one. But for one
+//! that is still here ([`Host::left_vm_keys`]): a process of it may have outlived
+//! that.
 //!
 //! The sweep's checks and what it changes for a thread are made under one
 //! gate ([`gate`]) that a thread's follower takes as it starts
@@ -559,6 +561,12 @@ pub trait Host {
     fn live_vm_keys(&self) -> HashSet<String> {
         HashSet::new()
     }
+    /// The threads of which a VM is still here, though it was stopped or is none
+    /// this node loaded: something of it may run, and write, yet. `None` where
+    /// that cannot be told. With no node running no VM is taken for over anyway.
+    fn left_vm_keys(&self) -> Option<HashSet<String>> {
+        Some(HashSet::new())
+    }
     /// No node runs on the folder (`pill-node gc` with the node stopped,
     /// or a look beside one that answers no requests): there is no engine
     /// to ask what a chat would resume or to take a journal or doc through,
@@ -665,6 +673,9 @@ impl Host for NodeHost {
     }
     fn live_vm_keys(&self) -> HashSet<String> {
         self.0.shared.vm.live_keys()
+    }
+    fn left_vm_keys(&self) -> Option<HashSet<String>> {
+        self.0.shared.vm.left_keys()
     }
     fn engine_idle(&self) -> bool {
         !self.0.engine.any_active()
@@ -3537,7 +3548,8 @@ enum TreeOwner {
 /// or waiting ([`settled`]) nor draining, and not among those with one now
 /// (`live`, asked before). A turn that opens it again says so under the [`gate`]
 /// before it is given a VM. Never said with no node running, nor of a thread
-/// gone, nor where any of it cannot be read.
+/// gone, nor where any of it cannot be read. Whether anything of that VM outlived
+/// its end is another matter ([`Host::left_vm_keys`]).
 fn vm_is_over(host: &impl Host, live: &HashSet<String>, key: &str) -> bool {
     if host.offline() || live.contains(key) {
         return false;
@@ -3554,7 +3566,7 @@ fn vm_is_over(host: &impl Host, live: &HashSet<String>, key: &str) -> bool {
 /// whether that could be told. Not under the [`gate`], which it takes.
 fn look_at_vms(host: &impl Host, looks: &mut VmLooks, place: &Path) -> bool {
     let live = host.live_vm_keys();
-    looks.look_sync(host.data(), host.store(), &live, |key| vm_is_over(host, &live, key), place)
+    looks.look_sync(host.data(), host.store(), &live, |key| vm_is_over(host, &live, key), || host.left_vm_keys(), place)
 }
 
 /// An Isolated VM writes where git would run, or may ([`outside_vms`]).
