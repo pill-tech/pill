@@ -4064,14 +4064,18 @@ fn a_lost_vaults_logins_are_left_as_they_are() {
 #[test]
 fn a_login_deleted_in_conflict_is_not_gone_with_a_lost_vault() {
     let src = proton_source();
-    let keys = keys_at("lost-deleted");
     let work = [in_vault("Work", "vWork:w", "Mail", "one")];
     let all: Vec<ExternalItem> = work.iter().cloned().chain([in_vault("Home", "vHome:b", "Bank", "one"), in_vault("Club", "vClub:c", "Club", "one")]).collect();
-    reconcile_listed(&keys, &src, &all, &["vWork", "vHome", "vClub"], false, 1_000);
-    for (name, state) in [("pp/bank", SyncState::Conflict), ("pp/club", SyncState::Pending)] {
-        keys.set_provenance(name, &Provenance { sync_state: state, tombstoned_at: Some(1_500), ..keys.provenance(name).unwrap() }).unwrap();
-        keys.queue_writeback("vs_test", name, "delete", None, 1_500).unwrap();
-    }
+    let deleted = |dir: &str| {
+        let keys = keys_at(dir);
+        reconcile_listed(&keys, &src, &all, &["vWork", "vHome", "vClub"], false, 1_000);
+        for (name, state) in [("pp/bank", SyncState::Conflict), ("pp/club", SyncState::Pending)] {
+            keys.set_provenance(name, &Provenance { sync_state: state, tombstoned_at: Some(1_500), ..keys.provenance(name).unwrap() }).unwrap();
+            keys.queue_writeback("vs_test", name, "delete", None, 1_500).unwrap();
+        }
+        keys
+    };
+    let keys = deleted("lost-deleted");
     let before = rows_of(&keys, "vHome");
     assert!(before[0].1.external_hash.is_some(), "the premise");
     let home = v::LostVault { id: "vHome".into(), name: "Home".into(), items: 1, ..Default::default() };
@@ -4084,8 +4088,19 @@ fn a_login_deleted_in_conflict_is_not_gone_with_a_lost_vault() {
     let scoped = VaultSource { scope: VaultSourceScope { vaults: vec!["Home".into()], ..Default::default() }, ..src.clone() };
     let open = [vs::OpenVault { ids: ["vWork".to_owned()].into(), name: "Work".into() }];
     assert_eq!(super::lost_from_scope(&keys, &scoped, &["Home".to_owned()], &open), [v::LostVault { in_scope: true, ..home }]);
-    super::vaults_let_go(&keys, &scoped, &BTreeSet::from(["vHome".to_owned()]), &open, 4_000).unwrap();
+    let home_gone = BTreeSet::from(["vHome".to_owned()]);
+    super::vaults_let_go(&keys, &scoped, &home_gone, &open, 4_000).unwrap();
     assert_eq!(rows_of(&keys, "vHome"), before);
+    // Named no more, it is gone there as the owner says, and told once.
+    let unscoped = VaultSource { scope: VaultSourceScope { vaults: vec!["Work".into()], ..Default::default() }, ..src.clone() };
+    let apart = deleted("lost-deleted-unscoped");
+    for conflicts in [1, 0] {
+        let done = super::vaults_let_go(&apart, &unscoped, &home_gone, &open, 4_000).unwrap();
+        assert_eq!((done.conflicts, done.tombstoned), (conflicts, 0), "{done:?}");
+        let prov = apart.provenance("pp/bank").unwrap();
+        assert!(gone_in_conflict(&prov) && prov.tombstoned());
+        assert_eq!(apart.writeback_of("vs_test", "pp/bank").map(|queued| queued.op).as_deref(), Some("delete"), "the owner's to settle still");
+    }
 
     // The owner says so: gone there, and no later pull is halted by it.
     for (allow_mass, at) in [(true, 5_000), (false, 6_000)] {
@@ -7539,8 +7554,8 @@ async fn a_login_its_manager_is_still_to_delete_stays_in_the_backups_until_it_ha
 }
 
 /// Another program reading `keys.db` as a value is let go keeps it in the
-/// journal: the source is noted as holding none only once the file is scrubbed,
-/// which a tick does when that program has ended, however the value went.
+/// journal: the source is noted as having some left there until the file is
+/// scrubbed, which a tick does when that program has ended, however it went.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_scrub_another_program_held_up_is_done_by_a_tick_once_it_ends() {
     let h = Hub::start("live-held-up").await;
@@ -7557,33 +7572,35 @@ async fn a_scrub_another_program_held_up_is_done_by_a_tick_once_it_ends() {
     let reads = || other.execute_batch("BEGIN; SELECT count(*) FROM secret;").unwrap();
     let ends = || other.execute_batch("COMMIT").unwrap();
 
-    let clean = || keys.holds_no_value(&id) && !keys.left_in_file(&id);
+    // Sealed over and noted so, and whether the file is owed a scrub still.
+    let noted = || (keys.holds_no_value(&id), keys.left_in_file(&id));
+    let (held_up, clean) = ((true, true), (true, false));
     reads();
     h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
     assert_eq!(stands_live(&h, &id, &names)[0], (SyncState::Synced, true), "sealed over all the same");
     for _ in 0..2 {
-        assert_eq!((seals_left(&h, &pulled), clean()), (vec![true], false), "in the journal still, and not noted as gone");
+        assert_eq!((seals_left(&h, &pulled), noted()), (vec![true], held_up), "in the journal still, and noted as left there");
         h.hub.way.vault_sync_tick().await;
     }
     ends();
     h.hub.way.vault_sync_tick().await;
-    assert_eq!((seals_left(&h, &pulled), clean()), (vec![false], true));
+    assert_eq!((seals_left(&h, &pulled), noted()), (vec![false], clean));
 
     // Noted since, and let go by a delete, a push or the owner's settling.
     let provenance = keys.provenance(&names[3]).unwrap();
     keys.set_provenance(&names[3], &Provenance { sync_state: SyncState::Conflict, ..provenance }).unwrap();
     for (n, case) in [(1, "deleted"), (0, "sent"), (2, "settled")] {
-        assert_eq!((seals_left(&h, &edits[n..=n]), clean()), (vec![true], true), "{case}: the premise");
+        assert_eq!((seals_left(&h, &edits[n..=n]), noted()), (vec![true], clean), "{case}: the premise");
         reads();
         match case {
             "sent" => assert_eq!(sync(&h, &id, "push").await["pushed"], 1),
             "deleted" => drop(h.owner("secret.delete", json!({ "name": names[2] })).await.unwrap()),
             _ => drop(h.owner("vault.conflict_resolve", json!({ "name": names[3], "resolution": "keep_upstream" })).await.unwrap()),
         }
-        assert_eq!((seals_left(&h, &edits[n..=n]), clean()), (vec![true], false), "{case}: held up");
+        assert_eq!((seals_left(&h, &edits[n..=n]), noted()), (vec![true], held_up), "{case}: held up");
         ends();
         h.hub.way.vault_sync_tick().await;
-        assert_eq!((seals_left(&h, &edits[n..=n]), clean()), (vec![false], true), "{case}");
+        assert_eq!((seals_left(&h, &edits[n..=n]), noted()), (vec![false], clean), "{case}");
     }
 }
 
@@ -7636,9 +7653,22 @@ async fn going_back_to_mirror_waits_for_no_sync() {
     keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
     assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| !live), "the premise: mirrored again");
     keys.note_holds_no_value(&id, &BTreeSet::new()).unwrap();
-    let unlocked = serde_json::to_value(h.owner("vault.settings_unlock", json!({ "password": "a vault password" })).await.unwrap().output).unwrap();
-    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata", "settings_token": unlocked["settings_token"] })).await.unwrap();
+    // With no key at hand: nothing opens to say it is a value, and only the
+    // source being looked through again has it go.
+    let change = async |said: &str, mode: SyncMode| {
+        let update = v::VaultSourceUpdate { id: id.clone(), mode: Some(mode), ..Default::default() };
+        h.hub.way.vault_source_changed(Envelope::new(said, h.member.clone(), Command::VaultSourceUpdate(update.clone())), update, None, None).await.unwrap()
+    };
+    change("live-again", SyncMode::JitMetadata).await;
     assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| *live));
+    assert!(keys.holds_no_value(&id));
+
+    // Told again once it is fetched live since, going back changes nothing.
+    assert!(!change("back", SyncMode::Mirror).await.replayed && !keys.holds_no_value(&id), "the premise");
+    change("live-once-more", SyncMode::JitMetadata).await;
+    assert!(keys.holds_no_value(&id), "the premise");
+    assert!(change("back", SyncMode::Mirror).await.replayed, "the premise");
+    assert_eq!((h.hub.way.vault_source(&id).await.unwrap().mode, keys.holds_no_value(&id)), (SyncMode::JitMetadata, true));
 }
 
 /// Deleted here while only its password changed in the manager: fetched live,
@@ -7739,6 +7769,56 @@ async fn a_login_deleted_here_is_used_by_no_one_until_the_owner_settles_it() {
     h.owner("vault.conflict_resolve", keep(&names[1])).await.unwrap();
     assert_eq!(stands(&names[1]), (SyncState::Tombstoned, true));
     code(&names[1]).await.expect_err("gone there and here");
+
+    // Two-way, and mirrored again with the Vault password on: a pull on its
+    // schedule opens nothing, so it does not see that no value is here.
+    let (id, _) = synced_vault(&h, "LockedDeleted", &[]).await;
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let externals = ["LockedDeleted-Conflicted", "LockedDeleted-Given up"];
+    let there = |external: &str, password: &str| in_vault("LockedDeleted", external, &external[14..], password).with(|i| i.totp_uri = Some(format!("otpauth://totp/One:alice?secret={SEED}")));
+    for external in externals {
+        adapters().onepassword.put_upstream(&salt, there(external, "one"));
+    }
+    sync(&h, &id, "pull").await;
+    let names = externals.map(|external| keys.synced_name_of(&id, external).unwrap());
+    for name in &names {
+        h.owner("secret.set_policy", json!({ "secret": name, "projects": { project.id.as_str(): { "mode": "blanket" } } })).await.unwrap();
+        code(name).await.expect("the premise: given to the thread");
+    }
+    h.owner("secret.delete", json!({ "name": names[0] })).await.unwrap();
+    adapters().onepassword.put_upstream(&salt, there(externals[0], "two"));
+    sync(&h, &id, "push").await;
+    h.owner("secret.delete", json!({ "name": names[1] })).await.unwrap();
+    keys.writeback_gave_up(&id, &names[1], "memory_refused", WRITEBACK_TRIES_MOST).unwrap();
+    sync(&h, &id, "pull").await;
+    assert_eq!([stands(&names[0]), stands(&names[1])], [(SyncState::Conflict, true), (SyncState::Failed, true)], "the premise");
+    // Mirrored all along, its delete given up on: locked, it stays so too.
+    let (mirrored, mail) = synced_vault(&h, "LockedMirror", &["Mail"]).await;
+    h.owner("secret.delete", json!({ "name": mail[0] })).await.unwrap();
+    keys.writeback_gave_up(&mirrored, &mail[0], "memory_refused", WRITEBACK_TRIES_MOST).unwrap();
+
+    let (lock, key, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    unsaid(&h, v::VaultSourceUpdate { id: id.clone(), mode: Some(SyncMode::Mirror), ..Default::default() }).await;
+    assert!(names.iter().chain(&mail).all(|name| keys.secret_for_upkeep(name, None).is_err()), "the premise: locked");
+    for _ in 0..2 {
+        for id in [&id, &mirrored] {
+            let source = h.hub.way.vault_source(id).await.unwrap();
+            let report = h.hub.way.run_source(&source, v::SyncRunMode::Pull, Asked::Schedule, None).await;
+            assert_eq!(report.error, None);
+        }
+        assert!(names.iter().all(|name| keys.provenance(name).unwrap().tombstoned()), "{:?}", names.each_ref().map(|name| stands(name)));
+        assert_eq!(stands(&mail[0]), (SyncState::Failed, true));
+    }
+    keys.vault_lock_disable(&keys.vault_lock_row().unwrap().unwrap(), &key, 2).unwrap();
+    for name in &names {
+        code(name).await.expect_err("deleted, and not settled");
+        assert!(has_policy(&h, name).await, "it is not for want of a grant");
+        h.owner("vault.conflict_resolve", keep(name)).await.unwrap();
+        assert_eq!(stands(name), (SyncState::Synced, false));
+    }
+    assert_eq!(sync(&h, &mirrored, "push").await["pushed"], 1, "sent still on the owner's own sync");
 }
 
 /// Deleted here and in conflict over it, its source pull only since: upstream

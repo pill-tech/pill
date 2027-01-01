@@ -320,9 +320,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   moment, its free pages and journal are cleaned within minutes of that ending. The limits:
   - A change you made in Pill that the manager does not have yet stays until it is sent or you settle
     it. Where the source is pull only it is never sent, so you are asked to settle it. No agent
-    can use a login you deleted until you do, with one exception: if the manager stops taking
-    changes from Pill (Bitwarden switched to `bws`, which only reads), a delete not sent yet is
-    dropped, and the login is back in use without asking you.
+    can use a login you deleted until you do. In two cases a delete not sent yet is dropped
+    without asking you. If the manager stops taking changes from Pill (Bitwarden switched to
+    `bws`, which only reads), the login is back in use. If Pill's sign-in to the manager no
+    longer opens the login's vault, the login and its delete are dropped once 7 days have passed
+    since you deleted it. If that vault opens again, the login is added as a new one, with none of
+    the access you gave before: agents can use it without asking you only where the source gives
+    all its logins out that way.
   - A sync still reads the values for a moment. Of these programs only `op` lists usernames and web
     addresses without them; the others give the whole item or nothing. Pill wipes the values from
     memory as soon as the program has answered, and does not store them.

@@ -1232,6 +1232,12 @@ fn may_hold_value(keys: &Keys, name: &str, key: Option<&VaultSecretKey>) -> bool
     }
 }
 
+/// Whether what is kept as `name` opens, and is not the JIT marker: not known of
+/// one that does not (the Vault password locks it, say).
+fn holds_open_value(keys: &Keys, name: &str, key: Option<&VaultSecretKey>) -> bool {
+    matches!(keys.secret_for_upkeep(name, key), Ok(text) if text.as_deref().is_none_or(|text| !crate::vault::is_jit(text)))
+}
+
 /// Sets `name`'s provenance to `prov`, by which its manager is owed no value of
 /// it any more; where `source` is fetched live, its value goes in the same
 /// write. Whether one did, which the caller then has scrubbed from the file.
@@ -1441,8 +1447,9 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         let upstream_changed = never_sent || (prov.synced_hash.as_deref() != Some(upstream_hash.as_str()) && !same_there) || (!local_changed && kept_otherwise(keys, &name, source.mode, key));
         // Deleted here, and upstream's to be kept the one way to settle it (its
         // source is pull only or fetched live, or no value of it is here to
-        // push): found there still, it is used by no one until the owner does.
-        let stays_deleted = was_gone && local_changed && (source.direction == SyncDirection::PullOnly || source.mode == SyncMode::JitMetadata || kept_otherwise(keys, &name, source.mode, key));
+        // push, or none that opens to tell): found there still, it is used by
+        // no one until the owner does.
+        let stays_deleted = was_gone && local_changed && (source.direction == SyncDirection::PullOnly || source.mode == SyncMode::JitMetadata || !holds_open_value(keys, &name, key));
         match (upstream_changed, local_changed) {
             (false, false) => {
                 // Unchanged in what Pill keeps; upstream's revision may have
@@ -2242,10 +2249,11 @@ impl WayIn {
                     let _ = self.let_stale_writebacks_go(&source).await;
                 }
             }
-        } else if to_mirror {
+        } else if to_mirror && !applied.replayed {
             // Mirrored, it keeps values again. A run under way is not waited
             // for: nothing of its items changes here, and the next run is by
-            // the source as it is now.
+            // the source as it is now. Told again, it changed nothing: the
+            // source may be fetched live since.
             looked_through_again(&self.keys, &source.id);
         }
         Ok(applied)
