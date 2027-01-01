@@ -13,7 +13,8 @@
 //!   agent.json            what it is and how it launches ([`Record`])
 //!   <version>/            the install (staged in `.tmp-*`, renamed into
 //!                         place once its entry resolves and the marker is
-//!                         written: a killed install never passes for one)
+//!                         written: a killed install never passes for one;
+//!                         a download waits beside that folder, not in it)
 //!
 //! Installs never run a package's own scripts (npm `--ignore-scripts`; the
 //! registry quarantines packages that need them), never run npx/uvx at chat
@@ -824,17 +825,18 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), HarnessError> {
 async fn stage(entry: &Entry, choice: &Choice<'_>, tmp: &Path) -> Result<(PathBuf, bool), HarnessError> {
     match choice {
         Choice::Binary(t) => {
-            let download = tmp.join(".download");
-            download_checked(&t.archive, t.sha256.as_deref(), &download, &entry.name).await?;
+            // (Beside `tmp`: no entry unpacks over the archive being read.)
+            let download = crate::archive_install::StagedDownload::beside(tmp);
+            download_checked(&t.archive, t.sha256.as_deref(), download.path(), &entry.name).await?;
             let cmd = relative_cmd(&t.cmd)
                 .ok_or_else(|| HarnessError::Install(format!("{}'s command leaves its archive", entry.name)))?;
             let url = t.archive.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-            let (from, to) = (download.clone(), tmp.to_owned());
+            let (from, to) = (download.path().to_owned(), tmp.to_owned());
             let cmd_name = cmd.clone();
             tokio::task::spawn_blocking(move || extract(&url, &from, &to, &cmd_name))
                 .await
                 .map_err(|e| HarnessError::Install(format!("extraction task failed: {e}")))??;
-            let _ = std::fs::remove_file(&download);
+            drop(download);
             let program = tmp.join(&cmd);
             let inside = program
                 .canonicalize()
@@ -1136,6 +1138,7 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), HarnessError> {
         }
         let mut out = std::fs::File::create(&output)?;
         crate::archive_install::copy_zip_entry(&mut entry, &mut out)?;
+        out.flush()?;
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
@@ -1451,6 +1454,89 @@ mod tests {
         std::fs::write(&archive, lying_zip("agent", &body, size)).unwrap();
         extract_zip(&archive, &dest).unwrap();
         assert_eq!(std::fs::read(dest.join("agent")).unwrap(), body);
+    }
+
+    /// An entry named like the download file, in either case, unpacks as any
+    /// other and leaves the archive being read alone; the download is gone
+    /// afterwards, whether or not the install worked. Runs in a child process:
+    /// the agents folder and the loopback allowance are process-wide.
+    #[test]
+    fn a_registry_archive_never_unpacks_over_its_own_download() {
+        use crate::archive_install::planted;
+        use crate::archive_install::scripted_http::{Reply, serve};
+        if std::env::var_os("ZERON_TEST_PLANTED_AGENT").is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "acp_registry::tests::a_registry_archive_never_unpacks_over_its_own_download", "--nocapture"])
+                .env("ZERON_AGENTS_DIR", root.path())
+                .env("ZERON_ACP_REGISTRY_LOOPBACK", "1")
+                .env("ZERON_TEST_PLANTED_AGENT", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let here = platform().unwrap();
+        let entry = |id: &str, url: &str, cmd: &str| {
+            let index = serde_json::json!({ "version": "1.0.0", "agents": [{
+                "id": id, "name": "Planted", "version": "1.0.0", "description": "",
+                "distribution": { "binary": { here: { "archive": url, "cmd": cmd } } }
+            }] });
+            parse_index(&serde_json::to_vec(&index).unwrap()).unwrap().remove(0)
+        };
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let root = agents_root().unwrap();
+            let program = planted::program();
+            let mut failed = Vec::new();
+            for (k, kind) in planted::KINDS.into_iter().enumerate() {
+                for (n, name) in planted::NAMES.into_iter().enumerate() {
+                    let server = serve(vec![Reply::Body(planted::archive(kind, name, &program))], &format!("a.{kind}")).await;
+                    let id = format!("planted-{k}-{n}");
+                    match install(&entry(&id, &server.url, "./server"), None).await {
+                        Ok(record) => {
+                            if std::fs::read(&record.program).unwrap() != program {
+                                failed.push(format!("{kind} {name}: server is damaged"));
+                            }
+                            if std::fs::read(record.program.with_file_name(name)).ok().as_deref() != Some(planted::BYTES) {
+                                failed.push(format!("{kind} {name}: the entry is missing"));
+                            }
+                        }
+                        Err(error) => failed.push(format!("{kind} {name}: {error}")),
+                    }
+                    assert!(planted::staging_in(&root.join(&id)).is_empty(), "{kind} {name}");
+
+                    // One that unpacks and then has nothing to run.
+                    let id = format!("absent-{k}-{n}");
+                    let error = install(&entry(&id, &server.url, "./absent"), None).await.unwrap_err();
+                    if !error.to_string().contains("has no ./absent") {
+                        failed.push(format!("{kind} {name}, no command: {error}"));
+                    }
+                    assert_eq!(std::fs::read_dir(root.join(&id)).unwrap().count(), 0, "{kind} {name}");
+                }
+                // One that is no archive at all.
+                let server = serve(vec![Reply::Body(b"not an archive".to_vec())], &format!("a.{kind}")).await;
+                let id = format!("broken-{k}");
+                assert!(install(&entry(&id, &server.url, "./server"), None).await.is_err(), "{kind}");
+                assert_eq!(std::fs::read_dir(root.join(&id)).unwrap().count(), 0, "{kind}");
+            }
+            // The executable itself, whatever its command is called.
+            for (n, name) in planted::NAMES.into_iter().enumerate() {
+                let server = serve(vec![Reply::Body(program.clone())], "agent").await;
+                let id = format!("bare-{n}");
+                match install(&entry(&id, &server.url, name), None).await {
+                    Ok(record) if std::fs::read(&record.program).unwrap() == program => {}
+                    Ok(_) => failed.push(format!("bare {name}: damaged")),
+                    Err(error) => failed.push(format!("bare {name}: {error}")),
+                }
+                assert!(planted::staging_in(&root.join(&id)).is_empty(), "bare {name}");
+            }
+            assert!(failed.is_empty(), "{failed:#?}");
+        });
     }
 
     #[tokio::test]

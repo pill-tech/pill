@@ -7,7 +7,8 @@
 //! archive lands ONCE in `~/.zeron/adapters/<name>/<version>`, extraction runs
 //! in a `.tmp-*` sibling that is renamed into place only after the entry
 //! resolves and the marker is written, so a killed download never passes for
-//! a working install.
+//! a working install. The archive itself waits beside that folder, never in it
+//! ([`StagedDownload`]): no entry can unpack over the file being read.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -225,20 +226,46 @@ where
     })
 }
 
+/// where an install's download waits while it unpacks into `dir`: a file
+/// beside `dir`, so nothing the archive holds lands on it, whatever an entry
+/// is called and however the filesystem compares names (extraction refuses
+/// `..` and absolute paths). Named after `dir`, so what sweeps a killed
+/// install's `.tmp-*` takes it too. Removed when dropped.
+pub(crate) struct StagedDownload(PathBuf);
+
+impl StagedDownload {
+    pub(crate) fn beside(dir: &Path) -> Self {
+        let mut path = dir.as_os_str().to_owned();
+        path.push(".download");
+        Self(path.into())
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StagedDownload {
+    fn drop(&mut self) {
+        // (a bare executable was renamed into the install: nothing to remove.)
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn download_and_extract(
     source: &Source<'_>,
     dir: &Path,
     display_name: &str,
 ) -> Result<(), HarnessError> {
-    let archive = dir.join(".download");
-    download(source, &archive, display_name).await?;
+    let archive = StagedDownload::beside(dir);
+    download(source, archive.path(), display_name).await?;
     if source.url.ends_with(".zip") {
-        extract_zip(&archive, dir).await?;
+        extract_zip(archive.path(), dir).await?;
     } else {
         // A tarball, or the executable itself (renamed to its entry).
         let (url, at, into, entry) = (
             source.url.to_owned(),
-            archive.clone(),
+            archive.path().to_owned(),
             dir.to_owned(),
             PathBuf::from(source.entry),
         );
@@ -248,7 +275,7 @@ async fn download_and_extract(
                 HarnessError::Install(format!("archive extraction task failed: {error}"))
             })??;
     }
-    let _ = std::fs::remove_file(&archive);
+    drop(archive);
     let entry = dir.join(source.entry);
     if !entry.is_file() {
         return Err(HarnessError::Install(format!(
@@ -791,6 +818,81 @@ pub(crate) mod odd_zips {
     }
 }
 
+/// archives with an entry named as an install's own download file once was,
+/// inside the folder it unpacks into.
+#[cfg(test)]
+pub(crate) mod planted {
+    use std::io::Write as _;
+
+    /// that name, and one that is the same file where case is ignored.
+    pub(crate) const NAMES: [&str; 2] = [".download", ".DOWNLOAD"];
+
+    /// what the entry holds.
+    pub(crate) const BYTES: &[u8] = b"planted";
+
+    /// the kinds of archive, by the suffix of their url.
+    pub(crate) const KINDS: [&str; 4] = ["zip", "tar", "tar.gz", "tar.bz2"];
+
+    /// bytes that do not compress, more than any reader buffers: an archive
+    /// cut short while it is read cannot still give all of them.
+    pub(crate) fn program() -> Vec<u8> {
+        let mut state = 1_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        };
+        (0..2 * 1024 * 1024).map(|_| next()).collect()
+    }
+
+    /// an archive of `name` ([`BYTES`]), then `server` (`program`).
+    pub(crate) fn archive(kind: &str, name: &str, program: &[u8]) -> Vec<u8> {
+        let entries = [(name, BYTES), ("server", program)];
+        if kind == "zip" {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, body) in entries {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(body).unwrap();
+            }
+            return zip.finish().unwrap().into_inner();
+        }
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, body) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, body).unwrap();
+        }
+        let tar = tar.into_inner().unwrap();
+        match kind {
+            "tar" => tar,
+            "tar.gz" => {
+                let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                gz.write_all(&tar).unwrap();
+                gz.finish().unwrap()
+            }
+            "tar.bz2" => {
+                let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+                bz.write_all(&tar).unwrap();
+                bz.finish().unwrap()
+            }
+            _ => panic!("no archive of kind {kind}"),
+        }
+    }
+
+    /// the staging left in `dir`: folders and downloads alike.
+    pub(crate) fn staging_in(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".tmp-"))
+            .collect()
+    }
+}
+
 /// a loopback HTTP server that answers each connection by a script, for
 /// tests of download retries.
 #[cfg(test)]
@@ -1188,6 +1290,95 @@ mod tests {
                     adapters_root().unwrap().join("exe-acp/1.0.0/agy.exe")
                 );
                 assert_eq!(std::fs::read(&entry).unwrap(), exe);
+            });
+    }
+
+    /// runs in a child process, as above. An entry named like the download
+    /// file, in either case, unpacks as any other and leaves the archive being
+    /// read alone; the download is gone afterwards, whether or not the install
+    /// worked.
+    #[test]
+    fn an_archive_never_unpacks_over_its_own_download() {
+        if std::env::var_os("ZERON_TEST_PLANTED_INSTALL").is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "archive_install::tests::an_archive_never_unpacks_over_its_own_download",
+                    "--nocapture",
+                ])
+                .env("ZERON_ADAPTERS_DIR", root.path())
+                .env("ZERON_TEST_PLANTED_INSTALL", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let root = adapters_root().unwrap();
+                let program = planted::program();
+                let mut failed = Vec::new();
+                for kind in planted::KINDS {
+                    for (n, name) in planted::NAMES.into_iter().enumerate() {
+                        let bytes = planted::archive(kind, name, &program);
+                        let sha512 = sha512_hex(&bytes);
+                        let url = serve_as(bytes, &format!("a.{kind}")).await;
+                        let version = format!("1.0.{n}-{kind}");
+                        let planted = Source {
+                            version: &version,
+                            ..source(&url, &sha512)
+                        };
+                        match install(planted, "Test", |_| async { Ok(()) }).await {
+                            Ok(entry) => {
+                                let beside = entry.with_file_name(name);
+                                if std::fs::read(&entry).unwrap() != program {
+                                    failed.push(format!("{kind} {name}: server is damaged"));
+                                }
+                                if std::fs::read(beside).ok().as_deref() != Some(planted::BYTES) {
+                                    failed.push(format!("{kind} {name}: the entry is missing"));
+                                }
+                            }
+                            Err(error) => failed.push(format!("{kind} {name}: {error}")),
+                        }
+                        assert!(planted::staging_in(&root).is_empty(), "{kind} {name}");
+
+                        // one that unpacks and then has nothing to run.
+                        let none = Source {
+                            name: "planted-none",
+                            entry: "absent",
+                            ..source(&url, &sha512)
+                        };
+                        let error = install(none, "Test", |_| async { Ok(()) })
+                            .await
+                            .unwrap_err();
+                        if !error.to_string().contains("has no absent") {
+                            failed.push(format!("{kind} {name}, no entry: {error}"));
+                        }
+                        assert!(!root.join("planted-none").exists(), "{kind} {name}");
+                        assert!(planted::staging_in(&root).is_empty(), "{kind} {name}");
+                    }
+                    // one that is no archive at all.
+                    let sha512 = sha512_hex(b"not an archive");
+                    let url = serve_as(b"not an archive".to_vec(), &format!("a.{kind}")).await;
+                    let broken = Source {
+                        name: "planted-broken",
+                        ..source(&url, &sha512)
+                    };
+                    let refused = install(broken, "Test", |_| async { Ok(()) }).await;
+                    assert!(refused.is_err(), "{kind}");
+                    assert!(!root.join("planted-broken").exists(), "{kind}");
+                    assert!(planted::staging_in(&root).is_empty(), "{kind}");
+                }
+                assert!(failed.is_empty(), "{failed:#?}");
             });
     }
 
