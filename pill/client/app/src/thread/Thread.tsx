@@ -4310,12 +4310,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     );
   };
   const cuaMember = useRow("member", () => status()?.member ?? null);
-  const cuaOwner = () => cuaMember()?.role === "owner" && !cuaMember()?.revoked;
+  const cuaOwner = () => hasFeature("cua_takeover") && takesCuaTakeover() && cuaMember()?.role === "owner" && !cuaMember()?.revoked;
   // Take over and Hand back: where the hub offers it, the machine takes it and is there, and the member is the owner.
   const cuaTakeover = createCuaTakeover({
     thread: () => props.id,
     node: createMemo(() => (cuaElsewhere() ? cuaNodeId() : null)),
-    can: () => hasFeature("cua_takeover") && takesCuaTakeover() && takeoverSupportedFromNode(node()?.computer_use) && cuaMember()?.role === "owner" && !cuaMember()?.revoked && !offline(),
+    can: () => cuaOwner() && takeoverSupportedFromNode(node()?.computer_use) && !offline(),
     owner: cuaOwner,
     active: cuaActive,
     human: () => (lease() as { controller?: string } | null)?.controller === "human",

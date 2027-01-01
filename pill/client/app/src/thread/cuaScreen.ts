@@ -14,6 +14,7 @@ import "../i18n/catalogs/en/thread";
 import { containRect, normPoint } from "./cua";
 import type { Frame } from "./cua";
 import { FINGER_NOTCH, WHEEL_NOTCH, createHands, keyInput } from "./cuaInput";
+import { toast } from "../kit/Toast";
 import { dragStarted } from "./liveSession";
 import { holdKeys } from "./machineKeys";
 import { typedInto } from "./vnc/keys";
@@ -97,7 +98,9 @@ export function createCuaScreen(o: CuaScreenOptions): CuaScreen {
     field.value = was = FILL;
     field.setSelectionRange(FILL.length, FILL.length);
   };
-  const say = (event: CuaHumanInput) => (event.kind === "type_text" ? hands.type(event.text) : hands.say(event));
+  const notice = (text: string) => void toast({ id: "cua-input", text, icon: "i-warn" });
+  const type = (text: string) => void (hands.type(text) || notice(t("thread.cua.pasteTooLong")));
+  const say = (event: CuaHumanInput) => (event.kind === "type_text" ? type(event.text) : hands.say(event));
   const hears = (e: KeyboardEvent) => {
     // A key a composition takes, and a phone's keyboard's, which names none: read from the field as they write (`input`).
     if (e.type !== "keydown" || e.isComposing || e.keyCode === 229) return;
@@ -118,7 +121,7 @@ export function createCuaScreen(o: CuaScreenOptions): CuaScreen {
     e.preventDefault();
     if (!driven()) return;
     const text = e.clipboardData?.getData("text/plain") ?? "";
-    if (text) hands.type(text);
+    if (text) type(text);
     // Nothing of this device's to paste: the machine pastes its own.
     else say(keyInput({ key: "v", code: "KeyV", metaKey: o.mac, ctrlKey: !o.mac }, keys())!);
   });
@@ -129,7 +132,7 @@ export function createCuaScreen(o: CuaScreenOptions): CuaScreen {
     // A phone's Return is a line's end here, and a key there.
     text.split("\n").forEach((line, i) => {
       if (i) hands.say({ kind: "press_key", key: "enter" });
-      hands.type(line);
+      type(line);
     });
   };
   field.addEventListener("input", (e) => {
@@ -247,8 +250,8 @@ export function createCuaScreen(o: CuaScreenOptions): CuaScreen {
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     return () => {
-      // Handed back, or the picture gone: what was not told yet is not wanted.
-      hands.drop();
+      // Handed back, or the picture gone: what was not told yet is not wanted. Half a paste is said.
+      if (hands.drop()) notice(t("thread.cua.inputFailed"));
       pressed = dragged = null;
       touch.cancel();
       window.removeEventListener("mousemove", move);

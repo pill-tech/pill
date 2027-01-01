@@ -2,7 +2,10 @@
 // (PILL_STAND_IN_CUA=1, `POST /__demo/cua-hold`): offered beside the picture where the hub and the machine take it; taken
 // over, the agent is said to be held back on the machine's row, and the mouse, the keys, the paste and the fingers reach
 // the machine as it is told them (`/__demo/cua-inputs`) and nothing of Pill's; handed back by its button, as the view
-// closes, or from the preview, on a desktop, a tablet and a phone. `PILL_CUA_SHOTS=<dir>` keeps a screenshot of each form,
+// closes, or from the preview, on a desktop, a tablet and a phone. Driven, the picture never moves as the line over the
+// composer comes and goes, and a finger's composer steps back for as long. A member who is not the owner (this page's own
+// member row, said to be one: the hub's refusal is its own tests') reads who drives and is offered nothing, nor is anyone
+// where the hub does not offer it. Input that is refused is said. `PILL_CUA_SHOTS=<dir>` keeps a screenshot of each form,
 // Dark and Light.
 
 import { test } from "node:test";
@@ -90,6 +93,50 @@ async function world(signal, view, finger, features = "cua_takeover") {
       assert.fail(`${total} clicks, not ${J((await w.inputs()).slice(from))}`);
     },
     click: async (sel) => assert.ok(await app.run(`(() => { const el = ${drawn(sel)}; el?.click(); return !!el; })()`), `${sel} is drawn`),
+    /** Another of the owner's devices: this line's command, with none of this page's own doing. */
+    other: async (mode) => {
+      const ask = () => app.run(`__pill.the().send("thread.cua_takeover", { thread: ${J(thread)}, mode: ${J(mode)} }).answer`);
+      for (let i = 0; i < 50 && !(await ask())?.ok; i++) await wait(100);
+    },
+    /** This page's member is no owner from here on, and what it sends of a takeover is counted. */
+    demote: () =>
+      app.run(`(() => { const p = __pill.the(); const w = p.watched.get('r:member:' + p.status.member); if (!w?.value) return false; w.value = { ...w.value, role: 'member' }; for (const fn of w.listeners) fn(w.value, false); globalThis.__tookOver = 0; const send = p.send.bind(p); p.send = (name, ...rest) => (name === 'thread.cua_takeover' && __tookOver++, send(name, ...rest)); return true; })()`),
+    /** What is drawn that takes the desktop over, hands it back or drives it. */
+    hands: () => app.run(`[...document.querySelectorAll('.lsp-takeover, .lsp-join, .cua-here, .cua-front, .lsp-keys, .map-hand, .cua-drive')].filter((e) => e.getClientRects().length).map((e) => e.className)`),
+    /** Driven, the line over the composer comes and goes, and the picture stays where it is, the view over that line. */
+    still: async (at) => {
+      const was = await w.rect();
+      const foot = (on) => app.run(`(() => { const foot = document.querySelector('.th.pane > .th-foot'); ${on ? `const line = document.createElement('div'); line.id = 'a-line'; line.style.height = '48px'; foot.append(line)` : `foot.querySelector('#a-line').remove()`}; return foot.offsetHeight; })()`);
+      const before = await app.run(`document.querySelector('.th.pane > .th-foot').offsetHeight`);
+      assert.equal(await foot(true), before + 48, `${at}: the line is drawn`);
+      for (const step of ["there", "gone"]) {
+        // Measured a frame after, and drawn after that.
+        await wait(400);
+        const now = await w.rect();
+        for (const k of ["x", "y", "w", "h"]) assert.ok(Math.abs(now[k] - was[k]) < 0.5, `${at}, the line ${step}: ${J([was, now])}`);
+        if (step === "there") await foot(false);
+      }
+    },
+    /** Another thread on screen, and this one's desktop in the mini pill, open. */
+    mini: async () => {
+      const at = (id) => `(__pill.the().row('thread', ${J(id)})?.project ?? null)`;
+      await app.run(`(__pill.go({ project: ${at(app.world.threads[1])}, screen: { kind: "thread", id: ${J(app.world.threads[1])} } }), true)`);
+      await app.until(`location.hash.includes(${J(app.world.threads[1])})`, 10_000);
+      await app.run(`(__pill.split.detach(${J(thread)}, ${at(thread)}), __pill.split.collapse(false), true)`);
+      await app.until(`!!${drawn(".map .map-pic img")}`, 15_000);
+    },
+    /** A phone's keyboard, up over what is under `top` as iOS says it (a grey band stands for it), or gone. */
+    keys: async (width, top) => {
+      await app.run(
+        top
+          ? `(() => { Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => ${top} }); visualViewport.dispatchEvent(new Event('resize')); const k = document.createElement('div'); k.id = 'sim-kb'; k.textContent = 'keyboard (simulated)'; k.style.cssText = 'position:fixed;left:0;top:${top}px;width:${width}px;bottom:0;z-index:99999;display:grid;place-items:center;background:#8e8e93;color:#fff;font:13px system-ui;pointer-events:none'; document.body.append(k); return true; })()`
+          : `(document.activeElement?.blur(), delete visualViewport.height, visualViewport.dispatchEvent(new Event('resize')), document.getElementById('sim-kb')?.remove(), true)`,
+      );
+      await app.until(top ? `document.documentElement.hasAttribute('data-u-kb') && document.querySelector('.cua-big .lsp-keys')?.getAttribute('aria-pressed') === 'true'` : `!document.documentElement.hasAttribute('data-u-kb')`, 3_000);
+      await wait(500);
+    },
+    composer: () => app.run(`(() => { const c = document.querySelector('.th.pane > .cmp'); return !!c && getComputedStyle(c).visibility === 'visible'; })()`),
+    toast: (text) => app.until(`[...document.querySelectorAll('[popover], [role=status], [role=alert]')].some((e) => e.textContent.includes(${J(text)}) && e.getClientRects().length)`, 5_000),
     controller: () => app.run(`(() => { const n = [...document.querySelectorAll('.lsp-takeover')].filter((e) => e.getClientRects().length); return n.map((e) => e.textContent.trim()); })()`),
     big: async () => {
       if (await app.run(`!!${drawn(".cua-fold:not([data-open]) .cua-fb")}`)) await w.click(".cua-fb");
@@ -165,6 +212,8 @@ test("on a desktop: taken over, driven with a mouse and the keys, and handed bac
     assert.deepEqual(await w.inputs(), []);
     await w.lint("the enlarged view, driven");
     await w.shots("desktop-big-driving");
+    await w.still("a desktop");
+    assert.equal(await w.composer(), true, "a mouse's composer stays");
 
     // A press lands where it is on the picture; one on the ground beside it nowhere.
     r = await w.rect();
@@ -213,6 +262,25 @@ test("on a desktop: taken over, driven with a mouse and the keys, and handed bac
       { kind: "type_text", text: "pasted é" },
     ]);
     assert.equal(await app.run(`!!document.querySelector('.cua-big') && !document.querySelector('.cmdk, [role="dialog"][aria-modal="true"]')`), true, "the view stays, and no palette opened");
+
+    // What did not go is said; refused as not driving, it is taken over again and sent once.
+    n += 5;
+    await app.run(`(() => { const p = __pill.the(); const input = p.cuaInput.bind(p); let nth = 0; p.cuaInput = (...a) => (nth++ ? ((p.cuaInput = input), Promise.reject(new Error('Take over this screen first'))) : Promise.reject(new Error('the line dropped'))); return true; })()`);
+    await w.key("x", "KeyX");
+    await w.toast("Couldn't send input");
+    await wait(500);
+    await w.shots("desktop-big-not-sent");
+    await w.key("y", "KeyY");
+    assert.deepEqual(await w.got(n, 1), [{ kind: "type_text", text: "y" }]);
+    assert.equal(await w.said(), "You're in control");
+    // A long paste goes whole, in its order; one too long not at all, and that is said.
+    const paste = (chars) => app.run(`(() => { const d = new DataTransfer(); d.setData('text/plain', 'z'.repeat(${chars})); document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`);
+    await paste(8 * 4096 + 1);
+    await w.toast("Too long to paste at once");
+    await paste(8 * 4096);
+    await w.key("Enter", "Enter", { vk: 13 });
+    const pieces = await w.got(n + 1, 9);
+    assert.deepEqual(pieces.map((e) => e.text?.length ?? e.key), [...Array(8).fill(4096), "enter"]);
 
     // Out by keyboard, and back to the agent by the button.
     await w.key("Escape", "Escape", { vk: 27, modifiers: 8 });
@@ -266,14 +334,21 @@ test("with the preview hidden the agent is still held back from its line, and a 
     await off.app.until(`!!${drawn(".cua-open img")}`, 15_000);
     await off.big();
     assert.equal(await off.app.run(`!!document.querySelector('.lsp-takeover, .cua-big.lsp-big, .cua-drive')`), false, "as it was before it");
+    // Taken over all the same (from before the hub stopped offering it): said, and nothing of it is the owner's to press.
+    await off.other("human");
+    await off.app.until(`document.querySelector('.cua-big .lsp-said')?.textContent.trim() === 'Taken over'`, 10_000);
+    assert.deepEqual(await off.hands(), []);
+    await off.click(".cua-big-x");
+    await off.app.until(`${drawn(".cua-pv .cua-line")}?.textContent.trim() === 'Taken over'`, 5_000);
+    assert.deepEqual(await off.hands(), []);
   } finally {
     await off.app.close();
   }
 });
 
 for (const view of [
-  { name: "tablet", width: 834, height: 1194 },
-  { name: "phone", width: 390, height: 844 },
+  { name: "tablet", width: 834, height: 1194, keys: 404 },
+  { name: "phone", width: 390, height: 844, keys: 336 },
 ]) {
   test(`on a ${view.name}: taken over and driven with fingers`, { skip: SKIP, timeout: 240_000 }, async (t) => {
     const w = await world(t.signal, { width: view.width, height: view.height }, true);
@@ -290,13 +365,30 @@ for (const view of [
         await w.click(".cua-fb");
       }
       await w.big();
+      assert.equal(await w.composer(), true, "watched, the composer stays");
       await w.take();
+      assert.equal(await w.composer(), false, "driven with a finger, it steps back");
+      await w.still(view.name);
       await w.lint(`${view.name}, driven`);
       await w.shots(`${view.name}-driving`);
       const small = await app.run(`[...document.querySelectorAll('.cua-big button')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().height < 43.5).map((b) => b.textContent || b.getAttribute('aria-label'))`);
       assert.deepEqual(small, [], "a finger's targets");
 
+      // The keyboard up: the picture as wide as it was, all of it and of its buttons over the keys.
       const r = await w.rect();
+      await w.click(".cua-big .lsp-keys");
+      await w.keys(view.width, view.height - view.keys);
+      assert.equal(await w.composer(), false);
+      const over = await w.rect();
+      assert.ok(Math.abs(over.w - r.w) < 1 && over.y >= 0 && over.y + over.h <= view.height - view.keys, `over the keys: ${J([r, over])}`);
+      const under = await app.run(`[...document.querySelectorAll('.cua-big button')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().bottom > ${view.height - view.keys}).map((b) => b.textContent || b.getAttribute('aria-label'))`);
+      assert.deepEqual(under, [], "no button under the keys");
+      await w.lint(`${view.name}, driven with the keyboard up`);
+      await w.shots(`${view.name}-driving-keyboard`);
+      await w.keys();
+      const back = await w.rect();
+      for (const k of ["x", "y", "w", "h"]) assert.ok(Math.abs(back[k] - r[k]) < 0.5, `the keys gone, as it was: ${J([r, back])}`);
+
       const at = (fx, fy) => [r.x + r.w * fx, r.y + r.h * fy];
       const tap = async (p) => (await w.touch("touchStart", [p]), await w.touch("touchEnd", []));
       await tap(at(0.5, 0.5));
@@ -348,11 +440,98 @@ for (const view of [
       assert.deepEqual(await w.got(from, 2), [{ kind: "type_text", text: "hi" }, { kind: "press_key", key: "backspace" }]);
       await w.click(".cua-big .lsp-takeover");
       await app.until(`${TAKE}?.textContent.trim() === 'Take over'`, 10_000);
+      assert.equal(await w.composer(), true, "and is back with the agent's turn");
+
+      // Another device drives it: the composer is this one's still.
+      await w.other("human");
+      await app.until(`document.querySelector('.cua-big .lsp-said')?.textContent.trim() === 'Taken over elsewhere' && !!document.querySelector('.cua-big .cua-here')`, 10_000);
+      assert.equal(await w.composer(), true);
+      await w.lint(`${view.name}, taken over elsewhere`);
+      await w.shots(`${view.name}-big-elsewhere`);
+      await w.click(".cua-big-x");
+      await app.until(`!document.querySelector('.cua-big')`, 3_000);
+      await w.lint(`${view.name}'s preview, taken over elsewhere`);
+      await w.shots(`${view.name}-elsewhere`);
     } finally {
       await app.close();
     }
   });
 }
+
+for (const view of [
+  { name: "desktop", width: 1440, height: 900 },
+  { name: "phone", width: 390, height: 844, finger: true },
+]) {
+  test(`on a ${view.name}, a member who is not the owner reads who drives and is offered nothing`, { skip: SKIP, timeout: 240_000 }, async (t) => {
+    const w = await world(t.signal, { width: view.width, height: view.height }, !!view.finger);
+    const { app } = w;
+    try {
+      await w.hold();
+      await app.until(`!!${drawn(".cua-stop")}`, 15_000);
+      await w.other("human");
+      await app.until(`!!${drawn(".lsp-takeover")}`, 10_000);
+      assert.equal(await w.demote(), true);
+      await app.until(`!${drawn(".lsp-takeover")}`, 5_000);
+      const said = (sel) => app.run(`${drawn(sel)}?.textContent`);
+      assert.match(await said(view.finger ? ".cua-fold .cua-fh" : ".cua-pv .cua-line"), /Taken over(?! elsewhere)/);
+      assert.deepEqual(await w.hands(), [], "its preview");
+      await w.lint("a member's preview, taken over");
+      await w.shots(`member-${view.name}-held`);
+      if (view.finger) {
+        await w.click(".cua-fb");
+        await app.until(`!!${drawn(".lsp-expand")}`, 5_000);
+        assert.deepEqual(await w.hands(), [], "its fold, open");
+        await w.shots(`member-${view.name}-open-held`);
+        await w.click(".cua-fb");
+      }
+      await w.big();
+      assert.equal(await w.said(), "Taken over");
+      assert.deepEqual(await w.hands(), [], "its enlarged view");
+      await w.lint("a member's enlarged view, taken over");
+      await w.shots(`member-${view.name}-big-held`);
+      // A press on the picture, where the owner's joins.
+      const r = await w.rect();
+      for (const type of ["mousePressed", "mouseReleased"]) await w.mouse(type, r.x + r.w / 2, r.y + r.h / 2);
+      await w.click(".cua-big-x");
+      if (!view.finger) {
+        await w.click(".cua-min");
+        await app.until(`!!${drawn(".cua-bar")}`, 5_000);
+        assert.match(await said(".cua-bar"), /Taken over(?! elsewhere)/);
+        assert.deepEqual(await w.hands(), [], "its bar");
+        await w.mini();
+        assert.match(await said(".map-cap"), /Taken over/);
+        assert.deepEqual(await w.hands(), [], "the mini pill");
+      }
+      await wait(500);
+      assert.equal(await app.run("__tookOver"), 0, "nothing was asked of the hub");
+      assert.deepEqual(await w.inputs(), []);
+      // And while its agent drives: nothing to take over with either.
+      await app.run(`(__pill.the().send("thread.cua_takeover", { thread: ${J(w.thread)}, mode: "agent" }).answer.then(() => true))`);
+      await wait(1_000);
+      assert.deepEqual(await w.hands(), []);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test("in the mini pill: taken over is said, and handed back from there", { skip: SKIP, timeout: 240_000 }, async (t) => {
+  const w = await world(t.signal, { width: 1440, height: 900 }, false);
+  const { app } = w;
+  try {
+    await w.hold();
+    await app.until(`!!${drawn(".cua-open img")}`, 15_000);
+    await w.other("human");
+    await app.until(`!!${drawn(".cua-pv .lsp-takeover")}`, 10_000);
+    await w.mini();
+    await app.until(`${drawn(".map .map-held")}?.textContent.trim() === 'Taken over' && !!${drawn(".map .map-hand")}`, 5_000);
+    await w.shots("desktop-mini-held");
+    await w.click(".map .map-hand");
+    await app.until(`!${drawn(".map .map-hand")} && !${drawn(".map .map-held")}`, 10_000);
+  } finally {
+    await app.close();
+  }
+});
 
 test("taken over elsewhere: said so, joined by a press, and handed back from the preview", { skip: SKIP, timeout: 240_000 }, async (t) => {
   const w = await world(t.signal, { width: 1100, height: 900 }, false);
@@ -360,9 +539,8 @@ test("taken over elsewhere: said so, joined by a press, and handed back from the
   try {
     await w.hold();
     await app.until(`!!${drawn(".cua-open img")}`, 15_000);
-    // Another of the owner's devices: this line's command, with none of this page's own doing.
-    const other = (mode) => app.run(`__pill.the().send("thread.cua_takeover", { thread: ${J(w.thread)}, mode: ${J(mode)} }).answer`);
-    for (let i = 0; i < 50 && !(await other("human"))?.ok; i++) await wait(100);
+    const { other } = w;
+    await other("human");
     await app.until(`${drawn(".cua-pv .lsp-takeover")}?.textContent.trim() === 'Hand back' && ${drawn(".cua-pv .cua-line")}?.textContent.trim() === 'Taken over elsewhere'`, 10_000);
     await w.lint("the strip, taken over elsewhere");
     await w.shots("desktop-strip-elsewhere");

@@ -342,6 +342,8 @@ export const thread = english("thread", {
   "cua.takenElsewhere": "Taken over elsewhere",
   "cua.takenOver": "Taken over",
   "cua.leaveKeys": "Press Shift and Escape to leave the screen",
+  "cua.inputFailed": "Couldn't send input",
+  "cua.pasteTooLong": "Too long to paste at once",
   "assets.title": "Deliverables and files",
   "assets.titleCount": "Deliverables and files, {n}",
   "assets.closeAll": "Close deliverables and files",

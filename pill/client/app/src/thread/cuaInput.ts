@@ -9,6 +9,13 @@ import type { CuaHumanInput } from "@pill/sync";
 
 /** The most characters one `type_text` carries (`HUMAN_TEXT_MOST`). */
 export const TEXT_MOST = 4096;
+/**
+ * The most characters taken at once, by a paste or a phone's keyboard: eight pieces. The machine keeps 32 inputs that wait
+ * for its driver and lets go of those past that, saying nothing (`QUEUE_MOST`), so more than this is refused here, whole.
+ */
+export const PASTE_MOST = 8 * TEXT_MOST;
+/** How long after one piece of a long text the next goes: the machine types them one by one. */
+export const PIECE_GAP_MS = 250;
 /** How long typing is gathered before it goes: the machine types a word at a time, never a call a letter. */
 export const TYPE_GATHER_MS = 40;
 /** How long a click waits for a second that makes it a double one. */
@@ -80,20 +87,21 @@ export function textInputs(text: string): CuaHumanInput[] {
 export interface Hands {
   /** An input as it is made: what waited goes before it. */
   say: (event: CuaHumanInput) => void;
-  /** Text typed, gathered for a moment. */
-  type: (text: string) => void;
+  /** Text typed or pasted, gathered for a moment. More than `PASTE_MOST` at once is not taken, none of it: false. */
+  type: (text: string) => boolean;
   /** A left button's press and release in place, the `count`th in a row there. */
   click: (at: { x: number; y: number }, count: number, modifiers?: string[]) => void;
   /** The wheel turned, or fingers went, by so many notches (parts of one are kept). */
   scroll: (at: { x: number; y: number }, dx: number, dy: number) => void;
   /** Sends what still waits. */
   flush: () => void;
-  /** Lets go of what still waits. */
-  drop: () => void;
+  /** Lets go of what still waits. True: of pieces of a long text begun, so the machine has a part of it alone. */
+  drop: () => boolean;
 }
 
 /**
- * Puts what a person does in order: typing and the wheel gathered, a click held for the second that may make it a double one.
+ * Puts what a person does in order: typing and the wheel gathered, a click held for the second that may make it a double one,
+ * a long text in pieces a moment apart, and whatever is done meanwhile after the last of them.
  * A second that comes once the first was told is told alone where the machine counts clicks by their time (Windows,
  * Linux): told as a double one, it would hear three. macOS counts what a click says it is, so there it is said whole.
  */
@@ -104,12 +112,26 @@ export function createHands(o: { send: (event: CuaHumanInput) => void; after: (m
   let told = 0;
   let single: { event: CuaHumanInput; stop: () => void } | null = null;
   let wheel: { x: number; y: number; dx: number; dy: number; stop: (() => void) | null } = { x: 0, y: 0, dx: 0, dy: 0, stop: null };
+  /** What waits for a long text's pieces to go; `more`: another piece of the same text follows it. */
+  let line: { event: CuaHumanInput; more: boolean }[] = [];
+  let stopLine: (() => void) | null = null;
+  const go = () => {
+    stopLine = null;
+    for (let next = line.shift(); next; next = line.shift()) {
+      o.send(next.event);
+      if (next.more) return void (stopLine = o.after(PIECE_GAP_MS, go));
+    }
+  };
+  const put = (event: CuaHumanInput, more = false) => {
+    line.push({ event, more });
+    if (!stopLine) go();
+  };
   const sendText = () => {
     stopText?.();
     stopText = null;
     const typed = text;
     text = "";
-    for (const event of textInputs(typed)) o.send(event);
+    textInputs(typed).forEach((event, i, all) => put(event, i < all.length - 1));
   };
   const sendSingle = () => {
     const was = single;
@@ -117,7 +139,7 @@ export function createHands(o: { send: (event: CuaHumanInput) => void; after: (m
     if (!was) return;
     was.stop();
     told = 1;
-    o.send(was.event);
+    put(was.event);
   };
   const sendWheel = () => {
     wheel.stop?.();
@@ -127,7 +149,7 @@ export function createHands(o: { send: (event: CuaHumanInput) => void; after: (m
     if (!dx && !dy) return;
     wheel.dx -= dx;
     wheel.dy -= dy;
-    o.send({ kind: "scroll", x: wheel.x, y: wheel.y, dx, dy });
+    put({ kind: "scroll", x: wheel.x, y: wheel.y, dx, dy });
   };
   const flush = () => {
     sendSingle();
@@ -138,14 +160,16 @@ export function createHands(o: { send: (event: CuaHumanInput) => void; after: (m
     flush,
     say(event) {
       flush();
-      o.send(event);
+      put(event);
     },
     type(more) {
-      if (!more) return;
+      if (more.length > PASTE_MOST && [...more].length > PASTE_MOST) return false;
+      if (!more) return true;
       sendSingle();
       sendWheel();
       text += more;
       stopText ??= o.after(TYPE_GATHER_MS, sendText);
+      return true;
     },
     click(at, count, modifiers = []) {
       const event = (n: number): CuaHumanInput => ({ kind: "click", ...at, button: "left", count: n, ...(modifiers.length ? { modifiers } : {}) });
@@ -158,7 +182,7 @@ export function createHands(o: { send: (event: CuaHumanInput) => void; after: (m
         const whole = Math.min(3, count);
         const before = waited || o.toMac() ? 0 : Math.min(told, whole - 1);
         told = whole;
-        o.send(event(whole - before));
+        put(event(whole - before));
         return;
       }
       flush();
@@ -178,10 +202,15 @@ export function createHands(o: { send: (event: CuaHumanInput) => void; after: (m
       stopText?.();
       single?.stop();
       wheel.stop?.();
+      stopLine?.();
+      const begun = !!stopLine;
+      stopLine = null;
+      line = [];
       text = "";
       stopText = null;
       single = null;
       wheel = { x: 0, y: 0, dx: 0, dy: 0, stop: null };
+      return begun;
     },
   };
 }

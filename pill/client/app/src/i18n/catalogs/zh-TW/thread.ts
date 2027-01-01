@@ -343,6 +343,8 @@ export const thread: Translated<typeof en> = {
   "cua.takenElsewhere": "已在其他裝置接管",
   "cua.takenOver": "已接管",
   "cua.leaveKeys": "按 Shift 和 Escape 離開螢幕",
+  "cua.inputFailed": "無法傳送輸入",
+  "cua.pasteTooLong": "內容過長，無法一次貼上",
   "assets.title": "交付成果和檔案",
   "assets.titleCount": "交付成果和檔案，{n}項",
   "assets.closeAll": "關閉交付成果和檔案",

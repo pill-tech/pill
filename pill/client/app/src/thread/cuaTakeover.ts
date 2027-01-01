@@ -6,8 +6,12 @@
 // never makes every open view a second pair of hands. Built as a cloud sandbox's take over is (`LiveSessionPreview.tsx`).
 //
 // Handed back as this device lets go of it: the enlarged view closed, another thread shown, the pane out of sight or gone.
-// Never by itself on the computer that is driven (`here`): there the person goes on in the machine's own windows, and the
-// agent waits until they say so.
+// Not so on the computer that is driven (`here`): there the person goes on in the machine's own windows. The machine hands
+// back one that nobody drove from Pill for 5 minutes, there too: a page left open says nothing of a person being there.
+//
+// What is done goes in the order it was done, and never twice. Input the hub refuses as from a device that does not drive
+// (its line is new, and the take over is still on its way) was not passed on: the desktop is taken over again, once, and
+// that input sent after it. Any other that did not go is said.
 
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -21,8 +25,8 @@ import { TAKEOVER_WITHIN_MS } from "./sandboxScreen";
 
 /** How long the hub holds a desktop for a device whose line dropped (`TAKEOVER_GRACE_MS`): back later than this, it is not taken again unasked. */
 export const GRACE_MS = 15_000;
-/** How often the computer that is driven says its person is still there: the machine hands back one nobody drove for 5 minutes. */
-export const BEAT_MS = 60_000;
+/** The hub's words for input from a line that did not take the desktop over (`cua_takeover.rs`, `NOT_DRIVING`): none of it was passed on. */
+export const NOT_DRIVING = "Take over this screen first";
 
 export interface CuaTakeoverOptions {
   thread: Accessor<string>;
@@ -30,7 +34,7 @@ export interface CuaTakeoverOptions {
   node: Accessor<string | null>;
   /** The hub, the machine and this member can: the desktop may be taken over now. */
   can: Accessor<boolean>;
-  /** This member is the owner: anyone else is told who drives, and can change nothing. */
+  /** This member is the owner, on a hub that offers it: anyone else is told who drives, and can change nothing. */
   owner: Accessor<boolean>;
   /** The thread holds the desktop. */
   active: Accessor<boolean>;
@@ -41,7 +45,7 @@ export interface CuaTakeoverOptions {
 }
 
 export interface CuaTakeover {
-  /** This member may take it over and hand it back: the owner alone. */
+  /** This member may take it over and hand it back: the owner alone, where the hub offers it. */
   owner: Accessor<boolean>;
   /** Taken over or handed back from here: offered at all. */
   offered: Accessor<boolean>;
@@ -61,6 +65,12 @@ export interface CuaTakeover {
   input: (event: CuaHumanInput) => void;
 }
 
+/** One input, and its place among those of this device. */
+interface Done {
+  n: number;
+  event: CuaHumanInput;
+}
+
 /** The status where a person drives: here, on another of the owner's devices, or, to anyone else, taken over. */
 export const controlSaid = (c: Pick<CuaTakeover, "held" | "mine" | "owner">): string => (c.held() ? t(c.mine() ? "thread.live.inControl" : c.owner() ? "thread.cua.takenElsewhere" : "thread.cua.takenOver") : "");
 
@@ -68,6 +78,9 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
   const [asked, setAsked] = createSignal<{ to: "human" | "agent" } | null>(null, { ownedWrite: true });
   const [mine, setMine] = createSignal(false, { ownedWrite: true });
   let waits: ReturnType<typeof setTimeout> | undefined;
+  /** What was done while the desktop is taken over again, in order: none of it kept once that is answered. */
+  let held: Done[] | null = null;
+  let made = 0;
   /** When this device last said it drives, or was last on its line. */
   let there = 0;
   const human = createMemo(() => o.active() && o.human());
@@ -154,36 +167,52 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
     if (Date.now() - there > GRACE_MS || !untrack(human)) return void setMine(false);
     void send("human", untrack(o.thread), untrack(o.node)).then((ok) => void (!ok && setMine(false)));
   });
-  // On the computer that is driven the person works in its own windows, which nothing here hears.
-  createEffect(
-    () => mine() && human() && o.here(),
-    (local) => {
-      if (!local) return;
-      const beat = setInterval(() => {
-        // Asleep meanwhile: the machine gave it back, and it is not taken again unasked.
-        if (Date.now() - there > 3 * BEAT_MS) return void setMine(false);
-        if (untrack(() => status()?.line) === "open") void send("human", untrack(o.thread), untrack(o.node));
-      }, BEAT_MS);
-      return () => clearInterval(beat);
-    },
-  );
 
   const asking = () => asked()?.to ?? null;
-  const held = () => human() && asking() !== "agent";
+  const driven = () => human() && asking() !== "agent";
+  /** This device drives it still, as the row and the person last said. */
+  const drives = () => untrack(driven) && untrack(mine) && !untrack(asking) && untrack(o.owner);
+  // ── What is done on it ──
+  // One notice, however many went nowhere at once.
+  const unsent = () => void toast({ id: "cua-input", text: t("thread.cua.inputFailed"), icon: "i-warn" });
+  /** Sends one input. `again`: one that was refused, sent after the desktop was taken over again. */
+  const tell = (one: Done, again = false) =>
+    sendCuaInput(untrack(o.thread), one.event, untrack(o.node)).catch((err: unknown) => {
+      // Handed back meanwhile: no longer wanted.
+      if (!drives()) return;
+      if ((err as Error | null)?.message !== NOT_DRIVING) return unsent();
+      if (!again) return void (held ? held.push(one) : ((held = [one]), retake()));
+      setMine(false);
+      unsent();
+    });
+  const retake = () => {
+    const [thread, node] = [untrack(o.thread), untrack(o.node)];
+    void send("human", thread, node).then((ok) => {
+      const was = (held ?? []).sort((a, b) => a.n - b.n);
+      held = null;
+      if (!drives() || untrack(o.thread) !== thread || untrack(o.node) !== node) return;
+      if (ok) return was.forEach((one) => void tell(one, true));
+      setMine(false);
+      unsent();
+    });
+  };
   return {
     owner: o.owner,
     offered: () => o.active() && (o.can() || human()),
-    held,
+    held: driven,
     // Once the hub took this device's word for it: what is pressed before then would be refused.
-    mine: () => held() && mine() && asking() !== "human",
-    elsewhere: () => held() && !mine() && !asking(),
+    mine: () => driven() && mine() && asking() !== "human" && o.owner(),
+    elsewhere: () => driven() && !mine() && !asking(),
     asking,
     take: () => void (!untrack(asking) && untrack(o.can) && untrack(o.owner) && ask("human")),
     handBack: () => void (!untrack(asking) && untrack(o.owner) && ask("agent")),
     letGo,
     input: (event) => {
-      if (!untrack(held) || !untrack(mine) || untrack(asking)) return;
-      sendCuaInput(untrack(o.thread), event, untrack(o.node)).catch(() => undefined);
+      if (!drives()) return;
+      // Behind what waits for the desktop to be taken again.
+      const one = { n: made++, event };
+      if (held) return void held.push(one);
+      void tell(one);
     },
   };
 }

@@ -14,7 +14,8 @@ import "../i18n/catalogs/en/panels";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { openThread, place } from "../route";
-import { send, status, takeOverCua, useRow, useRows, useThread } from "../sync";
+import { send, status, takeOverCua, takesCuaTakeover, useRow, useRows, useThread } from "../sync";
+import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { Ic, now, str } from "../ui";
 import { runsNow } from "./grouping";
@@ -112,9 +113,9 @@ export function MiniActivityPill(): JSX.Element {
     const lease = t && n ? leaseFromNode(n.computer_use, t) : null;
     return lease?.state === "active" && lease.controller === "human";
   };
-  /** Handed back by the owner alone: anyone else reads that it is taken over. */
+  /** Handed back by the owner alone, where the hub offers it: anyone else reads that it is taken over. */
   const member = useRow("member", () => status()?.member ?? null);
-  const handsBack = () => human() && member()?.role === "owner" && !member()?.revoked;
+  const handsBack = () => human() && hasFeature("cua_takeover") && takesCuaTakeover() && member()?.role === "owner" && !member()?.revoked;
   const [handing, setHanding] = createSignal(false, { ownedWrite: true });
   createEffect(human, (on) => void (!on && setHanding(false)));
   const handBack = () => {

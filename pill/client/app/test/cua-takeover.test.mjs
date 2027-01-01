@@ -11,7 +11,7 @@ import { load, loadMany } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
-const [C, I] = await loadMany(["thread/cua", "thread/cuaInput"]);
+const [C, I, V] = await loadMany(["thread/cua", "thread/cuaInput", "thread/vnc/touch"]);
 const T = "thr_this";
 
 test("the machine's row says who drives, and whether it can be taken over; one from before says neither", () => {
@@ -110,6 +110,52 @@ function hands(toMac = false) {
   };
   return { ...h, sent, wait, take: () => sent.splice(0) };
 }
+
+test("a long paste goes a piece at a time, what is done meanwhile after it; one too long is not taken at all", () => {
+  const h = hands();
+  const long = "x".repeat(I.PASTE_MOST);
+  assert.equal(h.type(long), true);
+  h.wait(I.TYPE_GATHER_MS);
+  assert.deepEqual(h.take().map((e) => e.text.length), [I.TEXT_MOST], "the first piece alone");
+  h.say({ kind: "press_key", key: "enter" });
+  h.type("after");
+  let all = [];
+  for (let i = 2; i < 8; i++) {
+    h.wait(I.PIECE_GAP_MS - 1);
+    assert.deepEqual(h.take(), [], `piece ${i} waits`);
+    h.wait(1);
+    const got = h.take();
+    assert.equal(got.length, 1, `piece ${i}`);
+    all.push(...got);
+  }
+  h.wait(I.PIECE_GAP_MS);
+  all.push(...h.take());
+  assert.deepEqual(all.slice(-3).map((e) => e.kind === "type_text" ? e.text.length : e.key), [I.TEXT_MOST, "enter", 5], "in the order it was done");
+  assert.ok(all.length + 1 < 32, "fewer than the machine keeps waiting");
+  h.wait(5000);
+  assert.deepEqual(h.take(), []);
+
+  assert.equal(h.type(`${long}y`), false, "one character more");
+  assert.equal(h.type("😀".repeat(I.PASTE_MOST)), true, "counted in characters, as the machine counts them");
+  h.drop();
+  h.wait(5000);
+  assert.deepEqual(h.take(), []);
+});
+
+test("a long paste let go of half way is known to be: the machine has a part of it", () => {
+  const h = hands();
+  h.type("x".repeat(I.TEXT_MOST + 1));
+  h.wait(I.TYPE_GATHER_MS);
+  assert.equal(h.take().length, 1);
+  assert.equal(h.drop(), true);
+  h.wait(5000);
+  assert.deepEqual(h.take(), []);
+  h.type("short");
+  assert.equal(h.drop(), false, "nothing of it was told");
+  h.type("short");
+  h.wait(I.TYPE_GATHER_MS);
+  assert.equal(h.drop(), false, "all of it was");
+});
 const at = { x: 0.5, y: 0.5 };
 
 test("typing is gathered, and goes before whatever comes after it", () => {
@@ -189,8 +235,179 @@ test("handed back, what still waits is let go", () => {
 
 test("nothing is said to a machine unless the hub, the machine and the owner's own row allow it", () => {
   const thread = source("thread/Thread.tsx");
-  assert.match(thread, /can: \(\) => hasFeature\("cua_takeover"\) && takesCuaTakeover\(\) && takeoverSupportedFromNode\(node\(\)\?\.computer_use\) && cuaMember\(\)\?\.role === "owner"/);
+  const owner = /hasFeature\("cua_takeover"\) && takesCuaTakeover\(\) && (?:cuaM|m)ember\(\)\?\.role === "owner" && !(?:cuaM|m)ember\(\)\?\.revoked/;
+  assert.match(thread, new RegExp(`const cuaOwner = \\(\\) => ${owner.source};`));
+  assert.match(thread, /can: \(\) => cuaOwner\(\) && takeoverSupportedFromNode\(node\(\)\?\.computer_use\) && !offline\(\),\s+owner: cuaOwner,/);
+  assert.match(source("shell/MiniActivityPill.tsx"), new RegExp(`const handsBack = \\(\\) => human\\(\\) && ${owner.source};`));
   const takeover = source("thread/cuaTakeover.ts");
-  assert.match(takeover, /if \(!untrack\(held\) \|\| !untrack\(mine\) \|\| untrack\(asking\)\) return;\s+sendCuaInput/, "input goes from the device that took it alone");
   assert.doesNotMatch(takeover + source("thread/cuaScreen.ts") + source("thread/cuaInput.ts"), /console\.|localStorage|sessionStorage|indexedDB/, "what is typed is kept nowhere");
+});
+
+test("a picture smaller than its stage is held by its own edges: in the middle until it fills it, and never a gap after", () => {
+  // 400 by 250 in the middle of a stage of 400 by 400.
+  const [stage, inside] = [{ width: 400, height: 400 }, { x: 0, y: 75, width: 400, height: 250 }];
+  const held = (zoom, x, y) => V.heldIn({ zoom, x, y }, stage, inside);
+  /** The picture's own edges on the stage, in `v`. */
+  const edges = (v) => [v.y + inside.y * v.zoom, v.y + (inside.y + inside.height) * v.zoom];
+  for (const [x, y] of [[0, 0], [90, -90], [-999, 999]]) assert.deepEqual(held(1, x, y), V.WHOLE, "1x: where it was, wherever it is dragged");
+  assert.deepEqual(edges(held(1.5, -50, 300)), [12.5, 387.5], "smaller than the stage still: in its middle");
+  assert.deepEqual(held(3, 50, 50), { zoom: 3, x: 0, y: -225 });
+  assert.deepEqual(edges(held(3, 0, 50)), [0, 750], "3x, dragged down: its top edge is the stage's");
+  assert.deepEqual(edges(held(3, 0, -999)), [-350, 400], "dragged up: its bottom edge is");
+  assert.deepEqual(held(3, -999, -300), { zoom: 3, x: -800, y: -300 }, "between them it goes where it is dragged");
+  assert.deepEqual(edges(held(4, 0, 0)), [0, 1000]);
+  assert.deepEqual(edges(held(4, 0, -9999)), [-600, 400]);
+
+  const at = { x: 200, y: 200 };
+  const still = { dx: 0, dy: 0 };
+  assert.deepEqual(V.zoomAt(V.WHOLE, 3, at, still, stage, inside), { zoom: 3, x: -400, y: -400 }, "what is under the fingers stays there");
+  const most = V.zoomAt(V.WHOLE, 9, { x: 0, y: 0 }, still, stage, inside);
+  assert.deepEqual([most.zoom, ...edges(most)], [4, 0, 1000], "4x at most, no gap over it");
+  assert.deepEqual(V.zoomAt(most, 0.01, at, { dx: 30, dy: 30 }, stage, inside), V.WHOLE, "and back to 1x, whole in its middle");
+});
+
+// ── Who may, and what goes where (`createCuaTakeover`), on the browser build of Solid, with a hub of the test's own ──
+const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+const { createRoot, createSignal, flush } = await import(SOLID);
+const K = await load("thread/cuaTakeover", {
+  "solid-js": `import { createEffect, createMemo, createSignal, onCleanup, untrack } from ${JSON.stringify(SOLID)};`,
+  "../sync": "const link = () => globalThis.__cua.link(), status = () => ({ line: 'open' }), takeOverCua = (...a) => ({ answer: globalThis.__cua.take(...a) }), sendCuaInput = (...a) => globalThis.__cua.input(...a);",
+  "../kit/Toast": "const toast = (said) => globalThis.__cua.toast(said);",
+  "./parked": "const onPark = () => {}, useParked = () => () => false;",
+});
+const settled = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  flush();
+};
+const typed = (text) => ({ kind: "type_text", text });
+
+/** A device on a hub that answers as `answers` says: who it is, and everything it sent and said. */
+function device(t, { owner = true, here = false } = {}) {
+  const [human, setHuman] = createSignal(false);
+  const [may, setMay] = createSignal(owner);
+  const [link, setLink] = createSignal(1);
+  const d = { log: [], toasts: [], refuse: () => null, takes: () => ({ ok: true }), setHuman: (v) => (setHuman(v), flush()), setMay: (v) => (setMay(v), flush()), setLink: (v) => (setLink(v), flush()) };
+  globalThis.__cua = {
+    link,
+    take: async (_, mode) => (d.log.push(mode), d.takes(mode)),
+    input: async (_, event) => {
+      const why = d.refuse(event);
+      d.log.push(why ? `${event.text}?` : event.text);
+      if (why) throw new Error(why);
+    },
+    toast: (said) => d.toasts.push(typeof said === "string" ? said : said.text),
+  };
+  createRoot((dispose) => {
+    t.after(dispose);
+    d.c = K.createCuaTakeover({ thread: () => T, node: () => null, can: may, owner: may, active: () => true, human, here: () => here });
+  });
+  flush();
+  /** Taken over from here. */
+  d.drive = async () => {
+    d.c.take();
+    await settled();
+    d.setHuman(true);
+    await settled();
+    assert.equal(d.c.mine(), true);
+    d.log.length = 0;
+  };
+  return d;
+}
+
+test("anyone but the owner, or a hub that no longer offers it, changes nothing: nothing is sent", async (t) => {
+  const d = device(t, { owner: false });
+  d.c.take();
+  d.setHuman(true);
+  assert.deepEqual([d.c.held(), d.c.owner(), d.c.mine()], [true, false, false]);
+  assert.equal(K.controlSaid(d.c), "Taken over");
+  d.c.take();
+  d.c.handBack();
+  d.c.input(typed("a"));
+  await settled();
+  assert.deepEqual([d.log, d.toasts], [[], []]);
+
+  const o = device(t);
+  await o.drive();
+  o.setMay(false);
+  assert.equal(o.c.mine(), false, "and it drives no more");
+  o.c.input(typed("a"));
+  o.c.handBack();
+  await settled();
+  assert.deepEqual(o.log, []);
+});
+
+test("refused as not driving, it is taken over again once, and what was typed goes in order after it", async (t) => {
+  const d = device(t);
+  await d.drive();
+  let taken = false;
+  d.refuse = () => (taken ? null : K.NOT_DRIVING);
+  d.takes = () => ((taken = true), { ok: true });
+  d.c.input(typed("a"));
+  d.c.input(typed("b"));
+  await settled();
+  d.c.input(typed("c"));
+  await settled();
+  assert.deepEqual(d.log, ["a?", "b?", "human", "a", "b", "c"]);
+  assert.deepEqual([d.toasts, d.c.mine()], [[], true]);
+});
+
+test("what is typed while it is taken over again waits its turn", async (t) => {
+  const d = device(t);
+  await d.drive();
+  let answer;
+  let taken = false;
+  d.refuse = () => (taken ? null : K.NOT_DRIVING);
+  d.takes = () => new Promise((r) => (answer = () => ((taken = true), r({ ok: true }))));
+  d.c.input(typed("a"));
+  await settled();
+  d.c.input(typed("b"));
+  await settled();
+  assert.deepEqual(d.log, ["a?", "human"]);
+  answer();
+  await settled();
+  assert.deepEqual(d.log, ["a?", "human", "a", "b"]);
+});
+
+test("refused again, or not given back, this device drives no more and the person is told", async (t) => {
+  for (const ok of [true, false]) {
+    const d = device(t);
+    await d.drive();
+    d.refuse = () => K.NOT_DRIVING;
+    d.takes = () => ({ ok });
+    d.c.input(typed("a"));
+    await settled();
+    assert.deepEqual(d.log, ok ? ["a?", "human", "a?"] : ["a?", "human"], "once, never round and round");
+    assert.deepEqual([d.toasts, d.c.mine()], [["Couldn't send input"], false]);
+  }
+});
+
+test("any other refusal is said and never sent again; handed back meanwhile, none is", async (t) => {
+  const d = device(t);
+  await d.drive();
+  d.refuse = () => "the line dropped";
+  d.c.input(typed("a"));
+  await settled();
+  assert.deepEqual([d.log, d.toasts, d.c.mine()], [["a?"], ["Couldn't send input"], true], "it may have been done");
+  d.toasts.length = 0;
+  d.c.input(typed("b"));
+  d.c.handBack();
+  flush();
+  await settled();
+  assert.deepEqual(d.toasts, []);
+});
+
+test("on the computer that is driven nothing says by itself that its person is still there", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
+  const d = device(t, { here: true });
+  await d.drive();
+  t.mock.timers.tick(20 * 60_000);
+  await settled();
+  assert.deepEqual(d.log, []);
+});
+
+test("the words a refusal is known by are the hub's own", () => {
+  const hub = readFileSync(resolve(SRC, "../../../crates/hub/src/cua_takeover.rs"), "utf8");
+  assert.ok(hub.includes(`pub const NOT_DRIVING: &str = ${JSON.stringify(K.NOT_DRIVING)};`));
+  const node = readFileSync(resolve(SRC, "../../../crates/node/src/cua/takeover.rs"), "utf8");
+  assert.ok(I.PASTE_MOST / I.TEXT_MOST < Number(/const QUEUE_MOST: usize = (\d+);/.exec(node)?.[1]), "a paste fits what the machine keeps waiting");
 });
