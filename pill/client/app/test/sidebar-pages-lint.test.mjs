@@ -193,6 +193,7 @@ test("lint: a family beside or behind a var() is held to the kit's, and a symbol
   for (const f of FIX.emoji_escapes) assert.equal(has(f.html, "emoji"), f.refused, f.html);
   // Each at its own line.
   assert.deepEqual(lintPage("<main>x</main>\n<script>\nlet a = '\\u2705';\n\nlet b = '\\u{1F680}';</script>").map((x) => [x.rule, x.line]), [["emoji", 3], ["emoji", 5]]);
+  assert.deepEqual(lintPage("<style>\n.a\u2705 {\n  --a: '/* \u2705 */'; /* \u2705 */\n}\n/* \u2705 */\n.b { --b: '\\2705'; }</style>").map((x) => [x.rule, x.line]), [["emoji", 2], ["emoji", 3], ["emoji", 6]]);
 });
 
 test("lint: the good fixtures pass clean; size is checked; lines are counted", () => {
@@ -331,6 +332,18 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "ranges in a script": "<script>'" + fill("\\u2705-") + "'</script>",
     "script escapes with no end": "<script>'" + fill("\\u{0") + "'</script>",
     "a script escape of zeros": "<script>'\\u{" + fill("0") + "'</script>",
+    // Strings, escapes and comments in a style, whole and with no end; regexes, divisions and templates likewise.
+    "strings in a style": "<style>/**/" + fill("'/*'\"\\\"*/\" ") + "</style>",
+    "strings with no end in a style": "<style>/**/" + fill("'/*\n") + "</style>",
+    "escapes and comments in a style": "<style>" + fill("\\'/**/") + "</style>",
+    "selectors past ASCII": "<style>" + fill(".\u00e9\\e9 \n") + "</style>",
+    "style attributes with comments": fill('<p style="/*\u2705*/--a:\'\u2705\'">'),
+    "regexes": "<script>" + fill("=/[/*]/g;") + "</script>",
+    "regexes with no end": "<script>" + fill("(/[") + "</script>",
+    "regexes with no end on many lines": "<script>" + fill("=/[/*\n") + "</script>",
+    "divisions": "<script>" + fill("a/") + "</script>",
+    "templates in templates": "<script>" + fill("`${") + "</script>",
+    "braces in templates": "<script>`${" + fill("{`}`}") + "</script>",
     // Sizes, each inside the one before, one after another, and a name that is none.
     "sizes with no end": "<style>.a{font:" + fill("calc(") + "}</style>",
     "sizes": "<style>.a{font:" + fill("max(1px,min(2px,3px))/") + " var(--u-sans)}</style>",

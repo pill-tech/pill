@@ -297,24 +297,34 @@ function parse(html: string): Parsed {
   return out;
 }
 
-/** CSS with its comments blanked out (offsets kept); an unclosed comment runs to the end. */
+/**
+ * CSS with its comments blanked out (offsets kept); an unclosed comment runs to the end. One begins nowhere inside a quoted
+ * string (`content: '/* x *\/'`, which a line's end closes too) nor at an escaped `/`. The hub's `without_css_comments` reads
+ * alike.
+ */
 function blankComments(css: string): string {
   if (!css.includes("/*")) return css;
+  const n = css.length;
+  // Past the `\` at `i` and what it escapes: a line break is one, CRLF too.
+  const escaped = (i: number) => i + (css[i + 1] === "\r" && css[i + 2] === "\n" ? 3 : 2);
   let out = "";
+  let from = 0;
   let i = 0;
-  for (;;) {
-    const s = css.indexOf("/*", i);
-    if (s < 0) {
-      out += css.slice(i);
-      break;
-    }
-    out += css.slice(i, s);
-    const e = css.indexOf("*/", s + 2);
-    const stop = e < 0 ? css.length : e + 2;
-    out += " ".repeat(stop - s);
-    i = stop;
+  while (i < n) {
+    const c = css[i]!;
+    if (c === "\\") i = escaped(i);
+    else if (c === '"' || c === "'") {
+      i++;
+      while (i < n && css[i] !== c && css[i] !== "\n" && css[i] !== "\r" && css[i] !== "\f") i = css[i] === "\\" ? escaped(i) : i + 1;
+      i++;
+    } else if (c === "/" && css[i + 1] === "*") {
+      const e = css.indexOf("*/", i + 2);
+      const stop = e < 0 ? n : e + 2;
+      out += css.slice(from, i) + " ".repeat(stop - i);
+      from = i = stop;
+    } else i++;
   }
-  return out;
+  return out + css.slice(from);
 }
 
 /**
@@ -1398,6 +1408,18 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (far !== undefined) add("external-url", where(m.index!), far);
     }
     tokens(clean, where);
+    // An emoji anywhere but in a comment, a selector too: told at its line, once for each. A line's end that an escape takes
+    // as its own (`\25B6` before one) ends no line here.
+    if (!full("emoji") && /[^\0-\x7f]|\\/.test(clean)) {
+      let at = 0;
+      for (const line of clean.split(/(?<!\\[0-9a-f]{1,6}\r?)\n/i)) {
+        if (full("emoji")) break;
+        const text = cssUnescape(line);
+        const m = EMOJI.exec(text);
+        if (m) add("emoji", where(at), text.slice(Math.max(0, m.index - 20), m.index + 20));
+        at += line.length + 1;
+      }
+    }
     for (const d of declarations(clean)) {
       if (done()) return result();
       const at = where(d.at);
@@ -1413,7 +1435,6 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (!full("font") && d.prop === "font" && !fontShorthandOk(v)) add("font", at, said);
       if (!full("position-fixed") && d.prop === "position" && /^fixed$/i.test(v)) add("position-fixed", at, said);
       if (!full("viewport-height") && /(?:^|[\s(,*+/-])100[dsl]?vh\b/i.test(v)) add("viewport-height", at, said);
-      if (!full("emoji") && EMOJI.test(cssUnescape(v))) add("emoji", at, said);
       if (!full("raw-color") && (HEX.test(fallbacks) || COLOR_FN.test(fallbacks) || ((COLOR_PROPS.test(d.prop) || d.prop.startsWith("--")) && (NAMED.test(fallbacks) || SYSTEM.test(fallbacks))))) add("raw-color", at, said);
     }
   }
@@ -1517,63 +1538,129 @@ function customize(html: string, doc: Parsed, add: (rule: Rule, at: number, exce
 export const lintHtml = lintPage;
 
 
+/** The words an expression follows, so that a `/` after one opens a regex. The hub's `BEFORE_REGEX`. */
+const BEFORE_REGEX = new Set(["await", "case", "default", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"]);
+/** The words of a `(…)` that is no value: `if (a) /b/.test(c)`. */
+const HEADS = new Set(["if", "while", "for", "with"]);
+
 /**
  * A script with its comments blanked and, unless `keepStrings`, what is inside its string literals ('…', "…", `…`,
  * escapes read) blanked too: the same length, every line break kept, so an offset in it is the same offset in the
- * script. The hub's `blank_js` reads alike.
+ * script. What a template puts in (`${…}`) is code again. A regex (`/[/*]/`) is left as written, and no comment or string
+ * begins in one. The hub's `blank_js` reads alike.
  */
 function blankJs(js: string, keepStrings: boolean): string {
-  const out: string[] = [];
-  const blank = (c: string) => out.push(c === "\n" ? "\n" : " ");
   const n = js.length;
+  let out = "";
+  let done = 0;
+  const blank = (from: number, to: number) => {
+    out += js.slice(done, from) + js.slice(from, to).replace(/[^\n]/g, " ");
+    done = to;
+  };
+  // Whether what came last is a value, which a `/` after it divides; whether it is a `.`, so that a word after it is a
+  // property's name; and whether it is one of HEADS.
+  let value = false;
+  let dot = false;
+  let head = false;
+  /** Each `(` still open: whether one of HEADS is before it. */
+  const parens: boolean[] = [];
+  /** Each `${` still open: how many `{` are in it. */
+  const puts: number[] = [];
+  /** No regex closes before here: its line was read to the end once. */
+  let noRegex = 0;
   let i = 0;
   while (i < n) {
     const c = js[i]!;
-    if (c === "/" && js[i + 1] === "/") {
-      while (i < n && js[i] !== "\n") blank(js[i++]!);
-      continue;
-    }
-    if (c === "/" && js[i + 1] === "*") {
+    const next = js[i + 1];
+    if (c === "/" && (next === "/" || next === "*")) {
       // The `*` that opens it never closes it: `/*/` is still open.
-      blank(c);
-      blank(js[i + 1]!);
-      i += 2;
-      let star = false;
-      while (i < n) {
-        const d = js[i++]!;
-        blank(d);
-        if (star && d === "/") break;
-        star = d === "*";
-      }
+      const e = next === "/" ? js.indexOf("\n", i) : js.indexOf("*/", i + 2);
+      const end = e < 0 ? n : next === "/" ? e : e + 2;
+      blank(i, end);
+      i = end;
       continue;
     }
-    if (c === '"' || c === "'" || c === "`") {
-      out.push(c);
+    const putsEnd = c === "}" && puts[puts.length - 1] === 0;
+    if (c === '"' || c === "'" || c === "`" || putsEnd) {
+      const quote = putsEnd ? "`" : c;
+      if (putsEnd) puts.pop();
+      const from = ++i;
+      value = true;
+      while (i < n && js[i] !== quote && (js[i] !== "\n" || quote === "`")) {
+        if (quote === "`" && js[i] === "$" && js[i + 1] === "{") {
+          puts.push(0);
+          value = false;
+          break;
+        }
+        i += js[i] === "\\" ? 2 : 1;
+      }
+      i = Math.min(i, n);
+      if (!keepStrings) blank(from, i);
+      i += value ? 1 : 2;
+      dot = head = false;
+      continue;
+    }
+    if (c === "/" && !value && i >= noRegex) {
+      const r = regexEnd(js, i);
+      if (r.closed) {
+        value = true;
+        dot = head = false;
+        i = r.end;
+        continue;
+      }
+      noRegex = r.end;
+    }
+    if (isJsSpace(c) || isWide(c)) {
       i++;
-      while (i < n) {
-        const d = js[i++]!;
-        if (d === c) {
-          out.push(d);
-          break;
-        }
-        if (d === "\n" && c !== "`") {
-          out.push("\n");
-          break;
-        }
-        if (keepStrings) out.push(d);
-        else blank(d);
-        if (d === "\\" && i < n) {
-          const e = js[i++]!;
-          if (keepStrings && e !== "\n") out.push(e);
-          else blank(e);
-        }
-      }
       continue;
     }
-    out.push(c);
+    if (c !== "#" && inName(c)) {
+      const from = i;
+      while (i < n && js[i] !== "#" && inName(js[i])) i++;
+      const word = js.slice(from, i);
+      value = dot || !BEFORE_REGEX.has(word);
+      head = !dot && HEADS.has(word);
+      dot = false;
+      continue;
+    }
+    // `a++ / b` divides and `++/a/.lastIndex` does not: as before it.
+    if ((c === "+" || c === "-") && next === c) {
+      i += 2;
+      continue;
+    }
+    if (js.startsWith("...", i)) {
+      value = dot = head = false;
+      i += 3;
+      continue;
+    }
+    if (c === "(") parens.push(head);
+    else if (c === "{" && puts.length) puts[puts.length - 1]!++;
+    else if (c === "}" && puts.length) puts[puts.length - 1]!--;
+    value = c === ")" ? !(parens.pop() ?? false) : c === "]" || c === ".";
+    dot = c === ".";
+    head = false;
     i++;
   }
-  return out.join("");
+  return out + js.slice(done);
+}
+
+/**
+ * Just past the regex that opens at `at` (its flags are a word after it), or where its line ends when nothing closes it: no
+ * regex, then. The hub's `regex_end`.
+ */
+function regexEnd(js: string, at: number): { end: number; closed: boolean } {
+  let inClass = false;
+  for (let i = at + 1; i < js.length; i++) {
+    const c = js[i]!;
+    if (c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") return { end: i, closed: false };
+    if (c === "\\") {
+      // What it escapes, but never the line's end.
+      if (!/[\n\r\u2028\u2029]/.test(js[i + 1] ?? "")) i++;
+    } else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return { end: i + 1, closed: true };
+  }
+  return { end: js.length, closed: false };
 }
 
 const isJsIdent = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_$]/.test(c);

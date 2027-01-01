@@ -3081,6 +3081,154 @@
     {
       "html": "<script>el.textContent = `/* 🚀 */`;</script>",
       "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: '/* ✅ */'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: \"/* \\2705 */\"; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a { --a: '/*'; } .a::before { content: '✅'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: '\\'/* ✅ */'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: \"\\\"/*\"; } .b::before { content: \"✅\"; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a::before { content: 'x\\\\'; /* ✅ */ }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: '\\''; /* ✅ */ }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a::before { content: \"'\"; /* ✅ */ }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>/* don't ✅ */ .a { margin: 0; } /* can't 🚀 */</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.it\\'s { margin: 0; } /* ✅ */ .b::before { content: 'x'; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a { --a: 'open\n; } /* ✅ */</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>.a { --a: 'one\\\n/* ✅ */'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a✅ { margin: 0; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a\\2705 { margin: 0; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>[data-a='🚀'] { margin: 0; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>.a/* ✅ */ { margin: 0; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<p style=\"/* ✅ \\2705 */ margin: 0\">x</p>",
+      "refused": false
+    },
+    {
+      "html": "<p style=\"margin: 0; /* &#x2705; */\">x</p>",
+      "refused": false
+    },
+    {
+      "html": "<p style=\"/* ok */ --a: '✅'\">x</p>",
+      "refused": true
+    },
+    {
+      "html": "<p style=\"--a: '/* ✅ */'\">x</p>",
+      "refused": true
+    },
+    {
+      "html": "<p style=\"/* ✅ */ margin: 0\">🚀</p>",
+      "refused": true
+    },
+    {
+      "html": "<script>const u = '/a'.replace(/\\/*$/, ''); el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const has = /[/*]/.test(a); el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const has = /[\\]/*]/.test(a); el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const f = (a) => { return /[/*]/.test(a); }; el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>if (a) /[/*]/.test(a); el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const a = b.split(/[//]/); el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const a = b.replace(/'/g, ''); // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = b.replace(/[`\"]/g, ''); /* ✅ */</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = `<b>${b.replace(/`/g, '')}</b>`; // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = b.map((x) => `${x.map((y) => `<i>/*${y}</i>`)}`); el.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const a = b / c; // ✅\nconst d = (b + c) / 2; /* ✅ */</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = b[0] / 2 /* ✅ */ / c;</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = b.in / 2; /* ✅ */ const d = '/';</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>let a = 4; a++ / 2; /* ✅ */ const d = '/';</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = 6 / '2' / 3; // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = /* ✅ */ /b/g; // ✅</script>",
+      "refused": false
     }
   ],
   "system_colors": [

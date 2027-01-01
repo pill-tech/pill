@@ -830,7 +830,8 @@ pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
 
 /// The markup between the page's styles and scripts: its tags and text.
 fn markup(found: &mut Found, text: &str, base: usize) {
-    emoji(found, text, base, Escapes::Html);
+    // The `style`s with a comment in them: what those draw, `tag` tells.
+    let mut told: Vec<std::ops::Range<usize>> = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -839,14 +840,21 @@ fn markup(found: &mut Found, text: &str, base: usize) {
             continue;
         }
         let end = tag_end(text, i).min(bytes.len());
-        tag(found, &text[i..end], base + i);
+        tag(found, &text[i..end], base + i, &mut told);
         i = end.max(i + 1);
+    }
+    for (at, written) in emojis(text, Escapes::Html) {
+        let at = base + at;
+        if !told.get(told.partition_point(|style| style.end <= at)).is_some_and(|style| style.contains(&at)) {
+            found.at("emoji", at, written);
+        }
     }
 }
 
 /// One start tag: its name and attributes, each value read as the browser
-/// reads it (its character references decoded).
-fn tag(found: &mut Found, tag: &str, base: usize) {
+/// reads it (its character references decoded). `told`: where each `style` is
+/// whose every emoji is told here, for the comments in it.
+fn tag(found: &mut Found, tag: &str, base: usize, told: &mut Vec<std::ops::Range<usize>>) {
     let inner = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
     // A name ends at ASCII whitespace or `/`: `<script/src=…>` is a script,
     // and one with a no-break space after its name is none.
@@ -860,6 +868,12 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
     }
     let attrs: Vec<(String, Option<std::borrow::Cow<'_, str>>, usize)> = attributes(&inner[name_end..], base + 1 + name_end)
         .into_iter()
+        .inspect(|(attr, value, _)| {
+            if let Some(value) = value.filter(|value| attr.eq_ignore_ascii_case("style") && html_unescape(value).contains("/*")) {
+                let from = base + (value.as_ptr() as usize - tag.as_ptr() as usize);
+                told.push(from..from + value.len());
+            }
+        })
         .map(|(attr, value, at)| (attr.to_ascii_lowercase(), value.map(html_unescape), at))
         .collect();
     let value_of = |wanted: &str| attrs.iter().find(|(attr, _, _)| attr == wanted).and_then(|(_, value, _)| value.as_deref());
@@ -901,8 +915,10 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
         }
         if attr == "style" {
             css(found, value, at, true);
-            // One written as itself is told with the markup's.
-            for (from, written) in emojis(value, Escapes::Css).into_iter().filter(|(_, written)| written.contains('\\')) {
+            // One written as itself is told with the markup's, but where a
+            // comment may hold it.
+            let commented = value.contains("/*");
+            for (from, written) in emojis(value, Escapes::Css).into_iter().filter(|(_, written)| commented || written.contains('\\')) {
                 found.at("emoji", at + from, written);
             }
         } else {
@@ -1017,25 +1033,56 @@ fn customize(found: &mut Found, html: &str) {
     }
 }
 
-/// Text with every CSS comment blanked, offsets kept.
+/// Text with every CSS comment blanked, offsets kept. One begins nowhere
+/// inside a quoted string (`content: '/* x */'`, which a line's end closes too)
+/// nor at an escaped `/`. The app's `blankComments` reads alike.
 pub(crate) fn without_css_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find("/*") {
-        out.push_str(&rest[..open]);
-        let close = rest[open + 2..].find("*/").map_or(rest.len(), |c| open + 2 + c + 2);
-        // Each character blanked to as many bytes as it took.
-        for c in rest[open..close].chars() {
-            if c == '\n' {
-                out.push('\n');
-            } else {
-                out.extend(std::iter::repeat_n(' ', c.len_utf8()));
-            }
-        }
-        rest = &rest[close..];
+    if !text.contains("/*") {
+        return text.to_owned();
     }
-    out.push_str(rest);
-    out
+    let bytes = text.as_bytes();
+    // Past the `\` at `i` and what it escapes: a line break is one, CRLF too.
+    let escaped = |i: usize| i + if bytes[i + 1..].starts_with(b"\r\n") { 3 } else { 2 };
+    let mut out = Blanked::of(text);
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = escaped(i),
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r' | b'\x0C') && bytes[i] != quote {
+                    i = if bytes[i] == b'\\' { escaped(i) } else { i + 1 };
+                }
+                i += 1;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let end = text[i + 2..].find("*/").map_or(bytes.len(), |end| i + 2 + end + 2);
+                out.blank(i, end);
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    out.text()
+}
+
+/// A text some of which is blanked: each byte a space, every line break kept,
+/// so an offset in it is the same offset in the text.
+struct Blanked(Vec<u8>);
+
+impl Blanked {
+    fn of(text: &str) -> Self {
+        Self(text.as_bytes().to_vec())
+    }
+
+    /// Blanks `from..to`, which cuts no character.
+    fn blank(&mut self, from: usize, to: usize) {
+        self.0[from..to].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+    }
+
+    fn text(self) -> String {
+        String::from_utf8(self.0).expect("whole characters blanked")
+    }
 }
 
 /// At most `most` bytes of `text` from `at`, cut on characters' edges.
@@ -2849,78 +2896,149 @@ fn clipboard_api(text: &str) -> Vec<(usize, &str)> {
     out
 }
 
+/// The words an expression follows, so that a `/` after one opens a regex.
+const BEFORE_REGEX: &[&str] = &["await", "case", "default", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"];
+
 /// A script with its comments blanked and, unless `keep_strings`, what is
 /// inside its string literals (`'…'`, `"…"`, `` `…` ``, escapes read)
 /// blanked too: the same length, every line break kept, so an offset in
-/// it is the same offset in the script. The app's `blankJs` reads alike.
+/// it is the same offset in the script. What a template puts in (`${…}`) is
+/// code again. A regex (`/[/*]/`) is left as written, and no comment or
+/// string begins in one. The app's `blankJs` reads alike.
 fn blank_js(text: &str, keep_strings: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    let blank = |out: &mut String, c: char| {
-        if c == '\n' {
-            out.push('\n');
-        } else {
-            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+    let bytes = text.as_bytes();
+    let mut out = Blanked::of(text);
+    // Whether what came last is a value, which a `/` after it divides; whether
+    // it is a `.`, so that a word after it is a property's name; and whether it
+    // is the word of a `(…)` that no value is (`if (a) /b/.test(c)`).
+    let (mut value, mut dot, mut head) = (false, false, false);
+    // Each `(` still open: whether such a word is before it. Each `${` still
+    // open: how many `{` are in it.
+    let (mut parens, mut puts): (Vec<bool>, Vec<usize>) = (Vec::new(), Vec::new());
+    // No regex closes before here: its line was read to the end once.
+    let mut no_regex = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let (b, next) = (bytes[i], bytes.get(i + 1).copied());
+        if b == b'/' && next == Some(b'/') {
+            let end = text[i..].find('\n').map_or(bytes.len(), |end| i + end);
+            out.blank(i, end);
+            i = end;
+            continue;
         }
-    };
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+        if b == b'/' && next == Some(b'*') {
+            // The `*` that opens it never closes it: `/*/` is still open.
+            let end = text[i + 2..].find("*/").map_or(bytes.len(), |end| i + 2 + end + 2);
+            out.blank(i, end);
+            i = end;
+            continue;
+        }
+        let puts_end = b == b'}' && puts.last() == Some(&0);
+        if matches!(b, b'"' | b'\'' | b'`') || puts_end {
+            let quote = if puts_end { b'`' } else { b };
+            if puts_end {
+                puts.pop();
+            }
+            let from = i + 1;
+            i = from;
+            value = true;
+            while i < bytes.len() && bytes[i] != quote && (bytes[i] != b'\n' || quote == b'`') {
+                if quote == b'`' && bytes[i..].starts_with(b"${") {
+                    puts.push(0);
+                    value = false;
+                    break;
+                }
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i = i.min(bytes.len());
+            if !keep_strings {
+                out.blank(from, i);
+            }
+            i += if value { 1 } else { 2 };
+            (dot, head) = (false, false);
+            continue;
+        }
+        if b == b'/' && !value && i >= no_regex {
+            match regex_end(text, i) {
+                Ok(end) => {
+                    (value, dot, head) = (true, false, false);
+                    i = end;
+                    continue;
+                }
+                Err(end) => no_regex = end,
+            }
+        }
+        if js_ident(b) || b >= 0x80 {
+            let c = text[i..].chars().next().unwrap_or(' ');
+            if js_space(c) {
+                i += c.len_utf8();
+                continue;
+            }
+            let end = text[i..].find(|c: char| !in_name(c) || c == '#').map_or(bytes.len(), |end| i + end);
+            let word = &text[i..end];
+            value = dot || !BEFORE_REGEX.contains(&word);
+            head = !dot && matches!(word, "if" | "while" | "for" | "with");
+            dot = false;
+            i = end;
+            continue;
+        }
+        if js_space(char::from(b)) {
+            i += 1;
+            continue;
+        }
+        // `a++ / b` divides and `++/a/.lastIndex` does not: as before it.
+        if matches!(b, b'+' | b'-') && next == Some(b) {
+            i += 2;
+            continue;
+        }
+        if bytes[i..].starts_with(b"...") {
+            (value, dot, head) = (false, false, false);
+            i += 3;
+            continue;
+        }
+        match b {
+            b'(' => parens.push(head),
+            b'{' => {
+                if let Some(open) = puts.last_mut() {
+                    *open += 1;
+                }
+            }
+            b'}' => {
+                if let Some(open) = puts.last_mut() {
+                    *open -= 1;
+                }
+            }
+            _ => {}
+        }
+        value = match b {
+            b')' => !parens.pop().unwrap_or(false),
+            b']' | b'.' => true,
+            _ => false,
+        };
+        (dot, head) = (b == b'.', false);
+        i += 1;
+    }
+    out.text()
+}
+
+/// Just past the regex that opens at `at` (its flags are a word after it), or
+/// where its line ends when nothing closes it: no regex, then.
+fn regex_end(text: &str, at: usize) -> Result<usize, usize> {
+    let mut class = false;
+    let mut escaped = false;
+    for (i, c) in text[at + 1..].char_indices() {
+        let i = at + 1 + i;
         match c {
-            '/' if chars.peek() == Some(&'/') => {
-                blank(&mut out, c);
-                while let Some(&next) = chars.peek() {
-                    if next == '\n' {
-                        break;
-                    }
-                    blank(&mut out, next);
-                    chars.next();
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                blank(&mut out, c);
-                // The `*` that opens it never closes it: `/*/` is still open.
-                if let Some(open) = chars.next() {
-                    blank(&mut out, open);
-                }
-                let mut star = false;
-                for next in chars.by_ref() {
-                    blank(&mut out, next);
-                    if star && next == '/' {
-                        break;
-                    }
-                    star = next == '*';
-                }
-            }
-            '"' | '\'' | '`' => {
-                out.push(c);
-                while let Some(next) = chars.next() {
-                    if next == c {
-                        out.push(next);
-                        break;
-                    }
-                    if next == '\n' && c != '`' {
-                        out.push('\n');
-                        break;
-                    }
-                    if keep_strings {
-                        out.push(next);
-                    } else {
-                        blank(&mut out, next);
-                    }
-                    if next == '\\' {
-                        if let Some(escaped) = chars.next() {
-                            if keep_strings && escaped != '\n' {
-                                out.push(escaped);
-                            } else {
-                                blank(&mut out, escaped);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => out.push(c),
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => return Err(i),
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => class = true,
+            ']' => class = false,
+            '/' if !class => return Ok(i + 1),
+            _ => {}
         }
     }
-    out
+    Err(text.len())
 }
 
 fn js_ident(b: u8) -> bool {
@@ -3843,10 +3961,42 @@ mod tests {
         for (html, expected) in [
             ("<style>/* \u{2705}\n\u{1F680} */\n.a::before { content: \"\u{2705}\"; }</style>", (3, "\u{2705}")),
             ("<script>// \u{2705} \\u2705\n/* \u{1F680}\n\u{25B6}\u{FE0F} */ let s = 'a // \u{1F389}'; // \u{2705}</script>", (3, "\u{1F389}")),
+            ("<p style=\"/* \u{2705} \\2705 &#x2705; */\n--a:'/* \u{1F680} */'\">x</p>", (1, "\u{1F680}")),
+            ("<script>let u = v.replace(/\\/*$/, '');\nlet w = `${u}\u{1F389}`; /* \u{2705} */</script>", (2, "\u{1F389}")),
         ] {
             let linted = check(html);
             assert_eq!(linted.issues.iter().map(|issue| (issue.line, issue.found.as_str())).collect::<Vec<_>>(), [expected], "{html}");
             assert_eq!(linted.total, 1, "{html}");
+        }
+    }
+
+    /// What is blanked keeps every offset and line break, and only a comment
+    /// (or, unless kept, a string's inside) is.
+    #[test]
+    fn comments_are_blanked_around_strings_and_regexes() {
+        for (css, clean) in [
+            ("a/*\u{2705}\n'*/b", "a     \n   b"),
+            ("'/*a*/'/*b*/", "'/*a*/'     "),
+            ("'\\'/*a*/'/*b*/", "'\\'/*a*/'     "),
+            ("\\'/*b*/'", "\\'     '"),
+            ("'a\n/*b*/", "'a\n     "),
+            ("'a\\\r\n/*b*/'", "'a\\\r\n/*b*/'"),
+            ("\"a/*", "\"a/*"),
+            ("/*/a", "    "),
+            ("/**/\\", "    \\"),
+        ] {
+            assert_eq!(without_css_comments(css), clean, "{css}");
+        }
+        for (js, kept, blanked) in [
+            ("r(/\\/*$/,'a')//b", "r(/\\/*$/,'a')   ", "r(/\\/*$/,' ')   "),
+            ("/[/*]/g/*\u{2705}*/", "/[/*]/g       ", "/[/*]/g       "),
+            ("a/b/*c*/", "a/b     ", "a/b     "),
+            ("(/[\n/*c*/", "(/[\n     ", "(/[\n     "),
+            ("`a${b/*c*/}d${`'`}`//e", "`a${b     }d${`'`}`   ", "` ${b     } ${` `}`   "),
+            ("'\u{e9}\\", "'\u{e9}\\", "'   "),
+        ] {
+            assert_eq!(blank_js(js, true), kept, "{js}");
+            assert_eq!(blank_js(js, false), blanked, "{js}");
         }
     }
 
@@ -4169,6 +4319,18 @@ mod tests {
             ("ranges in a script", format!("<script>'{}'</script>", "\\u2705-".repeat((most - 32) / 7))),
             ("script escapes with no end", format!("<script>'\u{e9}{}'</script>", "\\u{0".repeat((most - 32) / 4))),
             ("a script escape of zeros", format!("<script>'\u{e9}\\u{{{}'</script>", "0".repeat(most - 48))),
+            // Strings, escapes and comments in a style, whole and with no
+            // end; regexes, divisions and templates likewise.
+            ("strings in a style", format!("<style>/**/{}</style>", "'/*'\"\\\"*/\" ".repeat((most - 32) / 11))),
+            ("strings with no end in a style", format!("<style>/**/{}</style>", "'/*\n".repeat((most - 32) / 4))),
+            ("escapes and comments in a style", format!("<style>{}</style>", "\\'/**/".repeat((most - 32) / 6))),
+            ("style attributes with comments", "<p style=\"/*\u{2705}*/--a:'\u{2705}'\">".repeat(most / 30)),
+            ("regexes", format!("<script>{}</script>", "=/[/*]/g;".repeat((most - 32) / 9))),
+            ("regexes with no end", format!("<script>{}</script>", "(/[".repeat((most - 32) / 3))),
+            ("regexes with no end on many lines", format!("<script>{}</script>", "=/[/*\n".repeat((most - 32) / 6))),
+            ("divisions", format!("<script>{}</script>", "a/".repeat((most - 32) / 2))),
+            ("templates in templates", format!("<script>{}</script>", "`${".repeat((most - 32) / 3))),
+            ("braces in templates", format!("<script>`${{{}</script>", "{`}`}".repeat((most - 48) / 5))),
             // Sizes, and tokens put in, each inside the one before.
             ("sizes with no end", format!("<style>.a{{font:{}}}</style>", "calc(".repeat((most - 32) / 5))),
             ("sizes", format!("<style>.a{{font:{} var(--u-sans)}}</style>", "max(1px,min(2px,3px))/".repeat((most - 48) / 22))),
