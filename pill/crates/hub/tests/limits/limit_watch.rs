@@ -3889,6 +3889,76 @@ async fn a_stopped_thread_whose_cancelled_message_was_taken_back_is_not_resumed_
     a_cancelled_stop_rests_through_a_restart("limit-watch-taken-back-restart", true).await;
 }
 
+/// B44: a thread stopped by an outage, sent on as its probe and taken out
+/// of the queue as that waited for room, stays at rest while the hub runs
+/// on: the watch, which hears the probe never ran and would send it again,
+/// lets it go, until something new comes for it. With `taken_back`, its one
+/// message is taken off the queue too, so nothing on its row says it was
+/// cancelled.
+async fn a_cancelled_probe_rests(name: &str, taken_back: bool) {
+    let scratch = Scratch::new(name);
+    let hub = HubProcess::start(&scratch.dir, HELD_ONCE);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    client.done("place.add", json!({ "name": "the laptop", "where": "away", "at_once": 1, "when_full": { "then": "queue" } }));
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Count", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": ASKED }));
+    let first = turn_of(&mut node, &tid, QUICK).await;
+    // Another thread waits for the room already: it has it before the probe
+    // does, whether its turn comes between the two failed runs or after.
+    let holder = client.created("thread.create", json!({ "title": "Hold the room", "harness": "a-harness" }));
+    let hid = thread_id(&holder);
+    client.done("thread.send", json!({ "thread": holder, "text": "Hold the room" }));
+    let mut early = Vec::new();
+    run_keeping(&mut node, &tid, &first, 1, failed(OVERLOADED), &mut early).await;
+    let second = turn_of_keeping(&mut node, &tid, QUICK, &mut early).await;
+    run_keeping(&mut node, &tid, &second, 3, failed(OVERLOADED), &mut early).await;
+    let held = match early.into_iter().find(|turn| turn.thread == hid) {
+        Some(held) => held,
+        None => turn_of(&mut node, &hid, QUICK).await,
+    };
+    node.applied(&held.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&hid, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &hid, 1)).await;
+    wait("its probe, waiting for room", Duration::from_secs(30), || (client.thread(&thread).0["state"] == "queued").then_some(()));
+    assert!(hub.log_text().contains("stopped by a provider outage"), "the premise: {}", hub.log_tail());
+
+    client.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": thread } }));
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["state"], "asleep", "{row}");
+    if taken_back {
+        let head = row["queued"][0]["id"].as_str().expect("its message, put back").to_owned();
+        client.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
+        assert!(nothing_queued(&client.thread(&thread).0));
+    }
+    let handed = room_freed(&mut node, &hid).await;
+    assert!(handed.iter().all(|turn| turn.thread != tid), "run as the room was freed");
+
+    // The watch comes to send it again, and lets it go instead.
+    let let_go = "it was taken out of the queue, and rests until something new comes for it";
+    no_turn_of(&mut node, &tid, Duration::from_millis(25_000)).await;
+    let log = hub.log_text();
+    assert!(log.lines().any(|line| line.contains(&thread) && line.contains(let_go)), "never let go of by the watch: {}", hub.log_tail());
+    let (row, _) = client.thread(&thread);
+    assert_eq!((&row["state"], nothing_queued(&row)), (&json!("asleep"), taken_back), "{row}");
+
+    client.done("thread.send", json!({ "thread": thread, "text": "Go on now" }));
+    turn_of(&mut node, &tid, QUICK).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_probe_taken_out_of_the_queue_is_not_sent_again_while_the_hub_runs() {
+    a_cancelled_probe_rests("limit-watch-cancelled-probe", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_probe_whose_cancelled_message_was_taken_back_is_not_sent_again_while_the_hub_runs() {
+    a_cancelled_probe_rests("limit-watch-taken-back-probe", true).await;
+}
+
 /// A running turn whose wait for a resource was cancelled was not taken out
 /// of the queue for its turn: stopped at a limit after, its thread is
 /// resumed as any other.

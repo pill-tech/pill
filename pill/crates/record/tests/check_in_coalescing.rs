@@ -2331,6 +2331,73 @@ fn a_warm_owner_is_told_only_where_nothing_rests() {
     }
 }
 
+/// One that holds the item's claim is told all the same, at rest or not.
+/// What it is told joins the notice that rests there, and is said as a
+/// message that came: the hub lets its rest go by that event. The notice
+/// stays its own, never told on to a check-in, and the row says its wait was
+/// cancelled until the turn that takes both lines runs.
+#[test]
+fn a_notice_joined_to_one_at_rest_is_said_and_stays_with_its_owner() {
+    let mut l = Launch::new();
+    let (project, hive, member) = (l.project.clone(), l.hive.clone(), l.w.member());
+    let coord = l.coordinator();
+    let held: Vec<ItemId> = ["Print the kit", "Fold the kit"]
+        .into_iter()
+        .map(|title| {
+            let mut file = item_under(&l.outcome, title);
+            file.holder = Some(Holder::Agent { role: Some(hive.clone()) });
+            file.auto_dispatch = Some(false);
+            let item = l.w.file(member.clone(), file).0;
+            l.w.ok(World::agent(&coord), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: 50 * HOUR }));
+            item
+        })
+        .collect();
+    l.rest(&coord);
+    let stuck = |l: &mut Launch, item: &ItemId| {
+        let applied = l.w.ok(member.clone(), command("item.stuck", json!({ "item": item, "reason": "The folder is broken" })));
+        let heard = events_of(&applied.events, EventKind::HiveTold);
+        assert_eq!(heard.len(), 1, "{:?}", applied.events);
+        let detail = &heard[0].detail;
+        assert_eq!((&detail["thread"], &detail["opened"], &detail["owner"]), (&json!(coord), &json!(false), &json!(true)), "the premise: its owner is told: {detail}");
+        applied
+    };
+
+    // Told of the first, it waits behind a full role, and is taken out.
+    stuck(&mut l, &held[0]);
+    l.w.ok(member.clone(), command("role.update", json!({ "role": hive, "at_once": 1 })));
+    let busy = l.coordinator();
+    begin(&mut l.w, &busy);
+    let wanted = l.w.hub(Command::HubTurnWanted(TurnWanted { thread: coord.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert!(matches!(wanted.output, Output::Queued { .. }), "the premise: {:?}", wanted.output);
+    l.w.ok(member.clone(), command("queue.cancel", json!({ "who": { "kind": "thread", "thread": coord } })));
+    let (cancelled, row) = (l.w.now, thread_row(&l.w, &coord));
+    assert!(matches!(row.state, ThreadState::Warm | ThreadState::Asleep), "the premise: at rest: {row:?}");
+    assert_eq!((row.queued.len(), row.wait_cancelled_at), (1, Some(cancelled)), "the premise: its notice rests");
+    let notice = row.queued[0].id.clone();
+
+    // The second joins it.
+    l.w.pass(SECOND);
+    let before = check_ins(&l.w, &project).len();
+    let joined = stuck(&mut l, &held[1]);
+    let said = events_of(&joined.events, EventKind::ThreadMessageQueued);
+    assert_eq!(said.len(), 1, "said once: {:?}", joined.events);
+    assert_eq!((said[0].row.id.as_str(), &said[0].detail), (coord.as_str(), &json!({ "message": notice, "waiting": 1, "coalesced": true })), "never as one put back (`folded`)");
+    assert!(events_of(&joined.events, EventKind::ThreadQueuedCancelled).is_empty(), "never told on: {:?}", joined.events);
+    assert_eq!(check_ins(&l.w, &project).len(), before, "nor to a check-in");
+    let row = thread_row(&l.w, &coord);
+    assert_eq!((row.queued.len(), &row.queued[0].id), (1, &notice), "one message: {:?}", row.queued);
+    for line in ["Stuck: Print the kit", "Stuck: Fold the kit"] {
+        assert_eq!(row.queued[0].text.matches(line).count(), 1, "{line}: {}", row.queued[0].text);
+    }
+    assert_eq!(row.wait_cancelled_at, Some(cancelled), "the notice is from before the cancel still");
+
+    // Its next turn takes both, and ends the rest.
+    end(&mut l.w, &busy, HowEnded::Completed);
+    begin(&mut l.w, &coord);
+    let row = thread_row(&l.w, &coord);
+    assert_eq!((row.state, row.queued.len(), row.wait_cancelled_at), (ThreadState::Running, 0, None));
+}
+
 /// An owner asleep (it never ran) with a message waiting is told too.
 #[test]
 fn an_owner_asleep_about_to_wake_is_told_of_its_item() {
