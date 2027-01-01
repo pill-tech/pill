@@ -508,7 +508,9 @@ describe("the wiring", () => {
 
   test("read again when a turn settles or a call that writes a file returns, not only every 20s", () => {
     assert.match(thread, /useThreadDeliverables\(\s*tid,\s*\(\) => `\$\{running\(\)\}\|\$\{fileCalls\(\)\}`,\s*undefined,\s*parked,?\s*\)/);
-    assert.match(card, /createEffect\(settle, \(_, was\) => \{\s*if \(was !== undefined && !untrack\(parked\)\) void read\(\);/);
+    // At most once a second, the last move always (thread-deliverables-tid.test.mjs runs it).
+    assert.match(card, /const spaced = spacedReads\(read\);/);
+    assert.match(card, /createEffect\(settle, \(_, was\) => \{\s*if \(was !== undefined && !untrack\(parked\)\) spaced\.soon\(\);/);
     assert.match(card, /const now = keepRecords\(untrack\(list\), fresh\);\s*setList\(\(\) => now\);/);
     // The end of the thread is kept through a card that arrives in the live turn.
     // `placed()` is one of the bottom-follow deps; more may follow it (the live line, computer use, ...).
