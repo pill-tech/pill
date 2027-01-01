@@ -601,7 +601,9 @@ for (const [width, height] of [
         assert.deepEqual(await app.run(bareControls), [], `${tag}: a bare control`);
         const issues = [];
         for (const x of await app.run(lint.audit)) issues.push(x);
-        for (const x of (await app.run(lint.floors(phone))).issues) issues.push(x);
+        const floors = await app.run(lint.floors(phone));
+        for (const x of floors.issues) issues.push(x);
+        for (const x of floors.taps.cut) issues.push({ rule: "touch-target-cut", detail: x.detail, within: x.within });
         const mine = issues.filter((x) => /akfu|akq|akb|akv/.test(J(x)));
         assert.deepEqual(mine, [], `${tag}: layout-lint`);
         if (phone) {

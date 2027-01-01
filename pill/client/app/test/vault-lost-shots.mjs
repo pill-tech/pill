@@ -101,7 +101,7 @@ async function on(frames) {
       await app.run(`(${folded}.filter((e) => !e.checkVisibility()).forEach((e) => (e.style.display = "none")), true)`);
       for (const [rule, expr] of [["layout", AUDIT_EXPR], ["floors", FLOORS_EXPR(f.finger)], ["uux", UUX_EXPR], ["copy", COPY_FLOOR], ["glossary", GLOSSARY_FLOOR]]) {
         const told = await app.run(expr);
-        const found = Array.isArray(told) ? told : (told?.issues ?? []);
+        const found = Array.isArray(told) ? told : [...(told?.issues ?? []), ...(told?.taps?.cut ?? []).map((x) => ({ rule: "touch-target-cut", detail: x.detail }))];
         check(`${at} ${rule}`, !found.length, found.slice(0, 8));
       }
       await app.run(`(${folded}.forEach((e) => e.style.removeProperty("display")), true)`);

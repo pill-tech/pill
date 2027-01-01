@@ -745,7 +745,9 @@ for (const [width, height] of [
           assert.deepEqual(await app.run(bareControls), [], `${tag} ${where}: a bare control`);
           const issues = [];
           for (const x of await app.run(lint.audit)) issues.push(x);
-          for (const x of (await app.run(lint.floors(phone))).issues) issues.push(x);
+          const floors = await app.run(lint.floors(phone));
+          for (const x of floors.issues) issues.push(x);
+          for (const x of floors.taps.cut) issues.push({ rule: "touch-target-cut", detail: x.detail, within: x.within });
           const mine = issues.filter((x) => /akr|akv|akq|akl|akb|akp|akt|aks|akf|mbi|Needs you|Focus/.test(J(x)));
           assert.deepEqual(mine, [], `${tag} ${where}: layout-lint`);
         };
@@ -1171,7 +1173,8 @@ for (const [width, height] of [
         };
         const lintHolds = async (where) => {
           assert.deepEqual(await app.run(bareControls), [], `${tag} ${where}: a bare control`);
-          const issues = [...(await app.run(lint.audit)), ...(await app.run(lint.floors(phone))).issues];
+          const floors = await app.run(lint.floors(phone));
+          const issues = [...(await app.run(lint.audit)), ...floors.issues, ...floors.taps.cut.map((x) => ({ rule: "touch-target-cut", detail: x.detail, within: x.within }))];
           assert.deepEqual(issues.filter((x) => /akv|akq|akl|akb|akf/.test(J(x))), [], `${tag} ${where}: layout-lint`);
         };
 
@@ -1396,7 +1399,8 @@ for (const [width, height, name] of [
         assert.deepEqual(m.chips.map((c) => c.cut), said.map((x) => x.length > 100), `${at}: only the drafts end in an ellipsis`);
         assert.deepEqual(m.chips.map((c) => c.empty), said.map((x) => x === none || x === "Optional"), `${tag}: the unanswered ones said quietly`);
         assert.deepEqual(await app.run(bareControls), [], `${tag}: a bare control`);
-        const issues = [...(await app.run(lint.audit)), ...(await app.run(lint.floors(phone))).issues];
+        const floors = await app.run(lint.floors(phone));
+        const issues = [...(await app.run(lint.audit)), ...floors.issues, ...floors.taps.cut.map((x) => ({ rule: "touch-target-cut", detail: x.detail, within: x.within }))];
         assert.deepEqual(issues.filter((x) => /akv|akq|akl|akb|akf/.test(J(x))), [], `${tag}: layout-lint`);
         await keep("open");
 

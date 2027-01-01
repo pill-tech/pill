@@ -650,6 +650,40 @@ test("a tap area resting 1px past a scroller's edge is cut at that step, never s
   }
 });
 
+// A scroller with a border (the wiki editor's preview, .wk .wk-pv) clips inside it: read to the border box, a good target
+// at rest against the border had its probe land on the border and was said as 40x24. Each side's border its own width,
+// so each is held to its own side, at every quarter px from 1px inside the edge to 2px past it.
+test("a tap area at the edge of a scroller with a border is held to the inside of the border, each side; a short one is still said", BROWSER, async () => {
+  const p = await page(390, 844);
+  const [T, R, B, L] = [4, 3, 2, 1];
+  const inner = { w: 200 - L - R, h: 200 - T - B };
+  const style = "<style>.t::before{content:'';position:absolute;inset:-10px -2px}</style>";
+  /** One 40x24 target in a bordered 200px square scroller, its box at `x`, `y` inside the border: what a finger's read says, a cut one by what it stands in. */
+  const read = async (name, x, y, size = "width:40px;height:24px") => {
+    await p.measure(`${style}<div class="edge" style="position:absolute;left:20px;top:20px;box-sizing:border-box;width:200px;height:200px;overflow:auto;scrollbar-width:none;border:solid #888;border-width:${T}px ${R}px ${B}px ${L}px"><div style="position:relative;width:400px;height:400px"><button type="button" class="${name === "short" ? "s" : "t"}" aria-label="${name}" style="position:absolute;left:${x}px;top:${y}px;${size};display:block;padding:0;border:0;background:#fff;color:#000"></button></div></div>`);
+    const { issues, taps } = await p.run(FLOORS_EXPR(true));
+    return { said: issues.filter((i) => i.rule === "touch-target").map((i) => i.detail), measured: taps.measured.length, cut: taps.cut.filter((c) => /\bedge\b/.test(c.within)).length };
+  };
+  const whole = { said: [], measured: 1, cut: 0 };
+  const cut = { said: [], measured: 0, cut: 1 };
+  try {
+    for (let past = -1; past <= 2; past += 0.25) {
+      // 1px of rounding is let by at the top and start, where the probe is then the first px inside the border; at the
+      // foot and end a probe 1px past is on the border, so the area is cut there.
+      assert.deepEqual(await read("top", 60, 10 - past), past <= 1 ? whole : cut, `top, ${past}px past`);
+      assert.deepEqual(await read("start", 2 - past, 60), past <= 1 ? whole : cut, `start, ${past}px past`);
+      assert.deepEqual(await read("foot", 60, inner.h - 34 + past), past < 1 ? whole : cut, `foot, ${past}px past`);
+      assert.deepEqual(await read("end", inner.w - 42 + past, 60), past < 1 ? whole : cut, `end, ${past}px past`);
+    }
+    assert.deepEqual(await read("full size", 60, inner.h - 43, "width:44px;height:44px"), whole);
+    const small = { said: ['button.s ("short") is 40x24px (needs 44x44)'], measured: 1, cut: 0 };
+    assert.deepEqual(await read("short", 60, 60), small);
+    assert.deepEqual(await read("short", 60, inner.h - 34), small);
+  } finally {
+    await p.close();
+  }
+});
+
 // Inbox + update + offline [834x1112 finger paper]: scrolling the Inbox until its header left the screen made
 // SyncChromeHost's scroll handler mount the offline bar fixed to the foot on its next frame, fading in over .2s, and the
 // walk read it 60ms after the scroll, mid-fade: its words at 2.37:1 and its Try again at 3.22:1 on Paper. Every step

@@ -121,7 +121,8 @@ test("The phone's answer bar meets the screen's foot on a short, a medium and a 
       const lint = lintChecks();
       // layout-lint's floors on the open ask, the ask's own findings (the page around it is linted by layout-lint itself).
       const lintHolds = async (where) => {
-        const issues = [...(await app.run(lint.audit)), ...(await app.run(lint.floors(true))).issues];
+        const floors = await app.run(lint.floors(true));
+        const issues = [...(await app.run(lint.audit)), ...floors.issues, ...floors.taps.cut.map((x) => ({ rule: "touch-target-cut", detail: x.detail, within: x.within }))];
         const mine = issues.filter((x) => /akv|akq|akl|akb|akf|akp/.test(J(x)));
         console.log(`lint ${tag} ${where}: ${issues.length} on the page, ${mine.length} the ask's${issues.length ? ` ${J(issues)}` : ""}`);
         assert.deepEqual(mine, [], `${tag} ${where}: layout-lint ${J(mine)}`);
@@ -305,7 +306,8 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
       };
       const lint = lintChecks();
       const lintHolds = async (where) => {
-        const issues = [...(await app.run(lint.audit)), ...(await app.run(lint.floors(true))).issues];
+        const floors = await app.run(lint.floors(true));
+        const issues = [...(await app.run(lint.audit)), ...floors.issues, ...floors.taps.cut.map((x) => ({ rule: "touch-target-cut", detail: x.detail, within: x.within }))];
         const mine = issues.filter((x) => /akv|akq|akl|akb|akf|akp|akn|um-secret/.test(J(x)));
         console.log(`lint ${tag} ${where}: ${issues.length} on the page, ${mine.length} the ask's${issues.length ? ` ${J(issues)}` : ""}`);
         assert.deepEqual(mine, [], `${tag} ${where}: layout-lint ${J(mine)}`);

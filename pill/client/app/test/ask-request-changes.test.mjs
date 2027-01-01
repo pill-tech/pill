@@ -545,7 +545,9 @@ for (const [width, height] of [
           assert.deepEqual(cut, [], `${tag} ${what}: a control cut at the screen's edge or by its own words`);
           const issues = [];
           for (const x of await app.run(lint.audit)) issues.push(x);
-          for (const x of (await app.run(lint.floors(phone))).issues) issues.push(x);
+          const floors = await app.run(lint.floors(phone));
+          for (const x of floors.issues) issues.push(x);
+          for (const x of floors.taps.cut) issues.push({ rule: "touch-target-cut", detail: x.detail, within: x.within });
           const mine = issues.filter((x) => /akp-req|akp-answers|akb|akf/.test(J(x)));
           assert.deepEqual(mine, [], `${tag} ${what}: layout-lint`);
           if (finger) {

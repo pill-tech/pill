@@ -1291,6 +1291,8 @@ test("every peer and consult card, Dark and Light, at 1440, 834 and 390: words, 
 
         // layout-lint's own checks on the page, scrolled through.
         const issues = [];
+        // Each target whose tap area an edge cut at some step, less those another step measured whole.
+        const cut = new Map(), whole = new Set();
         const height = await page.run("document.documentElement.scrollHeight");
         for (let y = 0; y < height; y += Math.floor(h * 0.8)) {
           await page.run(`(window.scrollTo(0, ${y}), true)`);
@@ -1298,7 +1300,14 @@ test("every peer and consult card, Dark and Light, at 1440, 834 and 390: words, 
           for (const i of await page.run(lint.audit)) issues.push(i);
           const f = await page.run(lint.floors(phone));
           for (const i of f.issues) issues.push(i);
+          for (const k of f.taps.measured) whole.add(k);
+          for (const c of f.taps.cut) cut.set(c.key, c.detail);
         }
+        // One is known, and held to exactly this: a chip reaches 11px over and under its line for a finger's 44, and a
+        // question not opened clips at its own box however short it is (peer-consult.css, [data-clamp]), so a chip on its
+        // last line loses the 11px under it. A tablet's chips are cut too, but finger targets are read on the phone alone.
+        const cutSaid = [...cut].filter(([k]) => !whole.has(k)).map(([, detail]) => detail);
+        assert.deepEqual(cutSaid, phone ? ['button.ech ("Peer reply chips, thread, running") has its tap area cut to 44x33px at every scroll step (needs 44x44 on screen)'] : [], `${at}: tap areas an edge cuts at every step`);
         await page.run("(window.scrollTo(0, 0), true)");
         const unique = [...new Map(issues.map((i) => [i.rule + i.detail.replace(/ at -?\d+,-?\d+/, ""), i])).values()];
         assert.deepEqual(unique, [], `${at}: layout-lint`);

@@ -121,9 +121,11 @@ const measureBig = (selector) => `(() => {
 
 /** What the linter finds of computer use's on the page: its floors and its UUX rules, said on a `.cua` part. */
 async function lintCua(app, finger) {
-  const floors = (await app.run(FLOORS_EXPR(finger)))?.issues ?? [];
+  const floors = await app.run(FLOORS_EXPR(finger));
   const uux = (await app.run(UUX_EXPR)) ?? [];
-  return [...floors, ...uux].filter((f) => /cua/.test(`${f.key ?? ""} ${f.detail ?? ""}`) || f.rule === "horizontal-overflow");
+  // Read once, so a target whose tap area an edge cuts is said here: no later step measures it whole.
+  const cut = floors.taps.cut.map((x) => ({ rule: "touch-target-cut", detail: x.detail, within: x.within }));
+  return [...floors.issues, ...cut, ...uux].filter((f) => /cua/.test(`${f.key ?? ""} ${f.detail ?? ""} ${f.within ?? ""}`) || f.rule === "horizontal-overflow");
 }
 
 const MEASURE = measureBig(".th.pane .cua-big");

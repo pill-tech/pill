@@ -48,15 +48,22 @@ for (const [hub, views] of [["grid", ["Grid", "List"]], ["list alone", ["List"]]
         for (const view of views) {
           await app.run(`(document.querySelector('.dlx-vw button[aria-label="${view}"]')?.click(), ${SCROLLER}.scrollTop = 0, true)`);
           await app.until(`!!document.querySelector(${J(view === "Grid" ? ".dlx-c" : ".dlx-r")})`, 5_000);
+          // Each target whose tap area an edge cut at some screenful, less those another measured whole.
+          const cut = new Map(), whole = new Set();
           for (let at = 0; at < 40; at++) {
             await app.until(`${UNDRAWN} === 0`, 60_000);
             await settleAnimations(app);
-            for (const [rule, expr] of [["layout", AUDIT_EXPR], ["floors", FLOORS_EXPR(finger)], ["uux", UUX_EXPR], ["copy", COPY_FLOOR], ["glossary", GLOSSARY_FLOOR]])
-              for (const f of asList(await app.run(expr))) found.add(`${view} ${rule}: ${typeof f === "string" ? f : J(f).slice(0, 400)}`);
+            for (const [rule, expr] of [["layout", AUDIT_EXPR], ["floors", FLOORS_EXPR(finger)], ["uux", UUX_EXPR], ["copy", COPY_FLOOR], ["glossary", GLOSSARY_FLOOR]]) {
+              const told = await app.run(expr);
+              for (const f of asList(told)) found.add(`${view} ${rule}: ${typeof f === "string" ? f : J(f).slice(0, 400)}`);
+              for (const k of told?.taps?.measured ?? []) whole.add(k);
+              for (const c of told?.taps?.cut ?? []) cut.set(c.key, c.detail);
+            }
             const more = await app.run(`(() => { const s = ${SCROLLER}; const was = s.scrollTop; s.scrollTop += s.clientHeight * 0.8; return s.scrollTop > was + 1; })()`);
             if (!more) break;
             await sleep(150);
           }
+          for (const [k, detail] of cut) if (!whole.has(k)) found.add(`${view} floors: ${detail}`);
         }
         assert.deepEqual([...found], []);
       });

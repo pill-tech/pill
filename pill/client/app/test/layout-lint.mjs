@@ -1011,6 +1011,9 @@ const FLOORS_EXPR = (phone) => `(() => {
   const taps = { measured: [], cut: [] };
   const keys = window.__lintTapKeys || (window.__lintTapKeys = new WeakMap());
   const keyOf = (el) => { if (!keys.has(el)) keys.set(el, 't' + (window.__lintTapN = (window.__lintTapN || 0) + 1)); return keys.get(el); };
+  // The classes of what a target stands in: its detail names the target alone (a bar's button is a plain button.btn), and
+  // a suite that keeps the findings of its own part of the page knows that part by these.
+  const within = (el) => { const all = []; for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) all.push(...e.classList); return all.join(' '); };
   const seen = new Set();
   const say = (rule, detail) => { const k = rule + detail; if (!seen.has(k)) { seen.add(k); issues.push({ rule, detail }); } };
   // A box a screen reader reads and nothing draws: clipped away whole (clip-path: inset(50%), the app's idiom, as a
@@ -1041,8 +1044,9 @@ const FLOORS_EXPR = (phone) => `(() => {
     for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
       const s = getComputedStyle(e);
       if (s.overflowX === 'visible' && s.overflowY === 'visible' && s.contain.indexOf('paint') < 0) continue;
-      const b = e.getBoundingClientRect();
-      c = { left: Math.max(c.left, b.left), top: Math.max(c.top, b.top), right: Math.min(c.right, b.right), bottom: Math.min(c.bottom, b.bottom) };
+      // It clips inside its border: a tap area that reaches the border is cut there, and a probe on it hits the scroller.
+      const b = e.getBoundingClientRect(), edge = (side) => parseFloat(s['border' + side + 'Width']) || 0;
+      c = { left: Math.max(c.left, b.left + edge('Left')), top: Math.max(c.top, b.top + edge('Top')), right: Math.min(c.right, b.right - edge('Right')), bottom: Math.min(c.bottom, b.bottom - edge('Bottom')) };
     }
     // A Settings page's bar stays at the top of a phone's pane, opaque (settings-surfaces.css): what scrolls under it is
     // cut at its foot, as at a scroller's edge.
@@ -1340,7 +1344,7 @@ const FLOORS_EXPR = (phone) => `(() => {
       const past = (!tall && cyp + need / 2 - 1 >= c.bottom) || (!wide && cxp + need / 2 - 1 >= c.right);
       if (past || !wholeIn(t, area)) {
         const k = cut(t, area);
-        taps.cut.push({ key: keyOf(t), detail: labelOf(el) + ' has its tap area cut to ' + Math.round(Math.min(k.right - k.left, need)) + 'x' + Math.round(Math.min(k.bottom - k.top, need)) + 'px at every scroll step (needs ' + need + 'x' + need + ' on screen)' });
+        taps.cut.push({ key: keyOf(t), within: within(t), detail: labelOf(el) + ' has its tap area cut to ' + Math.round(Math.min(k.right - k.left, need)) + 'x' + Math.round(Math.min(k.bottom - k.top, need)) + 'px at every scroll step (needs ' + need + 'x' + need + ' on screen)' });
         continue;
       }
       taps.measured.push(keyOf(t));
