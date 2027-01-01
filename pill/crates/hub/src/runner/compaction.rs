@@ -75,13 +75,21 @@ pub struct Compacting {
 /// its node hears of it, until it is let go of, however that comes.
 pub struct Compactings {
     held: HashMap<ThreadId, Compacting>,
+    /// The compaction of each thread that ran past its deadline
+    /// ([`Runner::on_compact_due`]), by its message's id, and its node's
+    /// connection as it was last told to stop it (None: it had none): held
+    /// again once that connection was lost and is back, it is served no more.
+    /// Kept as it is let go of, until another is held for the thread or the
+    /// thread is forgotten. In memory only: a hub restarted meanwhile serves
+    /// one for one more deadline.
+    overran: HashMap<ThreadId, (String, Option<u64>)>,
     tokens: Arc<Tokens>,
     gateway: Option<Arc<crate::gateway::Kept>>,
 }
 
 impl Compactings {
     pub(crate) fn new(tokens: Arc<Tokens>, gateway: Option<Arc<crate::gateway::Kept>>) -> Compactings {
-        Compactings { held: HashMap::new(), tokens, gateway }
+        Compactings { held: HashMap::new(), overran: HashMap::new(), tokens, gateway }
     }
 
     pub(super) fn contains_key(&self, thread: &ThreadId) -> bool {
@@ -97,8 +105,37 @@ impl Compactings {
     }
 
     pub(super) fn insert(&mut self, thread: ThreadId, compacting: Compacting) {
-        self.serve(&thread, compacting.turn.is_none());
+        let overran = self.has_overrun(&thread, &compacting.message);
+        if !overran {
+            self.overran.remove(&thread);
+        }
+        self.serve(&thread, compacting.turn.is_none() && !overran);
         self.held.insert(thread, compacting);
+    }
+
+    /// The compaction held for `thread` ran past its deadline, its node
+    /// told to stop it on its connection `on`.
+    fn overrun(&mut self, thread: &ThreadId, on: Option<u64>) {
+        if let Some(compacting) = self.held.get(thread) {
+            self.overran.insert(thread.clone(), (compacting.message.clone(), on));
+        }
+    }
+
+    /// Whether the compaction held for `thread` ran past its deadline and its
+    /// node was told to stop it on another connection than `now`.
+    fn stopped_before(&self, thread: &ThreadId, now: u64) -> bool {
+        self.held.get(thread).is_some_and(|compacting| self.overran.get(thread).is_some_and(|(overran, on)| *overran == compacting.message && *on != Some(now)))
+    }
+
+    /// Whether `thread`'s compaction `message` ran past its deadline before.
+    fn has_overrun(&self, thread: &ThreadId, message: &str) -> bool {
+        self.overran.get(thread).is_some_and(|(overran, _)| overran == message)
+    }
+
+    /// Lets go of all that is kept of `thread`'s.
+    fn forget(&mut self, thread: &ThreadId) {
+        self.remove(thread);
+        self.overran.remove(thread);
     }
 
     pub(super) fn remove(&mut self, thread: &ThreadId) -> Option<Compacting> {
@@ -424,8 +461,20 @@ impl Runner {
     /// started meanwhile is attached to it at once
     /// ([`Runner::attach_standalone_compaction`]). Its start is then never
     /// asked of the record as a turn its node began (`hub.turn_begun`).
+    ///
+    /// One that ran past its deadline already is given no other: served for
+    /// no longer ([`Compactings::insert`]), and its node is told to stop it
+    /// again at once, as the stop before may have gone with the connection.
+    /// So is one still held, its node's connection replaced by a newer one
+    /// before it was seen lost: once for each connection.
     pub(super) fn adopt_compaction(&mut self, thread: &ThreadId, row: &Thread) -> bool {
-        if self.compacting.contains_key(thread) {
+        if let Some(held) = self.compacting.get(thread) {
+            let now = self.outbox.connection(&held.node).filter(|now| self.up_on.get(&held.node) == Some(now));
+            if let Some(now) = now.filter(|now| self.compacting.stopped_before(thread, *now)) {
+                let message = held.message.clone();
+                self.compacting.overrun(thread, Some(now));
+                self.later(Duration::ZERO, Msg::CompactDue { thread: thread.clone(), message });
+            }
             return true;
         }
         let Some(view) = self.transcripts.view(thread) else { return false };
@@ -446,7 +495,12 @@ impl Runner {
         // Marks after the last end accounted for are the compaction's: the
         // record's turn ran nothing else before it.
         self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn, after_seq: view.told_seq, waiting, carried_ask, pre_expiry: false });
-        self.later(Duration::from_millis(self.config.compact_deadline_ms), Msg::CompactDue { thread: thread.clone(), message });
+        let mut due = Duration::from_millis(self.config.compact_deadline_ms);
+        if self.compacting.has_overrun(thread, &message) {
+            self.compacting.overrun(thread, Some(connection));
+            due = Duration::ZERO;
+        }
+        self.later(due, Msg::CompactDue { thread: thread.clone(), message });
         if standalone {
             if view.turn_open {
                 self.busy.insert(thread.clone(), node);
@@ -772,13 +826,21 @@ impl Runner {
     /// as compacted, and its message runs. A standalone one that began is
     /// held until its end is heard, but its thread's token is served for it
     /// no longer: a harness that never stops would keep it open for good.
+    /// Its node back on a new connection, one that began is stopped again at
+    /// once ([`Runner::adopt_compaction`]). Each stop has an id of its own,
+    /// over a restart too: a node answers an order it did already, never
+    /// does it again.
     pub(super) async fn on_compact_due(&mut self, thread: &ThreadId, message: &str) {
         let Some(node) = self.compacting.get(thread).filter(|compacting| compacting.message == message).map(|compacting| compacting.node.clone()) else { return };
         // An Agent-Managed server that does not take its thread's work is
         // told nothing, and its end is not heard: let go of now. Where the
         // record cannot say, it is looked at again a little later.
         let (of, on) = (thread.clone(), node.clone());
-        match self.record.read_fast(move |store| server_refuses_in(store, &of, &on)).await {
+        let refuses = self.record.read_fast(move |store| server_refuses_in(store, &of, &on)).await;
+        // Still the one that is due, whatever came while the record was read.
+        let Some(compacting) = self.compacting.get(thread).filter(|compacting| compacting.message == message && compacting.node == node) else { return };
+        let (after, standalone) = (compacting.after_seq, compacting.turn.is_none());
+        match refuses {
             Ok(false) => {}
             Ok(true) => {
                 self.leave_refusing_server(thread).await;
@@ -787,8 +849,6 @@ impl Runner {
             }
             Err(_) => return self.later(WORD_SETTLE, Msg::CompactDue { thread: thread.clone(), message: message.to_owned() }),
         }
-        let Some(compacting) = self.compacting.get(thread) else { return };
-        let (after, standalone) = (compacting.after_seq, compacting.turn.is_none());
         eprintln!("pill-hub: thread {thread}'s compaction ran past {} seconds; it is stopped", self.config.compact_deadline_ms / 1000);
         // Begun only once its node shows the turn open: `busy` is set as
         // the compaction is handed, so it says nothing of that. One begun
@@ -797,6 +857,9 @@ impl Runner {
         // Closed before the node is told, as every refusal is. One of a turn
         // of the record's is served as that turn is.
         let mut never_begun = None;
+        if begun {
+            self.compacting.overrun(thread, self.outbox.connection(&node));
+        }
         if standalone {
             if begun {
                 self.refuse_node_turn(thread, None);
@@ -804,7 +867,8 @@ impl Runner {
                 never_begun = self.compacting.remove(thread);
             }
         }
-        let id = format!("interrupt:{thread}:over:{message}");
+        let id = format!("interrupt:{thread}:over:{message}:{}", self.next_compact_seq);
+        self.next_compact_seq += 1;
         self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         if begun {
             return;
@@ -1120,7 +1184,7 @@ impl Runner {
 
     /// Forgets what is kept of a thread's compactions.
     pub(super) fn forget_compactions(&mut self, thread: &ThreadId) {
-        self.compacting.remove(thread);
+        self.compacting.forget(thread);
         self.compacting_let_go.remove(thread);
         self.compact_asked.remove(thread);
         self.compacted_in.remove(thread);

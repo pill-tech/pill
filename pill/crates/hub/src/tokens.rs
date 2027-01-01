@@ -141,7 +141,10 @@ struct Seats {
     /// ([`Tokens::note_node_state`]), kept beside the refusal it decides: a
     /// refusal latches only while the node's last word is that it runs a
     /// turn, or it has said nothing yet ([`Tokens::refuse_node_turn`]).
-    node_said: HashMap<ThreadId, wire::LiveState>,
+    /// Each with the last piece the node had given as it said so (0: not
+    /// told), so a word from before a turn began is known for one
+    /// ([`Tokens::refuse_open_turn`]).
+    node_said: HashMap<ThreadId, (wire::LiveState, u64)>,
     /// Threads whose record turn ended cleanly a moment ago, each with when
     /// its post-turn grace ends ([`POST_TURN_SIDE_GRACE_MS`]): a side
     /// request alone is served with its token until then, while it is
@@ -1225,11 +1228,17 @@ impl Tokens {
     /// open the thread as it is taken up again. True when that changed
     /// whether the token is served: the gateway is then told to ask again.
     pub fn note_node_state(&self, thread: &ThreadId, state: wire::LiveState, holds_work: bool, holds_background: bool) -> bool {
+        self.note_node_state_at(thread, state, 0, holds_work, holds_background)
+    }
+
+    /// [`Tokens::note_node_state`], said once the node had given the thread's
+    /// piece `last_seq` ([`wire::StateFrame::last_seq`]; 0: not told).
+    pub fn note_node_state_at(&self, thread: &ThreadId, state: wire::LiveState, last_seq: u64, holds_work: bool, holds_background: bool) -> bool {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = seats.wake_stands(thread);
         // An ended thread keeps no word: one that comes back starts with none.
         if !seats.rows.get(thread).is_some_and(|seat| seat.ended) {
-            seats.node_said.insert(thread.clone(), state);
+            seats.node_said.insert(thread.clone(), (state, last_seq));
         }
         let works = match state {
             wire::LiveState::Running => !seats.refused_running.contains_key(thread),
@@ -1268,6 +1277,22 @@ impl Tokens {
     /// turn's end leaves no post-turn grace. An ended thread is marked with
     /// nothing. True when that changed whether the token is served.
     pub fn refuse_node_turn(&self, thread: &ThreadId, started: u64) -> bool {
+        self.refuse(thread, started, false)
+    }
+
+    /// [`Tokens::refuse_node_turn`] of a turn whose start is read and whose
+    /// end is not. The node's last word that it runs none may be from before
+    /// that start, its word that it runs one still to come (the two travel
+    /// apart): it then says nothing of this turn, and the refusal latches.
+    /// The word to come would else open what was refused. This turn's end,
+    /// still to come, lets go of it ([`Tokens::lift_refusal`]), whatever its
+    /// node says or does not say: so never for one that has ended, which a
+    /// node may never have said it ran.
+    pub fn refuse_open_turn(&self, thread: &ThreadId, started: u64) -> bool {
+        self.refuse(thread, started, true)
+    }
+
+    fn refuse(&self, thread: &ThreadId, started: u64, open: bool) -> bool {
         let mut seats = self.seats.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = seats.wake_stands(thread);
         let ended = seats.rows.get(thread).is_some_and(|seat| seat.ended);
@@ -1279,7 +1304,7 @@ impl Tokens {
         // no longer where it is the hub's own compaction.
         seats.side_grace.remove(thread);
         let compacted = seats.mark(thread, false, |seats| &mut seats.hub_compacts);
-        let runs = seats.node_said.get(thread).is_none_or(|said| *said == wire::LiveState::Running);
+        let runs = seats.node_said.get(thread).is_none_or(|(said, last_seq)| *said == wire::LiveState::Running || (open && *last_seq != 0 && *last_seq < started));
         let changed = runs && {
             if !ended {
                 seats.refused_running.insert(thread.clone(), started);
@@ -2000,6 +2025,36 @@ mod tests {
         tokens.refuse_node_turn(&thread, 1);
         assert!(tokens.end(&thread));
         assert!(!tokens.is_refused_running(&thread));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A turn refused once its start is read and before its node's word that
+    /// it runs is: the word from before that start, that it runs none, says
+    /// nothing of it, and the one to come opens nothing. Its end lets go of
+    /// that. A word as of its start or after, one that tells no piece, and a
+    /// turn that has ended latch nothing, as before (B50 R2).
+    #[test]
+    fn a_word_from_before_an_open_turn_never_keeps_its_refusal_from_latching() {
+        use wire::LiveState::{Asleep, Running, Warm};
+        let (tokens, dir) = tokens("refused-before-its-word");
+        for said in [Warm, Asleep] {
+            let (thread, _) = seated(&tokens, ThreadState::Warm);
+            tokens.note_node_state_at(&thread, said, 3, false, false);
+            assert!(tokens.set_hub_compacts(&thread, true), "{said:?}: served for the hub's compaction");
+            assert!(tokens.refuse_open_turn(&thread, 4), "{said:?}: closed");
+            assert!(tokens.is_refused_running(&thread), "{said:?}: as of the turn before");
+            assert!(!tokens.note_node_state_at(&thread, Running, 4, true, false), "{said:?}: its word, come late, opens nothing");
+            assert!(!tokens.turn_open(&thread), "{said:?}");
+            assert!(tokens.lift_refusal(&thread, 5), "{said:?}: until its end");
+            assert!(tokens.note_node_state_at(&thread, Running, 6, false, false), "{said:?}: what it runs next is served");
+        }
+        for (what, last_seq, open) in [("as of its start", 4, true), ("after it", 5, true), ("telling no piece", 0, true), ("of a turn that ended", 3, false)] {
+            let (thread, _) = seated(&tokens, ThreadState::Warm);
+            tokens.note_node_state_at(&thread, Warm, last_seq, true, false);
+            if open { tokens.refuse_open_turn(&thread, 4) } else { tokens.refuse_node_turn(&thread, 4) };
+            assert!(!tokens.is_refused_running(&thread), "{what}");
+            assert!(tokens.holds_work(&thread), "{what}: its background work is kept");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

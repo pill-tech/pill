@@ -1105,6 +1105,73 @@ async fn an_idle_compaction_that_never_stops_is_served_no_longer_past_its_deadli
     }
 }
 
+/// Past its deadline and still running as its node comes back on a new
+/// connection, the one before replaced by it, then lost first: its thread's
+/// token is never served for it again, and its node is told to stop it at
+/// once, each time by an order it has not done already. Its end is still the
+/// compaction's, and a message after runs as itself, served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_past_its_deadline_is_not_served_again_as_its_node_comes_back() {
+    let deadline = Duration::from_secs(6);
+    let mut w = world_with("pre-expiry-overrun-back", Some("idle"), json!({}), &[("PILL_HUB_COMPACT_DEADLINE_MS", "6000")]).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    let (before, started) = (w.row(), turns_started(&mut w));
+    let compact = turn_of(&mut w.node, &thread).await;
+    begun(&mut w.node, &thread, &compact, seq).await;
+    w.says(LiveState::Running, seq).await;
+    assert!(w.served(), "as it runs");
+    let mut stops = vec![stop_of(&mut w.node, &thread).await.id];
+    assert!(!w.served(), "past its deadline");
+    for back in ["replaced", "lost", "lost again"] {
+        if back == "replaced" {
+            w.back(false, std::slice::from_ref(&thread)).await;
+        } else {
+            w.gone().await;
+            w.node = w.greeted(std::slice::from_ref(&thread)).await;
+        }
+        let since = Instant::now();
+        w.says(LiveState::Running, seq).await;
+        let stop = stop_of(&mut w.node, &thread).await;
+        assert!(since.elapsed() < deadline / 2, "{back}: at once, not a deadline later: {:?}", since.elapsed());
+        assert!(stop.id.contains(&format!(":over:{}", compact.message.id)), "{back}: {}", stop.id);
+        assert!(!stops.contains(&stop.id), "{back}: one its node has not done: {} of {stops:?}", stop.id);
+        stops.push(stop.id);
+        assert!(!w.served(), "{back}: not served again");
+    }
+    no_record_turn(&mut w, &before, started);
+
+    ended_at(&mut w.node, &thread, seq + 1, TurnOutcome::Interrupted).await;
+    w.says(LiveState::Warm, seq + 1).await;
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS)).await;
+    no_record_turn(&mut w, &before, started);
+    assert!(!w.served(), "over");
+    w.send("Where were we?");
+    let next = turn_of(&mut w.node, &thread).await;
+    assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{}", next.message.text);
+    assert!(w.served(), "the turn after is served");
+}
+
+/// Its start read, and its node's word that it runs not come by its deadline:
+/// what the node said last, warm as of the turn before, is no word of it. The
+/// thread's token is closed, and the late word opens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_refused_before_its_node_says_it_runs_stays_closed() {
+    let mut w = world_with("pre-expiry-overrun-unsaid", Some("idle"), json!({}), &[("PILL_HUB_COMPACT_DEADLINE_MS", "3000")]).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    let compact = turn_of(&mut w.node, &thread).await;
+    w.says(LiveState::Warm, seq - 1).await;
+    begun(&mut w.node, &thread, &compact, seq).await;
+    let stop = stop_of(&mut w.node, &thread).await;
+    assert!(stop.id.contains(":over:"), "{}", stop.id);
+    assert!(!w.served(), "past its deadline");
+    w.says(LiveState::Running, seq).await;
+    w.node.send(&NodeFrame::Entry(piece(&thread, seq + 1, EntryBody::Text { text: "Still at it.".into() }))).await;
+    w.node.until("what it goes on with, acknowledged", |frame| acked(frame, &thread, seq + 1)).await;
+    assert!(!w.served(), "its word, come late, opens nothing");
+}
+
 /// Its project or the hub paused while an idle compaction runs: a pause
 /// stops nothing that runs, so the compaction goes on and its thread's token
 /// is served for it until it ends, and no longer.

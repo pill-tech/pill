@@ -6480,18 +6480,24 @@ fn ended_of(turn: Option<&pill_proto::TurnId>, failed: Option<&str>) -> TurnMark
 /// of it begun: that turn, and one the record knows nothing of.
 async fn taken_second(hub: &crate::Hub, owner: &Actor, node: &StandIn, title: &str) -> (ThreadId, pill_proto::TurnId, pill_proto::TurnId) {
     let thread = resting_thread(hub, owner, title).await;
-    say(hub, owner, &thread, "Second").await;
-    let start = node.started(&thread, 1).await;
+    let (lost, second) = took_second(hub, owner, node, &thread).await;
+    (thread, lost, second)
+}
+
+/// [`taken_second`], of `thread`, at rest and never run.
+async fn took_second(hub: &crate::Hub, owner: &Actor, node: &StandIn, thread: &ThreadId) -> (pill_proto::TurnId, pill_proto::TurnId) {
+    say(hub, owner, thread, "Second").await;
+    let start = node.started(thread, 1).await;
     let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
-        HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+        HubFrame::CreateThread(create) if create.thread == *thread => Some(create.id.clone()),
         _ => None,
     });
     node.answers(hub, &made.expect("made on its node first"), None);
     node.answers(hub, &start, None);
     hub.settle().await;
-    let second = row_of(hub, &thread).await.turn.expect("it runs");
-    assert_eq!(node.last_start(&thread).unwrap().turn_id().as_ref(), Some(&second), "its frame names it");
-    (thread, pill_proto::IdGen::new().id(1_800_000_000_000), second)
+    let second = row_of(hub, thread).await.turn.expect("it runs");
+    assert_eq!(node.last_start(thread).unwrap().turn_id().as_ref(), Some(&second), "its frame names it");
+    (pill_proto::IdGen::new().id(1_800_000_000_000), second)
 }
 
 /// `thread` still runs `turn`, never ended nor held meanwhile, handed once.
@@ -7379,14 +7385,63 @@ async fn a_turn_handed_again_keeps_its_refusal_past_its_first_runs_late_end() {
 /// node was handed for it.
 async fn standalone_compacting_thread(hub: &crate::Hub, owner: &Actor, node: &StandIn, title: &str) -> (ThreadId, StartTurn) {
     let (thread, _, first) = taken_second(hub, owner, node, title).await;
-    marks(hub, node, &thread, 1, begun_of(&first)).await;
-    marks(hub, node, &thread, 2, ended_of(Some(&first), None)).await;
-    let last = within("its first turn is over", || async { row_of(hub, &thread).await.last_turn }).await;
-    hub.settle().await;
-    hub.compact_standalone(&thread, last.at, None);
-    node.started(&thread, 2).await;
-    let compact = node.last_start(&thread).unwrap();
+    let compact = standalone_compacting(hub, node, &thread, &first).await;
     (thread, compact)
+}
+
+/// `thread`'s turn `first`, taken by `node`, run to its end, and the
+/// standalone compaction its node was handed after it.
+async fn standalone_compacting(hub: &crate::Hub, node: &StandIn, thread: &ThreadId, first: &pill_proto::TurnId) -> StartTurn {
+    marks(hub, node, thread, 1, begun_of(first)).await;
+    marks(hub, node, thread, 2, ended_of(Some(first), None)).await;
+    let last = within("its first turn is over", || async { row_of(hub, thread).await.last_turn }).await;
+    hub.settle().await;
+    hub.compact_standalone(thread, last.at, None);
+    node.started(thread, 2).await;
+    node.last_start(thread).unwrap()
+}
+
+/// Parked while its idle compaction runs, a message attached to it or not:
+/// the runner holds that compaction no longer, nor is it kept as what its
+/// node was last handed, which would hold it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_park_lets_go_of_the_idle_compaction_its_thread_runs() {
+    let (hub, owner, dir) = hub_that_runs_in("park-idle-compaction", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for attached in [true, false] {
+        let what = format!("attached: {attached}");
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let make = |name: &str, args: serde_json::Value| {
+            let command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            hub.record.apply(pill_proto::Envelope::new(format!("{name}-{attached}"), owner.clone(), command))
+        };
+        let project = made(make("project.create", serde_json::json!({ "name": format!("Launch, {what}") })).await.unwrap().output);
+        let thread: ThreadId = made(make("thread.create", serde_json::json!({ "title": "Parked", "project": project })).await.unwrap().output).parse().unwrap();
+        let (_, first) = took_second(&hub, &owner, &node, &thread).await;
+        let compact = standalone_compacting(&hub, &node, &thread, &first).await;
+        let message = compact.message.id.clone();
+        node.answers(&hub, &compact.id, None);
+        marks(&hub, &node, &thread, 3, begun()).await;
+        hub.settle().await;
+        if attached {
+            say(&hub, &owner, &thread, "Third").await;
+            within("the record's turn, attached", || async { sent_parts(&sent_of(&hub, &thread)).0.is_some().then_some(()) }).await;
+        }
+        node.caught_up(&hub).await;
+        assert!(probe(&hub).await.compacting.contains(&(thread.clone(), message.clone())), "the premise: {what}");
+        assert_eq!(last_handed(&hub, &thread), message, "the premise: {what}");
+
+        owner_does(&hub, &owner, "project.stop", serde_json::json!({ "project": project, "reason": "for the night" })).await;
+        within("parked", || async { (row_of(&hub, &thread).await.state == ThreadState::Parked).then_some(()) }).await;
+        node.caught_up(&hub).await;
+        assert!(!probe(&hub).await.compacting.iter().any(|(held, _)| *held == thread), "{what}: held no longer");
+        assert_eq!(sent_of(&hub, &thread), "", "{what}: nor kept as handed");
+        assert!(node.told(&thread).contains(&"stop".to_owned()), "{what}: its node is told");
+    }
+    stopped(hub, dir).await;
 }
 
 /// The end of a compaction lost with its node, come once the turn behind it

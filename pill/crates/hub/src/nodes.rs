@@ -5083,7 +5083,7 @@ impl Inner {
             return;
         }
         let Some(tokens) = self.tokens.get() else { return };
-        if tokens.note_node_state(&frame.thread, frame.state, frame.holds_work, frame.holds_background) {
+        if tokens.note_node_state_at(&frame.thread, frame.state, frame.last_seq, frame.holds_work, frame.holds_background) {
             if let Some(gateway) = self.gateway.get() {
                 gateway.ask_again(&frame.thread);
             }

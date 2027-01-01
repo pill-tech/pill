@@ -5813,6 +5813,8 @@ pub struct ChunkedProbe {
     pub setups_held: std::collections::HashSet<ThreadId>,
     /// The threads with a compaction lost with its node, its end to come.
     pub lost_compactions: Vec<ThreadId>,
+    /// The threads a compaction is held for, each with its message's id.
+    pub compacting: Vec<(ThreadId, String)>,
     pub seen_rev: pill_proto::Revision,
 }
 
@@ -6291,6 +6293,7 @@ impl Runner {
             handed_over: self.handed_over.keys().cloned().collect(),
             setups_held: self.setups_held.keys().cloned().collect(),
             lost_compactions: self.lost_compactions.keys().cloned().collect(),
+            compacting: self.compacting.iter().map(|(thread, compacting)| (thread.clone(), compacting.message.clone())).collect(),
             seen_rev: self.seen_rev,
         }
     }

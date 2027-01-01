@@ -7421,10 +7421,14 @@ impl Runner {
     /// holds it): what the node said it runs is kept open no longer, and
     /// what it says next opens nothing until it says it runs none or that
     /// turn ends ([`crate::tokens::Tokens::refuse_node_turn`]). Nothing is
-    /// latched where its node already said it runs none (B50 R2).
+    /// latched where its node already said it runs none (B50 R2), but for a
+    /// word from before a turn that is open still: that one says nothing of
+    /// it ([`crate::tokens::Tokens::refuse_open_turn`]).
     pub(super) fn refuse_node_turn(&mut self, thread: &ThreadId, started: Option<u64>) {
-        let started = started.unwrap_or_else(|| self.transcripts.view(thread).map_or(0, |view| view.started_seq));
-        if self.tokens.refuse_node_turn(thread, started) {
+        let (began, open) = self.transcripts.view(thread).map_or((0, false), |view| (view.started_seq, view.turn_open));
+        let started = started.unwrap_or(began);
+        let refused = if open && started == began { self.tokens.refuse_open_turn(thread, started) } else { self.tokens.refuse_node_turn(thread, started) };
+        if refused {
             self.ask_again(thread);
         }
     }
