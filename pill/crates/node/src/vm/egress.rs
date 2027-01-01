@@ -57,23 +57,57 @@ pub const GUEST_GATEWAY: &str = "192.168.127.1";
 /// The largest request body passed on.
 pub const BODY_MOST: usize = 16 << 20;
 
-/// Connections served at once; more are closed at once.
-pub const CONNECTIONS_MOST: usize = 64;
+/// MCP servers there is always room for, however few a run was given.
+const MCP_SERVERS_LEAST: usize = 16;
 
-/// Calls of the run's MCP servers (a `POST` or a `DELETE` to `/mcp/`) answered
-/// at once; one more is told `503`. A call may wait an hour for its answer, so
-/// these have a cap of their own, below the connections'.
-pub const MCP_CALLS_MOST: usize = 16;
+/// Calls answered at once beyond one for each server (each is opened with one,
+/// as the run starts). With [`MCP_SERVERS_LEAST`], a run has room for as many
+/// as the hub passes on for one thread.
+const MCP_CALLS_SPARE: usize = 16;
+const _: () = assert!(Most::of(0).calls >= pill_proto::skills_mcp::MCP_PROXY_PER_THREAD_MOST);
 
-/// Streams of an MCP server's own messages (a `GET` to `/mcp/`) open at once;
-/// one more is told `503`. A harness may hold one for each server as long as it
-/// runs, so they never take a call's place.
-pub const MCP_STREAMS_MOST: usize = 16;
+/// Streams open at once beyond one for each server: one opened again before the
+/// one it is for has been let go.
+const MCP_STREAMS_SPARE: usize = 4;
 
-/// Connections left for the run's model requests with every tunnel, MCP call
-/// and MCP stream there may be open.
-pub const MODEL_CONNECTIONS_LEAST: usize = 16;
-const _: () = assert!(super::intercept::TUNNELS_MOST + MCP_CALLS_MOST + MCP_STREAMS_MOST + MODEL_CONNECTIONS_LEAST <= CONNECTIONS_MOST);
+/// Messages that ask nothing (a call's cancelling, a session's end) passed on
+/// at once while every call's place is taken: they are what frees one.
+const MCP_NOTES_MOST: usize = 4;
+
+/// The largest body such a message is known by.
+const MCP_NOTE_BODY_MOST: usize = 64 << 10;
+
+/// Connections left for the run's model requests with every tunnel, MCP call,
+/// MCP stream and message there may be open.
+const MODEL_CONNECTIONS_LEAST: usize = 16;
+
+/// Connections served at once for a run of no more than [`MCP_SERVERS_LEAST`]
+/// MCP servers ([`Most`]); more are closed at once.
+pub const CONNECTIONS_MOST: usize = Most::of(0).connections;
+
+/// What one run's proxy serves at once, by the MCP servers the run was given:
+/// the machine says how many, never the guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Most {
+    /// Calls of them (a `POST` or a `DELETE` to `/mcp/`) answered at once; one
+    /// more is told `503`. A call may wait an hour for its answer, so these
+    /// have a cap of their own, below the connections'.
+    calls: usize,
+    /// Streams of a server's own messages (a `GET` to `/mcp/`) open at once;
+    /// one more is told `503`. A harness may hold one for each server as long
+    /// as it runs, so they never take a call's place.
+    streams: usize,
+    /// Connections, of every kind; one more is closed at once.
+    connections: usize,
+}
+
+impl Most {
+    const fn of(servers: usize) -> Self {
+        let servers = if servers > MCP_SERVERS_LEAST { servers } else { MCP_SERVERS_LEAST };
+        let (calls, streams) = (servers + MCP_CALLS_SPARE, servers + MCP_STREAMS_SPARE);
+        Self { calls, streams, connections: super::intercept::TUNNELS_MOST + calls + streams + MCP_NOTES_MOST + MODEL_CONNECTIONS_LEAST }
+    }
+}
 
 /// How long the rest of a request told `503` is read for, and let go, so that
 /// the answer is not lost with a connection closed on unread bytes.
@@ -1375,6 +1409,11 @@ impl McpRoute {
         &self.servers
     }
 
+    /// How many the run was given, Pill's own among them.
+    fn count(&self) -> usize {
+        self.servers.len() + usize::from(self.pill)
+    }
+
     /// Where the node's tool server takes the server the guest asks for as
     /// `<endpoint>/mcp/<asked>`, if the run was given it.
     fn node_path(&self, asked: &str) -> Option<String> {
@@ -1486,6 +1525,37 @@ pub fn guest_mcp_files(route: &McpRoute, endpoint: &str, harness: &str, codex: O
     Ok((vec![file], args))
 }
 
+/// Reads a body to its end, whatever its size up to [`BODY_MOST`]: what it was,
+/// if it came whole and is no larger than [`MCP_NOTE_BODY_MOST`].
+async fn read_out<B>(body: B) -> Option<Bytes>
+where
+    B: hyper::body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let mut rest = std::pin::pin!(http_body_util::Limited::new(body, BODY_MOST));
+    let mut kept = Some(Vec::<u8>::new());
+    while let Some(frame) = rest.frame().await {
+        if let Some(data) = frame.ok()?.data_ref() {
+            kept = kept.filter(|kept| kept.len() + data.len() <= MCP_NOTE_BODY_MOST);
+            if let Some(kept) = &mut kept {
+                kept.extend_from_slice(data);
+            }
+        }
+    }
+    kept.map(Bytes::from)
+}
+
+/// Whether an MCP message (or every one of a batch) asks for no answer, as the
+/// node's tool server will read it: none there holds its place waiting.
+fn asks_nothing(body: &[u8]) -> bool {
+    let asks = |message: &serde_json::Value| !message.is_object() || crate::tools::http::request_id(message).is_some();
+    match serde_json::from_slice(body) {
+        Ok(serde_json::Value::Array(batch)) => !batch.is_empty() && !batch.iter().any(asks),
+        Ok(message) => !asks(&message),
+        Err(_) => false,
+    }
+}
+
 /// The proxy of one harness run.
 pub struct Proxy {
     routes: Vec<Route>,
@@ -1495,10 +1565,13 @@ pub struct Proxy {
     public: reqwest::Client,
     /// For an address the machine's settings name: as named.
     configured: reqwest::Client,
+    /// What it serves at once, and what of each is left.
+    most: Most,
     connections: Arc<tokio::sync::Semaphore>,
-    /// Of those, what [`MCP_CALLS_MOST`] and [`MCP_STREAMS_MOST`] leave.
     mcp_calls: Arc<tokio::sync::Semaphore>,
     mcp_streams: Arc<tokio::sync::Semaphore>,
+    /// Of [`MCP_NOTES_MOST`].
+    mcp_notes: Arc<tokio::sync::Semaphore>,
     /// The one address answered here, for a run that needs it
     /// ([`super::intercept`]); none for every other, whose `CONNECT` is refused.
     intercept: Option<super::intercept::Intercept>,
@@ -1513,6 +1586,10 @@ pub struct Proxy {
     google_token: reqwest::Url,
     /// What asks it: [`Proxy::public`]'s.
     google: reqwest::Client,
+}
+
+fn places(most: usize) -> Arc<tokio::sync::Semaphore> {
+    Arc::new(tokio::sync::Semaphore::new(most))
 }
 
 /// See [`Proxy::renewed`].
@@ -1536,7 +1613,7 @@ impl Proxy {
         let configured = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().connect_timeout(std::time::Duration::from_secs(30)).build()?;
         let google = public.clone();
         let (google_terms, google_token) = (reqwest::Url::parse(&format!("{CLOUD_CODE_GCP}{}", super::intercept::PATH))?, reqwest::Url::parse(GOOGLE_TOKEN)?);
-        let places = |most| Arc::new(tokio::sync::Semaphore::new(most));
+        let most = Most::of(0);
         Ok(Self {
             routes,
             mcp: None,
@@ -1545,17 +1622,24 @@ impl Proxy {
             google_terms,
             google_token,
             google,
-            connections: places(CONNECTIONS_MOST),
-            mcp_calls: places(MCP_CALLS_MOST),
-            mcp_streams: places(MCP_STREAMS_MOST),
+            most,
+            connections: places(most.connections),
+            mcp_calls: places(most.calls),
+            mcp_streams: places(most.streams),
+            mcp_notes: places(MCP_NOTES_MOST),
             intercept: None,
             gcp_terms: Default::default(),
             renewed: Default::default(),
         })
     }
 
-    /// The proxy, reaching the hub's MCP servers `mcp` names too.
+    /// The proxy, reaching the hub's MCP servers `mcp` names too, with room
+    /// for each of them ([`Most`]).
     pub fn with_mcp(mut self, mcp: Option<McpRoute>) -> Self {
+        self.most = Most::of(mcp.as_ref().map_or(0, McpRoute::count));
+        self.connections = places(self.most.connections);
+        self.mcp_calls = places(self.most.calls);
+        self.mcp_streams = places(self.most.streams);
         self.mcp = mcp;
         self
     }
@@ -1742,8 +1826,9 @@ impl Proxy {
     /// A request for one of the hub's MCP servers (`/mcp/<id>`): a `POST`, a
     /// `DELETE` or a `GET`, for a server the run was given, showing this run's
     /// placeholder; passed to the node's tool server with the thread's key. At
-    /// most [`MCP_CALLS_MOST`] calls and [`MCP_STREAMS_MOST`] streams at once,
-    /// each until its answer ends: one more is told `503`.
+    /// most [`Most::calls`] and [`Most::streams`] at once, each until its answer
+    /// ends: one more is told `503`, but for a message that asks nothing
+    /// ([`MCP_NOTES_MOST`]).
     async fn handle_mcp<B>(&self, route: &McpRoute, request: Request<B>) -> Response<Body>
     where
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
@@ -1765,23 +1850,25 @@ impl Proxy {
         if !shown {
             return refuse(StatusCode::FORBIDDEN, "not this run's credential");
         }
-        let (places, why) = if request.method() == Method::GET { (&self.mcp_streams, "too many streams of MCP servers are open") } else { (&self.mcp_calls, "too many calls of MCP servers are waiting") };
-        let Ok(place) = places.clone().try_acquire_owned() else {
-            tracing::warn!(method = %request.method(), why, "the VM's egress proxy refused a request");
-            let _ = tokio::time::timeout(REFUSED_READ_WITHIN, async {
-                let mut rest = std::pin::pin!(http_body_util::Limited::new(request.into_body(), BODY_MOST));
-                while let Some(Ok(_)) = rest.frame().await {}
-            })
-            .await;
-            let mut refused = refuse(StatusCode::SERVICE_UNAVAILABLE, why);
-            // Nor does its connection stay, idle, in another's place.
-            refused.headers_mut().insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
-            return refused;
-        };
         let (parts, body) = request.into_parts();
-        let body = match http_body_util::Limited::new(body, BODY_MOST).collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(err) => return refuse(StatusCode::PAYLOAD_TOO_LARGE, &format!("the request's body: {err}")),
+        let listens = parts.method == Method::GET;
+        let (places, why) = if listens { (&self.mcp_streams, "too many streams of MCP servers are open") } else { (&self.mcp_calls, "too many calls of MCP servers are waiting") };
+        let (place, body) = match places.clone().try_acquire_owned() {
+            Ok(place) => match http_body_util::Limited::new(body, BODY_MOST).collect().await {
+                Ok(body) => (place, body.to_bytes()),
+                Err(err) => return refuse(StatusCode::PAYLOAD_TOO_LARGE, &format!("the request's body: {err}")),
+            },
+            Err(_) => {
+                let note = tokio::time::timeout(REFUSED_READ_WITHIN, read_out(body)).await.ok().flatten().filter(|body| !listens && (parts.method == Method::DELETE || asks_nothing(body)));
+                let Some(passed) = note.and_then(|body| Some((self.mcp_notes.clone().try_acquire_owned().ok()?, body))) else {
+                    tracing::warn!(method = %parts.method, why, "the VM's egress proxy refused a request");
+                    let mut refused = refuse(StatusCode::SERVICE_UNAVAILABLE, why);
+                    // Nor does its connection stay, idle, in another's place.
+                    refused.headers_mut().insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+                    return refused;
+                };
+                passed
+            }
         };
         let mut headers = reqwest::header::HeaderMap::new();
         for (name, value) in &parts.headers {
@@ -1824,7 +1911,7 @@ impl Proxy {
     }
 
     /// Serves connections on `listener` until it is dropped: at most
-    /// [`CONNECTIONS_MOST`] at once (one more is closed at once), each with
+    /// [`Most::connections`] at once (one more is closed at once), each with
     /// [`HEADER_READ_TIMEOUT`] for a request's head, and a request whose
     /// writer closed its side (the relay passes a half-close on) still
     /// answered.
@@ -1835,7 +1922,7 @@ impl Proxy {
                 continue;
             };
             let Ok(permit) = self.connections.clone().try_acquire_owned() else {
-                tracing::warn!("the VM's egress proxy has {CONNECTIONS_MOST} connections open: one more is closed");
+                tracing::warn!("the VM's egress proxy has {} connections open: one more is closed", self.most.connections);
                 drop(stream);
                 continue;
             };
@@ -2971,11 +3058,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Every MCP call and every MCP stream there may be, all waiting: one more
-    /// of either is told so (`503`), not closed on, and the run's model
-    /// requests are still served, with every tunnel there may be open too.
+    /// Room is made for each MCP server a run was given, never less than for
+    /// sixteen, and what is kept for model requests is the same for every run.
+    #[test]
+    fn there_is_room_for_each_mcp_server_of_a_run() {
+        assert_eq!(Most::of(0), Most { calls: 32, streams: 20, connections: 88 });
+        assert_eq!(Most::of(MCP_SERVERS_LEAST), Most::of(0));
+        for servers in [17, 20, 201] {
+            let most = Most::of(servers);
+            assert_eq!((most.calls, most.streams), (servers + 16, servers + 4));
+            assert_eq!(most.connections - most.calls - most.streams - MCP_NOTES_MOST - super::super::intercept::TUNNELS_MOST, MODEL_CONNECTIONS_LEAST);
+        }
+    }
+
+    #[test]
+    fn a_message_that_asks_nothing_is_told_from_a_request() {
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#;
+        let answer = r#"{"jsonrpc":"2.0","id":7,"result":{}}"#;
+        let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call"}"#;
+        for body in [note.to_owned(), answer.to_owned(), format!("[{note},{answer}]")] {
+            assert!(asks_nothing(body.as_bytes()), "{body}");
+        }
+        for body in [call.to_owned(), format!("[{note},{call}]"), "[]".into(), "[1]".into(), "1".into(), String::new(), "slow".into(), format!("{note}{call}")] {
+            assert!(!asks_nothing(body.as_bytes()), "{body}");
+        }
+    }
+
     #[tokio::test]
     async fn more_mcp_calls_than_the_most_are_told_503_and_model_requests_still_served() {
+        every_place_taken("one", 0).await;
+    }
+
+    /// More servers than there is always room for: each is opened, and holds
+    /// its stream, at once.
+    #[tokio::test]
+    async fn a_run_of_twenty_mcp_servers_opens_them_all_at_once() {
+        every_place_taken("twenty", 19).await;
+    }
+
+    /// For a run of Pill's own tools and `others` servers: every MCP call and
+    /// every MCP stream there may be, all waiting, those of each server among
+    /// them. One more of either is told so (`503`), not closed on; a message
+    /// that asks nothing is still passed on; and the run's model requests are
+    /// still served, with every tunnel there may be open too.
+    async fn every_place_taken(name: &str, others: usize) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         const SOON: std::time::Duration = std::time::Duration::from_secs(10);
         async fn answer(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
@@ -2994,29 +3120,36 @@ mod tests {
         let (at, mut arrivals, release) = tools_that_wait().await;
         let (base, _seen) = upstream().await;
         let (model, placeholder) = route_to(&base);
-        let (route, guest) = mcp_plan(&vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "thread-tools-key"), (MCP_PILL_VAR, "1")]), GUEST_ENDPOINT).unwrap();
+        let ids: Vec<String> = (0..others).map(|n| format!("mcp_01ARZ3NDEKTSV4RRFFQ69G5F{n:02}")).collect();
+        let given = ids.iter().map(|id| format!("{id}=s{}", &id[id.len() - 2..])).collect::<Vec<_>>().join(",");
+        let (route, guest) = mcp_plan(&vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "thread-tools-key"), (MCP_SERVERS_VAR, &given), (MCP_PILL_VAR, "1")]), GUEST_ENDPOINT).unwrap();
+        assert_eq!(route.count(), others + 1);
+        let servers: Vec<&str> = std::iter::once("pill").chain(ids.iter().map(String::as_str)).collect();
         let bearer = format!("Bearer {}", guest[GUEST_MCP_TOKEN_VAR]);
         let proxy = Arc::new(Proxy::new(vec![model]).unwrap().with_mcp(Some(route)));
-        let dir = std::env::temp_dir().join(format!("pill-egress-mcp-cap-{}", std::process::id()));
+        let most = proxy.most;
+        assert!(most.calls > others && most.streams > others);
+        let dir = std::env::temp_dir().join(format!("pill-egress-mcp-cap-{name}-{}", std::process::id()));
         let path = dir.join("egress").join("proxy.sock");
         let (listener, _hold) = bind(&path).unwrap();
         tokio::spawn(proxy.clone().serve(listener));
         let open = async || super::super::af_unix::connect(&path).await.unwrap();
-        let send = async |method: &str, body: &str, more: &str| {
+        let send_to = async |server: &str, method: &str, body: &str, more: &str| {
             let mut stream = open().await;
-            let request = format!("{method} /mcp/pill HTTP/1.1\r\nhost: x\r\nauthorization: {bearer}\r\n{more}content-length: {}\r\n\r\n{body}", body.len());
+            let request = format!("{method} /mcp/{server} HTTP/1.1\r\nhost: x\r\nauthorization: {bearer}\r\n{more}content-length: {}\r\n\r\n{body}", body.len());
             stream.write_all(request.as_bytes()).await.unwrap();
             stream
         };
+        let send = async |method: &str, body: &str, more: &str| send_to("pill", method, body, more).await;
 
         // The streams first: not one of them takes a call's place.
         let (mut streams, mut calls) = (Vec::new(), Vec::new());
-        for _ in 0..MCP_STREAMS_MOST {
-            streams.push(send("GET", "", "connection: close\r\n").await);
+        for server in servers.iter().copied().cycle().take(most.streams) {
+            streams.push(send_to(server, "GET", "", "connection: close\r\n").await);
             assert_eq!(tokio::time::timeout(SOON, arrivals.recv()).await.unwrap().as_deref(), Some("GET"));
         }
-        for _ in 0..MCP_CALLS_MOST {
-            calls.push(send("POST", "slow", "connection: close\r\n").await);
+        for server in servers.iter().copied().cycle().take(most.calls) {
+            calls.push(send_to(server, "POST", "slow", "connection: close\r\n").await);
             assert_eq!(tokio::time::timeout(SOON, arrivals.recv()).await.unwrap().as_deref(), Some("slow"));
         }
 
@@ -3027,7 +3160,25 @@ mod tests {
         let told = answer(send("GET", "", "").await).await;
         assert!(told.starts_with("HTTP/1.1 503") && told.contains("too many streams of MCP servers are open"), "{told}");
         assert!(arrivals.try_recv().is_err(), "a refused request reached the node's tool server");
-        free("the refused ones' connections", &proxy.connections, CONNECTIONS_MOST - MCP_STREAMS_MOST - MCP_CALLS_MOST).await;
+
+        // What ends a call or a session has places of its own.
+        let (cancel, asked) = (r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#, r#"{"jsonrpc":"2.0","id":8,"method":"tools/call"}"#);
+        let said = answer(send("POST", cancel, "connection: close\r\n").await).await;
+        assert!(said.starts_with("HTTP/1.1 200") && said.contains("notifications/cancelled"), "{said}");
+        assert_eq!(arrivals.try_recv().as_deref(), Ok(cancel));
+        let told = answer(send("POST", asked, "").await).await;
+        assert!(told.starts_with("HTTP/1.1 503"), "{told}");
+        free("the message's place", &proxy.mcp_notes, MCP_NOTES_MOST).await;
+        for _ in 0..MCP_NOTES_MOST {
+            calls.push(send("DELETE", "slow", "connection: close\r\n").await);
+            assert_eq!(tokio::time::timeout(SOON, arrivals.recv()).await.unwrap().as_deref(), Some("slow"));
+        }
+        for (method, body) in [("POST", cancel), ("DELETE", "")] {
+            let told = answer(send(method, body, "").await).await;
+            assert!(told.starts_with("HTTP/1.1 503"), "{method}: {told}");
+        }
+        assert!(arrivals.try_recv().is_err(), "a refused message reached the node's tool server");
+        free("the refused ones' connections", &proxy.connections, most.connections - most.streams - most.calls - MCP_NOTES_MOST).await;
 
         // Idle connections in the place of every tunnel, then as many model
         // requests as are promised room, all open at once.
@@ -3053,17 +3204,17 @@ mod tests {
             let said = answer(held).await;
             assert!(said.starts_with("HTTP/1.1 200") && said.contains(want), "{said}");
         }
-        free("calls answered", &proxy.mcp_calls, MCP_CALLS_MOST).await;
-        free("streams ended", &proxy.mcp_streams, MCP_STREAMS_MOST).await;
+        free("calls answered", &proxy.mcp_calls, most.calls).await;
+        free("streams ended", &proxy.mcp_streams, most.streams).await;
         let said = answer(send("POST", "quick", "connection: close\r\n").await).await;
         assert!(said.starts_with("HTTP/1.1 200") && said.contains("answered quick"), "{said}");
 
         // So is that of a call let go before its answer ended.
         release.send_replace(false);
         let left = proxy.handle(Request::builder().method("POST").uri("/mcp/pill").header("authorization", &bearer).body(Full::new(Bytes::from_static(b"slow"))).unwrap()).await;
-        assert_eq!((left.status(), proxy.mcp_calls.available_permits()), (StatusCode::OK, MCP_CALLS_MOST - 1));
+        assert_eq!((left.status(), proxy.mcp_calls.available_permits()), (StatusCode::OK, most.calls - 1));
         drop(left);
-        assert_eq!(proxy.mcp_calls.available_permits(), MCP_CALLS_MOST);
+        assert_eq!(proxy.mcp_calls.available_permits(), most.calls);
         drop(tunnels);
         let _ = std::fs::remove_dir_all(&dir);
     }

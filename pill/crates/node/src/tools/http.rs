@@ -897,7 +897,7 @@ fn progress_token(request: &Value) -> Option<String> {
 }
 
 /// A request's id: a message with a method and an id that is not null.
-fn request_id(message: &Value) -> Option<&Value> {
+pub(crate) fn request_id(message: &Value) -> Option<&Value> {
     message.get("method")?;
     message.get("id").filter(|id| !id.is_null())
 }
