@@ -1666,7 +1666,7 @@ function blankJs(js: string, keepStrings: boolean): string {
       const word = js.slice(from, i);
       // `for (a of b)` has an `of` past what it sets; any other is a name.
       const round = parens[parens.length - 1];
-      const of = word === "of" && value && round?.said === "for" && round.within === braces.length;
+      const of: boolean = word === "of" && value && round?.said === "for" && round.within === braces.length;
       value = dot || !(of || BEFORE_REGEX.has(word));
       // `for await (…)` is a `for (…)`.
       said = dot ? "" : said === "for" && word === "await" ? "for" : (SAID.get(word) ?? "");
