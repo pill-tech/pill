@@ -544,41 +544,50 @@ pub fn of_thread(thread: &str) -> Vec<Started> {
         .filter(|process| process.thread_kind().is_none() && process.environ().iter().any(|var| var.to_string_lossy() == wanted))
         .map(read)
         .collect();
-    let unmarked = |pid: i32| {
+    let running = |pid: i32| {
         let process = system.process(sysinfo::Pid::from_u32(u32::try_from(pid).ok()?))?;
-        (pid as u32 != node && !has(process, &any_thread)).then(|| read(process))
+        Some((read(process), has(process, &any_thread)))
     };
-    let mut found = with_bridges(found, unmarked);
+    let mut found = with_bridges(found, node as i32, running);
     found.sort_by_key(|started| started.pid);
     found
 }
 
 /// A thread's processes (`found`, by its mark) with the bridges between
-/// them: each that shows no thread's mark (`unmarked` gives it by its pid),
-/// but was started, itself or through others like it, by one of the thread's
-/// and started another. macOS shows nobody the environment of Apple's own
-/// programs, `/bin/sh`, `/bin/bash` and `/bin/zsh` among them, though they
-/// pass it on. One with nothing of the thread's above it or below it is not
-/// told from any other process, and is left out.
+/// them: each that shows no thread's mark, but was started, itself or through
+/// others like it, by one of the thread's and started another. `running`
+/// gives a process by its pid, and whether it shows any thread's mark. macOS
+/// shows nobody the environment of Apple's own programs, `/bin/sh`,
+/// `/bin/bash` and `/bin/zsh` among them, though they pass it on. One with
+/// nothing of the thread's above it or below it is not told from any other
+/// process, and is left out. Never the node (`node`), nor another thread's
+/// process, nor what lies beyond either.
+///
+/// What started a process is never younger than it. One that is has only the
+/// pid of what did: Windows keeps naming a parent that has ended, and gives
+/// its pid to another.
 ///
 /// A bridge is a tool server's where what it leads to is: that one has
 /// [`TOOL_SERVER`] from it.
-fn with_bridges(mut found: Vec<Started>, unmarked: impl Fn(i32) -> Option<Started>) -> Vec<Started> {
-    let own: std::collections::HashSet<i32> = found.iter().map(|process| process.pid).collect();
+fn with_bridges(mut found: Vec<Started>, node: i32, running: impl Fn(i32) -> Option<(Started, bool)>) -> Vec<Started> {
+    let own: std::collections::HashMap<i32, u64> = found.iter().map(|process| (process.pid, process.started_s)).collect();
     let mut bridges: std::collections::BTreeMap<i32, Started> = std::collections::BTreeMap::new();
     for process in &found {
         let mut between: Vec<Started> = Vec::new();
-        let mut above = process.parent;
+        let (mut above, mut child_started_s) = (process.parent, process.started_s);
         let joined = loop {
             let Some(pid) = above else { break false };
-            if own.contains(&pid) {
-                break true;
+            if let Some(started_s) = own.get(&pid) {
+                break *started_s <= child_started_s;
             }
-            if between.iter().any(|seen| seen.pid == pid) {
+            if pid == node || between.iter().any(|seen| seen.pid == pid) {
                 break false;
             }
-            let Some(bridge) = unmarked(pid) else { break false };
-            above = bridge.parent;
+            let Some((bridge, false)) = running(pid) else { break false };
+            if bridge.started_s > child_started_s {
+                break false;
+            }
+            (above, child_started_s) = (bridge.parent, bridge.started_s);
             between.push(bridge);
         };
         if joined {
@@ -626,9 +635,72 @@ fn is_yarn_release(name: &str) -> bool {
     !major.is_empty() && major.bytes().all(|byte| byte.is_ascii_digit()) && rest.starts_with(|first: char| first.is_ascii_digit())
 }
 
-/// Whether a program runs JavaScript: a script is its first argument.
+/// Whether a program runs JavaScript: a script is its first argument past its
+/// own options ([`script_of`]).
 fn runs_scripts(program: &str) -> bool {
     matches!(program_name(program).as_str(), "node" | "nodejs" | "bun")
+}
+
+/// Options of `node` and `bun` that take no word after them. `--no-...` and
+/// `--name=value` never do either ([`is_script_option`]).
+const SCRIPT_OPTIONS: &[&str] = &[
+    "--enable-source-maps",
+    "--experimental-strip-types",
+    "--experimental-transform-types",
+    "--experimental-vm-modules",
+    "--expose-gc",
+    "--inspect",
+    "--pending-deprecation",
+    "--preserve-symlinks",
+    "--preserve-symlinks-main",
+    "--throw-deprecation",
+    "--trace-deprecation",
+    "--trace-uncaught",
+    "--trace-warnings",
+    "--use-openssl-ca",
+    "--use-system-ca",
+    "-b",
+    "--bun",
+    "--silent",
+    "--smol",
+];
+
+/// Whether a word is an option of `node` or `bun` that stands alone before
+/// the script. One that is not known to is not skipped, as the word after it
+/// may be its value (`--import tsx`); nor is one that gives the code itself.
+fn is_script_option(word: &str) -> bool {
+    match word.split_once('=') {
+        Some((name, _)) => name.starts_with("--") && !["--eval", "--print", "--run"].contains(&name),
+        None => word.starts_with("--no-") || SCRIPT_OPTIONS.contains(&word),
+    }
+}
+
+/// Whether a word is one or more of Python's own options, none of which
+/// takes a value (`-u`, `-Iu`).
+fn is_python_option(word: &str) -> bool {
+    word.strip_prefix('-').is_some_and(|letters| !letters.is_empty() && letters.bytes().all(|letter| b"bBdEiIOPqsSuvx".contains(&letter)))
+}
+
+/// What of `args` follows the options they begin with.
+fn past_options(args: &[String], is_option: fn(&str) -> bool) -> &[String] {
+    &args[args.iter().take_while(|word| is_option(word)).count()..]
+}
+
+/// The script a command line has `node` or `bun` run (`bun run` too), and the
+/// arguments it gives it.
+fn script_of(words: &[String]) -> Option<(&str, &[String])> {
+    let (program, args) = words.split_first().filter(|(program, _)| runs_scripts(program))?;
+    let args = match past_options(args, is_script_option) {
+        [run, rest @ ..] if run == "run" && program_name(program) == "bun" => past_options(rest, is_script_option),
+        args => args,
+    };
+    args.split_first().filter(|(script, _)| !script.starts_with('-')).map(|(script, args)| (script.as_str(), args))
+}
+
+/// Whether `bun run <name>` names one of a project's own scripts, a command
+/// `bun` starts, rather than a file it runs itself.
+fn is_project_script(name: &str) -> bool {
+    !name.contains(['/', '\\']) && ![".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx"].iter().any(|end| name.ends_with(end))
 }
 
 /// A program's name: the last part of its path, in lower case, without what
@@ -640,7 +712,7 @@ fn program_name(program: &str) -> String {
 
 /// Whether a process only starts another: one of [`LAUNCHERS`], itself or
 /// run by its language's interpreter (`node /usr/bin/npx ...`), or another
-/// program used as one (`go run`, `op run -- ...`).
+/// program used as one (`go run`, `op run -- ...`, `bun run <name>`).
 fn is_launcher(process: &Started) -> bool {
     let launches = |program: &str| {
         let name = program_name(program);
@@ -651,15 +723,24 @@ fn is_launcher(process: &Started) -> bool {
     if launches(first) || first.split_whitespace().next().is_some_and(launches) {
         return true;
     }
-    let second = args.first().map(String::as_str).unwrap_or_default();
-    match program_name(first).as_str() {
-        "bun" if second == "x" => true,
-        "go" => second == "run",
+    let name = program_name(first);
+    match name.as_str() {
+        "go" => args.first().is_some_and(|word| word == "run"),
         // Its own options may come before `run`; what it starts, after `--`.
         "op" => args.iter().position(|word| word == "--").is_some_and(|end| args[..end].iter().any(|word| word == "run")),
         // `node --import tsx server.ts` is the server itself: only a script.
-        _ if runs_scripts(first) => launches(second) || second.replace('\\', "/").ends_with("/tsx/dist/cli.mjs"),
-        name if name.starts_with("python") => launches(second) || (second == "-m" && args.get(1).is_some_and(|module| matches!(module.as_str(), "pipx" | "uv"))),
+        _ if runs_scripts(first) => {
+            let command = past_options(args, is_script_option).first().filter(|_| name == "bun").map(String::as_str);
+            command == Some("x")
+                || script_of(&process.words).is_some_and(|(script, _)| {
+                    launches(script) || script.replace('\\', "/").ends_with("/tsx/dist/cli.mjs") || (command == Some("run") && is_project_script(script))
+                })
+        }
+        _ if name.starts_with("python") => match past_options(args, is_python_option) {
+            [flag, module, ..] if flag == "-m" => matches!(module.as_str(), "pipx" | "uv"),
+            [script, ..] => launches(script),
+            [] => false,
+        },
         _ => false,
     }
 }
@@ -668,11 +749,37 @@ fn is_launcher(process: &Started) -> bool {
 /// the script (`parent`) the package gives as its command: a program in
 /// `node_modules`, given the script's arguments as they are. Another that a
 /// server runs (`rg` in a package of its own) is given arguments of its own.
+/// Where there are none to tell by, it is the one named for it
+/// ([`is_named_for`]).
 fn is_packaged_program(parent: &Started, child: &Started) -> bool {
-    let [interpreter, script, args @ ..] = parent.words.as_slice() else { return false };
+    let Some((script, args)) = script_of(&parent.words) else { return false };
     let Some((program, given)) = child.words.split_first() else { return false };
     let program = child.exe.as_deref().map_or_else(|| program.clone().into(), std::path::Path::to_string_lossy);
-    runs_scripts(interpreter) && !script.starts_with('-') && given == args && program.split(['/', '\\']).any(|folder| folder == "node_modules")
+    given == args && program.split(['/', '\\']).any(|folder| folder == "node_modules") && (!args.is_empty() || is_named_for(&program, script))
+}
+
+/// Whether a program in `node_modules` is named for a script or for the npm
+/// package the script is in (`docs-mcp` for `@acme/docs-mcp/dist/cli.js`), or
+/// is in the package that holds either's build for one system
+/// (`docs-mcp-linux-x64/bin/server`).
+fn is_named_for(program: &str, script: &str) -> bool {
+    let (name, built_in) = (program_name(program), npm_package(program));
+    let is_build_of = |wanted: &str| {
+        let system = built_in.as_deref().and_then(|package| package.strip_prefix(wanted)?.strip_prefix('-'));
+        system.is_some_and(|system| ["linux", "darwin", "win32", "windows"].iter().any(|os| system.starts_with(os)))
+    };
+    [Some(program_name(script)), npm_package(script)].into_iter().flatten().any(|wanted| name == wanted || is_build_of(&wanted))
+}
+
+/// The npm package a file is in, without its scope, in lower case.
+fn npm_package(path: &str) -> Option<String> {
+    let folders: Vec<&str> = path.split(['/', '\\']).collect();
+    let at = folders.iter().rposition(|folder| *folder == "node_modules")?;
+    match folders[at + 1..] {
+        [scope, package, _, ..] if scope.starts_with('@') => Some(package.to_ascii_lowercase()),
+        [package, _, ..] => Some(package.to_ascii_lowercase()),
+        _ => None,
+    }
 }
 
 /// Whether a process's whole command line is `server`'s, whose program may be
@@ -1402,13 +1509,79 @@ mod tests {
             started(62, 61, 101, "x", "/bin/x"),
         ];
         let hidden: Vec<Started> = hidden.into_iter().chain([started(24, 23, 101, "sh -c make; true", "/bin/sh")]).collect();
-        let all = with_bridges(found, |pid| hidden.iter().find(|process| process.pid == pid).cloned());
+        let all = with_bridges(found, 1, |pid| hidden.iter().find(|process| process.pid == pid).map(|process| (process.clone(), false)));
         let bridges: Vec<(i32, bool)> = all[7..].iter().map(|process| (process.pid, process.tool_server)).collect();
         assert_eq!(bridges, [(20, true), (21, true), (24, true), (30, false)]);
 
         let mut left: Vec<i32> = left_by_turn(&all, 1, 100, None, &[]).iter().map(|process| process.pid).collect();
         left.sort_unstable();
         assert_eq!(left, [24, 25, 30, 31, 51, 62], "the server, its shells and its launcher are spared");
+    }
+
+    /// The bridges of a thread's processes (`found`) among others that run
+    /// (`others`, each with whether it shows a thread's mark), under the node 1.
+    fn bridges(found: &[Started], others: &[(Started, bool)]) -> Vec<i32> {
+        let all = with_bridges(found.to_vec(), 1, |pid| others.iter().find(|(process, _)| process.pid == pid).cloned());
+        all[found.len()..].iter().map(|process| process.pid).collect()
+    }
+
+    /// Another thread's process between two of a thread's own is not the
+    /// thread's, and neither is a hidden one on either side of it.
+    #[test]
+    fn another_threads_process_is_no_bridge() {
+        let found = [started(10, 1, 100, "harness", "/opt/harness"), started(23, 22, 101, "make", "/usr/bin/make")];
+        let between = |marked: bool| {
+            [
+                (started(20, 10, 101, "sh -c pill", "/bin/sh"), false),
+                (started(21, 20, 101, "harness", "/opt/harness"), marked),
+                (started(22, 21, 101, "sh -c make", "/bin/sh"), false),
+            ]
+        };
+        assert_eq!(bridges(&found, &between(false)), [20, 21, 22], "all hidden");
+        assert!(bridges(&found, &between(true)).is_empty(), "one is another thread's");
+    }
+
+    /// The node is not a thread's, though one of the thread's started it and
+    /// it started another.
+    #[test]
+    fn the_node_is_no_bridge() {
+        let found = [started(5, 0, 90, "a-command-of-the-threads", "/bin/x"), started(10, 2, 100, "harness", "/opt/harness")];
+        let others = |node: i32| [(started(node, 5, 95, "/opt/node", "/opt/node"), false), (started(2, node, 99, "sh -c harness", "/bin/sh"), false)];
+        assert_eq!(bridges(&found, &others(3)), [2, 3], "another program there");
+        assert!(bridges(&found, &others(1)).is_empty());
+    }
+
+    /// A parent younger than its child only has the pid of the one that
+    /// started it, at each step up to the thread's own.
+    #[test]
+    fn a_process_younger_than_its_child_is_no_bridge() {
+        for (harness_s, upper_s, lower_s, kept) in [
+            (100, 100, 100, true),
+            (100, 101, 102, true),
+            (100, 101, 104, false),
+            (100, 103, 102, false),
+            (102, 101, 101, false),
+        ] {
+            let found = [started(10, 1, harness_s, "harness", "/opt/harness"), started(22, 21, 103, "make", "/usr/bin/make")];
+            let others = [(started(20, 10, upper_s, "sh -c a", "/bin/sh"), false), (started(21, 20, lower_s, "sh -c b", "/bin/sh"), false)];
+            let wanted: &[i32] = if kept { &[20, 21] } else { &[] };
+            assert_eq!(bridges(&found, &others), wanted, "{harness_s} {upper_s} {lower_s}");
+        }
+    }
+
+    /// What runs under a live harness's hidden shell was not left by a crash.
+    /// Once the harness has ended, the shell goes with what it started.
+    #[test]
+    fn a_hidden_shell_of_a_live_harness_leaves_no_orphan() {
+        let found = [started(10, 1, 100, "harness", "/opt/harness"), started(21, 20, 101, "make", "/usr/bin/make")];
+        let orphans = |all: &[Started], gone: i32| -> Vec<i32> { crash_orphans(all, 1, &[], 100, 200, |pid| pid != gone).iter().map(|process| process.pid).collect() };
+        assert_eq!(orphans(&found, 0), [21], "without its shell, it has no parent of the thread's");
+
+        let shell = started(20, 10, 101, "zsh -c make", "/bin/zsh");
+        let all = with_bridges(found.to_vec(), 1, |pid| (pid == 20).then(|| (shell.clone(), false)));
+        assert_eq!(all.len(), 3);
+        assert!(orphans(&all, 0).is_empty());
+        assert_eq!(orphans(&all, 10), [20, 21], "its harness has ended");
     }
 
     /// What a server starts through each launcher is the server; the same
@@ -1421,6 +1594,9 @@ mod tests {
             ("op run --env-file=.env -- notes-mcp --stdio", "notes-mcp --stdio"),
             ("python3 -m pipx run tracker-mcp", "/cache/bin/python /cache/bin/tracker-mcp"),
             ("node /x/.yarn/releases/yarn-4.5.0.cjs dlx docs-mcp", "node /tmp/dlx/docs-mcp"),
+            ("node --no-warnings /x/npx-cli.js docs-mcp", "node /cache/docs-mcp"),
+            ("python3 -u -m pipx run tracker-mcp", "/cache/bin/python /cache/bin/tracker-mcp"),
+            ("bun run start", "node server.js"),
         ] {
             for under in [10, 11] {
                 for of_server in [true, false] {
@@ -1447,6 +1623,19 @@ mod tests {
             ("node /usr/bin/docs-mcp", "docs-mcp", native, true),
             (script, "rg --json needle", "/x/node_modules/@vscode/ripgrep/bin/rg", false),
             (script, "docs-mcp", native, false),
+            // With no arguments, only the one named for the script or its package.
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "docs-mcp", native, true),
+            ("node /x/node_modules/docs-mcp/dist/cli.js", "docs-mcp", native, true),
+            ("node C:\\x\\node_modules\\docs-mcp\\cli.js", "docs-mcp.exe", "C:\\x\\node_modules\\docs-mcp-win32-x64\\docs-mcp.exe", true),
+            ("node /x/node_modules/.bin/docs-mcp", "server", "/x/node_modules/@acme/docs-mcp-linux-x64/bin/server", true),
+            ("node /x/node_modules/.bin/docs-mcp", "server", "/x/node_modules/@acme/docs-mcp-watcher/bin/server", false),
+            ("node /usr/bin/docs-mcp", "watcher", "/x/node_modules/@acme/watcher/bin/watcher", false),
+            ("node /x/node_modules/@acme/docs-mcp/dist/cli.js", "watcher", "/x/node_modules/@acme/watcher/bin/watcher", false),
+            ("node /x/node_modules/.bin/docs-mcp", "acme", "/x/node_modules/@acme/docs-mcp/bin/acme", false),
+            // Past the interpreter's own options.
+            ("node --no-warnings --max-old-space-size=512 /x/docs-mcp --stdio", "docs-mcp --stdio", native, true),
+            ("bun run /x/docs-mcp --stdio", "docs-mcp --stdio", native, true),
+            ("node --require /x/hook.js /x/docs-mcp --stdio", "docs-mcp --stdio", native, false),
             (script, "docs-mcp --stdio", "/usr/bin/docs-mcp", false),
             ("node -e --stdio", "docs-mcp --stdio", native, false),
             ("server /x/node_modules/.bin/docs-mcp --stdio", "docs-mcp --stdio", native, false),
@@ -1490,6 +1679,14 @@ mod tests {
             &["node", "/x/.yarn/releases/yarn-4.5.0.cjs", "dlx", "server"],
             &["node", ".yarn/releases/yarn-1.22.19.js", "server"],
             &["node", ".yarn/releases/yarn-berry.cjs", "server"],
+            &["node", "--no-warnings", "/x/npx-cli.js", "server"],
+            &["node", "--enable-source-maps", "--max-old-space-size=512", "/x/node_modules/tsx/dist/cli.mjs", "server.ts"],
+            &["python3", "-u", "-m", "pipx", "run", "server"],
+            &["python3", "-Iu", "-B", "/usr/bin/pipx", "run", "server"],
+            &["bun", "--bun", "x", "server"],
+            &["bun", "run", "start"],
+            &["bun", "--silent", "run", "--bun", "start:mcp", "--stdio"],
+            &["bun", "run", "/x/npx-cli.js", "server"],
         ] {
             assert!(is(launcher), "{launcher:?}");
         }
@@ -1512,6 +1709,23 @@ mod tests {
             &["node", "yarn-plugin.js"],
             &["node", "yarn-3d.server.js"],
             &["node", "yarn-4.x.js"],
+            // An option that is not known to stand alone, or gives the code.
+            &["node", "--require", "npx", "server.js"],
+            &["node", "-e", "npx"],
+            &["node", "--eval=1", "npx"],
+            &["node", "--no-warnings", "server.js", "npx"],
+            &["node", "--no-warnings"],
+            &["node", "run", "start"],
+            &["python3", "-c", "pipx"],
+            &["python3", "-W", "ignore", "-m", "pipx"],
+            &["python3", "-u", "-m", "server"],
+            &["python3", "-u"],
+            // A file `bun` runs itself.
+            &["bun", "run", "server.ts"],
+            &["bun", "run", "./server"],
+            &["bun", "run", "--filter", "start"],
+            &["bun", "run"],
+            &["bun", "start"],
         ] {
             assert!(!is(not), "{not:?}");
         }
@@ -1542,17 +1756,19 @@ mod tests {
 
     /// As the system says it: shells started with no environment stand for
     /// Apple's, whose environment macOS hides. The one before a server is
-    /// spared with it, the one before a command of the turn's is ended.
+    /// spared with it, the one before a command of the turn's is ended. One
+    /// that shows another thread's mark is no part of this thread.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_running_server_behind_a_hidden_shell_is_spared() {
         let thread = format!("a-thread-{}", uuid::Uuid::new_v4());
         let behind = |mark: &str, sleep: u32| format!("env -i /bin/sh -c '{THREAD}={thread} {mark} /bin/sleep {sleep}; :'");
-        let script = format!("{} & {} & wait", behind(&format!("{TOOL_SERVER}=1"), 122), behind("", 123));
+        let another = behind("", 124).replacen("env -i", &format!("env -i {THREAD}=another-{thread}"), 1);
+        let script = format!("{} & {} & {another} & wait", behind(&format!("{TOOL_SERVER}=1"), 122), behind("", 123));
         let mut harness = std::process::Command::new("sh").args(["-c", &script]).env(THREAD, &thread).env_remove(TOOL_SERVER).spawn().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut found = Vec::new();
-        let sleeps = ["/bin/sleep 122", "/bin/sleep 123"];
+        let sleeps = ["/bin/sleep 122", "/bin/sleep 123", "/bin/sleep 124"];
         while !sleeps.iter().all(|sleep| found.iter().any(|process: &Started| process.command == *sleep)) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
             found = of_thread(&thread);
@@ -1561,8 +1777,8 @@ mod tests {
         left.sort_unstable();
         end(&found.iter().map(|process| process.pid).collect::<Vec<_>>(), Duration::from_secs(2));
         let _ = harness.wait();
-        assert_eq!(found.len(), 5, "the harness, both shells and both sleeps: {found:?}");
-        assert_eq!(left, [format!("/bin/sh -c {THREAD}={thread}  /bin/sleep 123; :"), sleeps[1].to_owned()], "{found:?}");
+        assert_eq!(found.len(), 6, "the harness, both hidden shells and the sleeps: {found:?}");
+        assert_eq!(left, [format!("/bin/sh -c {THREAD}={thread}  /bin/sleep 123; :"), sleeps[1].to_owned(), sleeps[2].to_owned()], "{found:?}");
     }
 
     /// A worker is told by its subcommand and the node it says it works for.
