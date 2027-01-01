@@ -107,7 +107,8 @@ export const FADE = `(() => {
 
 /**
  * In the page: the line that says a save failed, whichever editor's it is, and where its words' letters are drawn (`ink`,
- * not the box they are in): how far inside the line, how much of them is behind Retry, and what runs sideways.
+ * not the box they are in): how far inside the line, how much of them is behind Retry, and what runs sideways. `lines`
+ * counts where lines start, not boxes: right to left, a last full stop is a box of its own on its words' line.
  */
 export const FAILED_WORDS = `(() => {
   const s = document.querySelector(${J(MAIN)}), n = [...s.querySelectorAll(".dlv-notice")].find((e) => e.getClientRects().length && e.querySelector(".dlv-retry"));
@@ -115,7 +116,7 @@ export const FAILED_WORDS = `(() => {
   const words = n.querySelector(":scope > span"), retry = n.querySelector(".dlv-retry").getBoundingClientRect(), row = n.getBoundingClientRect(), r = document.createRange();
   r.selectNodeContents(words);
   const ink = [...r.getClientRects()], hit = (b) => Math.max(0, Math.min(b.right, retry.right) - Math.max(b.left, retry.left)) * Math.max(0, Math.min(b.bottom, retry.bottom) - Math.max(b.top, retry.top));
-  return { dir: getComputedStyle(n).direction, says: words.textContent, lines: ink.length, over: Math.max(...ink.map(hit)), l: Math.min(...ink.map((b) => b.left)) - row.left, r: row.right - Math.max(...ink.map((b) => b.right)), t: Math.min(...ink.map((b) => b.top)) - row.top, b: row.bottom - Math.max(...ink.map((b) => b.bottom)),
+  return { dir: getComputedStyle(n).direction, says: words.textContent, lines: new Set(ink.map((b) => Math.round(b.top))).size, over: Math.max(...ink.map(hit)), l: Math.min(...ink.map((b) => b.left)) - row.left, r: row.right - Math.max(...ink.map((b) => b.right)), t: Math.min(...ink.map((b) => b.top)) - row.top, b: row.bottom - Math.max(...ink.map((b) => b.bottom)),
     row: { w: row.width, h: row.height }, retry: { w: retry.width, h: retry.height, inRow: retry.left >= row.left - 0.6 && retry.right <= row.right + 0.6 && retry.top >= row.top - 0.6 && retry.bottom <= row.bottom + 0.6 },
     overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, s.scrollWidth - s.clientWidth, n.scrollWidth - n.clientWidth, words.scrollWidth - words.clientWidth) };
 })()`;
