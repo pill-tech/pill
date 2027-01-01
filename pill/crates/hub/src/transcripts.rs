@@ -836,7 +836,10 @@ impl ThreadView {
 }
 
 impl Mem {
-    /// See [`Transcripts::note_ahead`].
+    /// Notes how far ahead of the hub's clock (`now`) a piece just taken is
+    /// stamped (`at`, its node's clock). Only as it comes does that say how
+    /// far ahead its node is: read later, the hub's clock has caught up with
+    /// it. One that came late says less, so the most seen is kept.
     fn note_ahead(&mut self, at: Millis, now: Millis) {
         self.ahead = self.ahead.max(at.saturating_sub(now));
     }
@@ -950,6 +953,10 @@ struct Shared {
     /// meanwhile, or (`Err`) that it stops there.
     #[cfg(test)]
     redact_hook: Mutex<Option<RedactHook>>,
+    /// Called as a piece taken is about to be handed to the writer
+    /// ([`Transcripts::take_claiming`]).
+    #[cfg(test)]
+    hand_in_hook: Mutex<Option<HandInHook>>,
     counts: Counts,
 }
 
@@ -1114,6 +1121,14 @@ impl Shared {
         if !retention.forking.is_empty() {
             let n = retention.redactions;
             retention.logged.push(LoggedRedaction { n, ..logged });
+        }
+    }
+
+    #[cfg(test)]
+    fn handing_in(&self, piece: &EntryFrame, ahead: Millis) {
+        let hook = self.hand_in_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(piece, ahead);
         }
     }
 
@@ -1947,6 +1962,12 @@ const REDACT_LATE: usize = 256;
 /// The most `exec` blocks a redaction keeps told a shell command or not
 /// ([`RetentionReads::ran_shell`]): past it each is told again.
 const REDACT_SHELLS: usize = 65_536;
+
+/// Told the piece handed in, and how far ahead its thread's node is noted to
+/// be by then ([`Shared::hand_in_hook`]). Called under `threads`: it must
+/// ask nothing of the store.
+#[cfg(test)]
+pub(crate) type HandInHook = Arc<dyn Fn(&EntryFrame, Millis) + Send + Sync>;
 
 #[cfg(test)]
 type RedactHook = Arc<dyn Fn(RedactAt) -> Result<(), String> + Send + Sync>;
@@ -3444,8 +3465,9 @@ fn indexed_of<'a>(text: &'a str, files: &[MessageFile]) -> std::borrow::Cow<'a, 
 
 /// The text of the block a thread is in the middle of, so that the last
 /// line of streamed text is a line and not the few words of one piece.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Tail {
+    /// 0: in the middle of none, whatever `text` holds.
     block: u64,
     text: String,
 }
@@ -4293,6 +4315,8 @@ impl Transcripts {
             redaction: Mutex::default(),
             #[cfg(test)]
             redact_hook: Mutex::default(),
+            #[cfg(test)]
+            hand_in_hook: Mutex::default(),
             counts: Counts::default(),
         });
         for thread in &held_again {
@@ -4551,7 +4575,7 @@ impl Transcripts {
     /// every thread up: it must never wait, nor ask anything of the store.
     ///
     /// How far ahead of the hub's clock (`now`) it is stamped is noted
-    /// before it is handed in ([`Self::note_ahead`]), so whoever reads it
+    /// before it is handed in ([`Mem::note_ahead`]), so whoever reads it
     /// written knows.
     ///
     /// The piece is written as it is handed in here: no secret an agent
@@ -4568,6 +4592,8 @@ impl Transcripts {
         self.take_then(node, piece, sandbox_link, may_claim, |mem| {
             mem.note_ahead(piece.at, now);
             first(&mem.view);
+            #[cfg(test)]
+            self.inner.shared.handing_in(piece, mem.ahead);
             let _ = self.inner.tx.send(Write::Piece { node: node.clone(), piece: piece.clone(), _room: room });
         })
     }
@@ -4783,6 +4809,13 @@ impl Transcripts {
         crate::sealed_args::seal_piece(&mut piece);
         let room = self.room().await;
         let _ = self.inner.tx.send(Write::Piece { node: node.clone(), piece: Arc::new(piece), _room: room });
+    }
+
+    /// `hook` is called of each piece as it is about to be handed to the
+    /// writer ([`HandInHook`]).
+    #[cfg(test)]
+    pub(crate) fn on_hand_in(&self, hook: HandInHook) {
+        *self.inner.shared.hand_in_hook.lock().unwrap() = Some(hook);
     }
 
     /// Takes all the room there is for pieces to wait, until it is let go.
@@ -5773,11 +5806,10 @@ impl Transcripts {
         self.inner.shared.threads().get(thread).map(|mem| (mem.view.last_at.unwrap_or(0), mem.view.turn_open))
     }
 
-    /// Notes how far ahead of the hub's clock (`now`) a piece just taken is
-    /// stamped (`at`, its node's clock). Only as it comes does that say how
-    /// far ahead its node is: read later, the hub's clock has caught up with
-    /// it. One that came late says less, so the most seen is kept.
-    /// [`Self::take_claiming`] notes it of each piece it takes.
+    /// Tests only: notes how far ahead of the hub's clock (`now`) a piece
+    /// taken by [`Transcripts::take`] is stamped (`at`, its node's clock).
+    /// What a machine sends is noted as it is taken, before it is handed in,
+    /// by [`Transcripts::take_claiming`], never this.
     pub fn note_ahead(&self, thread: &ThreadId, at: Millis, now: Millis) {
         if let Some(mem) = self.inner.shared.threads().get_mut(thread) {
             mem.note_ahead(at, now);
@@ -5785,7 +5817,7 @@ impl Transcripts {
     }
 
     /// The furthest ahead of the hub's clock a piece of the thread was seen
-    /// to be as it came ([`Self::note_ahead`]): 0 for none.
+    /// to be as it came ([`Self::take_claiming`]): 0 for none.
     pub fn ahead(&self, thread: &ThreadId) -> Millis {
         self.inner.shared.threads().get(thread).map_or(0, |mem| mem.ahead)
     }
@@ -7189,6 +7221,9 @@ struct Writer {
     rx: mpsc::UnboundedReceiver<Write>,
     shared: Arc<Shared>,
     ids: HashMap<ThreadId, i64>,
+    /// The block each thread is in the middle of, as what is on disk leaves
+    /// it: a write changes its own copy ([`Derived::tail`]), kept here only
+    /// once it is committed.
     tails: HashMap<ThreadId, Tail>,
     outbox: Outbox,
     marks: mpsc::UnboundedSender<Msg>,
@@ -7258,6 +7293,10 @@ struct Derived {
     id: i64,
     node: Option<NodeId>,
     last_seq: u64,
+    /// [`Writer::tails`]'s, as this write leaves it. Changed here alone, so
+    /// a write that fails leaves that as it was: its pieces, sent again, are
+    /// added to what was there before them, once.
+    tail: Tail,
     last_line: String,
     last_at: Option<Millis>,
     /// See [`ThreadView::last_line_at`].
@@ -7749,7 +7788,6 @@ impl Writer {
             index_fork_row(index, t, row.seq, row.at, row.block, entry.as_ref(), beside.as_deref());
         }
         let said = last_line_before(&self.conn, t, finish.pieces + 1)?;
-        self.tails.remove(dest);
         self.conn.prepare_cached("UPDATE thread SET fork_carry = 1 WHERE id = ?1")?.execute([t])?;
         wrote.derived.insert(
             dest.clone(),
@@ -7757,6 +7795,7 @@ impl Writer {
                 id: t,
                 node: None,
                 last_seq: finish.pieces,
+                tail: Tail::default(),
                 last_line: said.line.clone(),
                 last_at: finish.last_at,
                 last_line_at: said.at,
@@ -8171,32 +8210,49 @@ impl Writer {
         let mut index = said::Indexer::default();
         for write in batch {
             match write {
-                // Taken before its thread was dropped, and dropped with it:
-                // not kept, but acknowledged, so the node lets it go too.
-                Write::Piece { node, piece, .. } if self.shared.is_forgotten(&piece.thread) => wrote.ack(node, &piece.thread, piece.seq),
-                // Held already, sent again: acknowledged, and nothing more.
-                // What came after it stands: the turn it began may be over,
-                // or the one it ended followed by another.
-                Write::Piece { node, piece, .. } if piece.seq <= self.held(&wrote, &piece.thread) => wrote.ack(node, &piece.thread, piece.seq),
-                // Past the next its thread waits for: written, it would
-                // acknowledge the missing one with it, for good. So it is
-                // neither kept, told of nor acknowledged. Pieces are handed
-                // in as they are taken, in order, so the missing one was in
-                // a write that failed, and the node was told then to send
-                // both again. Should one ever come so in a thread not
-                // waiting for that ([`Writer::lost`]), its node is told now:
-                // the thread would otherwise take every later piece and
-                // write none. One out of order in a thread that does wait
-                // is not told apart from those the failed write left
-                // behind: its node hears of it only as a later piece, past
-                // the gap it leaves, comes here.
-                Write::Piece { node, piece, .. } if piece.seq - self.held(&wrote, &piece.thread) > 1 => {
-                    wrote.left_out += 1;
-                    if wrote.derived.contains_key(&piece.thread) || !self.lost.contains(&piece.thread) {
-                        wrote.strays.push((node.clone(), piece.thread.clone()));
-                    }
-                }
                 Write::Piece { node, piece, .. } => {
+                    // Read once, and before asking whether its thread was
+                    // dropped. Dropping one marks it so and clears it from
+                    // memory in one ([`Shared::mark_forgotten`]), so one
+                    // that holds nothing for that is always found dropped
+                    // below. Asked the other way round, one dropped in
+                    // between would look like a gap, and its node be dropped
+                    // to send again what nobody is missing.
+                    let held = self.held(&wrote, &piece.thread);
+                    // Taken before its thread was dropped, and dropped with
+                    // it: not kept, but acknowledged, so the node lets it go
+                    // too.
+                    if self.shared.is_forgotten(&piece.thread) {
+                        wrote.ack(node, &piece.thread, piece.seq);
+                        continue;
+                    }
+                    // Held already, sent again: acknowledged, and nothing
+                    // more. What came after it stands: the turn it began may
+                    // be over, or the one it ended followed by another.
+                    if piece.seq <= held {
+                        wrote.ack(node, &piece.thread, piece.seq);
+                        continue;
+                    }
+                    // Past the next its thread waits for: written, it would
+                    // acknowledge the missing one with it, for good. So it
+                    // is neither kept, told of nor acknowledged. Pieces are
+                    // handed in as they are taken, in order, so the missing
+                    // one was in a write that failed, and the node was told
+                    // then to send both again. Should one ever come so in a
+                    // thread not waiting for that ([`Writer::lost`]), its
+                    // node is told now: the thread would otherwise take
+                    // every later piece and write none. One out of order in
+                    // a thread that does wait is not told apart from those
+                    // the failed write left behind: its node hears of it
+                    // only as a later piece, past the gap it leaves, comes
+                    // here.
+                    if piece.seq - held > 1 {
+                        wrote.left_out += 1;
+                        if wrote.derived.contains_key(&piece.thread) || !self.lost.contains(&piece.thread) {
+                            wrote.strays.push((node.clone(), piece.thread.clone()));
+                        }
+                        continue;
+                    }
                     let id = self.id_of(&piece.thread)?;
                     let body = serde_json::to_string(&BodyRef { entry: &piece.entry, turn: &piece.turn, retract: &piece.retract })
                         .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
@@ -8253,6 +8309,7 @@ impl Writer {
                                 // never puts it back there.
                                 node: view.node,
                                 last_seq: view.last_seq,
+                                tail: self.tails.get(&piece.thread).cloned().unwrap_or_default(),
                                 last_line: view.last_line,
                                 last_at: view.last_at,
                                 last_line_at: view.last_line_at,
@@ -8316,9 +8373,8 @@ impl Writer {
                             if derived.reply_block == piece.block {
                                 derived.reply_block = 0;
                             }
-                            if let Some(tail) = self.tails.get_mut(&piece.thread).filter(|tail| tail.block == piece.block) {
-                                tail.block = 0;
-                                tail.text.clear();
+                            if derived.tail.block == piece.block {
+                                derived.tail = Tail::default();
                             }
                         }
                         // Words taken back are never the thread's last line:
@@ -8331,9 +8387,8 @@ impl Writer {
                             derived.last_line_at = said.at;
                         }
                     } else {
-                        let tail = self.tails.entry(piece.thread.clone()).or_default();
-                        let goes_on = piece.block != 0 && tail.block == piece.block;
-                        if let Some(line) = tail.after(piece) {
+                        let goes_on = piece.block != 0 && derived.tail.block == piece.block;
+                        if let Some(line) = derived.tail.after(piece) {
                             // More of a block that leaves its last line as
                             // it was (a line break after it) says no line:
                             // the one there was said when it was.
@@ -8387,7 +8442,7 @@ impl Writer {
                             derived.told_seq = derived.told_seq.max(piece.seq);
                             derived.cut_seq = 0;
                             derived.cut_ended = true;
-                            self.tails.remove(&piece.thread);
+                            derived.tail = Tail::default();
                         }
                         Some(TurnMark::Ended { outcome, error, how, turn_id, .. }) => {
                             derived.turn_open = false;
@@ -8396,7 +8451,7 @@ impl Writer {
                             derived.error = error.clone();
                             derived.ended_how = *how;
                             derived.ended_turn_id = turn_id.clone();
-                            self.tails.remove(&piece.thread);
+                            derived.tail = Tail::default();
                         }
                         None => {}
                     }
@@ -9835,13 +9890,18 @@ impl Writer {
                 // start or end.
                 {
                     let mut threads = self.shared.threads();
-                    for (thread, derived) in &wrote.derived {
+                    for (thread, derived) in &mut wrote.derived {
                         // It goes on from what was lost.
                         self.lost.remove(thread);
                         // Dropped while the write was under way: its own
                         // drop takes what this wrote of it off disk.
                         if self.shared.is_forgotten(thread) {
                             continue;
+                        }
+                        if derived.tail.block == 0 {
+                            self.tails.remove(thread);
+                        } else {
+                            self.tails.insert(thread.clone(), std::mem::take(&mut derived.tail));
                         }
                         let mem = threads.entry(thread.clone()).or_default();
                         mem.unwritten.retain(|mark| mark.seq > derived.last_seq);
@@ -18039,6 +18099,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A write that fails changes nothing of the block its thread is in the
+    /// middle of: what it held, sent again, goes on from what was there
+    /// before it, and is added to it once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_write_leaves_the_last_line_to_go_on_from_what_is_held() {
+        let dir = scratch("tail-failed");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (marks_tx, _marks) = mpsc::unbounded_channel();
+        // Far enough apart that what is handed in together is one write.
+        let grouping = Grouping { every: Duration::from_millis(400), most: 1_000, backlog: 10_000 };
+        let store = Transcripts::open(&dir.join("transcripts.db"), grouping, Outbox::with_bound(16), marks_tx).unwrap();
+        let line = || store.view(&thread).unwrap().last_line;
+        hand(&store, &node, vec![text(&thread, 1, 1, true, "Hel")]).await;
+        store.flush().await;
+        assert_eq!(line(), "Hel");
+
+        // More of its block, then another block, and a piece of that which
+        // cannot be written.
+        let lost = [text(&thread, 2, 1, false, "lo"), text(&thread, 3, 2, true, "two"), text(&thread, 4, 2, false, " and on")];
+        let raw = refusing(&dir, lost[2].at);
+        hand(&store, &node, lost.to_vec()).await;
+        failed_writes(&store, 1).await;
+        raw.execute_batch("DROP TRIGGER refused").unwrap();
+        drop(raw);
+        let view = store.view(&thread).unwrap();
+        assert_eq!((view.last_seq, view.last_line.as_str()), (1, "Hel"), "nothing of it is held");
+
+        // Sent again, each in a write of its own.
+        for (piece, said) in lost.into_iter().zip(["Hello", "two", "two and on"]) {
+            hand(&store, &node, vec![piece]).await;
+            store.flush().await;
+            assert_eq!(line(), said);
+        }
+        // An end in a write that fails ends no block: the same.
+        let lost = [text(&thread, 5, 3, true, "thr"), mark(&thread, 6, ended()), text(&thread, 7, 3, false, "ee")];
+        let raw = refusing(&dir, lost[1].at);
+        hand(&store, &node, lost.to_vec()).await;
+        failed_writes(&store, 2).await;
+        raw.execute_batch("DROP TRIGGER refused").unwrap();
+        drop(raw);
+        for (piece, said) in lost.into_iter().zip(["thr", "thr", "ee"]) {
+            hand(&store, &node, vec![piece]).await;
+            store.flush().await;
+            assert_eq!(line(), said, "a block goes on within its turn alone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread dropped just as the writer looks at a piece of it is dropped,
+    /// never a gap: the piece is acknowledged, and its node, which nothing is
+    /// missing from, stays connected.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_dropped_as_its_piece_is_looked_at_is_no_gap() {
+        let dir = scratch("dropped-midway");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let outbox = Outbox::with_bound(16);
+        let (line, out) = outbox.line();
+        outbox.put(&node, 1, line.clone());
+        let mut out = (line, out);
+        let (marks_tx, _marks) = mpsc::unbounded_channel();
+        let store = Transcripts::open(&dir.join("transcripts.db"), quick(), outbox.clone(), marks_tx).unwrap();
+        hand(&store, &node, vec![text(&thread, 1, 1, false, "one"), text(&thread, 2, 2, false, "two")]).await;
+        store.flush().await;
+        assert_eq!(acks(&mut out), [(thread.clone(), 2)]);
+        let three = text(&thread, 3, 3, false, "three");
+        assert_eq!(store.take(&node, &three), Taken::Next);
+        let room = store.room().await;
+        {
+            // The writer comes to the piece and waits for its thread, which
+            // is dropped meanwhile ([`Shared::mark_forgotten`]).
+            let shared = &store.inner.shared;
+            let mut threads = shared.threads();
+            let _ = store.inner.tx.send(Write::Piece { node: node.clone(), piece: Arc::new(three), _room: room });
+            std::thread::sleep(Duration::from_millis(300));
+            shared.forgotten().insert(thread.clone());
+            threads.remove(&thread);
+        }
+        store.flush().await;
+        assert_eq!(acks(&mut out), [(thread.clone(), 3)], "let go of");
+        assert_eq!(outbox.connection(&node), Some(1), "never told to send again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A piece left out may be in a write that fails too, for another
     /// thread's piece, with its thread's pieces, sent again by then, waiting
     /// behind it. That thread is left as it is, and its node connected: its
@@ -18059,15 +18204,19 @@ mod tests {
         let store = Transcripts::open(&dir.join("transcripts.db"), grouping, outbox.clone(), marks_tx).unwrap();
         hand(&store, &node, vec![text(&thread, 1, 1, false, "one")]).await;
         store.flush().await;
-        let (two, three) = (text(&thread, 2, 2, false, "two"), text(&thread, 3, 3, false, "three"));
+        // The third begins a turn.
+        let (two, three) = (text(&thread, 2, 2, false, "two"), EntryFrame { turn: Some(started()), ..text(&thread, 3, 3, false, "three") });
+        let turn_open = || store.turn_view(&thread).unwrap().turn_open;
         let bad = EntryFrame { at: 666, ..text(&other, 1, 1, false, "bad") };
 
         let raw = refusing(&dir, two.at);
         assert_eq!(store.take(&node, &two), Taken::Next);
         assert_eq!(store.take(&node, &three), Taken::Next);
+        assert!(turn_open(), "its start is taken");
         store.write(&node, two.clone()).await;
         failed_writes(&store, 1).await;
         assert_eq!(outbox.connection(&node), None, "told to send again");
+        assert!(!turn_open(), "a start to be sent again opens nothing until it is");
         raw.execute_batch("DROP TRIGGER refused").unwrap();
         drop(raw);
         let raw = refusing(&dir, bad.at);
@@ -18079,6 +18228,7 @@ mod tests {
         outbox.put(&node, 2, line);
         assert_eq!(store.take(&node, &two), Taken::Next);
         assert_eq!(store.take(&node, &three), Taken::Next);
+        assert!(turn_open(), "taken again");
         assert_eq!(store.take(&elsewhere, &bad), Taken::Next);
         store.write(&node, three.clone()).await;
         store.write(&elsewhere, bad.clone()).await;
@@ -18086,12 +18236,14 @@ mod tests {
         assert_eq!(outbox.connection(&elsewhere), None, "its piece was lost");
         assert_eq!(outbox.connection(&node), Some(2), "nothing more of this one's was");
         assert_eq!(store.take(&node, &two), Taken::Repeat { have: 1 }, "on its way: not taken twice");
+        assert!(turn_open(), "nor is its start let go of with the other's piece");
         assert_eq!(store.take(&elsewhere, &bad), Taken::Next, "to be sent again");
 
         store.write(&node, two).await;
         store.write(&node, three).await;
         store.flush().await;
-        assert_eq!(store.view(&thread).unwrap().last_seq, 3);
+        let view = store.view(&thread).unwrap();
+        assert_eq!((view.last_seq, view.started_seq, view.turn_open), (3, 3, true));
         assert_eq!(store.take(&node, &text(&thread, 4, 4, false, "four")), Taken::Next, "no gap where nothing is missing");
         drop(raw);
         let _ = std::fs::remove_dir_all(&dir);
@@ -18158,23 +18310,33 @@ mod tests {
         hand(&store, &node, vec![text(&thread, 1, 1, false, "one")]).await;
         store.flush().await;
 
-        let (two, three, end) = (text(&thread, 2, 2, false, "two"), text(&thread, 3, 3, false, "three"), mark(&thread, 4, ended()));
+        // The third begins a turn.
+        let three = EntryFrame { turn: Some(started()), ..text(&thread, 3, 3, false, "three") };
+        let (two, end) = (text(&thread, 2, 2, false, "two"), mark(&thread, 4, ended()));
+        let turn_open = || store.turn_view(&thread).unwrap().turn_open;
         assert_eq!(store.take(&node, &two), Taken::Next);
         assert_eq!(store.take(&node, &three), Taken::Next);
+        assert!(turn_open(), "its start is taken");
         store.write(&node, three.clone()).await;
         store.flush().await;
         assert_eq!(store.view(&thread).unwrap().last_seq, 1, "never past the one still to come");
         assert_eq!(outbox.connection(&node), None, "told to send again");
+        assert!(!turn_open(), "the start left out opens nothing until it is taken again");
         store.write(&node, two.clone()).await;
         store.flush().await;
         assert_eq!(store.view(&thread).unwrap().last_seq, 2);
+        assert!(!turn_open(), "nor once the piece before it is written");
+        assert!(marks.try_recv().is_err(), "nor is the runner told of it");
 
         // Sent again from there: no gap, and nothing stands in the way.
         assert_eq!(store.take(&node, &two), Taken::Repeat { have: 2 });
-        hand(&store, &node, vec![three, end]).await;
+        hand(&store, &node, vec![three]).await;
+        assert!(turn_open(), "taken again, it does");
+        hand(&store, &node, vec![end]).await;
         store.flush().await;
         let view = store.view(&thread).unwrap();
-        assert_eq!((view.last_seq, view.last_line.as_str(), view.ended_seq), (4, "three", 4));
+        assert_eq!((view.last_seq, view.last_line.as_str(), view.started_seq, view.ended_seq, view.turn_open), (4, "three", 3, 4, false));
+        assert!(matches!(marks.try_recv(), Ok(Msg::Mark { seq: 3, mark: TurnMark::Started { .. }, .. })));
         assert!(matches!(marks.try_recv(), Ok(Msg::Mark { seq: 4, .. })));
         assert_eq!(store.tally().failed_writes, 0);
         let _ = std::fs::remove_dir_all(&dir);

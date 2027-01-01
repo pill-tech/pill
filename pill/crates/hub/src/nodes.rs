@@ -5830,19 +5830,28 @@ impl Inner {
     /// ([`crate::transcripts::ThreadView::told_seq`],
     /// [`crate::transcripts::ThreadView::cut_seq`]): nothing is reported of
     /// those. Called as the end is taken, with its thread as it stands
-    /// (`view`): it never waits, and asks nothing of the transcripts, which
-    /// are held meanwhile.
-    fn report_failed_lease_early(&self, node: &NodeId, piece: &pill_proto::wire::EntryFrame, view: &crate::transcripts::ThreadView) {
-        use pill_proto::wire::{TurnEnd, TurnMark, TurnOutcome};
-        let Some(TurnMark::Ended { outcome: TurnOutcome::Failed, how, error: Some(error), grant: Some(grant), .. }) = &piece.turn else { return };
-        if matches!(how, Some(TurnEnd::Cut | TurnEnd::Stopped)) || !pill_proto::wire::is_leased_account(&grant.account) {
-            return;
-        }
+    /// (`view`) and what the end says read before ([`Self::failed_lease`]):
+    /// it never waits, and asks nothing of the transcripts, which are held
+    /// meanwhile.
+    fn report_failed_lease_early(&self, node: &NodeId, piece: &pill_proto::wire::EntryFrame, failed: &FailedLease<'_>, view: &crate::transcripts::ThreadView) {
         let Some(grants) = self.grants.get() else { return };
         if piece.seq <= view.told_seq || (view.cut_seq != 0 && piece.seq > view.cut_seq) {
             return;
         }
-        grants.report_bound_failure_early(piece.thread.as_str(), node, grant, error, self.clock.now());
+        grants.report_bound_failure_early(piece.thread.as_str(), node, failed.grant, failed.error, failed.outcome, self.clock.now());
+    }
+
+    /// What a turn's end says of the leased account it failed on, for
+    /// [`Self::report_failed_lease_early`]: none where that has nothing to
+    /// tell, whatever the thread. Read before the end is taken: a long error
+    /// takes long to read, and every thread is held up as one is taken.
+    fn failed_lease<'a>(&self, piece: &'a pill_proto::wire::EntryFrame) -> Option<FailedLease<'a>> {
+        use pill_proto::wire::{TurnEnd, TurnMark, TurnOutcome};
+        let Some(TurnMark::Ended { outcome: TurnOutcome::Failed, how, error: Some(error), grant: Some(grant), .. }) = &piece.turn else { return None };
+        if matches!(how, Some(TurnEnd::Cut | TurnEnd::Stopped)) || !pill_proto::wire::is_leased_account(&grant.account) || !self.grants.get()?.leases_antigravity() {
+            return None;
+        }
+        Some(FailedLease { grant, error, outcome: crate::grant_broker::outcome_of(error)? })
     }
 
     /// A thread's turn fails on an account its person must verify, with the
@@ -6005,10 +6014,20 @@ impl Inner {
                 let piece = Arc::new(piece);
                 let by_link = self.outbox.is_sandbox_link(node);
                 // Waited for before anything is judged of the piece, so it
-                // is handed to the writer as it is taken.
+                // is handed to the writer as it is taken. What its being
+                // taken does at once waits for that room too, then: with as
+                // many pieces waiting to be written as may, a turn's end
+                // neither shows in its thread's `turn_view` nor lets go of
+                // the machines it drove (`remote_cua_turn_marked`), and a
+                // failed lease is not yet told of, until the writer has
+                // written some. Behind that alone: never this piece's own
+                // write, nor the runner.
                 let room = self.transcripts.room().await;
                 let may_claim = !by_link && self.may_claim(node, &piece.thread).await;
                 let taken = {
+                    // Before the piece is taken, and so every thread held;
+                    // told as it is, ahead of its write and the runner.
+                    let failed = self.failed_lease(&piece);
                     // Read on a line a newer one took the place of since (it
                     // waited above, say): let go, as the newer line says it
                     // again from what its welcome said the hub has. Taken
@@ -6021,7 +6040,11 @@ impl Inner {
                     if conn.is_some_and(|conn| self.outbox.connection(node).is_some_and(|now| now != conn)) {
                         return None;
                     }
-                    self.transcripts.take_claiming(node, &piece, by_link, may_claim, room, self.clock.now(), |view| self.report_failed_lease_early(node, &piece, view))
+                    self.transcripts.take_claiming(node, &piece, by_link, may_claim, room, self.clock.now(), |view| {
+                        if let Some(failed) = &failed {
+                            self.report_failed_lease_early(node, &piece, failed, view);
+                        }
+                    })
                 };
                 match taken {
                     Taken::Next => {
@@ -6944,6 +6967,14 @@ fn forget_missing_catalog(sent: &Mutex<Catalogs>, applied: &pill_proto::wire::Ap
 /// (`Rejected::IdReused`), so the node's state would stay stale.
 fn report_id(what: &str, node: &NodeId, n: u64, nonce: &str) -> String {
     format!("{what}:{node}:{n}:{nonce}")
+}
+
+/// A turn's end that failed on a leased account, and what its error says of
+/// that account ([`Inner::failed_lease`]).
+struct FailedLease<'a> {
+    grant: &'a pill_proto::wire::TurnGrant,
+    error: &'a str,
+    outcome: crate::grant_broker::Outcome,
 }
 
 /// The leased grant a turn's end says it ran on, where it says one: what a
@@ -9627,6 +9658,71 @@ mod silent_cut_tests {
         assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(feedback_told(&router).len(), 1, "a repeat is not told");
+        world.end().await;
+    }
+
+    /// What a failed turn's error says of its leased account is read before
+    /// its end is taken: however long that takes, no thread is held up by it.
+    /// Its lease is let go all the same by the time the end is taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failed_leases_error_is_read_with_no_thread_held_up() {
+        use crate::grants::tests::{bound, granted_on_lease, leased_answer, spoiled_out, turn, Router, HOUR};
+        use crate::Clock as _;
+        let world = World::start("early-lease-long-error").await;
+        let (node, inner, now) = (world.node.clone(), world.nodes.inner.clone(), world.clock.now());
+        // An error that takes long to read: a wait named over and over, and
+        // never said.
+        let mut error = format!("429 Too Many Requests: {}", "retry after ".repeat(1_000));
+        let takes = loop {
+            let began = Instant::now();
+            assert!(crate::grant_broker::outcome_of(&error).is_some(), "a limit");
+            let took = began.elapsed();
+            if took >= Duration::from_millis(300) {
+                break took;
+            }
+            if error.len() > 2 << 20 {
+                // However long, it is read at once: nothing could be held up.
+                return world.end().await;
+            }
+            error = error.repeat(2);
+        };
+        let ok = || (200, serde_json::json!({ "ok": true }));
+        let router = Router::start(vec![leased_answer("ag-1", "ya29.one", now + HOUR), ok(), ok(), ok()]).await;
+        let grants = Arc::new(router.grants(None, None));
+        world.nodes.set_grants(grants.clone());
+        let grant = bound("ag-1", "ya29.one");
+        granted_on_lease(&grants, &node, turn("thr_01JD0000000000000000000030", "m1"), now).await;
+        // The longest any thread is waited for as an end is taken. Looked at
+        // more than once: a busy machine may hold up the one that looks.
+        let mut longest = Duration::MAX;
+        for n in 0..3 {
+            let end = failed_end(&format!("thr_01JD000000000000000000003{n}"), 1, Some(pill_proto::wire::TurnEnd::Failed), &error, &grant);
+            let over = Arc::new(AtomicBool::new(false));
+            let (began, looking) = std::sync::mpsc::channel();
+            let looks = {
+                let (inner, over) = (inner.clone(), over.clone());
+                std::thread::spawn(move || {
+                    let (any, mut longest) = (pill_proto::IdGen::new().id(1), Duration::ZERO);
+                    began.send(()).unwrap();
+                    while !over.load(Ordering::SeqCst) {
+                        let asked = Instant::now();
+                        inner.transcripts.last_said(&any);
+                        longest = longest.max(asked.elapsed());
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                    longest
+                })
+            };
+            looking.recv().unwrap();
+            assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), None, end, false, false).await, None);
+            assert_eq!(spoiled_out(&grants, &node).map(|(_, _, spoiled)| spoiled), Some(true), "told as its end was taken");
+            over.store(true, Ordering::SeqCst);
+            longest = longest.min(looks.join().unwrap());
+            if longest < takes / 4 {
+                break;
+            }
+        }
+        assert!(longest < takes / 4, "held up for {longest:?}, where its error takes {takes:?} to read");
         world.end().await;
     }
 
@@ -12526,6 +12622,29 @@ mod silent_cut_tests {
         assert_eq!(noted(&thread), 240_000, "the most seen");
         comes(&behind, 1, t0).await;
         assert_eq!((noted(&behind), noted(&thread)), (0, 240_000), "each its own");
+        world.end().await;
+    }
+
+    /// How far ahead its node's clock is is noted of a piece before the
+    /// writer is handed it, so whoever reads it written knows: looked at as
+    /// it is handed in, where once it is taken may be too late.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn how_far_ahead_a_nodes_clock_is_is_noted_before_the_writer_has_the_piece() {
+        let world = World::start("noted-before").await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        inner.transcripts.on_hand_in({
+            let handed = handed.clone();
+            Arc::new(move |piece, ahead| handed.lock().unwrap().push((piece.seq, ahead)))
+        });
+        let t0 = world.clock.now();
+        for (seq, ahead) in [(1, 180_000), (2, 60_000), (3, 240_000)] {
+            let NodeFrame::Entry(piece) = ahead_of(&thread) else { unreachable!() };
+            let frame = NodeFrame::Entry(pill_proto::wire::EntryFrame { seq, at: t0 + ahead, block: seq, ..piece });
+            assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), None, frame, false, false).await, None);
+        }
+        assert_eq!(*handed.lock().unwrap(), [(1, 180_000), (2, 180_000), (3, 240_000)], "the most seen, that piece's own with it");
         world.end().await;
     }
 

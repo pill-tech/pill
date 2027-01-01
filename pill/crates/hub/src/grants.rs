@@ -1907,7 +1907,8 @@ impl Grants {
     }
 
     /// A turn's end just read off `node`'s wire says it failed with `error`
-    /// on the leased `grant`: its broker is told at once, before the end is
+    /// on the leased `grant`, read by its caller as `outcome`
+    /// ([`crate::grant_broker::outcome_of`]): its broker is told at once, before the end is
     /// written or the runner hears of it (which, behind a busy runner, took
     /// up to a minute, the spent account leased to other turns meanwhile).
     /// The node's lease is let go where it is still that very account and
@@ -1918,17 +1919,21 @@ impl Grants {
     /// node may have been handed that token again since); one the broker
     /// never took, every try over, is told anew.
     ///
+    /// Called with every thread's transcript held
+    /// ([`crate::transcripts::Transcripts::take_claiming`]), so `error` is
+    /// never read here for what it means: that may take most of a second of
+    /// a long one.
+    ///
     /// Only what is not the turn's own: its tries on other accounts, what
     /// its thread was handed and whether it was reported stay the runner's
     /// ([`Grants::report_failed_turn_with`]), which takes the report up and
     /// sends no other. A request Google refused (`invalid_argument`) is the
     /// runner's alone, as is a grant the hub does not know.
-    pub fn report_bound_failure_early(&self, thread: &str, node: &NodeId, grant: &TurnGrant, error: &str, now: Millis) -> bool {
+    pub fn report_bound_failure_early(&self, thread: &str, node: &NodeId, grant: &TurnGrant, error: &str, outcome: crate::grant_broker::Outcome, now: Millis) -> bool {
         self.note_turn_grant(node, grant);
         if !self.leases_antigravity() || !pill_proto::wire::is_leased_account(&grant.account) {
             return false;
         }
-        let Some(outcome) = crate::grant_broker::outcome_of(error) else { return false };
         let Some(entry) = self.lookup_bound(Some(node), grant, now) else { return false };
         let Some(broker) = self.broker_for(&entry.source) else { return false };
         let key = (thread.to_owned(), grant.token_digest.clone(), FeedbackKind::of(&outcome));
@@ -7297,6 +7302,13 @@ pub(crate) mod tests {
     /// A quota error of Account A's, as the incident's (`9120s`).
     const LIMIT_A: &str = "429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 2h32m0s.";
 
+    /// A failed turn's end as its node's reader takes it: what its error says
+    /// is read first, and only one that says something of its account is told
+    /// ([`Grants::report_bound_failure_early`]).
+    fn told_early(grants: &Grants, thread: &str, node: &NodeId, grant: &TurnGrant, error: &str, now: Millis) -> bool {
+        crate::grant_broker::outcome_of(error).is_some_and(|outcome| grants.report_bound_failure_early(thread, node, grant, error, outcome, now))
+    }
+
     pub(crate) fn bound(account: &str, token: &str) -> TurnGrant {
         TurnGrant { account: format!("{LEASED_ACCOUNT_PREFIX}{account}"), token_digest: TurnGrant::token_digest_of(token), auth_rejected: false }
     }
@@ -7526,7 +7538,7 @@ pub(crate) mod tests {
                 lock(&grants.leases).remove(THREAD);
                 let shared = bound("ag-1", "ya29.shared");
                 if early {
-                    assert!(grants.report_bound_failure_early(THREAD, &a, &shared, error, NOW + 1_000), "{what}");
+                    assert!(told_early(&grants, THREAD, &a, &shared, error, NOW + 1_000), "{what}");
                     assert_eq!(spoiled_out(&grants, &a).map(|(_, _, spoiled)| spoiled), Some(true), "{what}: at once");
                 }
                 let reported = grants.report_failed_turn_with(TurnFailure { message: Some("m1"), now: NOW + 2_000, grant: Some(&shared), ..untagged(THREAD, &a, "antigravity", error) }).expect("reported");
@@ -7559,7 +7571,7 @@ pub(crate) mod tests {
             let shared = bound("ag-1", "ya29.shared");
             assert_eq!(lock(&grants.lease_ledger).get(&(n.clone(), shared.token_digest.clone())).and_then(|entry| entry.model.clone()).as_deref(), Some(FLASH));
             if early {
-                assert!(grants.report_bound_failure_early(THREAD, &n, &shared, BANNER, NOW + 1_000));
+                assert!(told_early(&grants, THREAD, &n, &shared, BANNER, NOW + 1_000));
                 assert!(lock(&grants.leases).contains_key(THREAD), "its hand-out is the runner's to account for");
                 assert!(lock(&grants.bound_reported).is_empty() && lock(&grants.failed).is_empty());
             }
@@ -7588,7 +7600,7 @@ pub(crate) mod tests {
         grants.with_feedback_backoff(vec![Duration::from_millis(50)]);
         let n = node();
         let one = bound("ag-1", "ya29.one");
-        let early = |now| grants.report_bound_failure_early(THREAD, &n, &one, BANNER, now);
+        let early = |now| told_early(&grants, THREAD, &n, &one, BANNER, now);
         let waiting = || lock(&grants.early_reported).len();
         granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
         assert!(early(NOW));
@@ -7669,10 +7681,10 @@ pub(crate) mod tests {
                     let n = node();
                     let one = bound("ag-1", "ya29.one");
                     granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
-                    assert!(grants.report_bound_failure_early(THREAD, &n, &one, first, NOW), "{what}");
+                    assert!(told_early(&grants, THREAD, &n, &one, first, NOW), "{what}");
                     early_comes_to(&grants, &one, kind(first), Delivery::Settled).await;
                     if early {
-                        assert!(grants.report_bound_failure_early(THREAD, &n, &one, then, NOW + 1_000), "{what}: told as its own");
+                        assert!(told_early(&grants, THREAD, &n, &one, then, NOW + 1_000), "{what}: told as its own");
                     }
                     let failure = TurnFailure { message: Some("m1"), now: NOW + 2_000, grant: Some(&one), ..untagged(THREAD, &n, "antigravity", then) };
                     let reported = grants.report_failed_turn_with(failure).expect("reported");
@@ -7795,7 +7807,7 @@ pub(crate) mod tests {
                 let (said, grants, n, one, runtime) = (said.clone(), &grants, &n, &one, runtime.clone());
                 calls.spawn(move || {
                     let _in = runtime.enter();
-                    said.send(grants.report_bound_failure_early(THREAD, n, one, BANNER, NOW)).unwrap();
+                    said.send(told_early(grants, THREAD, n, one, BANNER, NOW)).unwrap();
                 });
             }
             assert_eq!(told.recv_timeout(Duration::from_secs(30)), Ok(false), "one finds it told, the other yet to send");
@@ -7820,7 +7832,7 @@ pub(crate) mod tests {
             drop(done);
             lock(&grants.early_reported).insert((THREAD.to_owned(), one.token_digest.clone(), FeedbackKind::QuotaExhausted), EarlyReport { at: NOW, done_rx });
             if early {
-                assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW + 1_000), "told anew");
+                assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW + 1_000), "told anew");
             }
             let failure = TurnFailure { message: Some("m1"), now: NOW + 2_000, grant: Some(&one), ..untagged(THREAD, &n, "antigravity", BANNER) };
             grants.report_failed_turn_with(failure).expect("reported").done.await.unwrap();
@@ -7839,7 +7851,7 @@ pub(crate) mod tests {
         let n = node();
         let one = bound("ag-1", "ya29.one");
         granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
-        assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW));
+        assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW));
         assert_eq!(leased_of(&grants, &n).spoiled_at, Some(NOW));
         let late = NOW + 57_000;
         let failure = TurnFailure { message: Some("m1"), now: late, grant: Some(&one), ..untagged(THREAD, &n, "antigravity", BANNER) };
@@ -7872,7 +7884,7 @@ pub(crate) mod tests {
             let one = bound("ag-1", "ya29.one");
             let recent = || lock(&grants.recent_failed).get(&(LeaseSource::Env, "ag-1".to_owned())).copied();
             granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
-            assert!(grants.report_bound_failure_early(THREAD, &n, &one, error, NOW), "{error}");
+            assert!(told_early(&grants, THREAD, &n, &one, error, NOW), "{error}");
             early_comes_to(&grants, &one, kind, Delivery::Settled).await;
             assert_eq!(recent(), left_out.then(|| left_out_from(NOW)), "{error}");
 
@@ -7884,7 +7896,7 @@ pub(crate) mod tests {
             granted_on_lease(&grants, &n, turn(THREAD, "m1"), later).await;
             assert_eq!(spoiled_out(&grants, &n), Some(("ag-1".to_owned(), "ya29.one".to_owned(), false)), "{error}: leased anew");
 
-            assert!(!grants.report_bound_failure_early(THREAD, &n, &one, error, later + 1_000), "{error}: told already");
+            assert!(!told_early(&grants, THREAD, &n, &one, error, later + 1_000), "{error}: told already");
             assert_eq!(leased_of(&grants, &n).spoiled_at, Some(later + 1_000), "{error}: let go afresh");
             assert_eq!(recent(), left_out.then(|| left_out_from(later + 1_000)), "{error}: left out afresh");
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -7908,7 +7920,7 @@ pub(crate) mod tests {
             let n = node();
             let one = bound("ag-1", "ya29.one");
             granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
-            assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW), "{state:?}");
+            assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW), "{state:?}");
             told_at_least(&router, 1).await;
             early_comes_to(&grants, &one, FeedbackKind::QuotaExhausted, state).await;
 
@@ -7918,7 +7930,7 @@ pub(crate) mod tests {
             granted_on_lease(&grants, &n, turn(THREAD, "m1"), later).await;
             assert_eq!(spoiled_out(&grants, &n), Some(("ag-1".to_owned(), "ya29.one".to_owned(), false)), "{state:?}: leased anew");
 
-            assert!(!grants.report_bound_failure_early(THREAD, &n, &one, BANNER, later + 1_000), "{state:?}: told already");
+            assert!(!told_early(&grants, THREAD, &n, &one, BANNER, later + 1_000), "{state:?}: told already");
             assert_eq!(early_state(&grants, &one, FeedbackKind::QuotaExhausted), Some(state), "still so");
             assert_eq!(leased_of(&grants, &n).spoiled_at, Some(later + 1_000), "{state:?}: let go afresh");
             assert_eq!(lock(&grants.recent_failed).get(&(LeaseSource::Env, "ag-1".to_owned())), Some(&left_out_from(later + 1_000)), "{state:?}: left out afresh");
@@ -7944,12 +7956,12 @@ pub(crate) mod tests {
         let leases = || (spoiled_out(&grants, &holder), spoiled_out(&grants, &n));
         let held = (Some(("ag-1".to_owned(), "ya29.one".to_owned(), false)), Some(("ag-2".to_owned(), "ya29.two".to_owned(), false)));
         assert_eq!(leases(), held);
-        assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW));
+        assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW));
         early_comes_to(&grants, &one, FeedbackKind::QuotaExhausted, Delivery::Settled).await;
         assert_eq!(leases(), held, "told");
 
         lock(&grants.recent_failed).clear();
-        assert!(!grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW + 60_000), "told already");
+        assert!(!told_early(&grants, THREAD, &n, &one, BANNER, NOW + 60_000), "told already");
         assert_eq!(leases(), held, "met again");
         assert_eq!(lock(&grants.recent_failed).get(&(LeaseSource::Env, "ag-1".to_owned())), Some(&left_out_from(NOW + 60_000)));
         assert_eq!(feedback_told(&router).len(), 1, "once");
@@ -7968,7 +7980,7 @@ pub(crate) mod tests {
             let n = node();
             let one = bound("ag-1", "ya29.one");
             granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
-            assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW));
+            assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW));
             early_comes_to(&grants, &one, FeedbackKind::QuotaExhausted, Delivery::Exhausted).await;
             assert_eq!(feedback_told(&router).len(), 3, "every try");
             assert!(lock(&grants.feedback.pending).is_empty());
@@ -7976,8 +7988,8 @@ pub(crate) mod tests {
             lock(&grants.recent_failed).clear();
             router.answer(vec![(200, json!({ "ok": true }))]);
             if early_again {
-                assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW + 1_000), "told anew");
-                assert!(!grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW + 1_000), "once");
+                assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW + 1_000), "told anew");
+                assert!(!told_early(&grants, THREAD, &n, &one, BANNER, NOW + 1_000), "once");
             }
             let failure = TurnFailure { message: Some("m1"), now: NOW + 2_000, grant: Some(&one), ..untagged(THREAD, &n, "antigravity", BANNER) };
             grants.report_failed_turn_with(failure).expect("reported").done.await.unwrap();
@@ -7999,7 +8011,7 @@ pub(crate) mod tests {
         let n = node();
         let one = bound("ag-1", "ya29.one");
         granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
-        assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, NOW));
+        assert!(told_early(&grants, THREAD, &n, &one, BANNER, NOW));
         early_comes_to(&grants, &one, FeedbackKind::QuotaExhausted, Delivery::Retrying).await;
         let failure = TurnFailure { message: Some("m1"), now: NOW + 1_000, grant: Some(&one), ..untagged(THREAD, &n, "antigravity", BANNER) };
         let reported = grants.report_failed_turn_with(failure).expect("reported");
@@ -8103,7 +8115,7 @@ pub(crate) mod tests {
             lock(&grants.early_reported).insert(key(k), EarlyReport { at: at(k), done_rx: done_rx.clone() });
         }
         let after = NOW + 10_000;
-        assert!(grants.report_bound_failure_early(THREAD, &n, &one, BANNER, after));
+        assert!(told_early(&grants, THREAD, &n, &one, BANNER, after));
         {
             let early = lock(&grants.early_reported);
             assert_eq!(early.len(), LEDGER_MOST);
@@ -8112,7 +8124,7 @@ pub(crate) mod tests {
             assert_eq!(early.get(&(THREAD.to_owned(), one.token_digest.clone(), FeedbackKind::QuotaExhausted)).map(|report| report.at), Some(after), "the newest is kept");
         }
         // And the next oldest after it.
-        assert!(grants.report_bound_failure_early(OTHER, &n, &one, BANNER, after + 1));
+        assert!(told_early(&grants, OTHER, &n, &one, BANNER, after + 1));
         let early = lock(&grants.early_reported);
         assert_eq!(early.len(), LEDGER_MOST);
         assert!(!early.contains_key(&key(0)) && early.contains_key(&key(1)));
@@ -8376,7 +8388,7 @@ pub(crate) mod tests {
         ] {
             assert!(grants.report_failed_turn_with(other).is_none(), "{other:?}");
         }
-        assert!(!grants.report_bound_failure_early(THREAD, &n, &a, NOT_OFFERED, NOW));
+        assert!(!told_early(&grants, THREAD, &n, &a, NOT_OFFERED, NOW));
         assert_eq!(spoiled_out(&grants, &n), Some(("ag-a".to_owned(), "tok-a".to_owned(), false)));
         assert!(lock(&grants.failed).is_empty() && lock(&grants.recent_failed).is_empty() && lock(&grants.early_reported).is_empty());
         assert!(feedback_told(&router).is_empty());
