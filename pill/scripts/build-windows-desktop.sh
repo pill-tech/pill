@@ -135,7 +135,8 @@ bash "$work/list.sh" || fail "no list could be made of what the installer holds"
 # --manifest-path, for cargo: Tauri runs it in this folder, whose path the system
 # gives with every link in it followed, so a cd into the link would not do.
 bundle="$desktop/target/$target/release/bundle/nsis"
-rm -rf "$bundle"
+script="$desktop/target/$target/release/nsis/x64"
+rm -rf "$bundle" "$script"
 chinese=()
 [ "${PILL_I18N_CHINESE:-}" != 1 ] || chinese=(--config "$desktop/chinese/tauri.windows.json")
 (cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --no-binary-patching --config "$work/more.json" ${chinese[@]+"${chinese[@]}"} -- --locked --manifest-path "$src/pill/desktop/Cargo.toml")
@@ -144,11 +145,7 @@ setup="$bundle/Pill_${version}_x64-setup.exe"
 [ -f "$shell" ] || fail "Tauri made no Pill.exe"
 # Tauri's uninstaller empties what a link in the app's data leads to, so the
 # hooks keep it from its two RMDir /r (installer-hooks.nsh). They know of no other.
-script="$desktop/target/$target/release/nsis/x64"
-[ -f "$script/installer.nsi" ] || fail "Tauri left no installer.nsi in $script to look at"
-removes="$(grep -rhiE '^[[:space:]]*RMDir[[:space:]](.*[[:space:]])?/r([[:space:]]|$)' "$script" --include='*.ns[ih]' | tr -d '\r' | sed 's/^[[:space:]]*//' | LC_ALL=C sort || true)"
-[ "$removes" = 'RmDir /r "$APPDATA\${BUNDLEID}"
-RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' ] || fail "Tauri's installer.nsi removes other folders whole than installer-hooks.nsh keeps it from: ${removes:-none}"
+python3 -I "$here/check-nsis-removes.py" "$script" || fail "the uninstaller could remove what is not Pill's (above)"
 
 # --- What is in it. ---
 7z x -y -bd -o"$work/in" "$setup" >/dev/null || fail "7z cannot unpack ${setup##*/}"

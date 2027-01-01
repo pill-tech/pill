@@ -37,7 +37,10 @@ Pill takes itself for whole only when each file has the size its list says
      must hold those files byte for byte and nothing else, in the sizes its list
      says, with the offer of source naming this release, and every program in it
      signed: the uninstaller and NSIS's plugins, which are signed as the
-     installer is made, too. makensis goes on when signing the uninstaller fails;
+     installer is made, too. makensis goes on when signing the uninstaller fails.
+     And the script Tauri made the NSIS one from is held to what the Linux build's
+     is: it removes no folder whole but the two our hooks keep it from
+     (check-nsis-removes.py);
   6. install.ps1 is signed;
   7. with --defender-scan, Microsoft Defender finds nothing in any of it;
   8. pill-v<ver>-windows-x86_64.sums has the SHA-256 of each file as it was
@@ -50,9 +53,11 @@ anything else leaves nothing in it. Every signature is one signer's, and but for
 test's that is PILL_WIN_SIGN_PUBLISHER, which must be set.
 
 Needs bash and GNU tar (Git for Windows has both), 7z, the Tauri CLI
-(cargo tauri) that release.yml pins, and what sign-windows-file.py needs;
-msiexec unpacks the .msi, or msiextract where there is none. The checkout's text
-must be as in Git (core.autocrlf false).
+(cargo tauri) of the version build-release.sh pins, and what sign-windows-file.py
+needs; msiexec unpacks the .msi, or msiextract where there is none. Another Tauri
+CLI is refused before anything is signed: its installers would not be the ones
+that were built and looked at. The checkout's text must be as in Git
+(core.autocrlf false).
 
   PILL_I18N_CHINESE                               1: the installer (NSIS) speaks Chinese too, as
                                                   build-windows-desktop.sh's does; else English alone
@@ -195,6 +200,14 @@ def msi_version(version):
     return ".".join(numbers)
 
 
+def tauri_pin():
+    """The Tauri CLI the build has, as build-release.sh says."""
+    said = re.findall(r"^TAURI_CLI_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\s*$", read(plain(os.path.join(HERE, "build-release.sh"), "build-release.sh")).decode("utf-8", "replace"), re.MULTILINE)
+    if len(said) != 1:
+        raise Refused("build-release.sh does not say, once, which Tauri CLI it builds with (TAURI_CLI_VERSION)")
+    return said[0]
+
+
 def feed(path, version):
     """Where the build's app looks for its updates, as the build's own sums say."""
     lines = read(plain(path, "sums of the build (--unsigned-sums)")).decode("utf-8", "replace").splitlines()
@@ -285,6 +298,19 @@ class Release:
             if os.path.islink(at) or not os.path.isfile(at) or sha256(at) != self.made[name]:
                 wrong.append(f"a {name} that has changed since it was checked")
         self.wrong(wrong, "what was made")
+
+    def tauri(self):
+        """The Tauri CLI here is the build's own version."""
+        pin = tauri_pin()
+        code, said = signer.run([self.cargo(), "tauri", "--version"], env=signer.without_secrets(), quiet=True, limit=300)
+        here = re.findall(r"^tauri-cli (\S+)\s*$", said, re.MULTILINE)
+        if code != 0 or len(here) != 1:
+            raise Refused(f"no Tauri CLI answers here (cargo tauri --version, exit {code}): install {pin}, which the build has (cargo install tauri-cli --version ={pin} --locked)")
+        if here[0] != pin:
+            raise Refused(f"the Tauri CLI here is {here[0]}, not {pin}, which the build has (cargo install tauri-cli --version ={pin} --locked)")
+
+    def cargo(self):
+        return signer.tool("PILL_WIN_CARGO", "cargo")
 
     # --- 1 and 2: what came. ---
 
@@ -476,9 +502,14 @@ class Release:
         chinese = ["--config", os.path.join(desktop, "chinese", "tauri.windows.json")] if nsis and os.environ.get("PILL_I18N_CHINESE") == "1" else []
         # --no-binary-patching: as in build-windows-desktop.sh. `bundle` compiles nothing.
         self.run(
-            [signer.tool("PILL_WIN_CARGO", "cargo"), "tauri", "bundle", "--ci", "--target", TARGET, "--bundles", kind, "--no-binary-patching", "--config", more_file, *chinese],
+            [self.cargo(), "tauri", "bundle", "--ci", "--target", TARGET, "--bundles", kind, "--no-binary-patching", "--config", more_file, *chinese],
             f"Tauri made no {name}", env=env, cwd=desktop, limit=3600,
         )
+        if nsis:
+            self.run(
+                [sys.executable, "-I", os.path.join(HERE, "check-nsis-removes.py"), os.path.join(release, "nsis", "x64")],
+                "the uninstaller could remove what is not Pill's (above)",
+            )
         folder = os.path.join(release, "bundle", kind)
         made = sorted(f for f in os.listdir(folder) if f.lower().endswith(name[-4:])) if os.path.isdir(folder) else []
         if len(made) != 1 or not made[0].startswith(f"Pill_{self.version}_x64"):
@@ -646,6 +677,7 @@ class Release:
         )
 
     def make(self):
+        self.tauri()
         self.take()
         self.sign_programs()
         self.pack()

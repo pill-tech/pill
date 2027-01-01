@@ -331,6 +331,7 @@ export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
   "pill/packaging/WRITTEN_OFFER.txt",
   "pill/scripts/check-windows-crt.py",
   "pill/scripts/windows-files-list.py",
+  "pill/scripts/check-nsis-removes.py",
   "pill/scripts/tests/fake-pe.py",
 ]);
 /** The test of CI's sharded offline tests, and what it reads that is no script of its own name: the splitter and ci.yml's jobs around it. */

@@ -34,7 +34,7 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f id kept
+  local hooks n old links f id kept deep share at
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
@@ -44,16 +44,47 @@ hooks_tests() {
     n="$tmp/nsis"
     mkdir -p "$n/windows" "$n/resources"
     cp "$hooks" "$n/windows/"; echo '{}' >"$n/resources/pill-files.json"
-    # The folder to remove is $PILL_REMOVE.
+    # What a program said, in said.txt: the line above its list, then the list.
+    cat >"$n/said.nsh" <<'NSI'
+!macro SAID UN AT
+Function ${UN}said
+  FindWindow $R2 "#32770" "" $HWNDPARENT
+  GetDlgItem $R3 $R2 1006
+  GetDlgItem $R4 $R2 1016
+  FileOpen $R5 "${AT}\said.txt" w
+  System::Call 'user32::GetWindowTextW(p R3, w .R6, i ${NSIS_MAX_STRLEN})'
+  FileWriteUTF16LE /BOM $R5 "$R6$\r$\n"
+  SendMessage $R4 ${LVM_GETITEMCOUNT} 0 0 $R7
+  System::Call '*(&w${NSIS_MAX_STRLEN})p .R8'
+  StrCpy $R9 0
+  ${While} $R9 < $R7
+    ; LVM_GETITEMTEXTW and its LVITEMW: its text and how long it may be are what is read here.
+    System::Call '*(i 0, i 0, i 0, i 0, i 0, p R8, i ${NSIS_MAX_STRLEN}, i 0, p 0, i 0, i 0, i 0, p 0, p 0, i 0)p .R6'
+    System::Call 'user32::SendMessageW(p R4, i 0x1073, p R9, p R6)'
+    System::Free $R6
+    System::Call '*$R8(&w${NSIS_MAX_STRLEN} .R6)'
+    FileWriteUTF16LE $R5 "$R6$\r$\n"
+    IntOp $R9 $R9 + 1
+  ${EndWhile}
+  System::Free $R8
+  FileClose $R5
+FunctionEnd
+!macroend
+NSI
+    # The folder to remove is $PILL_REMOVE. With no /S it shows its window, and writes down what it said.
     cat >"$n/remove.nsi" <<'NSI'
 Unicode true
 !include MUI2.nsh
 !include FileFunc.nsh
 !include "windows\installer-hooks.nsh"
+!include said.nsh
 Name remove
 OutFile remove.exe
 RequestExecutionLevel user
-SilentInstall silent
+AutoCloseWindow true
+Page instfiles
+!insertmacro SAID "" "$EXEDIR"
+!insertmacro PILL_REMOVE_FOLDER_FUNCTION ""
 Section
   StrCpy $INSTDIR $EXEDIR
   SetOutPath $INSTDIR
@@ -62,13 +93,31 @@ Section
   ReadEnvStr $R0 PILL_REMOVE
   StrCpy $0 zero
   StrCpy $4 four
+  StrCpy $5 five
   Push below
-  !insertmacro PILL_REMOVE_FOLDER "$R0"
+  Push $R0
+  Call PillRemoveFolder
   Pop $R1
   ; What was in the registers and on the stack is there after.
-  ${If} "$0 $4 $R1" != "zero four below"
+  ${If} "$0 $4 $5 $R1" != "zero four five below"
     SetErrorLevel 3
   ${EndIf}
+  ${IfNot} ${Silent}
+    Call said
+  ${EndIf}
+SectionEnd
+NSI
+    # Gives a file or folder any name at all.
+    cat >"$n/rename.nsi" <<'NSI'
+Unicode true
+Name rename
+OutFile rename.exe
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  ReadEnvStr $0 PILL_FROM
+  ReadEnvStr $1 PILL_TO
+  System::Call 'kernel32::MoveFileW(w r0, w r1)'
 SectionEnd
 NSI
     # An uninstaller that does what Tauri's does (its tauri-bundler's
@@ -79,6 +128,7 @@ Unicode true
 !include MUI2.nsh
 !include FileFunc.nsh
 !include "windows\installer-hooks.nsh"
+!include said.nsh
 !define BUNDLEID "${ID}"
 !define MANUKEY "Software\${ID}"
 !define MANUPRODUCTKEY "${MANUKEY}\Pill"
@@ -86,7 +136,8 @@ Name uninstall
 OutFile uninstall-setup.exe
 RequestExecutionLevel user
 SilentInstall silent
-SilentUnInstall silent
+UninstPage instfiles
+!insertmacro SAID un. "$INSTDIR\.."
 Var UpdateMode
 Var ${BOX}
 Section
@@ -125,9 +176,13 @@ Section Uninstall
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}
   !insertmacro NSIS_HOOK_POSTUNINSTALL
+  ${IfNot} ${Silent}
+    Call un.said
+  ${EndIf}
+  SetAutoClose true
 SectionEnd
 NSI
-    if (cd "$n" && makensis -V2 remove.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
+    if (cd "$n" && makensis -V2 remove.nsi && makensis -V2 rename.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
     # Of this test alone: on Windows it is among the person's own apps' data.
     id="dev.pill.hooks-test.$$"
     if (cd "$n" && makensis -V2 -DID="$id" -DBOX=DeleteAppDataCheckboxState uninstall.nsi) >"$tmp/out" 2>&1; then ok "  ... and in an uninstaller as Tauri's"; else bad "makensis, an uninstaller as Tauri's: $(cat "$tmp/out")"; fi
@@ -145,7 +200,16 @@ NSI
         win() { printf 'Z:%s' "$1" | tr / '\\'; }
         run() { timeout 120 wine "$@" >/dev/null 2>&1; }
       fi
-      remove() { (cd "$n" && PILL_REMOVE="$(win "$1")" run ./remove.exe); }
+      remove() { (cd "$n" && PILL_REMOVE="$(win "$1")" run ./remove.exe /S); }
+      # The same with its window shown: what it said is in $tmp/said, as Windows names folders.
+      remove_saying() { rm -f "$n/said.txt"; (cd "$n" && PILL_REMOVE="$(win "$1")" run ./remove.exe) && read_said; }
+      read_said() {
+        [ ! -f "$n/said.txt" ] || iconv -f UTF-16 -t UTF-8 "$n/said.txt" | tr -d '\r' >"$tmp/said"
+      }
+      listed() { # name how-many-times grep-option text
+        local got; got="$(sed 1d "$tmp/said" | grep -c "$3" -- "$4")"
+        if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: $got of '$4' in: $(cat "$tmp/said")"; fi
+      }
       # Windows' own links, which Wine makes from 10 or so on: a Unix one is no
       # link to it (a file's reads as the file it leads to).
       link() { run cmd /d /c mklink "$@"; }
@@ -174,11 +238,55 @@ NSI
       fi
       holds "a folder that is not there" remove "$n/app/none"
 
+      # Names Windows' usual rules for a path refuse, or take for another's.
+      old="$n/app/.names.pill-old" deep="$n/app/.names.pill-old/long"
+      for f in 1 2 3 4 5 6; do deep="$deep/$(printf "$f%.0s" $(seq 60))"; done
+      mkdir -p "$deep" "$old/pair"; echo x >"$deep/file"
+      # By cmd.exe and the whole path as it is, which makes each by the name it is given.
+      as_is() { printf '\\\\?\\%s' "$(win "$1")"; }
+      if [ "$windows" = 1 ]; then run cmd /d /c "echo x>$(as_is "$old/nul")"; else echo x >"$old/nul"; fi
+      holds "a folder with a path of over 260 characters, and a file named nul" test "${#deep}" -gt 360 -a -n "$(find "$old" -maxdepth 1 -name 'nul*')"
+      if [ "$links" = 1 ]; then
+        mkdir "$old/pair/X"; echo x >"$old/pair/X/file"
+        link /J "$(win "$old/pair/Y")" "$(win "$n/kept")"
+        (cd "$n" && PILL_FROM="$(as_is "$old/pair/Y")" PILL_TO="$(as_is "$old/pair/X") " run ./rename.exe)
+        holds "  ... and a folder X beside a link whose name is X and a space" test "$(find "$old/pair" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 2
+      fi
+      holds "  ... is removed" remove "$old"
+      holds "  ... with all in it" test ! -e "$old"
+      [ "$links" = 0 ] || holds "  ... and nothing the link led to" test -f "$n/kept/deep/file"
+      if [ "$windows" = 1 ]; then
+        # Another computer's folder, which a company may keep %APPDATA% in: this one's, by its share.
+        mkdir -p "$deep"; echo x >"$deep/file"
+        share="$(win "$old")"; share="\\\\localhost\\${share%%:*}\$${share#*:}"
+        if (cd "$n" && PILL_REMOVE="$share" run ./remove.exe /S) && [ -e "$old" ] && ! run cmd /d /c dir "$share"; then
+          skip "a folder on a share: this computer shares no disk"
+        else holds "a folder on a share is removed, with all in it" test ! -e "$old"; fi
+        rm -rf "$old"
+      fi
+
+      # What it says as it goes.
+      mkdir -p "$old/a/b"; echo x | tee "$old/1" "$old/a/b/2" >/dev/null
+      holds "a folder is removed with the window shown" remove_saying "$old"
+      if [ -f "$n/said.txt" ]; then
+        at="$(win "$old")"
+        listed "  ... its list has it, once" 1 -xF "Remove folder: $at"
+        listed "  ... and none of the folders in it" 0 -F "$at\\a"
+        holds "  ... which the line above named in turn" test "$(head -n 1 "$tmp/said")" = "Remove folder: $at\\a\\b"
+        if [ "$links" = 1 ]; then
+          holds "a link is left alone with the window shown" remove_saying "$n/app/link"
+          listed "  ... and said to be one" 1 -xF "Skipped: $(win "$n/app/link") (link)"
+        fi
+      else
+        skip "what it says: it has no window here"
+      fi
+
       # The box for the app's data, in an uninstaller as Tauri's.
       if [ "$windows" = 1 ]; then unix() { cygpath -u "$1"; }; else unix() { winepath -u "$1" 2>/dev/null; }; fi
       install_it() { (cd "$n" && run ./uninstall-setup.exe); }
       # _?= has it run where it is, and not from a copy it does not wait for.
       uninstall_it() { (cd "$n" && run ./Pill/uninstall.exe /S "$@" "_?=$(win "$n/Pill")"); }
+      uninstall_saying() { rm -f "$n/said.txt"; (cd "$n" && run ./Pill/uninstall.exe "$@" "_?=$(win "$n/Pill")") && read_said; }
       holds "an app is installed" install_it
       roaming="$(unix "$(sed -n 1p "$n/places.txt" | tr -d '\r')")/$id" local_="$(unix "$(sed -n 2p "$n/places.txt" | tr -d '\r')")/$id"
       case "$roaming$local_" in /*"/$id"/*"/$id") ;; *) bad "where the app's data goes: '$roaming' and '$local_'"; roaming="" local_=""; return ;; esac
@@ -202,6 +310,15 @@ NSI
         holds "data that is itself a link" link /J "$(win "$roaming")" "$(win "$n/kept")"
         holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
         holds "  ... is not gone into" test -f "$kept"
+        # The uninstaller has words of its own, and its other folder is gone already.
+        mkdir -p "$local_/a"
+        holds "  ... and again, with the window shown" uninstall_saying /DELETEAPPDATA
+        if [ -f "$n/said.txt" ]; then
+          listed "  ... which says it is a link" 1 -xF "Skipped: $(sed -n 1p "$n/places.txt" | tr -d '\r')\\$id (link)"
+          listed "  ... and what it removed" 1 -xF "Remove folder: $(sed -n 2p "$n/places.txt" | tr -d '\r')\\$id"
+        else
+          skip "what the uninstaller says: it has no window here"
+        fi
         # By Windows' own call: Wine keeps a link under another name than its own.
         holds "  ... and is there still, to be taken away" run cmd /d /c rmdir "$(win "$roaming")"
       fi
@@ -219,11 +336,41 @@ if [ "$#" -gt 0 ]; then
   exit
 fi
 
+# --- What the script Tauri makes removes whole (check-nsis-removes.py). ---
+script="$tmp/script"
+two='    RmDir /r "$APPDATA\${BUNDLEID}"
+    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"'
+removes() { # name exit-code installer.nsi an-include
+  local got=0
+  rm -rf "$script"; mkdir -p "$script/pages/more"
+  printf '%s\n' "$3" >"$script/installer.nsi"; printf "${BOM:-}%s\n" "$4" >"$script/pages/more/x.nsh"
+  python3 -I "$here/check-nsis-removes.py" "$script" >"$tmp/out" 2>&1 || got=$?
+  if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: exit $got, not $2: $(cat "$tmp/out")"; fi
+}
+removes "a script that removes the two folders whole" 0 "$two" '; RMDir /r "$INSTDIR"
+RMDir "$INSTDIR\r" ; not /rare
+RMDir /REBOOTOK "$INSTDIR"'
+removes "  ... with Windows' line ends" 0 "$(printf '%s\n' "$two" | sed 's/$/\r/')" ''
+removes "  ... and another, in a file it includes" 1 "$two" 'RMDir /r "$INSTDIR"'
+says "  ... said" 'RMDir /r "$INSTDIR"; RmDir /r "$APPDATA'
+BOM='\357\273\277' removes "  ... on its first line, after a BOM" 1 "$two" 'RMDir /r "$INSTDIR"'
+removes "  ... its /r last" 1 "$two" 'rmdir "$INSTDIR" /R'
+removes "  ... or in quotes" 1 "$two" 'RMDir "/r" "$INSTDIR"'
+removes "  ... or on the next line" 1 "$two" 'RMDir \
+  /r "$INSTDIR"'
+removes "  ... one of the two again" 1 "$two" 'RmDir /r "$APPDATA\${BUNDLEID}"'
+removes "one alone" 1 'RmDir /r "$APPDATA\${BUNDLEID}"' ''
+removes "none" 1 '' ''
+says "  ... said" "keeps it from: none"
+rm "$script/installer.nsi"
+python3 -I "$here/check-nsis-removes.py" "$script" >"$tmp/out" 2>&1 && bad "no script at all" || ok "no script at all"
+says "  ... said" "Tauri left no installer.nsi in $script to look at"
+
 # A repository of its own: the script writes into desktop/.
 repo="$tmp/repo"
 target=x86_64-pc-windows-msvc
 mkdir -p "$repo/pill/scripts" "$repo/pill/desktop/windows" "$repo/pill/desktop/binaries" "$repo/pill/desktop/lib" "$repo/pill/packaging" "$tmp/bin/cua" "$tmp/bin/lib" "$tmp/app/assets" "$tmp/tools"
-cp "$here/build-windows-desktop.sh" "$here/check-windows-crt.py" "$here/windows-files-list.py" "$repo/pill/scripts/"
+cp "$here/build-windows-desktop.sh" "$here/check-windows-crt.py" "$here/check-nsis-removes.py" "$here/windows-files-list.py" "$repo/pill/scripts/"
 cp "$pill/desktop/tauri.windows.conf.json" "$repo/pill/desktop/"
 cp "$pill/desktop/windows/"*.nsh "$repo/pill/desktop/windows/"
 cp -R "$pill/desktop/chinese" "$repo/pill/desktop/chinese"
@@ -281,8 +428,8 @@ case " $* " in
 esac
 [ -n "${NO_HOOK:-}" ] || sh -c "$(jq -r .build.beforeBundleCommand "$FAKE/conf.json")"
 grep -q 'File "/oname=pill-files.part.json"' "$(jq -r .bundle.windows.nsis.installerHooks "$FAKE/conf.json")"
-mkdir -p "$rel/nsis/x64"
-printf '%s\n' '  RMDir "$INSTDIR"' '  RMDir /REBOOTOK "$INSTDIR\app"' '    RmDir /r "$APPDATA\${BUNDLEID}"' '    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' ${REMOVES:+"$REMOVES"} >"$rel/nsis/x64/installer.nsi"
+[ -n "${NO_SCRIPT:-}" ] || mkdir -p "$rel/nsis/x64"
+[ -n "${NO_SCRIPT:-}" ] || printf '%s\n' '  RMDir "$INSTDIR"' '  RMDir /REBOOTOK "$INSTDIR\app"' '    RmDir /r "$APPDATA\${BUNDLEID}"' '    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' ${REMOVES:+"$REMOVES"} >"$rel/nsis/x64/installer.nsi"
 cp resources/pill-files.json "$FAKE/held/pill-files.part.json"
 for f in binaries/*; do n="${f##*/}"; cp "$f" "$FAKE/held/${n%-x86_64-pc-windows-msvc.exe}.exe"; done
 while IFS=$'\t' read -r from to; do
@@ -308,7 +455,7 @@ build() { # name exit-code change
   local got=0
   rm -rf "$tmp/dist"
   FAKE="$tmp" FAKE_PE="$here/tests/fake-pe.py" CHANGE="${3:-}" PATH="$tmp/tools:$PATH" \
-    env -u PILL_READOBJ REMOVES="${REMOVES:-}" PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" PILL_SRC_LINK="${SRC_LINK:-}" \
+    env -u PILL_READOBJ REMOVES="${REMOVES:-}" NO_SCRIPT="${NO_SCRIPT:-}" PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" PILL_SRC_LINK="${SRC_LINK:-}" \
     bash "$repo/pill/scripts/build-windows-desktop.sh" 1.2.3 "$tmp/bin" "$tmp/app" "$tmp/dist" >"$tmp/out" 2>&1 || got=$?
   if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: exit $got, not $2: $(cat "$tmp/out")"; fi
   [ "$2" = 0 ] || holds "  ... nothing to publish" test ! -e "$tmp/dist/pill-desktop-v1.2.3-windows-x86_64.exe"
@@ -345,6 +492,11 @@ holds "  ... with all else as it was" test "$(jq -c '.bundle.windows.nsis | keys
 # What Tauri's uninstaller removes whole: the two folders the hooks keep it from.
 REMOVES='  RMDir /REBOOTOK /r "$INSTDIR"' build "an uninstaller that removes another folder whole" 1
 says "  ... said" 'removes other folders whole than installer-hooks.nsh keeps it from: RMDir /REBOOTOK /r "$INSTDIR"'
+says "  ... and why it matters" "the uninstaller could remove what is not Pill's (above)"
+# An earlier build's is there, and is not taken for this one's.
+holds "the script of the build before" test -f "$repo/pill/desktop/target/$target/release/nsis/x64/installer.nsi"
+NO_SCRIPT=1 build "a Tauri that leaves no installer.nsi" 1
+says "  ... said" "Tauri left no installer.nsi in $real/pill/desktop/target/$target/release/nsis/x64 to look at"
 # Where an installed app looks for its updates.
 holds "  ... the live site, when nothing says otherwise" grep -qx none "$tmp/base"
 BASE=https://example.com/feed build "a build that looks elsewhere for updates, not said to be a test" 1

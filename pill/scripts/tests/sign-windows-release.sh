@@ -162,6 +162,11 @@ SH2
 cat >"$tools/cargo" <<'SH2'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "$*" = "tauri --version" ]; then
+  [ -z "${NO_TAURI:-}" ] || { echo "error: no such command: \`tauri\`" >&2; exit 101; }
+  echo "tauri-cli ${TAURI_VERSION:-$TAURI_PIN}"
+  exit
+fi
 echo "$*" >>"$FAKE/cargo.args"; pwd >"$FAKE/cargo.pwd"; env >"$FAKE/cargo.env"
 [ "$1 $2" = "tauri bundle" ]
 kind="$(printf '%s\n' "$@" | sed -n '/^--bundles$/{n;p;}')"
@@ -190,6 +195,11 @@ while IFS=$'\t' read -r from to; do
 done < <(jq -r '.bundle.resources | to_entries[] | "\(.key)\t\(.value)"' "$conf")
 version="$(jq -r .version "$conf")"
 if [ "$kind" = nsis ]; then
+  # The script it makes the installer from, and a file that includes, deeper in.
+  mkdir -p "$rel/nsis/x64/pages"
+  printf '\357\273\277Unicode true\n%s\n%s\n' '    RmDir /r "$APPDATA\${BUNDLEID}"' '    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' >"$rel/nsis/x64/installer.nsi"
+  printf '\357\273\277%s\n' "${REMOVES:-  RMDir \"\$INSTDIR\"}" >"$rel/nsis/x64/pages/reinstall.nsh"
+  [ -z "${NO_SCRIPT:-}" ] || rm "$rel/nsis/x64/installer.nsi"
   hooks="$(jq -r .bundle.windows.nsis.installerHooks "$conf")"
   cp "$(dirname "$hooks")/../resources/pill-files.json" "$app/pill-files.part.json"
   mkdir "$app/\$PLUGINSDIR"
@@ -227,7 +237,8 @@ ls "$5" >"$FAKE/scanned"
 SH2
 chmod +x "$tools/"* "$fake/sign" "$fake/verify"
 
-export FAKE="$fake" FAKE_PE="$here/tests/fake-pe.py" PATH="$tools:$PATH" PILL_WIN_SIGN_RETRY_DELAY=0
+TAURI_PIN="$(sed -n 's/^TAURI_CLI_VERSION=//p' "$here/build-release.sh")"
+export TAURI_PIN FAKE="$fake" FAKE_PE="$here/tests/fake-pe.py" PATH="$tools:$PATH" PILL_WIN_SIGN_RETRY_DELAY=0
 test_signer=(PILL_WIN_SIGN_BACKEND=command PILL_WIN_SIGN_ALLOW_TEST_BACKEND=1 PILL_WIN_SIGN_COMMAND="$fake/sign" PILL_WIN_VERIFY_COMMAND="$fake/verify")
 
 valid() { "$fake/verify" "$1" | grep -q 'status=Valid timestamped=True'; }
@@ -468,7 +479,7 @@ fi
 if [ "$part" != files ]; then
 # --- A release. ---
 mkdir -p "$repo/pill/scripts" "$repo/pill/desktop/windows" "$repo/pill/desktop/target" "$repo/pill/desktop/resources" "$repo/pill/packaging" "$repo/pill/crates"
-cp "$here"/{sign-windows-release.py,sign-windows-file.py,sign-windows-file.ps1,check-windows-crt.py,windows-files-list.py,package.sh} "$repo/pill/scripts/"
+cp "$here"/{sign-windows-release.py,sign-windows-file.py,sign-windows-file.ps1,check-windows-crt.py,check-nsis-removes.py,windows-files-list.py,build-release.sh,package.sh} "$repo/pill/scripts/"
 cp "$pill/desktop/tauri.windows.conf.json" "$pill/desktop/Cargo.toml" "$repo/pill/desktop/"
 cp "$pill/desktop/windows/"*.nsh "$repo/pill/desktop/windows/"
 cp -R "$pill/desktop/chinese" "$repo/pill/desktop/"
@@ -647,6 +658,21 @@ says "  ... said" "the web app says it was built as '1.2.2+0123456789ab', not 1.
 built='' release "one of no version" 1 --
 built=1.2.3 release "one that names no commit" 0 -- --targets nsis
 
+# The Tauri CLI the installers are made with is the one the build had.
+holds "the Tauri CLI's pin is release.yml's too" test -n "$TAURI_PIN" -a "$(sed -n 's/^ *TAURI_CLI_VERSION: "\(.*\)"$/\1/p' "$pill/../.github/workflows/release.yml")" = "$TAURI_PIN"
+for other in 2.12.9 "$TAURI_PIN-rc.1" "${TAURI_PIN}1"; do
+  release "another Tauri CLI, $other" 1 TAURI_VERSION="$other" --
+  says "  ... said" "the Tauri CLI here is $other, not $TAURI_PIN, which the build has"
+  holds "  ... with nothing signed, or made" test ! -e "$fake/signed" -a ! -e "$fake/cargo.args"
+done
+release "  ... for the .msi too" 1 TAURI_VERSION=2.12.9 -- --targets msi
+release "no Tauri CLI" 1 NO_TAURI=1 --
+says "  ... said" "no Tauri CLI answers here (cargo tauri --version, exit 101): install $TAURI_PIN"
+cp -p "$repo/pill/scripts/build-release.sh" "$tmp/aside"; sed -i.bak '/^TAURI_CLI_VERSION=/d' "$repo/pill/scripts/build-release.sh"; rm "$repo/pill/scripts/build-release.sh.bak"
+release "a build that pins none" 1 --
+says "  ... said" "build-release.sh does not say, once, which Tauri CLI it builds with"
+mv "$tmp/aside" "$repo/pill/scripts/build-release.sh"
+
 # A caller's list of what is signed already is not this run's.
 release "a list of the caller's that is not there" 0 PILL_WIN_SIGN_DONE="$tmp/none" -- --targets nsis
 cp "$tmp/install.ps1" "$tmp/aside"; "$fake/sign" "$tmp/install.ps1" x; sha "$tmp/install.ps1" >"$tmp/ambient"
@@ -698,6 +724,11 @@ release "  ... in the .msi alone" 1 CHANGE="$stale" -- --targets msi
 says "  ... said" "holds a list that says pill-hub.exe is"
 release "a .msi whose list names an uninstaller" 1 CHANGE="jq '.files[\"uninstall.exe\"] = null' pill-files.json >l && mv l pill-files.json" -- --targets msi
 says "  ... said" "holds a list that is wrong about uninstall.exe"
+# What the uninstaller removes whole, by the script Tauri made it from.
+fails "an uninstaller that removes another folder whole" 'than installer-hooks.nsh keeps it from: RMDir /REBOOTOK /r "$INSTDIR"; RmDir /r "$APPDATA\${BUNDLEID}"; RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' REMOVES='  RMDir /REBOOTOK /r "$INSTDIR"'
+says "  ... and why it matters" "the uninstaller could remove what is not Pill's (above)"
+fails "no script to look at" "Tauri left no installer.nsi in" NO_SCRIPT=1
+release "  ... which the .msi has none of" 0 NO_SCRIPT=1 REMOVES='RMDir /r x' -- --targets msi
 fails "a first list that is not the last" "holds another pill-files.part.json" CHANGE='echo >>pill-files.part.json'
 for kind in nsis msi; do
   release "$kind: no offer of source" 1 CHANGE='rm notices/WRITTEN_OFFER.txt' -- --targets $kind

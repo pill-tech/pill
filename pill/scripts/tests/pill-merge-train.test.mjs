@@ -699,6 +699,7 @@ test("planVerification: what the Windows installer is made of runs its test, wit
     "pill/packaging/WRITTEN_OFFER.txt",
     "pill/scripts/check-windows-crt.py",
     "pill/scripts/windows-files-list.py",
+    "pill/scripts/check-nsis-removes.py",
     "pill/scripts/tests/fake-pe.py",
     "pill/scripts/build-windows-desktop.sh",
     WINDOWS_DESKTOP_TEST,
