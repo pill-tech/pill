@@ -737,9 +737,14 @@ impl Client {
         }
     }
 
-    /// A command that must be done.
+    /// A command that must be done. A refusal panics with all it says, at
+    /// the line of the test that sent it.
+    #[track_caller]
     pub fn done(&mut self, name: &str, args: Value) -> Value {
-        self.cmd(name, args).unwrap_or_else(|refused| panic!("`{name}` was refused: {refused}"))
+        match self.cmd(name, args) {
+            Ok(result) => result,
+            Err(refused) => panic!("`{name}` was refused: {refused}"),
+        }
     }
 
     /// Adds a harness, so that roles and threads may name it.
@@ -751,6 +756,7 @@ impl Client {
     /// discussion is taken out with it ([`Client::without_setup`]), so its
     /// id is this helper's to pick: a test that names its own `setup_thread`
     /// makes its project with [`Client::done`].
+    #[track_caller]
     pub fn created(&mut self, name: &str, mut args: Value) -> String {
         if name == "project.create" {
             assert!(args.get("setup_thread").is_none(), "`created` picks a project's `setup_thread` and removes it; make the project with `done` to name one: {args}");

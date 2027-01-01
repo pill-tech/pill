@@ -574,9 +574,16 @@ async fn a_turn_is_told_an_ask_only_where_all_it_names_is_seen() {
     for (id, command) in [("key", key), ("reach", kept)] {
         hub.record.apply(Envelope::new(id, Actor::Member { member: owner.clone() }, command)).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
     }
+    // The member holds both, so filing them opens no Hive worker to place
+    // them (`auto_dispatch` off alone still does): once the annex's started
+    // its turn (`gather_ms` after the filing, in real time), sealing the
+    // annex below would be refused, as it runs there.
     let mut filed = |project: &str, title: &str| -> String {
-        let done = member.done("item.file", json!({ "project": project, "title": title, "auto_dispatch": false }));
-        done["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {done}")).to_owned()
+        let done = member.done("item.file", json!({ "project": project, "title": title, "holder": { "kind": "member", "member": owner.to_string() }, "auto_dispatch": false }));
+        let item = done["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {done}")).to_owned();
+        let row = read(&mut member, "record.rows", json!({ "collection": "items", "id": item, "view": "full" }));
+        assert!(row["result"]["rows"][0]["id"] == json!(item) && row["result"]["rows"][0]["placing"].is_null(), "the premise: no worker places what the member holds: {row}");
+        item
     };
     let (ours, theirs) = (filed(&launch, "Fit the kitchen"), filed(&annex, "Close the books"));
 
