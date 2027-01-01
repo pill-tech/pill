@@ -1152,9 +1152,13 @@ impl Runner {
             return;
         };
         let Some(mut from) = from else {
-            // None written down even as the hub opened its record (that
-            // write failed): nothing of the history is taken again. Written
-            // down as steers are taken from here on.
+            // None written down even as the hub opened its record (its
+            // last event could not be read then): nothing of the history is
+            // taken again. Written down now, before any steer is taken: a hub
+            // that stops before it takes one would else leave none again,
+            // and the next would take its steers as taken.
+            self.orders.reset_steers_through(last);
+            self.steer_cursor.written = last;
             self.steer_cursor.writes = true;
             return;
         };
@@ -1780,7 +1784,7 @@ impl Runner {
     /// so it can only reach a turn the node still has).
     ///
     /// Of its connection `conn` alone, whose word `live` is (a turn handed
-    /// on it since, and begun, runs there too): once that is
+    /// on it since runs there too, its start heard yet or not): once that is
     /// the node's no longer, what is left stays kept as it is for the
     /// `NodeUp` of the one after it.
     ///
@@ -1813,23 +1817,29 @@ impl Runner {
             // rather than waiting on either: it is sent once more, so a
             // start still copying ends, and the turn is settled as stopped
             // ([`Runner::settle_stopped_start`]), so the start is never
-            // sent again and a late answer to it changes nothing.
+            // sent again and a late answer to it changes nothing. Never one
+            // handed on this very connection, which its hello could not name:
+            // its start is ahead on the line, and a stop goes right behind
+            // it, as any does.
+            let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, turn)| to == node && *on == conn && handed_for(turn.as_deref(), running.as_deref()));
             let unanswered = match (&row, &running) {
-                (Some(row), Some(turn)) if !live.contains(&thread) => self.handed_unanswered(row, turn),
+                (Some(row), Some(turn)) if !handed_here && !live.contains(&thread) => self.handed_unanswered(row, turn),
                 _ => None,
             };
             // Nor could `live` name a turn handed on this very connection
-            // since, nor one handed before it whose start came since
-            // ([`cut_on_settle`], which cuts neither): begun there by now,
-            // it runs there all the same, and what was kept for it (behind
-            // something kept before it) goes to it, a stop above all. Looked
-            // at after `unanswered`, so one begun between the two is never
-            // neither.
-            let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, turn)| to == node && *on == conn && handed_for(turn.as_deref(), running.as_deref()));
-            let shown = self.transcripts.view(&thread).filter(|view| view.turn_open);
-            let begun_here = unanswered.is_none() && shown.as_ref().is_some_and(|view| handed_here || (view.cut_seq == 0 && !was_open(view, open.get(&thread).copied())));
+            // since, its start heard or not, nor one handed before it whose
+            // start came since ([`cut_on_settle`], which cuts neither): it
+            // runs there all the same, or is about to, and what was kept for
+            // it goes to it, a stop above all. Looked at after `unanswered`,
+            // so one begun between the two is never neither.
+            let view = self.transcripts.view(&thread);
+            let shown = view.as_ref().is_some_and(|view| view.turn_open);
+            let begun_here = unanswered.is_none() && view.as_ref().is_some_and(|view| view.turn_open && (handed_here || (view.cut_seq == 0 && !was_open(view, open.get(&thread).copied()))));
             let named = live.contains(&thread);
-            let may_be_over = !named && !handed_here;
+            // One handed here may be over as well, begun and ended before
+            // this was taken: an end written that is not accounted for yet.
+            let end_untold = !shown && view.as_ref().is_some_and(|view| view.ended_seq > view.told_seq);
+            let may_be_over = !named && (!handed_here || end_untold);
             // A compaction this hub does not hold (it restarted since it was
             // handed, or the line it went out on dropped) is held again before
             // anything is sent or folded, its start heard yet or not: what a
@@ -1886,7 +1896,11 @@ impl Runner {
                 }
                 // A compaction there takes a stop, never a steer.
                 let takes = matches!(kept.order, Order::Interrupt { .. }) || !self.compacting.contains_key(&thread);
-                let live = takes && (named || begun_here) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+                let live = takes && (named || begun_here || handed_here) && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+                // One that went out before goes to a turn handed again, and
+                // not heard of yet, only if it runs: the node may have run
+                // that turn, with the steer, while it was away.
+                let may_be_over = may_be_over || (kept.sent && !named && !shown);
                 if let Some(only_running) = steer_mode(&speaks, &kept.order, may_be_over).filter(|_| live) {
                     behind_resent |= is_durable_steer(&kept.order);
                     again.push((kept, Some(only_running)));

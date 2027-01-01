@@ -2657,6 +2657,40 @@ async fn an_owner_line_steer_whose_turn_ended_as_it_landed_runs_as_his_next_turn
     assert_eq!(reads_of(&line.data, "m2"), 1, "read once");
 }
 
+/// A hub that finds no word of how far steers were taken even as it starts
+/// to take them (its record's last event could not be read as it opened):
+/// it writes down how far before it takes any. One that stops before it
+/// takes the next steer leaves the hub after it that word, so that steer is
+/// taken again, never passed over as history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_that_opened_with_no_word_of_how_far_writes_it_before_it_takes_a_steer() {
+    let mut line = Line::open("steer-replay-unwritten", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+
+    let stopped = line.stop().await;
+    let pause = stopped.data.join(pill_hub::runner::STEERS_AT_START_PAUSE);
+    std::fs::write(&pause, b"").unwrap();
+    let line = stopped.start_alone().await;
+    // As it is where the record could not be read as the hub opened it.
+    let transcripts = line.config.transcripts_path();
+    rusqlite::Connection::open(&transcripts).unwrap().execute("DELETE FROM steer_cursor", []).unwrap();
+    std::fs::remove_file(&pause).unwrap();
+    let through = || pill_hub::orders::PendingOrders::open(&transcripts).unwrap().steers_through().unwrap();
+    wait("how far, written down with no steer taken", SOON, || through().map(|_| ()));
+
+    // It stops before it takes the next one.
+    let mut stopped = line.stop().await;
+    let written = stopped.orders().steers_through().unwrap();
+    assert!(written.is_some(), "left for the next hub");
+    stopped.says("@owner", "m2", "And book the dentist");
+    let mut line = stopped.start(std::slice::from_ref(&home), SENT_AGAIN).await;
+    let seen = steers_within(line.node(), &home, Duration::from_millis(3_000)).await;
+    assert_eq!(seen.iter().map(|s| s.message.text.as_str()).collect::<Vec<_>>(), ["And book the dentist"], "taken again, once");
+}
+
 /// A hub from before kept no word of how far steers were taken: it takes
 /// none of the record's history again, and writes down how far as it opens
 /// its record.
