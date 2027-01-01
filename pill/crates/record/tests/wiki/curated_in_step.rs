@@ -737,7 +737,8 @@ fn a_record_used_by_a_build_before_it_is_checked_and_keeps_its_enrichment() {
 #[test]
 fn a_record_redacted_by_earlier_rules_is_redacted_again_once() {
     const LOGIN: &str = "Proxmox https://192.0.2.10:8006 - user: root@pam - pass: Kestrel77! - set up";
-    for (n, left_by) in ["DROP TABLE curated_state;", "UPDATE curated_state SET stamp = replace(stamp, 'redacted=3-', 'redacted=2-');"].into_iter().enumerate() {
+    let other_rules = format!("UPDATE curated_state SET stamp = replace(stamp, 'redacted={}', 'redacted=2-0123456789abcdef');", pill_record::redact::rules());
+    for (n, left_by) in ["DROP TABLE curated_state;", other_rules.as_str()].into_iter().enumerate() {
         let folder = Folder::new(&format!("rules-{n}"));
         let path = folder.record();
         let mut w = World::with(SqliteStore::open(&path).unwrap());
