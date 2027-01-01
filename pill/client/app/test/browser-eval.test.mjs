@@ -567,6 +567,18 @@ test("the harnesses that keep what a page said in words hear Chrome take an exce
   }
 });
 
+/**
+ * A mark by count on what a page said: `const before = app.said.length;`, by any name (`lab.page.said`, `pages[0].said`,
+ * `said` alone), with or without a fallback. Not a list kept under it (`v.said.lists.length`), what a call gives
+ * (`said().length`), a sum (`+=`) or a comparison, nor a page fixture's own (`globalThis.__said`).
+ */
+const COUNT_MARK = /(?<![=!<>+*/-])=\s*\(*(?:[\w$]+(?:\[[^\]\n]*\])*\??\.)*said(?:\s*\?\?\s*\[\]\s*\))?\)*\??\.length\s*(?:\?\?\s*0\s*)?(?:[;,]|$)/m;
+
+test("a mark by count is known by any name, and nothing else is taken for one", () => {
+  for (const mark of ["const n = app.said.length;", "n = b.said.length;", "const n = (page.said ?? []).length;", "const n = lab.said.length;", "const n = this.page.said.length;", "const n = pages[0].said.length;", "const n = app?.said?.length ?? 0;", "const n = said.length;", "let a = tab.said.length, b = 1;", "const n = win.said.length\nnext();"]) assert.match(mark, COUNT_MARK);
+  for (const other of ["const saidAt = globalThis.__said.length;", "const n = v.said.lists.length;", "const n = smoke.said().length;", "const n = (await said(app)).length;", "seen += said.length;", "if (n === app.said.length) go();", "ok = n === app.said.length;", "until(() => said.length === 2);", "app.said.length = 0;", "const none = app.said.length === 0;", "const since = saidSince(app.said);"]) assert.doesNotMatch(other, COUNT_MARK);
+});
+
 test("every harness here that hears an uncaught exception hears Chrome take it back, and none marks what was said by a count", () => {
   const here = new URL("./", import.meta.url);
   // The helpers themselves, and the two tests that hand them events of their own making.
@@ -574,7 +586,7 @@ test("every harness here that hears an uncaught exception hears Chrome take it b
   for (const name of readdirSync(here).filter((n) => n.endsWith(".mjs") && !theirs.has(n))) {
     const text = readFileSync(new URL(name, here), "utf8");
     if (text.includes("Runtime.exceptionThrown")) assert.ok(text.includes("Runtime.exceptionRevoked") || /\b(?:hear|exceptionSaid)\(/.test(text), `${name}: Runtime.exceptionThrown without Runtime.exceptionRevoked (exceptionSaid, wordsSaid)`);
-    assert.doesNotMatch(text, /=\s*\(?(?:app|page|b)\.said(?: \?\? \[\]\))?\.length\s*;/, `${name}: a mark by count misses what is said after a revoke (saidSince)`);
+    assert.doesNotMatch(text, COUNT_MARK, `${name}: a mark by count misses what is said after a revoke (saidSince)`);
   }
 });
 

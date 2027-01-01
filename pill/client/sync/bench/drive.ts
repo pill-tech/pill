@@ -48,9 +48,10 @@ const addressed = (script: string) => script.replace(/(\bfrom\s*|\bimport\s*\(?\
 function serve(): Promise<{ port: number; close(): void }> {
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent((req.url ?? "/").split("?")[0]!);
-    const named = path.startsWith(PACKAGE_AT) ? path.slice(PACKAGE_AT.length, -".js".length) : "";
-    const file = Object.hasOwn(PACKAGES, named) ? PACKAGES[named]! : resolve(ROOT, "." + path);
-    if (!named && !file.startsWith(ROOT)) {
+    const named = path.startsWith(PACKAGE_AT) && path.endsWith(".js") ? path.slice(PACKAGE_AT.length, -".js".length) : "";
+    const known = Object.hasOwn(PACKAGES, named);
+    const file = known ? PACKAGES[named]! : resolve(ROOT, "." + path);
+    if (!known && !file.startsWith(ROOT)) {
       res.writeHead(403).end();
       return;
     }

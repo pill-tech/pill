@@ -58,7 +58,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 
 const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/setup-guide-polish-shots");
 mkdirSync(out, { recursive: true });
@@ -210,9 +210,9 @@ for (const [view, width, height, finger] of VIEWS) {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.open = () => null;" });
     await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: finger });
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    const from = app.said?.length ?? 0;
+    const since = saidSince(app.said);
     for (const mode of MODES) await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
-    const errors = (app.said ?? []).slice(from).filter((s) => s.level === "error");
+    const errors = since().filter((s) => s.level === "error");
     notes.push(`${view}: ${errors.length} errors said by the page`);
     for (const e of errors.slice(0, 10)) missed.push(`${view}: the page said: ${e.text.slice(0, 300)}`);
   } catch (e) {

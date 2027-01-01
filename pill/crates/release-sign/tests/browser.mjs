@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { exceptionSaid } from "../../../client/app/test/eval-in-session.mjs";
 import { findChrome, launchChrome } from "../../../e2e/lib/chrome.mjs";
 
 const { values: opt } = parseArgs({ options: { bin: { type: "string" }, shots: { type: "string" } } });
@@ -118,10 +119,12 @@ try {
   await start(root);
   browser = await launchChrome({ chrome: at("chrome"), tmp: dir });
   const page = await browser.newPage({ width: 834, height: 1194 });
+  // What went wrong in the page, less any exception Chrome takes back.
   const faults = [];
+  const thrown = new Map();
   page.cdp.on((m) => {
-    if (m.method === "Runtime.exceptionThrown") faults.push(JSON.stringify(m.params.exceptionDetails).slice(0, 400));
-    if (m.method === "Log.entryAdded" && m.params.entry.level === "error" && !/40[0-9]|410|ERR_INTERNET_DISCONNECTED/.test(m.params.entry.text)) faults.push(m.params.entry.text);
+    exceptionSaid(faults, thrown, m);
+    if (m.method === "Log.entryAdded" && m.params.entry.level === "error" && !/40[0-9]|410|ERR_INTERNET_DISCONNECTED/.test(m.params.entry.text)) faults.push({ level: "error", text: m.params.entry.text });
   });
   await page.send("Log.enable");
   await page.send("WebAuthn.enable");
