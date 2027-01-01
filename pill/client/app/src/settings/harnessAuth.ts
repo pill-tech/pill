@@ -7,7 +7,7 @@
 
 import type { Row } from "@pill/sync";
 import type { ApiWire } from "./authModel";
-import { harnessName } from "./authModel";
+import { harnessName } from "../harnessNames";
 import { plainWords } from "../shell/refusals";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";

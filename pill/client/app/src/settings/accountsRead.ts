@@ -5,9 +5,9 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import { the } from "../sync";
-import { mediaCapsTaken } from "./authModel";
 import { authKey, authOf, keptAnswers } from "./harnessAuth";
 import type { Auth, HubAuth, KeptAnswer } from "./harnessAuth";
+import { mediaCapsTaken } from "./mediaCaps";
 import { routingRead } from "./sourcesOn";
 
 interface AccountsRead {

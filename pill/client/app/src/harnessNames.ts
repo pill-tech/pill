@@ -24,3 +24,6 @@ export function knownHarnessName(name: string): string | undefined {
   const k = name.toLowerCase().replace(/[^a-z0-9]/g, "");
   return Object.hasOwn(NAMES, k) ? NAMES[k] : undefined;
 }
+
+/** A harness's name as a person reads it; one this client does not know, as it is named. */
+export const harnessName = (h: string) => knownHarnessName(h) ?? h;

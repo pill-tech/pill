@@ -261,16 +261,16 @@ test("no words of the app call a harness what it was called before", () => {
 
 test("every helper that names a harness says its name, however the record wrote it", async () => {
   const sync = { "@pill/sync": "const rateFor = () => null, valueOf = () => ({});" };
-  const { knownHarnessName } = await load("harnessNames");
+  const { harnessName, knownHarnessName } = await load("harnessNames");
   // `ui.tsx` needs a page: its one function is run by itself.
   const ui = code("ui.tsx").match(/export function harnessName\(name: string \| null \| undefined\): string \{\n([\s\S]*?)\n\}/)?.[1];
   assert.ok(ui, "ui.tsx harnessName");
   const { leaseWaitTitle } = await load("thread/leaseWait");
   const uiName = new Function("name", "knownHarnessName", "str", ui);
   const helpers = {
+    "harnessNames.ts harnessName": harnessName,
     "harnessNames.ts knownHarnessName": knownHarnessName,
     "memory/found.ts harnessLabel": (await load("memory/found", sync)).harnessLabel,
-    "settings/authModel.ts harnessName": (await load("settings/authModel")).harnessName,
     "settings/nodeStorageModel.ts harnessLabel": (await load("settings/nodeStorageModel")).harnessLabel,
     "thread/leaseWait.ts harnessLabel": (harness) => leaseWaitTitle({ harness, kind: "quota" }).replace(/ quota limit$/, ""),
     "thread/modelHarnesses.ts harnessLabel": (await load("thread/modelHarnesses")).harnessLabel,

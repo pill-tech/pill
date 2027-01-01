@@ -4,13 +4,16 @@
 // naming model. No page and no hub here, so the unit tests read them as they
 // are.
 
-import { knownHarnessName } from "../harnessNames";
 import { ago as sayAgo } from "../kit/say";
 import { plainWords } from "../shell/refusals";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";
 import { nameComma } from "./commas";
 import { agoWithin } from "./since";
+
+// Kept where the first screen reads them without this file (`test/boot-budget.test.mjs`).
+export { harnessName } from "../harnessNames";
+export { mediaCapsTaken } from "./mediaCaps";
 
 // ------------------------------------------------------------ providers.list
 
@@ -115,8 +118,6 @@ export const WIRES: Array<{ value: ApiWire; name: string }> = [
 ];
 export const wireName = (w: unknown) => WIRES.find((x) => x.value === w)?.name ?? "";
 
-/** A harness's name as a person reads it; one this client does not know, as it is named. */
-export const harnessName = (h: string) => knownHarnessName(h) ?? h;
 /** The harnesses an API provider may be the default for: each is offered where it speaks the provider's format. */
 export const SCOPE_HARNESSES = ["claude-code", "codex", "codex-security", "opencode", "pi", "antigravity", "muse"];
 
@@ -360,17 +361,6 @@ export const DOES_CAPS = [
 ] as const;
 /** Every capability a member turns on or off, in the order its switches stand. */
 export const CAP_FLAGS = [...DOES_CAPS, ...INPUT_CAPS] as const;
-
-/**
- * Whether the hub keeps a member's word on PDFs, audio and video: its record of settings lists `account.set_model`
- * with them in its args. An older one passes the fields over, so they are not offered there (never found out by
- * sending them).
- */
-export function mediaCapsTaken(settings: readonly { commands?: unknown }[] | null | undefined): boolean {
-  const commands = (settings ?? []).flatMap((s) => (Array.isArray(s.commands) ? (s.commands as { name?: unknown; args?: unknown }[]) : []));
-  const args = JSON.stringify(commands.find((c) => c.name === "account.set_model")?.args ?? null);
-  return ["supports_pdf", "supports_audio", "supports_video"].every((k) => args.includes(`"${k}":`));
-}
 
 /** A context window as its field starts: short where that says it whole (`200K`), else to the token (`262144`). */
 export function contextTyped(n: number | null | undefined): string {

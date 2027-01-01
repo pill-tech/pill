@@ -3,7 +3,7 @@
 // a person reads them; each setting's choices and the arguments of `node.retention_configure` a choice sends; and when
 // what a press asked for has come back. The bounds and the field names are the hub's (`pill/crates/proto/src/storage.rs`).
 
-import { harnessName } from "./authModel";
+import { harnessName } from "../harnessNames";
 import { awaySaid } from "./placesWords";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
