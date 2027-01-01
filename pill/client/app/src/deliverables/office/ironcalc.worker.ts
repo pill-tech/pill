@@ -24,6 +24,8 @@ interface Scope {
 const scope = self as unknown as Scope;
 let ready: Promise<unknown> | null = null;
 let dead = false;
+/** The calculation asked for last: the next waits for it, as what is committed after is keyed to the model the last one left. */
+let last: Promise<unknown> = Promise.resolve();
 
 /** Loads the module once from the build's own file; a failed load is tried again by the next request. */
 const start = () =>
@@ -86,8 +88,10 @@ scope.onmessage = (event) => {
     return;
   }
   const req = msg.req;
-  start()
+  last = last
+    .then(start)
     .then(async () => {
+      if (dead) return;
       scope.postMessage({ id, started: true });
       scope.postMessage({ id, ok: true, result: await reader.run(() => core.recalc(req)) });
     })

@@ -122,8 +122,8 @@ const DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const sheetOf = (change = {}) => `${DECL}<styleSheet xmlns="${MAIN}">${Object.values({ ...PARTS, ...change }).join("")}</styleSheet>`;
 const NO_CELL_STYLES = sheetOf({ cellStyles: "" });
 
-/** The workbook `deliverables-seed.mjs` writes (stored, no docProps), with a formula: A1 2, B1 `=A1*3`. `styles` null: none. */
-function book(styles, { path = "xl/styles.xml", target = "styles.xml", also = [], ...how } = {}) {
+/** The workbook `deliverables-seed.mjs` writes (stored, no docProps), with a formula: A1 `a1`, B1 `=A1*3`. `styles` null: none. */
+function book(styles, { path = "xl/styles.xml", target = "styles.xml", also = [], a1 = 2, ...how } = {}) {
   return zip(
     [
       ["[Content_Types].xml", `${DECL}<Types xmlns="${PKG}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`],
@@ -132,7 +132,7 @@ function book(styles, { path = "xl/styles.xml", target = "styles.xml", also = []
       ["xl/_rels/workbook.xml.rels", `${DECL}<Relationships xmlns="${PKG}/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/>${target ? `<Relationship Id="rId2" Type="${REL}/styles" Target="${target}"/>` : ""}</Relationships>`],
       ...(styles === null ? [] : [[path, styles]]),
       ...also,
-      ["xl/worksheets/sheet1.xml", `${DECL}<worksheet xmlns="${MAIN}"><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1*3</f></c></row></sheetData></worksheet>`],
+      ["xl/worksheets/sheet1.xml", `${DECL}<worksheet xmlns="${MAIN}"><sheetData><row r="1"><c r="A1"><v>${a1}</v></c><c r="B1"><f>A1*3</f></c></row></sheetData></worksheet>`],
     ],
     how,
   );
@@ -359,6 +359,22 @@ describe("the worker", () => {
     assert.deepEqual(again.entries, [{ sheet: "Summary", cell: "B1", value: num(6) }]);
     assert.equal(zones.length, 2);
     assert.equal(scope.closed, false);
+    client.dispose();
+  });
+
+  test("calculations asked for together are done in the order asked, however long each takes to be made ready", async () => {
+    const { client } = await worker();
+    const done = [];
+    const ask = (key, bytes) => client.recalc(first(bytes, key)).then((r) => (done.push(key), r));
+    // The first has parts to inflate, the second none; what is committed after is keyed to the second's model.
+    const [, second] = await Promise.all([ask("k1", book(NO_CELL_STYLES, { deflate: true })), ask("k2", book(NO_CELL_STYLES, { a1: 10 }))]);
+    assert.deepEqual(done, ["k1", "k2"]);
+    assert.deepEqual(second.entries, [{ sheet: "Summary", cell: "B1", value: num(30) }]);
+    client.commit(true, "k1");
+    client.commit(true, "k2");
+    const r = await client.recalc({ key: "k3", prevKey: "k2", bytes: book(NO_CELL_STYLES, { a1: 10 }), sheets: SCAN, edits: [typed("C1", 1)] });
+    assert.equal(r.mode, "incremental");
+    assert.deepEqual(r.entries, []);
     client.dispose();
   });
 
