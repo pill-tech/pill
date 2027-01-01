@@ -3137,6 +3137,8 @@ mod goto_watch_tests {
         broken: Arc<Broken>,
         /// Every path the watcher named.
         named: Arc<std::sync::Mutex<Vec<PathBuf>>>,
+        /// When [`Live::resolved_now`] last asked which folders there are.
+        resolved: Instant,
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -3156,7 +3158,7 @@ mod goto_watch_tests {
                 heard(&index, &breaking, event);
             })
             .unwrap();
-            let mut live = Live { watcher, roots: WatchedRoots::default(), broken, named };
+            let mut live = Live { watcher, roots: WatchedRoots::default(), broken, named, resolved: Instant::now() };
             live.keep(setup);
             live.quiet(setup);
             live.watches(&setup.places.each_ref().map(PathBuf::as_path));
@@ -3170,7 +3172,7 @@ mod goto_watch_tests {
         /// `roots` alone are watched, as is said and by the watcher itself.
         fn watches(&self, roots: &[&Path]) {
             use notify::Watcher;
-            assert_eq!(self.roots.watched, roots);
+            assert_eq!(self.roots.watched, roots, "{}", self.since_resolved());
             assert_eq!(self.watcher.watched_paths().unwrap().len(), roots.len());
         }
 
@@ -3191,9 +3193,17 @@ mod goto_watch_tests {
         /// To call before a folder goes: the index keeps for 30 s which folders
         /// there are, so from now it holds on to one that goes for as long as a
         /// test needs.
-        fn resolved_now(&self, setup: &Setup) {
+        fn resolved_now(&mut self, setup: &Setup) {
+            self.resolved = Instant::now();
             setup.index.find(&FindFiles { id: "f".into(), fresh: true, ..FindFiles::default() });
             self.quiet(setup);
+        }
+
+        /// For a failed check of a folder that went: whether the test was only
+        /// too slow, as a slow Recycle Bin makes it.
+        fn since_resolved(&self) -> String {
+            let secs = self.resolved.elapsed().as_secs_f32();
+            format!("{secs:.1} s after the folders were resolved: past 30 s (`RESOLVE_KEPT`) the index drops one that went, and this fails for being slow")
         }
 
         /// A file written in `root` now, with no [`Live::keep`] after it, is found
@@ -3222,7 +3232,7 @@ mod goto_watch_tests {
             for _ in 0..2 {
                 self.keep(setup);
                 self.watches(&[other]);
-                assert_eq!(self.roots.lost, [root]);
+                assert_eq!(self.roots.lost, [root], "{}", self.since_resolved());
                 assert!(self.roots.refused.iter().eq([root]));
             }
         }

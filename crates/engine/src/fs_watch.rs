@@ -1219,15 +1219,16 @@ pub(crate) mod recycle_bin {
                 self.entry.insert(entry).kept.clone()
             }
 
-            /// Deletes what the test made, and checks that its own entry in the
-            /// bin went and no other did.
+            /// Deletes what the test made, and checks that its folder and its own
+            /// entry in the bin went and no other entry did.
             pub(crate) fn clear(self) {
                 let Entry { kept, record } = self.entry.clone().expect("a folder was recycled");
-                let bin = self.bin.clone();
+                let (base, bin) = (self.base.clone(), self.bin.clone());
                 let before = others(&bin);
                 drop(self);
                 assert!(!kept.exists(), "{} is still there", kept.display());
                 assert!(!record.exists(), "{} is still there", record.display());
+                assert!(!base.exists(), "{} is still there", base.display());
                 assert!(before.is_subset(&others(&bin)), "another entry went too");
             }
         }
