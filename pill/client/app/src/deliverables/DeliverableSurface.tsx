@@ -1186,7 +1186,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const parentName = useDeliverableName(() => (workingAsset() ? props.deliverable.parent_deliverable : null));
   /** A Deliverable's own working assets, in a folded strip under its bar. */
   const assets = useWorkingAssets(() => (framed() && props.deliverable.role !== "working_asset" ? props.deliverable.id : null));
-  const shownAssets = assets;
   // Left to the router when the host says nothing: loaded on the press, so a surface drawn with no page (a server's
   // render, a test) never reads the address bar.
   const openOther = (id: DeliverableId) => {
@@ -2941,7 +2940,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
           </div>
         </Show>
 
-        <Show when={props.placement !== "inline" && props.placement !== "compare" && (proposalStrip() || props.deliverable.archived || refusal() || held() || props.cue || workingAsset() || shownAssets().length > 0)}>
+        <Show when={props.placement !== "inline" && props.placement !== "compare" && (proposalStrip() || props.deliverable.archived || refusal() || held() || props.cue || workingAsset() || assets().length > 0)}>
           <div class="dlv-banner-stack">
             <Show when={workingAsset()}>
               <WorkingAssetBanner
@@ -2950,7 +2949,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 onOpenParent={props.deliverable.parent_deliverable ? () => openOther(props.deliverable.parent_deliverable!) : undefined}
               />
             </Show>
-            <WorkingAssetsStrip assets={shownAssets()} onPreview={openOther} />
+            <WorkingAssetsStrip assets={assets()} onPreview={openOther} />
             <Show when={props.deliverable.archived}>
               <div class="dlv-banner dlv-archived" role="status">
                 <span>{t("deliverables.bar.archived")}</span>

@@ -70,8 +70,12 @@ const TICK: Duration = Duration::from_secs(2);
 /// assets are: a hub that does not offer it takes none from an agent, whose
 /// cards no screen would show.
 pub const FEATURE: &str = "media_renders";
-/// Why a render tool is refused on a hub that does not offer [`FEATURE`].
-pub const NOT_OFFERED: &str = "`media_renders` is not enabled on this hub (its `PILL_HUB_FEATURES` leaves it out; told nothing, a hub offers it)";
+/// Why a render tool is refused on a hub that does not offer [`FEATURE`]:
+/// what the agent does instead, never a switch it cannot reach.
+pub const NOT_OFFERED: &str = "metered renders are not offered on this hub: run the provider itself instead, with `integration_exec` or, where it is an MCP server, its own MCP tools (`integration_catalog` says which)";
+/// Why a thread's working asset is refused on a hub that does not offer
+/// [`FEATURE`], committed or registered: nobody would ever see it there.
+pub const WORKING_ASSET_NOT_OFFERED: &str = "`working_asset` deliverables require the `media_renders` feature, which is not enabled on this hub";
 /// The file the hub keeps renders in.
 pub const FILE: &str = "media_renders.sqlite";
 

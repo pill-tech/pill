@@ -94,6 +94,16 @@ export function movedDeliverables(was: readonly DeliverableRecord[], got: readon
   return got.filter((d) => before.has(d.id) && before.get(d.id) !== deliverableRefreshKey(d)).map((d) => d.id);
 }
 
+/**
+ * The Deliverables whose working asset became a Deliverable of its own since the read before: a list leaves working
+ * assets out, so one promoted is new to it and names its parent. Told as changed, so an open parent reads its working
+ * assets again at once (`useWorkingAssets`).
+ */
+export function promotedParents(was: readonly DeliverableRecord[], got: readonly DeliverableRecord[]): string[] {
+  const before = new Set(was.map((d) => d.id));
+  return [...new Set(got.flatMap((d) => (!before.has(d.id) && d.parent_deliverable && d.role !== "working_asset" ? [d.parent_deliverable] : [])))];
+}
+
 /** A revision as a card shows it: a whole one read from the hub, or a thread's own as its list says it. */
 export type CardRevision = DeliverableRevisionRecord | ThreadDeliverableRevisionLatest;
 
@@ -215,6 +225,8 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       // A file this thread changed (its V2 committed or proposed) is read again on every surface showing it: the
       // Deliverables view, an ask's pin, a notice, Files, the pinned sidebar, never only this thread's cards.
       for (const moved of movedDeliverables(untrack(list), fresh)) notifyDeliverableChanged(moved);
+      // A first read of a thread finds files new to what was kept of it, and none of them just promoted.
+      if (untrack(readOf) === id) for (const parent of promotedParents(untrack(list), fresh)) notifyDeliverableChanged(parent);
       const now = keepRecords(untrack(list), fresh);
       setList(() => now);
       setMore(!!got.more);

@@ -145,7 +145,7 @@ describe("4 · one-click proposal to edit", () => {
     assert.match(surface, /const waitingPill = \(\) => banner\(\)\.show && !banner\(\)\.revision && props\.placement !== "compare" && props\.placement !== "inline";/);
     assert.match(surface, /if \(p && props\.onPickRevision\) return \(\) => props\.onPickRevision!\(p\);/, "the proposal itself, one press");
     assert.match(surface, /model=\{proposalStrip\(\) \? banner\(\) : \{ \.\.\.banner\(\), show: false \}\}/);
-    assert.match(surface, /\(proposalStrip\(\) \|\| props\.deliverable\.archived \|\| refusal\(\) \|\| held\(\) \|\| props\.cue \|\| workingAsset\(\) \|\| shownAssets\(\)\.length > 0\)\}>/, "a proposal that only waits opens no row");
+    assert.match(surface, /\(proposalStrip\(\) \|\| props\.deliverable\.archived \|\| refusal\(\) \|\| held\(\) \|\| props\.cue \|\| workingAsset\(\) \|\| assets\(\)\.length > 0\)\}>/, "a proposal that only waits opens no row");
     const left = surface.slice(surface.indexOf('data-slot="left"'), surface.indexOf('data-slot="center"'));
     assert.ok(left.indexOf("dlv-rev-btn") < left.indexOf("dlv-proposal-pill") && left.indexOf("dlv-proposal-pill") < left.indexOf("dlv-save"), "beside Rev N, before the state word");
   });

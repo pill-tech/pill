@@ -12,6 +12,7 @@ import { hasFeature } from "../features";
 import { link, read } from "../sync";
 import { Ic } from "../ui";
 import { isCadImage } from "./adapters/routing";
+import { onDeliverableChanged } from "./deliverableBus";
 import type { DeliverableRecord } from "./types";
 import "../i18n/catalogs/en/deliverables";
 import { t as tr } from "../i18n/t";
@@ -81,8 +82,9 @@ export function useDeliverableName(id: () => string | null | undefined): Accesso
 export const useMediaRenders = (): Accessor<boolean> => createMemo(() => hasFeature("media_renders"));
 
 /**
- * A Deliverable's own working assets, read as it opens and as the line comes back. None, and no read, while the hub does
- * not show renders (`useMediaRenders`).
+ * A Deliverable's own working assets, read as it opens, as the line comes back and as it is said changed
+ * (`deliverableBus.ts`): an agent that promotes one of them while it stays open says so of it (`promotedParents`). None,
+ * and no read, while the hub does not show renders (`useMediaRenders`).
  */
 export function useWorkingAssets(parent: () => string | null): Accessor<readonly DeliverableRecord[]> {
   const [list, setList] = createSignal<readonly DeliverableRecord[]>([], { ownedWrite: true });
@@ -109,6 +111,12 @@ export function useWorkingAssets(parent: () => string | null): Accessor<readonly
       void readNow();
     },
   );
+  // Keyed on the id alone: one listener for as long as the same Deliverable is open.
+  const heardOf = createMemo(() => (enabled() ? (hubDeliverable(of()) ?? "") : ""));
+  createEffect(heardOf, (id) => {
+    if (!id) return;
+    return onDeliverableChanged(id, () => void readNow());
+  });
   onCleanup(() => void (asked = -1));
   return list;
 }

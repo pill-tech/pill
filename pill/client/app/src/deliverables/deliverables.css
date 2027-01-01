@@ -1421,7 +1421,7 @@ html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:co
 .dlv-was-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-was-kind{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
 .dlv-was-a{display:inline-flex;flex:none;gap:8px}
-/* A narrow surface: the two actions go under the name, on the name's own edge. */
+/* A narrow surface: Preview goes under the name, on the name's own edge. */
 @container dlv (max-width:519px){
   .dlv-was-r{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;column-gap:12px;row-gap:4px}
   .dlv-was-a{grid-column:2}

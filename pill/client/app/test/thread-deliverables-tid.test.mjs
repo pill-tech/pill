@@ -20,12 +20,14 @@ const lineOpens = () => setLink((n) => n + 1);
 
 // Each `deliverables.list` asked, as the hub would get it.
 const calls = (globalThis.__dlcTidCalls = []);
+// The deliverables said changed (`deliverableBus.ts`), and what the hub lists where a test says so.
+const said = (globalThis.__dlcTidSaid = []);
 const { useThreadDeliverables } = await load("thread/DeliverableCard", {
   "solid-js": `import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from ${J(SOLID)};`,
   "../sync": "const link = () => globalThis.__dlcTidLink();",
   "../route": "const go = () => {}, phone = () => false, place = () => ({ project: null });",
   "../deliverables/hubBridge":
-    "const listDeliverables = (args) => (globalThis.__dlcTidCalls.push(args), Promise.resolve({ deliverables: [{ id: `dlv-${args.thread}` }], more: false })), getDeliverable = () => Promise.reject(new Error(\"none\"));",
+    "const listDeliverables = (args) => (globalThis.__dlcTidCalls.push(args), Promise.resolve({ deliverables: globalThis.__dlcTidFiles ?? [{ id: `dlv-${args.thread}` }], more: false })), notifyDeliverableChanged = (id) => void globalThis.__dlcTidSaid.push(id), getDeliverable = () => Promise.reject(new Error(\"none\"));",
   "../deliverables/DeliverableView": "const DeliverableView = () => null;",
   "../deliverables/viewport": "const useNearViewport = () => () => true;",
   "./besideStore": "const besideOf = () => null, openBeside = () => {}, sameTarget = () => false;",
@@ -334,6 +336,39 @@ test("a pane kept out of sight reads no files and keeps no timer; back on screen
     dispose();
     assert.equal(timers(), 0);
   }));
+
+test("a promoted working asset, new to the list, says its parent changed once; a first read says nothing (#37772 M1)", async () => {
+  const file = (id, more = {}) => ({ id, rev: 1, revision_count: 1, ...more });
+  const film = file("del_film");
+  const stem = file("del_stem", { parent_deliverable: "del_film" });
+  try {
+    said.length = 0;
+    globalThis.__dlcTidFiles = [film, stem];
+    const opened = mount(GOOD);
+    await settle();
+    assert.deepEqual(said, [], "opened after the promote: nothing just changed");
+    opened.dispose();
+
+    globalThis.__dlcTidFiles = [film];
+    const m = mount(GOOD);
+    await settle();
+    // `deliverable_promote` returned: the hub lists the stem, and `settle` moves.
+    globalThis.__dlcTidFiles = [film, stem, file("del_take", { parent_deliverable: "del_film" }), file("del_notes")];
+    m.settleMoved();
+    await settle();
+    assert.deepEqual(said, ["del_film"], "its parent, once for both; a new file with none says nothing");
+    m.settleMoved();
+    await settle();
+    assert.deepEqual(said, ["del_film"], "and not again");
+    globalThis.__dlcTidFiles = [film, stem, file("del_raw", { parent_deliverable: "del_other", role: "working_asset" })];
+    m.settleMoved();
+    await settle();
+    assert.deepEqual(said, ["del_film"], "a working asset still one is not promoted");
+    m.dispose();
+  } finally {
+    delete globalThis.__dlcTidFiles;
+  }
+});
 
 test("Thread.tsx reads its files by the parsed id, as it reads its children", () => {
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");

@@ -18,8 +18,9 @@ export const SRC = resolve(APP, "src");
 
 // What stands in for each module, by its path under `src/`, and for `@pill/sync`. The world they read is
 // `globalThis.__mrl`: `{ renders: [], deliverables: [], sent: [], went: [], refuse: {} }`. A read answers from it; a
-// command is kept in `sent` and answered ok (or refused, by name, from `refuse`), and Approve, Cancel and Promote move
-// the world as the hub does: Promote moves the deliverable alone; a render reads back reconciled from it.
+// command is kept in `sent` and answered ok (or refused, by name, from `refuse`), and Approve and Cancel move the
+// world as the hub does. `deliverable.promote` (the agent's; the app sends none) moves the deliverable alone: a render
+// reads back reconciled from it.
 const STUBS = {
   sync: `
     const w = () => globalThis.__mrl;
@@ -39,7 +40,7 @@ const STUBS = {
       // As the hub moves them: an Approve by the member, a Cancel (a run on the hub's watch is told it may finish).
       if (j && name === "media_render.approve" && j.state === "awaiting_approval") Object.assign(j, { state: "queued", approved_by: "member", approved_at: now, updated_at: now });
       if (j && name === "media_render.cancel" && ACTIVE.has(j.state)) Object.assign(j, { state: "canceled", finished_at: now, updated_at: now, ...(j.state === "running" && j.provider !== "runway" ? { error: "Tracking stopped · provider run may finish" } : {}) });
-      // Promote moves the deliverable alone, never the render: its card reads it back reconciled.
+      // The hub's deliverable.promote moves the deliverable alone, never the render: its card reads it back reconciled.
       const d = (w().deliverables ?? []).find((r) => r.id === args?.deliverable);
       if (d && name === "deliverable.promote") delete d.role;
       return { answer: Promise.resolve({ ok: true, output: j ? { kind: "media_render", render: structuredClone(j) } : { kind: "deliverable", deliverable: { op: "promoted", deliverable: args?.deliverable, role: "final_deliverable" } } }) };

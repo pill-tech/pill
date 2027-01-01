@@ -599,8 +599,9 @@ async fn media_render_upsert_is_the_members_alone() {
     assert!(bad.is_err());
 }
 
-/// Every render tool with arguments it takes, and a commit of a working
-/// asset: all refused on a hub that does not offer renders.
+/// Every render tool with arguments it takes, and a working asset committed
+/// or registered: all refused on a hub that does not offer renders, each
+/// saying what to use instead and never a switch of the hub's.
 async fn refused_whole(w: &mut World, what: &str) {
     let writer = w.writer.clone();
     for (tool, args) in [
@@ -612,10 +613,17 @@ async fn refused_whole(w: &mut World, what: &str) {
     ] {
         assert!(pill_hub::integrations::media_render::TOOLS.contains(&tool));
         let refused = w.call(&writer, tool, args).await.unwrap_err();
-        assert!(refused.contains("`media_renders` is not enabled on this hub"), "{what}: {tool}: {refused}");
+        assert_eq!(refused, pill_hub::integrations::media_render::NOT_OFFERED, "{what}: {tool}");
+        assert!(refused.contains("integration_exec") && refused.contains("MCP tools") && !refused.contains("PILL_HUB_FEATURES"), "{what}: {tool}: {refused}");
     }
     let refused = w.call(&writer, "deliverable_commit", commit_of("Stem.txt", Some("working_asset"))).await.unwrap_err();
     assert!(refused.contains("feature_disabled") && refused.contains("media_renders"), "{what}: {refused}");
+    // Registered: by its tool (whose schema leaves `role` out, and still
+    // reads it) and by the command as the thread.
+    let refused = w.call(&writer, "deliverable_register", register_of("Take.txt", '1', Some("working_asset"))).await.unwrap_err();
+    assert!(refused.contains("`working_asset` deliverables require the `media_renders` feature"), "{what}: {refused}");
+    let refused = w.send(&Actor::Thread { thread: writer.clone() }, "deliverable.register", register_of("Take.txt", '1', Some("working_asset"))).await.unwrap_err();
+    assert!(matches!(&refused, pill_proto::Rejected::NotAllowed { reason } if reason.contains("media_renders")), "{what}: {refused:?}");
     assert!(w.kept().await.is_empty(), "{what}: nothing was kept");
 }
 
@@ -627,7 +635,47 @@ fn commit_of(name: &str, role: Option<&str>) -> Value {
     args
 }
 
+/// A registration of a provider's file, take `n` of it: a thread may
+/// name one of those without its bytes being kept here first.
+fn register_of(name: &str, n: char, role: Option<&str>) -> Value {
+    let mut args = json!({ "name": name, "media_type": "text/plain", "source": { "kind": "provider", "provider": "github", "external_id": format!("github.com/pill-tech/pill/take-{n}.txt") } });
+    if let Some(role) = role {
+        args["role"] = json!(role);
+    }
+    args
+}
+
+/// The integrations whose manifests send an agent to the render tools, each
+/// with a task that suggests it.
+const METERED_NOTES: [(&str, &str); 4] =
+    [("blender", "render a 3D scene in Blender"), ("elevenlabs", "make a voiceover with ElevenLabs"), ("replicate", "run a model on Replicate"), ("runway", "make a video clip with Runway")];
+
 impl World {
+    /// The names of every tool the hub offers, and of those `tool_find`
+    /// answers the writer with when it looks for renders.
+    async fn render_tools_offered(&mut self) -> (Vec<String>, Vec<String>) {
+        let writer = self.writer.clone();
+        let is_render = |name: &str| name.starts_with("media_render_");
+        let pill_proto::wire::HubFrame::Tools(order) = self.hub.tools.order(&writer) else { panic!("no list") };
+        let mut every: Vec<String> = order.tools.into_iter().map(|tool| tool.name).filter(|name| is_render(name)).collect();
+        every.sort();
+        let mut found: Vec<String> = Vec::new();
+        for asked in [json!({ "query": "media_render_start" }), json!({ "query": "media render estimate start update status cancel", "family": "media" }), json!({ "query": "price a metered video render" })] {
+            let answer = self.call(&writer, "tool_find", asked).await.unwrap();
+            found.extend(answer["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).filter(|name| is_render(name)).map(str::to_owned));
+        }
+        found.sort();
+        found.dedup();
+        (every, found)
+    }
+
+    /// What `integration_suggest` tells the writer of `id` for `task`.
+    async fn suggested(&mut self, id: &str, task: &str) -> Value {
+        let writer = self.writer.clone();
+        let answer = self.call(&writer, "integration_suggest", json!({ "task": task })).await.unwrap();
+        answer["suggestions"].as_array().unwrap().iter().find(|one| one["id"] == id).cloned().unwrap_or_else(|| panic!("{id} for {task:?}: {answer}"))
+    }
+
     /// Every deliverable of the writer's, working assets too.
     async fn kept(&self) -> Vec<String> {
         self.listed(&Actor::Thread { thread: self.writer.clone() }, json!({ "include_working_assets": true })).await
@@ -642,10 +690,11 @@ async fn a_hub_that_does_not_offer_renders_refuses_their_tools_and_working_asset
     assert!(!stable.hub.way.offers_feature("media_renders"));
     refused_whole(&mut stable, "stable").await;
     let writer = stable.writer.clone();
-    for (name, role) in [("Notes.txt", None), ("Cut.txt", Some("final_deliverable"))] {
+    for (name, n, role) in [("Notes.txt", '2', None), ("Cut.txt", '3', Some("final_deliverable"))] {
         stable.call(&writer, "deliverable_commit", commit_of(name, role)).await.unwrap_or_else(|why| panic!("{name}: {why}"));
+        stable.call(&writer, "deliverable_register", register_of(name, n, role)).await.unwrap_or_else(|why| panic!("{name}: {why}"));
     }
-    assert_eq!(stable.kept().await.len(), 2);
+    assert_eq!(stable.kept().await.len(), 4);
 
     let mut redpill = world_as("niw7-left-out-redpill", |config| {
         config.redpill_enabled = true;
@@ -675,8 +724,39 @@ async fn a_hub_that_offers_renders_answers_their_tools_and_keeps_working_assets(
         let started = w.call(&writer, "media_render_start", json!({ "provider": "replicate", "operation": "predict", "model": "black-forest-labs/flux-schnell", "label": "Poster" })).await.unwrap_or_else(|why| panic!("{name}: {why}"));
         assert_eq!(render_of(&started).1, "queued", "{name}");
         w.call(&writer, "deliverable_commit", commit_of("Stem.txt", Some("working_asset"))).await.unwrap_or_else(|why| panic!("{name}: {why}"));
-        assert_eq!(w.kept().await.len(), 1, "{name}");
+        w.call(&writer, "deliverable_register", register_of("Take.txt", '1', Some("working_asset"))).await.unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert_eq!(w.kept().await.len(), 2, "{name}");
         assert!(w.listed(&Actor::Thread { thread: writer }, json!({})).await.is_empty(), "{name}: off the default list");
+    }
+}
+
+/// The threads of a hub that leaves renders out are never listed a render
+/// tool, nor find one, nor are sent to one by an integration's notes; a hub
+/// told nothing lists all five and tells every note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn render_tools_and_their_notes_are_told_only_where_renders_are_offered() {
+    let mut want: Vec<String> = pill_hub::integrations::media_render::TOOLS.iter().map(|name| (*name).to_owned()).collect();
+    want.sort();
+
+    let mut left_out = world_as("niw7-tools-left-out", |config| config.features_override = Some("-media_renders".into())).await;
+    assert_eq!(left_out.render_tools_offered().await, (Vec::new(), Vec::new()));
+    let mut offers = world("niw7-tools-offered").await;
+    assert_eq!(offers.render_tools_offered().await, (want.clone(), want));
+    assert_eq!(offers.hub.tools.size().0, left_out.hub.tools.size().0 + 5, "nothing else is held back");
+    assert_ne!(offers.hub.tools.digest(), left_out.hub.tools.digest());
+
+    for (id, task) in METERED_NOTES {
+        let metered = |said: &Value| said["safety_notes"].as_array().unwrap().iter().filter(|note| note.as_str().unwrap().contains("media_render_")).count();
+        let (held, whole) = (left_out.suggested(id, task).await, offers.suggested(id, task).await);
+        assert_eq!((metered(&held), metered(&whole)), (0, 1), "{id}: {held}");
+        assert!(!held.to_string().contains("media_render_"), "{id}: {held}");
+        assert_eq!(held["safety_notes"].as_array().unwrap().len() + 1, whole["safety_notes"].as_array().unwrap().len(), "{id}: its other notes stay");
+    }
+    // The catalog, as listed and whole, names none of them either.
+    let writer = left_out.writer.clone();
+    for args in [json!({ "query": "blender" }), json!({ "query": "runway" }), json!({ "setup": true })] {
+        let catalog = left_out.call(&writer, "integration_catalog", args.clone()).await.unwrap().to_string();
+        assert!(!catalog.contains("media_render_"), "{args}");
     }
 }
 

@@ -2103,6 +2103,14 @@ impl WayIn {
         {
             return Err(Rejected::not_allowed(crate::tools::TTS_NOT_OFFERED));
         }
+        // A thread's working asset where renders are not offered, however it
+        // registers it (its tool's schema leaves `role` out, but still reads
+        // it), as `deliverable_commit` refuses it before any bytes are kept.
+        if let (Actor::Thread { .. }, Command::DeliverableRegister(register)) = (&envelope.actor, &envelope.command) {
+            if register.role == Some(pill_proto::DeliverableRole::WorkingAsset) && !self.offers_feature(crate::integrations::media_render::FEATURE) {
+                return Err(Rejected::not_allowed(crate::integrations::media_render::WORKING_ASSET_NOT_OFFERED));
+            }
+        }
         // An MCP server tried on its host node by the hub, and what it
         // found kept: a caller's own finding is refused.
         if matches!(envelope.command, Command::McpServerTest(_)) {

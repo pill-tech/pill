@@ -7769,6 +7769,16 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer metered renders
+    /// (`integrations::media_render::FEATURE`) lists them: none of theirs
+    /// seen or found with `tool_find`. What a call's arguments are read
+    /// against is as it was, so a call of one is told what to use instead.
+    pub fn without_media_renders(mut self) -> Catalog {
+        self.list.retain(|tool| !crate::integrations::media_render::TOOLS.contains(&tool.name.as_str()));
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools as a hub that does not offer bundles across projects
     /// (`command::CROSS_PROJECT_SETTINGS_FEATURE`) lists them:
     /// `settings_propose` says one project a bundle and at most
@@ -10996,6 +11006,22 @@ pub(crate) mod tests {
         let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| !TTS_TOOLS.contains(&tool.name.as_str())).collect();
         assert_eq!(rest, off.list.iter().collect::<Vec<_>>());
         assert!(!off.sandbox_list.iter().any(|tool| TTS_TOOLS.contains(&tool.name.as_str())));
+    }
+
+    /// A hub that does not offer metered renders lists no tool of theirs; no
+    /// other tool differs, and what a call is read against never does.
+    #[test]
+    fn the_render_tools_are_in_no_list_until_renders_are_offered() {
+        let renders = crate::integrations::media_render::TOOLS;
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_media_renders());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        // Every tool so named, so one added later is gated too.
+        let named: Vec<&str> = on.list.iter().map(|tool| tool.name.as_str()).filter(|name| name.starts_with("media_render_")).collect();
+        assert!(named.len() == renders.len() && named.iter().all(|name| renders.contains(name)), "{named:?}");
+        let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| !renders.contains(&tool.name.as_str())).collect();
+        assert_eq!(rest, off.list.iter().collect::<Vec<_>>());
+        assert!(!on.sandbox_list.iter().any(|tool| renders.contains(&tool.name.as_str())), "a sandbox's own list has none");
     }
 
     /// C12: a hub that does not offer snippets lists neither tool of theirs

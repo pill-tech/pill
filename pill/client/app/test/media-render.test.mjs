@@ -98,11 +98,21 @@ describe("errors and refusals, said plainly", () => {
     assert.equal(M.errorToken({ error: "The provider refused the input (rnd_01MA7RBBBBBBBBBBBBBBBBBBB5): image larger than 4096 px" }), "The provider refused the input: image larger than 4096 px");
     assert.equal(M.errorToken({ error: null }), "");
     // A machine's own timeout words (R2-1): a timeout, never "Couldn't reach your hub".
-    for (const job of [{ error: "ba timed out after 300s" }, { error: "elevenlabs timed out after 1s", state: "failed" }, { error: null, state: "timed_out" }, { error: "Request timeout", state: "timed_out" }]) {
+    for (const job of [{ error: "ba timed out after 300s" }, { error: "elevenlabs timed out after 1s", state: "failed" }, { error: "/opt/homebrew/bin/blender timed out after 600s", state: "failed" }, { error: null, state: "timed_out" }, { error: "Request timeout", state: "timed_out" }]) {
       const said = M.errorToken(job);
       assert.equal(said, "Timed out · not retried", JSON.stringify(job));
       assert.doesNotMatch(said, /reach your hub/i);
     }
+    // A provider's own words of a timeout, on a render that failed (#33445): its error, never `Timed out` beside a
+    // Failed chip, nor the hub being out of reach.
+    for (const [error, said] of [
+      ["Exit 2 · invalid --timeout value", "Exit 2 · invalid --timeout value"],
+      ["connection timed out", "Connection timed out"],
+      ["Exit 1 · upstream timed out after 30s", "Exit 1 · upstream timed out after 30s"],
+      ["timed out waiting for a GPU", "Provider timed out waiting for a GPU"],
+      ["Request timeout at `media_render.start`", "Provider error"],
+    ]) assert.equal(M.errorToken({ error, state: "failed" }), said, error);
+    assert.equal(M.stateChip({ state: "failed" }).word, "Failed");
     // Pill's names taken out leave no doubled spaces, empty brackets or a dangling mid-dot.
     assert.equal(M.scrub("Output not registered · `file_path` ( `x` ) failed ·"), "Output not registered · failed");
     for (const e of ["C:\\Users\\sam\\out.png missing", "~/renders/out.png missing", `version ${"f".repeat(64)} gone`]) assert.doesNotMatch(M.errorToken({ error: e }), /Users|renders|ffff/, e);
@@ -231,6 +241,10 @@ describe("the background group and the reads", () => {
     assert.equal(M.touchesRender({ kind: "action", toolId: "media_render_cancel" }), true);
     assert.equal(M.touchesRender({ kind: "action", toolId: "media_render_status" }), false, "a read moves nothing");
     assert.equal(M.touchesRender({ kind: "thought", toolId: "media_render_start" }), false);
+    // An agent's promote turns the render's card at once, not as its turn ends (#37772 P2-1).
+    for (const toolId of ["deliverable_promote", "mcp__pill__deliverable_promote", "pill.deliverable_promote"]) assert.equal(M.touchesRender({ kind: "action", toolId }), true, toolId);
+    for (const toolId of ["deliverable_commit", "mcp__pill__deliverable_register", "deliverable_promoted", "undeliverable_promote", "deliverable_promote_all"]) assert.equal(M.touchesRender({ kind: "action", toolId }), false, toolId);
+    assert.equal(M.touchesRender({ kind: "thought", toolId: "deliverable_promote" }), false);
   });
 });
 
@@ -283,7 +297,7 @@ describe("the wiring", () => {
 
   test("the surface's banner region holds the working-asset banner and the strip, never in a card or Compare", () => {
     const s = code("deliverables/DeliverableSurface.tsx");
-    assert.match(s, /props\.cue \|\| workingAsset\(\) \|\| shownAssets\(\)\.length > 0/);
+    assert.match(s, /props\.cue \|\| workingAsset\(\) \|\| assets\(\)\.length > 0/);
     assert.match(s, /<WorkingAssetBanner/);
     assert.match(s, /<WorkingAssetsStrip/);
     assert.match(s, /const framed = \(\) => props\.placement !== "inline" && props\.placement !== "compare"/);
@@ -439,14 +453,14 @@ async function onHub(features) {
   const hub = { status, link, reads, answer: () => ({ renders: [], deliverables: [] }) };
   hub.read = (name, args) => (reads.push([name, args]), Promise.resolve(hub.answer(name, args)));
   globalThis.__mrGate = hub;
-  const [C, W] = await loadMany(["thread/MediaRenderCard", "deliverables/WorkingAssets"], {
+  const [C, W, B] = await loadMany(["thread/MediaRenderCard", "deliverables/WorkingAssets", "deliverables/deliverableBus"], {
     "solid-js": `import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from ${JSON.stringify(SOLID)};`,
     "../sync": "const { status, link, read } = globalThis.__mrGate; const send = () => { throw new Error('nothing is sent here'); };",
     // The shared check (`src/features.ts`) on the same hub.
     "./sync": "const { status } = globalThis.__mrGate;",
     "../ui": "const Ic = () => null;",
   });
-  return { C, W, reads, hub, line: () => setLink((n) => n + 1), say: (f, more = {}) => setStatus({ line: "open", features: f, ...more }) };
+  return { C, W, B, reads, hub, line: () => setLink((n) => n + 1), say: (f, more = {}) => setStatus({ line: "open", features: f, ...more }) };
 }
 
 describe("shown only where the hub says so (feat:media_renders)", () => {
@@ -616,6 +630,46 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     } finally {
       dispose();
     }
+  });
+
+  test("a Deliverable left open reads its working assets again as it is said changed, and lets go with it (#37772 M1)", async () => {
+    const PARENT = "del_01MA7RAAAAAAAAAAAAAAAAAAA1";
+    const OTHER = "del_01MA7RAAAAAAAAAAAAAAAAAAA3";
+    const h = await onHub([FEAT]);
+    let assets = [{ id: "del_01MA7RAAAAAAAAAAAAAAAAAAA2", name: "Stem.wav", role: "working_asset" }];
+    h.hub.answer = () => ({ deliverables: assets });
+    const [parent, setParent] = createSignal(PARENT, { ownedWrite: true });
+    let list;
+    const dispose = createRoot((d) => ((list = h.W.useWorkingAssets(parent)), d));
+    try {
+      await settled();
+      assert.deepEqual([h.reads.length, list().length], [1, 1]);
+      // The agent promoted it: the hub lists it no more, and the parent is said changed.
+      assets = [];
+      h.B.notifyDeliverableChanged(OTHER);
+      await settled();
+      assert.equal(h.reads.length, 1, "another file's change is not this one's");
+      h.B.notifyDeliverableChanged(PARENT);
+      h.B.notifyDeliverableChanged(PARENT);
+      await settled();
+      assert.deepEqual([h.reads.length, list().length], [2, 0], "read again once, the same Deliverable open all along");
+      h.line();
+      await settled();
+      assert.equal(h.B.listenerCount(PARENT), 1, "one listener while it is open, whatever else moves");
+
+      setParent(OTHER);
+      await settled();
+      assert.deepEqual([h.B.listenerCount(PARENT), h.B.listenerCount(OTHER)], [0, 1]);
+      h.say([]);
+      await settled();
+      assert.equal(h.B.listenerCount(OTHER), 0, "a hub that shows no renders: nothing heard, nothing read");
+      h.say([FEAT]);
+      await settled();
+      assert.equal(h.B.listenerCount(OTHER), 1);
+    } finally {
+      dispose();
+    }
+    assert.equal(h.B.listenerCount(OTHER), 0, "closed");
   });
 
   test("the surface's banner is behind the same answer; the list read has no other caller", () => {

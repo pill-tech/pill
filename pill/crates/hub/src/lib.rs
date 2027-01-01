@@ -1030,6 +1030,7 @@ impl Hub {
             let stock_edits = way.offers_feature(sidebar_pages::STOCK_VIEW_EDITS_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             let hub_tts = way.offers_feature(pill_proto::tts::HUB_TTS_FEATURE);
+            let renders = way.offers_feature(integrations::media_render::FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
             let card_blocks = way.offers_feature(cards::blocks::FEATURE);
@@ -1063,6 +1064,8 @@ impl Hub {
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
                 // Nor read aloud as the hub serves it, where it does not.
                 let catalog = if hub_tts { catalog } else { catalog.without_hub_tts() };
+                // Nor metered renders, whose cards no screen shows.
+                let catalog = if renders { catalog } else { catalog.without_media_renders() };
                 // Nor that a bundle of settings may span projects, where no screen groups one.
                 let catalog = if cross_project { catalog } else { catalog.without_cross_project_settings() };
                 // Nor of a login typed into an app or given to a job.

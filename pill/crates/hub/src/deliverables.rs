@@ -4553,7 +4553,7 @@ impl Deliverables {
         // A working asset is off the list and drawn only where renders are:
         // on any other hub nobody would ever see it.
         if asked.role == Some(pill_proto::DeliverableRole::WorkingAsset) && !way.offers_feature(crate::integrations::media_render::FEATURE) {
-            return Err(ToolError::new("feature_disabled", "`working_asset` deliverables require the `media_renders` feature, which is not enabled on this hub"));
+            return Err(ToolError::new("feature_disabled", crate::integrations::media_render::WORKING_ASSET_NOT_OFFERED));
         }
         let summary = pill_proto::revision_summary(&asked.summary).map_err(|why| ToolError::new("invalid_arguments", format!("`summary`: {why}")))?;
         let state = asked.state.unwrap_or_default();

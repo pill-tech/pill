@@ -6,7 +6,7 @@
 // a working asset is kept off the Deliverables menu until the agent promotes it (`deliverable_promote`).
 
 import type { TrayItem } from "./blocks";
-import { plainWords } from "../shell/refusals";
+import { plainWords, toolFailureWords } from "../shell/refusals";
 import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
 import "../i18n/catalogs/en/shell";
@@ -358,8 +358,13 @@ export function cleanText(text: string | null | undefined, most = 80): string {
 /** A pre-flight's warnings, each one short token. */
 export const warningsOf = (j: Pick<MediaRenderJob, "cost_estimate">): string[] => (j.cost_estimate?.warnings ?? []).map((w) => cleanText(w, 64)).filter(Boolean);
 
-/** A provider's or a machine's timeout (`ba timed out after 300s`): never read as the hub being out of reach. */
-const TIMED_OUT = /\btimed?[\s-]?out\b/i;
+/**
+ * A machine's own timeout, whole (`ba timed out after 300s`; its program's path reads `a file`), as the hub reads it
+ * (`node_timed_out`). A provider's own words of a timeout (`invalid --timeout value`) are its error, never this.
+ */
+const TIMED_OUT = /^(?:a file|\S+) timed out after \d+s$/i;
+/** Words `plainWords` reads as the hub being out of reach: in a render's error they are the provider's. */
+const SAYS_TIMEOUT = /timed? ?out/i;
 /** What a render whose time ran out says. */
 export const timedOutToken = (): string => t("thread.media.timedOutNotRetried");
 
@@ -393,11 +398,13 @@ export function errorToken(j: Pick<MediaRenderJob, "error"> & Partial<Pick<Media
   }
   // Pill's names are left in for plainWords to see: a sentence that carries them is said as the fallback.
   const raw = cleanText(scrubPaths(j.error), 400);
-  // A render whose time ran out says so, whatever words its machine used: plainWords would read `timed out` as the
-  // hub being out of reach.
-  if (j.state === "timed_out" || (raw && !HUB_TOKEN.test(raw) && TIMED_OUT.test(raw))) return timedOutToken();
+  // A render whose time ran out says so, whatever words its machine used.
+  if (j.state === "timed_out" || TIMED_OUT.test(raw)) return timedOutToken();
   if (!raw) return "";
-  const said = HUB_TOKEN.test(raw) ? cleanText(scrub(raw), 400) : plainWords(raw, t("thread.media.providerError"));
+  if (HUB_TOKEN.test(raw)) return cleanText(scrub(raw), 160);
+  const other = t("thread.media.providerError");
+  // plainWords would read a provider's `timeout` as the hub being out of reach: its words are kept as a tool's own.
+  const said = SAYS_TIMEOUT.test(raw) ? toolFailureWords(raw.replace(/^timed out\b/i, "Provider timed out"), other) : plainWords(raw, other);
   return cleanText(said, 160);
 }
 
@@ -511,8 +518,11 @@ export function moved(was: readonly MediaRenderJob[], next: readonly MediaRender
   });
 }
 
-/** The calls of a turn that start, move or stop a render, by tool id: a thread reads its renders again as one returns. */
-const RENDER_TOOL = /(^|[\s:_.])media_render_(start|update|cancel)$/;
+/**
+ * The calls of a turn that start, move or stop a render, or make its working asset a Deliverable (its card then reads
+ * so), by tool id: a thread reads its renders again as one returns.
+ */
+const RENDER_TOOL = /(^|[\s:_.])(media_render_(start|update|cancel)|deliverable_promote)$/;
 export function touchesRender(item: { kind: string; toolId?: string; text?: string }): boolean {
   return item.kind === "action" && !!item.toolId && RENDER_TOOL.test(item.toolId);
 }
