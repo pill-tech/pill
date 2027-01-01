@@ -87,8 +87,9 @@ use subagent_devin::DevinTracker;
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
-// The one-file server unpacks on launch. A local cold probe took 1.903s, but
-// slower disks need substantially more headroom than the generic 10s budget.
+// The Windows server, a one-file bundle, unpacks on every launch. A local cold
+// probe took 1.903s, but slower disks need substantially more headroom than
+// the generic 10s budget.
 const ANTIGRAVITY_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(90);
 /// Bound on one session control call (model / config option switch).
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -19192,13 +19193,59 @@ fn a_long_startup_queue_is_its_own_figure_and_no_slow_setup() {
     assert_eq!(SetupPhase::StartupQueue.as_str(), "startup queue");
 }
 
-#[cfg(all(test, unix))]
+/// On Windows an installed archive's server gets a temp root of its own, gone
+/// with its guard; a program named explicitly gets none, even with the archive
+/// installed beside it. In a child process, since the install and the temp
+/// folder are the process's own. (No Unix adapter gets one: the test below.)
+#[cfg(all(test, windows))]
 #[test]
-fn explicit_program_launches_do_not_get_archive_scratch_roots() {
-    let harness = AcpHarness::antigravity().with_executable(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"),
-    );
-    assert!(harness.adapter_scratch().unwrap().is_none());
+fn only_archive_launches_get_a_scratch_root_on_windows() {
+    const CHILD: &str = "ZERON_TEST_AGY_SCRATCH_ROOT";
+    let pin = antigravity_archive().expect("a pinned Windows build");
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let temp = root.path().join("temp");
+        std::fs::create_dir(&temp).unwrap();
+        // This test's own path, as libtest names it (no crate prefix): a
+        // filter naming another runs nothing and passes.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::only_archive_launches_get_a_scratch_root_on_windows");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.as_str(), "--nocapture"])
+            .env(CHILD, "1")
+            .env("ZERON_ADAPTERS_DIR", root.path().join("adapters"))
+            // No server of the machine's own: one on PATH comes first.
+            .env("PATH", root.path())
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .env_remove("ANTIGRAVITY_ACP_EXECUTABLE")
+            .env_remove(crate::executable::MANAGED_HARNESS_BIN_VAR)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(stdout.contains("1 passed"), "the child ran no test ({name}): {stdout}");
+        return;
+    }
+    // Neither program is started: only which launch each is matters.
+    let install = crate::adapter_install::adapters_root().unwrap().join(pin.name).join(pin.version);
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join(pin.entry), "").unwrap();
+    std::fs::write(install.join(crate::adapter_install::OK_MARKER), pin.sha512).unwrap();
+    let harness = AcpHarness::antigravity();
+    assert!(matches!(harness.resolve_launch().unwrap(), Launch::Archive { .. }));
+    let scratch = harness.adapter_scratch().unwrap().expect("an archive's server gets a temp root");
+    let made = scratch.path().to_path_buf();
+    assert!(made.is_dir(), "{}", made.display());
+    assert_eq!(made.parent(), Some(std::env::temp_dir().as_path()));
+    drop(scratch);
+    assert!(!made.exists(), "{} outlived its guard", made.display());
+
+    let explicit = std::env::temp_dir().join("explicit.exe");
+    std::fs::write(&explicit, "").unwrap();
+    let harness = harness.with_executable(explicit);
+    assert!(matches!(harness.resolve_launch().unwrap(), Launch::Program(..)));
+    assert!(harness.adapter_scratch().unwrap().is_none(), "an explicit program keeps its temp folder");
 }
 
 /// An Antigravity turn, on the installed server or on google's CLI, has the
@@ -19285,6 +19332,15 @@ fn antigravity_turns_keep_the_temp_folder_they_inherit() {
             .unwrap_or_else(|_| panic!("{turn}: the agent wrote nothing"));
             let expected = format!("run={}\nTMPDIR={}\nTEMP=unset\nTMP=unset\n", program.display(), temp.display());
             assert_eq!(seen, expected, "{turn}");
+            // Nor was one made and left unused. Looked for while the session
+            // is live, since its end would remove it.
+            let made: Vec<_> = std::fs::read_dir(&inherited)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .filter(|name| name.to_string_lossy().starts_with("zeron-agy-acp-server-"))
+                .collect();
+            assert!(made.is_empty(), "{turn}: {made:?}");
             // The session's end, in its order.
             drop(child);
             drop(scratch);
@@ -19292,13 +19348,6 @@ fn antigravity_turns_keep_the_temp_folder_they_inherit() {
         // What the turn left running makes its next temp folder here.
         tempfile::tempdir_in(temp).unwrap_or_else(|error| panic!("{turn}: {}: {error}", temp.display()));
     }
-    let moved: Vec<_> = std::fs::read_dir(&inherited)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.file_name())
-        .filter(|name| name.to_string_lossy().starts_with("zeron-agy-acp-server-"))
-        .collect();
-    assert!(moved.is_empty(), "{moved:?}");
 }
 
 #[cfg(test)]

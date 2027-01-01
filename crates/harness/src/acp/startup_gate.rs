@@ -1,14 +1,15 @@
 //! Bounded ACP startup concurrency.
 //!
-//! An ACP agent's cold start (unpack, `initialize`, `session/resume` or
-//! `session/new`, configuration) is CPU- and disk-heavy: Antigravity's
-//! `agy_acp_server.par` alone unpacks a few hundred megabytes. Dozens of them
-//! starting at once on one node (a burst of messages, idle-cap evictions
-//! refilling) pushed load past 50 on 16 cores, stretched `initialize` from
-//! seconds to minutes and failed handshakes that would each have finished in
-//! seconds alone. The gate lets at most N agents of one kind run setup at
-//! a time; the rest wait their turn before spawning anything. A permit is
-//! held only through setup, so warm sessions prompt in parallel unbounded.
+//! An ACP agent's cold start (`initialize`, `session/resume` or `session/new`,
+//! configuration) is CPU- and disk-heavy, and on Windows Antigravity's one-file
+//! server also unpacks about a gigabyte first, on every launch (on Unix it
+//! unpacks nothing). Dozens of agents starting at once on one node (a burst of
+//! messages, idle-cap evictions refilling) pushed load past 50 on 16 cores,
+//! stretched `initialize` from seconds to minutes and failed handshakes that
+//! would each have finished in seconds alone. The gate lets at most N agents
+//! of one kind run setup at a time; the rest wait their turn before spawning
+//! anything. A permit is held only through setup, so warm sessions prompt in
+//! parallel unbounded.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
