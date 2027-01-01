@@ -394,7 +394,8 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   /* High Contrast drops a gradient unless its box opts out, and with the bar's the words scrolled behind its buttons showed.
      The ground is a layer of its own there, so the bar and its words keep the system's colours; only while it is pinned. */
   html:not([data-u-kb]) .ofl-pane:not(.big)>.ofl-acts::before{content:"";position:absolute;z-index:-1;inset:0;forced-color-adjust:none;background:linear-gradient(transparent,Canvas 28px);pointer-events:none}
-  .ofl .ofl-bar::after{background:linear-gradient(Canvas,transparent)}
+  /* the same for the fade under the bar at the top of a narrow window: without it what scrolls there is cut in a straight line */
+  .ofl .ofl-bar::after{forced-color-adjust:none;background:linear-gradient(Canvas,transparent)}
 }
 /* the wordmark's drawing goes by the contrast theme's own ground, whatever Pill's theme */
 @media (forced-colors:active) and (prefers-color-scheme:dark){

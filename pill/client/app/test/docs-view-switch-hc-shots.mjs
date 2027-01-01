@@ -13,7 +13,7 @@ import { seedShowcase } from "../demo/deliverables-showcase.mjs";
 import { media } from "./high-contrast-forced-colors-shots.mjs";
 import { awayFromFiles, still } from "./minimal-chrome-probe.mjs";
 import { reloaded } from "./office-menu-bars-probe.mjs";
-import { MAIN, PRESSED, STRIP, SWITCH, WORDS, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
+import { MAIN, PRESSED, ROOM, STRIP, WORDS, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
 
 const J = JSON.stringify;
 const out = resolve(process.argv[2] ?? "docs-view-switch-hc-shots");
@@ -62,10 +62,16 @@ try {
         await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-office-viewswitch`)}) && !!${WORDS}`, 45_000);
         await app.run(`document.fonts.ready.then(() => true)`);
         if (finger) {
-          // A finger's strip is its own scroller: its far end, where the switch is.
-          await app.run(`(document.querySelector(${J(`${MAIN} .dlv-office-viewswitch`)}).scrollIntoView({ block: "nearest", inline: "end", behavior: "instant" }), true)`);
-          const v = await still(app, `(() => { const s = getComputedStyle(document.querySelector(${J(`${MAIN} .dlv-office-viewswitch`)})); return { position: s.position }; })()`, { what: id, reads: 6 });
+          // A finger's strip is its own scroller: its far end, where the switch is. Scrolled there at each read until it has no
+          // more past it: a tool that comes in late makes it longer, and `Pages` was cut by the strip's fade.
+          const v = await still(app, `(() => {
+            const sw = document.querySelector(${J(`${MAIN} .dlv-office-viewswitch`)}), row = sw.closest("[data-strip]"), rtl = getComputedStyle(row).direction === "rtl";
+            row.scrollLeft = (rtl ? -1 : 1) * row.scrollWidth;
+            const b = row.getBoundingClientRect(), s = sw.getBoundingClientRect();
+            return { position: getComputedStyle(sw).position, more: row.hasAttribute("data-more"), room: Math.round((rtl ? s.left - b.left : b.right - s.right) * 10) / 10 };
+          })()`, { ok: (x) => !!x && !x.more, what: id, reads: 6, ms: 20_000 });
           if (v.position === "sticky") faults.push(`${id}: pinned under a finger`);
+          if (v.room < ROOM - 0.5) faults.push(`${id}: ${v.room}px after the switch at the strip's far end, ${ROOM} expected`);
           await shot(id);
           console.log(`SHOT ${id} ${J(v)}`);
           continue;

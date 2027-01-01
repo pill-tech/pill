@@ -413,7 +413,9 @@ test("in High Contrast at 834, under a mouse: a pressed tool passing under the s
         assert.deepEqual([end.position, end.coarse, end.under], ["sticky", false, []], at("pinned, a mouse, and nothing under the switch at the far end"));
         assert.ok(reaches(end.ground, EDGE), at(`the ground behind the switch is there (${J(end.ground)})`));
         const clear = await picture(end);
-        for (const tool of await app.run(PRESSED)) {
+        const pressed = await app.run(PRESSED);
+        assert.ok(pressed.length > 0, at("a pressed tool passes under the switch"));
+        for (const tool of pressed) {
           await app.run(scrollStrip(tool.at));
           const over = await strip(`${tool.label} under the switch's end`, (v) => v.more && Math.abs(v.scrollLeft - tool.at) <= 1);
           assert.ok(over.under.includes(tool.label) && same(over.box, end.box), at(`${tool.label} is under the switch, which has not moved (${over.under.join(", ")})`));
