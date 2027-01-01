@@ -1047,16 +1047,26 @@ fn never_reaches(entry: &Entry, target_host: &str) -> Option<String> {
 /// never reaches its host ([`never_reaches`]). Nor one to an integration the
 /// ask's `thread` may use only at a level whose runs take none
 /// ([`super::tools::held_to_reads_alone`]); a thread given no use of it yet
-/// may still ask for both. The record, which reads no
-/// manifest, would raise it, and the member would approve it in vain. (An
-/// ask's change is given no lease at all: the record refuses it.) An id that
-/// is no integration's as it is given (a space around it is enough) is the
-/// record's to refuse. Nothing is said on a hub that offers no leases
-/// ([`FEATURE`]): a run or a job there is told that first ([`NOT_OFFERED`]).
-pub(crate) async fn check_targets(way: &WayIn, thread: Option<&ThreadId>, parts: &[NewPart]) -> Result<(), Rejected> {
+/// may still ask for both. That is read for the member, or for an `actor`
+/// thread the record lets ask for it (`SqliteStore::thread_may_ask_for`):
+/// any other's ask is left to the record's refusal, which tells nothing of
+/// the thread named. The record, which reads no manifest, would raise it,
+/// and the member would approve it in vain. (An ask's change is given no
+/// lease at all: the record refuses it.) An id that is no integration's as
+/// it is given (a space around it is enough) is the record's to refuse.
+/// Nothing is said on a hub that offers no leases ([`FEATURE`]): a run or a
+/// job there is told that first ([`NOT_OFFERED`]).
+pub(crate) async fn check_targets(way: &WayIn, actor: &Actor, thread: Option<&ThreadId>, parts: &[NewPart]) -> Result<(), Rejected> {
     if !way.offers_feature(FEATURE) {
         return Ok(());
     }
+    // The thread it is for, and who must answer for it: left out, the
+    // calling thread, as the record reads it.
+    let (asker, thread) = match actor {
+        Actor::Member { .. } => (None, thread),
+        Actor::Thread { thread: asker } => (Some(asker), thread.or(Some(asker))),
+        _ => (None, None),
+    };
     // Read once, and only where a part names a target.
     let mut known = None;
     for part in parts {
@@ -1075,8 +1085,17 @@ pub(crate) async fn check_targets(way: &WayIn, thread: Option<&ThreadId>, parts:
             return Err(Rejected::invalid(why));
         }
         let Some(thread) = thread.filter(|_| entry.tier_rules().read_only.is_none()) else { continue };
-        let (id, of, now) = (thread.clone(), entry.clone(), way.clock.now());
-        if way.record.read(move |store| super::tools::held_to_reads_alone(store, &id, &target, &of, now)).await.map_err(|err| Rejected::Failed { error: err.to_string() })? {
+        let (id, asker, of, now) = (thread.clone(), asker.cloned(), entry.clone(), way.clock.now());
+        let held = way.record.read(move |store| {
+            if let Some(asker) = &asker {
+                let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(false) };
+                if !store.thread_may_ask_for(asker, &row)? {
+                    return Ok(false);
+                }
+            }
+            super::tools::held_to_reads_alone(store, &id, &target, &of, now)
+        });
+        if held.await.map_err(|err| Rejected::Failed { error: err.to_string() })? {
             return Err(Rejected::invalid(read_only_takes_none(entry)));
         }
     }
@@ -1811,6 +1830,43 @@ mod tests {
             panic!("{part} was never sealed: {:?}", self.ops());
         }
 
+        /// One lease for `host`, its item read and sealed: the ask it is on
+        /// is the one looked at from here on.
+        async fn lend(&mut self, host: &str) -> String {
+            let part = json!({ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/app#api_key", "target_host": host, "ttl_secs": 600, "why": "Rotate the key", "env": "LEASED_VALUE" });
+            let raised = self.way.send(Actor::Thread { thread: self.thread.clone() }, None, "ask.raise", json!({ "thread": self.thread, "title": "Lend the key for one run?", "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": [part] }), vec![]).await.unwrap();
+            let Output::Raised { ask } = raised.output else { panic!() };
+            self.ask = ask.id;
+            self.unlock_part("p1", "s.bao-token-value").await.unwrap();
+            self.answer("yes").await;
+            self.until_sealed("p1").await;
+            self.lease_of("p1").await
+        }
+
+        fn run(&self, call: &Value) -> tokio::task::JoinHandle<Result<Value, String>> {
+            let (way, thread, call) = (self.way.clone(), self.thread.clone(), call.clone());
+            tokio::spawn(async move { super::super::exec(&way, &thread, &call).await })
+        }
+
+        /// [`Self::run`] on a hub started again, whose lease's item is read
+        /// anew: held back there until `seen.slow` is off.
+        async fn run_waiting(&self, call: &Value) -> tokio::task::JoinHandle<Result<Value, String>> {
+            self.way.secret_leases.forget_all();
+            {
+                let mut seen = self.seen.lock().unwrap();
+                (seen.open, seen.slow, seen.waited_on) = (true, true, false);
+            }
+            let ran = self.run(call);
+            for _ in 0..400 {
+                if self.seen.lock().unwrap().waited_on {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(self.seen.lock().unwrap().waited_on && !ran.is_finished(), "the run waits for the read");
+            ran
+        }
+
         fn ops(&self) -> Vec<&'static str> {
             self.seen.lock().unwrap().ops.clone()
         }
@@ -1833,6 +1889,12 @@ mod tests {
             drop(self.hub);
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// A profile's sign-in found good, as a check of it keeps it.
+    async fn signed_in(way: &WayIn, profile: &IntegrationProfileId) {
+        let found = Command::HubIntegrationProfileChecked(IntegrationProfileChecked::found(profile.clone(), ProfileAuthState::Ok, None));
+        way.record.hub(way.command_id("integration-checked", profile.as_str()), found).await.unwrap();
     }
 
     /// A no while the vault is open locks it again at once, on its machine
@@ -3065,6 +3127,13 @@ mod tests {
             give(id, "admin").await;
         }
         refused("its one profile is read-only").await;
+        // Signed in too: counted among the uses that run now.
+        let viewer = w.way.record.read(|store| store.integration_profiles_of("hetzner-cloud")).await.unwrap().remove(0);
+        assert!(!viewer.auth_state.usable(), "the premise, not checked until now: {viewer:?}");
+        signed_in(&w.way, &viewer.id).await;
+        let viewer = w.way.record.read(|store| store.integration_profiles_of("hetzner-cloud")).await.unwrap().remove(0);
+        assert!(viewer.auth_state.usable(), "the premise, signed in: {viewer:?}");
+        refused("its one profile is read-only, and signed in").await;
         // A list of reads holds such a run whatever it is given; and a job
         // takes a lease lent to no integration.
         assert!(raise(json!("github"), "api.github.com", true).await.is_ok(), "its list holds it");
@@ -3076,6 +3145,66 @@ mod tests {
         refused("its grant is read-only").await;
         give("hetzner-cloud", "standard").await;
         assert!(hetzner(false).await.is_ok(), "given back");
+        w.end();
+    }
+
+    /// `#101022` P2-1: what a thread may use is told, as a lease is asked
+    /// for, only to who may ask for it: the member, itself, or one it answers
+    /// to. Any other thread naming it, and a contact's conversation naming
+    /// any, is refused by the record as it would be had it named none there is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_asked_for_another_thread_tells_nothing_of_what_that_thread_may_use() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("use-untold", &thread, &["app-key-value-0"]).await;
+        let owner = async |name: &str, args: Value| w.way.send(w.member.clone(), None, name, args, vec![]).await.unwrap().output;
+        let made = async |args: Value| match owner("thread.create", args).await {
+            Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let Output::Created { row: node } = owner("node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("ni-w4-use-untold") })).await else { panic!() };
+        let node = node.id;
+        let other = made(json!({ "title": "Elsewhere", "harness": "a-harness" })).await;
+        let helper = made(json!({ "title": "Helps elsewhere", "harness": "a-harness", "parent": { "thread": other, "as": "helper" } })).await;
+        for thread in [&thread, &other, &helper] {
+            owner("thread.set_target", json!({ "thread": thread, "target": format!("node:{node}") })).await;
+        }
+        owner("integration.connect", json!({ "integration_id": "hetzner-cloud", "default_node": node })).await;
+        owner("integration.profile_add", json!({ "integration_id": "hetzner-cloud", "name": "viewer", "slug": "viewer", "account_label": "octo", "capability_tier": "read_only" })).await;
+        owner("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "hetzner-cloud", "all_profiles": true, "max_capability_tier": "admin" })).await;
+
+        let raise = async |by: Actor, named: &ThreadId| {
+            let part = json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": "The key", "target_host": "api.hetzner.cloud", "ttl_secs": 600, "why": "Rotate the key", "target_integration": "hetzner-cloud", "env": "LEASED_VALUE" });
+            let args = json!({ "thread": named, "title": "Lend the key?", "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": [part] });
+            w.way.send(by, None, "ask.raise", args, vec![]).await.expect_err("none is raised")
+        };
+        let by = |thread: &ThreadId| Actor::Thread { thread: thread.clone() };
+        let told = |why: &Rejected| matches!(why, Rejected::Invalid { .. }) && why.to_string().contains("lists no read-only commands");
+
+        for (who, named) in [(by(&thread), &thread), (w.member.clone(), &thread), (by(&other), &other), (by(&other), &helper)] {
+            let why = raise(who.clone(), named).await;
+            assert!(told(&why), "{who:?} may ask for {named}: {why}");
+        }
+        let nobody = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAW").unwrap();
+        let unknown = raise(by(&other), &nobody).await;
+        assert!(matches!(unknown, Rejected::NotAllowed { .. }), "{unknown:?}");
+        // Nor does a helper answer for the thread that started it.
+        for (who, named) in [(&other, &thread), (&thread, &other), (&helper, &other)] {
+            let why = raise(by(who), named).await;
+            assert!(matches!(why, Rejected::NotAllowed { .. }), "{who} names {named}: {why:?}");
+            assert_eq!(why.to_string(), unknown.to_string(), "{who} names {named}: as one that is not there");
+        }
+
+        // The same thread, now a contact's, opened by a channel: told how it
+        // asks instead, whichever it names, itself and its helper too.
+        let raw = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        let origin = json!({ "kind": "channel", "channel": "sms", "contact": "ctc_01JD00000000000000000000E1" });
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.origin', json(?1)) WHERE id = ?2", rusqlite::params![origin.to_string(), other.as_str()]).unwrap(), 1);
+        drop(raw);
+        for named in [&other, &helper, &thread, &nobody] {
+            let why = raise(by(&other), named).await;
+            assert!(matches!(why, Rejected::NotAllowed { .. }) && why.to_string().contains("this is a contact's conversation"), "a contact's names {named}: {why:?}");
+        }
         w.end();
     }
 
@@ -3126,37 +3255,13 @@ mod tests {
         let owner = async |way: &WayIn, member: &Actor, name: &str, args: Value| way.send(member.clone(), None, name, args, vec![]).await.unwrap();
         owner(&w.way, &w.member, "thread.set_target", json!({ "thread": w.thread, "target": format!("node:{}", w.node) })).await;
         owner(&w.way, &w.member, "integration.connect", json!({ "integration_id": "github", "default_node": w.node })).await;
-        let part = json!({ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/app#api_key", "target_host": "api.github.com", "ttl_secs": 600, "why": "Rotate the key", "env": "LEASED_VALUE" });
-        let raised = w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.raise", json!({ "thread": w.thread, "title": "Lend the key to GitHub?", "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": [part] }), vec![]).await.unwrap();
-        let Output::Raised { ask } = raised.output else { panic!() };
-        w.ask = ask.id;
-        w.unlock_part("p1", "s.bao-token-value").await.unwrap();
-        w.answer("yes").await;
-        w.until_sealed("p1").await;
-        let lease = w.lease_of("p1").await;
+        let lease = w.lend("api.github.com").await;
         let give = async |tier: &str| owner(&w.way, &w.member, "integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": tier })).await;
         let call = json!({ "integration": "github", "args": ["pr", "merge", "7"], "secret_lease": { "ask": w.ask, "lease_id": lease } });
-        let run = || {
-            let (way, thread, call) = (w.way.clone(), w.thread.clone(), call.clone());
-            tokio::spawn(async move { super::super::exec(&way, &thread, &call).await })
-        };
 
         for taken_back in [false, true] {
             give("standard").await;
-            // The hub started again: its item is read anew, and slowly.
-            w.way.secret_leases.forget_all();
-            {
-                let mut seen = w.seen.lock().unwrap();
-                (seen.open, seen.slow, seen.waited_on) = (true, true, false);
-            }
-            let ran = run();
-            for _ in 0..400 {
-                if w.seen.lock().unwrap().waited_on {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            assert!(w.seen.lock().unwrap().waited_on && !ran.is_finished(), "the run waits for the read");
+            let ran = w.run_waiting(&call).await;
             if taken_back {
                 owner(&w.way, &w.member, "integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github" })).await;
             } else {
@@ -3172,9 +3277,45 @@ mod tests {
         }
 
         give("standard").await;
-        let answer = run().await.unwrap().unwrap();
+        let answer = w.run(&call).await.unwrap().unwrap();
         assert_eq!(answer["secret_lease_env"], "LEASED_VALUE", "{answer}");
         assert_eq!(w.seen.lock().unwrap().ephemeral, vec![("LEASED_VALUE".to_owned(), "bao-leased-value-0123".to_owned())]);
+        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Used));
+        w.end();
+    }
+
+    /// `#101022` Minor 1: what a profile's run is planned on (the server its
+    /// own values name here) changed while the run waits for its lease sends
+    /// nothing, and spends nothing; put back, the same lease runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_profiles_values_changed_while_a_lease_is_read_run_nothing_and_spend_nothing() {
+        let mut w = Opened::new("values-meanwhile", "bao-leased-value-0123").await;
+        let owner = async |way: &WayIn, member: &Actor, name: &str, args: Value| way.send(member.clone(), None, name, args, vec![]).await.unwrap();
+        let (ours, theirs) = (json!({ "host": "git.example.com" }), json!({ "host": "git.example.org" }));
+        for (name, args) in [
+            ("thread.set_target", json!({ "thread": w.thread, "target": format!("node:{}", w.node) })),
+            ("integration.connect", json!({ "integration_id": "gitlab", "default_node": w.node })),
+            ("integration.profile_add", json!({ "integration_id": "gitlab", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "standard", "provider": "token", "fields": ours })),
+            ("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "gitlab", "all_profiles": true, "max_capability_tier": "standard" })),
+        ] {
+            owner(&w.way, &w.member, name, args).await;
+        }
+        let profile = w.way.record.read(|store| store.integration_profiles_of("gitlab")).await.unwrap().remove(0).id;
+        signed_in(&w.way, &profile).await;
+        let lease = w.lend("git.example.com").await;
+        let call = json!({ "integration": "gitlab", "profile": "work", "args": ["issue", "close", "7"], "secret_lease": { "ask": w.ask, "lease_id": lease } });
+
+        let ran = w.run_waiting(&call).await;
+        owner(&w.way, &w.member, "integration.profile_update", json!({ "profile": profile, "fields": theirs })).await;
+        w.seen.lock().unwrap().slow = false;
+        let why = ran.await.unwrap().unwrap_err();
+        assert!(why.contains("changed while the secret lease was readied") && why.ends_with("(the secret lease was not used)"), "{why}");
+        assert!(!w.ops().contains(&"exec"), "nothing was sent: {:?}", w.ops());
+        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
+
+        owner(&w.way, &w.member, "integration.profile_update", json!({ "profile": profile, "fields": ours })).await;
+        let answer = w.run(&call).await.unwrap().unwrap();
+        assert_eq!(answer["secret_lease_env"], "LEASED_VALUE", "{answer}");
         assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Used));
         w.end();
     }

@@ -3851,6 +3851,22 @@ impl SqliteStore {
         Ok(crate::reduce::registry::thread_answers_for(&self.conn, sender, row)?)
     }
 
+    /// Whether the record hears an ask thread `asker` raises for thread
+    /// `row`, by whose the two are alone (`ask.raise`): `asker` answers for
+    /// it ([`Self::thread_answers_for`]), and neither is a contact's. What
+    /// the hub reads of `row` before the record has the ask is read only
+    /// then: any other ask is the record's to refuse, in words that tell
+    /// nothing of `row`.
+    pub fn thread_may_ask_for(&self, asker: &ThreadId, row: &Thread) -> Result<bool, StoreError> {
+        let Some(own) = self.find::<Thread>(asker.as_str())? else { return Ok(false) };
+        for row in [&own, row] {
+            if crate::reduce::assistant::is_contact_owned(&self.conn, row)? {
+                return Ok(false);
+            }
+        }
+        self.thread_answers_for(asker, row)
+    }
+
     /// A project's board's channels by path, each with what one reader has
     /// not read and whether they pinned or muted it.
     pub fn board_channels(&self, project: &ProjectId, reader: Option<&Actor>, archived: bool) -> Result<(Vec<crate::board::ChannelView>, Option<BoardRead>), StoreError> {

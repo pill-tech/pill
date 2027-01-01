@@ -1281,6 +1281,13 @@ fn timeout_cut_note(asked_ms: u64, given_ms: u64) -> String {
     format!("its time was cut from {} s to {} s: this thread's harness gives up on a tool call soon after that, and its output would be lost. Split longer work into shorter calls", asked_ms / 1_000, given_ms / 1_000)
 }
 
+/// What of a profile its runs are planned on ([`plan_profile`]), its machine
+/// aside (its access names that): changed while a run waits, the run is not
+/// the one that was checked.
+fn planned_on(p: &IntegrationProfileRow) -> (&pill_proto::IntegrationProfileId, CapabilityTier, &str, Option<&str>, &std::collections::BTreeMap<String, String>) {
+    (&p.id, p.capability_tier, &p.slug, p.provider.as_deref(), &p.fields)
+}
+
 /// Whether every use `thread` is given of the integration `key` runs, from
 /// where it is, at read-only with no list of reads ([`read_only_unlisted`]):
 /// no run of its own could be given a leased value as things stand. One whose
@@ -1382,8 +1389,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     let named = text_arg(args, "profile").map(str::to_owned);
     let withheld = is_withheld_built_in(&integration, |feature| way.offers_feature(feature));
-    // Read again where the run then waits on its files, so it is the one way
-    // both are worked out.
+    // Read again where the run then waits, on its files or its secret lease,
+    // so it is the one way each is worked out.
     let decide = async || {
         let (id, key, named, entry, now) = (thread.clone(), integration.clone(), named.clone(), entry.clone(), way.clock.now());
         way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &entry, withheld, now)).await.map_err(|err| err.to_string())?
@@ -1484,7 +1491,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let held_browser = run.remote_browser;
     // The machine itself, paired and not revoked: never left to a runtime
     // scope of `All` to turn a revoked one away.
-    // Read again where the run then waits on its files.
+    // Read again where the run then waits on its files or its secret lease.
     let paired = async || {
         let asked = host.clone();
         way.record.read(move |store| Ok(store.find::<pill_proto::Node>(asked.as_str())?.filter(|row| !row.revoked))).await.map_err(|err| err.to_string())
@@ -1496,7 +1503,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let unchanged = async |while_: &'static str| -> Result<(), String> {
         let now = decide().await?;
         let same = now.runtime == runtime
-            && now.profile.as_ref().map(|p| (&p.id, p.capability_tier)) == profile.as_ref().map(|p| (&p.id, p.capability_tier))
+            && now.profile.as_ref().map(planned_on) == profile.as_ref().map(planned_on)
             && now.access.capability_tier == access.capability_tier
             && now.access.node_id == access.node_id
             && now.connection == (connection_id.clone(), owner_proxy);
