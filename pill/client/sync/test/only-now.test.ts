@@ -1,6 +1,7 @@
-// Commands that mean what they say only as they are pressed (`onlyNow`): the desktop app that runs the hub updated,
-// restarted, or its restart called off, from another screen. One goes on the line there is, or one that comes within a
-// moment, and never again: not on a later line, nor after a reload; and the screen is told what became of it.
+// Commands that mean what they say only as they are pressed (`onlyNow`): an update of the hub and its machines started;
+// the desktop app that runs the hub updated, restarted, or its restart called off, from another screen. One goes on the
+// line there is, or one that comes within a moment, and never again: not on a later line, nor after a reload; and the
+// screen is told what became of it.
 
 import "fake-indexeddb/auto";
 import { test } from "node:test";
@@ -15,7 +16,7 @@ import type { Pacer } from "../src/pace.js";
 import { until } from "./hub.js";
 import { sleep } from "./util.js";
 
-const PRESSES = ["fleet.desktop_update", "fleet.desktop_restart", "fleet.desktop_cancel_restart"];
+const PRESSES = ["fleet.update_start", "fleet.desktop_update", "fleet.desktop_restart", "fleet.desktop_cancel_restart"];
 /** As `ONLY_NOW_FOR` in the engine, and some. */
 const MOMENT = 4_000;
 
@@ -99,7 +100,7 @@ const said = async (sent: { answer: Promise<{ ok: boolean; reason?: string }> })
 
 test("what means something only as it is pressed is named, and never written to the device", () => {
   for (const name of PRESSES) assert.deepEqual([onlyNow(name), keptOffDevice(name, {})], [true, true], name);
-  for (const name of ["fleet.update_start", "fleet.update_cancel", "thread.send"]) assert.deepEqual([onlyNow(name), keptOffDevice(name, {})], [false, false], name);
+  for (const name of ["fleet.update_cancel", "fleet.update_pause", "thread.send"]) assert.deepEqual([onlyNow(name), keptOffDevice(name, {})], [false, false], name);
 });
 
 test("pressed with no line, each is said to be offline after a moment, and goes on no line that comes later", async () => {
@@ -107,7 +108,7 @@ test("pressed with no line, each is said to be offline after a moment, and goes 
     const from = Date.now();
     const pressed = PRESSES.map((name) => said(local.pill.send(name, {})));
     const kept = local.pill.send("thread.rename", { thread: "thr_01MAV2SW000000000000000001", title: "Kept" });
-    assert.deepEqual(await Promise.all(pressed), ["offline", "offline", "offline"]);
+    assert.deepEqual(await Promise.all(pressed), PRESSES.map(() => "offline"));
     const took = Date.now() - from;
     assert.ok(took >= MOMENT - 50 && took < MOMENT + 2_000, `said after ${took} ms`);
     assert.deepEqual((await disk.loadOutbox()).map((c) => c.name), ["thread.rename"], "none was written down");
@@ -141,10 +142,10 @@ test("gone and its answer lost with the line, it is said at once, and never goes
     await sleep(20);
     const pressed = PRESSES.map((name) => said(local.pill.send(name, {})));
     const kept = local.pill.send("thread.rename", { thread: "thr_01MAV2SW000000000000000001", title: "Again" });
-    await until(() => first.cmds.length === 4, 5_000, "all four go");
+    await until(() => first.cmds.length === PRESSES.length + 1, 5_000, "all go");
     const from = Date.now();
     first.drop();
-    assert.deepEqual(await Promise.all(pressed), ["the line dropped", "the line dropped", "the line dropped"]);
+    assert.deepEqual(await Promise.all(pressed), PRESSES.map(() => "the line dropped"));
     assert.ok(Date.now() - from < 1_000, "at once");
     await until(() => made.length > 1, 5_000, "dialled again");
     const next = made.at(-1)!;
@@ -188,7 +189,7 @@ test("the device slept while one waited for a line: its moment is over by the cl
       const from = performance.now();
       const line = made.at(-1)!;
       line.open();
-      assert.deepEqual(await Promise.all(pressed), ["offline", "offline", "offline"]);
+      assert.deepEqual(await Promise.all(pressed), PRESSES.map(() => "offline"));
       assert.ok(performance.now() - from < 1_000, "said as the line opens, before its timer");
       await until(() => line.cmds.length > 0, 5_000, "what waited");
       await sleep(100);
@@ -215,10 +216,10 @@ test("the device slept while one waited its turn through a relay: it does not go
     const pacer = fullRelay(local);
     const pressed = PRESSES.map((name) => said(local.pill.send(name, {})));
     const kept = local.pill.send("thread.rename", { thread: "thr_01MAV2SW000000000000000001", title: "Kept" });
-    await until(() => pacer.waiting === 4, 5_000, "all four wait");
+    await until(() => pacer.waiting === PRESSES.length + 1, 5_000, "all wait");
     await slept(HOURS, async () => {
       pacer.answered("upload");
-      assert.deepEqual(await Promise.all(pressed), ["offline", "offline", "offline"]);
+      assert.deepEqual(await Promise.all(pressed), PRESSES.map(() => "offline"));
       await until(() => line.cmds.length > 0, 5_000, "what waited behind them");
       assert.deepEqual(line.cmds.map((c) => c.name), ["thread.rename"]);
       line.hear({ t: "done", id: line.cmds[0]!.id, rev: 0, output: { kind: "done" } });

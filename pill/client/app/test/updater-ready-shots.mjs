@@ -1,7 +1,8 @@
 // The desktop app's staged update, for looking at by eye (UI Quality Gate, layer 3; itm_01MASZ03F1): its toast over Home
 // with a Redpill version, the longest it says ("1.0.2-redpill.14 ready"), and the confirms that say what stops: "Restart to
 // update", Update's own and "Restart Pill?" (the AppImage's) while the running threads are still being read, then answered,
-// or not answered in five seconds ("Couldn't check what stops. Try again", itm_01MB67KGS0) and tried again;
+// or not answered in five seconds ("Couldn't check what stops. Try again", itm_01MB67KGS0) and tried again, Update's own
+// agreed to then with the hub out of reach ("Couldn't reach your hub. Try again."), and not answered in zh-CN;
 // and "Turn off computer use", whose list is there at once, in two rows. The running app on the demo's hub, the desktop's
 // shell stood in (`__PILL_TEST_UPDATER__`, `__PILL_TEST_APPIMAGE__`), and for the last a machine whose screen is in use
 // (mac-layer.mjs), on a desktop, a tablet, a phone and a phone held sideways, Dark and Light.
@@ -16,6 +17,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cmd, demoAtRest, openApp, rows } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { macRow, standIn } from "./mac-layer.mjs";
 
 const args = process.argv.slice(2);
@@ -65,6 +67,8 @@ const VIEWS = [
 const TOAST = `[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].find((c) => c.textContent.includes(${J(VERSION)}))`;
 const CONFIRM = `document.querySelector('.pcf')`;
 const OWN = `document.querySelector('section[data-desktop]')`;
+/** Update, where a release is on offer. */
+const OFFER = `[...document.querySelectorAll('.us-page section.upv button')].find((b) => b.checkVisibility() && b.textContent.trim() === 'Update')`;
 const press = (within, label) => `(() => { const b = [...${within}.querySelectorAll('button')].find((b) => b.checkVisibility() && b.textContent.trim() === ${J(label)}); b.click(); return true; })()`;
 
 /** The confirm at rest. */
@@ -98,7 +102,8 @@ const faults = (at) => [
   ...(at.scrolls ? ["it scrolls"] : []),
 ];
 for (const finger of [false, true]) {
-  const app = await openApp({ width: finger ? 834 : 1440, height: finger ? 1194 : 900, hover: !finger, realistic: true, quiet: true, dist });
+  // The languages offered, for the one picture in zh-CN.
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "i18n_chinese" }, () => openApp({ width: finger ? 834 : 1440, height: finger ? 1194 : 900, hover: !finger, realistic: true, quiet: true, dist }));
   let loads = 0;
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: SHELL });
@@ -168,6 +173,40 @@ for (const finger of [false, true]) {
             const bad = [...faults(after), ...(moved || after.tall !== before.tall ? [`it moved ${moved}px, ${before.tall} tall and then ${after.tall}`] : []), ...(after.disabled.length ? [`${after.disabled} cannot be pressed`] : []), ...(J([anew.tall, anew.buttons, anew.disabled]) === J([before.tall, before.buttons, before.disabled]) ? [] : [`tried again, it is not as it was: ${J(anew)}`])];
             missed.push(...bad.map((b) => `${name}-not-checked ${v.name} ${mode}: ${b}`));
           };
+          /**
+           * Update's confirm with the hub out of reach: not answered, then agreed to all the same and refused. Measured
+           * against where it stood while checking, and drawn.
+           */
+          const offline = async () => {
+            const away = (yes) => fetch(`http://127.0.0.1:${app.port}/__demo/hub-away`, { method: "POST", body: J({ away: yes }) });
+            await fresh({ fixture: { state: "available", scope: "nodes", toHub: true } });
+            await app.run(`(location.hash = '#/settings/updates', true)`);
+            await app.until(`!!${OFFER}`, 20_000);
+            try {
+              await away(true);
+              await app.until(`__pill.the().status.line !== 'open'`, 20_000);
+              await app.run(`(${OFFER}.click(), true)`);
+              await app.until(STOOD, 10_000);
+              const before = await app.run(AT);
+              await app.until(`!!${CONFIRM}.querySelector('.us-stops-fail .lk')`, 15_000);
+              await wait(300);
+              const failed = await app.run(AT);
+              await app.run(press(CONFIRM, "Update"));
+              await app.until(`/Couldn't reach your hub\\. Try again\\./.test(${CONFIRM}.textContent)`, 10_000);
+              await wait(300);
+              const after = await app.run(AT);
+              const moved = [failed, after].map((at) => Math.round((at.buttons - before.buttons) * 10) / 10);
+              const red = await app.run(`${CONFIRM}.querySelectorAll('.why').length`);
+              moves.push({ view: v.name, mode, state: "update-offline", moved, tall: [before.tall, failed.tall, after.tall], top: after.top, gaps: [before.gaps, failed.gaps, after.gaps], scrolls: after.scrolls });
+              await shot("update-offline", { ...after, moved });
+              if (only) return;
+              const bad = [...faults(after), ...(moved.some(Boolean) || after.tall !== before.tall ? [`it moved ${moved}px, ${before.tall} tall and then ${after.tall}`] : []), ...(red === 1 ? [] : [`${red} faults are said`]), ...(after.disabled.length ? [`${after.disabled} cannot be pressed`] : [])];
+              missed.push(...bad.map((b) => `update-offline ${v.name} ${mode}: ${b}`));
+            } finally {
+              await away(false);
+              await app.until(`__pill.the().status.line === 'open'`, 40_000);
+            }
+          };
           /** "Restart to update?" up, still checking. */
           const restart = async () => {
             await fresh();
@@ -176,7 +215,7 @@ for (const finger of [false, true]) {
             await app.run(press(OWN, "Restart to update"));
           };
           try {
-            await go({ v, mode, shot, fresh, answered, unanswered, restart });
+            await go({ v, mode, shot, fresh, answered, unanswered, offline, restart });
           } catch (e) {
             missed.push(`${v.name} ${mode}: ${String(e?.message ?? e).split("\n")[0]}`);
             await app.shot(join(out, `FAILED-${v.name}-${mode}-${loads}.png`)).catch(() => {});
@@ -185,7 +224,7 @@ for (const finger of [false, true]) {
       }
     };
 
-    await each(async ({ v, mode, shot, fresh, answered, unanswered, restart }) => {
+    await each(async ({ v, mode, shot, fresh, answered, unanswered, offline, restart }) => {
       if (!v.sideways) {
         await fresh();
         await app.until(`!!(${TOAST})`, 15_000);
@@ -201,19 +240,19 @@ for (const finger of [false, true]) {
       await restart();
       await unanswered("restart");
       // Update's own confirm, which waits the same way.
-      const offer = `[...document.querySelectorAll('.us-page section.upv button')].find((b) => b.checkVisibility() && b.textContent.trim() === 'Update')`;
       for (const n of [0, 3]) {
         await fresh({ fixture: { state: "available", scope: "nodes" } });
         await app.run(`(location.hash = '#/settings/updates', true)`);
-        await app.until(`!!${offer}`, 20_000);
-        await app.run(`(${offer}.click(), true)`);
+        await app.until(`!!${OFFER}`, 20_000);
+        await app.run(`(${OFFER}.click(), true)`);
         await answered("update", ids.slice(0, n), { checking: !n });
       }
       await fresh({ fixture: { state: "available", scope: "nodes" } });
       await app.run(`(location.hash = '#/settings/updates', true)`);
-      await app.until(`!!${offer}`, 20_000);
-      await app.run(`(${offer}.click(), true)`);
+      await app.until(`!!${OFFER}`, 20_000);
+      await app.run(`(${OFFER}.click(), true)`);
       await unanswered("update");
+      await offline();
       // "Restart Pill?", from Settings: with nothing running it asks only when pressed before that is known.
       const section = `document.querySelector('[data-applications]')`;
       for (const n of [0, 3]) {
@@ -246,6 +285,25 @@ for (const finger of [false, true]) {
       if (!only) missed.push(...faults(at).map((f) => `places ${v.name} ${mode}: ${f}`));
     });
     await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+
+    // In zh-CN, whose "Try again" is two characters: as wide as its word, beside its sentence.
+    cmd(app.hub, "member.set_ui_prefs", { locale: "zh-CN" });
+    await each(async ({ v, mode, shot, fresh }) => {
+      await app.until(`document.documentElement.lang === 'zh-Hans'`, 20_000);
+      await fresh({ fixture: { state: "available", scope: "nodes" } });
+      await app.run(`(location.hash = '#/settings/updates', true)`);
+      const zh = OFFER.replace("'Update'", "'更新'");
+      await app.until(`!!${zh}`, 20_000);
+      await app.run(`(${zh}.click(), true)`);
+      await app.until(`!!${CONFIRM}?.querySelector('.us-stops-fail .lk')`, 20_000);
+      await wait(300);
+      const link = await app.run(`(() => { const lk = ${CONFIRM}.querySelector('.us-stops-fail .lk'), r = document.createRange(); r.selectNodeContents(lk); const word = r.getBoundingClientRect(); r.selectNodeContents(lk.parentElement.firstChild); return { says: lk.textContent.trim(), box: lk.getBoundingClientRect().width, word: word.width, apart: word.left - r.getBoundingClientRect().right }; })()`);
+      await shot("update-not-checked-zh-CN", { ...(await app.run(AT)), link });
+      console.log(`zh-CN ${v.name} ${mode} ${J(link)}`);
+      if (!only && (link.says !== "重试" || Math.abs(link.box - link.word) > 1 || link.apart > 6)) missed.push(`zh-CN ${v.name} ${mode}: ${J(link)}`);
+    });
+    cmd(app.hub, "member.set_ui_prefs", { locale: "en" });
+    await app.until(`document.documentElement.lang === 'en'`, 20_000);
 
     // Last, for they stay in the demo: names that wrap.
     const project = app.world.projects[0];

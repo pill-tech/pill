@@ -18,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -2063,7 +2064,7 @@ const HOLD_THREADS = `(() => {
 const CHECKING = `(() => {
   const c = ${CONFIRM}, says = c.querySelector('.us-none, .us-stops, .us-stops-fail');
   const ink = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
-  const words = [...says.querySelectorAll('.us-row-n, .us-row-s')], first = ink(words[0] ?? says), last = ink(words.at(-1) ?? says);
+  const words = says.matches('.us-stops-fail') ? [says.firstChild] : [...says.querySelectorAll('.us-row-n, .us-row-s')], first = ink(words[0] ?? says), last = ink(words.at(-1) ?? says);
   return {
     waits: !!c.querySelector('.us-stops-wait'),
     none: /Nothing else stops/.test(c.textContent),
@@ -2252,6 +2253,9 @@ test("An answer that does not come: after five seconds the confirm says so, and 
     step("counted again and the same, it is not said again: only the words that change are written");
     await app.run(`(() => { window.__wrote = []; new MutationObserver((all) => all.forEach((m) => window.__wrote.push((m.target.closest ? m.target : m.target.parentElement).className))).observe(window.__said, { childList: true, characterData: true, subtree: true }); return true; })()`);
     rename(ids[5], "Not among the four named");
+    await app.until(`__pill.the().row('thread', ${J(ids[5])})?.title === 'Not among the four named'`);
+    await app.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+    assert.deepEqual(await app.run(`window.__wrote`), [], "the same words, written again");
     rename(ids[0], "Named first");
     await app.until(`/Named first/.test(${CONFIRM}.textContent)`);
     const wrote = await app.run(`window.__wrote`);
@@ -2263,6 +2267,118 @@ test("An answer that does not come: after five seconds the confirm says so, and 
     await app.run(click(CONFIRM, "Restart"));
     await app.until(`__updater.state.phase === 'restarting'`, 5_000);
     assert.deepEqual((await asked(app)).map(([n]) => n), ["restart"]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Update agreed to with the hub out of reach: the confirm says so in the failed check's place, nothing is kept, and nothing starts once the hub is back", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const away = (yes) => fetch(`http://127.0.0.1:${app.port}/__demo/hub-away`, { method: "POST", body: J({ away: yes }) }).then((r) => assert.ok(r.ok));
+  const line = (is) => app.until(`(__pill.the().status.line === 'open') === ${is}`, 30_000);
+  const faults = `[...${CONFIRM}.querySelectorAll('.why')].map((e) => e.textContent.trim())`;
+  const REFUSED = "Couldn't reach your hub. Try again.";
+  const said = `[...document.querySelectorAll('.why')].filter((e) => e.textContent.trim() === ${J(REFUSED)}).length`;
+  try {
+    await withShell(app, null);
+    // An offer to draw; its commands go to the hub, as the app's own do. What became of each is kept.
+    await app.run(`__pill.fleet.fixture({ state: "available", toHub: true })`);
+    await app.run(HOLD_THREADS);
+    await app.run(`(() => {
+      const p = __pill.the(), send = p.send;
+      window.__starts = [];
+      p.send = function (name, ...rest) {
+        const out = send.call(p, name, ...rest);
+        if (name === 'fleet.update_start') { const one = { said: null }; window.__starts.push(one); out.answer.then((a) => (one.said = a.ok ? 'done' : a.reason), (e) => (one.said = String(e))); }
+        return out;
+      };
+      return true;
+    })()`);
+    await updates(app);
+    await app.until(`!!${AVAIL}`, 15_000);
+    await app.until(`__pill.the().status.waiting === 0`, 15_000);
+
+    step("the hub out of reach: what stops cannot be checked");
+    await away(true);
+    await line(false);
+    await app.run(click(AVAIL, "Update"));
+    await app.until(STOOD);
+    const before = await app.run(CHECKING);
+    isChecking(before);
+    await app.run(`(window.__said = ${CONFIRM}.querySelector('[role=status]'), true)`);
+    await app.until(`!!${CONFIRM}.querySelector('.us-stops-fail')`, 15_000);
+    const failed = await app.run(CHECKING);
+    assert.deepEqual([failed.says, failed.pressable], ["Couldn't check what stops. Try again", ["Cancel", "Update"]]);
+
+    step("Update: it says why in that line's place, and can be pressed again");
+    await app.run(`(${button(CONFIRM, "Update")}).focus()`);
+    await app.run(click(CONFIRM, "Update"));
+    await app.until(`${faults}.includes(${J(REFUSED)})`, 10_000);
+    const refused = await app.run(CHECKING);
+    assert.deepEqual([refused.says, refused.pressable], [REFUSED, ["Cancel", "Update"]]);
+    assert.deepEqual(await app.run(faults), [REFUSED], "one fault at a time");
+    assert.equal(await app.run(said), 1, "said on the page behind it too");
+    for (const at of [failed, refused]) assert.deepEqual([at.buttons, at.tall, at.gaps[1]], [before.buttons, before.tall, before.gaps[1]], "it stands as it did while checking");
+    isClose("refused", refused);
+    assert.deepEqual(await app.run(`[...${CONFIRM}.querySelectorAll('[role=status], [role=alert], [aria-live]')].map((e) => e === window.__said)`), [true], "said once, in the region that was there");
+
+    step("pressed again, the same; nothing is kept to be sent");
+    await app.run(click(CONFIRM, "Update"));
+    await app.until(`window.__starts.length === 2 && window.__starts.every((s) => s.said) && ${faults}.includes(${J(REFUSED)})`, 10_000);
+    assert.deepEqual(await app.run(`window.__starts.map((s) => s.said)`), ["offline", "offline"]);
+    assert.equal(await app.run(`__pill.the().status.waiting`), 0, "an Update is kept for a later line");
+
+    step("back: nothing starts by itself, and the confirm is still up to agree to");
+    await away(false);
+    await line(true);
+    await sleep(1_500);
+    assert.deepEqual(await app.run(`window.__starts.map((s) => s.said)`), ["offline", "offline"]);
+    assert.equal(rows(app.hub, "workspace")[0]?.fleet ?? null, null, "an update started by itself");
+    await app.run(click(CONFIRM, "Update"));
+    await app.until(`!!window.__starts[2]?.said`, 10_000);
+    const hubs = await app.run(`window.__starts[2].said`);
+    assert.doesNotMatch(hubs, /^(offline|the line dropped)$/, "pressed on a line, it goes, and the hub answers");
+
+    step("one whose answer was lost may have started: under way, there is nothing left to ask");
+    await app.until(`!!${CONFIRM}`);
+    await app.run(`__pill.fleet.fixture({ state: "rolling" })`);
+    await app.until(`!${CONFIRM}`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Under a finger, Try again is as wide as its word in every language, and a finger's width to press", async (t) => {
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "i18n_chinese" }, () => openApp({ width: 834, height: 1194, hover: false, signal: t.signal }));
+  try {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Emulation.setEmulatedMedia", { features: [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]].map(([name, value]) => ({ name, value })) });
+    for (const [locale, lang, update, words] of [["en", "en", "Update", "Try again"], ["zh-CN", "zh-Hans", "更新", "重试"], ["zh-TW", "zh-Hant", "更新", "再試一次"]]) {
+      step(locale);
+      cmd(app.hub, "member.set_ui_prefs", { locale });
+      await app.until(`document.documentElement.lang === ${J(lang)}`, 20_000);
+      await withShell(app, null);
+      await app.until(`document.documentElement.lang === ${J(lang)}`, 20_000);
+      await app.run(`__pill.fleet.fixture({ state: "available" })`);
+      await app.run(HOLD_THREADS);
+      await app.run(`(location.hash = '#/settings/updates', true)`);
+      const offer = `document.querySelector('.us-page section.upv')`;
+      await app.until(`!!${offer} && !!${button(offer, update)}`, 15_000);
+      await app.run(click(offer, update));
+      await app.until(`!!${CONFIRM}?.querySelector('.us-stops-fail .lk')`, 20_000);
+      await app.until(STOOD);
+      const at = await app.run(`(() => {
+        const p = ${CONFIRM}.querySelector('.us-stops-fail'), lk = p.querySelector('.lk'), box = lk.getBoundingClientRect(), cancel = ${CONFIRM}.querySelector('[data-cancel]').getBoundingClientRect();
+        const ink = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect(); };
+        const a = getComputedStyle(lk, '::after'), px = (v) => parseFloat(v);
+        return { says: lk.textContent.trim(), coarse: matchMedia('(pointer: coarse)').matches, box: box.width, word: ink(lk).width, apart: ink(lk).left - ink(p.firstChild).right, tap: [box.width - px(a.left) - px(a.right), box.height - px(a.top) - px(a.bottom)], over: box.bottom - px(a.bottom) - cancel.top };
+      })()`);
+      assert.deepEqual([at.says, at.coarse], [words, true]);
+      assert.ok(Math.abs(at.box - at.word) <= 1, `${locale}: wider than its word: ${J(at)}`);
+      assert.ok(at.apart >= 0 && at.apart <= 6, `${locale}: it stands apart from its sentence: ${J(at)}`);
+      assert.ok(at.tap[0] >= 43.5 && at.tap[1] >= 43.5, `${locale}: too small for a finger: ${J(at)}`);
+      assert.ok(at.over <= 0, `${locale}: its reach lies over Cancel: ${J(at)}`);
+    }
   } finally {
     await app.close();
   }
