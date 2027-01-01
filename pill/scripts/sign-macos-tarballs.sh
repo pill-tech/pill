@@ -26,7 +26,10 @@
 #      all with the hardened runtime and a secure timestamp;
 #   3. audited: every Mach-O file, in PillNode.app or out of it, must verify and
 #      be --team-id's Developer ID, hardened and timestamped, in every arch a
-#      universal one holds, and hold its own entitlement, true, if it has one;
+#      universal one holds. pill-vm-krun and pill-vm-darwin must each hold
+#      their own entitlement, true; pill-dictation-worker its own, true, and no
+#      other; and no other program that one. The rest of what a program holds
+#      is read back by macos-sign.sh, as it signs;
 #   4. notarized: the signed code alone is sent; anything but Accepted fails,
 #      with Apple's log. PillNode.app is stapled, so Gatekeeper takes it
 #      offline. A bare program cannot carry a ticket: macOS asks Apple for it.

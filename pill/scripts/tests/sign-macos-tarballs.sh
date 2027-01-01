@@ -800,6 +800,14 @@ has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
 lacks "  ... and nothing in it is signed" "$log" "--sign"
 # What has no entitlements to read back is signed without it.
 exits "macos-sign.sh: pill-hub alone needs no python3" 0 no_python "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"
+# Nor does PillNode.app ad hoc, whose VM programs came signed; one that did not
+# is signed, so it does.
+exits "macos-sign.sh: PillNode.app ad hoc, its VM's programs signed, needs none" 0 no_python PILL_MACOS_SIGN_IDENTITY=- "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+macho aarch64 "$tmp/m/PillNode.app/Contents/MacOS/pill-vm-krun" pill-vm-krun
+: >"$log"
+exits "  ... its pill-vm-krun unsigned, is refused" 1 no_python PILL_MACOS_SIGN_IDENTITY=- "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
+lacks "  ... and nothing in it is signed" "$log" "--sign"
 # The Isolated VM's programs have theirs, whatever the app is told.
 : >"$log"
 exits "macos-sign.sh: PillNode.app told to have no entitlements, with the VM's programs, does" 1 no_python PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"

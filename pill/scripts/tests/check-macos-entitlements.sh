@@ -4,11 +4,13 @@
 # back, or something else. Checks:
 #   - every plist in the repo passes, the iOS app's strings and arrays too;
 #   - a macOS plist whose value is not true (false, 1, a string) fails, and so
-#     does an iOS one's false;
+#     does an iOS one's false, by wherever the file is, a relative path too;
 #   - a signature that lost a key, gives it another value, names it only in a
 #     comment, holds one more, holds none, or is no plist, fails;
-#   - codesign failing, to sign or to read back, fails, with its own words, and
-#     the files after it are still checked;
+#   - codesign failing, to sign or to read back, fails, with its own words (to
+#     --xml and to the older form), and the files after it are still checked;
+#   - a codesign that fails --xml partway is asked the older way, and only that
+#     answer is read;
 #   - with no files named, those git tracks are checked; no python3 fails.
 # That the real codesign takes them: release.yml, and installers.sh on macOS.
 #
@@ -57,13 +59,15 @@ how="${FAKE_HOW:-}"
 [ "$(basename "$f")" = "${FAKE_BAD:-a.entitlements}.bin" ] || how=""
 if [ "$mode" = sign ]; then
   [ "$how" != refuses ] || { echo "AMFIUnserializeXML: syntax error near line 3" >&2; exit 1; }
+  [ "$how" != refuses-mute ] || { echo "Executable=$f" >&2; exit 1; }
   cp "$ents" "$f.held"
   exit 0
 fi
 echo "Executable=$f" >&2
 case "$how" in
   old) [ "$xml" = 0 ] || { echo "codesign: unrecognized option --xml" >&2; exit 2; }; cat "$f.held" ;;
-  unread) cat "$f.held"; echo "$f: this signature cannot be read" >&2; exit 1 ;;
+  partway) [ "$xml" = 0 ] || { head -n 1 "$f.held"; echo "codesign: stopped partway" >&2; exit 1; }; cat "$f.held" ;;
+  unread) cat "$f.held"; if [ "$xml" = 1 ]; then echo "$f: this signature cannot be read" >&2; else echo "codesign: :- is no longer taken" >&2; fi; exit 1 ;;
   none) ;;
   cut) sed 's:</plist>::' "$f.held" ;;
   lost) sed 's:<key>one</key><true/>::' "$f.held" ;;
@@ -104,16 +108,19 @@ exits "a plist, each true" 0 check -- "$a"
 has "  ... both read back" "$tmp/out" "ok   a.entitlements: codesign takes it, 2 keys read back"
 exits "a codesign without --xml" 0 check FAKE_HOW=old -- "$a"
 has "  ... is asked the older way" "$tmp/out" "2 keys read back"
+exits "a codesign that fails --xml partway" 0 check FAKE_HOW=partway -- "$a"
+has "  ... is asked the older way, and that alone is read" "$tmp/out" "2 keys read back"
 for c in "lost|signed, but lost one" "comment|signed, but lost one" "none|signed, but lost one, lost two" \
   "false|signed, but one reads back with another value" "integer|signed, but one reads back with another value" "string|signed, but one reads back with another value" \
   "more|signed, but more reads back and is not in the file" "cut|signed, but what reads back is no plist: ExpatError" "array|signed, but what reads back is no plist of keys" \
-  "unread|signed, but its entitlements cannot be read: " "refuses|codesign refuses it: AMFIUnserializeXML: syntax error near line 3"; do
+  "unread|signed, but its entitlements cannot be read: " "refuses|codesign refuses it: AMFIUnserializeXML: syntax error near line 3" "refuses-mute|codesign refuses it: "; do
   exits "a signature: ${c%%|*}" 1 check FAKE_HOW="${c%%|*}" -- "$a" "$b"
   has "  ... saying so" "$tmp/out" "FAIL a.entitlements: ${c#*|}"
   has "  ... and the next is still checked" "$tmp/out" "ok   b.entitlements: codesign takes it, 1 keys read back"
 done
 exits "codesign's own words" 1 check FAKE_HOW=unread -- "$a"
-has "  ... are given" "$tmp/out" "a.entitlements.bin: this signature cannot be read"
+has "  ... are given, to --xml" "$tmp/out" "a.entitlements.bin: this signature cannot be read"
+has "  ... and to the older form" "$tmp/out" "codesign: :- is no longer taken"
 
 # ----------------------------------------------------------- what the file says
 for v in '<false/>' '<integer>1</integer>' '<string>true</string>' '<array/>'; do
@@ -133,8 +140,20 @@ plist "$ios" '<key>env</key><string>development</string><key>groups</key><array>
 exits "the iOS app's strings and arrays" 0 check -- "$ios"
 exits "  ... with another string in one" 1 check FAKE_BAD=App.entitlements FAKE_HOW=group -- "$ios"
 has "  ... is refused" "$tmp/out" "FAIL App.entitlements: signed, but groups reads back with another value"
+# Named from the repo's root, from pill/, and from its own folder.
+from() (cd "$1" && check -- "$2")
+for at in "|pill/mobile/ios/App/App.entitlements" "/pill|mobile/ios/App/App.entitlements" "/pill/mobile/ios/App|./App.entitlements" \
+  "/pill/mobile/ios/App|App.entitlements"; do
+  exits "  ... named ${at#*|}" 0 from "$tmp${at%%|*}" "${at#*|}"
+done
+for at in "|pill/mobile/ios/App/App/App.entitlements" "/pill|mobile/ios/App/App/App.entitlements" "/pill/mobile/ios/App/App|./App.entitlements"; do
+  exits "the repo's own, named ${at#*|}" 0 from "$pill/..${at%%|*}" "${at#*|}"
+done
+plist "$tmp/pill/desktop/Mac.entitlements" '<key>env</key><string>development</string>'
+exits "a macOS plist's string, named through the iOS app's folder" 1 from "$tmp" pill/mobile/ios/../../desktop/Mac.entitlements
+has "  ... is refused" "$tmp/out" "FAIL Mac.entitlements: env is not true in the file"
 plist "$ios" '<key>env</key><false/>'
-exits "  ... a false" 1 check -- "$ios"
+exits "the iOS app's false" 1 check -- "$ios"
 has "  ... is refused" "$tmp/out" "FAIL App.entitlements: env is not true in the file"
 
 # ------------------------------------------------------- how it is started

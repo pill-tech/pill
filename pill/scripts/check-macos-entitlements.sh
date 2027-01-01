@@ -37,10 +37,17 @@ fi
 [ "${#files[@]}" -gt 0 ] || { echo "check-macos-entitlements: no entitlements files" >&2; exit 1; }
 
 # A signed program's entitlements as XML: `-d --entitlements - --xml`, else the
-# older `:-` form for a codesign without --xml. Fails when both do, with
-# codesign's own words in $work/read.log.
+# older `:-` form for a codesign without --xml: what the one that worked said,
+# and nothing of the other's. Fails when both do, with codesign's own words, to
+# each, in $work/read.log.
 entitlements_xml() { # <program>
-  codesign -d --entitlements - --xml "$1" 2>"$work/read.log" || codesign -d --entitlements :- "$1" 2>"$work/read.log"
+  local out
+  if out="$(codesign -d --entitlements - --xml "$1" 2>"$work/read.log")" \
+    || out="$(codesign -d --entitlements :- "$1" 2>>"$work/read.log")"; then
+    printf '%s' "$out"
+    return 0
+  fi
+  return 1
 }
 
 # How many keys a file's signature holds, from its plist on stdin; or, failing,
@@ -90,7 +97,7 @@ for f in "${files[@]}"; do
   prog="$work/$name.bin"
   cp /usr/bin/true "$prog"
   if ! codesign --force --sign - --options runtime --entitlements "$f" "$prog" >"$work/sign.log" 2>&1; then
-    echo "FAIL $name: codesign refuses it: $(grep -v '^Executable=' "$work/sign.log" | tr '\n' ' ')"
+    echo "FAIL $name: codesign refuses it: $({ grep -v '^Executable=' "$work/sign.log" || true; } | tr '\n' ' ')"
     failed=1
     continue
   fi
@@ -99,7 +106,9 @@ for f in "${files[@]}"; do
     failed=1
     continue
   fi
-  case "$f" in */pill/mobile/ios/*) values=any ;; *) values=true ;; esac
+  # By where the file is, however it was named: a relative path too.
+  abs="$(CDPATH='' cd -P "$(dirname "$f")" && pwd)/$(basename "$f")"
+  case "$abs" in */pill/mobile/ios/*) values=any ;; *) values=true ;; esac
   if held="$(entitlements_held "$f" "$values" <<<"$embedded")"; then
     echo "ok   $name: codesign takes it, $held keys read back"
   else
