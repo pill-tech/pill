@@ -28,13 +28,9 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { freePort } from "./browser.mjs";
+import { freePort, labChrome } from "./browser.mjs";
 import { labPage, labServer, openLab } from "./ni-p3-asks-lab.mjs";
 
 const J = JSON.stringify;
@@ -46,42 +42,16 @@ let server;
 let b;
 let base;
 
-/** How long Chrome may take to start listening, and its socket to open. */
-const LAUNCH_MS = 60_000;
-
-/** A headless Chrome at desktop size, spoken to over its own protocol. One that does not start is stopped. */
+/** A headless Chrome at desktop size, spoken to by the lab's own client (`labPage`). One that does not start is stopped. */
 async function browser() {
-  const profile = await mkdtemp(join(tmpdir(), "pill-nip-drive-"));
-  const proc = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  let late;
+  const own = await labChrome({ profile: "pill-nip-drive-", chrome });
   try {
-    const started = (async () => {
-      const url = await new Promise((res, rej) => {
-        let text = "";
-        proc.stderr.on("data", (d) => {
-          text += d;
-          const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
-          if (m) res(m[1]);
-        });
-        proc.on("error", rej);
-        proc.on("exit", (c, signal) => rej(new Error(`the browser stopped (${c ?? signal})`)));
-      });
-      const ws = new WebSocket(url);
-      await new Promise((res, rej) => {
-        ws.addEventListener("open", res, { once: true });
-        ws.addEventListener("error", () => rej(new Error(`the browser's debugging socket ${url} did not open`)), { once: true });
-      });
-      return ws;
-    })();
-    const ws = await Promise.race([started, new Promise((_, rej) => (late = setTimeout(() => rej(new Error(`the browser did not start in ${LAUNCH_MS} ms`)), LAUNCH_MS)))]);
-    const page = await labPage(ws);
-    proc.on("exit", (c, signal) => (page.watch.ended ??= `the browser stopped (${c ?? signal})`));
-    return { ...page, ws, close: (signal) => proc.kill(signal) };
+    const page = await labPage(own.ws);
+    own.proc.on("exit", (c, signal) => (page.watch.ended ??= `the browser stopped (${c ?? signal})`));
+    return { ...page, ws: own.ws, close: own.close };
   } catch (e) {
-    proc.kill("SIGKILL");
+    await own.close("SIGKILL");
     throw e;
-  } finally {
-    clearTimeout(late);
   }
 }
 
@@ -115,7 +85,7 @@ before(async () => {
 });
 
 after(async () => {
-  b?.close();
+  await b?.close();
   await server?.close();
 });
 
@@ -950,7 +920,7 @@ test("a lab that never draws says why: the page's state, its pending and failed 
     own = await browser();
     const { watch } = own;
     // Each step ends on what the browser has told of, never on a time a busy machine would miss. The two waits for
-    // the lab and the launch before them (LAUNCH_MS) add up to under the runner's 180 s, so slow ones still say why.
+    // the lab and the launch before them (labChrome's 60 s) add up to under the runner's 180 s, so slow ones still say why.
     const held504 = () => !!watch.loader && watch.asked.size === 1 && watch.failed.length > 0 && watch.said.length > 0 && watch.logs.length > 0;
     const stuck = await openLab(own, `${at}/`, { what: "the held page", ms: 40_000, lookMs: 15_000, enough: held504 }).then(() => null, (e) => e.message);
     assert.match(stuck, /^the lab did not draw the held page in \d+ ms\n/);
@@ -979,7 +949,7 @@ test("a lab that never draws says why: the page's state, its pending and failed 
     await assert.rejects(own.send("Runtime.evaluate", { expression: "1" }), /the browser's debugging socket (closed|failed)/);
     assert.equal(own.pending(), 0);
   } finally {
-    own?.close();
+    await own?.close();
     held.closeAllConnections();
     await new Promise((r) => held.close(r));
   }

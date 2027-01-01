@@ -23,6 +23,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { evalInSession } from "../test/eval-in-session.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => {
@@ -91,11 +92,9 @@ const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: t
 await send("Page.enable", {}, sessionId);
 await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
 await send("Page.navigate", { url: `http://127.0.0.1:${PORT}/` }, sessionId);
-const run = async (expression) => {
-  const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-  return r.result.value;
-};
+// A promise is held by the page and asked after till it settles: seldom, as each look takes a little of the main thread
+// being measured.
+const run = (expression) => evalInSession(send, sessionId, expression, { pollMs: 100 });
 
 try {
   for (let i = 0; i < 200 && !(await run("typeof __pill !== 'undefined'")); i++) await new Promise((r) => setTimeout(r, 50));

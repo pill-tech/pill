@@ -1595,7 +1595,7 @@ test("browser.mjs's run and a page()'s run keep the page's exceptionDetails on w
   // try of its own: what it throws is still the reply's exceptionDetails.
   assert.ok(text.includes("const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;"), "seenOnly leaves the expression whole");
   for (const [name, session] of [["run", "sessionId"], ["runOn", "s"]]) {
-    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), deadlined(opts));`), `const ${name} in browser.mjs is evalInSession's, with nothing after it`);
+    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), deadlined(opts, stallMs));`), `const ${name} in browser.mjs is evalInSession's, with nothing after it`);
   }
   // No evaluator there throws the details away: every guard on a reply's exceptionDetails, whatever its name and
   // however its throw is laid out (on its line, the next, or in a block), throws an error that keeps them, or pageThrew's.
@@ -1639,11 +1639,17 @@ const codeOf = (text) => {
   let out = "";
   // The last character of code that is not a space ("/x" after a regular expression): whether a `/` next divides.
   let prev = "";
+  // The word that code ends in, kept as it is read ("" when what ends it is not one, a regular expression's flags
+  // included), and whether the next character would go on with it.
+  let word = "";
+  let inWord = false;
   const blank = (s) => s.replace(/[^\n]/g, " ");
-  const regexMayStart = () => {
-    if (prev === "" || "([{,;:=!&|?+-*%<>~^".includes(prev)) return true;
-    const word = /[A-Za-z_$]/.test(prev) && out.match(/([A-Za-z_$][\w$]*)\s*$/);
-    return !!word && WORDS.has(word[1]);
+  const regexMayStart = () => prev === "" || "([{,;:=!&|?+-*%<>~^".includes(prev) || (/[A-Za-z_$]/.test(prev) && WORDS.has(word));
+  // A string, a template or a regular expression read: `last` what it leaves as `prev`.
+  const literal = (last) => {
+    prev = last;
+    word = "";
+    inWord = false;
   };
   // Code, up to its end or (in a template's `${}`) the `}` closing it; where it stopped.
   const code = (i, inTemplate) => {
@@ -1656,21 +1662,23 @@ const codeOf = (text) => {
         const end = e < 0 ? n : e;
         out += blank(text.slice(i, end));
         i = end;
+        inWord = false;
       } else if (c === "/" && d === "*") {
         const e = text.indexOf("*/", i + 2);
         const end = e < 0 ? n : e + 2;
         out += blank(text.slice(i, end));
         i = end;
+        inWord = false;
       } else if (c === '"' || c === "'") {
         let j = i + 1;
         while (j < n && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
         j = Math.min(j + 1, n);
         out += text.slice(i, j);
         i = j;
-        prev = c;
+        literal(c);
       } else if (c === "`") {
         i = template(i);
-        prev = "`";
+        literal("`");
       } else if (c === "/" && regexMayStart()) {
         let j = i + 1;
         let inClass = false;
@@ -1683,7 +1691,7 @@ const codeOf = (text) => {
         for (j++; j < n && /[a-z]/i.test(text[j]); j++);
         out += text.slice(i, j);
         i = j;
-        prev = "/x";
+        literal("/x");
       } else {
         if (c === "{") depth++;
         else if (c === "}") {
@@ -1693,7 +1701,14 @@ const codeOf = (text) => {
           }
           depth--;
         }
-        if (!/\s/.test(c)) prev = c;
+        if (/\s/.test(c)) inWord = false;
+        else {
+          prev = c;
+          if (!/[\w$]/.test(c)) word = "";
+          else if (inWord && word) word += c;
+          else word = /\d/.test(c) ? "" : c;
+          inWord = true;
+        }
         out += c;
         i++;
       }
@@ -1713,7 +1728,7 @@ const codeOf = (text) => {
         return i + 1;
       } else if (c === "$" && text[i + 1] === "{") {
         out += "${";
-        prev = "{";
+        literal("{");
         i = code(i + 2, true);
       } else {
         out += c;
@@ -1730,24 +1745,34 @@ const codeOf = (text) => {
 const CDP_AWAIT = /(?:["']awaitPromise["']|\bawaitPromise)\s*:\s*(true|!0)\b/;
 /**
  * The executable calls asking CDP itself to await a promise (`awaitPromise` set to true) in a source text: its comments
- * left out (codeOf), so a doc saying what evalInSession replaces is not one, while every line of code is read.
- * Each as `line N: <the line>`.
+ * left out (`code`, codeOf's reading of it), so a doc saying what evalInSession replaces is not one, while every line of
+ * code is read. Each as `line N: <the line>`.
  */
-const cdpAwaits = (text) => codeOf(text).split("\n").flatMap((l, i) => (CDP_AWAIT.test(l) ? [`line ${i + 1}: ${l.trim().slice(0, 160)}`] : []));
+const cdpAwaits = (text, code = codeOf(text)) => code.split("\n").flatMap((l, i) => (CDP_AWAIT.test(l) ? [`line ${i + 1}: ${l.trim().slice(0, 160)}`] : []));
 /**
- * The lines of code codeOf blanked whole though they do not read as a comment: a string or pattern taken for one. A line
- * reads as one by how it starts, or by going on from a block comment that starts its own line, its lines starred or not.
+ * The lines of code `code` (codeOf's reading of `text`) has blanked whole though they are no comment: a string or pattern
+ * taken for one. TypeScript's own parser says which are, asked about those lines alone: a reader of its own, so codeOf
+ * going blind is never its own witness. `file` tells it the language.
  */
-const blindLines = (text) => {
-  const code = codeOf(text).split("\n");
-  let open = false;
+const blindLines = (text, code = codeOf(text), file = "a.mjs") => {
+  const read = code.split("\n");
+  let tree = null;
+  // Whether what stands at `pos` is a comment: outside every token, or within a doc comment.
+  const inComment = (pos) => {
+    tree ??= ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+    let node = tree;
+    for (;;) {
+      if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return true;
+      const within = node.getChildren(tree).find((c) => c.pos <= pos && pos < c.end);
+      if (!within) return pos < node.getStart(tree);
+      node = within;
+    }
+  };
+  let at = 0;
   return text.split("\n").flatMap((l, i) => {
-    if (code[i].trim()) open = false;
-    if (!l.trim() || code[i].trim()) return [];
-    const reads = open || /^\s*(\*|\/\*|\/\/)/.test(l);
-    if (/^\s*\/\*/.test(l)) open = true;
-    if (l.replace(/^\s*\/\*/, "").includes("*/")) open = false;
-    return reads ? [] : [i + 1];
+    const pos = at + l.search(/\S/);
+    at += l.length + 1;
+    return l.trim() && !read[i].trim() && !inComment(pos) ? [i + 1] : [];
   });
 };
 
@@ -1755,14 +1780,17 @@ test("no test or shot harness asks CDP to await a promise: each goes through eva
   // CDP's `awaitPromise` holds the promise only weakly: a pending one the GC takes fails as "Promise was collected".
   const files = readdirSync(here).filter((f) => f.endsWith(".mjs"));
   assert.ok(files.length > 100, `${files.length} .mjs files read`);
+  // And the drivers beside them that speak to a Chrome of their own: the two benches, and the e2e lanes' client.
+  files.push("../bench/switch.mjs", "../../sync/bench/drive.ts", "../../../e2e/lib/chrome.mjs");
   const texts = new Map(files.map((f) => [f, readFileSync(join(here, f), "utf8")]));
-  const found = files.flatMap((f) => cdpAwaits(texts.get(f)).map((at) => `${f} ${at}`));
+  const codes = new Map(files.map((f) => [f, codeOf(texts.get(f))]));
+  const found = files.flatMap((f) => cdpAwaits(texts.get(f), codes.get(f)).map((at) => `${f} ${at}`));
   assert.deepEqual(found, [], "a direct Runtime.evaluate awaiting a promise over CDP");
   // Every line of every file is read: none is blanked as a comment that does not read as one, and the text keeps its
   // length and its lines.
   for (const [f, text] of texts) {
-    assert.equal(codeOf(text).length, text.length, `${f}: codeOf keeps the length`);
-    assert.deepEqual(blindLines(text), [], `${f}: lines of code read as a comment`);
+    assert.equal(codes.get(f).length, text.length, `${f}: codeOf keeps the length`);
+    assert.deepEqual(blindLines(text, codes.get(f), f), [], `${f}: lines of code read as a comment`);
   }
   // Its samples made of parts, so this file holds no such call of its own.
   const key = "await" + "Promise";
@@ -1789,6 +1817,8 @@ test("no test or shot harness asks CDP to await a promise: each goes through eva
   assert.equal(caught(`const t = \`a \${\`b /* \${"c"}\`} d\`;\n${call}\n/* */`), 1, "after templates within templates");
   assert.equal(caught(`const re = /["'/*]/g, half = 4 / 2, url = "http://x";\n${call}\nconst q = '*/';`), 1, "after a pattern, a division and a // in a string");
   assert.equal(caught(`if (ok) return /\\/*$/.test(p);\n${call}`), 1, "after a pattern starting \\/*");
+  assert.equal(caught(`const f = (s) => { return /a/ / 2; /* ${yes} */ };`), 0, "a comment after a pattern divided: what came before the pattern is not read again");
+  assert.equal(caught(`const f = (s) => { return /a\\/*/g; };\nconst g = n1 / 2, h = typeof /["/*]/;\n${call}`), 1, "after words a pattern may follow");
   assert.equal(caught(`/**\n * what \`Runtime.evaluate({ ${yes} })\` gives\n */\nconst x = 1;`), 0, "a doc comment");
   assert.equal(caught(`  // once: { ${yes} }\nconst x = 1;`), 0, "a line comment");
   assert.equal(caught(`const x = 1; // once: { ${yes} }`), 0, "a comment after code");
@@ -1799,7 +1829,16 @@ test("no test or shot harness asks CDP to await a promise: each goes through eva
   // A string or pattern taken for a comment is said: the check above would catch the scanner going blind again.
   assert.deepEqual(blindLines(`const a = "image/*";\nconst b = 1;\n/* */`), []);
   assert.deepEqual(blindLines(`/** a doc\n    going on unstarred */\nconst b = 1;`), [], "a doc's unstarred lines");
-  assert.deepEqual(blindLines(`const a = 1; /* once\nconst b = 2;\n*/`), [2], "lines blanked from a /* within a line");
+  assert.deepEqual(blindLines(`const a = 1; /* once\nconst b = 2;\n*/`), [], "a comment begun after code, its lines unstarred");
+  assert.deepEqual(blindLines(`const a = 1; // once\n/* c\n d */ // e\n// f`), [], "comments at the end of a file");
+  const wrong = (src, ...lines) => blindLines(src, src.split("\n").map((l, i) => (lines.includes(i + 1) ? " ".repeat(l.length) : l)).join("\n"));
+  assert.deepEqual(wrong(`const a = "image/*";\nconst b = 1;\n/* */`, 2, 3), [2], "a line of code blanked after a /* in a string");
+  assert.deepEqual(wrong("const t = `\n * once\n // ${\n  a /* c */\n}`;", 2, 3, 4), [2, 3, 4], "a template's lines, though they read as a comment's");
+  // Read once through, whatever the text: a file of divisions after words once took a pass over all before each.
+  const long = "const q = total / count;\n".repeat(20_000);
+  const began = performance.now();
+  assert.equal(codeOf(long), long);
+  assert.ok(performance.now() - began < 5_000, `codeOf took ${Math.round(performance.now() - began)} ms over ${long.length} characters`);
   assert.deepEqual(codeOf("a /* b */ c // d\ne").replace(/ +/g, " "), "a c \ne");
 });
 

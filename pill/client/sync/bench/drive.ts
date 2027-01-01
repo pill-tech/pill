@@ -17,7 +17,7 @@ import { createServer } from "node:http";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { digest } from "../src/digest.js";
 import { cut, keyOf } from "../src/frames.js";
@@ -27,6 +27,11 @@ import { RealHub, StandInNode } from "../test/real.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "../.."); // pill/client/sync
+type Send = (method: string, params?: Record<string, unknown>, sessionId?: string) => Promise<any>;
+/** The app's test harnesses' evaluator (plain JavaScript, in no build of this package's): found from ROOT as it runs. */
+const { evalInSession } = (await import(pathToFileURL(join(ROOT, "../app/test/eval-in-session.mjs")).href)) as {
+  evalInSession(send: Send, sessionId: string, expression: string, opts?: { pollMs?: number }): Promise<any>;
+};
 
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json" };
 
@@ -197,11 +202,12 @@ async function main() {
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
       await cdp.send("Runtime.enable", {}, sessionId);
       await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
-      const run = async (expression: string) => {
-        const r = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-        if (r.exceptionDetails) throw new Error(`${expression.slice(0, 200)}: ${JSON.stringify(r.exceptionDetails).slice(0, 2000)}`);
-        return r.result.value;
-      };
+      // A promise is held by the page and asked after till it settles: seldom, as each look takes a little of the main
+      // thread being measured.
+      const run = (expression: string) =>
+        evalInSession((method, params, session) => cdp.send(method, params, session), sessionId, expression, { pollMs: 100 }).catch((e) => {
+          throw e?.exceptionDetails ? new Error(`${expression.slice(0, 200)}: ${JSON.stringify(e.exceptionDetails).slice(0, 2000)}`) : e;
+        });
       for (let i = 0; i < 100 && !(await run("typeof bench !== 'undefined'")); i++) await sleep(50);
       return { targetId, sessionId, run };
     };

@@ -21,7 +21,7 @@ import { build } from "vite";
 import { load } from "./ts.mjs";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
-import { evalInSession } from "./browser.mjs";
+import { evalInSession, wordsSaid } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = resolve(here, "fixtures/reply-stream");
@@ -143,9 +143,10 @@ async function openPage({ reduced = false, webkit = false } = {}) {
   let n = 0;
   const waiting = new Map();
   const errors = [];
+  const hear = wordsSaid(errors);
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text);
+    hear(m);
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

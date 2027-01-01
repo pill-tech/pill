@@ -24,7 +24,7 @@ import { samplePdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { asEnglish } from "./i18n-english.mjs";
-import { evalInSession } from "./browser.mjs";
+import { evalInSession, wordsSaid } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -716,11 +716,11 @@ async function openChrome(url, flags = []) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const hear = wordsSaid(said, { consoleErrors: true });
   const requests = [];
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    hear(m);
     if (m.method === "Network.requestWillBeSent") requests.push(m.params.request.url);
     const w = waiting.get(m.id);
     if (!w) return;

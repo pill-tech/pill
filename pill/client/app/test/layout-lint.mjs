@@ -3683,7 +3683,7 @@ async function mobileOtaWalk(findings) {
       }
     }
   } catch (e) {
-    missingView(findings, "Mobile app update", `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}`, null);
+    missingView(findings, "Mobile app update", `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}`, null);
   } finally {
     await app.close();
   }
@@ -4051,7 +4051,7 @@ async function overviewWalk(findings) {
       }
     }
   } catch (e) {
-    findings.push({ view: "Overview", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+    findings.push({ view: "Overview", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}` });
   } finally {
     await app.close();
   }
@@ -4714,7 +4714,7 @@ async function waveBWalk(findings) {
       }
     }
   } catch (e) {
-    findings.push({ view: "Settings > Integrations (Wave B)", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+    findings.push({ view: "Settings > Integrations (Wave B)", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}` });
   } finally {
     await app.close();
   }
@@ -4992,7 +4992,7 @@ async function permissionsWalk(findings) {
       }
     }
   } catch (e) {
-    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}` });
   } finally {
     await app.close();
   }
@@ -5092,7 +5092,7 @@ async function lowBandwidthWalk(findings) {
       }
     }
   } catch (e) {
-    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}` });
   } finally {
     await app.close();
   }
@@ -5147,7 +5147,7 @@ async function pastSessionsWalk(findings) {
       }
     }
   } catch (e) {
-    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).split("\n", 1)[0].slice(0, 300)}` });
   } finally {
     await app.close();
   }

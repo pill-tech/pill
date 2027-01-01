@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 import { contactWikis } from "../demo/seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -256,7 +256,7 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     // Then the stand-in goes while Omar's page is open, as a removed contact's would: nothing the page throws (a stale
     // read halts every later redraw), and the app goes on drawing.
     await app.listen();
-    const heard = app.said.length;
+    const heard = saidSince(app.said);
     await app.run(`__pill.assistant.fixture({ wikis: true })`);
     await go({ project: null, screen: { kind: "assistant", tab: "approved", sel: "ctc_01JDAS00000000000000000005" } });
     await app.until(`document.querySelector('.ads[data-sec=wiki] .awiki .al2')?.textContent === '1 doc'`, 20_000);
@@ -285,9 +285,9 @@ test("contact wikis: your wiki, a contact's, a group's people's, and a project's
     // Back on the project's wiki after all of it: still a project's (what the page shows, said if it is not).
     await go({ project, screen: { kind: "wiki" } });
     const again = await app.until(`!!document.querySelector('.wk .wk-bar .wk-hive')`, 30_000).then(() => true, () => false);
-    const errors = app.said.slice(heard).filter((m) => m.level === "error").map((m) => m.text.slice(0, 1200));
+    const errors = heard().filter((m) => m.level === "error").map((m) => m.text.slice(0, 1200));
     assert.deepEqual(errors, [], "the page threw nothing when the open contact (and their open doc or overview) went");
-    assert.ok(!app.said.slice(heard).some((m) => /REACTIVITY_HALTED/.test(m.text)), "no halted redraws");
+    assert.ok(!heard().some((m) => /REACTIVITY_HALTED/.test(m.text)), "no halted redraws");
     if (!again) assert.fail(`no Hive Review on the project's wiki again: ${await app.run(`JSON.stringify({ hash: location.hash, wk: document.querySelector('.wk')?.outerHTML.slice(0, 800) ?? null, main: document.querySelector('.main')?.className ?? null })`)}`);
     await wait(200);
   } finally {

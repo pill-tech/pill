@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findChrome, isFile, Page, systemChromePaths, TEST_HOOKS } from "../lib/chrome.mjs";
+import { Cdp, findChrome, isFile, Page, systemChromePaths, TEST_HOOKS } from "../lib/chrome.mjs";
 
 test("Page.init sets __PILL_TEST__ before the app's own scripts run", async () => {
   const sent = [];
@@ -92,4 +92,69 @@ test("findChrome falls back to the usual install places, or finds nothing", () =
   assert.equal(findChrome({ PATH: "" }, "linux", () => false), null);
   const mac = systemChromePaths("darwin", { HOME: "/Users/someone" });
   assert.equal(findChrome({ HOME: "/Users/someone", PATH: "" }, "darwin", (p) => p === mac[mac.length - 1]), mac[mac.length - 1]);
+});
+
+// Page.run over a stand-in socket: a promise held from the page and asked after, and the socket closing under it.
+
+/** A socket whose page answers each evaluate with `answer(params)`, and each hold with a handle. `readyState` is not there, as it need not be. */
+function fakeSocket(answer) {
+  const ws = { sent: [] };
+  ws.send = (text) => {
+    const m = JSON.parse(text);
+    ws.sent.push(m);
+    const result = m.method === "Runtime.evaluate" ? answer(m.params) : m.method === "Runtime.callFunctionOn" ? { result: { type: "string", value: "token:1" } } : {};
+    if (result) setImmediate(() => ws.onmessage({ data: JSON.stringify({ id: m.id, result }) }));
+  };
+  return ws;
+}
+const promise = { result: { type: "object", subtype: "promise", objectId: "o1" } };
+const value = (v) => ({ result: { type: typeof v, value: v } });
+const polls = (ws) => ws.sent.filter((m) => m.params.expression?.includes("__pillEval"));
+const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+
+test("Page.run: a promise is held and asked after, never awaited over CDP, and every evaluate has the page's own limit", async () => {
+  let asked = 0;
+  const ws = fakeSocket(({ expression }) => (expression === "soon()" ? promise : value(++asked < 3 ? 0 : asked === 3 ? 1 : "done")));
+  const cdp = new Cdp(ws, { timeoutMs: 5_000 });
+  const before = timers();
+  assert.equal(await new Page(cdp, "s1", "t1").run("soon()", { pollMs: 1 }), "done");
+  const evaluates = ws.sent.filter((m) => m.method === "Runtime.evaluate");
+  assert.equal(evaluates.length, 5, "the expression, three looks, the take");
+  assert.ok(evaluates.every((m) => m.params.awaitPromise === false && m.params.timeout === 5_000 && m.sessionId === "s1"));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(cdp.waiting.size, 0);
+  assert.equal(timers(), before, "no timer left");
+});
+
+test("Page.run: the page's exception is thrown with its details, and a promise that never settles ends at timeoutMs", async () => {
+  const exceptionDetails = { exceptionId: 1, text: "Uncaught", exception: { description: "TypeError: nope" } };
+  const threw = new Page(new Cdp(fakeSocket(() => ({ result: {}, exceptionDetails })), { timeoutMs: 5_000 }), "s1", "t1");
+  await assert.rejects(threw.run("bad()"), (e) => e.message === JSON.stringify(exceptionDetails) && e.exceptionDetails.text === "Uncaught");
+  const ws = fakeSocket(({ expression }) => (expression === "never()" ? promise : value(0)));
+  await assert.rejects(new Page(new Cdp(ws), "s1", "t1").run("never()", { timeoutMs: 40, pollMs: 5 }), /^Error: timed out after 40ms\n {2}while running: never\(\)/);
+  assert.match(ws.sent.at(-1).params.expression, /held\.delete\(id\); return true;/, "and is let go");
+  await new Promise((r) => setTimeout(r, 5));
+});
+
+test("the socket closing between two looks at a promise fails the wait at once, saying so, with nothing left waiting", async () => {
+  const ws = fakeSocket(({ expression }) => (expression === "never()" ? promise : value(0)));
+  const cdp = new Cdp(ws);
+  const page = new Page(cdp, "s1", "t1");
+  const before = timers();
+  const at = Date.now();
+  const wait = page.run("never()", { pollMs: 50 }).catch((e) => e);
+  while (!polls(ws).length || cdp.waiting.size) await new Promise((r) => setTimeout(r, 1));
+  // Nothing in flight for the close to reject, and what a closed socket is sent goes nowhere.
+  ws.send = (text) => void ws.sent.push(JSON.parse(text));
+  const sent = ws.sent.length;
+  ws.onclose();
+  const e = await wait;
+  assert.match(e.message, /^the browser closed its debugging socket\n {2}while running: never\(\)$/);
+  assert.ok(Date.now() - at < 2_000, "not at the 30 s deadline");
+  assert.equal(ws.sent.length, sent, "nothing sent to a closed socket");
+  assert.equal(cdp.waiting.size, 0);
+  assert.equal(timers(), before, "no timer to keep Node up");
+  await assert.rejects(cdp.send("Browser.getVersion"), /^Error: the browser closed its debugging socket$/);
+  await assert.rejects(page.until("ready()", 30_000), /the browser closed its debugging socket/);
+  assert.ok(Date.now() - at < 2_000, "until does not wait for a page that is gone");
 });

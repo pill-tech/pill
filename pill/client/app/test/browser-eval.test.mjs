@@ -6,8 +6,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
-import { cdpError, deadlined, evalInSession, exceptionSaid, RUN_TIMEOUT_MS, snippetOf, throwDescribed } from "./browser.mjs";
+import { cdpError, deadlined, evalInSession, exceptionSaid, RUN_TIMEOUT_MS, saidSince, snippetOf, throwDescribed, wordsSaid } from "./browser.mjs";
 
 /**
  * A page, as far as `Runtime.evaluate`, `Runtime.callFunctionOn` and `Runtime.releaseObject` go: its objects handed
@@ -323,6 +324,71 @@ test("timeoutMs: no timer is left behind, whichever way the wait ends", async ()
   }
 });
 
+/** `page`'s send, but the reply to the `n`th call kept back till `answer()` (the call itself still reaches the page). */
+function keptBack(page, n) {
+  let asked = 0;
+  let answer;
+  const opened = new Promise((r) => (answer = r));
+  const send = async (...call) => {
+    const mine = ++asked;
+    const reply = await page.send(...call);
+    if (mine === n) await opened;
+    return reply;
+  };
+  return { send, answer };
+}
+
+test("a reply the page does not give ends with timeoutMs or the signal, and what it left is let go when it comes", async () => {
+  const before = timers();
+  // Each call of a promise's evaluation in turn: the expression, its hold, (its handle let go), a poll, the take.
+  for (const [n, what] of [[1, "the expression"], [2, "the hold"], [4, "a poll"], [5, "the take"]]) {
+    for (const by of ["timeoutMs", "signal"]) {
+      const page = fakePage();
+      const { send, answer } = keptBack(page, n);
+      const stop = new AbortController();
+      const reason = new Error("the test is over");
+      const at = Date.now();
+      if (by === "signal") setTimeout(() => stop.abort(reason), 30);
+      const e = await evalInSession(send, "S", "Promise.resolve({ a: 1 })", by === "signal" ? { pollMs: 5, signal: stop.signal } : { pollMs: 5, timeoutMs: 30 }).catch((x) => x);
+      assert.ok(Date.now() - at < 2_000, `${what}, ${by}: not a wait without end`);
+      if (by === "signal") assert.equal(e, reason, `${what}: the caller's reason as it is`);
+      else assert.match(e.message, /^timed out after 30ms\n {2}while running: Promise\.resolve/, what);
+      answer();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(page.held(), 0, `${what}, ${by}: no hold left in the page`);
+      assert.equal(page.objects.size, 0, `${what}, ${by}: no handle left in the page`);
+      assert.equal(getEventListeners(stop.signal, "abort").length, 0, `${what}, ${by}: nothing left on the signal`);
+    }
+  }
+  assert.equal(timers(), before, "no timer left");
+});
+
+test("an expression that throws after the wait ended has its handles released, and a late failure is nobody's", async () => {
+  const page = fakePage();
+  const { send, answer } = keptBack(page, 1);
+  await assert.rejects(evalInSession(send, "S", "throw new Error('late')", { timeoutMs: 20 }), /^Error: timed out after 20ms/);
+  answer();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(page.objects.size, 0);
+  let fail;
+  const dead = () => new Promise((_, rej) => (fail = rej));
+  await assert.rejects(evalInSession(dead, "S", "1", { timeoutMs: 20 }), /timed out after 20ms/);
+  // Unhandled, it would fail this file.
+  fail(new Error("the socket closed"));
+  await settle();
+});
+
+test("timeoutMs: its error has the caller's stack, as a protocol error's has", async () => {
+  const page = fakePage();
+  async function whoAsked() {
+    await evalInSession(page.send, "S", "new Promise(() => {})", { pollMs: 5, timeoutMs: 20 });
+  }
+  const e = await whoAsked().catch((x) => x);
+  assert.match(e.stack, /^Error: timed out after 20ms\n {2}while running: new Promise/);
+  assert.match(e.stack, /at .*whoAsked/);
+  assert.match(e.stack, /browser-eval\.test\.mjs/);
+});
+
 test("openApp's run and a page()'s run wait RUN_TIMEOUT_MS by default, unless a signal bounds the wait", () => {
   assert.equal(RUN_TIMEOUT_MS, 60_000);
   const signal = new AbortController().signal;
@@ -331,9 +397,12 @@ test("openApp's run and a page()'s run wait RUN_TIMEOUT_MS by default, unless a 
   assert.deepEqual(deadlined({ timeoutMs: 5 }), { timeoutMs: 5 });
   assert.deepEqual(deadlined({ signal, timeoutMs: 5 }), { signal, timeoutMs: 5 });
   assert.deepEqual(deadlined({ userGesture: true, contextId: 3 }), { userGesture: true, contextId: 3, timeoutMs: 60_000 }, "the other options go through");
+  // Past openApp's `stallMs`, and the look into one, so that a stall is what is reported.
+  assert.deepEqual([0, 1_500, 45_000, 120_000].map((stallMs) => deadlined(undefined, stallMs).timeoutMs), [60_000, 60_000, 60_000, 135_000]);
+  assert.deepEqual(deadlined({ timeoutMs: 5 }, 120_000), { timeoutMs: 5 }, "a caller's own is kept");
   const text = readFileSync(new URL("./browser.mjs", import.meta.url), "utf8");
-  assert.ok(text.includes("const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), deadlined(opts));"), "openApp's run");
-  assert.ok(text.includes("const runOn = (expression, opts) => evalInSession(send, s, seenOnly(expression), deadlined(opts));"), "a page()'s run");
+  assert.ok(text.includes("const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), deadlined(opts, stallMs));"), "openApp's run");
+  assert.ok(text.includes("const runOn = (expression, opts) => evalInSession(send, s, seenOnly(expression), deadlined(opts, stallMs));"), "a page()'s run");
 });
 
 test("userGesture goes on the expression's own evaluate only", async () => {
@@ -411,6 +480,63 @@ test("Runtime.exceptionRevoked takes the exception it revokes back out of what t
   // openApp's listener hands both to it.
   const text = readFileSync(new URL("./browser.mjs", import.meta.url), "utf8");
   assert.ok(text.includes(`else if (m.method === "Runtime.exceptionThrown" || m.method === "Runtime.exceptionRevoked") exceptionSaid(said, thrown, m);`));
+});
+
+test("wordsSaid: a revoke takes its own words out of an array of plain words, and never another's the same", () => {
+  const said = [];
+  const hear = wordsSaid(said, { consoleErrors: true });
+  const threw = (exceptionId, description, sessionId) => hear({ method: "Runtime.exceptionThrown", sessionId, params: { exceptionDetails: { exceptionId, text: "Uncaught", exception: { description } } } });
+  const revoked = (exceptionId, sessionId) => hear({ method: "Runtime.exceptionRevoked", sessionId, params: { exceptionId } });
+  const logged = (...args) => hear({ method: "Runtime.consoleAPICalled", params: { type: "error", args } });
+  logged({ value: "Error: x" });
+  threw(1, "Error: x");
+  threw(1, "Error: x", "B");
+  threw(2, "Error: y");
+  assert.equal(revoked(1), true);
+  assert.deepEqual(said, ["Error: x", "Error: x", "Error: y"]);
+  revoked(1);
+  revoked(9);
+  assert.equal(said.length, 3, "a revoke again, or of one never said, changes nothing");
+  revoked(1, "B");
+  assert.deepEqual(said, ["Error: x", "Error: y"], "the console's words, the same, stay");
+  // Emptied by the harness between two of its shots, then a console error in the words of one thrown before.
+  said.length = 0;
+  logged({ value: "Error: y" });
+  revoked(2);
+  assert.deepEqual(said, ["Error: y"], "an old revoke takes nothing new out");
+  threw(3, "Error: z");
+  said.length = 0;
+  revoked(3);
+  assert.deepEqual(said, []);
+  logged({ value: "a" }, { description: "b" }, {});
+  hear({ method: "Runtime.exceptionThrown", params: { exceptionDetails: { text: "Uncaught SyntaxError" } } });
+  hear({ method: "Runtime.exceptionThrown", params: {} });
+  revoked(undefined);
+  assert.deepEqual(said, ["a b ", "Uncaught SyntaxError", "exception"]);
+  assert.equal(hear({ method: "Runtime.consoleAPICalled", params: { type: "log", args: [] } }), false, "anything else is not its");
+  const quiet = [];
+  assert.equal(wordsSaid(quiet)({ method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ value: "x" }] } }), false);
+  assert.deepEqual(quiet, [], "console errors only where asked for");
+});
+
+test("saidSince: what was said after the mark, whatever was taken back or emptied from before it", () => {
+  const said = [{ text: "a" }, { text: "b" }];
+  const since = saidSince(said);
+  assert.deepEqual(since(), []);
+  said.push({ text: "b" });
+  said.shift();
+  assert.deepEqual(since(), [{ text: "b" }], "a revoke from before the mark hides nothing said after it");
+  said.length = 0;
+  said.push({ text: "c" });
+  assert.deepEqual(since(), [{ text: "c" }]);
+});
+
+test("the harnesses that keep what a page said in words hear Chrome take an exception back", () => {
+  for (const name of ["pdf-acrobat-parity", "pdf-editor-browser", "pdf-iter2-browser", "pdf-iter3a-browser", "pdf-iter3b-browser", "reply-stream", "tray-fresh-load-browser"]) {
+    const text = readFileSync(new URL(`./${name}.test.mjs`, import.meta.url), "utf8");
+    assert.match(text, /\bhear\(m\);/, `${name} hands its messages to wordsSaid`);
+    assert.ok(!text.includes('"Runtime.exceptionThrown"'), `${name} reads no exception itself`);
+  }
 });
 
 test("throwDescribed: the page's exception as its description alone, its details kept; any other failure as it is", async () => {

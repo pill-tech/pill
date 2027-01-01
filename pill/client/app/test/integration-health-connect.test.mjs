@@ -23,11 +23,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { freePort, evalInSession, throwDescribed } from "./browser.mjs";
+import { freePort, labChrome, throwDescribed } from "./browser.mjs";
 import { labServer } from "./integration-health-lab.mjs";
 import { load } from "./ts.mjs";
 
@@ -45,48 +41,18 @@ let server;
 let b;
 let base;
 
-/** A headless Chrome at desktop size, spoken to over its own protocol. */
+/** A headless Chrome at desktop size. */
 async function browser() {
-  const profile = await mkdtemp(join(tmpdir(), "pill-ih-drive-"));
-  const proc = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  const url = await new Promise((res, rej) => {
-    let text = "";
-    proc.stderr.on("data", (d) => {
-      text += d;
-      const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) res(m[1]);
-    });
-    proc.on("exit", (c) => rej(new Error(`the browser stopped (${c})`)));
-  });
-  const ws = new WebSocket(url);
-  await new Promise((r) => (ws.onopen = r));
-  let n = 0;
-  const waiting = new Map();
-  const said = [];
-  ws.onmessage = (e) => {
-    const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    const w = waiting.get(m.id);
-    if (!w) return;
-    waiting.delete(m.id);
-    m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result);
-  };
-  const raw = (method, params = {}, sessionId) =>
-    new Promise((resolve, reject) => {
-      const id = ++n;
-      waiting.set(id, { resolve, reject });
-      ws.send(J({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    });
-  const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
-  const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
-  const send = (method, params = {}) => raw(method, params, sessionId);
-  await send("Page.enable");
-  await send("Runtime.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  // The page's own exception said as its description (its details kept); a promise is held by the page till it
-  // settles (evalInSession).
-  const run = (expr) => evalInSession(send, sessionId, expr).catch(throwDescribed);
-  return { send, run, said, close: () => proc.kill() };
+  const own = await labChrome({ profile: "pill-ih-drive-", chrome });
+  try {
+    const { send, run, said } = await own.tab();
+    await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    // The page's own exception said as its description (its details kept).
+    return { send, run: (expr) => run(expr).catch(throwDescribed), said, close: own.close };
+  } catch (e) {
+    await own.close("SIGKILL");
+    throw e;
+  }
 }
 
 /** Opens the lab at `params` and waits for it to draw. */
@@ -126,7 +92,7 @@ before(async () => {
 });
 
 after(async () => {
-  b?.close();
+  await b?.close();
   await server?.close();
 });
 

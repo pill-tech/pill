@@ -13,7 +13,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cmd, openApp, rows, stallMsOf } from "./browser.mjs";
+import { cmd, labChrome, openApp, rows, stallMsOf } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pill-launch-cleanup-"));
@@ -347,6 +347,61 @@ test("a real Chrome: the test's signal aborted (node:test timing the test out, n
   await nothingLeft();
   // close() after it: the same teardown, once.
   await app.close();
+});
+
+test("labChrome: a Chrome that is not there, stops, never listens or whose socket never opens rejects with why, leaving nothing", async () => {
+  const cases = [
+    [join(root, "no-such-chrome"), /no-such-chrome does not exist/, 0],
+    [dies127, /^the browser stopped \(127\)/, 1],
+    [deafSocket, /debugging socket ws:\/\/127\.0\.0\.1:1\/devtools\/browser\/none did not open/, 1],
+    [silent, /^the browser did not start in 400 ms$/, 1],
+  ];
+  for (const [chrome, why, started] of cases) {
+    reset();
+    const t0 = Date.now();
+    const e = await labChrome({ profile: "pill-lab-none-", chrome, flags: ["--hide-me"], launchMs: chrome === silent ? 400 : 20_000 }).then(() => assert.fail("it opened"), (x) => x);
+    assert.match(e.message, why);
+    assert.ok(Date.now() - t0 < 10_000, `${chrome}: ${Date.now() - t0} ms`);
+    assert.equal(pids("chrome").length, started, chrome);
+    for (const pid of pids("chrome")) assert.match(readFileSync(join(marks, `chrome-${pid}`), "utf8"), /^--user-data-dir=.*\/pill-lab-none-[^\n]*\n[^]*^--hide-me$/m, "its own profile, and the caller's flags");
+    await nothingLeft();
+  }
+});
+
+test("a real Chrome: labChrome's tab says and takes back what its page throws; close() waits for Chrome's exit and its profile goes", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 60_000 }, async () => {
+  reset();
+  const own = await labChrome({ profile: "pill-lab-real-", chrome: realChrome });
+  try {
+    const { send, run, said } = await own.tab({ consoleErrors: true });
+    assert.equal(readdirSync(scratch).filter((d) => d.startsWith("pill-lab-real-")).length, 1, "a profile of its own");
+    assert.deepEqual(await run("new Promise((r) => setTimeout(() => r({ a: [1, 2] }), 30))"), { a: [1, 2] });
+    await assert.rejects(run("nope()"), (e) => /nope is not defined/.test(e.exceptionDetails.exception.description));
+    await assert.rejects(send("No.such"), /\(No\.such\)/);
+    // A rejection handled a moment late: thrown, then revoked by Chrome; the console's words stay.
+    const until = async (ok, what) => {
+      for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+      assert.ok(ok(), `${what}: ${JSON.stringify(said)}`);
+    };
+    await run(`console.error("kept"); globalThis.late = Promise.reject(new Error("early")); 1`);
+    await until(() => said.length === 2, "both said");
+    assert.equal(said[0], "kept");
+    assert.match(said[1], /^Error: early/);
+    await run("late.catch(() => {}); 1");
+    await until(() => said.length === 1, "taken back");
+    assert.deepEqual(said, ["kept"]);
+    // A call the browser has not answered as it goes is told so, as is one after.
+    const held = assert.rejects(run("new Promise(() => {})"), /the browser closed its debugging socket/);
+    const closing = own.close();
+    assert.equal(own.close("SIGKILL"), closing, "the one close, however often asked");
+    await closing;
+    assert.ok(own.proc.exitCode !== null || own.proc.signalCode !== null, "Chrome has exited");
+    assert.deepEqual(readdirSync(scratch), [], "its profile went before close() was done");
+    await held;
+    await assert.rejects(send("Runtime.evaluate", { expression: "1" }), /the browser closed its debugging socket/);
+  } finally {
+    await own.close();
+  }
+  await nothingLeft();
 });
 
 test("a real Chrome: a call the page never answers (its main thread in a loop) fails after stallMs; PILL_CDP_DIAG says what it ran", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 60_000 }, async (t) => {

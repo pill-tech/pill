@@ -280,8 +280,9 @@ export async function labPage(ws, { timeoutMs } = {}) {
   const send = (method, params = {}, opts = {}) => line.send(method, params, { ...opts, sessionId });
   for (const domain of ["Page", "Runtime", "Network", "Log", "Inspector"]) await send(`${domain}.enable`);
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  // Each call to the browser, and the wait for a promise the page holds (evalInSession), has `opts.timeoutMs`, else the line's.
-  const run = (expression, opts) => evalInSession((method, params) => send(method, params, opts), undefined, expression, { timeoutMs: opts?.timeoutMs ?? timeoutMs ?? CDP_TIMEOUT_MS }).catch(throwDescribed);
+  // Each call to the browser has `opts.timeoutMs`, else the line's, and the whole wait a little more: a browser that
+  // answers nothing is then told of by the line, with what the page was doing, before the wait ends.
+  const run = (expression, opts) => evalInSession((method, params) => send(method, params, opts), undefined, expression, { timeoutMs: (opts?.timeoutMs ?? timeoutMs ?? CDP_TIMEOUT_MS) + 250 }).catch(throwDescribed);
   return { send, run, watch, said: watch.said, pending: line.pending, gone: () => watch.ended ?? line.gone() };
 }
 

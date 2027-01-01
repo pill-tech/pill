@@ -14,13 +14,10 @@
 //   CHROME=/path/to/chrome node test/ni-p3-asks-shots.mjs [--out test/out/ni-p3-asks] [--frames desk,tablet,phone]
 //     [--modes ink,paper] [--only od-email,card-sl-locked] [--dpr 1]
 
-import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort, HOVER_FLAGS, evalInSession } from "./browser.mjs";
+import { freePort, HOVER_FLAGS, labChrome } from "./browser.mjs";
 import { labServer } from "./ni-p3-asks-lab.mjs";
 
 const argv = process.argv.slice(2);
@@ -162,102 +159,73 @@ const server = await labServer({ port });
 await server.listen();
 const base = `http://127.0.0.1:${port}/test/fixtures/ni-p3-asks-lab/index.html`;
 
-/** A headless Chrome with a mouse that hovers, or a finger (coarse, no hover), spoken to over its own protocol. */
-async function browser(finger) {
-  const profile = await mkdtemp(join(tmpdir(), "pill-nip-lab-"));
-  const pointer = finger ? ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"] : HOVER_FLAGS;
-  const proc = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", ...pointer, ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  const url = await new Promise((res, rej) => {
-    let text = "";
-    proc.stderr.on("data", (d) => {
-      text += d;
-      const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) res(m[1]);
-    });
-    proc.on("exit", (c) => rej(new Error(`the browser stopped (${c})`)));
-  });
-  const ws = new WebSocket(url);
-  await new Promise((r) => (ws.onopen = r));
-  let n = 0;
-  const waiting = new Map();
-  const said = [];
-  ws.onmessage = (e) => {
-    const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
-    const w = waiting.get(m.id);
-    if (!w) return;
-    waiting.delete(m.id);
-    m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result);
-  };
-  const raw = (method, params = {}, sessionId) =>
-    new Promise((resolve, reject) => {
-      const id = ++n;
-      waiting.set(id, { resolve, reject });
-      ws.send(J({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    });
-  const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
-  const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
-  const send = (method, params = {}) => raw(method, params, sessionId);
-  await send("Page.enable");
-  await send("Runtime.enable");
-  // A promise is held by the page till it settles (evalInSession); the page's own exception reads as no value, as it
-  // always has here.
-  const run = (expr) => evalInSession(send, sessionId, expr).catch((e) => (e?.exceptionDetails ? undefined : Promise.reject(e)));
-  return { send, run, said, close: () => proc.kill() };
+/** A Chrome with a mouse that hovers, or a finger (coarse, no hover). */
+const browser = (finger) => labChrome({ profile: "pill-nip-lab-", chrome, flags: finger ? ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"] : HOVER_FLAGS });
+/** Its page: the page's own exception reads as no value, as it always has here. */
+async function page(own) {
+  const { send, run, said } = await own.tab({ consoleErrors: true });
+  return { send, said, run: (expr) => run(expr).catch((e) => (e?.exceptionDetails ? undefined : Promise.reject(e))) };
 }
 
 const audit = [];
 const emits = [];
 let count = 0;
-for (const finger of [false, true]) {
-  const frames = FRAMES.filter((x) => x.finger === finger && ONLY_FRAMES.includes(x.name));
-  if (!frames.length) continue;
-  const b = await browser(finger);
-  for (const f of frames) {
-    await b.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: Number(flag("dpr", "1")), mobile: f.finger });
-    if (f.finger) await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    for (const mode of MODES) {
-      for (const [name, at] of SHOTS.filter(([n]) => !ONLY.length || ONLY.includes(n))) {
-        const url = `${base}?${new URLSearchParams({ mode, ...at })}`;
-        // The last page's shared memory let go of first, as in `openLab` (ni-p3-asks-lab.mjs): on Playwright's Chromium 151 a
-        // few loads in a row fill /dev/shm. A page that has not done it in 5 s, or cannot, is left all the same.
-        let timer;
-        await Promise.race([b.send("HeapProfiler.collectGarbage").catch(() => {}), new Promise((r) => (timer = setTimeout(r, 5_000)))]);
-        clearTimeout(timer);
-        b.said.length = 0;
-        await b.send("Page.navigate", { url });
-        const t0 = Date.now();
-        while (!(await b.run("!!window.__nipLab").catch(() => false))) {
-          if (Date.now() - t0 > 30_000) throw new Error(`${name}: the lab did not draw (${b.said.join(" | ").slice(0, 2000)})`);
-          await sleep(100);
+try {
+  for (const finger of [false, true]) {
+    const frames = FRAMES.filter((x) => x.finger === finger && ONLY_FRAMES.includes(x.name));
+    if (!frames.length) continue;
+    const own = await browser(finger);
+    try {
+      const b = await page(own);
+      for (const f of frames) {
+        await b.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: Number(flag("dpr", "1")), mobile: f.finger });
+        if (f.finger) await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        for (const mode of MODES) {
+          for (const [name, at] of SHOTS.filter(([n]) => !ONLY.length || ONLY.includes(n))) {
+            const url = `${base}?${new URLSearchParams({ mode, ...at })}`;
+            // The last page's shared memory let go of first, as in `openLab` (ni-p3-asks-lab.mjs): on Playwright's Chromium 151 a
+            // few loads in a row fill /dev/shm. A page that has not done it in 5 s, or cannot, is left all the same.
+            let timer;
+            await Promise.race([b.send("HeapProfiler.collectGarbage").catch(() => {}), new Promise((r) => (timer = setTimeout(r, 5_000)))]);
+            clearTimeout(timer);
+            b.said.length = 0;
+            await b.send("Page.navigate", { url });
+            const t0 = Date.now();
+            while (!(await b.run("!!window.__nipLab").catch(() => false))) {
+              if (Date.now() - t0 > 30_000) throw new Error(`${name}: the lab did not draw (${b.said.join(" | ").slice(0, 2000)})`);
+              await sleep(100);
+            }
+            await b.run("document.fonts.ready.then(() => true)");
+            await sleep(250);
+            const found = await b.run(AUDIT);
+            const errors = [...b.said];
+            const file = join(OUT, `${String(++count).padStart(3, "0")}-${mode}-${f.name}-${name}.png`);
+            const { contentSize } = await b.send("Page.getLayoutMetrics");
+            const height = Math.min(Math.max(f.height, Math.ceil(contentSize.height)), 3200);
+            const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: f.width, height, scale: 1 } });
+            writeFileSync(file, Buffer.from(shot.data, "base64"));
+            if (EMIT) {
+              // The surface's own box and 16px round it, at one CSS pixel a pixel (1.5 on a phone), as JPEG.
+              const phoneWide = f.width <= 600;
+              // Its whole height (Step 3, V-P1-3): down to the last thing drawn on the page, the card's foot included.
+              const box = await b.run(`(() => { const r = document.querySelector(".akv-a, .tl").getBoundingClientRect(); const x = ${phoneWide} ? 0 : Math.max(0, r.left - 16); const end = ${phoneWide} ? innerWidth : Math.min(innerWidth, r.right + 16); const last = Math.max(r.bottom, ...[...document.querySelectorAll(".nip")].map((e) => e.getBoundingClientRect().bottom)); return { x, w: end - x, h: last + scrollY + 24 }; })()`);
+              const clip = { x: box.x, y: 0, width: Math.ceil(box.w), height: Math.min(Math.ceil(box.h), 3200), scale: phoneWide ? 0.75 : 0.5 };
+              const at = async (quality) => (await b.send("Page.captureScreenshot", { format: "jpeg", quality, captureBeyondViewport: true, clip })).data;
+              emits.push({ name: `${mode}-${f.name}-${name}`, first: FIRST.indexOf(name), q: { 72: await at(72), 52: await at(52), 36: await at(36) } });
+            }
+            audit.push({ file, frame: f.name, mode, shot: name, findings: found ?? ["not measured"], errors });
+            console.log(`shot: ${file}${found?.length ? `  FINDINGS: ${found.join("; ")}` : ""}${errors.length ? `  ERRORS: ${errors.join("; ")}` : ""}`);
+          }
         }
-        await b.run("document.fonts.ready.then(() => true)");
-        await sleep(250);
-        const found = await b.run(AUDIT);
-        const errors = [...b.said];
-        const file = join(OUT, `${String(++count).padStart(3, "0")}-${mode}-${f.name}-${name}.png`);
-        const { contentSize } = await b.send("Page.getLayoutMetrics");
-        const height = Math.min(Math.max(f.height, Math.ceil(contentSize.height)), 3200);
-        const shot = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: f.width, height, scale: 1 } });
-        writeFileSync(file, Buffer.from(shot.data, "base64"));
-        if (EMIT) {
-          // The surface's own box and 16px round it, at one CSS pixel a pixel (1.5 on a phone), as JPEG.
-          const phoneWide = f.width <= 600;
-          // Its whole height (Step 3, V-P1-3): down to the last thing drawn on the page, the card's foot included.
-          const box = await b.run(`(() => { const r = document.querySelector(".akv-a, .tl").getBoundingClientRect(); const x = ${phoneWide} ? 0 : Math.max(0, r.left - 16); const end = ${phoneWide} ? innerWidth : Math.min(innerWidth, r.right + 16); const last = Math.max(r.bottom, ...[...document.querySelectorAll(".nip")].map((e) => e.getBoundingClientRect().bottom)); return { x, w: end - x, h: last + scrollY + 24 }; })()`);
-          const clip = { x: box.x, y: 0, width: Math.ceil(box.w), height: Math.min(Math.ceil(box.h), 3200), scale: phoneWide ? 0.75 : 0.5 };
-          const at = async (quality) => (await b.send("Page.captureScreenshot", { format: "jpeg", quality, captureBeyondViewport: true, clip })).data;
-          emits.push({ name: `${mode}-${f.name}-${name}`, first: FIRST.indexOf(name), q: { 72: await at(72), 52: await at(52), 36: await at(36) } });
-        }
-        audit.push({ file, frame: f.name, mode, shot: name, findings: found ?? ["not measured"], errors });
-        console.log(`shot: ${file}${found?.length ? `  FINDINGS: ${found.join("; ")}` : ""}${errors.length ? `  ERRORS: ${errors.join("; ")}` : ""}`);
       }
+    } finally {
+      await own.close();
     }
   }
-  b.close();
+} finally {
+  // Whatever became of the shots: a server or a browser left open would be left behind.
+  await server.close();
 }
-await server.close();
 writeFileSync(join(OUT, "audit.json"), J(audit, null, 2));
 if (EMIT) {
   // The brief's states first, in its order; then the others. Each in the best quality that still fits.

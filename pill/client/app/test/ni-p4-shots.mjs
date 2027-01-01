@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // The stand-in node says it runs computer use (set before the demo starts, which hands its environment on): a seeded
@@ -371,11 +371,11 @@ const MEASURE = (expectPills, finger) => `(() => {
 
 let n = 0;
 /** What the page said since the last shot: an uncaught exception or a console error is a finding; the browser's own log (a resource that did not load) is a note. */
-let heardTo = 0;
+const allSaid = () => app.said ?? [];
+let sinceLast = allSaid;
 function pageSaid() {
-  const said = app.said ?? [];
-  const now = said.slice(heardTo);
-  heardTo = said.length;
+  const now = sinceLast();
+  sinceLast = saidSince(allSaid());
   const errors = now.filter((x) => x.level === "error");
   return { issues: errors.filter((x) => !/^\[(network|intervention|violation)\]/.test(x.text)).map((x) => `page error: ${x.text.slice(0, 200)}`), notes: errors.filter((x) => /^\[(network|intervention|violation)\]/.test(x.text)).map((x) => x.text.slice(0, 200)) };
 }
@@ -534,7 +534,7 @@ for (const group of [FRAMES.filter((f) => !f.finger), FRAMES.filter((f) => f.fin
   const finger = group[0].finger;
   // `listen`: what the page says (console, uncaught exceptions, the browser's log) is kept, and held to no error.
   app = await openApp({ width: group[0].width, height: group[0].height, hover: !finger, scale: 1, chrome: finger ? FINGER : [], listen: true });
-  heardTo = 0;
+  sinceLast = allSaid;
   base = `http://127.0.0.1:${app.port}/`;
   HERE_T = await made("Ship the Expo onboarding flow");
   OTHER_T = await made("Check the US checkout prices");

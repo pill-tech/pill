@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { evalInSession } from "../../client/app/test/eval-in-session.mjs";
 
 const PATH_NAMES = ["chrome-headless-shell", "google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"];
 
@@ -53,6 +54,8 @@ export function findChrome(env = process.env, platform = process.platform, exist
 /** How long one CDP call may take before it is given up (PILL_E2E_CDP_TIMEOUT_MS overrides). */
 export const CDP_TIMEOUT_MS = Number(process.env.PILL_E2E_CDP_TIMEOUT_MS ?? 30_000);
 
+const SOCKET_CLOSED = "the browser closed its debugging socket";
+
 /** The CDP client over one WebSocket (or anything with send/onmessage/onclose: the tests hand it a fake). */
 export class Cdp {
   constructor(ws, { timeoutMs = CDP_TIMEOUT_MS } = {}) {
@@ -61,6 +64,8 @@ export class Cdp {
     this.timeoutMs = timeoutMs;
     this.waiting = new Map();
     this.listeners = new Set();
+    // Kept from the close itself: a socket that has closed drops what it is sent without a word.
+    this.closed = false;
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
       if (m.id !== undefined) {
@@ -74,15 +79,17 @@ export class Cdp {
       }
     };
     ws.onclose = () => {
+      this.closed = true;
       for (const w of this.waiting.values()) {
         clearTimeout(w.timer);
-        w.reject(new Error("the browser closed its debugging socket"));
+        w.reject(new Error(SOCKET_CLOSED));
       }
       this.waiting.clear();
     };
   }
-  /** One call; rejects after `timeoutMs` (default the client's) if the browser never answers. */
+  /** One call; rejects after `timeoutMs` (default the client's) if the browser never answers, at once if its socket has closed. */
   send(method, params = {}, sessionId, { timeoutMs = this.timeoutMs } = {}) {
+    if (this.closed) return Promise.reject(new Error(SOCKET_CLOSED));
     return new Promise((resolve, reject) => {
       const id = ++this.n;
       const timer = setTimeout(() => {
@@ -168,24 +175,31 @@ export class Page {
     if (r.errorText) throw new Error(`navigate ${url}: ${r.errorText}`);
     return loaded;
   }
-  /** Evaluates in the page; the page's own timeout and the call's both bound it. */
-  async run(expression, { timeoutMs = this.cdp.timeoutMs } = {}) {
-    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, timeout: timeoutMs }, { timeoutMs: timeoutMs + 2_000 });
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
+  /**
+   * Evaluates in the page, a promise's value once it settles: held from the page and asked after every `pollMs`, never
+   * awaited over CDP, which lets the GC take it. `timeoutMs` bounds the whole wait, and is Chrome's own limit on the
+   * script too, so a loop that never ends is stopped in the page as well as given up here.
+   */
+  run(expression, { timeoutMs = this.cdp.timeoutMs, pollMs } = {}) {
+    const send = (method, params) => this.send(method, method === "Runtime.evaluate" ? { ...params, timeout: timeoutMs } : params, { timeoutMs: timeoutMs + 2_000 });
+    return evalInSession(send, this.sessionId, expression, { timeoutMs, pollMs });
   }
   async until(expression, ms = 15_000, every = 50) {
     const end = Date.now() + ms;
     for (;;) {
-      const v = await this.run(expression).catch(() => null);
+      const v = await this.run(expression).catch((e) => {
+        // No page left to come right.
+        if (this.cdp.closed) throw e;
+        return null;
+      });
       if (v) return v;
       if (Date.now() > end) throw new Error(`not in time (${ms} ms): ${expression.slice(0, 200)}`);
       await new Promise((r) => setTimeout(r, every));
     }
   }
-  /** A longer evaluation (frame loops, many switches): a minute and more. */
+  /** A longer evaluation (frame loops, many switches): a minute and more, asked after seldom, as each look takes the page's time. */
   runLong(expression, timeoutMs = Math.max(120_000, this.cdp.timeoutMs)) {
-    return this.run(expression, { timeoutMs });
+    return this.run(expression, { timeoutMs, pollMs: 100 });
   }
   /** A PNG; the whole page when `fullPage`. */
   async screenshot(path, { fullPage = false } = {}) {

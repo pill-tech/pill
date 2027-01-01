@@ -224,8 +224,12 @@ const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;
 
 /** How long `openApp`'s `run` (and a `page`'s) waits on a promise when the caller gave neither `timeoutMs` nor `signal`. */
 export const RUN_TIMEOUT_MS = 60_000;
-/** `run`'s options for evalInSession: the caller's, with a default deadline unless a `signal` already bounds the wait. */
-export const deadlined = (opts) => ({ ...opts, timeoutMs: opts?.timeoutMs ?? (opts?.signal ? undefined : RUN_TIMEOUT_MS) });
+/**
+ * `run`'s options for evalInSession: the caller's, with a default deadline unless a `signal` already bounds the wait.
+ * Longer than `stallMs`, where `openApp` was given one, by what looking into a stall takes (`stallSeen`): a call the
+ * page never answers is then told of as the stall it is.
+ */
+export const deadlined = (opts, stallMs = 0) => ({ ...opts, timeoutMs: opts?.timeoutMs ?? (opts?.signal ? undefined : Math.max(RUN_TIMEOUT_MS, stallMs + 15_000)) });
 
 /**
  * What the page said of an uncaught exception, kept in `said` (`{ level: "error", text }`), and taken back out when
@@ -252,6 +256,53 @@ export function exceptionSaid(said, thrown, m) {
     return true;
   }
   return false;
+}
+
+/**
+ * A mark on `said` (entries that are objects, as exceptionSaid's are): called, it gives those said since. By which
+ * they are, never by how many there were: a revoked exception taken out from before the mark moves the rest up, and a
+ * count would then pass over the first one said after it.
+ */
+export function saidSince(said) {
+  const before = new Set(said);
+  return () => said.filter((entry) => !before.has(entry));
+}
+
+/**
+ * exceptionSaid for a harness whose `said` is an array of plain words: gives what to hand every CDP message to. An
+ * uncaught exception's words go in, and with `consoleErrors` a `console.error`'s; Chrome revoking the exception takes
+ * its own words back out. Words have no identity, so whose each is is kept in step beside them, by session and
+ * exception id: the same words said again by another are never taken for the revoked one's. The harness may empty
+ * `said` (`said.length = 0`) or cut its end off; it adds nothing itself. True when `m` was one of these.
+ */
+export function wordsSaid(said, { consoleErrors = false } = {}) {
+  const whose = [];
+  const key = (m, exceptionId) => `${m.sessionId ?? ""}:${exceptionId}`;
+  return (m) => {
+    const p = m?.params;
+    // What the harness emptied since the last one.
+    if (whose.length > said.length) whose.length = said.length;
+    if (m?.method === "Runtime.exceptionThrown") {
+      const d = p?.exceptionDetails;
+      whose.push(d?.exceptionId == null ? null : key(m, d.exceptionId));
+      said.push(d?.exception?.description ?? d?.text ?? "exception");
+      return true;
+    }
+    if (m?.method === "Runtime.exceptionRevoked") {
+      const at = whose.indexOf(key(m, p?.exceptionId));
+      if (at >= 0) {
+        whose.splice(at, 1);
+        said.splice(at, 1);
+      }
+      return true;
+    }
+    if (consoleErrors && m?.method === "Runtime.consoleAPICalled" && p?.type === "error") {
+      whose.push(null);
+      said.push((p.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+      return true;
+    }
+    return false;
+  };
 }
 
 /**
@@ -338,6 +389,106 @@ function exited(child, ms) {
     const t = setTimeout(() => done(false), ms);
     child.once("exit", onExit);
   });
+}
+
+/**
+ * A headless Chrome for a harness that draws a lab (one page of the app's components, no hub), spoken to over its own
+ * protocol. Its profile is a new folder of the temp folder's, named from `profile`; `flags` go to Chrome as well. One
+ * that is not listening, its socket open, in `launchMs` is stopped, as is one that stops or is not there at all: what
+ * is thrown then says why, and nothing is left behind.
+ * - `proc`, `ws`: the process and its open socket, for a client of the harness's own (test/ni-p3-asks-lab.mjs's).
+ * - `tab({ consoleErrors })`: a new page, `{ send, run, said }`. `said` is its uncaught exceptions in words, and with
+ *   `consoleErrors` what it said with `console.error` (wordsSaid). `run` is evalInSession with openApp's default
+ *   deadline. Use this or a client of your own on `ws`, not both: each numbers its own calls.
+ * - `close(signal)`: stops Chrome (SIGKILL if `signal`, SIGTERM unless given, is not enough in 5 s), waits for it to
+ *   exit, then removes its profile. The same one close however often asked.
+ */
+export async function labChrome({ profile: name = "pill-lab-", flags = [], chrome = process.env.CHROME, launchMs = 60_000 } = {}) {
+  const profile = await mkdtemp(join(tmpdir(), name));
+  let proc;
+  let ws;
+  let gone;
+  const close = (signal = "SIGTERM") =>
+    (gone ??= (async () => {
+      if (proc) {
+        proc.kill(signal);
+        if (!(await exited(proc, 5_000))) {
+          proc.kill("SIGKILL");
+          await exited(proc, 5_000);
+        }
+        proc.stderr?.destroy();
+      }
+      ws?.close();
+      // Chrome's own helpers may be a moment behind it, still writing there.
+      await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+    })());
+
+  let late;
+  try {
+    proc = spawn(chromeAt(chrome), ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", ...flags, ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    const started = (async () => {
+      const url = await new Promise((res, rej) => {
+        let text = "";
+        proc.stderr.on("data", (d) => {
+          text = (text + d).slice(-8_000);
+          const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
+          if (m) res(m[1]);
+        });
+        proc.on("error", rej);
+        proc.on("exit", (c, signal) => rej(new Error(`the browser stopped (${c ?? signal}): ${text.trim().slice(-800) || "(it said nothing)"}`)));
+      });
+      ws = new WebSocket(url);
+      await new Promise((res, rej) => {
+        ws.addEventListener("open", res, { once: true });
+        ws.addEventListener("error", () => rej(new Error(`the browser's debugging socket ${url} did not open`)), { once: true });
+      });
+    })();
+    await Promise.race([started, new Promise((_, rej) => (late = setTimeout(() => rej(new Error(`the browser did not start in ${launchMs} ms`)), launchMs)))]);
+  } catch (e) {
+    await close("SIGKILL");
+    throw e;
+  } finally {
+    clearTimeout(late);
+  }
+
+  let n = 0;
+  const waiting = new Map();
+  const heard = new Map(); // a tab's session -> what its messages go to
+  let closed = false;
+  const dropped = (method) => new Error(`${method}: the browser closed its debugging socket`);
+  ws.addEventListener("message", (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.id === undefined) return void heard.get(m.sessionId)?.(m);
+    const w = waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id);
+    m.error ? w.reject(cdpError(w.method, m.error, w.origin)) : w.resolve(m.result);
+  });
+  ws.addEventListener("close", () => {
+    closed = true;
+    for (const w of waiting.values()) w.reject(dropped(w.method));
+    waiting.clear();
+  });
+  const raw = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      // A closed socket drops what it is sent without a word.
+      if (closed) return reject(dropped(method));
+      const id = ++n;
+      waiting.set(id, { resolve, reject, method, origin: new Error(method) });
+      ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  const tab = async ({ consoleErrors = false } = {}) => {
+    const said = [];
+    const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
+    heard.set(sessionId, wordsSaid(said, { consoleErrors }));
+    const send = (method, params = {}) => raw(method, params, sessionId);
+    await send("Page.enable");
+    await send("Runtime.enable");
+    const run = (expression, opts) => evalInSession(send, sessionId, expression, deadlined(opts));
+    return { send, run, said };
+  };
+  return { proc, ws, tab, close };
 }
 
 /** `PILL_CDP_STALL_MS`: `openApp`'s `stallMs` when a test names none (0 or unset: none). */
@@ -518,7 +669,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
    * The expression's value in the page, a promise's once settled (evalInSession); `signal` stops a wait, and with none
    * a promise not settled in RUN_TIMEOUT_MS (else `timeoutMs`) fails naming the expression rather than hanging the test.
    */
-  const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), deadlined(opts));
+  const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), deadlined(opts, stallMs));
   /** Waits until the expression is truthy in the page; its value. */
   const until = async (expression, ms = 10_000) => {
     const end = Date.now() + ms;
@@ -741,7 +892,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
         await send("Log.enable", {}, s);
       }
       await send("Page.navigate", { url }, s);
-      const runOn = (expression, opts) => evalInSession(send, s, seenOnly(expression), deadlined(opts));
+      const runOn = (expression, opts) => evalInSession(send, s, seenOnly(expression), deadlined(opts, stallMs));
       const untilOn = async (expression, ms = 10_000) => {
         const end = Date.now() + ms;
         for (;;) {
