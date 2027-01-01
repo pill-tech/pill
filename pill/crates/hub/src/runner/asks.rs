@@ -473,7 +473,8 @@ impl Runner {
     /// hold another thread in that VM, so its leave is refused ([`vm_leave`]), as
     /// it is where asked for from there (`ByRecord::decide`): so too where a
     /// thread `parent` helps was sent there since, or where whose helper it is
-    /// cannot be read.
+    /// cannot be read. And refused where `parent`'s harness may start nothing
+    /// beside itself by now ([`Self::helper_exposed`]).
     async fn may_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<MayLeave, String> {
         let (node, parent) = (&ask.node, &ask.parent);
         // Asked for over a link, it names no machine ([`Self::caller_of`]): that
@@ -501,6 +502,11 @@ impl Runner {
         }
         let from_vm = ask.caller_in_vm == Some(true) || self.sent_to_vm_of(parent, node);
         vm_leave(&self.record, thread, ask, from_vm).await?;
+        // Looked at as it asked too: its contact may have been restricted, or
+        // moved, while this run waited in the queue or was being let in.
+        if let Some(why) = self.helper_exposed(parent, on_link).await {
+            return Err(why);
+        }
         Ok(MayLeave { on_link, from_vm })
     }
 

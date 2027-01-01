@@ -6904,11 +6904,23 @@ pub(crate) fn turn_begun(ctx: &mut Ctx, a: &TurnBegun) -> R<Output> {
 /// running it, when the record knows that node, and the sandbox it began in
 /// when the hub names one ([`TurnBegun::sandbox_provider`]).
 #[derive(Clone, Copy)]
-struct Begun<'a> {
-    node: Option<&'a NodeId>,
-    sandbox_provider: Option<&'a SandboxProviderId>,
+pub(crate) struct Begun<'a> {
+    pub(crate) node: Option<&'a NodeId>,
+    pub(crate) sandbox_provider: Option<&'a SandboxProviderId>,
     sandbox_workspace: Option<&'a str>,
-    in_vm: bool,
+    pub(crate) in_vm: bool,
+}
+
+impl Begun<'_> {
+    /// Whether the harness that begins it, on a machine, is known to be in
+    /// that machine's Isolated VM: the hub says so, and `row`'s session is
+    /// known to have been launched isolated on that very machine. Neither
+    /// alone will do. The hub says where it last sent a turn, which its node
+    /// may have refused; and a session launched in a sandbox, or in another
+    /// machine's VM, says nothing of a harness left up here.
+    pub(crate) fn in_known_vm(&self, row: &Thread) -> bool {
+        self.in_vm && row.session_isolated && self.node.is_some() && self.node == row.node.as_ref()
+    }
 }
 
 /// Where a turn at no node and no place runs in a cloud sandbox of its own,
@@ -7015,11 +7027,11 @@ fn prepare_begun_turn(ctx: &Ctx, row: &mut Thread) -> R<()> {
 /// started, what keeps it out as any turn would be kept. `only`: the place
 /// it waits for in the queue, if any.
 fn start_begun(ctx: &Ctx, row: &Thread, only: Option<&PlaceId>, begun: Begun<'_>) -> R<(Start, bool)> {
-    let start = hub::try_start_begun(ctx, row, only, false, begun.node)?;
+    let start = hub::try_start_begun(ctx, row, only, false, begun)?;
     if matches!(start, Start::Go(..)) {
         return Ok((start, false));
     }
-    Ok(match hub::try_start_begun(ctx, row, only, true, begun.node)? {
+    Ok(match hub::try_start_begun(ctx, row, only, true, begun)? {
         over @ Start::Go(..) => (over, true),
         _ => (start, false),
     })
@@ -7058,6 +7070,8 @@ pub(crate) fn begun_refused(node: &str) -> String {
 /// began it, wherever the thread was set to run since. A paired node named is
 /// where it began, whatever sandbox is named with it.
 fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub::Runs, begun: Begun<'_>) -> R<()> {
+    // Read before its row takes the node that begins it.
+    let in_known_vm = begun.in_known_vm(row);
     row.state = ThreadState::Running;
     runs.write(row, ctx.now);
     row.running_since = Some(ctx.now);
@@ -7122,8 +7136,8 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
-    // It goes on in the session it woke in, launched where that was.
-    row.turn_isolated = row.session_isolated;
+    // By where it began, never by what the row says of the session alone.
+    row.turn_isolated = in_known_vm;
     row.turn_message = None;
     row.turn_unsaid = false;
     // Its node began it, wherever on it its harness runs: the hub placed
@@ -7146,11 +7160,18 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
         row.sandbox_provider = None;
     } else if begun.sandbox_provider.is_some() {
         match sandbox_placed(ctx, row, None, false, true, begun.sandbox_provider, begun.sandbox_workspace)? {
-            Ok(placed) => placed.write(row),
+            Ok(placed) => {
+                if let Some(provider) = &placed.provider {
+                    row.turn_isolated = super::assistant::target_isolates(ctx, &RunsAt::Sandbox(provider.clone()))?;
+                }
+                placed.write(row);
+            }
             Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
         }
     }
     row.turn_tried = super::targets::current_runs_at(ctx, row)?;
+    // That harness is the thread's session from here.
+    row.session_isolated = row.turn_isolated;
     ctx.put(row)?;
     // What it asked for in the turn before is where that one was, wherever this
     // one is.
@@ -9093,8 +9114,8 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
         return conflict("that thread is not a helper of the thread that asks");
     }
     // Its harness runs it beside itself: never where its contact may not run.
-    if hub::session_exposed(ctx, parent)? {
-        return not_allowed(hub::CONTACT_NOT_ISOLATED);
+    if let Some(why) = hub::helpers_exposed(ctx, parent)? {
+        return not_allowed(why);
     }
     // Auto-settled with its parent, and so not settled by anyone: a new task
     // brings it back first.
@@ -10521,6 +10542,7 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // this turn, as the gate below judges it: where the hub placed it is
     // written first.
     let lived_on = row.node.clone();
+    let lived_in = row.sandbox_provider.clone();
     let let_in_at_place = row.place.is_some();
     // So too the machine of the VM it is marked as in, and whether for certain.
     let was_in = super::containment::left_in_vm(&row).then(|| current_placed_vm_host(ctx, &row)).transpose()?;
@@ -10670,8 +10692,19 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // since it was let in, the turn the hub placed there first is refused.
     // Isolated is a turn in its node's Isolated VM, or in a sandbox of a
     // provider it may run in, which keeps its sandboxes so as it is now.
+    //
+    // What the row says of its session holds only where that session is: on
+    // the machine, or with the provider, this turn is placed on again.
+    let session = row.session_isolated
+        && match (&row.node, &placed.provider) {
+            (Some(node), _) => lived_on.as_ref() == Some(node),
+            (None, Some(provider)) => lived_on.is_none() && lived_in.as_ref() == Some(provider),
+            (None, None) => false,
+        };
     let isolated = match (&row.node, &placed.provider) {
-        (Some(_), _) => a.in_vm,
+        // One its node began is in the harness that was up there: in its VM
+        // only where the session is known to be ([`Begun::in_known_vm`]).
+        (Some(_), _) => a.in_vm && (session || !a.node_begun),
         (None, Some(provider)) => super::assistant::target_isolates(ctx, &RunsAt::Sandbox(provider.clone()))?,
         (None, None) => false,
     };
@@ -10679,7 +10712,11 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
         return invalid(format!("{TURN_PLACEMENT_REFUSED}: {}", crate::hub::CONTACT_NOT_ISOLATED));
     }
     row.turn_isolated = isolated;
-    row.session_isolated = isolated;
+    // Placed is not launched: the start may fail before it reaches its node,
+    // or its node may refuse it, and the harness from before is up yet. Its
+    // session is known to be isolated once that turn is begun there
+    // ([`turn_taken`]), or was already; one begun there by itself is.
+    row.session_isolated = isolated && (session || a.node_begun);
     // The machine it runs on (the node named, or the one it lives on)
     // reaches its work, at a place too: that place's reach was weighed when
     // it was let in, not the machine's, which may be another (one it lived
@@ -11147,6 +11184,23 @@ pub(crate) fn turn_ended(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
         });
     }
     end_turn(ctx, &mut row, HowEnded::Completed, None)?;
+    Ok(Output::Done)
+}
+
+/// `hub.turn_taken`: the node or sandbox the running turn was sent to has
+/// begun it, so the thread's harness session is launched where the turn was
+/// placed. Only ever says more than [`turn_started`] did of a turn placed
+/// isolated.
+pub(crate) fn turn_taken(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
+    let mut row = match running_turn(ctx, &a.thread, &a.turn)? {
+        Ok(row) => row,
+        Err(skipped) => return Ok(skipped),
+    };
+    if !row.turn_isolated || row.session_isolated {
+        return Ok(Output::Skipped { reason: "its session says so already, or the turn is not isolated".into() });
+    }
+    row.session_isolated = true;
+    ctx.put(&mut row)?;
     Ok(Output::Done)
 }
 

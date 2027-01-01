@@ -1300,6 +1300,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubTurnWanted(_)
         | Command::HubTurnBegun(_)
         | Command::HubTurnStarted(_)
+        | Command::HubTurnTaken(_)
         | Command::HubTurnStranded(_)
         | Command::HubTurnEnd(_)
         | Command::HubTurnCut(_)

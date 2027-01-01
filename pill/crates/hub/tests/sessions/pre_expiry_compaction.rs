@@ -462,6 +462,43 @@ async fn idle_mode_compacts_an_idle_thread_before_its_cache_expires_once() {
     assert!(next.message.text.contains("Where were we?"), "{}", next.message.text);
 }
 
+/// Set to run on its machine, or in that machine's Isolated VM, since its
+/// last turn ran in the other: its session is there still, and a compaction
+/// would launch its harness where the thread is set to run now with no turn
+/// of the record's saying so. So it is not compacted. Left where it ran, it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_thread_moved_into_or_out_of_its_machines_vm_is_not_compacted() {
+    use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
+    for (in_vm, moves) in [(true, true), (false, true), (true, false)] {
+        let mut w = world(&format!("pre-expiry-vm-{in_vm}-{moves}"), Some("idle"), json!({})).await;
+        let thread = w.thread.clone();
+        let features: Vec<&str> = FEATURES.iter().copied().chain(["microvm"]).collect();
+        w.node.close().await;
+        w.node = match StandIn::hello_full(&w.address, &w.node_id, &w.node_key, Some(&[]), false, &features).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        w.node.send(&NodeFrame::Vm(VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: VmSettings::default(), active: Vec::new() })).await;
+        w.node.flush().await;
+        let (client, id) = (&mut w.client, w.node_id.clone());
+        wait("its VM in places", SOON, || {
+            let places = client.get("read", json!({ "name": "places.list" }));
+            places["machines"].as_array().is_some_and(|machines| machines.iter().any(|machine| machine["id"] == id.as_str() && machine["microvm"]["available"] == true)).then_some(())
+        });
+        let target = |vm: bool| json!({ "thread": thread, "target": format!("{}:{id}", if vm { "vm" } else { "node" }) });
+        w.client.done("thread.set_target", target(in_vm));
+        let (first, _, _) = w.ran(900_000).await;
+        assert_eq!(first.isolated.is_some(), in_vm, "the premise: where it ran");
+        if moves {
+            w.client.done("thread.set_target", target(!in_vm));
+            no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS * 2)).await;
+        } else {
+            let compact = turn_of(&mut w.node, &thread).await;
+            assert!(compact.compact.is_some() && compact.isolated.is_some(), "compacted where it ran");
+        }
+    }
+}
+
 /// Rewound before its window comes: its next turn starts a session afresh,
 /// so the one set aside is never compacted. That turn runs as itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

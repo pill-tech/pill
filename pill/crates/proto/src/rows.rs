@@ -6960,8 +6960,11 @@ pub struct Thread {
     pub turn_isolated: bool,
     /// The thread's harness session was last launched isolated: as
     /// `turn_isolated`, kept past the turn's end. A harness stays up between
-    /// turns, and wakes itself, where it was launched. False: on a machine,
-    /// or not known.
+    /// turns, and wakes itself, where it was launched. True only once what
+    /// the turn was sent to began it (`hub.turn_taken`, which the hub says of
+    /// a contact's conversation), and only of where the thread runs now: a
+    /// start that fails on the way leaves the harness from before up. False:
+    /// on a machine, or not known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_isolated: bool,
     /// The routine whose run the turn it runs now (or ran last) is: the

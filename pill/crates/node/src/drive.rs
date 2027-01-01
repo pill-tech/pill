@@ -5831,10 +5831,16 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
     threads::ensure(node, &row.thread);
     // Only what it left on the machine, and it has a VM: that stays, with what
     // runs in it. Settled there, it left nothing here ([`settle_in_vm`]); a
-    // move into it that failed part-way may have.
-    if pill_proto::wire::is_host_end(&order.id) && node.shared.vm.id_for(row.thread.as_str()).is_some() {
+    // move into it that failed part-way may have, and nothing runs in the VM yet.
+    let host_end = pill_proto::wire::is_host_end(&order.id);
+    if host_end && node.shared.vm.id_for(row.thread.as_str()).is_some() {
         if !node.shared.vm.is_settled_in_vm(row.thread.as_str()) {
+            cancel_tool_calls(node, &row.thread);
+            node.shared.cua.turn_ended(&row.thread);
             end_all_for_vm(node, &row).await?;
+            crate::grants::forget_started(&row.chat);
+            node.engine.set_keep_warm(&row.chat, pill_proto::wire::KeepWarm::Off);
+            node.engine.set_idle_priority(&row.chat, pill_proto::wire::IdlePriority::Normal);
             sweep_for_vm(&row).await;
             end_bare_helpers(node, &row.thread).await?;
         }
@@ -5846,6 +5852,10 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
     cancel_tool_calls(node, &row.thread);
     node.shared.cua.turn_ended(&row.thread);
     node.engine.end_processes(&row.chat).await?;
+    // All it has up on the machine: another harness's slot left draining too.
+    if host_end {
+        end_all_processes(node, &row).await?;
+    }
     crate::grants::forget_started(&row.chat);
     // Not kept warm past its end: the engine's tier map holds live chats alone.
     node.engine.set_keep_warm(&row.chat, pill_proto::wire::KeepWarm::Off);
@@ -5863,6 +5873,11 @@ async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Res
         tracing::info!(thread = %row.thread, "the thread's VM was stopped");
     }
     threads::note(node, &row.thread, threads::Note::Look);
+    // And what its helpers have up there, last: one that cannot be ended says
+    // so, its own ended already.
+    if host_end {
+        end_bare_helpers(node, &row.thread).await?;
+    }
     Ok(())
 }
 
@@ -8855,6 +8870,33 @@ mod tests {
         assert!(up(&own_vm), "a helper in a VM of its own was ended");
         assert!(up(&beside), "a thread not under it was ended");
         assert!(node.shared.vm.keep_in(parent.thread.as_str()).unwrap(), "all of it ended, the thread is settled in");
+        node.engine.shutdown().await;
+    }
+
+    /// The hub's end of what a thread left on the machine, the thread in no VM
+    /// here: every slot's process is ended, another harness's left draining
+    /// too, and its bare helpers'. A helper in a VM of its own, and a thread
+    /// beside, run on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_end_of_what_is_on_the_machine_ends_every_slot_and_bare_helper() {
+        let place = crate::node::test_node::Place::new("host-end");
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        let own_vm = place.thread(node.store(), "own-vm", Some(&parent));
+        let beside = place.thread(node.store(), "beside", None);
+        let slot = ThreadRow { chat: format!("slot-{}", uuid::Uuid::new_v4()), ..parent.clone() };
+        node.store().note_slot_turn(&parent.thread, "fg:other", "mock", &slot.chat, &parent.folder, "f", "i", 1).unwrap();
+        for row in [&parent, &slot, &bare, &own_vm, &beside] {
+            crate::node::test_node::run_up(&node, row).await;
+        }
+        node.shared.vm.keep_in(own_vm.thread.as_str()).unwrap();
+        assert!(node.shared.vm.id_for(parent.thread.as_str()).is_none(), "the premise: it has no VM");
+        let up = |row: &ThreadRow| node.engine.has_process(&row.chat);
+        end(&node, ThreadOrder { id: pill_proto::wire::host_end_id(&parent.thread, 1), thread: parent.thread.clone() }, true).await.unwrap();
+        assert!(!up(&parent) && !up(&slot), "a process of its own runs on on the machine");
+        assert!(!up(&bare), "its helper runs on on the machine");
+        assert!(up(&own_vm) && up(&beside), "what is not on the machine for it was ended");
         node.engine.shutdown().await;
     }
 

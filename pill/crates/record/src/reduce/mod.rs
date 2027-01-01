@@ -482,6 +482,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubHelperWanted(a) => run::helper_wanted(ctx, a),
         C::HubTurnEnded(a) => run::turn_ended(ctx, a),
         C::HubTurnStarted(a) => run::turn_started(ctx, a),
+        C::HubTurnTaken(a) => run::turn_taken(ctx, a),
         C::HubTurnStranded(a) => run::turn_stranded(ctx, a),
         C::HubTurnEnd(a) => run::turn_end(ctx, a),
         C::HubTurnCut(a) => run::turn_cut(ctx, a),

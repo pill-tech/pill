@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::check_in::readable;
 use crate::ctx::{self, Ctx, Moved, PendingUnblockWake, R};
+use crate::reduce::run::Begun;
 use crate::derive;
 use crate::may;
 use crate::reduce::channel::SEALED_SEND_SEGMENT;
@@ -6734,26 +6735,27 @@ pub(crate) fn try_start(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>) -> R
 
 /// Whether a turn its node began by itself (`hub.turn_begun`) may start:
 /// as [`try_start`], save that with `over_room` a role or a place with as
-/// many running as its `at_once` lets it is no bar, and that on `on_node`
-/// (the paired node running it, when the record knows it) it starts only
-/// at a place of that node ([`try_start_in`]). Whatever else keeps a turn
+/// many running as its `at_once` lets it is no bar, and that on the node
+/// `begun` names (the paired node running it, when the record knows it) it
+/// starts only at a place of that node ([`try_start_in`]). Whatever else keeps a turn
 /// out still does. What keeps it out is not what it waits for: kept out,
 /// the turn is weighed again with [`try_start`], bound to no node, and
 /// queued by that (`run::want_turn_in`), so a place only the node's
 /// binding refused never keeps it waiting, nor makes it unplaceable.
-pub(crate) fn try_start_begun(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: bool, on_node: Option<&NodeId>) -> R<Start> {
-    try_start_in(ctx, thread, only, over_room, on_node)
+pub(crate) fn try_start_begun(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: bool, begun: Begun<'_>) -> R<Start> {
+    try_start_in(ctx, thread, only, over_room, Some(begun))
 }
 
 /// [`try_start`], or for a turn its node began [`try_start_begun`]. With
-/// `on_node`, the turn already runs on that node: it starts at one of that
+/// a node in `begun`, the turn already runs on that node: it starts at one of that
 /// node's places or not at all (at none, where that node is the provider's
 /// pool sandbox it runs in, [`in_pool_sandbox`]), never in a cloud sandbox
 /// of its own nor at another node's place, even one it is kept to by the
 /// queue or where it last ran; pinned to another node's place, it waits for
 /// that place. Only where no place takes threads at all does it start at
 /// none, as any turn does.
-fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: bool, on_node: Option<&NodeId>) -> R<Start> {
+fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: bool, begun: Option<Begun<'_>>) -> R<Start> {
+    let on_node = begun.and_then(|begun| begun.node);
     let project = match &thread.project {
         Some(id) => ctx.get::<Project>(id.as_str())?,
         None => None,
@@ -6776,11 +6778,14 @@ fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: b
         // One who runs only isolated (as they read now; one gone is held
         // so) is never let in at a machine directly, in a sandbox their
         // provider does not keep isolated, nor nowhere said, whatever a row
-        // kept from before says. Nor is a turn a node began by itself in a
-        // session not known to have been launched isolated: a VM and its
-        // machine are one node at one place, so where it is says nothing.
+        // kept from before says. Nor is a turn a node began by itself where
+        // it is not known to have begun isolated ([`begun_exposed`]).
         let isolated_only = contact_isolated_only(ctx, thread)?;
-        if isolated_only && (contact_exposed(ctx, thread)? || (on_node.is_some() && !thread.session_isolated)) {
+        let begun_bare = match begun {
+            Some(begun) if isolated_only => begun_exposed(ctx, thread, begun)?,
+            _ => false,
+        };
+        if isolated_only && (contact_exposed(ctx, thread)? || begun_bare) {
             return Ok(Start::Barred(place(), CONTACT_NOT_ISOLATED));
         }
         let Some(target) = &thread.runs_at else { return Ok(nowhere()) };
@@ -7219,6 +7224,10 @@ pub const SANDBOX_STRADDLES: &str = "its work crosses a sealed compartment's wal
 /// directly (or nowhere).
 pub const CONTACT_NOT_ISOLATED: &str = "this contact requires an isolated VM or sandbox and cannot run directly on a machine: move them to a VM or sandbox in Assistant";
 
+/// Why a contact that runs only isolated is started no helper from an
+/// Isolated VM.
+pub const HELPERS_NOT_ISOLATED: &str = "this contact runs only in an isolated VM or sandbox, and an Isolated VM takes one run at a time: a helper for them starts only in a sandbox";
+
 /// Why a blocked contact's turn starts nowhere.
 pub const CONTACT_BLOCKED: &str = "this contact is blocked";
 
@@ -7262,6 +7271,33 @@ fn contact_exposed(ctx: &Ctx, thread: &Thread) -> R<bool> {
         Some(target) => !crate::reduce::assistant::target_isolates(ctx, target)?,
         None => true,
     })
+}
+
+/// Whether a turn `begun` by the harness of a contact that runs only isolated
+/// may be running where it is not. On a machine: unless it is known to be in
+/// its Isolated VM ([`Begun::in_known_vm`]), as the VM and the machine are one
+/// node at one place. On a sandbox's link, which is no node the record knows:
+/// unless the hub names its provider, and that is the one the contact runs in
+/// now, its sandboxes isolated still. Begun nowhere known, it may be.
+fn begun_exposed(ctx: &Ctx, thread: &Thread, begun: Begun<'_>) -> R<bool> {
+    if begun.node.is_some() {
+        return Ok(!begun.in_known_vm(thread));
+    }
+    let Some(provider) = begun.sandbox_provider else { return Ok(true) };
+    let allowed = cloud_sandbox_providers(ctx, thread)?.contains(provider);
+    Ok(!allowed || !crate::reduce::assistant::target_isolates(ctx, &RunsAt::Sandbox(provider.clone()))?)
+}
+
+/// Why a thread's harness may start no run beside itself, if it may not:
+/// where its session is exposed ([`session_exposed`]), and, for a contact's
+/// that runs only isolated, anywhere but in a sandbox. An Isolated VM takes
+/// one run at a time, so what is started from one runs on its machine.
+pub(crate) fn helpers_exposed(ctx: &Ctx, parent: &Thread) -> R<Option<&'static str>> {
+    if session_exposed(ctx, parent)? {
+        return Ok(Some(CONTACT_NOT_ISOLATED));
+    }
+    let in_sandbox = matches!(parent.runs_at, Some(RunsAt::Sandbox(_))) && parent.node.is_none();
+    Ok((!in_sandbox && contact_isolated_only(ctx, parent)?).then_some(HELPERS_NOT_ISOLATED))
 }
 
 /// Where the hub may place a thread's turn, judged now ([`placement_gate`]):

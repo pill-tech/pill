@@ -1140,16 +1140,20 @@ pub(crate) fn contain_helper(ctx: &Ctx, parent: &Thread, helper: &mut Thread) ->
     helper.runs_at = parent.runs_at.clone();
     // The harness runs it beside itself, and no `hub.turn_started` judges
     // where. For a contact that runs only isolated, as they read now, it is
-    // refused unless they are set to run isolated and the parent's own
-    // session is known to: never by the parent's pin or machine alone.
+    // refused unless they are set to run in an isolated sandbox and the
+    // parent's own session is known to be isolated: never by the parent's pin
+    // or machine alone.
     if contact.requires_isolated_runtime() {
         let runs_at = contact.access.as_ref().and_then(|a| a.runs_at.clone());
         let isolated = match &runs_at {
             Some(at) => target_isolates(ctx, at)?,
             None => false,
         };
-        if !isolated || crate::hub::session_exposed(ctx, parent)? {
+        if !isolated {
             return not_allowed(crate::hub::CONTACT_NOT_ISOLATED);
+        }
+        if let Some(why) = crate::hub::helpers_exposed(ctx, parent)? {
+            return not_allowed(why);
         }
         helper.runs_at = runs_at;
     }

@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, CONTACT_NOT_ISOLATED, TURN_PLACEMENT_REFUSED};
+use pill_record::{SqliteStore, CONTACT_NOT_ISOLATED, HELPERS_NOT_ISOLATED, TURN_PLACEMENT_REFUSED};
 
 const SENDBLUE: &str = "dev.pill.sendblue";
 const MAYA: &str = "+15550111";
@@ -153,6 +153,70 @@ impl Setup {
         };
         let turn = row.turn.clone().expect("its turn");
         self.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: isolated, node_begun: false }))
+    }
+
+    /// What `thread`'s running turn was sent to has begun it.
+    fn taken(&mut self, thread: &ThreadId) -> Applied {
+        let turn = self.thread(thread).turn.expect("its turn");
+        self.w.hub(Command::HubTurnTaken(OnTurn { thread: thread.clone(), turn, reason: None })).unwrap()
+    }
+
+    /// `thread`'s running turn ends, `how`; what it took leaves the queue
+    /// where it ran at all.
+    fn ends(&mut self, thread: &ThreadId, how: HowEnded) {
+        let row = self.thread(thread);
+        if let Some(head) = row.queued.first().filter(|_| how == HowEnded::Completed) {
+            self.w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: head.id.clone() })).unwrap();
+        }
+        self.w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: row.turn, how, reason: None })).unwrap();
+    }
+
+    /// [`Setup::wants`], or for one that waits in the queue, weighed again
+    /// there, as the hub asks once a turn it refused is over on its node.
+    fn next(&mut self, thread: &ThreadId) -> ThreadState {
+        let waits = self.thread(thread).state == ThreadState::Queued;
+        self.w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: waits })).unwrap();
+        self.thread(thread).state
+    }
+
+    /// `thread`'s next turn: wanted, and placed on the node it is set to run
+    /// at, `isolated` or not; `begins`: begun there, and run to its end.
+    fn turn(&mut self, thread: &ThreadId, isolated: bool, begins: bool) {
+        assert_eq!(self.next(thread), ThreadState::Running);
+        self.placed(thread, isolated).unwrap();
+        if begins {
+            self.taken(thread);
+        }
+        self.ends(thread, if begins { HowEnded::Completed } else { HowEnded::Failed });
+    }
+
+    /// `thread`'s harness wakes itself on `node`, in its VM or not as the hub
+    /// knows, or on a sandbox's link (no node) of `provider`'s: whether the
+    /// turn it began is let in.
+    fn wakes(&mut self, thread: &ThreadId, node: Option<&NodeId>, provider: Option<&SandboxProviderId>, in_vm: bool) -> bool {
+        assert_ne!(self.thread(thread).state, ThreadState::Running, "the premise: at rest, or waiting");
+        let begun = TurnBegun { thread: thread.clone(), person_waiting: false, node: node.cloned(), sandbox_provider: provider.cloned(), sandbox_workspace: None, in_vm };
+        let let_in = matches!(self.w.hub(Command::HubTurnBegun(begun)).unwrap().output, Output::Started);
+        assert_eq!(self.thread(thread).state == ThreadState::Running, let_in);
+        let_in
+    }
+
+    /// Another machine, whose Isolated VM can run.
+    fn vm_host(&mut self, name: &str) -> NodeId {
+        let node = self.w.machine(name);
+        let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+        self.w.hub(Command::HubNodeVmReported(NodeVmReported { node: node.clone(), report })).unwrap();
+        node
+    }
+
+    /// The hub says it launched `thread`'s running turn in a sandbox of
+    /// `provider`'s, and that it began there.
+    fn in_sandbox(&mut self, thread: &ThreadId, provider: &SandboxProviderId) {
+        let turn = self.thread(thread).turn.expect("its turn");
+        self.w
+            .hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(provider.clone()), sandbox_workspace: None, in_vm: false, node_begun: false }))
+            .unwrap();
+        self.taken(thread);
     }
 
     /// The machine's place, on or off.
@@ -655,12 +719,13 @@ fn a_contact_blocked_or_removed_is_stopped_on_the_machine() {
 fn a_restricted_contacts_harness_starts_nothing_on_a_machine() {
     // Restricted, its tools on.
     let access = tuned(|c| c.private_from_contacts = true);
-    let refused = |s: &mut Setup, hers: &ThreadId, id: Option<ThreadId>, what: &str| {
+    let refused_as = |s: &mut Setup, hers: &ThreadId, id: Option<ThreadId>, why: &str, what: &str| {
         let threads = s.w.store.all::<Thread>().unwrap().len();
         let Err(Rejected::NotAllowed { reason }) = s.w.hub(helper_of(hers, id)) else { panic!("{what}: refused") };
-        assert_eq!(reason, CONTACT_NOT_ISOLATED, "{what}");
+        assert_eq!(reason, why, "{what}");
         assert_eq!(s.w.store.all::<Thread>().unwrap().len(), threads, "{what}: no row left");
     };
+    let refused = |s: &mut Setup, hers: &ThreadId, id: Option<ThreadId>, what: &str| refused_as(s, hers, id, CONTACT_NOT_ISOLATED, what);
     // Kept on the machine from before, its turn running there.
     for target in 0..2 {
         let mut s = setup(&format!("helper-kept-{target}"));
@@ -685,16 +750,30 @@ fn a_restricted_contacts_harness_starts_nothing_on_a_machine() {
     assert_eq!(s.wants(&hers), ThreadState::Running);
     s.placed(&hers, false).unwrap();
     s.w.ok(s.w.member(), moves(&maya, RunsAt::Vm(node)));
-    s.set_tier(&maya, access);
+    let before: ThreadId = made(&s.w.hub(helper_of(&hers, None)).unwrap());
+    s.w.hub(Command::HubTurnEnded(OnThread { thread: before.clone() })).unwrap();
+    s.set_tier(&maya, access.clone());
     let row = s.thread(&hers);
     assert!(row.state == ThreadState::Running && row.runs_at.as_ref().is_some_and(RunsAt::is_isolated), "the premise: {row:?}");
     refused(&mut s, &hers, None, "its session on the machine");
-    // Launched in the VM, it starts helpers there again, a later task too.
+    // Nor from the VM, which takes one run at a time: a helper of hers would
+    // run on the machine. A new one or one from before, whatever the hub asks.
     s.w.hub(Command::HubTurnEnded(OnThread { thread: hers.clone() })).unwrap();
     s.hears(MAYA, "go on");
     assert_eq!(s.wants(&hers), ThreadState::Running);
     refused(&mut s, &hers, None, "let in, and not said to be launched there yet");
     s.placed(&hers, true).unwrap();
+    s.taken(&hers);
+    refused_as(&mut s, &hers, None, HELPERS_NOT_ISOLATED, "a new one, from the VM");
+    refused_as(&mut s, &hers, Some(before), HELPERS_NOT_ISOLATED, "one from before, from the VM");
+
+    // In an isolated sandbox it starts them, a later task too.
+    let mut s = setup("helper-sandbox");
+    let lab = s.provider("Lab", true);
+    let maya = s.contact(MAYA, access, RunsAt::Sandbox(lab.clone()));
+    let hers = s.conversation(&maya).id;
+    assert_eq!(s.wants(&hers), ThreadState::Running);
+    s.in_sandbox(&hers, &lab);
     let helper: ThreadId = made(&s.w.hub(helper_of(&hers, None)).unwrap());
     assert!(s.thread(&helper).session_isolated && s.thread(&helper).runs_at.is_some_and(|at| at.is_isolated()));
     s.w.hub(Command::HubTurnEnded(OnThread { thread: helper.clone() })).unwrap();
@@ -725,7 +804,9 @@ fn a_turn_launched_on_the_machine_is_refused_though_its_contact_was_moved_since(
     assert_eq!(s.thread(&hers).rev, before.rev, "nothing written");
     s.placed(&hers, true).expect("in the VM it may");
     let row = s.thread(&hers);
-    assert!(row.turn_isolated && row.session_isolated && row.runs_isolated());
+    assert!(row.turn_isolated && !row.session_isolated && row.runs_isolated(), "placed there, and not begun yet");
+    s.taken(&hers);
+    assert!(s.thread(&hers).session_isolated);
     // Its end forgets the turn's, and keeps the session's: its harness is
     // still up there.
     s.w.hub(Command::HubTurnEnded(OnThread { thread: hers.clone() })).unwrap();
@@ -763,9 +844,163 @@ fn a_harness_that_wakes_itself_is_let_in_only_where_it_was_launched_isolated() {
     s.w.hub(Command::HubTurnWanted(TurnWanted { thread: hers.clone(), person_waiting: false, move_up_only_if_queued: true })).unwrap();
     assert_eq!(s.thread(&hers).state, ThreadState::Running);
     s.placed(&hers, true).unwrap();
+    s.taken(&hers);
     ends(&mut s);
     assert_eq!(begins(&mut s, true), ThreadState::Running, "launched in the VM");
     assert!(s.thread(&hers).turn_isolated, "and it runs there still");
+    ends(&mut s);
+    // Known to be isolated by now, and the hub says this one is not in the VM.
+    assert!(s.thread(&hers).session_isolated, "the premise");
+    assert_ne!(begins(&mut s, false), ThreadState::Running, "on the machine, whatever its session is known to be");
+    assert!(!s.thread(&hers).turn_isolated);
+}
+
+/// A turn placed in the VM of the machine its contact ran on, which fails
+/// before its node takes it: the harness on the machine is up still, and the
+/// session is never taken to be in the VM. Cut down then, what wakes there
+/// is kept out, though the hub may have sent that turn and say it is in the
+/// VM. Once one begins in the VM, the session is there.
+#[test]
+fn a_start_that_fails_on_its_way_leaves_the_session_where_it_was() {
+    let mut s = setup("start-fails");
+    let RunsAt::Vm(node) = s.w.isolated_vm() else { unreachable!() };
+    let maya = s.contact(MAYA, trusted(), RunsAt::Node(node.clone()));
+    let hers = s.conversation(&maya).id;
+    s.turn(&hers, false, true);
+    s.w.ok(s.w.member(), moves(&maya, RunsAt::Vm(node.clone())));
+    s.hears(MAYA, "and now?");
+    s.turn(&hers, true, false);
+    assert!(!s.thread(&hers).session_isolated, "its harness is the one on the machine");
+    s.set_tier(&maya, read_only());
+    for in_vm in [false, true] {
+        assert!(!s.wakes(&hers, Some(&node), None, in_vm), "in_vm {in_vm}: it is on the machine");
+    }
+    // Let in, and its harness on the machine begins a turn before the hub
+    // placed the one it was let in for: told so, the record refuses it too.
+    assert_eq!(s.next(&hers), ThreadState::Running);
+    let turn = s.thread(&hers).turn.unwrap();
+    let begun = TurnStart { thread: hers.clone(), turn: turn.clone(), node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true, node_begun: true };
+    let Err(Rejected::Invalid { reason }) = s.w.hub(Command::HubTurnStarted(begun)) else { panic!("refused") };
+    assert_eq!(reason, format!("{TURN_PLACEMENT_REFUSED}: {CONTACT_NOT_ISOLATED}"));
+
+    s.placed(&hers, true).unwrap();
+    // Another turn's start says nothing of this one.
+    let other = Command::HubTurnTaken(OnTurn { thread: hers.clone(), turn: "trn_01JD0000000000000000000001".parse().unwrap(), reason: None });
+    assert!(matches!(s.w.hub(other).unwrap().output, Output::Skipped { .. }));
+    assert!(!s.thread(&hers).session_isolated);
+    s.taken(&hers);
+    s.ends(&hers, HowEnded::Completed);
+    // A start that fails now leaves it in the VM it is in.
+    s.hears(MAYA, "again");
+    s.turn(&hers, true, false);
+    assert!(s.thread(&hers).session_isolated);
+    assert!(s.wakes(&hers, Some(&node), None, true), "in the VM");
+}
+
+/// A turn placed on the machine is never said to be begun isolated.
+#[test]
+fn a_turn_begun_on_the_machine_leaves_its_session_exposed() {
+    let mut s = setup("taken-bare");
+    let maya = s.contact(MAYA, trusted(), RunsAt::Node(s.mac.clone()));
+    let hers = s.conversation(&maya).id;
+    assert_eq!(s.wants(&hers), ThreadState::Running);
+    assert!(matches!(s.taken(&hers).output, Output::Skipped { .. }), "not placed yet");
+    s.placed(&hers, false).unwrap();
+    assert!(matches!(s.taken(&hers).output, Output::Skipped { .. }));
+    assert!(!s.thread(&hers).session_isolated);
+}
+
+/// Known to be isolated in a sandbox, or in another machine's VM, a session
+/// says nothing of a harness left up on a machine: what wakes there is kept
+/// out of a contact who runs only isolated, though they are set to run in
+/// that machine's VM; and a start refused there makes no session of it.
+#[test]
+fn a_session_isolated_elsewhere_lets_in_nothing_on_a_machine() {
+    for from_sandbox in [true, false] {
+        let mut s = setup(&format!("elsewhere-{from_sandbox}"));
+        let (a, b) = (s.vm_host("A"), s.vm_host("B"));
+        let lab = s.provider("Lab", true);
+        let maya = s.contact(MAYA, trusted(), RunsAt::Node(a.clone()));
+        let hers = s.conversation(&maya).id;
+        s.turn(&hers, false, true);
+        s.hears(MAYA, "go on");
+        if from_sandbox {
+            s.w.ok(s.w.member(), moves(&maya, RunsAt::Sandbox(lab.clone())));
+            assert_eq!(s.wants(&hers), ThreadState::Running);
+            s.in_sandbox(&hers, &lab);
+            s.ends(&hers, HowEnded::Completed);
+        } else {
+            s.w.ok(s.w.member(), moves(&maya, RunsAt::Vm(b.clone())));
+            s.turn(&hers, true, true);
+        }
+        assert!(s.thread(&hers).session_isolated, "the premise");
+        s.w.ok(s.w.member(), moves(&maya, RunsAt::Vm(a.clone())));
+        s.set_tier(&maya, read_only());
+        assert_eq!(s.runs_at(&maya), Some(RunsAt::Vm(a.clone())), "the premise");
+        for in_vm in [false, true] {
+            assert!(!s.wakes(&hers, Some(&a), None, in_vm), "from a sandbox {from_sandbox}, in_vm {in_vm}");
+            assert!(!s.thread(&hers).turn_isolated);
+        }
+        // Sent to A's VM, and refused there.
+        s.hears(MAYA, "and now?");
+        s.turn(&hers, true, false);
+        assert!(!s.thread(&hers).session_isolated, "the one on A is the one from before");
+        assert!(!s.wakes(&hers, Some(&a), None, true), "from a sandbox {from_sandbox}, refused on A");
+    }
+}
+
+/// What a trusted contact's harness begins is marked by where it began,
+/// never by what its session was known to be: cut down then, it is stopped.
+#[test]
+fn a_trusted_contacts_turn_begun_on_a_machine_is_known_to_be_there() {
+    let mut s = setup("trusted-wakes");
+    let RunsAt::Vm(node) = s.w.isolated_vm() else { unreachable!() };
+    let maya = s.contact(MAYA, trusted(), RunsAt::Vm(node.clone()));
+    let hers = s.conversation(&maya).id;
+    s.turn(&hers, true, true);
+    assert!(s.wakes(&hers, Some(&node), None, false), "a trusted one may run there");
+    let row = s.thread(&hers);
+    assert!(!row.turn_isolated && !row.session_isolated, "on the machine: {row:?}");
+    let applied = s.set_tier(&maya, read_only());
+    assert!(interrupted(&applied, &hers));
+}
+
+/// Over a sandbox's link, what a contact who runs only isolated wakes in is
+/// let in only where the hub names its provider, that is the one they run in
+/// now, and it keeps its sandboxes isolated still; in the one write that
+/// lets it in.
+#[test]
+fn a_harness_that_wakes_in_a_sandbox_is_let_in_only_in_the_isolated_one_it_runs_in() {
+    // At rest in a sandbox of the lab's, her session known to be there.
+    let at_rest = |name: &str| {
+        let mut s = setup(name);
+        let (lab, other) = (s.provider("Lab", true), s.provider("Other", true));
+        let maya = s.contact(MAYA, read_only(), RunsAt::Sandbox(lab.clone()));
+        let hers = s.conversation(&maya).id;
+        assert_eq!(s.wants(&hers), ThreadState::Running);
+        s.in_sandbox(&hers, &lab);
+        s.ends(&hers, HowEnded::Completed);
+        assert!(s.thread(&hers).session_isolated, "the premise");
+        (s, maya, hers, lab, other)
+    };
+    let (mut s, _, hers, lab, other) = at_rest("sandbox-wakes");
+    assert!(s.wakes(&hers, None, Some(&lab), false), "in theirs");
+    let row = s.thread(&hers);
+    assert!(row.turn_isolated && row.session_isolated && row.turn_sandbox_provider.as_ref() == Some(&lab), "{row:?}");
+    s.ends(&hers, HowEnded::Completed);
+    assert!(!s.wakes(&hers, None, Some(&other), false), "in one they do not run in");
+
+    let (mut s, _, hers, _, _) = at_rest("sandbox-wakes-unknown");
+    assert!(!s.wakes(&hers, None, None, false), "in a sandbox of no provider known");
+
+    let (mut s, maya, hers, lab, other) = at_rest("sandbox-wakes-left");
+    s.w.ok(s.w.member(), moves(&maya, RunsAt::Sandbox(other)));
+    assert!(!s.wakes(&hers, None, Some(&lab), false), "in the one they left");
+
+    let (mut s, _, hers, lab, _) = at_rest("sandbox-wakes-opened");
+    let opens = SandboxDescribed { provider: lab.clone(), fields: SandboxFields { live_sandboxes: true, stop_action: true, ..Default::default() }, capabilities: SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false, ..Default::default() }, resources: Default::default() };
+    s.w.hub(Command::HubSandboxDescribed(opens)).unwrap();
+    assert!(!s.wakes(&hers, None, Some(&lab), false), "isolated no more");
 }
 
 /// A provider that keeps its sandboxes isolated no more: a restricted

@@ -1168,6 +1168,41 @@ impl Runner {
         }
     }
 
+    /// The start at `seq`, of the turn `of` if it names one, as `row`'s turn runs:
+    /// where that is the turn the hub sent, its harness is launched where the
+    /// record placed it, and the record is told (`hub.turn_taken`). Only for a
+    /// contact's, whose session is judged by it, placed isolated, and not known
+    /// to be already. Never for what a harness begins by itself meanwhile, maybe
+    /// the one from before, on the machine: a node that is sent ends of those
+    /// ([`pill_proto::wire::HOST_END_FEATURE`]) names the turn it was sent in its
+    /// start, and an older one, which may name none, had its harness there ended
+    /// ahead of the turn, and is taken at its word once it shows what it was
+    /// handed begun.
+    async fn note_turn_taken(&self, thread: &ThreadId, seq: u64, row: &Thread, of: Option<&TurnId>) {
+        if !row.contact_conversation() || !row.turn_isolated || row.session_isolated {
+            return;
+        }
+        let Some(turn) = row.turn.clone() else { return };
+        let taken = match of {
+            Some(of) => of == &turn,
+            None => self.transcripts.view(thread).is_some_and(|view| {
+                let older = view.runner().and_then(|node| self.outbox.link(&node)).is_some_and(|(_, speaks)| !speaks.host_end);
+                // By what was handed for this very turn, as the hub kept it: the
+                // record forgets the message once the node says it took it. A
+                // compaction handed ahead of the message is no start of it.
+                let (handed, message) = sent_parts(&view.sent);
+                older && handed == Some(turn.as_str()) && !message.starts_with(COMPACT_MESSAGE) && began_handed_turn(&view, handed, message)
+            }),
+        };
+        if !taken {
+            return;
+        }
+        let told = Command::HubTurnTaken(OnTurn { thread: thread.clone(), turn: turn.clone(), reason: None });
+        if let Err(why) = self.record.hub(format!("turn-taken:{thread}:{turn}:{seq}"), told).await {
+            eprintln!("pill-hub: that thread {thread}'s turn began where it was placed was not told, so its session is held as if on the machine: {why}");
+        }
+    }
+
     /// A turn `thread`'s node began on a sandbox's link at `seq`, which the
     /// record runs but will not have there (`why`, [`Self::note_begun_on_link`]):
     /// the record's turn ends failed with why, and it is stopped on the link.
@@ -1204,7 +1239,12 @@ impl Runner {
             Some(row) => crate::targets::session_exposed(store, &row),
             None => Ok(false),
         });
-        if exposed.await.unwrap_or(false) {
+        // Unread, it may be one.
+        let exposed = exposed.await.unwrap_or_else(|err| {
+            eprintln!("pill-hub: whether the harness of thread {thread} may stay up could not be read, so it is ended: {err}");
+            true
+        });
+        if exposed {
             self.end_host_session(thread, &node);
         }
     }
@@ -1380,7 +1420,8 @@ impl Runner {
                 }
                 // The record's running turn began on its node.
                 if row.state == ThreadState::Running {
-                    if let Begun::Runs(Some(_)) = Box::pin(self.begun_as(&thread, seq, Some(row), of.as_ref())).await {
+                    if let Begun::Runs(Some(_)) = Box::pin(self.begun_as(&thread, seq, Some(row.clone()), of.as_ref())).await {
+                        self.note_turn_taken(&thread, seq, &row, of.as_ref()).await;
                         // Background work done as its node began this turn
                         // is told now: before its end, however close behind.
                         self.flush_holds_work_clear(&thread, seq).await;

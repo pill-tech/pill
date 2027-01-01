@@ -5301,8 +5301,20 @@ async fn a_contacts_harness_on_a_machine_away_is_ended_once_it_is_back() {
         })
         .await;
     assert!(turn.message.text.contains("still there?"), "{:?}", turn.message.text);
-    let id = hers.clone();
-    let now = s.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap();
+    conn.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+    let begun = pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: Some(turn.turn_id().expect("the hub names it")) };
+    conn.send(&NodeFrame::Entry(mark_piece(&hers, 4, begun))).await;
+    let row = || {
+        let id = hers.clone();
+        s.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str()))
+    };
+    for _ in 0..200 {
+        if row().await.unwrap().unwrap().session_isolated {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let now = row().await.unwrap().unwrap();
     assert!(now.node.is_none() && now.session_isolated, "the premise: nothing of the thread says the Mac now: {now:?}");
 
     let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", s.hub.node_address()), mac.as_str(), MACS_KEY).await;

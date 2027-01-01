@@ -1791,6 +1791,13 @@ impl SqliteStore {
         Ok(ctx::list::<T>(&self.conn, "1", &[])?)
     }
 
+    /// The threads that are not archived and carry an assistant's tag: every
+    /// contact's conversation, helper and routine's run, and the owner's own
+    /// ([`Thread::contact_conversation`] tells them apart).
+    pub fn open_assistant_threads(&self) -> Result<Vec<Thread>, StoreError> {
+        Ok(ctx::list::<Thread>(&self.conn, "state != 'archived' AND json_extract(body, '$.assistant') IS NOT NULL", &[])?)
+    }
+
     /// Which of `among` the record names now
     /// ([`AttachmentsNamed`]): any row of any kind, there now or gone (an
     /// ask open, answered, withdrawn or merged, a message, a note, an

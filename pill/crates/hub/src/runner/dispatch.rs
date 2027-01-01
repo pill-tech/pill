@@ -4105,13 +4105,14 @@ impl Runner {
             }
             self.moved_off_retried.remove(thread);
             // A contact that leaves the machine its harness was launched on:
-            // that harness is ended there first. Left up, a node from before
-            // it looked would run this turn in it, on the machine. One that
-            // looks ([`pill_proto::wire::HOST_END_FEATURE`]) ends it by
-            // itself as it takes the turn, and is sent nothing for it: the
-            // VM the thread may have there already is never at stake.
+            // that harness is ended there first, ahead of the turn and
+            // whatever becomes of it: one that fails on its way, or that its
+            // node refuses, would leave it up. A node from before it looked
+            // would run this turn in it besides, on the machine. On one that
+            // tells the two apart ([`pill_proto::wire::HOST_END_FEATURE`])
+            // the VM the thread may have there already is never at stake.
             if launched_isolated && row.contact_conversation() && !row.session_isolated {
-                if let Some(was_on) = view.node.clone().filter(|was_on| was_on != &node || !speaks.host_end) {
+                if let Some(was_on) = view.node.clone() {
                     self.end_host_session(thread, &was_on);
                 }
             }
@@ -5752,7 +5753,14 @@ impl Runner {
             }
             Err(err) => {
                 eprintln!("pill-hub: where thread {thread}'s turn its node began runs was not told: {err}");
-                Ok(true)
+                // A contact's that runs only isolated is never left running
+                // where the record does not know it is.
+                let of = row.clone();
+                let held = self.record.read_fast(move |store| crate::targets::requires_isolation(store, &of)).await;
+                match held.unwrap_or_else(|_| row.contact_conversation()) {
+                    true => Err(format!("where it runs could not be told: {err}")),
+                    false => Ok(true),
+                }
             }
         }
     }
@@ -6864,24 +6872,29 @@ impl Runner {
     /// warm, its background work goes on, and it wakes itself. Never one
     /// under a turn that runs unless that turn was stopped: the record says
     /// which are. On a node that is away, once it is back: `back` names one
-    /// that is, whose threads alone are looked at, and of those only what is
-    /// not set to run isolated (one that is, from before its session was
-    /// kept, may be isolated already); what it is owed was settled first.
+    /// that is, whose threads alone are looked at; what it is owed was settled
+    /// first, as far as this hub knows (one started again since knows of
+    /// none). A node that leaves the thread's VM alone ends each of them, but
+    /// for one whose turn runs isolated. Of an older one's, only what is not
+    /// set to run isolated: one that is, from before its session was kept, may
+    /// be in its VM already.
     pub(super) async fn end_exposed_sessions(&mut self, back: Option<&NodeId>) {
         // A sandbox's link is no machine: nothing is set to run on it so.
         if back.is_some_and(|back| self.outbox.is_sandbox_link(back)) {
             return;
         }
-        let read = self.record.read(|store| {
+        let tells_apart = back.is_some_and(|back| self.outbox.speaks(back).host_end);
+        let read = self.record.read(move |store| {
             let mut found = Vec::new();
             let providers = store.find::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
-            for row in store.all::<Thread>()? {
-                if row.contact_conversation() && row.state != ThreadState::Archived && crate::targets::session_exposed(store, &row)? {
+            for row in store.open_assistant_threads()? {
+                if row.contact_conversation() && crate::targets::session_exposed(store, &row)? {
                     let bare = match &row.runs_at {
                         Some(pill_proto::RunsAt::Sandbox(provider)) => !crate::targets::sandbox_isolates(&providers, Some(provider)),
                         at => !at.as_ref().is_some_and(pill_proto::RunsAt::is_isolated),
                     };
-                    found.push((row.id.clone(), row.state == ThreadState::Running, bare));
+                    let running = row.state == ThreadState::Running;
+                    found.push((row.id.clone(), running, bare || (tells_apart && !(running && row.turn_isolated))));
                 }
             }
             Ok(found)
@@ -6893,10 +6906,10 @@ impl Runner {
                 return;
             }
         };
-        for (thread, running, bare) in found {
+        for (thread, running, ends) in found {
             let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) else { continue };
             match back {
-                Some(back) if &node != back || !bare => continue,
+                Some(back) if &node != back || !ends => continue,
                 None if running && !self.stop_asked.contains_key(&thread) => continue,
                 _ => {}
             }
@@ -8968,6 +8981,12 @@ impl Runner {
             }
             None if in_sandbox || view.node.as_ref() != Some(&node) => return false,
             None => {}
+        }
+        // Nor where its session is on that machine and this would run in its
+        // Isolated VM, or the other way round: no turn of the record's, it would
+        // launch the harness there with nothing saying so.
+        if !in_sandbox && self.sent_to_vm_of(thread, &node) != isolated.is_some() {
+            return false;
         }
         if gate.refused(in_sandbox).is_some() || never_in_vm(isolated.is_some(), &row, reads_only) {
             return false;

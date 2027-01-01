@@ -214,9 +214,7 @@ pub fn exposed(store: &SqliteStore, parent: &Thread, in_sandbox: bool) -> Result
     })
 }
 
-/// Why a contact that runs only isolated is started no helper from an
-/// Isolated VM.
-pub const HELPERS_NOT_ISOLATED: &str = "this contact runs only in an isolated VM or sandbox, and an Isolated VM takes one run at a time: a helper for them starts only in a sandbox";
+pub use pill_record::HELPERS_NOT_ISOLATED;
 
 /// The record's side of the question.
 pub trait Decides {
