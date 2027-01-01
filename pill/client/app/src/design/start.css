@@ -200,4 +200,4 @@ html[data-u-kb] .si .gc{padding-bottom:12px}
 @media (prefers-reduced-motion:reduce){.gcp>canvas,.gcf,.gcf>i,.gcf b,.gcp[data-how=flat]::before{transition:none}.gcf{animation:none}}
 
 /* A finger: Getting started's steps and its guide link are 44px targets on every width (the phone's sheet had them). */
-@media (pointer:coarse){.gs .gs-steps :is(button.gr,.gr>.btn){min-height:44px}.gs .gs-guide{display:inline-flex;align-items:center;min-height:44px}}
+@media (pointer:coarse){.gs .gs-steps :is(button.gr,.gr>.btn){min-height:44px}.gs .gs-steps .gr>.btn{min-width:64px}.gs .gs-guide{display:inline-flex;align-items:center;min-height:44px}}

@@ -90,7 +90,7 @@ export interface Setup {
   detected: Accessor<boolean>;
   /** Answered, and by every machine: a harness none of them named is on none. */
   allLooked: Accessor<boolean>;
-  /** Answered, and no connected machine has any harness Pill supports, one the workspace added included (adding one never turns this). */
+  /** Answered, and no connected machine has any harness Pill supports, one the workspace added included (adding one never turns this). One too old for Pill doesn't count. */
   noneInstalled: Accessor<boolean>;
   accounts: Accessor<Row[]>;
   pillRouter: Accessor<Row | null>;

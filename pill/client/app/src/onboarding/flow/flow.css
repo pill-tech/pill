@@ -227,6 +227,7 @@
   :root:not([data-u-still]) .ofl-seat{transition:opacity .3s linear .7s}
   :root:not([data-u-still]) .ofl-seat[data-on]{transition:opacity .4s linear .35s}
   :root:not([data-u-still]) .ofl-bar{transition:background-color .3s linear}
+  :root:not([data-u-still]) .ofl-bar::after{transition:opacity .3s linear}
   /* left empty for another screen: gone with its own, never seen where the next one's room would put it */
   :root:not([data-u-still]) .ofl-seat[data-left]{transition:none}
   :root:not([data-u-still]) .ofl-flat{transition:transform .8s cubic-bezier(.22,1,.36,1),width .8s cubic-bezier(.22,1,.36,1),height .8s cubic-bezier(.22,1,.36,1),opacity .3s linear}
@@ -266,6 +267,9 @@
   .ofl .big .ofl-h{font-size:72px}
   .ofl .big .ofl-lede{max-width:none}
   .ofl-main:not([data-step=welcome])~.ofl-bar{background:var(--u-ground)}
+  /* what scrolls under it goes out by its foot, as the words do on a wide window: never cut in a straight line */
+  .ofl-bar::after{content:"";position:absolute;inset:100% 0 auto;height:24px;background:linear-gradient(var(--u-ground),transparent);opacity:0}
+  .ofl-main:not([data-step=welcome])~.ofl-bar::after{opacity:1}
   /* its words stand where capsules are still leaving: they come in once those are off them, on the way in alone */
   @media (prefers-reduced-motion:no-preference){
     :root:not([data-u-still]) .ofl-pane[data-in]>.ofl-body>*{animation-delay:.26s}
@@ -385,6 +389,7 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   .ofl .ofl-ck li.on>.ofl-tick{forced-color-adjust:none;border-color:Highlight;background:Highlight}
   .ofl .ofl-ck li.on>.ofl-tick .onb-ic{color:HighlightText}
   .ofl .ofl-acts{background:linear-gradient(transparent,Canvas 28px)}
+  .ofl .ofl-bar::after{background:linear-gradient(Canvas,transparent)}
 }
 /* the wordmark's drawing goes by the contrast theme's own ground, whatever Pill's theme */
 @media (forced-colors:active) and (prefers-color-scheme:dark){

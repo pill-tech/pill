@@ -60,8 +60,8 @@ function useSteps(whole?: () => void): Steps {
   const added = () => harnesses().filter((h: Row) => h.state !== "available");
   const has = (name: string) => added().some((h) => squash(str(h.name)) === squash(name));
   // Harnesses a machine has installed that the workspace has not added yet, each once.
-  // Only harnesses Pill supports: the workspace's (available or added) and those it ships. One too old for Pill is left to
-  // the page Connect AI opens, which says its first use updates it.
+  // Only harnesses Pill supports: the workspace's (available or added) and those it ships. One too old for Pill is left
+  // out: this card has nowhere to say its first use updates it, as the setup guide does.
   const installed = createMemo(() => installedHarnesses(machines(), has, known(harnesses())).filter((h) => !h.outdated));
   const addHarness = (harness: string) => {
     setBusy(harness);
