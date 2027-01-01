@@ -37,7 +37,11 @@
 //!    has left for the recording in all. That it says in the request, as
 //!    `"left_ms":L`, and a recording with words is read again only as far as
 //!    it allows ([`GAP_SPARE`]). An answer without the words of some halves
-//!    ([`Words::dropped`]) says how many, in `dropped`.
+//!    ([`Words::dropped`]) says how many, in `dropped`; one kept as it was
+//!    for want of time, or of a part that could not be read, says why in
+//!    `notes`, a list of lines for the hub's log ([`Words::notes`]). Either is
+//!    left out where there is nothing to say, and a hub that knows neither
+//!    passes them over. Standard error is for what ends the worker.
 //!
 //! Standard input ending (the hub gone, or the pipe closed to reap it) ends
 //! the worker: the recognizer is destroyed and it exits 0.
@@ -300,6 +304,16 @@ pub struct Words {
     /// How many of its halves had words that were left out of `text`, the
     /// model being [`unsure`] of them ([`joined`]).
     pub dropped: usize,
+    /// What the hub's log is to say of it: each part that was not read, or not
+    /// read again, and why, never a word that was heard.
+    pub notes: Vec<String>,
+}
+
+impl Words {
+    /// A recording's words as they were first heard, and why they are kept.
+    fn kept(text: String, notes: Vec<String>) -> Self {
+        Words { text, dropped: 0, notes }
+    }
 }
 
 /// What was heard in the two halves of a recording ([`halved`]), as one,
@@ -313,7 +327,7 @@ pub fn joined(halves: [Heard; 2]) -> Words {
         dropped += usize::from(drop);
         if drop { String::new() } else { text.to_owned() }
     });
-    Words { text: kept.join(" ").trim().to_owned(), dropped }
+    Words { text: kept.join(" ").trim().to_owned(), dropped, notes: Vec::new() }
 }
 
 /// How many seconds of sound with no word written of it, in one stretch of a
@@ -389,7 +403,7 @@ impl Again {
     /// none, or where they are [`fuller`](Self::fuller). Halves are only
     /// [`dropped`](Words::dropped) from their own words, never from the whole's.
     pub fn words(&self, rate: u32, heard: Heard, halves: [Heard; 2]) -> Words {
-        if self.fuller(rate, &heard, &halves) { joined(halves) } else { Words { text: heard.text, dropped: 0 } }
+        if self.fuller(rate, &heard, &halves) { joined(halves) } else { Words::kept(heard.text, Vec::new()) }
     }
 
     /// Whether the halves have words the whole lacks: at least
@@ -840,9 +854,11 @@ pub trait Engine {
 /// read again keeps the words it had. So does one with words where there is
 /// likely no time for it by `until`, when the hub gives up on it
 /// ([`in_time`]); one with none has nothing to lose, and is read again
-/// whatever is left. Where one of its halves could not be read, it has the
-/// words of the other, as the hub's runner run once does; it is an error where
-/// that leaves it none.
+/// whatever is left, until its first half has words: those are then kept
+/// where there is likely no time for the second. Where one of its halves could
+/// not be read, it has the words of the other, as the hub's runner run once
+/// does; it is an error where that leaves it none. Why any were kept so is in
+/// [`Words::notes`].
 /// `tell` is told how many samples are about to be read, once, before any is
 /// read again; where it cannot be, that is an error whatever was heard. Any
 /// other [`rewarded`] one has those passed over in it put back ([`filled`]),
@@ -851,27 +867,30 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, t
     let begun = Instant::now();
     let heard = engine.transcribe(rate, samples)?;
     let took = begun.elapsed();
-    let as_heard = |text: String| Words { text, dropped: 0 };
     let wordless = heard.text.trim().is_empty();
     let in_time = |more: usize| in_time(more, samples.len(), took, until);
     if let Some(again) = again(samples, rate, &heard) {
         let (first, second) = samples.split_at(again.cut);
         let (first, second) = (amid_quiet(rate, first), amid_quiet(rate, second));
         if !wordless && !in_time(first.len() + second.len()) {
-            eprintln!("dictation-worker: too little time is left to read a recording again in two halves, so its words are kept");
-            return Ok(as_heard(heard.text));
+            return Ok(Words::kept(heard.text, vec!["too little time is left to read a recording again in two halves, so its words are kept".to_owned()]));
         }
         tell(first.len() + second.len())?;
         let mut halves: [Heard; 2] = Default::default();
         let mut unread = Vec::new();
+        // Whether there are words to lose by running out of time.
+        let mut worded = !wordless;
         for (at, (said, half)) in halves.iter_mut().zip([first, second]).enumerate() {
             // The first may have taken longer than it likely would.
-            if !wordless && at == 1 && !in_time(half.len()) {
+            if worded && at == 1 && !in_time(half.len()) {
                 unread.push("too little time is left for the second".to_owned());
                 break;
             }
             match engine.transcribe(rate, &half) {
-                Ok(heard) => *said = heard,
+                Ok(heard) => {
+                    worded |= !heard.text.trim().is_empty() && !unsure(&heard.scores);
+                    *said = heard;
+                }
                 Err(why) => unread.push(why),
             }
             // One half cannot tell what the words already heard lack.
@@ -883,33 +902,29 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, t
             return Ok(again.words(rate, heard, halves));
         }
         let why = unread.join("; ");
-        let kept = if wordless { joined(halves) } else { as_heard(heard.text) };
+        let mut kept = if wordless { joined(halves) } else { Words::kept(heard.text, Vec::new()) };
         if kept.text.is_empty() {
             return Err(why);
         }
         let whose = if wordless { "the other half's" } else { "its" };
-        eprintln!("dictation-worker: a half of a recording read again in two was not read, so {whose} words are kept: {why}");
+        kept.notes.push(format!("a half of a recording read again in two was not read, so {whose} words are kept: {why}"));
         return Ok(kept);
     }
     if rewarded(samples.len() as u64, rate) {
-        return filled(engine, rate, samples, heard, took, until, tell).map(as_heard);
+        return filled(engine, rate, samples, heard, took, until, tell);
     }
     if wordless || !doubted(samples.len() as u64, rate, &heard.scores) {
-        return Ok(as_heard(heard.text));
+        return Ok(Words::kept(heard.text, Vec::new()));
     }
     let amid = amid_quiet(rate, samples);
     if !in_time(amid.len()) {
-        eprintln!("dictation-worker: too little time is left to read a short recording again, so its words are kept");
-        return Ok(as_heard(heard.text));
+        return Ok(Words::kept(heard.text, vec!["too little time is left to read a short recording again, so its words are kept".to_owned()]));
     }
     tell(amid.len())?;
     match engine.transcribe(rate, &amid) {
         Ok(again) if again.text.trim().is_empty() => Ok(Words::default()),
-        Ok(_) => Ok(as_heard(heard.text)),
-        Err(why) => {
-            eprintln!("dictation-worker: a short recording could not be read again, so its words are kept: {why}");
-            Ok(as_heard(heard.text))
-        }
+        Ok(_) => Ok(Words::kept(heard.text, Vec::new())),
+        Err(why) => Ok(Words::kept(heard.text, vec![format!("a short recording could not be read again, so its words are kept: {why}")])),
     }
 }
 
@@ -925,12 +940,13 @@ fn in_time(more: usize, samples: usize, took: Duration, until: Instant) -> bool 
 ///
 /// Only as many are, from the first on, as likely end [`GAP_SPARE`] before
 /// `until`, at the pace of the recording's own read; the first that could not
-/// be read ends it too. What was heard, and what was put back before, is kept.
-fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, took: Duration, until: Instant, tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<String, String> {
+/// be read ends it too. What was heard, and what was put back before, is kept,
+/// and how many were read again is in [`Words::notes`] where not all were.
+fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, took: Duration, until: Instant, tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<Words, String> {
     let Heard { text, tokens, times, .. } = heard;
     let dark = |c: &char| !c.is_whitespace();
     if tokens.is_empty() || tokens.len() != times.len() || !text.chars().filter(dark).eq(tokens.iter().flat_map(|token| token.chars()).filter(dark)) {
-        return Ok(text);
+        return Ok(Words::kept(text, Vec::new()));
     }
     let tokens: Vec<(String, f64)> = tokens.into_iter().zip(times).collect();
     let (before, after) = quiet(rate);
@@ -939,7 +955,7 @@ fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, to
     let found = gaps(samples, rate, &tokens);
     let mut all = 0;
     let fit = found.iter().take_while(|(_, gap)| { all += amid(gap); in_time(all) }).count();
-    let (mut parts, mut done, mut read) = (Vec::new(), 0, 0);
+    let (mut parts, mut done, mut read, mut notes) = (Vec::new(), 0, 0, Vec::new());
     if fit > 0 {
         tell(found[..fit].iter().map(|(_, gap)| amid(gap)).sum())?;
     }
@@ -950,7 +966,7 @@ fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, to
         let again = match engine.transcribe(rate, &amid_quiet(rate, &samples[gap.clone()])) {
             Ok(again) => again,
             Err(why) => {
-                eprintln!("dictation-worker: a stretch of a recording could not be read again, so the words it had are kept: {why}");
+                notes.push(format!("a stretch of a recording could not be read again, so the words it had are kept: {why}"));
                 break;
             }
         };
@@ -963,14 +979,14 @@ fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, to
         done = at;
     }
     if read < found.len() {
-        eprintln!("dictation-worker: of {} stretches of a recording without words, {read} were read again", found.len());
+        notes.push(format!("of {} stretches of a recording without words, {read} were read again", found.len()));
     }
     if parts.is_empty() {
-        return Ok(text);
+        return Ok(Words::kept(text, notes));
     }
     parts.push(text[done..].trim().to_owned());
     parts.retain(|part| !part.is_empty());
-    Ok(parts.join(" "))
+    Ok(Words { text: parts.join(" "), dropped: 0, notes })
 }
 
 /// The C library's recognizer: made once, used for every recording.
@@ -1140,8 +1156,16 @@ pub fn serve(engine: &mut impl Engine, input: &mut impl BufRead, out: &mut impl 
         let left = head["left_ms"].as_u64().map_or(LEFT_UNSAID, |ms| Duration::from_millis(ms.min(86_400_000)));
         let said = if samples.is_empty() { Ok(Words::default()) } else { words(engine, rate, &samples, asked + left, &mut again) };
         match said {
-            Ok(Words { text, dropped: 0 }) => answer(out, &json!({ "ok": true, "id": id, "text": text }))?,
-            Ok(Words { text, dropped }) => answer(out, &json!({ "ok": true, "id": id, "text": text, "dropped": dropped }))?,
+            Ok(Words { text, dropped, notes }) => {
+                let mut said = json!({ "ok": true, "id": id, "text": text });
+                if dropped > 0 {
+                    said["dropped"] = dropped.into();
+                }
+                if !notes.is_empty() {
+                    said["notes"] = notes.into();
+                }
+                answer(out, &said)?;
+            }
             Err(why) => return fail(out, why),
         }
     }
@@ -1320,7 +1344,7 @@ mod tests {
             let mut engine = Says(std::iter::once(first.clone()).chain(again).map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &vec![0.5; n], later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
-            assert_eq!(got, Words { text: said.into(), dropped: 0 }, "{n}: {first:?}");
+            assert_eq!(got, Words { text: said.into(), ..Words::default() }, "{n}: {first:?}");
             assert_eq!(engine.1.len(), 1 + usize::from(twice), "{n}: {first:?}");
             assert_eq!(told, engine.1[1..].iter().map(Vec::len).collect::<Vec<_>>(), "{n}: {first:?}");
             assert!(engine.1[0].len() == n && engine.1[0].iter().all(|s| *s == 0.5));
@@ -1346,7 +1370,7 @@ mod tests {
         assert_eq!(engine.1.iter().map(Vec::len).collect::<Vec<_>>(), [8, 8_000 + 8 + 16_000, 8, 8]);
         assert_eq!(
             answers(&out),
-            [json!({ "ok": true }), json!({ "ok": true, "id": 1, "text": "Yes." }), json!({ "ok": true, "id": 2, "text": "Next." }), json!({ "ok": false, "error": "it broke again" })]
+            [json!({ "ok": true }), json!({ "ok": true, "id": 1, "text": "Yes.", "notes": ["a short recording could not be read again, so its words are kept: it broke"] }), json!({ "ok": true, "id": 2, "text": "Next." }), json!({ "ok": false, "error": "it broke again" })]
         );
     }
 
@@ -1380,7 +1404,7 @@ mod tests {
             let mut engine = Says(said.iter().cloned().map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &samples, later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
-            assert_eq!(got, Words { text: whole.into(), dropped }, "{n}: {said:?}");
+            assert_eq!(got, Words { text: whole.into(), dropped, notes: vec![] }, "{n}: {said:?}");
             assert_eq!(engine.1.len(), said.len(), "{n}: {said:?}");
             let again: usize = engine.1[1..].iter().map(Vec::len).sum();
             assert_eq!(told, if again > 0 { vec![again] } else { vec![] }, "{n}: {said:?}, told once of both halves");
@@ -1427,7 +1451,7 @@ mod tests {
             let mut engine = Says(said.iter().cloned().map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &samples, later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
-            assert_eq!(got, Words { text: whole.into(), dropped }, "{name}");
+            assert_eq!(got, Words { text: whole.into(), dropped, notes: vec![] }, "{name}");
             assert_eq!(engine.1.len(), said.len(), "{name}");
             let again: usize = engine.1[1..].iter().map(Vec::len).sum();
             assert_eq!(told, if again > 0 { vec![again] } else { vec![] }, "{name}: told once of both halves");
@@ -1463,14 +1487,17 @@ mod tests {
             let mut engine = Says(said, Vec::new());
             let mut told = 0;
             let got = words(&mut engine, rate, &samples, later(), &mut |_| { told += 1; Ok(()) });
-            assert_eq!(got, whole.map(|text| Words { text: text.into(), dropped: 0 }).map_err(str::to_owned), "{name}");
+            let whose = if whole == Ok("Kept.") { "its" } else { "the other half's" };
+            let note = format!("a half of a recording read again in two was not read, so {whose} words are kept: it broke");
+            assert_eq!(got, whole.map(|text| Words { text: text.into(), dropped: 0, notes: vec![note] }).map_err(str::to_owned), "{name}");
             assert_eq!((engine.1.len(), told), (times, 1), "{name}");
         }
     }
 
     /// A recording with words is read again only while there is likely time for
     /// it, at the pace of its first read, and time to spare: else it keeps
-    /// them. One with none has nothing to lose, and is read again regardless.
+    /// them, and says so. One with none has nothing to lose, and is read again
+    /// regardless, its second half too unless its first has words to keep.
     #[test]
     fn a_recording_with_words_is_read_again_only_where_there_is_time() {
         /// Takes as long over each as it says.
@@ -1493,22 +1520,30 @@ mod tests {
         // Words in the first 4 s alone, so the rest is read again.
         let (some, one, two) = (every_half("Kept.", 8), every_half("One.", 19), every_half("Two.", 19));
         let doubted = Heard { text: "Yes.".into(), scores: vec![-1.2], ..Heard::default() };
+        let wow = Heard { text: "Wow.".into(), scores: vec![-0.9], ..Heard::default() };
         let none = Heard::default;
+        let no_time = "too little time is left to read a recording again in two halves, so its words are kept";
+        let its = "a half of a recording read again in two was not read, so its words are kept: too little time is left for the second";
+        let the_others = "a half of a recording read again in two was not read, so the other half's words are kept: too little time is left for the second";
+        let no_time_short = "too little time is left to read a short recording again, so its words are kept";
         // The time left past what is spared, and what each reading takes.
-        for (name, n, said, takes, spare, whole, told_of) in [
-            ("halves, in time", long, vec![some.clone(), one.clone(), two.clone()], vec![100, 0, 0], 60_000, "One. Two.", 1),
-            ("halves, without the time", long, vec![some.clone()], vec![500], 800, "Kept.", 0),
-            ("halves, the first too slow", long, vec![some, one.clone()], vec![100, 2_500], 2_000, "Kept.", 1),
-            ("halves, with no words before", long, vec![none(), one, two], vec![500, 0, 0], 0, "One. Two.", 1),
-            ("a short one, in time", short, vec![doubted.clone(), none()], vec![100, 0], 60_000, "", 1),
-            ("a short one, without the time", short, vec![doubted], vec![500], 800, "Yes.", 0),
+        for (name, n, said, takes, spare, whole, dropped, note, told_of) in [
+            ("halves, in time", long, vec![some.clone(), one.clone(), two.clone()], vec![100, 0, 0], 60_000, "One. Two.", 0, None, 1),
+            ("halves, without the time", long, vec![some.clone()], vec![500], 800, "Kept.", 0, Some(no_time), 0),
+            ("halves, the first too slow", long, vec![some, one.clone()], vec![100, 2_500], 2_000, "Kept.", 0, Some(its), 1),
+            ("halves, with no words before, in time", long, vec![none(), one.clone(), two.clone()], vec![100, 0, 0], 60_000, "One. Two.", 0, None, 1),
+            ("halves, with no words before, the first too slow", long, vec![none(), one], vec![100, 2_500], 2_000, "One.", 0, Some(the_others), 1),
+            ("halves, with no words before or in the first, too slow", long, vec![none(), none(), two.clone()], vec![100, 2_500, 0], 2_000, "Two.", 0, None, 1),
+            ("halves, with no words before, unsure of the first, too slow", long, vec![none(), wow, two], vec![100, 2_500, 0], 2_000, "Two.", 1, None, 1),
+            ("a short one, in time", short, vec![doubted.clone(), none()], vec![100, 0], 60_000, "", 0, None, 1),
+            ("a short one, without the time", short, vec![doubted], vec![500], 800, "Yes.", 0, Some(no_time_short), 0),
         ] {
             let reads = said.len();
             let mut engine = Takes(Says(said.into_iter().map(Ok).collect(), Vec::new()), takes);
             let mut told = 0;
             let until = Instant::now() + GAP_SPARE + Duration::from_millis(spare);
             let got = words(&mut engine, rate, &vec![0.5; n], until, &mut |_| { told += 1; Ok(()) });
-            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0 }), "{name}");
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped, notes: note.into_iter().map(str::to_owned).collect() }), "{name}");
             assert_eq!((engine.0.1.len(), told), (reads, told_of), "{name}");
         }
     }
@@ -1620,7 +1655,7 @@ mod tests {
             let mut engine = Says(std::iter::once(heard.clone()).chain(reads.clone()).map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &vec![0.5; 44 * 8_000], later(), &mut |samples| { told.push(samples); Ok(()) }).unwrap();
-            assert_eq!(got, Words { text: whole.into(), dropped: 0 }, "{heard:?}");
+            assert_eq!(got, Words { text: whole.into(), ..Words::default() }, "{heard:?}");
             assert_eq!(engine.1.len(), 1 + reads.len(), "{heard:?}");
             let read: usize = engine.1[1..].iter().map(Vec::len).sum();
             assert_eq!(told, if reads.is_empty() { vec![] } else { vec![read] }, "{heard:?}");
@@ -1652,7 +1687,8 @@ mod tests {
             let (mut engine, mut told) = (Says(again.into(), Vec::new()), Vec::new());
             let until = Instant::now() + Duration::from_secs(left);
             let got = filled(&mut engine, rate, &samples, said.clone(), Duration::from_secs(44), until, &mut |samples| { told.push(samples); Ok(()) });
-            assert_eq!(got.as_deref(), Ok(whole), "{left} s left");
+            let notes = if texts < 2 { vec![format!("of 2 stretches of a recording without words, {texts} were read again")] } else { vec![] };
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0, notes }), "{left} s left");
             assert_eq!((engine.1.len(), told), (texts, told_of), "{left} s left");
         }
         // One that takes longer than it likely would leaves none for the next.
@@ -1669,7 +1705,7 @@ mod tests {
         let mut slow = Slow(Says(vec![Ok(Heard { text: "A.".into(), ..Heard::default() })], Vec::new()));
         let until = Instant::now() + GAP_SPARE + Duration::from_secs(1);
         let got = filled(&mut slow, rate, &samples, said, Duration::from_millis(44), until, &mut |_| Ok(()));
-        assert_eq!(got.as_deref(), Ok("One two. A. Three. Four."));
+        assert_eq!(got.map(|words| words.text).as_deref(), Ok("One two. A. Three. Four."));
     }
 
     /// A stretch that cannot be read again costs none of the words heard, nor
@@ -1685,7 +1721,8 @@ mod tests {
         ] {
             let mut engine = Says(std::iter::once(Ok(said.clone())).chain(reads).collect(), Vec::new());
             let got = words(&mut engine, 8_000, &vec![0.5; 44 * 8_000], later(), &mut |_| Ok(()));
-            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0 }));
+            let notes = vec!["a stretch of a recording could not be read again, so the words it had are kept: it broke".to_owned(), format!("of 2 stretches of a recording without words, {} were read again", asked - 2)];
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0, notes }));
             assert_eq!(engine.1.len(), asked);
         }
         let mut engine = Says(vec![Ok(said)], Vec::new());
@@ -1708,8 +1745,11 @@ mod tests {
             let mut out = Vec::new();
             serve(&mut engine, &mut input.as_slice(), &mut out).unwrap();
             let out = String::from_utf8(out).unwrap();
-            let text = if reads == 0 { "One." } else { "One. Two." };
-            assert!(out.ends_with(&format!("{}\n", json!({ "ok": true, "id": 1, "text": text }))), "{left}: {out}");
+            let said = match reads {
+                0 => json!({ "ok": true, "id": 1, "text": "One.", "notes": ["of 1 stretches of a recording without words, 0 were read again"] }),
+                _ => json!({ "ok": true, "id": 1, "text": "One. Two." }),
+            };
+            assert!(out.ends_with(&format!("{said}\n")), "{left}: {out}");
             assert_eq!(engine.1.len() > 1, reads > 0, "{left}");
         }
     }
@@ -1852,7 +1892,8 @@ mod tests {
     }
 
     /// A recording said to be read again that then cannot be is still answered
-    /// in one line, with the words there are, and the next one after it.
+    /// in one line, with the words there are and a note of why, which has none
+    /// of them, and the next one after it with neither.
     #[test]
     fn a_recording_that_cannot_be_read_again_keeps_the_stream_in_step() {
         let heard = |text: &str, score: f64, times: Vec<f64>| Heard { text: text.into(), scores: vec![score; times.len()], times, ..Heard::default() };
@@ -1887,11 +1928,11 @@ mod tests {
             [
                 json!({ "ok": true }),
                 json!({ "ok": true, "id": 1, "again": 20_000 }),
-                json!({ "ok": true, "id": 1, "text": "Yes." }),
+                json!({ "ok": true, "id": 1, "text": "Yes.", "notes": ["a short recording could not be read again, so its words are kept: it broke"] }),
                 json!({ "ok": true, "id": 2, "again": n + 2 * 12_000 }),
-                json!({ "ok": true, "id": 2, "text": "Kept." }),
+                json!({ "ok": true, "id": 2, "text": "Kept.", "notes": ["a half of a recording read again in two was not read, so its words are kept: it broke"] }),
                 json!({ "ok": true, "id": 3, "again": n + 2 * 12_000 }),
-                json!({ "ok": true, "id": 3, "text": "Half." }),
+                json!({ "ok": true, "id": 3, "text": "Half.", "notes": ["a half of a recording read again in two was not read, so the other half's words are kept: it broke"] }),
                 json!({ "ok": true, "id": 4, "text": "Next." }),
             ]
         );

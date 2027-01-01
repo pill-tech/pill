@@ -127,6 +127,33 @@ fn it_checks_and_serves_a_library_started_either_way() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Words kept for want of time are answered with why, a line for the hub's
+/// log with none of them in it: standard error, which the hub reads for what
+/// ended the worker, has nothing of it. The next answer has no note.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn it_says_why_words_were_kept_in_its_answer_and_not_on_standard_error() {
+    let Some((lib, dir)) = library("notes") else { return eprintln!("no C compiler: skipped") };
+    let mut input = format!("{}\n", json!({ "op": "init", "encoder": "e", "decoder": "d", "joiner": "j", "tokens": "t", "threads": 1 })).into_bytes();
+    for (id, n) in [(1, 32_001), (2, 5)] {
+        input.extend(format!("{}\n", json!({ "op": "transcribe", "id": id, "sample_rate": 16_000, "samples": n, "again": true, "left_ms": 0 })).into_bytes());
+        input.resize(input.len() + n * 4, 0);
+    }
+    let out = ran(&["--lib"], Some(&lib), &input);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        answers(&out),
+        [
+            json!({ "ok": true }),
+            json!({ "ok": true, "id": 1, "text": "heard 32001, no option", "notes": ["too little time is left to read a short recording again, so its words are kept"] }),
+            json!({ "ok": true, "id": 2, "text": "heard 5, no option" }),
+        ]
+    );
+    assert!(stderr.lines().all(|line| line == "a library prints"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Without the ONNX Runtime beside it the C library is not loaded at all:
 /// the loader would look for one elsewhere.
 #[cfg(not(target_os = "macos"))]

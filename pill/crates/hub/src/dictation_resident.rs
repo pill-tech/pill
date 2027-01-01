@@ -430,11 +430,29 @@ impl ParakeetWorker {
         if let Some(samples) = said["again"].as_u64() {
             return Ok(Progress::Again(samples as f64 / f64::from(rate.max(1))));
         }
-        if let Some(dropped) = said["dropped"].as_u64().filter(|n| *n > 0) {
-            eprintln!("pill-hub: dictation: {}", halves_dropped(dropped));
+        for line in noted(&said) {
+            eprintln!("pill-hub: dictation: {line}");
         }
         Ok(Progress::Said(said["text"].as_str().unwrap_or_default().trim().to_owned()))
     }
+}
+
+/// How many of an answer's notes the hub's log takes, and how many characters
+/// of each: the worker says two at most, each a sentence.
+const NOTES_MOST: usize = 4;
+const NOTE_CHARS: usize = 300;
+
+/// What the hub's log says of a recording the worker answered so, a line each:
+/// how many halves were left out of its words, and why words were kept that
+/// were to be read again ([`crate::dictation_worker::Words::notes`]), never the
+/// words. Nothing where it says neither, as a worker from before them. They are
+/// of a recording that has its words, so they are never with what a runner said
+/// before it failed ([`last_said`]).
+fn noted(said: &Value) -> Vec<String> {
+    let dropped = said["dropped"].as_u64().filter(|n| *n > 0).map(halves_dropped);
+    let notes = said["notes"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let notes = notes.map(|note| note.split(|c: char| c.is_control() || c.is_whitespace()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").chars().take(NOTE_CHARS).collect::<String>());
+    dropped.into_iter().chain(notes.filter(|note| !note.is_empty()).take(NOTES_MOST)).collect()
 }
 
 /// What the hub's log says where `dropped` halves of a recording that has the
@@ -1202,6 +1220,26 @@ mod tests {
     fn models_are_kept_loaded_unless_told_not_to() {
         assert!(resident_on_of(None) && resident_on_of(Some("1")) && resident_on_of(Some("")));
         assert!(!resident_on_of(Some("0")) && !resident_on_of(Some(" 0 ")));
+    }
+
+    /// The worker's notes are each a line of the hub's log, after how many
+    /// halves were left out, and no more of them than it ever says. An answer
+    /// without any, as an older worker's, or with something else there, has none.
+    #[test]
+    fn an_answers_notes_are_lines_of_the_log() {
+        let kept = "a short recording could not be read again, so its words are kept: it broke";
+        for (said, lines) in [
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret." }), vec![]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "dropped": 0, "notes": [] }), vec![]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "notes": "not a list" }), vec![]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "notes": [1, null, " \n"] }), vec![]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "dropped": 1 }), vec![halves_dropped(1)]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "notes": [kept] }), vec![kept.to_owned()]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "dropped": 1, "notes": ["one\n\u{1b}line", kept] }), vec![halves_dropped(1), "one line".into(), kept.into()]),
+            (serde_json::json!({ "ok": true, "id": 1, "text": "Secret.", "notes": vec!["x".repeat(NOTE_CHARS + 1); NOTES_MOST + 1] }), vec!["x".repeat(NOTE_CHARS); NOTES_MOST]),
+        ] {
+            assert_eq!(noted(&said), lines, "{said}");
+        }
     }
 
     /// Only Parakeet's worker holds more after a longer recording, and only

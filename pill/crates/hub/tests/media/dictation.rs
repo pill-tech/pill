@@ -4179,6 +4179,43 @@ async fn what_a_worker_reads_again_is_given_its_own_time() {
     .await;
 }
 
+/// A note of why a recording's words were kept comes with them, and costs them
+/// nothing; the worker ending over a later recording is said without it, as it
+/// has nothing to do with that. An answer with no note, as an older worker's,
+/// is taken as well.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_of_why_words_were_kept_is_never_said_of_a_later_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("dictation-resident-notes");
+    let model = parakeet_model_dir(&scratch.dir.join("model"));
+    // It answers two recordings of 800 samples, the first with a note, and
+    // ends over the third without a word.
+    let worker = scratch.dir.join("says-why");
+    let script = r#"#!/bin/sh
+read -r init
+echo '{"ok":true}'
+read -r head
+head -c 3200 > /dev/null
+echo '{"ok":true,"id":1,"text":"Kept.","notes":["a short recording could not be read again, so its words are kept: it broke"]}'
+read -r head
+head -c 3200 > /dev/null
+echo '{"ok":true,"id":2,"text":"Next."}'
+read -r head
+head -c 3200 > /dev/null
+"#;
+    std::fs::write(&worker, script).unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pool = ResidentPool::new(scratch.dir.join("hub"), None);
+    let spec = parakeet_spec(worker, std::path::Path::new("lib"), &model);
+    let samples = [0.0; 800];
+    let input = Input::Samples { rate: 16_000, samples: &samples };
+    for text in ["Kept.", "Next."] {
+        assert_eq!(pool.transcribe(&spec, input, soon()).await.unwrap().0, text);
+    }
+    assert_eq!(pool.transcribe(&spec, input, soon()).await.unwrap_err(), "the dictation worker ended: it said nothing");
+}
+
 /// The worker is told how much of the local model's time is left for a
 /// recording, without what loading it took, so what it reads again of a long
 /// one never costs the words it had.
