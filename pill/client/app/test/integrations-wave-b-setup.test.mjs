@@ -2108,7 +2108,7 @@ test("a browser window's sign-in that did not finish says so, never that the mem
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails, picking, title });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, twice, close, imports, take, values, host, faultDetails, picking, title });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -4688,6 +4688,57 @@ test("Telegram by phone number: nothing to press while the number is with Telegr
     SOLID.flush();
     assert.equal(r.primary(), "Send code");
   });
+});
+
+/** The kinds whose foot is "Stop waiting" alone once begun (`useStoppable`), each with an integration that signs in so. */
+const STOPPABLE = { PasteKind: ["firebase", "oauth_pkce"], DeviceKind: ["github", "device_code"], QrKind: ["wacli", "qr_code"], TelegramKind: ["telegram", "qr_code"] };
+const KINDS_PRESSED = await loadTsx(`${DIR}/SetupKinds`, drawnWith, { tail: `export { ${Object.keys(STOPPABLE).join(", ")} };` });
+
+test("the second half of a double press on the primary never presses Stop waiting, which moves to where it stood; a press after it does", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  for (const [kind, [entry, flow]] of Object.entries(STOPPABLE))
+    await onFrame(
+      async (r) => {
+        const way = waysOf(r.entry).find((w) => S.kindOf(w) === flow && (kind !== "TelegramKind" || w.telegram_auth));
+        assert.ok(way, `${entry} signs in by ${flow}`);
+        const drop = SOLID.createRoot((dispose) => (KINDS_PRESSED[kind]({ x: r.sheet.makeSetup(way.id ?? "") }), dispose));
+        /** The foot's buttons as they stand, by their words. */
+        const foot = () => {
+          SOLID.flush();
+          r.seen.length = 0;
+          r.sheet.foot();
+          return Object.fromEntries(r.seen.filter((s) => s.p.onClick && typeof s.kids[0] === "string").map((s) => [s.kids[0], s.p]));
+        };
+        const stage = () => (SOLID.flush(), r.sheet.stage());
+        try {
+          for (const from of ["idle", "failed"]) {
+            const at = `${kind}, ${from}`;
+            r.sheet.to(from, from === "failed" ? "It did not answer." : "");
+            clock += 60_000;
+            const pri = Object.values(foot()).find((p) => p.kind === "pri");
+            assert.ok(pri, `${at}: a primary to press`);
+            pri.onClick();
+            assert.equal(stage(), "working", `${at}: begun`);
+            assert.deepEqual(Object.keys(foot()), ["Stop waiting"], `${at}: alone, where the primary was`);
+            for (const ms of [120, 379]) {
+              clock += ms;
+              foot()["Stop waiting"].onClick();
+              assert.equal(stage(), "working", `${at}: still going`);
+              assert.equal(r.sheet.twice(), true, `${at}: nor does it close the sheet from outside`);
+            }
+            clock += 1;
+            assert.equal(r.sheet.twice(), false, `${at}: 500 ms after, a press outside closes it`);
+            foot()["Stop waiting"].onClick();
+            assert.equal(stage(), "idle", `${at}: 500 ms after, it is a press of its own`);
+          }
+        } finally {
+          drop();
+        }
+      },
+      // The tool stays on its way: the sign-in waits for as long as the test looks.
+      { entry, hub: { install: () => new Promise(() => {}) } },
+    );
 });
 
 test("Telegram: a late phone number's note is not carried into the QR chosen instead, while that is set up", async () => {

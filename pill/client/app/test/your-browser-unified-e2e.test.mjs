@@ -7,6 +7,8 @@
 // - A read of the machine's browsers that answers after Continue never moves the browser being paired (P2-1).
 // - Brave paired and Connect refused: Continue finds it paired and connects it; Cancel lets that pairing go. A pairing an
 //   earlier setup left never answers for the browser chosen, and is let go before a link is made.
+// - A double press on Continue, or on Dia's Connect, leaves the sheet open and what it began going, though the sheet has
+//   shrunk from under its second half; the same press later closes it.
 // - Where the store's button and Copy link both show, the line says when to copy, and Copy link keeps the focus.
 // - Runs on moved off the Mac while Dia is chosen: the choice falls back to a Chromium browser there, and nothing of
 //   Dia's is made.
@@ -42,6 +44,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { STUB, recordOf } from "./integrations-stand-in.mjs";
+import { pressTwice } from "./integrations-setup-wait-lib.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -278,6 +281,65 @@ test("a read of the machine's browsers that answers after Continue never moves t
   } finally {
     await app.close();
   }
+});
+
+test("a double press on Continue, or on Dia's Connect: its second half, outside the sheet by then, closes nothing", { skip: why || false }, async (t) => {
+  // The gap is measured in the page: a busy machine can stretch the 150ms past the 500 that make two presses one, and two
+  // presses that far apart are no double press. Such a try says nothing either way, and is made again.
+  const once = async (width, height, id, label) => {
+    const at = `${id}, ${width}x${height}`;
+    const app = await openApp({ width, height, plugins: true, studioOs: MAC_OS, signal: t.signal });
+    try {
+      const studio = studioOf(app.hub);
+      await stub(app, { poll: poll(["chrome", "brave", "dia"]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+      await openSheet(app);
+      if (width === 390) {
+        await until(async () => /Open Pill on .+ to connect its Chrome\./.test(await sheetText(app)), 15_000);
+        const foot = await app.run(`[...${SHEET}.querySelectorAll('.u-sheet-f .u-btn')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim())`);
+        assert.deepEqual(foot, ["Close"], `${at}: Chrome's, before Dia is chosen`);
+      }
+      if (id === "dia") {
+        // A phone's sheet rises from the foot of the screen: its chips move until it is up.
+        await still(app, `${SHEET}?.querySelector('.um-int-chip[data-browser="dia"]')`);
+        assert.ok(await chip(app, "dia"), "Dia's chip");
+        assert.ok(await until(async () => (await checkedChip(app)) === "dia", 5_000), `${at}: Dia is chosen, not ${await checkedChip(app)}`);
+      }
+      assert.ok(await until(async () => (await sheetPrimary(app)) === label, 15_000), `${at}: the sheet offers "${label}", not "${await sheetPrimary(app)}"`);
+      const PRIMARY = `[...${SHEET}.querySelectorAll('.u-sheet-f .u-btn.pri')].at(-1)`;
+      await still(app, PRIMARY);
+      const spot = await app.run(`(() => { const r = ${PRIMARY}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      await app.run(`(globalThis.__wbHold = { "integration.install": 5000, "integration.profile_test": 5000 }, globalThis.__presses = [], ["pointerdown", "click"].forEach((type) => addEventListener(type, () => __presses.push({ type, at: performance.now() }), true)), true)`);
+      const from = (await sentList(app)).length;
+      const on = await pressTwice(app, new RegExp(`^${label}$`));
+      // Counted as they go down: a sheet closed by the second takes what was pressed with it, and no click follows.
+      const presses = await app.run("__presses");
+      assert.equal(presses.filter((p) => p.type === "pointerdown").length, 2, `${at}: two presses`);
+      const gap = Math.round(presses.at(-1).at - presses.find((p) => p.type === "click").at);
+      t.diagnostic(`${at}: the second half on "${on}", ${gap}ms after the first`);
+      if (gap >= 500) return false;
+      await waitSent(app, id === "dia" ? "integration.install" : "integration.connect", 10_000, () => true, from);
+      await sleep(600);
+      assert.ok(await app.run(`!!${SHEET}`), `${at}: still open, the second half on "${on}" ${gap}ms after the first`);
+      const undone = (await sentList(app)).slice(from).filter((s) => s.args.step === "cancel" || /^integration\.(disconnect|profile_remove)$/.test(s.name));
+      assert.deepEqual(undone, [], `${at}: nothing called off or taken back`);
+      // A phone's sheet stands on the screen's foot: it shrinks from its top, its foot staying under the finger.
+      if (width === 390) return true;
+      assert.equal(on, "outside", `${at}: the sheet has shrunk from under it`);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...spot, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+      assert.ok(await until(() => app.run(`!${SHEET}`), 5_000), `${at}: the same press later, by itself, closes it`);
+      return true;
+    } finally {
+      await app.close();
+    }
+  };
+  for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]])
+    for (const [id, label] of [["chrome", "Continue"], ["dia", "Connect"]]) {
+      // A phone is never the machine Chrome is paired on: its sheet says where to go, and has nothing to press twice.
+      if (width === 390 && id === "chrome") continue;
+      let judged = false;
+      for (let n = 0; n < 6 && !judged; n++) judged = await once(width, height, id, label);
+      assert.ok(judged, `${id}, ${width}x${height}: this machine never pressed twice within 500ms`);
+    }
 });
 
 test("the store's button and Copy link both shown: the line says when to copy, and the focus stays on the one pressed", { skip: why || false }, async (t) => {
@@ -928,6 +990,7 @@ test("a tool not there reads Not installed, and still so where its install fails
     await app.run(`(delete globalThis.__wbFail["integration.install"], true)`);
     await again(/^Install & check$/, /The tool for iMessage was installed, but still could not be found on Studio server\./);
     assert.equal(await tool(), "Not found", "installed, and not there");
+    await sleep(600); // past the other half of a double press
     const from = (await sentList(app)).length;
     assert.ok(await until(() => press(app, ".um-int-sheet .u-sheet-f", /^Check again$/), 10_000), "Check again");
     await waitSent(app, "integration.owner_step", 10_000, () => true, from);

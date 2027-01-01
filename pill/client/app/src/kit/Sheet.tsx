@@ -222,6 +222,8 @@ export interface SheetProps {
   class?: string;
   /** On a phone, whether it may be pulled down now; not, it springs back. Left out, always. */
   canDrag?: () => boolean;
+  /** Whether a press outside may close it now: not, and the press does nothing. Escape and Close still do. Left out, always. */
+  canPressOut?: () => boolean;
   /** Whether its Close is drawn now: not, while leaving would lose what is told once. Left out, always. */
   canClose?: () => boolean;
   children: JSX.Element;
@@ -241,8 +243,13 @@ export function Sheet(props: SheetProps): JSX.Element {
   );
   useOpener(isOpen, () => props.returnTo?.() ?? null);
   onAddressChange(() => isOpen() && (props.onAway ?? props.onClose)());
+  const changed = (o: boolean, why: { reason: string; cancel: () => void }) => {
+    if (o) return;
+    if (why.reason === "outside-press" && !(props.canPressOut?.() ?? true)) return why.cancel();
+    props.onClose();
+  };
   return (
-    <Dialog open={props.open} onOpenChange={(o: boolean) => !o && props.onClose()} persistentElements={KEEP}>
+    <Dialog open={props.open} onOpenChange={changed} persistentElements={KEEP}>
       <DialogBackdrop class="u-scrim" />
       <DialogContent
         class={["u-sheet u-sheet-in u-kit u-on-panel", props.class ?? ""].filter(Boolean).join(" ")}

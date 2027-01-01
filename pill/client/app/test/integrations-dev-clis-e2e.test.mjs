@@ -198,6 +198,7 @@ test("a code turned down at Fly.io, then Stop waiting: nothing is left behind", 
     await paste(app, "fly-wrong");
     assert.ok(await press(app, /^Finish sign-in$/));
     assert.ok(await until(async () => /That code did not work\. Check it, then paste it again\./.test(await words(app))), await words(app));
+    await sleep(600); // past the other half of a double press
     assert.ok(await press(app, /^Stop waiting$/));
     assert.ok(await until(async () => (await labels(app)).includes("Get sign-in link")), await words(app));
     await nothingLeft(app, "flyctl");
@@ -229,6 +230,7 @@ test("Heroku says where it may be approved from; not approved, run out and tried
     await app.run(`(globalThis.__deviceEnd = "", true)`);
     // The press is the new start itself: no first screen to press through again.
     await toPage(app, "heroku");
+    await sleep(600); // past the other half of a double press
     assert.ok(await press(app, /^Stop waiting$/));
     await nothingLeft(app, "heroku");
   } finally {

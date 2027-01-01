@@ -7,6 +7,7 @@
 // - one that answers at once (the tool is there already) never flashes "may take a few minutes";
 // - Stop waiting, or Cancel, is there to press all along, and leaves nothing on the hub, nor on the sheet once the
 //   install it left behind answers;
+// - a double press on what begins it does not press Stop waiting, which stands in its place by the second half;
 // - no machine is said to hold a code back while it is still installing (45s and more), nor by the try before it;
 // - a wait stays the one it was as the page hears of the machines again (a heartbeat, a harness's update read again).
 //
@@ -19,7 +20,7 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { liveNode, missing } from "./integrations-live-node.mjs";
 import { CODE, PHONE, field, offerInAppLogin, openSheet, press as pressIn, sheetText, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
+import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, pressTwice, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
 
 const why = missing();
 const J = JSON.stringify;
@@ -143,6 +144,70 @@ test("Stop waiting and Cancel leave nothing behind, and an install left behind s
         assert.deepEqual(left(app.hub, k.id), [], "nothing left on the hub");
       });
   } finally {
+    await app.close();
+  }
+});
+
+/** A double press on `re` begins the sign-in and leaves it going; Stop waiting, pressed by itself after, ends it. */
+async function begunByTwo(app, re) {
+  const on = await pressTwice(app, re);
+  await sleep(600);
+  assert.ok(await button(app, /^Stop waiting$/), `still going, the second half on "${on}": ${await words(app)}`);
+  await press(app, /^Stop waiting$/);
+  assert.ok(await until(() => button(app, re), 5000), `stopped: ${await words(app)}`);
+  return on;
+}
+
+test("a double press on what begins a sign-in leaves it going, and Stop waiting still ends it", { skip: why || false, timeout: 300_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  try {
+    const landed = new Set();
+    for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]])
+      for (const k of KINDS.filter((k) => ["firebase", "github", "wacli"].includes(k.id)))
+        await t.test(`${k.kind} (${k.id}), ${width}x${height}`, async () => {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+          unseed(app.hub, k.id);
+          await openKind(app, k, studio.id);
+          await hold(app, 5000);
+          const on = await begunByTwo(app, k.press);
+          landed.add(on);
+          t.diagnostic(`${k.id} ${width}x${height}: the second half on "${on}"`);
+          await closeSheet(app);
+        });
+    // What the sheet's own guard is for. Telegram's, below, lands on Stop waiting too.
+    assert.ok(landed.has("outside"), `one lands outside the sheet, shrunk from under it: ${J([...landed])}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Telegram, on a real machine: a double press leaves its sign-in going, by QR and by a number put right", { skip: why || false, timeout: 300_000 }, async (t) => {
+  offerInAppLogin();
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  let node;
+  try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: HOLD });
+    node = await telegramNode(app);
+    await load(app);
+    node.scenario({ phone: "15555550100", code: CODE, qr: ["hold"], ttl: 30 });
+    await telegramSheet(app, openSheet, { node: node.id });
+    await pressIn(app, /^QR code$/);
+    await app.run(`(__held.add("integration.install"), true)`);
+    const landed = [await begunByTwo(app, /^Show a QR code$/)];
+    await app.run("(__release(), true)");
+
+    await pressIn(app, /^Phone & code$/);
+    await type(app, "Phone number", "+1 555 555 0199");
+    await press(app, /^Send code$/);
+    assert.ok(await until(async () => (await field(app, "Phone number"))?.bad, 60_000), `Telegram does not know it: ${await words(app)}\n${node.log().slice(-1500)}`);
+    node.holdCode(true);
+    await type(app, "Phone number", PHONE);
+    landed.push(await begunByTwo(app, /^Send code$/));
+    t.diagnostic(`telegram: the second half on ${J(landed)}`);
+    assert.ok(landed.includes("Stop waiting"), `one lands on Stop waiting, moved to where it stood: ${J(landed)}`);
+    await closeSheet(app);
+  } finally {
+    await node?.stop();
     await app.close();
   }
 });

@@ -323,6 +323,7 @@ test("a code that does not work, Stop waiting and Escape leave nothing behind, a
 
       await toField(app, id);
       assert.equal(await app.run(`document.querySelector(${J(FIELD)}).value`), "");
+      await sleep(600); // past the other half of a double press
       assert.ok(await press(app, /^Stop waiting$/));
       assert.ok(await until(async () => (await buttons(app)).some((b) => b.t === "Continue in browser")), `${id}: ${await words(app)}`);
       assert.equal(await app.run(`!!document.querySelector(${J(FIELD)})`), false);

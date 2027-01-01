@@ -113,6 +113,7 @@ const COPY = "After you approve, the page may not load.";
 /** Pressed as a person presses (`userGesture`). Not `fresh`, a script's bare click(): the browser holds a page back after it. */
 const press = async (app, re, fresh = true) => {
   const expression = `(() => { const root = document.querySelector('.u-sheet') ?? document.querySelector('.onb') ?? document.querySelector('.us-page'); const b = [...(root?.querySelectorAll('button, summary, a.btn') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && ${re}.test(b.textContent.trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`;
+  if (re === "/^Stop waiting$/") await wait(600); // past the other half of a double press
   for (const by = Date.now() + 15_000; ; await wait(100)) {
     if ((await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: fresh })).result?.value) return;
     if (Date.now() > by) throw new Error(`nothing to press: ${re}`);

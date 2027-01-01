@@ -207,11 +207,31 @@ export const button = (app, re) =>
     const at = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     return b.contains(document.elementFromPoint(at.x, at.y)) ? at : null;
   })()`);
-export async function press(app, re, ms = 10_000) {
+const spot = async (app, re, ms) => {
   let at = null;
   for (let i = 0; i < ms / 100 && !(at = await button(app, re)); i++) await sleep(100);
   if (!at) throw new Error(`no ${re} to press: ${await words(app)}`);
-  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+  return at;
+};
+const click = async (app, at, clickCount = 1) => {
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : clickCount });
+};
+/** "Stop waiting" does nothing for 500ms after the primary, as the other half of a double press: a member's comes later. */
+export async function press(app, re, ms = 10_000) {
+  if (re.source === "^Stop waiting$") await sleep(600);
+  await click(app, await spot(app, re, ms));
+}
+/** A double press on one spot, 150ms between its halves: what the second half lands on: a button's words, "outside", or "" for the sheet. */
+export async function pressTwice(app, re, ms = 10_000) {
+  const at = await spot(app, re, ms);
+  await click(app, at);
+  await sleep(150);
+  const under = await app.run(`(() => {
+    const el = document.elementFromPoint(${at.x}, ${at.y})?.closest('button, .u-sheet-in');
+    return !el ? 'outside' : el.matches('button') ? el.textContent.trim() : '';
+  })()`);
+  await click(app, at, 2);
+  return under;
 }
 
 /** The sheet of `k` on `node`, what it asks for typed in, up to the press that begins it. */

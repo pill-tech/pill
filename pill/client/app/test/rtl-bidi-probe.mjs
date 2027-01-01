@@ -310,6 +310,7 @@ const TELEGRAM_AT = {
   },
   async stopped(app) {
     await TELEGRAM_AT.steps(app);
+    await wait(600); // past the other half of a double press
     await press(app, /^Stop waiting$/);
     await app.until(`!!document.querySelector('.um-int-status')`, 10_000);
   },

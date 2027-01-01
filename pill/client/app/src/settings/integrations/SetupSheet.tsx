@@ -433,11 +433,12 @@ interface Unified {
   redraw: (carry: { node: string; level?: Level }) => void;
 }
 
-/** What an embedded frame hands its sheet: its title, its foot and its close. */
+/** What an embedded frame hands its sheet: its title, its foot, its close and whether a press outside may close it now. */
 interface Slot {
   title: () => JSX.Element;
   foot: () => JSX.Element;
   close: () => void;
+  canPressOut: () => boolean;
   /** The browser choice over the body, while nothing is begun; else none. */
   browser: () => BrowserPicking | null;
 }
@@ -826,7 +827,7 @@ function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.
     return x.id === child.id ? { ...x, name: DIA.name, ...(x.en ? { en: { ...x.en, name: DIA.name } } : {}) } : x;
   };
   return (
-    <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} foot={slot()?.foot() ?? null}>
+    <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} canPressOut={() => slot()?.canPressOut() ?? true} foot={slot()?.foot() ?? null}>
       <div class="um-int-uni">
         <Show when={slot()?.browser()}>{(b) => <BrowserChips x={b()} />}</Show>
         <For each={[body()]}>
@@ -838,9 +839,9 @@ function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.
 }
 
 /** The kit's sheet, marked as this pass's. */
-function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; onAway?: () => void; canDrag?: () => boolean; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
+function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; onAway?: () => void; canDrag?: () => boolean; canPressOut?: () => boolean; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
   return (
-    <KitSheet open={props.open} title={props.title} onClose={props.onClose} onAway={props.onAway} canDrag={props.canDrag} class={props.inPlace ? "um-int-sheet um-int-setup-sheet um-int-in-place" : "um-int-sheet um-int-setup-sheet"} foot={props.foot}>
+    <KitSheet open={props.open} title={props.title} onClose={props.onClose} onAway={props.onAway} canDrag={props.canDrag} canPressOut={props.canPressOut} class={props.inPlace ? "um-int-sheet um-int-setup-sheet um-int-in-place" : "um-int-sheet um-int-setup-sheet"} foot={props.foot}>
       {props.children}
     </KitSheet>
   );
@@ -2536,6 +2537,13 @@ function Frame(props: FrameProps): JSX.Element {
   let namedSave: ((access: boolean) => Promise<void>) | null = null;
 
   // ---------------------------------------------------------------- the foot
+  /** When the foot's primary was last pressed (`performance.now()`). */
+  let primaryAt = -Infinity;
+  /**
+   * Whether a press now is the second half of a double press on the primary. That goes as a sign-in begins: "Stop waiting"
+   * moves to where it stood or, the sheet shorter and still centred, the page outside does.
+   */
+  const twice = () => performance.now() - primaryAt < DOUBLE_PRESS_MS;
   const btn = (a: Act | null | undefined, pri: boolean) =>
     a ? (
       <Btn
@@ -2547,6 +2555,8 @@ function Frame(props: FrameProps): JSX.Element {
         onClick={() => {
           // The second half of a double press on Raise: what now stands there was not read yet, so it is not pressed.
           if (Date.now() - raisedAt < DOUBLE_PRESS_MS) return;
+          if (!pri && twice()) return;
+          if (pri) primaryAt = performance.now();
           if (a.busy) return;
           a.on();
         }}
@@ -2762,9 +2772,10 @@ function Frame(props: FrameProps): JSX.Element {
         <Live text={said()} />
       </div>
   );
+  const canPressOut = () => !twice();
   // Inside Your Browser's sheet: its title, foot and close are the sheet's, which stays open as the bodies swap.
   if (props.embed) {
-    props.embed({ title: sheetTitle, foot, close, browser: picking });
+    props.embed({ title: sheetTitle, foot, close, canPressOut, browser: picking });
     return body();
   }
   return (
@@ -2775,6 +2786,7 @@ function Frame(props: FrameProps): JSX.Element {
       onClose={() => (over()?.back ?? close)()}
       onAway={close}
       canDrag={() => !over()}
+      canPressOut={canPressOut}
       foot={foot()}
     >
       {body()}

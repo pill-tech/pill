@@ -117,6 +117,7 @@ test("a device code shows while the step waits; Stop waiting ends its whole grou
     assert.ok(!list.some((s) => s.name === "integration.owner_step"), "never the one-shot step");
 
     step("Stop waiting: the whole group ended on the machine");
+    await sleep(600); // past the other half of a double press
     assert.ok(await press(app, ".u-sheet", /^Stop waiting$/), "Stop waiting while the code shows");
     const cancel = await until(async () => (await sent(app)).find((s) => s.name === "integration.owner_step_cancel"), 10_000);
     assert.ok(cancel, "the session is called off");
@@ -169,6 +170,7 @@ test("a QR shows while the step waits and is drawn again in place when the machi
     const pid = pidOf(node.dir, "wacli.pid");
     assert.ok(alive(pid));
     step("Stop waiting");
+    await sleep(600); // past the other half of a double press
     assert.ok(await press(app, ".u-sheet", /^Stop waiting$/), "Stop waiting while the QR shows");
     assert.ok(await until(async () => (await sent(app)).some((s) => s.name === "integration.owner_step_cancel"), 10_000));
     assert.ok(await until(() => !alive(pid), 10_000), "the step is gone from the machine");
@@ -229,6 +231,7 @@ test("a first WhatsApp link is unchecked while it waits, leaves nothing behind w
     step("Stop waiting: the new profile is taken back");
     const firstPid = pidOf(node.dir, "wacli.pid");
     assert.ok(firstPid, "the stand-in runs the step, never a program the install fetched");
+    await sleep(600); // past the other half of a double press
     assert.ok(await press(app, ".u-sheet", /^Stop waiting$/), "Stop waiting while the QR shows");
     assert.ok(await until(() => !alive(firstPid), 10_000), `the first step (${firstPid}) is gone from the machine`);
     assert.ok(await until(() => !wacli().some((r) => r.id === made.id), 15_000), `nothing left behind: ${J(wacli())}`);
