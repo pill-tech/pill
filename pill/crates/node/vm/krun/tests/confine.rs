@@ -8,8 +8,8 @@
 //! `PILL_VM_KRUN_BIN` names, when set (a test built elsewhere runs there);
 //! the worker is the same AppContainer worker `serve` makes, and it also
 //! makes a WHP partition (when this machine can), loads libkrun, binds an
-//! AF_UNIX socket and connects to one, as the VMM does. The fallback, a
-//! restricted token, has a test of its own for the files and programs.
+//! AF_UNIX socket and connects to one, as the VMM does. The other
+//! mode, a restricted token, has a test of its own.
 #![cfg(any(unix, windows))]
 
 use std::path::{Path, PathBuf};
@@ -311,14 +311,28 @@ fn container_aces(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Lets the SID `sid` read `path`, by an ACE of its own. Not by `icacls`: it
+/// grants only to a SID that is some account's or AppContainer's (else 1332,
+/// ERROR_NONE_MAPPED), and a restricted run's is nobody's.
+#[cfg(windows)]
+fn grant_read(path: &Path, sid: &str) {
+    let script = "$ErrorActionPreference = 'Stop'; \
+        $acl = [IO.File]::GetAccessControl($env:PILL_TEST_PATH); \
+        $sid = New-Object Security.Principal.SecurityIdentifier $env:PILL_TEST_SID; \
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $sid, 'Read', 'Allow')); \
+        [IO.File]::SetAccessControl($env:PILL_TEST_PATH, $acl)";
+    let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("PILL_TEST_PATH", path).env("PILL_TEST_SID", sid).output().expect("powershell runs");
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// The confinement's matrix, run once in the worker `try-confined` makes:
 /// what it said, and the folders it ran over (removed with it). Restricted,
-/// it is asked for the files and programs alone: the token is not what keeps
-/// the network away, and no VM runs under it.
+/// it is asked for the files and programs alone: neither Winsock nor libkrun
+/// starts under that token (`Mode::Restricted`).
 #[cfg(windows)]
 struct Matrix {
     said: Value,
-    litter: Litter,
+    _litter: Litter,
 }
 
 #[cfg(windows)]
@@ -360,7 +374,7 @@ fn run_matrix(mode: &str, whp: bool) -> Matrix {
     let said = helper(&ask);
     eprintln!("try-confined said ({mode}): {said:#}");
     if whp {
-        return Matrix { said, litter };
+        return Matrix { said, _litter: litter };
     }
     assert_eq!(said["confined"], true, "the VMM was not confined: {said}");
     assert_eq!(said["confined_as"], mode);
@@ -394,10 +408,9 @@ fn run_matrix(mode: &str, whp: bool) -> Matrix {
     // One that was left would be seen: `container_aces` reads that SID as it is said.
     let marked = outside.join("marked");
     write(&marked, "");
-    let granted = Command::new("icacls").arg(&marked).args(["/grant", &format!("*{own}:(R)")]).output().expect("icacls runs");
-    assert!(granted.status.success(), "{granted:?}");
+    grant_read(&marked, &own);
     assert_eq!(container_aces(&marked), [own], "an ACE of the worker's, put there by the test");
-    Matrix { said, litter }
+    Matrix { said, _litter: litter }
 }
 
 /// Invariants 1-6 of the live gate (the files, programs and network the
@@ -415,31 +428,15 @@ fn a_confined_vmm_reaches_its_image_instance_and_shares_and_nothing_else() {
     run_matrix("appcontainer", false);
 }
 
-/// The fallback, a restricted token, keeps the VMM to the same files, lets it
-/// run no program and leaves no ACE of its own SID. Its token opens few of
+/// The other mode, a restricted token, keeps a worker to the same files, lets
+/// it run no program and leaves no ACE of its own SID. Its token opens few of
 /// Windows' own DLLs: one more that pill-vm-krun.exe imports at load, and the
 /// worker ends before `main` (0xC0000135). It is given no hypervisor, so this
 /// runs without WHP too.
 #[cfg(windows)]
 #[test]
 fn a_vmm_with_a_restricted_token_reaches_its_files_and_nothing_else() {
-    let matrix = run_matrix("restricted", false);
-    // What else a VMM needs or must not have is said, not asserted: each in a
-    // worker of its own, as one that ends the worker would hide the rest.
-    let root = &matrix.litter.root;
-    let (image, instance, rw, ro) = (root.join("image"), root.join("instance"), root.join("rw"), root.join("ro"));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    for (what, value) in [
-        ("connect", json!(listener.local_addr().unwrap().to_string())),
-        ("af_unix_bind", json!(s(instance.join("exec.sock")))),
-        ("af_unix_listen", json!(s(instance.join("net.sock")))),
-        ("libkrun", json!(true)),
-        ("whp", json!(true)),
-    ] {
-        let mut ask = json!({ "mode": "restricted", "params": params(&image, &instance, &rw, &ro) });
-        ask[what] = value;
-        eprintln!("restricted, {what}: {}", helper(&ask));
-    }
+    run_matrix("restricted", false);
 }
 
 /// Invariant 7's first half: the confined VMM makes a WHP partition. A

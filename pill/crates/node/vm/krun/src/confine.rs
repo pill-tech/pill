@@ -914,7 +914,7 @@ pub(crate) fn a_line_cut_short(tail: &str) -> bool {
 ///   (`whp_allowance`, fail closed), and whose SID is granted, by an ACE of
 ///   its own on each path, only what `Reach` names (and the helper's own
 ///   binaries);
-///   or, as the fallback the live gate measures, a restricted token whose
+///   or, in `try-confined` alone (`Mode::Restricted`), a restricted token whose
 ///   restricting SIDs are a per-VM SID of its own (`restricted_sid`; the ACEs
 ///   then name it), Everyone and RESTRICTED;
 /// - in a job: kill on close, one active process, no UI (desktop, clipboard,
@@ -1257,7 +1257,11 @@ mod imp {
         /// An AppContainer whose one capability is `hypervisorPlatform`: no
         /// network, no files but those granted to its own SID.
         AppContainer,
-        /// A restricted token (the measured fallback; it does not refuse TCP).
+        /// A restricted token, for `try-confined` alone: `serve` never makes one,
+        /// and no VM runs under it. It opens few of Windows' own DLLs, so
+        /// neither Winsock (`WSAStartup` 10107) nor libkrun (WinHvPlatform.dll,
+        /// 126) starts. That is why nothing connects over TCP: the token itself
+        /// has no rule about the network, as an AppContainer has.
         Restricted,
     }
 
