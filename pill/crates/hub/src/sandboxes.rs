@@ -6232,10 +6232,7 @@ impl Redactor {
         self.in_secret = line.ends_with(link_tokens::HIDDEN);
         self.shown_last.clear();
         if self.in_key.is_none() {
-            let word = line.rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |at| at + 1);
-            // From where a key may be on its way, or its last word.
-            let from = word.min(link_tokens::settled(line.as_bytes()));
-            self.shown_last.push_str(&line[from..]);
+            self.shown_last.push_str(end_that_may_tell(line));
         }
     }
 
@@ -6284,15 +6281,30 @@ impl Redactor {
                 // No place to part it: one key, cut now, the rest of it to
                 // be dropped, or a word that holds none.
                 let open = if cut == most { OpenKey::at_end(&(self.shown_last.clone() + &String::from_utf8_lossy(&self.held[..cut]))) } else { None };
+                // With no place to part it and no key cut, a name that ends
+                // it (`X-Blaxel-Preview-Token: `) still tells what comes.
+                let names = (cut == most && open.is_none()).then(|| self.shown_last.clone());
                 let shown = self.let_go(cut);
                 // Parted inside a word: what comes next starts one.
                 self.shown_last.clear();
+                if let Some(before) = names {
+                    let all = before + &shown;
+                    let end = end_that_may_tell(&all);
+                    self.shown_last.push_str(&end[crate::job_output::ceil_char(end, end.len().saturating_sub(SHOWN_LAST_MOST))..]);
+                }
                 self.in_key = open;
                 return shown;
             }
         }
         self.let_go(cut)
     }
+}
+
+/// The end of `shown` that may tell what comes after it: from where a key
+/// may be on its way, or its last word.
+fn end_that_may_tell(shown: &str) -> &str {
+    let word = shown.rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |at| at + 1);
+    &shown[word.min(link_tokens::settled(shown.as_bytes()))..]
 }
 
 /// `at`, moved back to where the character of `bytes` it stands in starts.
@@ -15197,6 +15209,60 @@ esac
             let mut r = Redactor::new(&hidden);
             let shown: String = bytes.chunks(size).map(|piece| r.push(piece, false)).collect::<String>() + &r.push(&[], true);
             assert_eq!(shown, want, "in pieces of {size}");
+        }
+    }
+
+    /// What opens a private preview, and a bearer's token, are cut from what
+    /// a job prints wherever the looks part it, and wherever a hub that
+    /// restarts reads on.
+    #[test]
+    fn what_opens_a_preview_is_cut_from_what_is_printed_wherever_it_is_parted() {
+        let printed = concat!(
+            "> X-Blaxel-Preview-Token: bl0paque-1\r\n> Authorization: Bearer be4rerTOK-0123456789\r\n>\r\n",
+            "{\"X-Daytona-Preview-Token\":\"dt0paque-2\",\"authorization\":\"Bearer be4rerTOK-abcdefghij\",\"url\":\"https://h/\"}\n",
+            "e2b-traffic-access-token=e20paque-3 Cookie: a=1; __Host-hsbx_ep=hs0paque-4; b=2\n",
+            "Authorization: FlyV1 fm2_be4rerTOK1Aa,fm2_be4rerTOK2Bb\nAuthorization: Bearer token is missing. Retry? [y/N] "
+        );
+        let want = concat!(
+            "> X-Blaxel-Preview-Token: [redacted]\r\n> Authorization: Bearer [redacted]\r\n>\r\n",
+            "{\"X-Daytona-Preview-Token\":\"[redacted]\",\"authorization\":\"Bearer [redacted]\",\"url\":\"https://h/\"}\n",
+            "e2b-traffic-access-token=[redacted] Cookie: a=1; __Host-hsbx_ep=[redacted]; b=2\n",
+            "Authorization: FlyV1 [redacted]\nAuthorization: Bearer token is missing. Retry? [y/N] "
+        );
+        let bytes = printed.as_bytes();
+        for at in 0..=bytes.len() {
+            let mut r = Redactor::new(&[]);
+            let first = r.push(&bytes[..at], false);
+            assert!(want.starts_with(&first), "cut at {at}: {first}");
+            let mut again = Redactor::new(&[]);
+            let rest = again.push(&bytes[at - r.held_len()..], false) + &again.push(&[], true);
+            assert_eq!(first.clone() + &rest, want, "restarted at {at}");
+            assert_eq!(first + &r.push(&bytes[at..], false) + &r.push(&[], true), want, "cut at {at}");
+            // Stopped there with nowhere to read it again.
+            let mut r = Redactor::new(&[]);
+            let shown = r.push(&bytes[..at], false) + &r.unfinished();
+            for size in [1, 7, bytes.len()] {
+                let mut again = Redactor::new(&[]);
+                again.go_on(&shown);
+                let all = shown.clone() + &in_pieces(&mut again, &bytes[at..], size);
+                for part in ["0paque", "paque-", "que-1", "ue-2", "e-3", "e-4", "be4", "4rer", "TOK", "6789", "ghij", "K1Aa", "K2Bb"] {
+                    assert!(!all.contains(part), "stopped at {at}, then {size} at a time: {part} in {all}");
+                }
+            }
+        }
+        for size in [1, 2, 3, 7, 40] {
+            assert_eq!(in_pieces(&mut Redactor::new(&[]), bytes, size), want, "in pieces of {size}");
+        }
+        // The question is shown as it is asked, with nothing after it.
+        let mut r = Redactor::new(&[]);
+        assert_eq!(r.push(bytes, false), want);
+        // A name that ends a line too long to hold back, with no place to
+        // part it, still tells the token that comes next.
+        for name in ["X-Blaxel-Preview-Token: ", "Authorization: Bearer "] {
+            let line = format!("ASCII_TOKEN=\"{}\" {name}", "ab;".repeat(4_000));
+            let mut r = Redactor::new(&[]);
+            let shown = r.push(line.as_bytes(), false) + &r.push(b"be4rerTOK-0123456789 x\n", false) + &r.push(&[], true);
+            assert_eq!(shown, format!("ASCII_TOKEN=\"[redacted]\" {name}[redacted] x\n"));
         }
     }
 
