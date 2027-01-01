@@ -28521,7 +28521,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap();
         assert_eq!(args["node"], json!(mac.node));
         let mut args = named("Nothing here");
-        let why = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
+        let (why, _) = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
         assert!(why.contains("No machine is named `Nothing here`") && why.contains("MacBook Pro"), "{why}");
         let other = IdGen::new().id::<NodeId>(3);
         let mut args = named(other.as_str());
@@ -28533,7 +28533,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         // Two machines of one name.
         let _twin = w.remote("MacBook Pro", false).await;
         let mut args = named("MacBook Pro");
-        let why = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
+        let (why, _) = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
         assert!(why.starts_with("Several machines are named `MacBook Pro`"), "{why}");
     }
 
