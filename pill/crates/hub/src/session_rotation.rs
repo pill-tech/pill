@@ -200,7 +200,10 @@ pub fn over_mark_due(row: &Thread, workspace: &Workspace, over: u64, now: Millis
 /// handed, and what is queued behind it, are no work of the session's, so
 /// neither keeps it: only background work its harness holds and helpers it
 /// waits on do. `used`: the context in use as the caller knows it, which may
-/// be newer than the row's.
+/// be newer than the row's. Never asked of a turn held for its provider and
+/// run again (`again-retry-`): its row still has the end of the turn before,
+/// as between two turns, though its own work is half done in the session.
+/// The row does not tell the two apart, so the caller leaves it out.
 pub fn over_mark_due_for_dispatch(row: &Thread, workspace: &Workspace, over: u64, used: Option<u64>, now: Millis) -> bool {
     !matches!(row.state, ThreadState::Archived | ThreadState::Parked)
         && !row.holds_work
@@ -1867,6 +1870,7 @@ mod tests {
         not("due already", &|t| t.rotation.rotation_pending = Some(PendingSessionRotation::asked(T0, None, RotationBy::Policy, true, 0)));
         not("outside a project", &|t| t.project = None);
         not("archived", &|t| t.state = ThreadState::Archived);
+        not("parked", &|t| t.state = ThreadState::Parked);
         let mut ws = workspace();
         ws.assistant_thread = Some(row.id.clone());
         assert!(!over_mark_due_for_dispatch(&row, &ws, 150_000, Some(400_000), now), "the member's assistant thread");

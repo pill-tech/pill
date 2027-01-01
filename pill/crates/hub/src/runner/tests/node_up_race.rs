@@ -3100,7 +3100,11 @@ impl World {
     /// Its thread, of the project, has a role that sets `auto_rotate_over` to
     /// [`OVER`], and `role` besides; its node is up and reads `features`.
     async fn over_a_mark(name: &str, features: &[&str], role: serde_json::Value) -> (World, Dialled) {
-        let world = World::start_as(name, "claude-code", Some("m-1"), |config| config.progress_ms = 3_600_000).await;
+        let world = World::start_as(name, "claude-code", Some("m-1"), |config| {
+            config.progress_ms = 3_600_000;
+            (config.retry_ms, config.retry_least_ms) = (1_500, 1_000);
+        })
+        .await;
         // Off while no account serves it: its turns would wait for it.
         world.in_record("UPDATE r_model SET body = json_patch(body, ?1) WHERE json_extract(body, '$.name') = ?2", json!({ "state": { "state": "up" } }), "m-1");
         let mut args = json!({ "scope": { "kind": "project", "project": world.project }, "name": "Worker", "harness": "claude-code", "model": "m-1", "auto_rotate_over": OVER });
@@ -3174,9 +3178,14 @@ impl World {
 
     /// How many times the record was told how far its turns came.
     async fn times_progressed(&self) -> usize {
+        self.times(EventKind::ThreadProgress).await
+    }
+
+    /// How many events of `kind` the record has about it.
+    async fn times(&self, kind: EventKind) -> usize {
         use pill_record::RecordStore as _;
         let row = pill_proto::RowRef::new(RowKind::Thread, self.thread.as_str());
-        self.hub.record.read(move |store| store.events_of(&row, EventKind::ThreadProgress)).await.unwrap().len()
+        self.hub.record.read(move |store| store.events_of(&row, kind)).await.unwrap().len()
     }
 }
 
@@ -3367,5 +3376,140 @@ async fn a_context_left_out_is_recorded_once_its_fresh_session_is_confirmed() {
     world.tell(Msg::Progress).await;
     let row = world.row().await;
     assert_eq!((row.last_seq, row.context.map(|context| context.used)), (4, Some(20_000)));
+    world.end().await;
+}
+
+/// A turn held for its provider and run again is the same turn, its work half
+/// done: it goes on in its session however far over the mark it came, though
+/// its row still has the turn before's end. The thread's next turn is the one
+/// that starts afresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_turn_is_run_again_in_its_own_session() {
+    for (name, used, afresh) in [("held-under", OVER - 1, false), ("held-over", OVER + OVER / 2, true)] {
+        let (world, mut line) = World::over_a_mark(name, ROTATES, json!({})).await;
+        world.ran_with(&mut line, 20_000).await;
+        let turn = world.next_turn(&mut line).await;
+        assert!(!turn.fresh_session, "{name}: the premise: under its mark as it is woken");
+        line.begin(&turn, 4).await;
+        line.piece(5, Some(EntryBody::Text { text: "Half of it is done.".into() }), None).await;
+        world.holds_up_to(5).await;
+        world.in_use(&mut line, used).await;
+        let held = world.row().await.turn.expect("its turn runs");
+        line.piece(6, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("503 Service Unavailable".into()), how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
+
+        let again = line.made_and_handed().await;
+        assert!(again.message.id.starts_with("again-retry-"), "{name}: {:?}", again.message.id);
+        assert!(!again.fresh_session && again.rotation_brief.is_none() && again.rotation_kind.is_none(), "{name}: {again:?}");
+        let row = world.row().await;
+        assert_eq!(row.turn, Some(held), "{name}: the same turn");
+        assert_eq!(row.last_turn.as_ref().map(|last| last.how), Some(HowEnded::Completed), "{name}: the premise: the turn before's end");
+        assert!(!row.rotation.is_pending(), "{name}: {:?}", row.rotation);
+
+        line.begin(&again, 7).await;
+        line.piece(8, None, Some(end_of(None))).await;
+        world.row_is("its turn over", |row| row.turn.is_none() && row.last_seq == 8).await;
+        assert_eq!(world.recorded().await, Some(used), "{name}");
+        world.command("last", "thread.send", world.tagged("And then?")).await;
+        assert_eq!(line.made_and_handed().await.fresh_session, afresh, "{name}: between two turns");
+        world.end().await;
+    }
+}
+
+/// A turn that only replied to its nudge, then ended, is quiet no more: its
+/// last piece and its context are recorded as it ends, though its row was
+/// left as it was while it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_nudged_turns_reply_is_recorded_as_it_ends() {
+    let (world, mut line) = World::over_a_mark("end-nudged", ROTATES, json!({})).await;
+    world.running(&mut line).await;
+    line.piece(2, Some(EntryBody::Text { text: "Asking them.".into() }), None).await;
+    world.holds_up_to(2).await;
+    world.tell(Msg::Progress).await;
+    let started = world.hub.transcripts.view(&world.thread).unwrap().started_seq;
+    world.hub.transcripts.set(&world.thread, Meta::Nudged(started));
+    line.piece(3, Some(EntryBody::Text { text: "Still at it, and done.".into() }), None).await;
+    world.holds_up_to(3).await;
+    world.in_use(&mut line, OVER + 1).await;
+    world.tell(Msg::Progress).await;
+    let view = world.hub.transcripts.view(&world.thread).unwrap();
+    assert!(crate::runner::lifecycle::still_quiet(&view), "the premise: it only replied to its nudge");
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context), (2, None), "left as it was while it runs");
+
+    line.piece(4, None, Some(end_of(None))).await;
+    world.row_is("its turn over", |row| row.turn.is_none() && row.last_turn.is_some()).await;
+    let row = world.row().await;
+    assert_eq!((row.last_seq, row.context.map(|context| context.used)), (4, Some(OVER + 1)));
+    assert_eq!(world.over_their_mark().await, vec![world.thread.clone()]);
+    world.end().await;
+}
+
+/// A thread whose session owes a purge leaves it anyway: over its mark too,
+/// its fresh session is the purge's alone, and no rotation is marked besides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_that_owes_a_purge_is_not_marked_over_its_mark_too() {
+    let (world, mut line) = World::over_a_mark("over-purge", ROTATES, json!({})).await;
+    world.ran_with(&mut line, 2 * OVER).await;
+    world.hub.transcripts.owe_session_purge(std::slice::from_ref(&world.thread), world.clock.now());
+    assert!(world.hub.transcripts.session_purge_owed(&world.thread), "the premise");
+    world.clock.advance(FIVE_MINUTES + 5_000);
+    let turn = world.next_turn(&mut line).await;
+    assert!(turn.fresh_session && turn.rotation_brief.is_none(), "{turn:?}");
+    assert_eq!(turn.rotation_kind, Some(pill_proto::RotationKind::Cleared));
+    assert!(!world.row().await.rotation.is_pending(), "no rotation is marked");
+    assert_eq!(world.times(EventKind::ThreadSessionRotation).await, 0, "nor was one");
+    world.end().await;
+}
+
+/// A context that moves and moves back, with no new piece, is told each time,
+/// and written in the order it was told, the turn's end after them all: the
+/// record's writer is kept busy meanwhile, so they all wait for it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_context_that_moves_back_is_recorded_last() {
+    let (world, mut line) = World::over_a_mark("progress-back", ROTATES, json!({})).await;
+    world.running(&mut line).await;
+    line.piece(2, Some(EntryBody::Text { text: "Asking them.".into() }), None).await;
+    world.holds_up_to(2).await;
+    world.tell(Msg::Progress).await;
+    let turn = world.row().await.turn.expect("its turn runs");
+
+    let (busy, is_busy) = tokio::sync::oneshot::channel();
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let record = world.hub.record.clone();
+    let writer = tokio::spawn(async move {
+        record
+            .maintain(move |_| {
+                let _ = busy.send(());
+                let _ = freed.recv_timeout(SOON);
+                Ok(())
+            })
+            .await
+    });
+    is_busy.await.unwrap();
+    for used in [100_000, 120_000, 100_000] {
+        line.say(NodeFrame::Context(pill_proto::wire::ContextFrame { thread: world.thread.clone(), used: Some(used), limit: Some(1_000_000), at: 1 })).await;
+        let until = tokio::time::Instant::now() + SOON;
+        while world.hub.transcripts.view(&world.thread).and_then(|view| view.context_used) != Some(used) {
+            assert!(tokio::time::Instant::now() < until, "its context is held: {used}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        world.hub.runner.send(Msg::Progress).unwrap_or_else(|_| panic!("the runner takes messages"));
+        // Dealt with, its writes still waiting: nothing here waits for them.
+        drop(world.hub.pause_runner().await);
+    }
+    line.piece(3, None, Some(end_of(None))).await;
+    free.send(()).unwrap();
+    writer.await.unwrap().unwrap();
+
+    world.row_is("its turn over", |row| row.turn.is_none() && row.last_seq == 3).await;
+    assert_eq!(world.recorded().await, Some(100_000), "what it came to last");
+    let told = {
+        let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+        record.busy_timeout(SOON).unwrap();
+        let mut ids = record.prepare("SELECT id FROM commands WHERE id LIKE ?1 ORDER BY rev").unwrap();
+        let ids = ids.query_map([format!("progress:{}:{turn}:%", world.thread)], |row| row.get::<_, String>(0)).unwrap();
+        ids.map(|id| id.unwrap().split(':').skip(3).take(3).collect::<Vec<_>>().join(":")).collect::<Vec<_>>()
+    };
+    assert_eq!(told, ["2", "2:100000:1000000", "2:120000:1000000", "2:100000:1000000", "end:3:100000"]);
     world.end().await;
 }

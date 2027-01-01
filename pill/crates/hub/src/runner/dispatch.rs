@@ -1784,6 +1784,9 @@ impl Runner {
         // A rotation's frame whose answer never came: the rotation is still
         // pending in the record, and the next turn is sent fresh again.
         self.fresh_sent.remove(thread);
+        // How far its row was brought up to is the turn's own: the next
+        // one's is told from its start.
+        self.progressed.remove(thread);
         self.signed_in_again.remove(thread);
         self.signin_runs.remove(thread);
         self.cut_from.remove(thread);
@@ -1933,17 +1936,22 @@ impl Runner {
     /// within one look, or whose context came last, would otherwise leave its
     /// row on the turn before's. Waited on, so it is there before the end.
     /// Nothing where the row has it already; the context is left out while a
-    /// fresh session is not confirmed, as [`Runner::progress`] does.
+    /// fresh session is not confirmed, as [`Runner::progress`] does. One still
+    /// open that has only replied to its nudge is quiet, and its row is left
+    /// as it is; over, it is quiet no more, and that reply is told.
     async fn progress_at_end(&self, thread: &ThreadId, row: &Thread) {
         let Some(turn) = row.turn.clone().filter(|_| row.state == ThreadState::Running) else { return };
-        let Some(view) = self.transcripts.view(thread).filter(|view| view.last_seq >= row.last_seq && !still_quiet(view)) else { return };
+        let Some(view) = self.transcripts.view(thread).filter(|view| view.last_seq >= row.last_seq && !(view.turn_open && still_quiet(view))) else { return };
         let fresh_unconfirmed = row.rotation.is_pending() || self.fresh_sent.contains_key(thread) || self.purge_fresh.contains_key(thread);
         let context = context_told(&view, fresh_unconfirmed);
         let moved = view.last_seq > row.last_seq || context.as_ref().is_some_and(|now| row.context.as_ref().map(|was| (was.used, was.limit)) != Some((now.used, now.limit)));
         if !moved {
             return;
         }
-        let id = format!("progress:{thread}:{turn}:end:{}:{}", view.last_seq, context.as_ref().map_or(0, |context| context.used));
+        let id = match &context {
+            Some(context) => format!("progress:{thread}:{turn}:end:{}:{}:{}", view.last_seq, context.used, context.limit),
+            None => format!("progress:{thread}:{turn}:end:{}", view.last_seq),
+        };
         let command = Command::HubProgress(TurnProgress { thread: thread.clone(), turn, last_seq: view.last_seq, last_line: Some(view.last_line), last_at: view.last_at, context });
         if let Err(err) = self.record.hub(id, command).await {
             eprintln!("pill-hub: thread {thread}: how far its turn came was not noted as it ended: {err}");
@@ -1953,7 +1961,9 @@ impl Runner {
     /// Brings the row of each running turn up to its last piece safely
     /// written: its last line, its time, its context in use. A context said
     /// with no new piece (`NodeFrame::Context` is none) moves it too. The
-    /// commands go together, so the record writes them under one commit.
+    /// commands go together, so the record writes them under one commit, and
+    /// are in its queue before this returns: what is told of the same turn
+    /// later, here or as it ends, is written after them.
     pub(super) async fn progress(&mut self) {
         let open = self.transcripts.open_turns();
         self.progressed.retain(|thread, _| open.contains(thread));
@@ -2006,13 +2016,16 @@ impl Runner {
                 continue;
             }
             let told = context.as_ref().map(|context| (context.used, context.limit));
-            self.progressed.insert(thread.clone(), Progressed { last_seq: view.last_seq, context: told.or(was.context) });
-            // Named by its context too: one that moved with no new piece is
-            // another command, never the last one said again.
+            let emits = was.emits + 1;
+            self.progressed.insert(thread.clone(), Progressed { last_seq: view.last_seq, context: told.or(was.context), emits });
+            // Named by its context too, and by how many were told before it:
+            // one that moved with no new piece is another command, never the
+            // last one said again, nor one before it where it moved back.
             let id = match told {
-                Some((used, limit)) => format!("progress:{thread}:{turn}:{}:{used}:{limit}", view.last_seq),
+                Some((used, limit)) => format!("progress:{thread}:{turn}:{}:{used}:{limit}:{emits}", view.last_seq),
                 None => format!("progress:{thread}:{turn}:{}", view.last_seq),
             };
+            let on_err = format!("thread {thread}'s progress was not recorded");
             let command = Command::HubProgress(TurnProgress {
                 thread,
                 turn,
@@ -2021,10 +2034,7 @@ impl Runner {
                 last_at: view.last_at,
                 context,
             });
-            let record = self.record.clone();
-            tokio::spawn(async move {
-                let _ = record.hub(id, command).await;
-            });
+            self.record.hub_detached(id, command, on_err);
         }
     }
 
@@ -4516,7 +4526,17 @@ impl Runner {
         let never_left = handed && self.transcripts.start_never_left(thread, &frame);
         let kept = kept.filter(|sent| !(sent.reclaimed && never_left));
         let first_sent = kept.is_none() && (!handed || never_left);
-        if !starts_fresh && speaks.session_rotation && first_sent {
+        // A thread that owes its harness session a purge for an
+        // integration's retention policy (its node could not purge it, or
+        // was away) starts a fresh session too, told no brief of the old
+        // one: what it held of that integration's data is never carried on.
+        // It leaves its session anyway: its size marks no rotation besides.
+        let purge_owed = !starts_fresh && speaks.session_rotation && self.transcripts.session_purge_owed(thread);
+        // A turn held for its provider and run again is the same turn, its
+        // work half done in its session: never one between two turns, though
+        // it is a first send under an id of its own.
+        let held_retry = message.id.starts_with(&format!("{AGAIN}retry-"));
+        if !starts_fresh && !purge_owed && speaks.session_rotation && first_sent && !held_retry {
             self.rotate_over_mark(thread, &mut row, policy.auto_rotate_over, workspace.as_ref(), view_now.context_used).await;
         }
         let rotated = if !starts_fresh && speaks.session_rotation {
@@ -4535,14 +4555,10 @@ impl Runner {
         let mut taken_up: Option<LiveSlot> = None;
         let mut subsumed = (starts_fresh && !reclaimed && speaks.session_rotation)
             .then(|| crate::session_rotation::subsumed_for(&row, &frame, &message.by, kept.as_ref(), first_sent, fork_version.is_none()));
-        // A thread that owes its harness session a purge for an
-        // integration's retention policy (its node could not purge it, or
-        // was away) starts a fresh session too, told no brief of the old
-        // one: what it held of that integration's data is never carried on.
-        let purge_owed = !starts_fresh && speaks.session_rotation && self.transcripts.session_purge_owed(thread);
-        // Only that fresh session, told no brief, clears the thread's taint
-        // once its node says it rotated: as of now, so a call made after
-        // this dispatch is never wiped ([`Runner::rotation_answered`]).
+        // Only the fresh session of a purge owed, told no brief, clears the
+        // thread's taint once its node says it rotated: as of now, so a call
+        // made after this dispatch is never wiped
+        // ([`Runner::rotation_answered`]).
         if purge_owed {
             self.purge_fresh.insert(thread.clone(), (message.id.clone(), self.clock.now()));
         } else {

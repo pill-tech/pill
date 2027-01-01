@@ -725,6 +725,8 @@ pub struct Progressed {
     /// Its context in use and its window, as last told. One left out, while
     /// it may be that of a session already left, is not told.
     pub(super) context: Option<(u64, u64)>,
+    /// How many times its row was told so far: each tells another command.
+    pub(super) emits: u64,
 }
 
 impl Progressed {
