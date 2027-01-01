@@ -824,17 +824,23 @@ fn said_under(handle: &ChatDocHandle, under_way: &UnderWay, id: &str, running: O
             .filter(|send| send.message_id == id && running != Some(send.command.as_str()))
             .map(|send| send.said.clone()),
     );
-    // (`has_entry` too: one that is there and doesn't read is not an agent's.)
-    if handle.doc.has_entry(id)? {
-        said.push(match handle.doc.read_entry(id)? {
-            Some(SessionMessageEntry { role: MessageRole::User, parts, by_agent, .. }) => match parts.as_slice() {
-                [MessagePart::Text { text, .. }] => Said::new(by_agent, text.clone()),
-                _ => Said { by_agent, words: None },
-            },
-            _ => Said { by_agent: false, words: None },
-        });
-    }
+    said.extend(shown_under(handle, id)?);
     Ok(said)
+}
+
+/// What the transcript shows under `id`.
+fn shown_under(handle: &ChatDocHandle, id: &str) -> Result<Option<Said>, DocError> {
+    // (`has_entry` too: one that is there and doesn't read is not an agent's.)
+    if !handle.doc.has_entry(id)? {
+        return Ok(None);
+    }
+    Ok(Some(match handle.doc.read_entry(id)? {
+        Some(SessionMessageEntry { role: MessageRole::User, parts, by_agent, .. }) => match parts.as_slice() {
+            [MessagePart::Text { text, .. }] => Said::new(by_agent, text.clone()),
+            _ => Said { by_agent, words: None },
+        },
+        _ => Said { by_agent: false, words: None },
+    }))
 }
 
 /// Whether `mine` clashes with what the chat has under `id`, in its queue too.
@@ -6080,6 +6086,7 @@ impl DocHost {
             }
             // Edited down to nothing, the row went.
             if replacement.is_some_and(|text| text.trim().is_empty()) {
+                handle.forget_send(&item.key());
                 self.forget_row_mark(&handle, id);
             }
             handle.publish_queue();
@@ -6716,9 +6723,12 @@ impl DocHost {
         marked
     }
 
-    /// Whether what is on its way under `id` is another message than the one
-    /// `command` sends, and clashes with it.
-    fn another_under_way(&self, handle: &ChatDocHandle, under_way: &UnderWay, id: &str, command: &SessionCommandEntry) -> bool {
+    /// Whether what is on its way under `id`, or shown and maybe still to
+    /// reach the agent, is another message than the one `command` sends, and
+    /// clashes with it. Not one shown where a row waits under `id` that may be
+    /// the command's own: that row is told apart as it is taken, and takes the
+    /// mark left here along ([`Self::take_row`]).
+    fn another_under(&self, handle: &ChatDocHandle, under_way: &UnderWay, id: &str, command: &SessionCommandEntry) -> bool {
         let Some(said) = command_said(command) else {
             return false;
         };
@@ -6728,6 +6738,10 @@ impl DocHost {
                 .send
                 .as_ref()
                 .is_some_and(|send| send.message_id == id && send.command != command.id && send.said.clashes(&said))
+            || (shown_under(handle, id).is_ok_and(|shown| shown.is_some_and(|shown| shown.clashes(&said)))
+                && !handle.doc.read_queue().map_or(true, |rows| {
+                    rows.iter().any(|row| row.id == id && !row_said(handle, row).clashes(&said))
+                }))
     }
 
     /// The row `item`, an agent's or not, goes by the id `to` from here on,
@@ -6845,6 +6859,15 @@ impl DocHost {
         if said.by_agent {
             if id_taken(handle, &under_way, Some(&entry.id), &entry.payload)? {
                 return Ok(None);
+            }
+            // A Stop's mark on a message sent after it under that id is not
+            // for this one. That one has yet to claim the id: its mark waits
+            // for it elsewhere, as where the Stop came later
+            // ([`Self::cancel_pending_prompts`]).
+            if let Some(sessions) = self.sessions() {
+                for command in self.cancelled_others(handle, &message_id, &said) {
+                    sessions.cancelled_command_sends(&handle.chat_id, &command, &new_id());
+                }
             }
         } else if clashes_here(handle, &under_way, &message_id, &said, Some(&entry.id))?
             || !self.cancelled_others(handle, &message_id, &said).is_empty()
@@ -8127,13 +8150,13 @@ impl DocHost {
             let renamed = lock(&handle.renamed_sends);
             for (command_id, message_id) in prompts {
                 let goes_by = renamed.iter().find(|(id, _)| id == command_id).map_or(message_id, |(_, to)| to);
-                // Another message on its way under that id would be dropped for
-                // this one. This one has yet to claim the id: its mark is back
+                // Another message that has that id would be dropped for this
+                // one. This one has yet to claim the id: its mark is back
                 // on it then ([`Self::claim_id`]).
                 let another = commands
                     .iter()
                     .find(|sent| sent.id == *command_id)
-                    .is_some_and(|sent| self.another_under_way(handle, &under_way, goes_by, sent));
+                    .is_some_and(|sent| self.another_under(handle, &under_way, goes_by, sent));
                 let apart = another.then(new_id);
                 sessions.cancel_sent_command(&handle.chat_id, command_id, apart.as_ref().unwrap_or(goes_by));
             }
@@ -12464,7 +12487,7 @@ mod sent_message_tests {
     /// hand leaves nothing for a later row under its id to go out with.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_send_removed_from_the_queue_by_hand_leaves_no_request() {
-        for blanked in [false, true] {
+        for way in ["removed", "blanked", "discarded", "blanked in an edit"] {
             let rig = Rig::new();
             rig.send(&Rig::run("c-0", "m-0", "hold: busy"));
             rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
@@ -12477,13 +12500,25 @@ mod sent_message_tests {
             };
             lock(&rig.handle.held_sends).insert(key.clone(), request);
             *lock(&rig.handle.steered_rows) = vec![key];
-            let gone = if blanked {
-                rig.host().update_queued_message(CHAT, "m-1", " ").unwrap()
-            } else {
-                rig.host().remove_queued_message(CHAT, "m-1").await.unwrap()
+            let gone = match way {
+                "removed" => rig.host().remove_queued_message(CHAT, "m-1").await.unwrap(),
+                "blanked" => rig.host().update_queued_message(CHAT, "m-1", " ").unwrap(),
+                _ => {
+                    let BeginQueueEditOutcome::Acquired { lease_id, base_text_hash, .. } =
+                        rig.host().begin_queued_message_edit(CHAT, "m-1", "here", "editor").await.unwrap()
+                    else {
+                        panic!("not to be edited");
+                    };
+                    let (action, text) = match way {
+                        "discarded" => (FinishQueueEditAction::Discard, None),
+                        _ => (FinishQueueEditAction::Commit, Some(" ")),
+                    };
+                    let ended = rig.host().finish_queued_message_edit(CHAT, "m-1", &lease_id, action, text, Some(&base_text_hash)).await.unwrap();
+                    matches!(ended, FinishQueueEditOutcome::Discarded | FinishQueueEditOutcome::Committed)
+                }
             };
-            assert!(gone && !rig.queued("m-1"), "blanked: {blanked}");
-            assert!(lock(&rig.handle.held_sends).is_empty() && lock(&rig.handle.steered_rows).is_empty(), "blanked: {blanked}");
+            assert!(gone && !rig.queued("m-1"), "{way}");
+            assert!(lock(&rig.handle.held_sends).is_empty() && lock(&rig.handle.steered_rows).is_empty(), "{way}");
             rig.close().await;
         }
     }
@@ -12549,6 +12584,58 @@ mod sent_message_tests {
         rig.until("the mark is spent", || !rig.marked("c-1")).await;
         rig.never_told("AGENTS", "the mark is spent").await;
         rig.close().await;
+    }
+
+    /// Nor the other way round: a Stop on a person's message still to come
+    /// drops that one alone, and not an agent's that took its id first. The
+    /// agent's runs and is shown, the person's is shown and never runs,
+    /// whether the Stop came before the agent's went, as it did, or since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_on_a_persons_message_never_drops_an_agents_that_has_its_id() {
+        for when in ["before", "as it goes", "since"] {
+            let rig = Rig::new();
+            let stop = |host: &DocHost| assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-1").unwrap(), "{when}");
+            // No command is executed but by hand while this is held.
+            let no_commands = rig.handle.command_drain_lock.lock().await;
+            let agents = Rig::agents(Rig::run("c-1", "m-1", "AGENTS"));
+            rig.send(&agents);
+            rig.send(&Rig::run("c-2", "m-1", "THEIRS"));
+            match when {
+                "before" => stop(rig.host()),
+                "as it goes" => {
+                    let (host, once) = (rig.host().clone(), AtomicBool::new(false));
+                    *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                        if seam == CancelSeam::Allowed && !once.swap(true, Ordering::AcqRel) {
+                            assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-1").unwrap());
+                        }
+                    }));
+                }
+                _ => {}
+            }
+            lock(&rig.host().inner.executing).insert("c-1".into());
+            rig.core.doc_host.inner.store.mark_processed("c-1").unwrap();
+            let (status, resolution) = rig.host().execute(&rig.core.sessions, &rig.handle, &agents).await.unwrap();
+            assert_eq!(status, SessionCommandStatus::Applied, "{when}");
+            rig.host().resolve_command(&rig.handle, "c-1", status, resolution.as_deref());
+            lock(&rig.host().inner.executing).remove("c-1");
+            if when == "since" {
+                stop(rig.host());
+            }
+            let on = rig.core.sessions.cancelled_with_command(CHAT, "c-2");
+            assert!(on.as_ref().is_some_and(|id| id != "m-1"), "{when}: kept for the person's own: {on:?}");
+            rig.until(when, || rig.was_told("AGENTS") == 1 && rig.shown("AGENTS") == ["m-1"]).await;
+            // (Or theirs is held for that turn's end, and dropped unshown.)
+            rig.until(when, || !rig.core.sessions.turn_in_flight(CHAT)).await;
+
+            drop(no_commands);
+            rig.host().drain_commands(&rig.handle).await;
+            assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied, "{when}");
+            rig.until(when, || !rig.marked("c-2") && rig.shown("THEIRS").len() == 1).await;
+            assert_ne!(rig.shown("THEIRS"), ["m-1"], "{when}");
+            rig.never_told("THEIRS", when).await;
+            assert_eq!(rig.was_told("AGENTS"), 1, "{when}");
+            rig.close().await;
+        }
     }
 
     /// Nor a person's own send that passes it while it waits for its files.
