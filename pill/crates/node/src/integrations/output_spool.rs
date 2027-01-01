@@ -23,6 +23,7 @@ use base64::Engine as _;
 use pill_proto::integrations_exec::{output_spool_token_check, IntegrationResult, OutputSpool, EXEC_OUTPUT_PIECE_MOST};
 use sha2::Digest as _;
 
+use super::uber_guard::tried;
 use super::{private_dir, private_dir_there, DIR, OUTPUTS};
 
 /// How long an output is kept for the hub to read.
@@ -269,8 +270,14 @@ fn plain_file(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Removes one output; one gone already is no failure.
+/// Removes one output; one gone already is no failure. Tried again on
+/// Windows, where one that another caller is removing is refused (access
+/// denied) until it is gone, and one that is open may be.
 fn forget(path: &Path) -> Result<(), String> {
+    if cfg!(windows) { tried(|| forget_now(path)) } else { forget_now(path) }
+}
+
+fn forget_now(path: &Path) -> Result<(), String> {
     if !plain_file(path)? {
         return Ok(());
     }
@@ -329,6 +336,27 @@ mod tests {
             });
             assert!(seen.iter().all(|left| *left == (1, 3)), "{seen:?}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One past its time that Windows will not remove, as another program has
+    /// it open, is still there and still counted, until it is let go.
+    #[cfg(windows)]
+    #[test]
+    fn an_output_that_cannot_be_removed_is_still_counted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = std::env::temp_dir().join(format!("pill-int-held-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("old");
+        std::fs::write(&file, b"old").unwrap();
+        crate::test_files::set_file_modified(&file, std::time::SystemTime::now() - OUTPUT_SPOOL_TTL - Duration::from_secs(5));
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&file).unwrap();
+        assert_eq!(prune(&dir), (1, 3));
+        assert!(forget(&file).unwrap_err().contains("could not be removed"));
+        drop(held);
+        assert_eq!(prune(&dir), (0, 0));
+        assert!(!file.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

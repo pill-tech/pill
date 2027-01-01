@@ -23413,7 +23413,7 @@ mod every_system_tests {
 
     /// Every built-in integration's manifest, by catalog id.
     fn shipped() -> BTreeMap<String, serde_json::Value> {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+        let folder = crate::test_files::source("../../plugins/integrations");
         let manifests: BTreeMap<String, serde_json::Value> = std::fs::read_dir(&folder)
             .unwrap()
             .map(|entry| entry.unwrap().path().join("pill-plugin.json"))

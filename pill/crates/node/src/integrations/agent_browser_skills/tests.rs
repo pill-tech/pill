@@ -32,7 +32,7 @@ fn shipped() -> BTreeMap<String, String> {
 fn the_guides_are_the_whole_folder_and_of_the_version_the_manifest_pins() {
     let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../../plugins/integrations/agent-browser/pill-plugin.json")).unwrap();
     assert_eq!(manifest["install"]["version"], VERSION, "replace the guides with that version's");
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/integrations/agent_browser_skills/skill-data");
+    let folder = crate::test_files::source("src/integrations/agent_browser_skills/skill-data");
     assert_eq!(files_in(&folder), shipped());
     let core = &shipped()["core/SKILL.md"];
     assert!(core.starts_with("---\nname: core\n"), "as its CLI finds one: {}", &core[..40]);

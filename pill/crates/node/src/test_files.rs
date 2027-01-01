@@ -1,5 +1,5 @@
-//! Files the crate's own tests write and then run, and files and folders
-//! whose times they set.
+//! Files the crate's own tests write and then run, files and folders whose
+//! times they set, and the source files they read.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,15 @@ pub(crate) fn write_executable(path: &Path, body: impl AsRef<[u8]>) {
     let mut writer = Command::new("/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
     writer.stdin.take().unwrap().write_all(body.as_ref()).unwrap();
     assert!(writer.wait().unwrap().success(), "{} was not written", path.display());
+}
+
+/// A file or folder of the source, by its path from this crate's folder: the
+/// one `CARGO_MANIFEST_DIR` names as the test runs (cargo and nextest both set
+/// it), else the one it was built in. A test built on one machine and run on
+/// another, as a Windows one cross-built on Linux is, finds the source sent
+/// along with it only by the first.
+pub(crate) fn source(at: &str) -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from).join(at)
 }
 
 /// A program that every relative `PATH` entry leads to (it is in this

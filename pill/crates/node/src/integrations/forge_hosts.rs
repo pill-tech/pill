@@ -389,12 +389,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `tea` installed as Pill does it: on Windows, where no link is made, a
+    /// pointer to it in its version's folder.
+    fn install_tea(runner: &Runner) {
+        let tea = runner.bin().join("tea");
+        std::fs::create_dir_all(runner.bin()).unwrap();
+        #[cfg(unix)]
+        crate::test_files::write_executable(&tea, "#!/bin/sh\nexit 0\n");
+        #[cfg(windows)]
+        {
+            let installs = runner.data.join(DIR).join(INSTALLS);
+            let exe = installs.join("dev.pill.forgejo").join("0.1").join("tea.exe");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"MZ").unwrap();
+            std::fs::write(tea, format_pointer(Pointed::Program, &installs, &exe).unwrap()).unwrap();
+        }
+    }
+
     /// A run's program is given it on the same terms, and is not run without.
     #[tokio::test]
     async fn a_runs_program_is_given_it_for_its_server_alone() {
         let (dir, runner) = runner("run");
-        std::fs::create_dir_all(runner.bin()).unwrap();
-        crate::test_files::write_executable(&runner.bin().join("tea"), "#!/bin/sh\nexit 0\n");
+        install_tea(&runner);
         let ready = |run: &IntegrationRunSpec| runner.prepare(run, &run.argv, false, true).map(|prepared| prepared.env.get("GITEA_TOKEN").cloned());
         save(&runner, "forgejo", "GITEA_TOKEN", "gitea-token-0001", &["git.example.org"]).await;
         assert_eq!(ready(&a_run("git.example.org", Some(false))), Ok(Some("gitea-token-0001".into())));
