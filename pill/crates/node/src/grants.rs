@@ -3634,6 +3634,20 @@ pub(crate) mod opencode {
     thread_local! {
         /// [`READY_WITHIN`] and [`STOP_WITHIN`] for a test's own thread.
         static TIMEOUTS: std::cell::Cell<Option<(Duration, Duration)>> = const { std::cell::Cell::new(None) };
+        /// What says a test's stand-in has started ([`with_timeouts`]).
+        static STARTED: std::cell::RefCell<Option<Box<dyn Fn() -> bool>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Waits (30 s at most) for a test's stand-in to have started, so its
+    /// short timeout is never spent on a slow machine starting Python.
+    #[cfg(test)]
+    fn wait_started() {
+        let by = Instant::now() + Duration::from_secs(30);
+        STARTED.with_borrow(|started| {
+            while started.as_ref().is_some_and(|started| !started()) && Instant::now() < by {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 
     #[cfg(test)]
@@ -3656,11 +3670,14 @@ pub(crate) mod opencode {
     }
 
     /// Runs `f` on this thread with OpenCode's server given `ready` to answer
-    /// and `stop` to end: a test's timeouts, so it never waits 15 s.
+    /// and `stop` to end: a test's timeouts, so it never waits 15 s. `ready`
+    /// is counted from when `started` says the server has started.
     #[cfg(all(test, unix))]
-    pub(crate) fn with_timeouts<T>(ready: Duration, stop: Duration, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn with_timeouts<T>(ready: Duration, stop: Duration, started: impl Fn() -> bool + 'static, f: impl FnOnce() -> T) -> T {
         TIMEOUTS.with(|cell| cell.set(Some((ready, stop))));
+        STARTED.set(Some(Box::new(started)));
         let out = f();
+        STARTED.set(None);
         TIMEOUTS.with(|cell| cell.set(None));
         out
     }
@@ -4123,7 +4140,7 @@ pub(crate) mod opencode {
     /// Runs `f` against OpenCode's server ([`with_server`]); `retry`: once
     /// more, on a server of its own, where the first failed in a way that
     /// may go otherwise.
-    fn serve<T>(paths: &Paths, harness: &str, exe: &Path, retry: bool, f: impl Fn(&Server) -> Result<T, Failure>) -> Result<T, String> {
+    fn serve<T>(paths: &Paths, harness: &str, exe: &Path, retry: bool, f: impl Fn(&mut Server) -> Result<T, Failure>) -> Result<T, String> {
         match with_server(paths, harness, exe, &f) {
             Ok(out) => Ok(out),
             Err(failure) if retry && failure.transient => {
@@ -4137,10 +4154,10 @@ pub(crate) mod opencode {
 
     /// Runs `f` against OpenCode's server, started for it alone and ended
     /// (and waited on) however it ends.
-    fn with_server<T>(paths: &Paths, harness: &str, exe: &Path, f: impl FnOnce(&Server) -> Result<T, Failure>) -> Result<T, Failure> {
+    fn with_server<T>(paths: &Paths, harness: &str, exe: &Path, f: impl FnOnce(&mut Server) -> Result<T, Failure>) -> Result<T, Failure> {
         let mut server = Server::start(paths, harness, exe)?;
         server.ready()?;
-        f(&server)
+        f(&mut server)
     }
 
     /// `opencode serve`, on the loopback address, in OpenCode's home.
@@ -4176,7 +4193,7 @@ pub(crate) mod opencode {
 
     /// Reads all it prints, as long as it runs (a full pipe would hold it
     /// up), keeping the first port it says it listens on.
-    fn read_port(pipe: impl Read, port: &OnceLock<u16>) {
+    pub(super) fn read_port(pipe: impl Read, port: &OnceLock<u16>) {
         let mut pipe = BufReader::new(pipe);
         let mut line = Vec::new();
         while matches!(pipe.by_ref().take(LINE).read_until(b'\n', &mut line), Ok(n) if n > 0) {
@@ -4309,6 +4326,8 @@ pub(crate) mod opencode {
         /// in JSON): anything else (a page, no version, OpenCode 1) is never
         /// sent anything more.
         fn ready(&mut self) -> Result<(), Failure> {
+            #[cfg(test)]
+            wait_started();
             let within = ready_within();
             let by = Instant::now() + within;
             loop {
@@ -4335,14 +4354,23 @@ pub(crate) mod opencode {
         }
 
         /// One call: its status and body. Nothing is sent before it said the
-        /// port it listens on. Its errors never hold what was sent.
-        fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), Failure> {
+        /// port it listens on, nor once it has ended. Its errors never hold
+        /// what was sent.
+        fn call(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), Failure> {
             let Some(&port) = self.port.get() else {
                 return Err(Failure::transient("it has not said which port it listens on"));
             };
             let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             let failed = |err: std::io::Error| Failure::transient(format!("{method} {path}: {err}"));
             let mut stream = TcpStream::connect_timeout(&address, CALL_WITHIN).map_err(failed)?;
+            // Asked once connected, before anything is sent: had it ended, its
+            // port could be another program's by now. What it said is left out:
+            // it may have been handed a token.
+            match self.child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(status)) => return Err(Failure::transient(format!("{method} {path}: OpenCode's server had ended ({status}), so nothing was sent"))),
+                Err(err) => return Err(failed(err)),
+            }
             stream.set_read_timeout(Some(CALL_WITHIN)).map_err(failed)?;
             stream.set_write_timeout(Some(CALL_WITHIN)).map_err(failed)?;
             let body = body.map(Value::to_string).unwrap_or_default();
@@ -4379,7 +4407,7 @@ pub(crate) mod opencode {
 
         /// Hands it `staged`, then takes back every other credential of
         /// Pill's. Says how many were taken back.
-        fn hand_over(&self, staged: &Staged) -> Result<usize, Failure> {
+        fn hand_over(&mut self, staged: &Staged) -> Result<usize, Failure> {
             let now = u64::try_from(crate::node::now_ms()).unwrap_or(0);
             let (status, _) = self.call("POST", "/api/credential", Some(&credential_body(staged, now)))?;
             if !(200..300).contains(&status) {
@@ -4393,13 +4421,13 @@ pub(crate) mod opencode {
         }
 
         /// Takes back every credential of Pill's it holds.
-        fn take_back_all(&self) -> Result<usize, Failure> {
+        fn take_back_all(&mut self) -> Result<usize, Failure> {
             let ids = self.credentials()?;
             self.take_back(ids.iter())
         }
 
         /// The ids of the credentials it holds.
-        fn credentials(&self) -> Result<Vec<String>, Failure> {
+        fn credentials(&mut self) -> Result<Vec<String>, Failure> {
             let (status, body) = self.call("GET", "/api/credential", None)?;
             if !(200..300).contains(&status) {
                 return Err(Failure::of_status(status, format!("OpenCode did not list its credentials (HTTP {status})")));
@@ -4409,7 +4437,7 @@ pub(crate) mod opencode {
         }
 
         /// Takes back those of `ids` that are Pill's. Says how many.
-        fn take_back<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<usize, Failure> {
+        fn take_back<'a>(&mut self, ids: impl Iterator<Item = &'a String>) -> Result<usize, Failure> {
             let mut taken = 0;
             for id in ids.filter(|id| id.starts_with(PREFIX)) {
                 if !plain_id(id) {
@@ -6155,6 +6183,16 @@ mod tests {
             std::fs::read_to_string(self.dir.join("bin/spawns.log")).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
         }
 
+        /// Whether it is started once more than it has been by now, asked
+        /// later: for [`opencode::with_timeouts`].
+        #[cfg(unix)]
+        fn started_again(&self) -> impl Fn() -> bool + 'static {
+            let log = self.dir.join("bin/spawns.log");
+            let count = move || std::fs::read_to_string(&log).unwrap_or_default().matches('\n').count();
+            let before = count();
+            move || count() > before
+        }
+
         /// How many times it was asked its version.
         #[cfg(unix)]
         fn versions(&self) -> usize {
@@ -7032,7 +7070,7 @@ mod tests {
     fn a_server_that_never_answers_is_ended_and_one_that_ignores_sigterm_is_killed() {
         let oc = OpenCode::new(true);
         oc.say("never_ready", "");
-        let turn = || opencode::with_timeouts(Duration::from_millis(800), Duration::from_millis(400), || take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-slow"))))));
+        let turn = || opencode::with_timeouts(Duration::from_millis(800), Duration::from_millis(400), oc.started_again(), || take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-slow"))))));
         let why = turn().unwrap_err();
         assert!(why.contains("did not answer within"), "{why}");
         assert_eq!(oc.spawns().len(), 1, "its time up is not tried again");
@@ -7054,7 +7092,7 @@ mod tests {
     fn a_server_that_never_says_its_port_is_sent_nothing() {
         let oc = OpenCode::new(true);
         oc.say("never_says", "");
-        let why = opencode::with_timeouts(Duration::from_millis(1500), Duration::from_millis(400), || take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-unsaid")))))).unwrap_err();
+        let why = opencode::with_timeouts(Duration::from_millis(800), Duration::from_millis(400), oc.started_again(), || take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-unsaid")))))).unwrap_err();
         assert!(why.contains("did not answer within") && why.contains("has not said which port"), "{why}");
         assert_eq!(oc.spawns().len(), 1);
         assert_eq!(oc.requests(), Vec::<String>::new());
@@ -7066,9 +7104,61 @@ mod tests {
         assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
     }
 
+    /// A server that ended once it was ready is sent nothing more, its port
+    /// another process's by then: the sign-in goes to the next one started.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_ended_once_ready_is_sent_nothing_more() {
+        let oc = OpenCode::new(true);
+        oc.say("replaced_once", "");
+        take_turn(&oc.paths, &oc.settings, "opencode", Some(&on_account(Some(opencode_grant(1, "oc-replaced"))))).unwrap();
+        assert_eq!(oc.spawns().len(), 2);
+        assert_eq!(oc.requests(), ["GET /api/info 200", "GET /api/info 200", "POST /api/credential 200", "GET /api/credential 200"]);
+        assert_eq!(oc.ids(), vec!["cred_pill_hub_opencode_go_v1".to_owned()]);
+    }
+
+    /// The port is read from whole lines alone, however they arrive.
+    #[test]
+    fn opencodes_port_is_read_from_whole_lines_alone() {
+        use std::io::Read;
+
+        /// Gives a byte at a time, as a pipe may.
+        struct Slow<'a>(&'a [u8]);
+        impl Read for Slow<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(buf.len()).min(1);
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let read = |text: &str| {
+            let (whole, slow) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
+            opencode::read_port(text.as_bytes(), &whole);
+            opencode::read_port(Slow(text.as_bytes()), &slow);
+            assert_eq!(whole.get(), slow.get(), "the same however it arrives: {text}");
+            whole.get().copied()
+        };
+        let said = "server listening on http://127.0.0.1:42695";
+        assert_eq!(read(&format!("starting\n{said}\nmore\n")), Some(42695));
+        assert_eq!(read(&format!("{said}\r\n")), Some(42695));
+        assert_eq!(read(&format!("{said}\nserver listening on http://127.0.0.1:4096\n")), Some(42695), "the first one said");
+        // Cut short by its end: the port may be too.
+        assert_eq!(read(said), None);
+        assert_eq!(read(&format!("starting\n{said}")), None);
+        // Cut short by the most read of a line (4096 bytes), inside the port:
+        // never `42`, and the lines after it are still read.
+        let long = format!("{}{said}", " ".repeat(4096 - (said.len() - 3)));
+        assert!(long[..4096].ends_with("127.0.0.1:42"));
+        assert_eq!(read(&format!("{long}\n")), None);
+        assert_eq!(read(&format!("{long}\nserver listening on http://127.0.0.1:4096\n")), Some(4096));
+        // Another address than the loopback one it was told to listen on.
+        assert_eq!(read("server listening on http://0.0.0.0:42695\nserver listening on http://192.168.1.4:42695\n"), None);
+    }
+
     #[test]
     fn opencodes_port_is_read_from_the_line_it_prints_as_it_listens() {
-        // As 2.6.7 prints it, and as 1.x did.
+        // As 2.0.11, 2.0.22 and 2.7.0 print it, and as 1.x did.
         assert_eq!(opencode::port_said("server listening on http://127.0.0.1:42695\n"), Some(42695));
         assert_eq!(opencode::port_said("opencode server listening on http://127.0.0.1:4096/\r\n"), Some(4096));
         for line in [

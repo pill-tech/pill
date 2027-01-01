@@ -22,7 +22,9 @@
 # handed all the same; `exit_at_once` ends it at once,
 # saying why on its error output, `exit_once` the next start only;
 # `never_ready` never listens; `never_says` listens, but never prints
-# where; `ignore_term` ignores SIGTERM; `info` makes
+# where; `replaced_once` ends the next one asked `/api/info`, another
+# process answering on its port from then on; `ignore_term` ignores
+# SIGTERM; `info` makes
 # `/api/info` answer as OpenCode 1 (`v1`) or with a web page (`html`);
 # `credentials.json` is what its store holds when it starts with none.
 import base64
@@ -67,6 +69,10 @@ if args == ["--version"]:
     print(said("version", "2.0.22"))
     sys.exit(0)
 
+# Before it is logged as started: a test may have it ended from then on.
+if os.path.exists(beside("ignore_term")):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
 log(
     "spawns.log",
     json.dumps(
@@ -88,9 +94,6 @@ log(
         }
     ),
 )
-
-if os.path.exists(beside("ignore_term")):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 if os.path.exists(beside("exit_at_once")) or once("exit_once"):
     sys.stderr.write("stand-in: told to end at once\n")
@@ -162,6 +165,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authed():
             return
         if self.path == "/api/info":
+            if once("replaced_once"):
+                # The new process answers once this one has ended.
+                server_pid = os.getpid()
+                if os.fork():
+                    os._exit(0)
+                while os.getppid() == server_pid:
+                    time.sleep(0.005)
             info = said("info")
             if info == "html":
                 log("requests.log", "GET /api/info 200")
