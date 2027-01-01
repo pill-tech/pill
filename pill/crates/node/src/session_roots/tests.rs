@@ -54,7 +54,10 @@ impl World {
         let tables: Vec<pill_proto::wire::HarnessSettings> =
             ASKED.iter().map(|name| pill_proto::wire::HarnessSettings { harness: (*name).into(), sessions: Some(shape(name)), ..Default::default() }).collect();
         sessions.set_shapes(&tables);
-        let vars: HashMap<&'static str, OsString> = vars.iter().map(|(name, value)| (*name, value.replace("{home}", home.to_str().unwrap()).into())).collect();
+        // Said from `~` on Windows, where a path of this disk starts with a
+        // drive's letter: that names nothing by the rules of another system.
+        let said = if cfg!(windows) { "~" } else { home.to_str().unwrap() };
+        let vars: HashMap<&'static str, OsString> = vars.iter().map(|(name, value)| (*name, value.replace("{home}", said).into())).collect();
         let mut machine = Machine::here(&data);
         machine.os = os;
         machine.var = Box::new(move |name| vars.get(name).cloned());
@@ -71,9 +74,9 @@ impl World {
     /// A session of Codex's in `path` that says something.
     fn codex(&self, path: &str, n: usize) -> PathBuf {
         let text = format!(
-            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{0}\",\"cwd\":\"{1}\"}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"question {n}\"}}}}\n",
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{0}\",\"cwd\":{1}}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"question {n}\"}}}}\n",
             id(n),
-            self.home.display()
+            serde_json::json!(self.home)
         );
         self.put(path, &text)
     }
