@@ -175,8 +175,8 @@ function mount(o: any) {
       if (o.hold) return new Promise<never>(() => {});
       const version = "rev_" + (2 + log.saved.length);
       await gate;
-      // The host takes the save's revision in place, at an address of its own.
-      if (gate) setTimeout(() => (setRev({ ...r, id: version, seq: 2 + log.saved.length, parents: [rev().id] }), setUrl("/f/" + version + ".pdf")), 0);
+      // The hub's next read: the save's revision is the head now, at an address of its own.
+      if (gate) setTimeout(() => (setDl({ ...dl(), head_revision: version }), setRev({ ...r, id: version, seq: 2 + log.saved.length, parents: [rev().id] }), setUrl("/f/" + version + ".pdf")), 0);
       return { version };
     },
   };
