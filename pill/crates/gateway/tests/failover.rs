@@ -3,7 +3,11 @@
 //!
 //! - A provider's failure (5xx) goes to another healthy account where one
 //!   can serve; with none, it passes through as it came. Never sent again
-//!   to the account that failed, never learned against it.
+//!   to the account that failed, unless it is at another address by then,
+//!   and never learned against it.
+//! - What an address an account has left says or does, late, is not held
+//!   against the account where it is now, and lifts nothing held against it
+//!   there.
 //! - A large request passed on as it arrived cannot be sent again: its 5xx
 //!   passes through.
 //! - A streamed request's answer head is waited for a shorter while where
@@ -20,15 +24,18 @@
 //! - A chat stream that closes after its finish reason without `[DONE]`
 //!   ended whole.
 //! - A stream that ends without its terminal event is ended as cut, in every
-//!   format, and counted against the account's address.
+//!   format, and counted against the account's address where it is still
+//!   there.
 
 mod common;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
-use pill_gateway::hub::{Ended, ModelState, Why};
+use pill_gateway::hub::{AccountView, Credential, CredentialError, Credentials, Ended, Fut, ModelState, Why};
 use pill_gateway::memory::MemoryHub;
 use pill_gateway::Config;
 use pill_proto::AccountState;
@@ -679,22 +686,51 @@ fn refuses(status: u16) -> Vec<Step> {
     vec![Step::Whole(status, json(), br#"{"error":{"message":"not here"}}"#.to_vec())]
 }
 
-/// A 429, a 402 or a 401 from the address an account left locks nothing,
-/// counts for nothing and asks for no reading of its limits: the request is
-/// served where the account is now.
-#[test]
-fn a_late_refusal_from_the_address_an_account_left_is_not_held_against_it() {
-    for status in [429u16, 402, 401] {
-        let new = Standin::start(|_, _| messages_whole());
-        let (world, old) = leaving(&new, 0, |_| {}, move |_| refuses(status));
-        let token = world.thread(1);
-        let reply = run(ask_messages(world.addr, &token, false));
-        assert_eq!(reply.status, 200, "{status}: {}", reply.text());
-        assert_eq!((old.seen().len(), new.seen().len()), (1, 1), "{status}");
-        nothing_learned(&world);
-        let stale = world.hub.reports.stale.lock().unwrap().clone();
-        assert!(stale.is_empty(), "{status}: {stale:?}");
+/// A single failure takes the account down, and no probe brings it back.
+fn down_at_once(attempts: u32) -> impl FnOnce(&mut Config) {
+    move |c| {
+        c.rules.down_after = 1;
+        c.rules.attempts = attempts;
+        c.rules.probe_down_ms = 0;
     }
+}
+
+/// No model was ever said to be down.
+fn never_down(world: &World, what: &str) {
+    world.gateway.flush();
+    let told = world.hub.reports.states.lock().unwrap().clone();
+    assert!(!told.iter().any(|(_, state)| matches!(state, ModelState::Down { .. })), "{what}: {told:?}");
+}
+
+/// A refusal from the address an account left locks nothing, counts for
+/// nothing and asks for no reading of its limits: the request is served
+/// where the account is now. Each status has a test of its own, as each is
+/// held against an account in its own way.
+fn a_late_refusal_is_not_held_against_it(status: u16) {
+    let new = Standin::start(|_, _| messages_whole());
+    let (world, old) = leaving(&new, 0, |_| {}, move |_| refuses(status));
+    let token = world.thread(1);
+    let reply = run(ask_messages(world.addr, &token, false));
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!((old.seen().len(), new.seen().len()), (1, 1));
+    nothing_learned(&world);
+    let stale = world.hub.reports.stale.lock().unwrap().clone();
+    assert!(stale.is_empty(), "{stale:?}");
+}
+
+#[test]
+fn a_late_429_from_the_address_an_account_left_is_not_held_against_it() {
+    a_late_refusal_is_not_held_against_it(429);
+}
+
+#[test]
+fn a_late_402_from_the_address_an_account_left_is_not_held_against_it() {
+    a_late_refusal_is_not_held_against_it(402);
+}
+
+#[test]
+fn a_late_401_from_the_address_an_account_left_is_not_held_against_it() {
+    a_late_refusal_is_not_held_against_it(401);
 }
 
 /// A 5xx from the address an account left is not counted against its new
@@ -739,6 +775,222 @@ fn a_refusal_as_an_account_moves_still_tells_its_model_is_up_again() {
         assert_eq!((old.seen().len(), new.seen().len()), (2, 0), "{status}");
         world.gateway.flush();
         assert_eq!(world.hub.reports.state_of(MODEL), Some(ModelState::Up), "{status}");
+        nothing_learned(&world);
+    }
+}
+
+/// A connection cut by the address an account left, before its answer or
+/// partway through a stream, ends the request as ever, and is not counted
+/// against the account where it is now: the next request is served there.
+#[test]
+fn a_connection_cut_by_the_address_an_account_left_is_not_counted_against_it() {
+    let cases = [("before an answer", vec![Step::Cut], false, 502), ("partway", Wire::Messages.short(), true, 200)];
+    for (what, steps, stream, status) in cases {
+        let new = Standin::start(|_, _| messages_whole());
+        let (world, old) = leaving(&new, 0, down_at_once(3), move |_| steps.clone());
+        let token = world.thread(1);
+        let reply = run(ask_messages(world.addr, &token, stream));
+        assert_eq!((reply.status, reply.broken), (status, stream), "{what}: {}", reply.text());
+        assert_eq!((old.seen().len(), new.seen().len()), (1, 0), "{what}: never sent again");
+        never_down(&world, what);
+        assert_eq!(run(ask_messages(world.addr, &token, false)).status, 200, "{what}");
+        assert_eq!((old.seen().len(), new.seen().len()), (1, 1), "{what}");
+        nothing_learned(&world);
+    }
+}
+
+/// A stream from the address an account left that said nothing is not
+/// counted against the account, and the request is served where it is now.
+/// With no send left, the caller is told it was cut.
+#[test]
+fn a_stream_that_says_nothing_from_the_address_an_account_left_is_not_counted_against_it() {
+    for (attempts, status) in [(3, 200), (1, 502)] {
+        for last in [Step::End, Step::Cut] {
+            let what = format!("{attempts} {last:?}");
+            let new = Standin::start(|_, _| messages_stream());
+            let (world, old) = leaving(&new, 0, down_at_once(attempts), move |_| vec![Step::Head(200, event_stream()), last.clone()]);
+            let token = world.thread(1);
+            let reply = run(ask_messages(world.addr, &token, true));
+            assert_eq!((reply.status, reply.broken), (status, false), "{what}: {}", reply.text());
+            assert_eq!((old.seen().len(), new.seen().len()), (1, attempts.min(2) as usize - 1), "{what}");
+            never_down(&world, &what);
+            nothing_learned(&world);
+        }
+    }
+}
+
+/// Gives each account its key, and moves "a" as the first is asked for:
+/// what is sent with it goes to an address the account has left.
+struct MovesAsKeyed {
+    hub: MemoryHub,
+    keys: Arc<dyn Credentials>,
+    to: Mutex<Option<String>>,
+}
+
+impl Credentials for MovesAsKeyed {
+    fn current<'a>(&'a self, account: &'a AccountView) -> Fut<'a, Result<Credential, CredentialError>> {
+        if let Some(to) = self.to.lock().unwrap().take() {
+            self.hub.accounts.change("a", |row| row.address = to);
+        }
+        self.keys.current(account)
+    }
+
+    fn refresh<'a>(&'a self, account: &'a AccountView, stale: &'a Credential) -> Fut<'a, Result<Credential, CredentialError>> {
+        self.keys.refresh(account, stale)
+    }
+}
+
+/// The address an account left cannot be reached: that is not counted
+/// against the account, and the request, which reached nobody, is served
+/// where it is now. With no send left, the caller is told.
+#[test]
+fn an_address_an_account_left_that_is_not_reached_is_not_counted_against_it() {
+    for (attempts, status) in [(3, 200), (1, 502)] {
+        let (gone, new) = (Held::port(), Standin::start(|_, _| messages_whole()));
+        let to = account("a", "messages", new.addr).address;
+        let world = World::start_with(MemoryHub::default(), vec![account("a", "messages", gone.addr())], down_at_once(attempts), |hub| {
+            let mut wired = hub.hub();
+            wired.credentials = Arc::new(MovesAsKeyed { hub: hub.clone(), keys: wired.credentials.clone(), to: Mutex::new(Some(to)) });
+            wired
+        });
+        let token = world.thread(1);
+        let reply = run(ask_messages(world.addr, &token, false));
+        assert_eq!(reply.status, status, "{attempts}: {}", reply.text());
+        assert_eq!(new.seen().len(), attempts.min(2) as usize - 1, "{attempts}");
+        assert_eq!(world.records(1)[0].attempts, attempts.min(2), "{attempts}");
+        never_down(&world, &attempts.to_string());
+        nothing_learned(&world);
+    }
+}
+
+/// An account given another credential is still at its address: a failure
+/// there counts, and the request is not sent there again. What the old
+/// credential was refused is not held against the new one, which is asked.
+#[test]
+fn an_account_given_another_credential_is_still_judged_by_its_address() {
+    for (what, steps, status, sends) in [("500", refuses(500), 500, 1), ("cut", vec![Step::Cut], 502, 1), ("429", refuses(429), 200, 2)] {
+        let hub = MemoryHub::default();
+        hub.secrets.put("another", "another-key");
+        let accounts = hub.accounts.clone();
+        let a = Standin::start(move |_, n| {
+            if n > 0 {
+                return messages_whole();
+            }
+            accounts.change("a", |row| row.credential = "another".into());
+            steps.clone()
+        });
+        let world = World::start_with(hub, vec![account("a", "messages", a.addr)], down_at_once(3), |hub| hub.hub());
+        let token = world.thread(1);
+        let reply = run(ask_messages(world.addr, &token, false));
+        assert_eq!(reply.status, status, "{what}: {}", reply.text());
+        assert_eq!(a.seen().len(), sends, "{what}");
+        assert_eq!(is_down(&world, MODEL), sends == 1, "{what}: {:?}", world.hub.reports.state_of(MODEL));
+        nothing_learned(&world);
+    }
+}
+
+/// An account's new address fails while its old one is still to answer.
+/// Whatever the old one then says, a refusal or a whole answer, the new one
+/// still counts as not answering, until it answers itself.
+#[test]
+fn a_late_answer_from_the_address_an_account_left_lifts_nothing_held_against_the_new_one() {
+    let mut last = json();
+    last.push(("x-should-retry", "false".to_owned()));
+    let cases = [
+        ("401", refuses(401), false, 401),
+        ("402", refuses(402), false, 402),
+        ("429", refuses(429), false, 429),
+        ("a final 503", vec![Step::Whole(503, last, b"{}".to_vec())], false, 503),
+        ("whole", messages_whole(), false, 200),
+        ("streamed", messages_stream(), true, 200),
+    ];
+    for (what, steps, stream, status) in cases {
+        let new = Standin::start(|_, n| if n == 0 { refuses(500) } else { messages_whole() });
+        let (answers, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let (world, old) = leaving(&new, 0, down_at_once(1), move |_| {
+            // The move is made: nothing is said until the test says so.
+            let _ = held.lock().unwrap().recv_timeout(ms(10_000));
+            steps.clone()
+        });
+        let (first, second, addr) = (world.thread(1), world.thread(2), world.addr);
+        let to = account("a", "messages", new.addr).address;
+        run(async {
+            let late = tokio::spawn(async move { ask_messages(addr, &first, stream).await });
+            assert!(within(5_000, || world.hub.accounts.get("a").unwrap().address == to).await, "{what}: never sent");
+            assert_eq!(ask_messages(addr, &second, false).await.status, 500, "{what}");
+            assert!(is_down(&world, MODEL), "{what}: {:?}", world.hub.reports.state_of(MODEL));
+
+            answers.send(()).unwrap();
+            let reply = late.await.unwrap();
+            assert_eq!((reply.status, reply.broken), (status, false), "{what}: {}", reply.text());
+            assert!(is_down(&world, MODEL), "{what}: {:?}", world.hub.reports.state_of(MODEL));
+
+            assert_eq!(ask_messages(addr, &second, false).await.status, 200, "{what}");
+            world.gateway.flush();
+            assert_eq!(world.hub.reports.state_of(MODEL), Some(ModelState::Up), "{what}");
+        });
+        assert_eq!((old.seen().len(), new.seen().len()), (1, 2), "{what}");
+        nothing_learned(&world);
+    }
+}
+
+/// An account a probe lifted moves as its trial's one request (the canary)
+/// is asked: whatever its old address says, its new one is still to be
+/// tried. The canary's place is free and the trial still open, so of the
+/// next two requests one goes there first, and the other once it is served.
+#[test]
+fn a_canary_answered_by_the_address_its_account_left_leaves_the_trial_open_for_the_new_one() {
+    let cases = [("500", refuses(500), false, 500), ("429", refuses(429), false, 429), ("whole", messages_whole(), false, 200), ("streamed", messages_stream(), true, 200)];
+    for (what, steps, stream, status) in cases {
+        let new = Standin::start(|_, _| {
+            let mut slow = vec![Step::Sleep(300)];
+            slow.extend(messages_whole());
+            slow
+        });
+        let hub = MemoryHub::default();
+        let (accounts, to) = (hub.accounts.clone(), account("a", "messages", new.addr).address);
+        let posts = AtomicUsize::new(0);
+        let old = Standin::start(move |seen, _| {
+            if seen.method == "GET" {
+                return vec![Step::Whole(200, json(), br#"{"data":[]}"#.to_vec())];
+            }
+            if posts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return refuses(500);
+            }
+            accounts.change("a", |row| row.address = to.clone());
+            steps.clone()
+        });
+        let tweak = |c: &mut Config| {
+            down_at_once(1)(c);
+            c.rules.probe_down_ms = 40;
+        };
+        let world = World::start_with(hub, vec![account("a", "messages", old.addr)], tweak, |hub| hub.hub());
+        let (tokens, addr) = ([world.thread(1), world.thread(2)], world.addr);
+        let up = || {
+            world.gateway.flush();
+            world.hub.reports.state_of(MODEL) == Some(ModelState::Up)
+        };
+        run(async {
+            assert_eq!(ask_messages(addr, &tokens[0], false).await.status, 500, "{what}");
+            assert!(is_down(&world, MODEL), "{what}: {:?}", world.hub.reports.state_of(MODEL));
+            assert!(within(5_000, up).await, "{what}: no probe lifted it");
+
+            let canary = ask_messages(addr, &tokens[0], stream).await;
+            assert_eq!(canary.status, status, "{what}: {}", canary.text());
+            assert!(up(), "{what}: {:?}", world.hub.reports.state_of(MODEL));
+            assert!(new.seen().is_empty(), "{what}");
+
+            let asks = tokens.map(|token| tokio::spawn(async move { ask_messages(addr, &token, false).await }));
+            for ask in asks {
+                let reply = ask.await.unwrap();
+                assert_eq!(reply.status, 200, "{what}: {}", reply.text());
+            }
+        });
+        let sent = new.seen();
+        assert_eq!(sent.len(), 2, "{what}");
+        let apart = sent[1].at.duration_since(sent[0].at);
+        assert!(apart >= ms(250), "{what}: sent while the canary was out: {apart:?}");
         nothing_learned(&world);
     }
 }

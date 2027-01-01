@@ -703,6 +703,8 @@ pub(crate) struct Flight {
     /// The trial epoch its last send went in ([`crate::server::Board::epoch`]),
     /// for judging its account by how its answer ends.
     trial_epoch: u64,
+    /// The address its last send went to, for the same.
+    address: String,
     /// Its worker beats fast for as long as this is held.
     _carried: Carried,
 }
@@ -755,6 +757,7 @@ impl Flight {
             broken_off: false,
             upload: None,
             trial_epoch: 0,
+            address: String::new(),
             _carried: worker.carry(),
         }
     }
@@ -1382,6 +1385,7 @@ async fn run(
         let sent_epoch = core.board.epoch();
         if let Some(flight) = flight.as_mut() {
             flight.trial_epoch = sent_epoch;
+            account.address.clone_into(&mut flight.address);
         }
 
         // Where another healthy account could serve a streamed request
@@ -1463,10 +1467,14 @@ async fn run(
                 // that could not be reached, or that cut the connection
                 // before answering, is counted, and nothing more: what is
                 // held against it lifts with its next answer.
+                // Nor is it held against an account that has left that
+                // address since: it says nothing of where it is now.
                 let unreachable = stopped.1 == Ended::Unreachable;
+                let left = has_left(core, &account.name, &account.address).await;
                 if judges
+                    && !left
                     && (unreachable || stopped.1 == Ended::Cut)
-                    && core.board.failed(&account.name, now, rules, sent_epoch)
+                    && core.board.failed(&account.name, &account.address, now, rules, sent_epoch)
                 {
                     core.recheck().await;
                 }
@@ -1475,9 +1483,16 @@ async fn run(
                 if let Some(canary) = canary.as_ref().filter(|_| matches!(stopped.1, Ended::Slow | Ended::Silent | Ended::Deadline)) {
                     canary.unjudged();
                 }
-                // The request is not sent again, with one exception: the
-                // address is known not to be answering and this request
-                // never reached it. Then another account may serve it.
+                // The request is not sent again, with two exceptions, both
+                // where it never reached the address. The account has left
+                // that address: the request may go to where it is now.
+                if unreachable && left && !asked.spent() && attempts < rules.attempts && Instant::now() < hard {
+                    failed_stop = Some(stopped);
+                    unreached = None;
+                    continue;
+                }
+                // Or the address is known not to be answering: another
+                // account may serve it.
                 if unreachable
                     && unreached.is_none()
                     && !asked.spent()
@@ -1540,22 +1555,19 @@ async fn run(
         let model_capacity_refusal = judged == Verdict::Failed
             && status == 503
             && (has_pill_router_error(response.headers()) || is_router_model_capacity_refusal(&said));
-        // What an address refused, or failed, says nothing of the account
-        // once it is reached at another: none of it is held against the
-        // account, and the request may go to where it is now.
-        let moved = matches!(
-            judged,
-            Verdict::Refused | Verdict::TryLater { .. } | Verdict::Spent | Verdict::Failed
-        ) && has_moved(core, account).await;
+        // Once the account has moved, to another address or to another
+        // credential at the same one, what was said here says nothing of its
+        // limits or its key as they are now. Whether its address answers is
+        // apart from that: a failure is held against the address, whatever
+        // the credential, until the account has left it.
+        let moved = has_moved(core, account).await;
+        let left = has_left(core, &account.name, &account.address).await;
         let changed = match judged {
-            _ if !judges => false,
-            Verdict::Failed if final_failure || model_capacity_refusal => {
-                core.board.answered(&account.name, rules.down_after, sent_epoch)
+            _ if !judges || stream_ok => false,
+            Verdict::Failed if !final_failure && !model_capacity_refusal => {
+                !left && core.board.failed(&account.name, &account.address, now, rules, sent_epoch)
             }
-            Verdict::Failed if moved => false,
-            Verdict::Failed => core.board.failed(&account.name, now, rules, sent_epoch),
-            _ if stream_ok => false,
-            _ => core.board.answered(&account.name, rules.down_after, sent_epoch),
+            _ => address_answered(core, &account.name, &account.address, left, sent_epoch),
         };
         match judged {
             Verdict::Failed if same_everywhere => {
@@ -1572,14 +1584,14 @@ async fn run(
                 // The provider failed, and nothing of it has reached the
                 // caller. Another healthy account may serve the request,
                 // where it can be sent again; this one is never asked
-                // again (unless it has moved: where it is now has not
-                // failed), and nothing is learned against it. Where none
-                // can, this answer is the answer, as it came.
+                // again (unless it is at another address now, which has
+                // not failed this request), and nothing is learned against
+                // it. Where none can, this answer is the answer, as it came.
                 // Only a request held whole is sent again: the rest of one
                 // passed on as it arrives may still be being read by the
                 // account that failed.
                 if matches!(asked, Asked::Whole(_)) && attempts < rules.attempts && Instant::now() < hard {
-                    if !moved {
+                    if !left {
                         failed_accounts.insert(account.name.clone());
                     }
                     failed_stop = None;
@@ -1591,15 +1603,22 @@ async fn run(
                 return Ok(pass_on(worker, take(flight), &format, response, hard, false, false));
             }
             Verdict::Fine if stream_ok => {
-                match peek_stream(format.as_ref(), response, waits.silence(), hard).await {
+                let peeked = peek_stream(format.as_ref(), response, waits.silence(), hard).await;
+                // Looked at again: it may have moved while its stream was
+                // waited for.
+                let moved = has_moved(core, account).await;
+                let left = has_left(core, &account.name, &account.address).await;
+                match peeked {
                     Peeked::Commit(response) => {
-                        core.board.served(&account.name, &peek.model, sent_epoch);
+                        if !moved {
+                            core.board.served(&account.name, &peek.model, sent_epoch);
+                        }
                         // An account counted as not answering has begun to
                         // answer: it is up again now, not once its stream
                         // ends (three streams cut short in a row on an
                         // account that answers still count it down).
                         if core.board.is_down(&account.name, rules.down_after)
-                            && core.board.answered(&account.name, rules.down_after, sent_epoch)
+                            && address_answered(core, &account.name, &account.address, left, sent_epoch)
                         {
                             core.recheck().await;
                         }
@@ -1609,11 +1628,15 @@ async fn run(
                     }
                     Peeked::Empty { cut } => {
                         // An answer that said nothing is no answer: never
-                        // passed off as a whole one.
-                        if core.board.failed(&account.name, now, rules, sent_epoch) {
-                            core.recheck().await;
+                        // passed off as a whole one. From an address the
+                        // account has left, it is not counted against it,
+                        // and the request may go to where it is now.
+                        if !left {
+                            if core.board.failed(&account.name, &account.address, now, rules, sent_epoch) {
+                                core.recheck().await;
+                            }
+                            failed_accounts.insert(account.name.clone());
                         }
-                        failed_accounts.insert(account.name.clone());
                         empty_attempts += 1;
                         let message = if cut {
                             format!("the connection to account `{}` was cut before its answer said anything", account.name)
@@ -1629,7 +1652,7 @@ async fn run(
                             return Err(stopped);
                         }
                         failed_stop = Some(stopped);
-                        retry_same = Some(account.name.clone());
+                        retry_same = (!left).then(|| account.name.clone());
                         unreached = None;
                         continue;
                     }
@@ -1651,7 +1674,7 @@ async fn run(
                     }
                     Peeked::Silent => {
                         // A silence is not held against the account.
-                        if core.board.answered(&account.name, rules.down_after, sent_epoch) {
+                        if address_answered(core, &account.name, &account.address, left, sent_epoch) {
                             core.recheck().await;
                         }
                         let refusal = Refusal::new(Fault::Silent, "the provider's answer went silent before it said anything and was given up on");
@@ -1668,7 +1691,7 @@ async fn run(
                 }
             }
             Verdict::Fine => {
-                if status < 400 && judges {
+                if status < 400 && judges && !moved {
                     core.board.served(&account.name, &peek.model, sent_epoch);
                 }
                 if changed {
@@ -1681,9 +1704,9 @@ async fn run(
                 // passed on.
                 return Ok(pass_on(worker, take(flight), &format, response, hard, with_usage.is_some(), false));
             }
-            // From an address the account has left: no lock is set, its
-            // limits are not said to be out of date, and its key, another
-            // where it is now, is not renewed. What the models are told to
+            // Of the account before it moved: no lock is set, its limits are
+            // not said to be out of date, and its key, not the one it has
+            // now, is not renewed. What the models are told to
             // be is worked out again below, as after any refusal.
             Verdict::TryLater { .. } | Verdict::Spent | Verdict::Refused if moved => {}
             Verdict::TryLater { after } => {
@@ -1784,6 +1807,27 @@ async fn run(
 /// accounts: gone, made anew, or now with another address or credential.
 async fn has_moved(core: &Core, account: &AccountView) -> bool {
     !Holder::of(account).is_in(&account.name, &core.hub.accounts.copy().await)
+}
+
+/// Whether the account `name` is no longer at `address`: gone, or reached at
+/// another. One that only names another credential now has moved
+/// ([`has_moved`]), and has not left.
+async fn has_left(core: &Core, name: &str, address: &str) -> bool {
+    let accounts = core.hub.accounts.copy().await;
+    !accounts.iter().any(|account| account.name == name && account.address.trim() == address.trim())
+}
+
+/// A send of trial epoch `sent` to the account was answered by `address`,
+/// which it has `left` since or not. Returns true when that changes whether
+/// it counts as answering: an address it has left lifts only what was held
+/// against it there.
+fn address_answered(core: &Core, name: &str, address: &str, left: bool, sent: u64) -> bool {
+    let down_after = core.config.rules.down_after;
+    if left {
+        core.board.answered_before_move(name, address, down_after)
+    } else {
+        core.board.answered(name, down_after, sent)
+    }
 }
 
 // ------------------------------------------------------- a provider's answer
@@ -2855,17 +2899,19 @@ impl Carrier {
         // counted against its address, as a failure is (three in a row and
         // the model is down); a stream that ended with its last event, or
         // any other way, has answered. Only a stream's judging waited for
-        // its end: a whole answer was judged when it began.
+        // its end: a whole answer was judged when it began. Cut by an
+        // address the account has left since, it is counted against nothing.
         if self.flight.rec.status < 400 {
             if let Some(account) = self.flight.rec.account.clone() {
-                let rules = &core.config.rules;
+                let (address, sent) = (&self.flight.address, self.flight.trial_epoch);
+                let left = has_left(&core, &account, address).await;
                 let changed = if ended == Ended::Cut {
-                    core.board.failed(&account, wall_now(), rules, self.flight.trial_epoch)
+                    !left && core.board.failed(&account, address, wall_now(), &core.config.rules, sent)
                 } else if self.expect_terminal {
                     // Of the epoch it was sent in: a stream committed
                     // before its account's outage, ending only now, lifts
                     // no trial a probe opened since.
-                    core.board.answered(&account, rules.down_after, self.flight.trial_epoch)
+                    address_answered(&core, &account, address, left, sent)
                 } else {
                     false
                 };

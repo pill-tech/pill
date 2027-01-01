@@ -387,32 +387,38 @@ struct Failing {
     since: Millis,
     /// Until then it is passed over where another account can serve.
     next_try: Millis,
+    /// The address the last of them was at: once the account has moved, an
+    /// answer from there says nothing of a failure where it is now
+    /// ([`Board::answered_before_move`]).
+    at: String,
 }
 
 impl Board {
-    /// A send of trial epoch `sent` ([`Board::epoch`]) to the account got
-    /// no answer, or its provider failed. Returns true when that changes
-    /// whether its address counts as answering. It always counts against
-    /// the address; a send that went before the account's trial opened (one
+    /// A send of trial epoch `sent` ([`Board::epoch`]) to the account, at
+    /// `address`, got no answer, or its provider failed. Returns true when
+    /// that changes whether its address counts as answering. It always
+    /// counts against the address; a send that went before the account's trial opened (one
     /// already under way when its probe lifted it, failing only now) says
     /// nothing of that trial: it is left open, its canary still out.
-    pub fn failed(&self, account: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
-        let down = self.count_failed(account, now, rules, sent);
+    pub fn failed(&self, account: &str, address: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
+        let down = self.count_failed(account, address, now, rules, sent);
         if down {
             self.probes_moved.notify_one();
         }
         down
     }
 
-    fn count_failed(&self, account: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
+    fn count_failed(&self, account: &str, address: &str, now: Millis, rules: &Rules, sent: u64) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let inner = &mut *inner;
         let entry = inner.failing.entry(account.to_owned()).or_insert(Failing {
             count: 0,
             since: now,
             next_try: 0,
+            at: String::new(),
         });
         entry.count += 1;
+        address.trim().clone_into(&mut entry.at);
         entry.next_try = now + rules.retry_down_ms;
         // A send of the trial's epoch or later to an account on trial
         // failed: its canary, or one sent while its trial was shut. Its
@@ -457,6 +463,29 @@ impl Board {
         }
         if inner.failing.is_empty() {
             return false;
+        }
+        inner
+            .failing
+            .remove(account)
+            .is_some_and(|failing| failing.count >= down_after)
+    }
+
+    /// `address`, which the account has left since, answered a send. That
+    /// lifts what was held against the account there, with a trial a
+    /// failure there shut, and returns true when it had counted as not
+    /// answering. It says nothing of where the account is now: failures
+    /// counted there stand, an open trial stays open for a request sent
+    /// there, and its probes' wait stays as it grew.
+    pub fn answered_before_move(&self, account: &str, address: &str, down_after: u32) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.failing.get(account).is_none_or(|failing| failing.at != address.trim()) {
+            return false;
+        }
+        if inner.trials.get(account).is_some_and(|trial| !trial.open) {
+            self.end_trial(&mut inner, account);
+        }
+        if let Some(probe) = inner.probes.get_mut(account) {
+            probe.generation = 0;
         }
         inner
             .failing

@@ -174,10 +174,13 @@ mod tests {
         Rules { probe_down_ms: 100, probe_down_max_ms: 400, probe_timeout_ms: 50, ..Rules::default() }
     }
 
+    /// Where the account is, for the board.
+    const AT: &str = "http://127.0.0.1:9";
+
     /// Down: `down_after` failures in a row.
     fn down(board: &Board, rules: &Rules, now: i64) {
         for _ in 0..rules.down_after {
-            board.failed("a", now, rules, board.epoch());
+            board.failed("a", AT, now, rules, board.epoch());
         }
     }
 
@@ -199,6 +202,43 @@ mod tests {
         assert_eq!(probe_url(&account("https://proxy.example.com/base"), None), "https://proxy.example.com/base");
     }
 
+    #[test]
+    fn an_address_an_account_left_lifts_only_what_was_held_against_it_there() {
+        const NEW: &str = "http://127.0.0.1:10";
+        const TTL: i64 = 60_000;
+        let rules = rules();
+
+        // Failures at the old address alone: its answer lifts them.
+        let board = Board::default();
+        down(&board, &rules, 0);
+        assert!(board.answered_before_move("a", AT, rules.down_after), "it had counted as not answering");
+        assert!(!board.is_down("a", rules.down_after));
+        assert!(!board.answered_before_move("a", AT, rules.down_after), "nothing is held now");
+
+        // The last of them where the account is now: they stand, until an
+        // answer from there.
+        down(&board, &rules, 0);
+        board.failed("a", NEW, 10, &rules, board.epoch());
+        assert!(!board.answered_before_move("a", AT, rules.down_after));
+        assert!(board.is_down("a", rules.down_after));
+        assert!(board.answered("a", rules.down_after, board.epoch()));
+
+        // An open trial is for a request sent where it is now.
+        let board = Board::default();
+        down(&board, &rules, 0);
+        board.probes_due(0, &rules);
+        assert!(board.probed("a", sent(&board, &rules, 100), true, 110, &rules));
+        assert!(!board.answered_before_move("a", AT, rules.down_after));
+        assert!(matches!(board.admit("a", 115, TTL), Admit::Canary(_)), "the trial is still open");
+
+        // One that a failure at the old address shut goes with the failure.
+        assert!(board.failed("a", AT, 120, &rules, board.epoch()));
+        assert_eq!(board.admit("a", 125, TTL), Admit::Shut);
+        assert!(board.answered_before_move("a", AT, rules.down_after));
+        assert_eq!(board.admit("a", 130, TTL), Admit::Go);
+        assert!(board.down(130, rules.down_after).is_empty());
+    }
+
     /// The accounts handed out, without their generations.
     fn names(due: Vec<(String, u64)>) -> Vec<String> {
         due.into_iter().map(|(name, _)| name).collect()
@@ -215,7 +255,7 @@ mod tests {
     fn nothing_is_probed_while_every_address_answers() {
         let (board, rules) = (Board::default(), rules());
         assert!(board.probes_due(0, &rules).is_empty());
-        board.failed("a", 0, &rules, board.epoch());
+        board.failed("a", AT, 0, &rules, board.epoch());
         assert!(board.probes_due(10_000, &rules).is_empty(), "one failure is not down");
         let off = Rules { probe_down_ms: 0, ..rules.clone() };
         down(&board, &off, 0);
@@ -256,7 +296,7 @@ mod tests {
         let ms = |n| Some(Duration::from_millis(n));
         let (board, rules) = (Board::default(), rules());
         assert_eq!(board.next_probe(0, &rules), None, "every address answers");
-        board.failed("a", 0, &rules, board.epoch());
+        board.failed("a", AT, 0, &rules, board.epoch());
         assert_eq!(board.next_probe(0, &rules), None, "one failure is not down");
         assert!(!told(&board));
         down(&board, &rules, 0);
@@ -449,14 +489,14 @@ mod tests {
         assert!(board.probed("a", probe, true, 110, &rules));
         assert!(board.down(110, rules.down_after).is_empty(), "lifted: not passed over");
         let Admit::Canary(ticket) = board.admit("a", 115, TTL) else { panic!("a canary") };
-        assert!(board.failed("a", 120, &rules, board.epoch()), "down at once: one failure, not {}", rules.down_after);
+        assert!(board.failed("a", AT, 120, &rules, board.epoch()), "down at once: one failure, not {}", rules.down_after);
         assert!(board.is_down("a", rules.down_after));
         board.canary_gone("a", ticket);
         assert_eq!(board.admit("a", 125, TTL), Admit::Shut, "shut: refused at once, and no second canary");
         // Passed over, long after its time to be tried again.
         let later = 120 + rules.retry_down_ms * 10;
         assert_eq!(board.down(later, rules.down_after), ["a"], "shut: passed over, due or not");
-        assert!(!board.failed("a", 130, &rules, board.epoch()), "down already");
+        assert!(!board.failed("a", AT, 130, &rules, board.epoch()), "down already");
         // The next probe waits the doubled wait, and lets one more go.
         board.probes_due(130, &rules);
         assert!(board.probes_due(329, &rules).is_empty());
@@ -467,7 +507,7 @@ mod tests {
         assert!(matches!(board.admit("a", 345, TTL), Admit::Canary(_)));
         assert!(matches!(board.admit("a", 346, TTL), Admit::Wait(_)));
         // Shut again; the next probe reaches nothing: the trial ends.
-        assert!(board.failed("a", 350, &rules, board.epoch()));
+        assert!(board.failed("a", AT, 350, &rules, board.epoch()));
         board.probes_due(350, &rules);
         assert!(board.probes_due(749, &rules).is_empty(), "the wait at its most");
         let probe = sent(&board, &rules, 750);
@@ -536,7 +576,7 @@ mod tests {
         let probe = sent(&board, &rules, 1_200);
         assert!(board.probed("a", probe, true, 1_210, &rules));
         let stale = board.epoch() - 1;
-        assert!(board.failed("a", 1_220, &rules, board.epoch()));
+        assert!(board.failed("a", AT, 1_220, &rules, board.epoch()));
         assert!(!board.answered("a", rules.down_after, stale), "lifts nothing");
         assert!(board.is_down("a", rules.down_after));
         assert_eq!(board.admit("a", 1_230, TTL), Admit::Shut);
@@ -560,7 +600,7 @@ mod tests {
         let Admit::Canary(_) = board.admit("a", 115, TTL) else { panic!("a canary") };
 
         // Stale: counted, the trial left open with its canary out.
-        assert!(!board.failed("a", 120, &rules, before), "one failure is not down");
+        assert!(!board.failed("a", AT, 120, &rules, before), "one failure is not down");
         assert!(board.on_trial("a"));
         assert!(!board.is_down("a", rules.down_after));
         assert_eq!(board.admit("a", 125, TTL), Admit::Wait(115 + TTL), "its canary still out");
@@ -569,7 +609,7 @@ mod tests {
         // trial still left open.
         for n in 1..rules.down_after {
             let now = 130 + i64::from(n);
-            assert_eq!(board.failed("a", now, &rules, before), n + 1 == rules.down_after, "failure {}", n + 1);
+            assert_eq!(board.failed("a", AT, now, &rules, before), n + 1 == rules.down_after, "failure {}", n + 1);
         }
         assert!(board.is_down("a", rules.down_after));
         assert!(board.on_trial("a"));
@@ -582,7 +622,7 @@ mod tests {
         assert!(board.probes_due(140, &rules).is_empty(), "no probe yet: its wait starts again");
 
         // Of its epoch: shut at once, its canary dropped.
-        assert!(!board.failed("a", 150, &rules, epoch), "down already");
+        assert!(!board.failed("a", AT, 150, &rules, epoch), "down already");
         assert_eq!(board.admit("a", 155, TTL), Admit::Shut);
         assert_eq!(board.down(155, rules.down_after), ["a"]);
 
@@ -592,10 +632,10 @@ mod tests {
         assert!(board.probed("a", probe, true, 1_010, &rules));
         assert!(!board.is_down("a", rules.down_after));
         let Admit::Canary(_) = board.admit("a", 1_015, TTL) else { panic!("a canary") };
-        assert!(!board.failed("a", 1_020, &rules, epoch), "an earlier trial's send: counted only");
+        assert!(!board.failed("a", AT, 1_020, &rules, epoch), "an earlier trial's send: counted only");
         assert!(board.on_trial("a"));
         assert!(matches!(board.admit("a", 1_025, TTL), Admit::Wait(_)));
-        assert!(board.failed("a", 1_030, &rules, board.epoch()), "down at once");
+        assert!(board.failed("a", AT, 1_030, &rules, board.epoch()), "down at once");
         assert_eq!(board.admit("a", 1_035, TTL), Admit::Shut);
     }
 
@@ -616,7 +656,7 @@ mod tests {
         let probe = sent(&board, &rules, 100);
         assert!(board.probed("a", probe, true, 110, &rules));
         let Admit::Canary(_) = board.admit("a", 115, TTL) else { panic!("a canary") };
-        assert!(board.failed("a", 120, &rules, board.epoch()));
+        assert!(board.failed("a", AT, 120, &rules, board.epoch()));
         assert_eq!(board.admit("a", 125, TTL), Admit::Shut);
         assert_eq!(board.probe_wait_secs("a", 125), Some(1));
         // Far off: told at most a minute.
