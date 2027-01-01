@@ -64,7 +64,7 @@ None. The manifest declares no triggers; `lsp` is blocked, and no allowed subcom
 
 ## Profiles
 
-Single profile. Opengrep's own folder is `$XDG_CONFIG_HOME/.semgrep` when that variable is set (`src/osemgrep/configuring/Semgrep_envvars.ml` `user_home_dir`), so under `xdg_env` isolation its settings and logs stay in the profile's folder on macOS and Linux alike.
+Single profile. Opengrep's own folder is `$XDG_CONFIG_HOME/.semgrep` when that variable is set (`src/osemgrep/configuring/Semgrep_envvars.ml` `user_home_dir`), so under `xdg_env` isolation its settings and logs stay in the profile's folder on macOS and Linux alike. That is this machine's own runs: a call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run.
 
 ## Advisories
 

@@ -48,7 +48,7 @@ Strategy `uv`: Pill installs exactly `marimo==0.26.1`.
 
 - `permissions.network`: none. None needed for `check`, `convert` and `export`. A notebook's own code may reach the network when exported, as it would on its own.
 - `auth.flow: none`. Nothing to sign in to.
-- Profiles: `xdg_env`, `multi_profile: false`. One profile. marimo reads `marimo.toml` from the profile's XDG config folder, **but also reads a host `~/.marimo.toml`** (verified during the audit), so the member's own marimo settings can reach calls.
+- Profiles: `xdg_env`, `multi_profile: false`. One profile. marimo reads `marimo.toml` from the profile's XDG config folder, **but also reads a host `~/.marimo.toml`** (verified during the audit), so the member's own marimo settings can reach calls. The profile's folder is for this machine's own runs: a call from another machine or a sandbox gets empty folders of its own in place of it, gone with the run.
 
 ## Validation
 

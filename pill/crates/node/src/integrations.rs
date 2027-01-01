@@ -207,9 +207,10 @@ pub const RUNS: &str = "runs";
 /// be: nothing a person may want is ever put here ([`SET_ASIDE`]).
 pub(crate) const LEFT_BEHIND: &str = "left-behind";
 /// The folder beside [`RUNS`] that holds the profiles of each tool in
-/// [`KEPT_APART`] a person may have kept something in, moved there once, whole
-/// (`<tool>-<32 hex>/<profile>`, [`clear_profiles`]). Granted to no run, and
-/// deleted by nothing but the removal of the profile ([`wipe_set_aside`]).
+/// [`KEPT_APART`] a person may have kept something in (any file at all), moved
+/// there once, whole (`<tool>-<32 hex>/<profile>`, [`clear_profiles`]). Granted
+/// to no run, and deleted by nothing but the removal of the profile
+/// ([`wipe_set_aside`]).
 pub(crate) const SET_ASIDE: &str = "set-aside";
 /// The folders beside the installs that no program or helper of a confined run
 /// is ever found in, or has opened for it: what runs write, and what Pill keeps.
@@ -705,7 +706,7 @@ impl Drop for Scratch {
         // A run's; an install's staging is no run's to write in.
         let runs = self.0.parent().filter(|runs| runs.file_name().is_some_and(|name| name == RUNS));
         let removed = match runs.and_then(Path::parent) {
-            Some(root) => remove_written_folder(&self.0, root, &mut None),
+            Some(root) => remove_opened(&self.0, root, &mut None),
             None => std::fs::remove_dir_all(&self.0),
         };
         if let Err(err) = removed
@@ -1703,7 +1704,7 @@ impl Runner {
         aside.retain(|aside| !matches!(std::fs::symlink_metadata(aside), Err(err) if err.kind() == std::io::ErrorKind::NotFound));
         let kept = (!set_aside.kept.is_empty()).then(|| {
             self.redact(&format!(
-                "what an update had set aside of its folder could not be deleted, and may hold sign-in files or secrets: delete {} by hand, or remove the profile again",
+                "what an update had set aside of its folder could not be deleted, and may hold sign-in files or secrets: delete {} by hand",
                 set_aside.kept.iter().map(|kept| kept.display().to_string()).collect::<Vec<_>>().join(" and ")
             ))
         });
@@ -5610,9 +5611,10 @@ pub fn renew_host_proof(data: &Path) -> Result<PathBuf, String> {
 
 /// Removes what integration runs left in `<data>/integrations/runs` when the
 /// node stopped without cleaning up (a crash, a kill): each entry, never
-/// following a link (a link is unlinked; `remove_dir_all` removes a link it
-/// meets, never what it points at). Never fatal: what cannot be removed is
-/// logged and left. Says how many were removed.
+/// following a link (a link is unlinked; [`remove_opened`] removes a link it
+/// meets, never what it points at), a folder the run shut this user out of
+/// included. Never fatal: what cannot be removed is logged and left. Says how
+/// many were removed.
 pub fn sweep_orphaned_runs(data: &Path) -> usize {
     match migrate_legacy_secrets(data) {
         Ok(0) => {}
@@ -5633,7 +5635,7 @@ pub fn sweep_orphaned_runs(data: &Path) -> usize {
     for entry in entries.flatten() {
         let path = entry.path();
         let gone = match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => remove_written_folder(&path, &data.join(DIR), &mut None),
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => remove_opened(&path, &data.join(DIR), &mut None),
             Ok(_) => std::fs::remove_file(&path),
             Err(err) => Err(err),
         };
@@ -5761,8 +5763,9 @@ fn cleared_mark(tool: &str) -> String {
 /// could leave code, settings or templates there, which this machine's own runs
 /// would load. `before` says how: deleted where a run makes again whatever was
 /// there, or moved whole into [`SET_ASIDE`], where no run looks, where the
-/// person may have made some of it. Then its [`cleared_mark`] is made, and what
-/// this machine's own runs keep there afterwards stays. A link is never
+/// person may have made some of it (only deleted where no file is in it:
+/// [`remove_empty_folders`]). Then its [`cleared_mark`] is made, and
+/// what this machine's own runs keep there afterwards stays. A link is never
 /// followed: one inside goes itself, one in place of a folder on the way is
 /// left and is an error, as it is for a run. What will not be deleted (on macOS
 /// a run could mark a file so that nobody may, `chflags uchg`) is moved into
@@ -5823,7 +5826,9 @@ fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnc
             rename(&folder, &aside).map_err(|err| err.to_string())?;
             Ok(aside)
         };
-        if before == Before::SetAside {
+        if before == Before::SetAside && remove_empty_folders(&folder).is_ok() {
+            tracing::debug!(tool, "an integration's profile folders held no file, so they were deleted");
+        } else if before == Before::SetAside {
             let aside = move_to(SET_ASIDE, format!("{tool}-{id}")).map_err(|why| format!("{}: it could not be moved aside: {why}", folder.display()))?;
             tracing::warn!(tool, folder = %aside.display(), "an integration's profile folders were moved out of every run's way, as calls from elsewhere could write there: take from them only what you know you made");
         } else if let Err(err) = remove(&folder, &root) {
@@ -5841,6 +5846,31 @@ fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnc
         seed_one(&root, &name, b"", true)?;
     }
     Ok(there)
+}
+
+/// Deletes `folder` where there is nothing but folders in it, as every run makes
+/// its profile's before it starts: a person misses none of those. An error where
+/// there is anything else (a file, a link), all of it left as it was, or where
+/// one will not be looked in or deleted. Each goes by itself and only while it is
+/// empty, so what is put in one meanwhile stays.
+fn remove_empty_folders(folder: &Path) -> std::io::Result<()> {
+    // Each after the one it is in.
+    let mut folders = vec![folder.to_path_buf()];
+    let mut next = 0;
+    while let Some(here) = folders.get(next) {
+        let mut inner = Vec::new();
+        for entry in std::fs::read_dir(here)? {
+            let entry = entry?;
+            // The entry's own, never what a link leads to.
+            if !entry.file_type()?.is_dir() {
+                return Err(std::io::Error::from(std::io::ErrorKind::DirectoryNotEmpty));
+            }
+            inner.push(entry.path());
+        }
+        folders.append(&mut inner);
+        next += 1;
+    }
+    folders.iter().rev().try_for_each(std::fs::remove_dir)
 }
 
 /// What became of a removed profile's part of [`SET_ASIDE`].
@@ -5879,10 +5909,22 @@ fn wipe_set_aside(root: &Path, tool: &str, profile: &str, remove: impl Fn(&Path,
         // This tool's alone: another's name may start with its name.
         let name = entry.file_name();
         let whose = name.to_str().and_then(|name| name.strip_prefix(tool)?.strip_prefix('-'));
-        if !whose.is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())) || !matches!(private_dir_there(&entry.path()), Ok(true)) {
+        if !whose.is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())) {
             continue;
         }
         let at = entry.path().join(profile);
+        match std::fs::symlink_metadata(entry.path()) {
+            Ok(meta) if meta.is_dir() => {}
+            // A link or a file: nothing Pill put there.
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            // What of the profile's is in it, nobody can tell: said.
+            Err(err) => {
+                tracing::warn!(tool, folder = %at.display(), "what was set aside of a removed profile could not be looked at: {err}");
+                wiped.kept.push(at);
+                continue;
+            }
+        }
         let removed = match std::fs::symlink_metadata(&at) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => Err(err),
@@ -9372,7 +9414,8 @@ enum Before {
     Deleted,
     /// Moved into [`SET_ASIDE`]: every other's, as the person may have made some
     /// of it (DuckDB's persistent secrets, Quarto's publishing accounts, the
-    /// sign-in of a kubeconfig's credential plugin).
+    /// sign-in of a kubeconfig's credential plugin). Deleted where no file is in
+    /// it ([`remove_empty_folders`]).
     SetAside,
 }
 
@@ -13142,6 +13185,37 @@ esac
         std::os::unix::fs::symlink(&keep, &runs).unwrap();
         assert_eq!(sweep_orphaned_runs(&data), 0);
         assert!(keep.join("precious").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder a run shut its owner out of (`chmod 000`) goes with the rest of
+    /// the run's, as it ends and at the start after a crash: none stays in
+    /// `runs` for every later start to fail on.
+    #[test]
+    fn a_folder_a_run_made_unreadable_goes_with_its_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("runs-shut");
+        let root = dir.join("data").join(DIR);
+        private_dir(&dir.join("data")).unwrap();
+        private_dir(&root).unwrap();
+        let shut = |run: &Path| {
+            let inner = run.join("made/shut");
+            std::fs::create_dir_all(&inner).unwrap();
+            std::fs::write(inner.join("f"), "x").unwrap();
+            for folder in [inner.as_path(), inner.parent().unwrap()] {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+        };
+        let run = own_scratch(&root).unwrap();
+        let at = run.0.clone();
+        shut(&at);
+        drop(run);
+        assert!(!at.exists(), "gone as the run ends");
+
+        let left = root.join(RUNS).join("a1");
+        shut(&left);
+        assert_eq!(sweep_orphaned_runs(&dir.join("data")), 1);
+        assert_eq!(std::fs::read_dir(root.join(RUNS)).unwrap().count(), 0, "gone at the next start");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -20008,6 +20082,8 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         std::os::unix::fs::symlink(&dir, &aside).unwrap();
         let IntegrationResult::ProfileWiped { left: Some(left), .. } = runner.answer(wipe("work")).await else { panic!("something may be left") };
         assert!(left.contains("<pill data>") && left.contains(SET_ASIDE) && left.contains("by hand") && !left.contains(&*runner.data.to_string_lossy()), "{left}");
+        // The profile is gone, and the hub asks for no second wipe of it.
+        assert!(!left.contains("again"), "{left}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -22977,6 +23053,49 @@ mod every_system_tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    /// Profiles with nothing in them but the folders every run makes are deleted,
+    /// not set aside for a person to look through; one file anywhere in them, or
+    /// a link, and all of them are set aside whole.
+    #[test]
+    fn profiles_with_no_file_in_them_are_deleted_not_set_aside() {
+        let data = scratch("kept-apart-empty");
+        let root = data.join(DIR);
+        let skeleton = |tool: &str| {
+            for profile in ["default", "work"] {
+                for folder in ["config", "data", "cache", "state", "tmp", "home/.local/share"] {
+                    std::fs::create_dir_all(root.join(PROFILES).join(tool).join(profile).join(folder)).unwrap();
+                }
+            }
+        };
+        let moved = || std::fs::read_dir(root.join(SET_ASIDE)).map(|entries| entries.map(|entry| entry.unwrap().path()).collect::<Vec<_>>()).unwrap_or_default();
+        let whole = |aside: &Path| ["default", "work"].iter().all(|profile| aside.join(profile).join("home/.local/share").is_dir() && aside.join(profile).join("tmp").is_dir());
+        let clear = |tool: &str| clear_profiles_by(&data, tool, Before::SetAside, |_, _| panic!("deleted with what is in it"), |from, to| std::fs::rename(from, to));
+
+        skeleton("opa");
+        assert_eq!(clear("opa"), Ok(true));
+        assert!(!root.join(PROFILES).join("opa").exists() && root.join(cleared_mark("opa")).is_file());
+        assert!(!root.join(SET_ASIDE).exists(), "nothing for a person to look through");
+
+        // An empty file is a file: what it means, only the person knows.
+        skeleton("duckdb");
+        put(&root, &[PROFILES, "duckdb", "work", "home", ".local", "share", "mine"], b"");
+        assert_eq!(clear("duckdb"), Ok(true));
+        let aside = moved();
+        assert!(aside.len() == 1 && whole(&aside[0]) && aside[0].join("work/home/.local/share/mine").is_file(), "{aside:?}");
+        #[cfg(unix)]
+        {
+            let outside = data.join("outside");
+            std::fs::create_dir_all(outside.join("empty")).unwrap();
+            skeleton("pandoc");
+            std::os::unix::fs::symlink(&outside, root.join(PROFILES).join("pandoc/work/data/link")).unwrap();
+            assert_eq!(clear("pandoc"), Ok(true));
+            let aside: Vec<PathBuf> = moved().into_iter().filter(|aside| !aside.join("work/home/.local/share/mine").exists()).collect();
+            assert!(aside.len() == 1 && whole(&aside[0]) && aside[0].join("work/data/link").is_symlink(), "{aside:?}");
+            assert!(outside.join("empty").is_dir(), "never through a link");
+        }
+        let _ = std::fs::remove_dir_all(data);
+    }
+
     /// What is set aside is not where Windows, at every start, deletes what
     /// confined runs left: it is there after as many as there are.
     #[cfg(windows)]
@@ -23044,6 +23163,33 @@ mod every_system_tests {
             assert_eq!(wipe("other"), SetAsideWiped { kept: vec![root.join(SET_ASIDE)], ..SetAsideWiped::default() });
             assert!(stay[0].is_file() || data.join("moved").join(&one).join("other").join("secret").is_file());
         }
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// What was set aside of a tool that cannot be looked at may hold a removed
+    /// profile's secrets: it is said, by the profile's own folder in it, never
+    /// passed over as a link there is.
+    #[cfg(unix)]
+    #[test]
+    fn what_was_set_aside_and_cannot_be_looked_at_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root looks in a folder whatever its mode.
+        // SAFETY: geteuid takes no arguments and never fails.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let data = scratch("set-aside-shut");
+        let root = data.join(DIR);
+        let all = root.join(SET_ASIDE);
+        let (one, other) = (format!("duckdb-{}", "a".repeat(32)), format!("kubectl-{}", "b".repeat(32)));
+        let secret = put(&all, &[&one, "work", "secret"], b"x");
+        put(&all, &[&other, "work", "secret"], b"x");
+        // Its names may be listed, and nothing more said of them.
+        std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let wiped = wipe_set_aside(&root, "duckdb", "work", remove_opened);
+        std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(wiped, SetAsideWiped { kept: vec![all.join(&one).join("work")], ..SetAsideWiped::default() }, "this tool's alone");
+        assert!(secret.is_file());
         let _ = std::fs::remove_dir_all(data);
     }
 

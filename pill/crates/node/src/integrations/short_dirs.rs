@@ -70,6 +70,13 @@ const SOCKET_DIR_ENV: &[(&str, &str)] = &[("agent-browser", "AGENT_BROWSER_SOCKE
 /// them where nothing may be run from it too. (Quarto draws a document's
 /// Mermaid diagrams in one for PDF and Word. What the document's own code
 /// builds in its `TMPDIR` and loads is refused there, as it is outside Pill.)
+///
+/// Before a tool written in Python is added to [`KEPT_APART`]: its calls from
+/// elsewhere have their `TMPDIR` in the node's data, a long path, unless it is
+/// here. `multiprocessing`'s `forkserver`, the default on Linux from Python
+/// 3.14, puts a Unix socket there, which fits on Linux where `TMPDIR` is at most
+/// 75 bytes (it adds 32, of the 107 a path may be). Past that 3.12 fails
+/// (`AF_UNIX path too long`), and 3.14 goes to `/tmp`, no folder of the run's.
 #[cfg(unix)]
 const OPENS_BROWSER: &[&str] = &["agent-browser", "excalidraw", "lighthouse", "playwright", "quarto"];
 

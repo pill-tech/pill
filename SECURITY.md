@@ -1118,7 +1118,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   whisper.cpp, WordPress, YARA-X and zizmor. What earlier calls could have left in such a folder is
   moved out of every run's way once, as the node first starts with the tool on this list (and again
   once an update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in the
-  node's data, where no run looks. It is not deleted, as you may have kept something there (DuckDB's
+  node's data, where no run looks. Only one with no file in it, nothing but the folders every run
+  makes, is deleted. Any other is not, as you may have kept something there (DuckDB's
   persistent secrets, Quarto's publishing accounts, a credential plugin's sign-in under that home
   folder): take back only what you know you made, and delete the rest. Removing the profile deletes
   its part of it too. Jupyter's is deleted instead, and what will not be deleted is moved to

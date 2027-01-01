@@ -53,7 +53,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 
 - `permissions.network`: none. Local files by default. `--embed-resources`, remote images and `--citeproc` with remote CSL can fetch URLs named in the input; no host is granted for that.
 - `auth.flow: none`. Nothing to sign in to.
-- Profiles: `xdg_env`, `multi_profile: false`. One profile. Pandoc's data folder (templates, filters, `init.lua`) is the profile's `$XDG_DATA_HOME/pandoc` **only if that folder exists**. Otherwise pandoc falls back to the host's `~/.pandoc`, and its `init.lua` runs (verified during the audit). Until the hub creates an empty `$XDG_DATA_HOME/pandoc` for each profile, a host `~/.pandoc` reaches every call.
+- Profiles: `xdg_env`, `multi_profile: false`. One profile. Pandoc's data folder (templates, filters, `init.lua`) is the profile's `$XDG_DATA_HOME/pandoc` **only if that folder exists**. Otherwise pandoc falls back to the host's `~/.pandoc`, and its `init.lua` runs (verified during the audit). Until the hub creates an empty `$XDG_DATA_HOME/pandoc` for each profile, a host `~/.pandoc` reaches every call. The profile's folder is for this machine's own runs: a call from another machine or a sandbox gets empty folders of its own in place of it, gone with the run.
 
 ## Coder paths from another machine (`runtime.block_coder_paths`)
 

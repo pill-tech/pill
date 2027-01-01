@@ -181,7 +181,10 @@ use crate::integration::{check_env_override, env_name, is_dangerous_env, is_inte
 pub use pill_proto::integrations_exec::TELEMETRY_BASELINE;
 
 /// The variable Git reads its global config from, pointed into the
-/// profile's own folder on every run.
+/// profile's own folder on every run of this runner, which has no folder of
+/// a run's own. The node's runs, the ones a member's calls are, point it at
+/// a file made for each run alone
+/// ([`pill_proto::integrations_exec::GIT_CONFIG_GLOBAL`]).
 pub const GIT_CONFIG_GLOBAL: &str = "GIT_CONFIG_GLOBAL";
 /// The profile's folder that file is in.
 pub const GIT_CONFIG_DIR: &str = "config";

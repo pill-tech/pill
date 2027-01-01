@@ -50,7 +50,7 @@ None. The manifest declares no triggers, and no subcommand it allows opens an in
 
 ## Profiles
 
-Single profile. Provider plugins and CLI config come from the profile's XDG folders and the working directory.
+Single profile. Provider plugins and CLI config come from the profile's XDG folders and the working directory. That is this machine's own runs: a call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run.
 
 ## Advisories
 
