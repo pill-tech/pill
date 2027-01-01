@@ -793,6 +793,9 @@ fn secret(args: &Args) -> Result<ExitCode, String> {
 /// echoed), checked here, and sent to the hub as `secret.save` over its
 /// local socket. What it prints is the hub's answer: the name, version and
 /// safe metadata (a card's brand and last four), never the value.
+/// `--replace` writes over one kept under the name as Settings does: of the
+/// same kind, a login's notes and TOTP key and a card's billing details and
+/// notes stay where the payload leaves them out (`SecretSave::replace`).
 fn vault_import(args: &Args) -> Result<ExitCode, String> {
     let config = config(args)?;
     let name = args.words.get(1).ok_or("which name? `pill-hub vault-import <name> --kind card` (the secret is read from standard input)")?;

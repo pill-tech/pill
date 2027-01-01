@@ -482,7 +482,15 @@ pub struct SecretSave {
     /// `workspace` (the default) or `project:<id>`: who reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// Write over one kept under the name already.
+    /// Write over one kept under the name already. What the owner's client
+    /// is never shown of it stays, where the new one is of its kind and
+    /// leaves it out or blank: a `password`'s notes and TOTP key
+    /// (`totp_uri`), a `card`'s billing details and notes. Every other field,
+    /// one cleared included, is the new value's, and so is the whole of any
+    /// other kind, or of one written over another kind. Refused, with nothing
+    /// written, where what is kept cannot be read to tell. A synced login is
+    /// changed the same way, and is then owed to its manager. `pill-hub
+    /// vault-import --replace` is this.
     #[serde(default)]
     pub replace: bool,
     /// Settings' unlock, needed while a Vault password is on.
