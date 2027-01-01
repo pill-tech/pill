@@ -712,12 +712,16 @@ async fn a_held_answer_outlives_a_hub_restart(delivered: bool) {
     hub.stop();
     hub.start_again();
     let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &node_key, &[]).await;
+    let mut client = hub.client();
     // Every turn from here runs to its end at once; the steer, sent again,
-    // is answered as the node did it.
-    let mut seq = 2;
-    let mut told = 0;
+    // is answered as the node did it. They come in either order, and under
+    // load seconds apart, so nothing is skipped to wait for an ack, and a
+    // quiet moment is the end only once all that is due has come: the steer,
+    // the cut turn's carry-on and, handed back, the answer in a turn.
+    let due = usize::from(!delivered);
+    let (mut seq, mut turns, mut told) = (2, 0, 0);
     let mut answered = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + SOON;
     while std::time::Instant::now() < deadline {
         let frame = match tokio::time::timeout(Duration::from_secs(3), node.until("a frame", |frame| match frame {
             HubFrame::Steer(steer) if steer.thread == id => Some(frame.clone()),
@@ -727,7 +731,7 @@ async fn a_held_answer_outlives_a_hub_restart(delivered: bool) {
         .await
         {
             Ok(frame) => frame,
-            Err(_) if answered => break,
+            Err(_) if answered && turns > 0 && told >= due => break,
             Err(_) => continue,
         };
         match frame {
@@ -737,19 +741,23 @@ async fn a_held_answer_outlives_a_hub_restart(delivered: bool) {
                 answered = true;
             }
             HubFrame::StartTurn(turn) => {
+                turns += 1;
                 if serde_json::to_string(&turn.message).unwrap().contains("Cobalt") {
                     told += 1;
                 }
-                begun(&mut node, &id, &turn, seq).await;
+                node.applied(&turn.id).await;
+                node.send(&NodeFrame::Entry(mark_piece(&id, seq, started()))).await;
                 node.send(&NodeFrame::Entry(mark_piece(&id, seq + 1, ended(TurnOutcome::Completed)))).await;
-                node.until("the end, acknowledged", |frame| acked(frame, &id, seq + 1)).await;
                 seq += 2;
             }
             _ => {}
         }
     }
     assert!(answered, "the steer was sent again");
-    assert_eq!(told, usize::from(!delivered), "handed back: told once; delivered: never again");
+    assert!(turns > 0, "the cut turn was carried on");
+    assert_eq!(told, due, "handed back: told once; delivered: never again");
+    let waiting = queued_texts(&mut client, &thread);
+    assert!(!waiting.iter().any(|(_, text)| text.contains("Cobalt")), "nor left to be told later: {waiting:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
