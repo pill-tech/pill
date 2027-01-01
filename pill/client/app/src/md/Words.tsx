@@ -680,11 +680,15 @@ export function Words(props: {
   // A table's box and its table, watched: as the pane narrows or widens, or the table grows inside a box already at
   // the pane's width (a font arriving, a picture in a cell), whether it scrolls (and so takes the focus) changes. A
   // reply's code blocks too: a wrapped one is as tall as its pane is narrow, so whether it is cut changes (`fold`). A
-  // box, table or block a new paint replaced is let go.
+  // box, table or block a new paint replaced is let go. The watch is also how each box is first read, and read again
+  // after a paint (`watchSizes`): it tells of a box once it is laid out, and of one in a part of a long document the
+  // browser skips (`content-visibility`) only as that part nears the screen. Its width asked for here instead would have
+  // the browser style and lay out every such part as it is added, most of the time a long table took to draw.
   let sizes: ResizeObserver | undefined;
   const watched = new Set<Element>();
   const watchSizes = () => {
-    if (!root || typeof ResizeObserver !== "function") return;
+    if (gone || !root || (!watched.size && !root.querySelector(LAID))) return;
+    if (typeof ResizeObserver !== "function") return focusTables(root);
     sizes ??= new ResizeObserver((entries) => {
       if (gone || !root) return;
       const blocks = entries.filter((e) => e.target.matches(CODE_BLOCK));
@@ -694,6 +698,8 @@ export function Words(props: {
     const now = new Set<Element>(folds() ? root.querySelectorAll(CODE_BLOCK) : []);
     for (const box of root.querySelectorAll(".pz-tw")) {
       now.add(box);
+      // Watched afresh, so it is told of again though its size is the same: a paint takes off what it did not write.
+      if (watched.delete(box)) sizes.unobserve(box);
       const table = box.querySelector(":scope > table, :scope > [data-markdown=table]");
       if (table) now.add(table);
     }
@@ -850,12 +856,12 @@ export function Words(props: {
   const marks = () => {
     // Ids resolved after the paint are made chips then, and the cells holding them sized again: a table that overflows
     // once titles stand for ids takes its place in the tab order.
-    if (!gone && root) markEntities(root, () => (marks(), root && (markCells(root), focusTables(root))));
+    if (!gone && root) markEntities(root, () => (marks(), root && (markCells(root), watchSizes())));
     watchChips();
   };
   // Once laid out (the next frame, asked for once however many paints came before it): a wiki page's code blocks given
-  // their Copy again, whether each table scrolls (and so takes the focus), the tables watched as they resize, and
-  // `onPaint` told again. What the renderer drew is marked as it is drawn (`paint`): it patches its DOM there and then,
+  // their Copy again, the tables watched, which says whether each scrolls (and so takes the focus), and `onPaint` told
+  // again. What the renderer drew is marked as it is drawn (`paint`): it patches its DOM there and then,
   // and nothing adds to it before this frame (its fades only unwrap the words they wrapped), so the chips, links, cells
   // and lists are not looked for twice. Only for words with something to read once laid out: most of a thread's have no
   // code, no table and no `onPaint`, and a frame asked for each would be one more per turn as a fling draws them.
@@ -869,7 +875,6 @@ export function Words(props: {
     // A thread's reply only (`inReply`), read once it is on the page.
     if (!told.wiki && inReply(root)) markFigures(root);
     fold();
-    focusTables(root);
     watchSizes();
     told.onPaint?.(root);
   };
@@ -927,7 +932,7 @@ export function Words(props: {
   );
   // The app's own words among these (a chip's state, a code block's name and its button) are written as they are painted:
   // said again where they stand as the app changes its language.
-  const again = () => void (!gone && root && (resayFiles(root), resayChips(root), code(), fold(), focusTables(root)));
+  const again = () => void (!gone && root && (resayFiles(root), resayChips(root), code(), fold(), watchSizes()));
   createEffect(activeLocale, again, { defer: true });
   // As the text streams in, it is looked at again only while its first characters still change (`bodyLangs`).
   const langNow = bodyLangs();

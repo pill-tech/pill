@@ -24,6 +24,7 @@ const FILES = {
   archive: { name: "Backup.zip", mime: "application/zip", bytes: Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(9 * MiB, 0x5a)]) },
   table: { name: "One table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(6 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
   turns: { name: "Turning table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(1 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
+  wide: { name: "Wide table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id |${" region |".repeat(24)}\n|---|${"---|".repeat(24)}\n${linesOf(1 * MiB, (i) => `| ${i} |${` Region ${i % 9} |`.repeat(24)}`)}\n\nThe end.\n`) },
   list: { name: "One list.md", mime: "text/markdown", bytes: Buffer.from(`# Steps\n\n${linesOf(6 * MiB, (i) => `- step ${i}, done by the night run`)}\n\nThe end.\n`) },
   log: { name: "One log.md", mime: "text/markdown", bytes: Buffer.from(`# Log\n\n\`\`\`log\n${linesOf(6 * MiB, (i) => `02:00:00 check ${i} passed`)}\n\`\`\`\n\nThe end.\n`) },
   notes: { name: "Night log.md", mime: "text/markdown", bytes: Buffer.from(`# Night log\n\nThe first watch opens the gate.\n\n${nights(0)}\n\nThe middle watch counts the lamps.\n\n${nights(1)}\n\nThe last watch shuts the gate.\n`) },
@@ -162,6 +163,26 @@ test("a long table open as the page turns right to left, and back, is drawn agai
 });
 
 const MD = `${DLV} .dla-md`;
+
+test("a long table wider than its pane: a part off the screen is not measured as it is added, and is a tab stop once it is reached", async () => {
+  await open("relay");
+  await go({ kind: "deliverable", id: FILES.wide.id });
+  const tool = `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === "Preview")`;
+  await app.until(`!!${tool} || !!document.querySelector(${J(`${DLV} .dla-md-body`)})`, 30_000);
+  await app.run(`(${tool}?.click(), true)`);
+  await app.until(`(document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The end.")`, 60_000);
+  await sleep(500);
+  const BOXES = `[...document.querySelectorAll(${J(`${DLV} .dla-md-part .pz-tw`)})]`;
+  const SAID = `((b) => b && [b.getAttribute("tabindex"), b.getAttribute("role"), b.getAttribute("aria-label")])`;
+  const at = await app.run(`({ boxes: ${BOXES}.length, stops: ${BOXES}.filter((b) => b.tabIndex === 0).length, first: ${SAID}(${BOXES}[0]), last: ${SAID}(${BOXES}.at(-1)) })`);
+  console.log(`a wide table: ${J(at)}`);
+  assert.ok(at.boxes > 15, J(at));
+  assert.deepEqual(at.first, ["0", "region", "Scrollable table"], "the one on the screen");
+  assert.deepEqual(at.last, [null, null, null], "the last, far off the screen, is not laid out to be measured");
+  await app.until(`((m) => { m.scrollTop = m.scrollHeight; return ${BOXES}.at(-1).tabIndex === 0; })(document.querySelector(${J(MD)}))`, 20_000);
+  assert.deepEqual(await app.run(`${SAID}(${BOXES}.at(-1))`), ["0", "region", "Scrollable table"], "once it is reached");
+});
+
 /** What a long document says of its notes: its numbers, what it lists as not shown, and the picked passage's place in the page. */
 const NOTED = `(() => {
   const box = document.querySelector(${J(MD)}), v = box?.getBoundingClientRect();
