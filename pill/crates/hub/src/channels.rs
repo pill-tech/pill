@@ -453,10 +453,7 @@ impl Inner {
             Ok(audio) => audio,
             Err(err) => return format!("(a voice note that could not be read: {err})"),
         };
-        match WriteDown::write_down_for(&transcriber, client, &meta.name, &audio, is_owner).await {
-            Ok(words) => format!("(voice note) {words}"),
-            Err(why) => format!("(a voice note that could not be written down: {why})"),
-        }
+        voice_note_said(WriteDown::write_down_for(&transcriber, client, &meta.name, &audio, is_owner).await)
     }
 
     /// A message in: made into one for the record, its files fetched where
@@ -2494,6 +2491,16 @@ pub async fn request_location(host: &Host, channel: &str, to: &ChannelAddress) -
     host.request_location(channel, pill_plugin::protocol::LocationRequest { to: target, conversation: None }).await.map_err(|err| err.message)
 }
 
+/// What an agent is told of a voice note, by what came of writing it down:
+/// its words, that it has none (a cough, a pocket), or why there are none.
+fn voice_note_said(written: Result<String, String>) -> String {
+    match written {
+        Ok(words) if words.trim().is_empty() => "(a voice note in which no words were heard)".into(),
+        Ok(words) => format!("(voice note) {words}"),
+        Err(why) => format!("(a voice note that could not be written down: {why})"),
+    }
+}
+
 /// Whether a voice note goes through the hub's dictation: it is set up.
 pub fn uses_dictation(row: &pill_proto::Dictation) -> bool {
     row.transcription.configured()
@@ -2629,6 +2636,17 @@ pub fn transcriber(roles: &[pill_proto::Role], models: &[pill_proto::Model], acc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A voice note with no words in it says so, never a bare label the
+    /// agent could take for a message cut short.
+    #[test]
+    fn a_voice_note_with_no_words_says_so() {
+        for none in ["", " ", "\n\t "] {
+            assert_eq!(voice_note_said(Ok(none.into())), "(a voice note in which no words were heard)", "{none:?}");
+        }
+        assert_eq!(voice_note_said(Ok("Book the venue.".into())), "(voice note) Book the venue.");
+        assert_eq!(voice_note_said(Err("no answer".into())), "(a voice note that could not be written down: no answer)");
+    }
 
     /// A provider id read again with padding is the same command; a blank
     /// one is no id at all, so unrelated messages never collide on it.

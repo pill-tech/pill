@@ -99,6 +99,17 @@ pub fn rewarded(samples: u64, rate: u32) -> bool {
 pub const DOUBTED_SECS: u64 = 5;
 /// The mean score of a reading's tokens (each the log of how likely the model
 /// held it) under which the model was not sure of its words ([`unsure`]).
+///
+/// What reading such a recording again ([`doubted`]) saves and costs, measured
+/// on short clips (board `#102704`, `#102709`):
+/// - Saves: of 1,383 clips of noise, those given words fell from 255 to 36.
+/// - Costs: of 1,138 clips of real speech written down right, 17 came back
+///   empty, over half of them a short answer ("no", "yeah", "right"); of all
+///   1,715 such clips given any words, right or wrong, 112 did.
+///
+/// At -0.4 one more right clip is kept, and 12 more of noise are given words.
+/// A lost word shows as nothing heard, and is said again; an invented "Yeah."
+/// reads as an answer nobody gave. Measure both before changing this.
 pub const DOUBTED_UNDER: f64 = -0.3;
 /// The quiet put before what is read a second time, and after it, in
 /// milliseconds: a [`doubted`] recording, or each half of one [`halved`]. Amid
@@ -713,25 +724,39 @@ pub trait Engine {
 
 /// The words `engine` hears in a recording: none where it is [`doubted`] and
 /// read again amid quiet has none, and maybe those of its two halves, each
-/// amid quiet, where it is read [`again`] as those. `tell` is told how many
-/// samples are about to be read, once, before any is read again.
+/// amid quiet, where it is read [`again`] as those. One that could not be
+/// read again keeps the words it had, and is an error where it had none.
+/// `tell` is told how many samples are about to be read, once, before any is
+/// read again; where it cannot be, that is an error whatever was heard.
 fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<Words, String> {
     let heard = engine.transcribe(rate, samples)?;
+    let as_heard = |text: String| Words { text, dropped: 0 };
     if let Some(again) = again(samples, rate, &heard) {
         let (first, second) = samples.split_at(again.cut);
         let (first, second) = (amid_quiet(rate, first), amid_quiet(rate, second));
         tell(first.len() + second.len())?;
-        let halves = [engine.transcribe(rate, &first)?, engine.transcribe(rate, &second)?];
-        return Ok(again.words(rate, heard, halves));
+        return match engine.transcribe(rate, &first).and_then(|first| Ok([first, engine.transcribe(rate, &second)?])) {
+            Ok(halves) => Ok(again.words(rate, heard, halves)),
+            Err(why) if heard.text.trim().is_empty() => Err(why),
+            Err(why) => {
+                eprintln!("dictation-worker: a recording could not be read again in two halves, so its words are kept: {why}");
+                Ok(as_heard(heard.text))
+            }
+        };
     }
-    let as_heard = |text: String| Words { text, dropped: 0 };
     if heard.text.trim().is_empty() || !doubted(samples.len() as u64, rate, &heard.scores) {
         return Ok(as_heard(heard.text));
     }
     let amid = amid_quiet(rate, samples);
     tell(amid.len())?;
-    let any = !engine.transcribe(rate, &amid)?.text.trim().is_empty();
-    Ok(as_heard(if any { heard.text } else { String::new() }))
+    match engine.transcribe(rate, &amid) {
+        Ok(again) if again.text.trim().is_empty() => Ok(Words::default()),
+        Ok(_) => Ok(as_heard(heard.text)),
+        Err(why) => {
+            eprintln!("dictation-worker: a short recording could not be read again, so its words are kept: {why}");
+            Ok(as_heard(heard.text))
+        }
+    }
 }
 
 /// The C library's recognizer: made once, used for every recording.
@@ -1042,7 +1067,7 @@ mod tests {
 
     /// A stand-in engine that says what it is told to, in turn, and keeps
     /// what it was given.
-    struct Says(Vec<Heard>, Vec<Vec<f32>>);
+    struct Says(Vec<Result<Heard, String>>, Vec<Vec<f32>>);
 
     impl Engine for Says {
         fn init(&mut self, _: &Init) -> Result<(), String> {
@@ -1050,7 +1075,7 @@ mod tests {
         }
         fn transcribe(&mut self, _: u32, samples: &[f32]) -> Result<Heard, String> {
             self.1.push(samples.to_vec());
-            Ok(self.0.remove(0))
+            self.0.remove(0)
         }
     }
 
@@ -1074,7 +1099,7 @@ mod tests {
             (16_000, heard("", &[-3.0]), None, ""),
         ] {
             let twice = again.is_some();
-            let mut engine = Says(std::iter::once(first.clone()).chain(again).collect(), Vec::new());
+            let mut engine = Says(std::iter::once(first.clone()).chain(again).map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &vec![0.5; n], &mut |samples| { told.push(samples); Ok(()) }).unwrap();
             assert_eq!(got, Words { text: said.into(), dropped: 0 }, "{n}: {first:?}");
@@ -1087,6 +1112,24 @@ mod tests {
                 assert!(amid[..4_000].iter().chain(&amid[4_000 + n..]).all(|s| *s == 0.0) && amid[4_000..4_000 + n].iter().all(|s| *s == 0.5));
             }
         }
+    }
+
+    /// Where a doubted recording cannot be read again, the words it had are
+    /// answered, and the worker goes on to the next. A first reading that
+    /// fails still ends it.
+    #[test]
+    fn a_second_reading_that_fails_keeps_the_first_ones_words() {
+        let unsure = Heard { text: "Yes.".into(), scores: vec![-1.2], times: Vec::new() };
+        let sure = Heard { text: "Next.".into(), scores: vec![-0.1], times: Vec::new() };
+        let mut engine = Says(vec![Ok(unsure), Err("it broke".into()), Ok(sure), Err("it broke again".into())], Vec::new());
+        let input = [init_line(), recording_as(1, 16_000, &[0.5; 8]), recording_as(2, 16_000, &[0.5; 8]), recording_as(3, 16_000, &[0.5; 8])].concat();
+        let mut out = Vec::new();
+        assert_eq!(serve(&mut engine, &mut input.as_slice(), &mut out).unwrap_err(), "it broke again");
+        assert_eq!(engine.1.iter().map(Vec::len).collect::<Vec<_>>(), [8, 8_000 + 8 + 16_000, 8, 8]);
+        assert_eq!(
+            answers(&out),
+            [json!({ "ok": true }), json!({ "ok": true, "id": 1, "text": "Yes." }), json!({ "ok": true, "id": 2, "text": "Next." }), json!({ "ok": false, "error": "it broke again" })]
+        );
     }
 
     /// A recording with no words in it is read again in two halves, cut at the
@@ -1116,7 +1159,7 @@ mod tests {
             samples[..n / 4].fill(0.0);
             let quiet = n * 2 / 5;
             samples[quiet..quiet + 1_200].fill(0.1);
-            let mut engine = Says(said.clone(), Vec::new());
+            let mut engine = Says(said.iter().cloned().map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &samples, &mut |samples| { told.push(samples); Ok(()) }).unwrap();
             assert_eq!(got, Words { text: whole.into(), dropped }, "{n}: {said:?}");
@@ -1163,13 +1206,53 @@ mod tests {
             ("too long to", 43, vec![heard("All.", -0.1, every(0.5, 2))], "All.", 0),
         ] {
             let samples = vec![0.5; secs * rate as usize];
-            let mut engine = Says(said.clone(), Vec::new());
+            let mut engine = Says(said.iter().cloned().map(Ok).collect(), Vec::new());
             let mut told = Vec::new();
             let got = words(&mut engine, rate, &samples, &mut |samples| { told.push(samples); Ok(()) }).unwrap();
             assert_eq!(got, Words { text: whole.into(), dropped }, "{name}");
             assert_eq!(engine.1.len(), said.len(), "{name}");
             let again: usize = engine.1[1..].iter().map(Vec::len).sum();
             assert_eq!(told, if again > 0 { vec![again] } else { vec![] }, "{name}: told once of both halves");
+        }
+    }
+
+    /// Where either half cannot be read, a recording keeps the words it had;
+    /// one that had none has the error.
+    #[test]
+    fn a_half_that_fails_keeps_the_words_the_whole_had() {
+        let rate = 8_000;
+        let samples = vec![0.5; 20 * rate as usize];
+        // Words in the first 4 s alone, so the rest is read again.
+        let times: Vec<f64> = (1..=8).map(|i| f64::from(i) * 0.5).collect();
+        let some = Heard { text: "Kept.".into(), scores: vec![-0.1; times.len()], times };
+        let blank = |text: &str| Heard { text: text.into(), ..Heard::default() };
+        let half = Heard { text: "Half.".into(), scores: vec![-0.1; 19], times: (1..=19).map(|i| f64::from(i) * 0.5).collect() };
+        let broke = || Err::<Heard, _>("it broke".to_owned());
+        for (name, said, whole) in [
+            ("the first half", vec![Ok(some.clone()), broke()], Ok("Kept.")),
+            ("the second", vec![Ok(some), Ok(half.clone()), broke()], Ok("Kept.")),
+            ("the first, with no words before", vec![Ok(blank("")), broke()], Err("it broke")),
+            ("the second, with none before", vec![Ok(blank(" ")), Ok(half), broke()], Err("it broke")),
+        ] {
+            let times = said.len();
+            let mut engine = Says(said, Vec::new());
+            let mut told = 0;
+            let got = words(&mut engine, rate, &samples, &mut |_| { told += 1; Ok(()) });
+            assert_eq!(got, whole.map(|text| Words { text: text.into(), dropped: 0 }).map_err(str::to_owned), "{name}");
+            assert_eq!((engine.1.len(), told), (times, 1), "{name}");
+        }
+    }
+
+    /// Where the hub cannot be told that a recording is read again, there is
+    /// no one to answer: it is not read again, and that is the error.
+    #[test]
+    fn a_hub_that_cannot_be_told_ends_it_whatever_was_heard() {
+        let doubted = Heard { text: "Yes.".into(), scores: vec![-1.2], times: Vec::new() };
+        for (name, heard, n) in [("a short one", doubted, 8_000), ("halves", Heard::default(), 20 * 8_000)] {
+            let mut engine = Says(vec![Ok(heard)], Vec::new());
+            let got = words(&mut engine, 8_000, &vec![0.5; n], &mut |_| Err("the pipe is closed".into()));
+            assert_eq!(got, Err("the pipe is closed".into()), "{name}");
+            assert_eq!(engine.1.len(), 1, "{name}");
         }
     }
 
@@ -1294,7 +1377,7 @@ mod tests {
             }
             let said = vec![heard("", &[]), heard("One.", &[-0.1]), heard("Wow.", &[-0.9]), heard("Yeah.", &[-0.9]), heard("", &[]), heard("Two.", &[-0.1])];
             let mut out = Vec::new();
-            serve(&mut Says(said, Vec::new()), &mut input.as_slice(), &mut out).unwrap();
+            serve(&mut Says(said.into_iter().map(Ok).collect(), Vec::new()), &mut input.as_slice(), &mut out).unwrap();
             let mut expected = vec![
                 json!({ "ok": true }),
                 json!({ "ok": true, "id": 1, "again": n + 2 * 12_000 }),
