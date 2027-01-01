@@ -970,8 +970,10 @@ impl<'a> Scan<'a> {
     /// marks alone (`^&%$user:`), but for a mask (`***,user:`), or in a
     /// placeholder that closes nowhere before it (`${A-;user:`), or after a
     /// mark that joins or opens none (`4{'None=`, `x7!user:`), or in a bracket
-    /// and no name of a login's (`4('None=`). A field that code sets is a label
-    /// (`Password => patched.password = …`).
+    /// and no name of a login's (`4('None=`). A password's or a key's field
+    /// that code sets is a label (`Password => patched.password = …`); one of
+    /// another secret is not (`self.password = self.token = …`), as nothing
+    /// here would read what it is set to.
     fn runs_into(&self, value: &Value, cut: &Value) -> bool {
         let Some((from, to)) = self.last_word(value).filter(|&(from, to)| from >= value.from && to - from > 3) else { return false };
         let before = self.text[value.from..from].trim_end_matches([',', ';', '/', '|']);
@@ -986,7 +988,7 @@ impl<'a> Scan<'a> {
         let name = self.lower[from..to].trim_matches(['_', '-']);
         let names = USERS.contains(&name) || matches!(name, "host" | "hostname") || names_secret(name).is_some() || names_password(name).is_some();
         let field = joined.ends_with('.') && joined.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'_' | b'.')) && self.text[to..].starts_with(" = ");
-        let joined = joined.is_empty() || joined.ends_with([',', ';', '/', '|', '&', '+', '>', '*', '~']) || (names && joined.ends_with(['(', '['])) || field || joined.ends_with(|c: char| !c.is_ascii());
+        let joined = joined.is_empty() || joined.ends_with([',', ';', '/', '|', '&', '+', '>', '*', '~']) || (names && joined.ends_with(['(', '['])) || (field && names_password(name).is_some()) || joined.ends_with(|c: char| !c.is_ascii());
         written(&self.text[from..to]) && joined && !open && (masked || self.of(cut).contains(char::is_alphanumeric))
     }
 
@@ -1471,14 +1473,14 @@ fn closes_tag(text: &str) -> bool {
     END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| starts_tag(rest) || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
 }
 
-/// Whether `text` starts with an HTML tag of any name or a comment: `<td>`,
-/// `</tr>`, `<br/>`, `<!--`, and `<a` or `<h2` where the word ends before its
+/// Whether `text` starts with a tag of any name, XML's too, or a comment:
+/// `<td>`, `</tr>`, `<br/>`, `<o:p>`, `<Foo.Bar>`, `<!--`, and `<a` or `<h2` where the word ends before its
 /// attributes. Never with a `<` and letters alone (`<a!a0`, `<x7`): those may
 /// be a password's.
 fn starts_tag(text: &str) -> bool {
     let Some(inside) = text.strip_prefix('<') else { return false };
     let inside = inside.strip_prefix('/').unwrap_or(inside);
-    let name = &inside[..inside.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(inside.len())];
+    let name = &inside[..inside.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':' | '_' | '.')).unwrap_or(inside.len())];
     let rest = &inside[name.len()..];
     let plain = name.bytes().all(|b| b.is_ascii_alphabetic()) || matches!(name.as_bytes(), [b'h' | b'H', b'1'..=b'6']);
     text.starts_with("<!--") || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && (rest.starts_with('>') || rest.starts_with("/>") || (rest.is_empty() && plain)))

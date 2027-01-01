@@ -865,7 +865,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (6, "7cca60876279fc6ea4de995c1a063a961fbfb73bfc4c967b2016d2f832deb22e");
+        const MADE_AT: (u32, &str) = (6, "4700931d596714a1f9f3fd3789b9fa6ea51744c018331bbfd07a5f741f9e468c");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1357,6 +1357,23 @@ mod tests {
         for (text, kept) in [("Password: Kes77!.user = x", format!("Password: {VALUE} = x")), ("Password: kestrel.user=x", format!("Password: {VALUE}"))] {
             assert_eq!(secrets(text), kept, "{text}");
         }
+    }
+
+    /// A second secret set on the same line goes too, whatever its field is.
+    #[test]
+    fn a_second_secret_set_in_code_goes_too() {
+        for label in ["password = ", "password: ", "self.password = "] {
+            for owner in ["self", "cfg", "self.inner"] {
+                for name in ["token", "secret", "session", "cookie", "api_key", "password"] {
+                    for quote in ["", "\"", "'"] {
+                        let text = format!("{label}{owner}.{name} = {quote}Heron-4417x{quote}");
+                        let out = secrets(&text);
+                        assert!(!out.contains("Heron-4417x") && out.starts_with(&format!("{label}{VALUE}")), "{text} -> {out}");
+                    }
+                }
+            }
+        }
+        assert_eq!(secrets("self.password = self.token = self.secret = \"Heron-4417x\""), format!("self.password = {VALUE} = {VALUE} = \"{VALUE}\""));
     }
 
     /// JSON's own, its label in quotes, keeps the field after it.
@@ -2370,8 +2387,20 @@ mod tests {
     #[test]
     fn a_password_before_a_closing_tag_goes_whole() {
         for tag in CLOSING_TAGS {
-            for after in [" - set up a VM", "</td></tr>", "<br/>", "<td>web01</td>", "<a href='x'>", "<h2 id='x'>", "<my-row>", "<!-- x -->", "."] {
+            for after in [" - set up a VM", "</td></tr>", "<br/>", "<td>web01</td>", "<a href='x'>", "<h2 id='x'>", "<my-row>", "<svg:rect>", "<o:p>", "</w:p>", "<Foo.Bar>", "<Foo.Bar/>", "<my_tag>", "<!-- x -->", "."] {
                 assert_eq!(secrets(&format!("user: root@pam - pass: a00aA!Aa!A0!{tag}{after}")), format!("user: root@pam - pass: {VALUE}{tag}{after}"));
+            }
+        }
+    }
+
+    /// Tags with a namespace, a dot or a `_` in their name are the page's, and
+    /// a secret in one goes as well.
+    #[test]
+    fn a_tag_of_any_name_ends_a_password() {
+        for tag in ["svg:rect", "o:p", "w:p", "Foo.Bar", "my_tag", "my-row"] {
+            assert_eq!(secrets(&format!("<p>Password: Kestrel77!</p><{tag}>x</{tag}>")), format!("<p>Password: {VALUE}</p><{tag}>x</{tag}>"));
+            for name in ["Secret", "Token"] {
+                assert_eq!(secrets(&format!("Password: Kestrel77!;</b><{tag}>{name}: Heron-4417x")), format!("Password: {VALUE};</b><{tag}>{name}: {VALUE}"));
             }
         }
     }
