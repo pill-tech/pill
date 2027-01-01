@@ -764,18 +764,20 @@ fn every_act_on(s: &Setup, thread: &ThreadId, job: Option<&JobId>) -> Vec<Comman
     acts
 }
 
-/// A thread of `project` (or none) made by `by`, under it as a helper.
-fn helper_in(s: &mut Setup, by: &ThreadId, project: Option<&ProjectId>, title: &str) -> ThreadId {
-    let mut create = new_thread(project, title);
-    create.parent = Some(ThreadParent { thread: by.clone(), parent_as: ParentAs::Helper });
-    made(&s.w.ok(World::agent(by), Command::ThreadCreate(create)))
+/// A helper of `by`'s the member then moved into `project`: still under it.
+fn helper_in(s: &mut Setup, by: &ThreadId, project: &ProjectId, title: &str) -> ThreadId {
+    let helper = under(s, by, ParentAs::Helper, title);
+    s.w.ok(s.w.member(), Command::ThreadMove(ThreadMove { thread: helper.clone(), project: Some(project.clone()) }));
+    let row = row_of(&s.w, &helper);
+    assert_eq!((row.project.as_ref(), row.parent.map(|parent| parent.thread)), (Some(project), Some(by.clone())), "the premise: in the project, under it");
+    helper
 }
 
 /// `itm_01MADMVKYAJDDK1BCK49D2HGP7` N3: a run of the owner's own routine
 /// (tagged his, so it sees his assistant's helpers) and a helper of it act
 /// on no thread that works for his assistant either, which would hand what
 /// they wrote back into his assistant thread as its own report, around
-/// `assistant_a2a_send`: a helper of it, a helper's helper, one placed in a
+/// `assistant_a2a_send`: a helper of it, a helper's helper, one moved into a
 /// project, one it handed off to and one it started with no parent. Each
 /// act is refused, told to use `assistant_a2a_send`, the index offers none
 /// of them to ask, and each thread is as it was. Agent-to-agent still
@@ -790,7 +792,7 @@ fn the_owners_routine_run_acts_on_nothing_that_works_for_his_assistant() {
     let launch = s.w.project("Spring launch");
     let helper = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
     let deeper = under(&mut s, &helper, ParentAs::Helper, "Read the bill");
-    let placed = helper_in(&mut s, &mine, Some(&launch), "Check the posters");
+    let placed = helper_in(&mut s, &mine, &launch, "Check the posters");
     let handed = under(&mut s, &mine, ParentAs::Handoff, "Carry on");
     let started = child(&mut s, &mine, "Plan the week");
     let job: JobId = made(&s.w.ok(
@@ -857,7 +859,7 @@ fn the_owners_routine_run_still_reaches_its_own_line_and_work() {
     let runs_helper = under(&mut s, &run, ParentAs::Helper, "Look it up");
     let launch = s.w.project("Spring launch");
     let home = s.w.thread(None, "home plans");
-    let discussion: ThreadId = made(&s.w.ok(World::agent(&mine), Command::ThreadCreate(new_thread(Some(&launch), "The posters"))));
+    let discussion = discussion_from(&mut s, &mine, &launch);
     assert!(row_of(&s.w, &discussion).parent.is_none(), "the premise: a discussion of the project's, under nothing");
     let send = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None, draft: None });
     for (by, to) in [(&run, &runs_helper), (&runs_helper, &run), (&run, &home), (&run, &discussion)] {
@@ -904,7 +906,7 @@ fn an_assistants_helper_a_routine_holds_keeps_its_own_line_alone() {
 /// A workspace routine's run that is not tagged the owner's: his
 /// assistant's helper outside projects is held from it, and reads as not
 /// there, word for word as a ghost, before agent-to-agent is named. One it
-/// does see (placed in a project, or started with no parent) is refused as
+/// does see (moved into a project, or started with no parent) is refused as
 /// it is to a run of his own routine.
 #[test]
 fn a_run_held_from_his_assistants_helper_is_told_it_is_not_there() {
@@ -915,7 +917,7 @@ fn a_run_held_from_his_assistants_helper_is_told_it_is_not_there() {
     let run = routine_run(&mut s, &sweep, "Overnight sweep", None);
     let launch = s.w.project("Spring launch");
     let helper = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
-    let placed = helper_in(&mut s, &mine, Some(&launch), "Check the posters");
+    let placed = helper_in(&mut s, &mine, &launch, "Check the posters");
     let started = child(&mut s, &mine, "Plan the week");
     for (act, unknown) in every_act_on(&s, &helper, None).into_iter().zip(every_act_on(&s, &ghost, None)) {
         let none = s.w.refused(World::agent(&run), unknown);

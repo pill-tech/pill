@@ -369,9 +369,10 @@ fn a_worker_controls_no_siblings_wait() {
     let walls = walls(&mut w);
     let idler = w.thread(Some(&walls.launch), "Waits for nothing");
     let hidden = w.thread(Some(&walls.launch), "Plots the posters");
-    // Kept for those two: the sibling that asks does not see it.
-    let kept = resource(&mut w, "The plotter", 1, json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [hidden, walls.worker] } }));
-    w.ok(World::agent(&walls.worker), take(kept.as_str(), None));
+    let plotting = w.thread(Some(&walls.launch), "Plots the banners");
+    // Kept for those three: the sibling that asks does not see it.
+    let kept = resource(&mut w, "The plotter", 1, json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [plotting, hidden, walls.worker] } }));
+    assert_eq!(w.ok(World::agent(&plotting), take(kept.as_str(), None)).output, Output::Started, "the premise: the plotter is held");
     assert!(matches!(w.ok(World::agent(&hidden), take(kept.as_str(), None)).output, Output::Queued { .. }), "the premise: it waits for the plotter");
     let mut create = new_thread(Some(&walls.launch), "Checks the posters");
     create.parent = Some(ThreadParent { thread: walls.worker.clone(), parent_as: ParentAs::Helper });
