@@ -425,7 +425,8 @@ test("a picture whose replies wait with its deliverable counts only its own, and
   assert.match(s, /const replies = createMemo<QueuedReplies>\(\(\) => \{\s*const q = queuedReplies\(replyKey\(\)\);\s*const going = replying\(\);\s*let all = q;\s*if \(going\.size\) \{[^{}]*all = left;\s*\}\s*if \(all\.size === 0\) return all;\s*const here = new Set\(live\(\)\.map\(\(n\) => n\.id\)\);\s*(?:\/\/[^\n]*\s*)?const unnamed = \(id: string\) => !delegatedReplies\(\) && isOptimisticNote\(id\) && !gone\(\)\.has\(id\);\s*return new Map\(\[\.\.\.all\]\.filter\(\(\[id\]\) => here\.has\(id\) \|\| unnamed\(id\)\)\);\s*\}\);/);
   assert.ok(s.indexOf("const replies = createMemo") > s.indexOf("const live = createMemo"), "read after the notes it is scoped to");
   // The summary, the send's check and Notes' Ready to send all read the scoped list.
-  assert.match(s, /traySummary\(parts\(\)\.drafts\.length, pendingEdits\(\), editNoun\(\), replies\(\)\.size\)/);
+  assert.match(s, /traySummary\(parts\(\)\.drafts\.length, pendingEdits\(\), editNoun\(\), repliesGoing\(\)\)/);
+  assert.match(s, /const repliesGoing = \(\) => \{[^}]*return \[\.\.\.replies\(\)\.keys\(\)\]\.filter\(/);
   assert.match(s, /const more = !!text\.trim\(\) \|\| starting \|\| replies\(\)\.size > 0/);
   assert.match(s, /replies=\{replies\(\)\}/);
   // The tray says what waits and offers no Send (nor Start thread): the deliverable's own Send carries them.

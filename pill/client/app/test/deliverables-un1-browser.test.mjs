@@ -619,7 +619,8 @@ describe("#19158 UN-1: one Notes drawer and Send updates to thread, in Chrome", 
 // view that hands it a save state (`saveCheck`, with or without `settle`), and a hub that records every command. The
 // held edits go back with the answer (`return_edits`) only once every pinned file's save has landed.
 
-const ASK_ENTRY = `import { render } from "@solidjs/web";
+const ASK_ENTRY = `import { createSignal } from "solid-js";
+import { render } from "@solidjs/web";
 import { AskPin } from ${J(resolve(SRC, "asks/AskPin.tsx"))};
 import { clearReplies, queueReply, queuedReplies, renameQueuedReply, takeBatchReplies } from ${J(resolve(SRC, "deliverables/replyQueue.ts"))};
 
@@ -647,16 +648,19 @@ function mount(o: any) {
   document.body.append(el);
   const log = { carried: [] as any[] };
   let carry: any = null;
+  // sync: the ask's row told again at a new revision, all else on it the same. extra: the ask's own notes, moved.
+  const [row, setRow] = createSignal(rev);
+  const [extra, setExtra] = createSignal(o.extraNotes);
   const dispose = render(
     () => (
       <AskPin
         ask="ask_1"
         // Other files on the ask move its revision, as on the hub: those of the case before are never drawn first.
-        askRev={rev}
-        answerable
+        askRev={row()}
+        answerable={row() > 0}
         verdict
         part={o.part}
-        extraNotes={o.extraNotes}
+        extraNotes={extra()}
         composer={o.part ? (p: any) => <textarea class="t-changes" value={p.text} ref={(f: any) => p.area(f, true)} /> : undefined}
         onAnswer={(_e: MouseEvent, v: "yes" | "no") => void carry?.run(v).then((ok: boolean) => log.carried.push({ v, ok, at: performance.now() }))}
         onCarry={(c: any) => (carry = c)}
@@ -664,7 +668,7 @@ function mount(o: any) {
     ),
     el,
   );
-  return { el, log, dispose: () => (dispose(), el.remove()) };
+  return { el, log, sync: () => void setRow(++rev), extra: (n: number) => void setExtra(n), dispose: () => (dispose(), el.remove()) };
 }
 
 /** The replies a send could take now: none left on its way by an answer that stopped. */
@@ -964,6 +968,37 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     // Held edits kept back by a save that is not done are not going either.
     const unsaved = await answer({ ...o, files: { del_a: { why: "Unsaved changes", edits: HELD } } });
     assert.deepEqual([unsaved.carried.map((c) => c.ok), unsaved.calls], [["prompted"], []]);
+  });
+
+  // waves/active #63605 Minor: the reply that stays back is still counted, and every sync closed the prompt just opened.
+  test("the empty What changes? stays open as the ask's row syncs, and closes only as notes arrive where none were", async () => {
+    const open = () => page.run(`!!document.querySelector(".akp-answers .t-changes")`);
+    const settle = () => page.run(`new Promise((r) => setTimeout(r, 60))`);
+    const sync = async () => {
+      await page.run(`(__m.sync(), true)`);
+      await settle();
+    };
+    const o = { pins: [pin("del_a")], files: { del_a: { why: null } }, part: "part_1" };
+    const r = await answer({ ...o, replies: [["del_a", "dnt_d", "Waits"]], drafts: ["dnt_d"] });
+    assert.deepEqual(r.carried.map((c) => c.ok), ["prompted"]);
+    assert.equal(await open(), true);
+    for (let i = 0; i < 3; i++) {
+      await sync();
+      assert.equal(await open(), true, `open and empty after sync ${i + 1}`);
+    }
+
+    // None counted, the prompt opened at the press: a sync leaves it, and a note arriving takes over from it.
+    await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J(o)}), true)`);
+    await page.until(`!!document.querySelector(".akp-answers [data-req]")`);
+    await settle();
+    await page.run(`(document.querySelector(".akp-answers [data-req]").click(), true)`);
+    await page.until(`!!document.querySelector(".akp-answers .t-changes")`);
+    await sync();
+    assert.equal(await open(), true, "nothing arrived");
+    await page.run(`(__m.extra(1), true)`);
+    await settle();
+    assert.equal(await open(), false, "a note arrived: Send notes, one tap");
+    assert.deepEqual(await page.run(`[...document.querySelectorAll(".akp-answers .btn")].map((b) => b.textContent.trim())`), ["Send notes", "Approve"]);
   });
 
   test("a reply the send skips for its stand-in is never counted: Request changes asks what to change at the press", async () => {

@@ -998,7 +998,7 @@ describe("Step 4: contract, mounts, guards and minors (#10613)", () => {
     const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     // Instant auto-save (#43660): the tray counts edits only once a save failed.
     assert.match(src, /const pendingEdits = \(\) => trayEdits\(saveState\(\), save\(\)\?\.detail\?\.pendingEdits \?\? 0, failed\(\)\);/);
-    assert.match(src, /traySummary\(parts\(\)\.drafts\.length, pendingEdits\(\), editNoun\(\), replies\(\)\.size\)/);
+    assert.match(src, /traySummary\(parts\(\)\.drafts\.length, pendingEdits\(\), editNoun\(\), repliesGoing\(\)\)/);
     // No Steer field reads the selection any more (#38561): what the member says about a part is a note, anchored there.
     assert.doesNotMatch(src, /SteerBar|dlv-steer/);
     assert.doesNotMatch(src, /traySummary\([^)]*save\(\)\?\.detail\?\.pendingEdits/);

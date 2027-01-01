@@ -580,6 +580,25 @@ describe("Wave E2: notes change at once, ahead of a slow hub, in Chrome", { skip
     assert.equal(await page.run(`__all('.dlv-note[data-note="dnt_done"] .dlv-thread .dlv-reply').length`), 1, "read back: one reply, never two");
   });
 
+  // waves/active #63605 Minor: the tray said "1 note, 1 reply" for a Send that takes the note alone.
+  test("the tray counts the replies Send takes: one on the member's own draft is listed but not counted, until its note has gone", async () => {
+    await mount({ thread: T, notes: [SENT, note("dnt_d1", { body: "Tighten the intro" })], queued: [{ note: "dnt_d1", body: "Waits" }] });
+    await page.until(`!!__q(".dlv-tray-foot .is-primary")`);
+    assert.equal((await state()).tray, "1 note");
+    await press(".dlv-tray-foot .is-primary");
+    await page.until(`__m.log.answered === 1 && __text(".dlv-tray-summary") === "1 reply"`, 5000);
+    assert.deepEqual((await batches()).map((b) => [b.notes, b.replies]), [[["dnt_d1"], undefined]], "the one it said");
+    assert.deepEqual(await queued(), [["dnt_d1", "Waits"]], "never dropped");
+
+    // Beside one on a sent note: that one alone is counted, and goes.
+    await mount({ thread: T, notes: [SENT, note("dnt_d1", { body: "Tighten the intro" })], queued: [{ note: "dnt_d1", body: "Waits" }, { note: SENT.id, body: "Goes" }] });
+    await page.until(`!!__q(".dlv-tray-foot .is-primary")`);
+    assert.equal((await state()).tray, "1 note, 1 reply");
+    await press(".dlv-tray-foot .is-primary");
+    await page.until(`__m.log.answered === 1`, 5000);
+    assert.deepEqual((await batches()).map((b) => [b.notes, b.replies]), [[["dnt_d1"], [{ note: SENT.id, body: "Goes" }]]]);
+  });
+
   test("Send refused: every part taken back (drafts, reply, reopen, edits), said in the tray; Send again goes", async () => {
     await mount({ thread: T, slow: 400, refuse: ["deliverable.note_send_batch"], notes: [SENT, DONE, note("dnt_d1", { body: "Tighten the intro" })], queued: [{ note: "dnt_done", body: "Reopen it", reopen: true }] });
     await page.until(`!!__q(".dlv-tray-foot .is-primary")`);
@@ -881,7 +900,7 @@ describe("Wave E2: notes change at once, ahead of a slow hub, in Chrome", { skip
     await page.until(`__m.log.answered === 2 && !!__q(".dlv-tray-foot .dlv-refused")`, 5000);
     const draft = `.dlv-ready ${REAL}.is-draft`;
     await page.until(`!!__btn("Discard", ${J(draft)})`, 2000);
-    assert.match((await state()).tray, /1 reply/);
+    assert.equal((await state()).tray, "1 note", "its reply stays back, so it is not counted");
     assert.deepEqual((await queued()).map(([, w]) => w), ["On a note let go of"]);
 
     // The discard refused: the draft is back, and its reply with it.
@@ -890,7 +909,7 @@ describe("Wave E2: notes change at once, ahead of a slow hub, in Chrome", { skip
     assert.deepEqual(s.drafts, []);
     assert.equal(s.tray, null, "nothing counted while the discard is on its way");
     await page.until(`__m.log.answered === 3 && !!__q(${J(draft)})`, 5000);
-    assert.match((await state()).tray, /1 reply/, "back with its draft");
+    assert.equal((await state()).tray, "1 note", "the draft back");
     assert.deepEqual((await queued()).map(([, w]) => w), ["On a note let go of"]);
 
     await page.run(`(__m.hub.refuse.clear(), true)`);

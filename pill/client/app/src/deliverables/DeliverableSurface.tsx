@@ -1121,8 +1121,13 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const editNoun = () => editNounFor(officeKind() ?? "other");
   /** The composer's edit count and selection chip: none while the file's own notice speaks of a conflict (`#20494`). */
   const pendingEdits = () => trayEdits(saveState(), save()?.detail?.pendingEdits ?? 0, failed());
+  /** The replies Send takes: one on a note still a draft here stays until that note has gone (`repliesToSend`, `sendAllNow`). */
+  const repliesGoing = () => {
+    const drafts = new Set(parts().drafts.map((n) => n.id));
+    return [...replies().keys()].filter((note) => !drafts.has(note)).length;
+  };
   /** What waits, as tokens: the edits not yet returned first, then the drafts, replies and unsaved edits. */
-  const summary = () => updatesSummary(offeredEdits(), traySummary(parts().drafts.length, pendingEdits(), editNoun(), replies().size));
+  const summary = () => updatesSummary(offeredEdits(), traySummary(parts().drafts.length, pendingEdits(), editNoun(), repliesGoing()));
   // Ask again is offered again once the revision in view changes: its id, a memo, never a record read again.
   const revisionId = createMemo(() => props.revision?.id ?? "");
   createEffect(
