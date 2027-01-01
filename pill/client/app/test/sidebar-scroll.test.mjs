@@ -176,6 +176,115 @@ for (const [name, hook, sizeOf] of [
     assert.equal(fake.log.unsubs.length, 2, "let go with its owner");
   });
 }
+/**
+ * `followMoves` with no page, its effect's two steps run by hand: `draw(order, drawn)` is one flush, `drawn` what the
+ * rest of it does between them. Rows `a`, `b` and `c` in a pane scrolled to 640; `seen` says the rows brought into sight.
+ */
+async function follower(t) {
+  const { followMoves } = await load("views/followMoves", { "solid-js": "const createEffect = (...steps) => void (globalThis.__followSteps = steps);", "../shell/scrollWithin": "const scrollPane = (row) => row.pane, ensureFieldVisible = (row) => void row.seen.push(row.id);" });
+  class Row {
+    constructor(id) {
+      Object.assign(this, { id, pane, seen, top: 0 });
+    }
+    closest = () => this;
+    contains = (e) => e === this;
+    focus = () => void (document.activeElement = this);
+    getBoundingClientRect = () => ({ top: this.top, bottom: this.top + 30 });
+  }
+  const seen = [];
+  const pane = { scrollTop: 640, getBoundingClientRect: () => ({ top: 0, bottom: 400 }) };
+  const rowsOf = Object.fromEntries(["a", "b", "c"].map((id) => [id, new Row(id)]));
+  const frames = [];
+  const stands = { document: { activeElement: rowsOf.a }, HTMLElement: Row, requestAnimationFrame: (fn) => frames.push(fn) };
+  Object.assign(globalThis, stands);
+  t.after(() => [...Object.keys(stands), "__followSteps"].forEach((k) => delete globalThis[k]));
+  let order = ["a", "b", "c"];
+  const follow = followMoves(() => order, (id) => rowsOf[id]);
+  const [compute, apply] = globalThis.__followSteps;
+  return {
+    pane,
+    seen,
+    rows: rowsOf,
+    follow,
+    draw(next, drawn = () => {}) {
+      order = next;
+      const was = compute();
+      drawn();
+      apply(was);
+    },
+    frame: () => frames.splice(0).forEach((fn) => fn()),
+  };
+}
+
+test("a row that moves as another project's sidebar takes its place leaves that one's scroll alone, drawn in its new place before or not", async (t) => {
+  for (const drawnFirst of [false, true]) {
+    const f = await follower(t);
+    f.follow("a");
+    if (drawnFirst) f.draw(["b", "a", "c"]);
+    f.seen.length = 0;
+    // The other project's order, worked out while this one's rows are still drawn; its own place is put back meanwhile.
+    f.draw(["x", "y"], () => (f.pane.scrollTop = 0));
+    assert.equal(f.pane.scrollTop, 0, `the other project's column where it was put (drawn first: ${drawnFirst})`);
+    assert.deepEqual(f.seen, [], "and nothing brought into sight in it");
+    // Back: this project's column is put back where it was left, the row let go of.
+    f.draw(["a", "b", "c"], () => (f.pane.scrollTop = 300));
+    assert.equal(f.pane.scrollTop, 300, "and this one's own, back in it");
+  }
+});
+
+test("a move the hub refuses is followed back, its focus given back; not once the person is elsewhere, nor after its time", async (t) => {
+  const lose = (f) => () => {
+    f.pane.scrollTop = 0;
+    document.activeElement = null;
+  };
+  const moved = async () => {
+    const f = await follower(t);
+    const over = f.follow("a");
+    f.draw(["b", "a", "c"], lose(f));
+    assert.deepEqual([f.pane.scrollTop, document.activeElement, f.seen], [640, f.rows.a, ["a"]], "followed as it is drawn");
+    return { f, over };
+  };
+  const back = ["a", "b", "c"];
+  {
+    const { f, over } = await moved();
+    over();
+    f.frame();
+    f.draw(back, lose(f));
+    assert.deepEqual([f.pane.scrollTop, document.activeElement, f.seen], [640, f.rows.a, ["a", "a"]], "followed back, a frame after the answer");
+  }
+  {
+    const { f, over } = await moved();
+    document.activeElement = f.rows.c;
+    f.draw(back);
+    over();
+    assert.deepEqual([document.activeElement, f.seen], [f.rows.c, ["a"]], "the focus on another row: neither it nor the scroll taken");
+  }
+  {
+    const { f, over } = await moved();
+    f.rows.a.top = 900;
+    f.draw(back, lose(f));
+    over();
+    assert.deepEqual([f.pane.scrollTop, document.activeElement, f.seen], [640, f.rows.a, ["a"]], "scrolled away from: the focus kept, the scroll left");
+  }
+  {
+    const { f, over } = await moved();
+    over();
+    f.frame();
+    f.frame();
+    f.draw(back);
+    assert.deepEqual(f.seen, ["a"], "its move over: let go of");
+  }
+  {
+    // Pressed twice, the first refused: the second is followed all the same.
+    const { f, over } = await moved();
+    f.follow("a");
+    over();
+    f.frame();
+    f.frame();
+    f.draw(["b", "c", "a"], lose(f));
+    assert.deepEqual([f.pane.scrollTop, document.activeElement, f.seen], [640, f.rows.a, ["a", "a"]], "a later press keeps its own");
+  }
+});
 
 test("sameListSpec: the same list whatever the object, another list or none told apart", () => {
   const a = { kind: "thread", where: { project: "p1" }, order: [{ field: "rank" }] };
@@ -820,7 +929,8 @@ for (const [name, width, height, finger] of [
 // More pinned Views than a short window shows, in the sidebar and in All views: one put in order by Alt+Arrow or its menu
 // keeps the focus and stays in sight, past its pane's foot and back past its top. The pane alone scrolls, by no more than
 // it takes to show the row, and not at all for a step that stays in sight (#23868). All of it as the move is drawn, so the
-// same with the hub paused (as with the line down); and where the browser has no `moveBefore` (WebKit), too.
+// same with the hub paused (as with the line down); and where the browser has no `moveBefore` (WebKit), too. A move the
+// hub refuses is drawn back, and followed back the same way.
 const LISTS = {
   sidebar: { pane: "__s.col()", row: VIEW_ROWS, key: "data-view", ids: VIEW_IDS, screen: "none" },
   "All views": { pane: "document.querySelector('.vw-index .u-body')", row: ".vw-index .vw-group:first-child .vw-open[data-row]", key: "data-row", ids: "[...document.querySelectorAll('.vw-index .vw-group:first-child .vw-open[data-row]')].map((b) => b.dataset.row)", screen: "views" },
@@ -858,6 +968,13 @@ async function longList(app, name, { moveBefore = true } = {}) {
   };
   return { ...list, project, pinned, row, look, press };
 }
+
+/** Every move of a View from now on is refused by the hub: sent as seen at a revision its row is long past, and drawn ahead as any is. */
+const refuseMoves = (app) => app.run(`(() => {
+  const p = __pill.the(), send = p.send.bind(p);
+  p.send = (name, args, opts) => send(name, args, name === 'sidebar_page.update_meta' ? { ...opts, expect: [{ row: { kind: 'sidebar_page', id: args.page }, rev: 0 }] } : opts);
+  return true;
+})()`);
 
 /** The list's first View taken to its last place by Alt+Down, a step at a time, and back to the first by Alt+Up. */
 async function walk(app, l) {
@@ -927,47 +1044,102 @@ for (const moveBefore of [true, false]) {
   });
 }
 
-test("desktop (1280x480): with the hub paused, another project opened as a View moves opens at its own top, and the first comes back where it was", { timeout: 240_000 }, async (t) => {
-  const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
-  let paused = 0;
-  try {
-    const l = await longList(app, "sidebar");
-    const [a, b] = app.world.projects;
-    pinViews(app, b, 18, "Other view");
-    const theirs = pinnedOn(app, b);
-    const id = l.pinned.at(-1);
-    // The row at the column's foot, more of the column (its discussions) under it.
-    const left = await app.run(`(${l.row(id)}.focus({ preventScroll: true }), __s.scroll(Math.ceil(${l.row(id)}.getBoundingClientRect().bottom - __s.col().getBoundingClientRect().top - __s.col().clientTop - __s.col().clientHeight)))`);
-    assert.ok(left > 0 && (await l.look(id)).below <= 1, `scrolled to the row: ${left}`);
-    await sleep(200);
-    process.kill((paused = hubPid(app.hub)), "SIGSTOP");
-    // The key and the switch in one turn: the move is drawn, if at all, with the other project's rows.
-    await app.run(`(${l.row(id)}.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true })), __pill.go({ project: ${J(b)}, screen: { kind: "none" } }), true)`);
-    await app.until(`${VIEW_IDS}.join() === ${J(theirs.join())}`, 15_000);
-    assert.ok(await app.run("__s.col().scrollHeight - __s.col().clientHeight") > 100, "the other project's column scrolls too");
-    // Watched past the time its place is held for (`RESTORE_FOR_MS`).
-    await app.run(`__s.watch(${J(VIEW_ROWS)})`);
-    await sleep(1_500);
-    assert.deepEqual((await app.run("__s.done()")).tops.filter((x) => x > 1), [], "the other project's column at its top");
-    // Back, the move still unanswered: the first project's own order, with the row in its new place.
-    await app.run(`__pill.go({ project: ${J(a)}, screen: { kind: "none" } })`);
-    await app.until(`${VIEW_IDS}.at(-2) === ${J(id)}`, 15_000);
-    await sleep(300);
-    const now = await l.look(id);
-    assert.ok(Math.abs(now.scroll - left) <= 1 && now.above <= 1 && now.below <= 1, `back where it was left, at ${left}: ${J(now)}`);
-  } finally {
-    if (paused) process.kill(paused, "SIGCONT");
-    await app.close();
-  }
-});
+for (const moveBefore of [true, false]) {
+  test(`desktop (1280x480)${moveBefore ? "" : ", no moveBefore"}: a View whose moves the hub refuses goes back in sight with the focus; with the person on another row by then, neither their focus nor the scroll follows it`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+    let paused = 0;
+    try {
+      const l = await longList(app, "sidebar", { moveBefore });
+      const [id] = l.pinned;
+      await refuseMoves(app);
+      // To the last place, drawn ahead of a hub that says nothing yet; `then`, and the hub refuses every step.
+      const refused = async (then = async () => {}) => {
+        await app.run(`(${l.pane}.scrollTop = 0, ${l.row(id)}.focus({ preventScroll: true }), true)`);
+        process.kill((paused = hubPid(app.hub)), "SIGSTOP");
+        for (let at = 1; at < l.pinned.length; at++) {
+          await l.press("ArrowDown");
+          await app.until(`${l.ids}[${at}] === ${J(id)}`, 15_000);
+        }
+        await app.run("__s.frame()");
+        const was = await l.look(id);
+        assert.ok(was.focused && was.scroll > 0 && was.below <= 1, `at the foot, in sight: ${J(was)}`);
+        await then();
+        process.kill(paused, "SIGCONT");
+        paused = 0;
+        await app.until(`${l.ids}.join() === ${J(l.pinned.join())}`, 30_000);
+        await hubHas(app, l.project, l.pinned, "the hub took none of it");
+        await sleep(300);
+        return { was, now: await l.look(id) };
+      };
+      for (const go of ["first", "again"]) {
+        const { was, now } = await refused();
+        assert.ok(now.focused, `${go}: the focus kept, ${J({ was, now })}`);
+        assert.ok(Math.abs(now.above) <= 1 && now.outer === 0, `${go}: back at the pane's top, by no more than it takes, ${J({ was, now })}`);
+      }
+      const other = l.pinned.at(-1);
+      const { was, now } = await refused(() => app.run(`(${l.row(other)}.focus({ preventScroll: true }), true)`));
+      assert.equal(await app.run(`document.activeElement === ${l.row(other)}`), true, "the focus where the person put it");
+      // The browser may keep the rows read where they were as the one above them comes back: a row's height, no more.
+      assert.ok(Math.abs(now.scroll - was.scroll) <= now.height + 1 && now.above > now.height, `the pane where it was: ${J({ was, now })}`);
+    } finally {
+      if (paused) process.kill(paused, "SIGCONT");
+      await app.close();
+    }
+  });
+}
 
-test("desktop (1280x480), All views: a View sent to the top by its menu, the hub paused, is brought just into sight with the focus on its menu's button", { timeout: 240_000 }, async (t) => {
+for (const drawn of [false, true]) {
+  test(`desktop (1280x480): with the hub paused, another project opened as a View moves${drawn ? ", drawn in its new place by then," : ""} opens at its own top, and the first comes back where it was`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+    let paused = 0;
+    try {
+      const l = await longList(app, "sidebar");
+      const [a, b] = app.world.projects;
+      pinViews(app, b, 18, "Other view");
+      const theirs = pinnedOn(app, b);
+      const id = l.pinned.at(-1);
+      // The row at the column's foot, more of the column (its discussions) under it.
+      const left = await app.run(`(${l.row(id)}.focus({ preventScroll: true }), __s.scroll(Math.ceil(${l.row(id)}.getBoundingClientRect().bottom - __s.col().getBoundingClientRect().top - __s.col().clientTop - __s.col().clientHeight)))`);
+      assert.ok(left > 0 && (await l.look(id)).below <= 1, `scrolled to the row: ${left}`);
+      await sleep(200);
+      process.kill((paused = hubPid(app.hub)), "SIGSTOP");
+      const key = `${l.row(id)}.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))`;
+      const go = `__pill.go({ project: ${J(b)}, screen: { kind: "none" } })`;
+      if (drawn) {
+        await app.run(`(${key}, true)`);
+        await app.until(`${VIEW_IDS}.at(-2) === ${J(id)}`, 15_000);
+        await app.run(`(${go}, true)`);
+      } else {
+        // The key and the switch in one turn: the move is drawn, if at all, with the other project's rows.
+        await app.run(`(${key}, ${go}, true)`);
+      }
+      await app.until(`${VIEW_IDS}.join() === ${J(theirs.join())}`, 15_000);
+      assert.ok(await app.run("__s.col().scrollHeight - __s.col().clientHeight") > 100, "the other project's column scrolls too");
+      // Watched past the time its place is held for (`RESTORE_FOR_MS`).
+      await app.run(`__s.watch(${J(VIEW_ROWS)})`);
+      await sleep(1_500);
+      assert.deepEqual((await app.run("__s.done()")).tops.filter((x) => x > 1), [], "the other project's column at its top");
+      // Back, the move still unanswered: the first project's own order, with the row in its new place.
+      await app.run(`__pill.go({ project: ${J(a)}, screen: { kind: "none" } })`);
+      await app.until(`${VIEW_IDS}.at(-2) === ${J(id)}`, 15_000);
+      await sleep(300);
+      const now = await l.look(id);
+      assert.ok(Math.abs(now.scroll - left) <= 1 && now.above <= 1 && now.below <= 1, `back where it was left, at ${left}: ${J(now)}`);
+    } finally {
+      if (paused) process.kill(paused, "SIGCONT");
+      await app.close();
+    }
+  });
+}
+
+test("desktop (1280x480), All views: a View sent to the top by its menu, the hub paused, is brought just into sight with the focus on its menu's button, and so again as the hub refuses it", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
   let paused = 0;
   try {
     const l = await longList(app, "All views");
     const id = l.pinned.at(-1);
     const button = `${l.row(id)}.closest('li').querySelector('.vw-le [aria-haspopup]')`;
+    await refuseMoves(app);
     process.kill((paused = hubPid(app.hub)), "SIGSTOP");
     await app.run(`(${l.pane}.scrollTop = ${l.pane}.scrollHeight, ${button}.focus({ preventScroll: true }), ${button}.click(), true)`);
     const item = `[...document.querySelectorAll('[role=menu] [role=menuitem]')].find((b) => b.textContent.trim() === 'Move to top')`;
@@ -978,6 +1150,14 @@ test("desktop (1280x480), All views: a View sent to the top by its menu, the hub
     const now = await l.look(id);
     assert.ok(Math.abs(now.above) <= 1 && now.outer === 0, `at the pane's top, by no more than it takes: ${J(now)}`);
     assert.equal(await app.run(`document.activeElement === ${button}`), true, "the focus on its menu's button");
+    // Refused, it goes back to the last place, and is followed there.
+    process.kill(paused, "SIGCONT");
+    paused = 0;
+    await app.until(`${l.ids}.at(-1) === ${J(id)}`, 30_000);
+    await sleep(300);
+    const back = await l.look(id);
+    assert.ok(Math.abs(back.below) <= 1 && back.outer === 0, `back at the pane's foot, by no more than it takes: ${J(back)}`);
+    assert.equal(await app.run(`document.activeElement === ${button}`), true, "the focus still on its menu's button");
   } finally {
     if (paused) process.kill(paused, "SIGCONT");
     await app.close();

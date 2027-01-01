@@ -58,12 +58,11 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
     if (!step) return;
     const over = byKey ? follow(v.id) : null;
     const done = await reorderView(step);
-    if (!done.ok) return over?.(), void toast(done.why);
+    over?.();
+    if (!done.ok) return void toast(done.why);
     // Another project's sidebar by now: its order says nothing of this row.
     const at = order().indexOf(v.id);
     if (at >= 0) announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
-    // A move not drawn ahead of the hub is drawn just after its answer.
-    if (over) requestAnimationFrame(over);
   };
 
   const onKey = (e: KeyboardEvent, v: ViewRow) => {

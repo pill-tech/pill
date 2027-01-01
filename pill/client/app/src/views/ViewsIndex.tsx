@@ -121,10 +121,10 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
     if (!step) return;
     const over = follow(v.id);
     const done = await reorderView(step);
-    if (!done.ok) return over(), void toast(done.why);
+    over();
+    if (!done.ok) return void toast(done.why);
     const at = order().indexOf(v.id);
     if (at >= 0) announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
-    requestAnimationFrame(over);
   };
   const onKey = (e: KeyboardEvent, v: ViewRow) => {
     if (!e.altKey || v.status !== "pinned" || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
