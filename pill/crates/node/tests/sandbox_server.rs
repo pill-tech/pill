@@ -854,6 +854,100 @@ fn codex_settings(install: &str) -> Settings {
     Settings { id: "settings-codex".into(), address: Some("https://hub.example.test".into()), harnesses: vec![table], ..Settings::default() }
 }
 
+/// The version a hello or a `carries` gives `harness`, where it says it is
+/// installed.
+fn version_of(carries: &pill_proto::wire::Carries, harness: &str) -> Option<Option<String>> {
+    carries.harnesses.iter().find(|state| state.name == harness && state.installed).map(|state| state.version.clone())
+}
+
+/// The hub's first thread waits on the hello, so no harness is run for it: an
+/// installed Codex is named with no version, and what it says itself follows
+/// once its settings are here. A hub that comes back is told the version last
+/// heard at once, and a newer one after its welcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_hello_runs_no_harness_and_the_versions_follow() {
+    let scratch = Scratch::new("sandbox-hello-carries");
+    let codex = scratch.dir.join("home/.local/bin/codex");
+    let calls = scratch.dir.join("calls");
+    let called = || std::fs::read_to_string(&calls).unwrap_or_default();
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    // Slow to answer: a hello that waited for it would say its version.
+    let codex_says = |version: &str| common::write_executable(&codex, format!("#!/bin/sh\necho {version} >> '{}'\nsleep 1\necho codex-cli {version}\n", calls.display()));
+    codex_says("1.2.3");
+    let env = [("CODEX_EXECUTABLE", codex.to_str().unwrap()), ("PILL_SYSTEM_HARNESSES_DIR", "/nonexistent"), ("ZERON_NO_LOGIN_SHELL", "1")];
+    let sandbox = Sandbox::start(&scratch, &env).await;
+
+    let mut hub = dial(sandbox.port, Auth::Bearer(SECRET)).await.unwrap();
+    let hello = hub.hello().await;
+    assert_eq!(called(), "", "no harness is run before the hello");
+    assert_eq!(version_of(&hello.carries, "codex"), Some(None), "{:?}", hello.carries);
+
+    hub.welcome(Vec::new());
+    hub.send(&HubFrame::Settings(codex_settings("exit 1")));
+    let said = |frame: &NodeFrame| if let NodeFrame::Carries(carries) = frame { version_of(carries, "codex").flatten() } else { None };
+    assert_eq!(hub.wait_for("Codex's version", said).await, "1.2.3");
+    drop(hub);
+
+    // Replaced while no hub was there, then a hub comes back.
+    codex_says("1.2.40");
+    let before = called();
+    let mut hub = dial(sandbox.port, Auth::Bearer(SECRET)).await.unwrap();
+    let hello = hub.hello().await;
+    assert_eq!(called(), before, "nor before a later hello");
+    assert_eq!(version_of(&hello.carries, "codex"), Some(Some("1.2.3".into())), "as last heard: {:?}", hello.carries);
+    hub.welcome(Vec::new());
+    assert_eq!(hub.wait_for("Codex's new version", said).await, "1.2.40");
+}
+
+/// From the moment its port is open, a hub's dial is held rather than
+/// refused: the first one that connects, long before the engine is up, is
+/// the one that is greeted. The start is then said in one line, and it looked
+/// for no VM of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_that_dials_while_the_node_starts_is_held_then_greeted() {
+    let scratch = Scratch::new("sandbox-early-dial");
+    let sandbox = Sandbox::spawn(&scratch, &[], &[("PILL_SANDBOX_SECRET", SECRET)]);
+    let deadline = Instant::now() + SOON;
+    let mut hub = loop {
+        match dial(sandbox.port, Auth::Bearer(SECRET)).await {
+            Ok(hub) => break hub,
+            // Only while nothing listens yet.
+            Err(tokio_tungstenite::tungstenite::Error::Io(err)) if err.kind() == std::io::ErrorKind::ConnectionRefused && Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(2)).await,
+            Err(err) => panic!("a dial the node took came to nothing: {err}"),
+        }
+    };
+    let hello = hub.hello().await;
+    let vm = hello.microvm.expect("a node says how its VM stands");
+    assert!(!vm.available, "{vm:?}");
+    assert_eq!(vm.reason.as_deref(), Some("the node has not looked yet"), "a sandbox is not probed for a VM");
+    hub.welcome(Vec::new());
+    hub.wait_for("a heartbeat", |frame| matches!(frame, NodeFrame::Heartbeat(_)).then_some(())).await;
+
+    let log = sandbox.log();
+    assert!(!log.contains("the Isolated VM"), "{log}");
+    let started: Vec<&str> = log.lines().filter(|line| line.contains("sandbox server: started")).collect();
+    assert_eq!(started.len(), 1, "{log}");
+    for field in ["store_ms", "engine_ms", "proxy_ms", "serve_ready_ms", "hello_ms", "total_ms"] {
+        assert!(started[0].contains(field), "{field}: {}", started[0]);
+    }
+    eprintln!("{}", started[0]);
+}
+
+/// Once its ready file is there, the very first dial is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_dial_after_the_ready_file_is_taken() {
+    let scratch = Scratch::new("sandbox-ready-dial");
+    let ready = scratch.dir.join("ready");
+    let sandbox = Sandbox::spawn(&scratch, &[], &[("PILL_SANDBOX_SECRET", SECRET), ("PILL_SANDBOX_READY_FILE", ready.to_str().unwrap())]);
+    let deadline = Instant::now() + SOON;
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "no ready file in time");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let mut hub = dial(sandbox.port, Auth::Bearer(SECRET)).await.expect("the first dial is taken");
+    hub.hello().await;
+}
+
 /// On a sandbox server, a turn of a harness it does not have yet installs
 /// it first, by the install its settings name, and says so in its thread;
 /// the hub hears what it carries now, and the turn begins. The next turn

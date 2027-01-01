@@ -10,6 +10,9 @@
 //!   (`Authorization: Bearer <secret>` or `X-Pill-Sandbox-Secret`), checked
 //!   in constant time before any upgrade. The session on it is the one
 //!   `link` keeps with a dialled hub ([`crate::link::serve_ws`]).
+//!   It listens before the rest of the start ([`Options::listen_early`]), so
+//!   no dial is refused: a hub that comes sooner than the node is ready has
+//!   its `/ws` held, before the upgrade is answered, until it is.
 //! - **One session at a time.** A hub that connects again (after a drop, a
 //!   restart, a half-open line) replaces the session that stands: that one
 //!   is closed, the new one welcomed, and no running turn is touched. The
@@ -28,8 +31,9 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
@@ -113,6 +117,101 @@ pub struct Options {
     pub secret: Secret,
     /// Written (the address listened on) once the server listens.
     pub ready_file: Option<std::path::PathBuf>,
+    /// The port, where it was free at once ([`Options::listen_early`]).
+    pub early: Option<std::net::TcpListener>,
+}
+
+impl Options {
+    /// Listens now, before the node's store is opened or its runtime is
+    /// made: a dial from here on waits in the kernel's queue until the
+    /// server takes it, where it would have been refused and tried again
+    /// only after the hub's backoff. A port that is not free is left to
+    /// [`Server::bind`], which waits for it and says so.
+    pub fn listen_early(&mut self) {
+        self.early = std::net::TcpListener::bind(self.listen).ok();
+    }
+}
+
+/// A step of a sandbox server's start that is timed ([`BootTimes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootStep {
+    /// The node's store opened.
+    Store,
+    /// The engine started.
+    Engine,
+    /// Antigravity's loopback proxy started (beside the engine).
+    Proxy,
+}
+
+/// How long this sandbox server's start took, step by step: said once, in
+/// one line, as its first hello goes out ([`BootTimes::hello_sent`]).
+#[derive(Debug)]
+pub struct BootTimes {
+    began: Instant,
+    store: AtomicU64,
+    engine: AtomicU64,
+    proxy: AtomicU64,
+    /// From the start to a hub's session being taken.
+    serve_ready: AtomicU64,
+    said: AtomicBool,
+}
+
+static BOOT: OnceLock<BootTimes> = OnceLock::new();
+
+fn millis(took: Duration) -> u64 {
+    u64::try_from(took.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl BootTimes {
+    fn new() -> Self {
+        Self { began: Instant::now(), store: AtomicU64::new(0), engine: AtomicU64::new(0), proxy: AtomicU64::new(0), serve_ready: AtomicU64::new(0), said: AtomicBool::new(false) }
+    }
+
+    /// The start begins: its clock runs from here.
+    pub fn begin() {
+        let _ = BOOT.set(Self::new());
+    }
+
+    /// This process's, where it is a sandbox server.
+    pub fn of_this_start() -> Option<&'static Self> {
+        BOOT.get()
+    }
+
+    /// `step` took `took`.
+    pub fn took(&self, step: BootStep, took: Duration) {
+        let slot = match step {
+            BootStep::Store => &self.store,
+            BootStep::Engine => &self.engine,
+            BootStep::Proxy => &self.proxy,
+        };
+        slot.store(millis(took), Ordering::Release);
+    }
+
+    /// The node is the server's: a hub's session is taken from here on.
+    fn serve_ready(&self) {
+        self.serve_ready.store(millis(self.began.elapsed()), Ordering::Release);
+    }
+
+    /// A hello went out, `took` after its session began: the first says the
+    /// whole start in one line. `store_ms`, `engine_ms`, `proxy_ms` and
+    /// `hello_ms` are each step's own; `serve_ready_ms` and `total_ms` run
+    /// from the start. True where it said so.
+    pub fn hello_sent(&self, took: Duration) -> bool {
+        if self.said.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let read = |slot: &AtomicU64| slot.load(Ordering::Acquire);
+        tracing::info!(
+            store_ms = read(&self.store),
+            engine_ms = read(&self.engine),
+            proxy_ms = read(&self.proxy),
+            serve_ready_ms = read(&self.serve_ready),
+            hello_ms = millis(took),
+            total_ms = millis(self.began.elapsed()),
+            "sandbox server: started"
+        );
+        true
+    }
 }
 
 /// Where the secret was said to be.
@@ -170,7 +269,7 @@ pub unsafe fn options_from_args(args: impl IntoIterator<Item = String>) -> anyho
     unsafe { forget_secret() };
     let (listen, _) = parsed?;
     let secret = secret.expect("read when the arguments were")?;
-    Ok(Options { listen, secret, ready_file })
+    Ok(Options { listen, secret, ready_file, early: None })
 }
 
 /// Take the sandbox secret's variables out of this process, so nothing it
@@ -235,9 +334,17 @@ pub struct Server {
 impl Server {
     /// Listens on the address asked. A port another socket holds is tried
     /// again for [`BIND_RETRY`], saying so, before the start fails; once it
-    /// listens, its ready file (if one was named) says where.
+    /// listens, its ready file (if one was named) says where. A port taken
+    /// early ([`Options::listen_early`]) is used as it is, with the dials
+    /// already waiting on it.
     pub async fn bind(options: Options) -> anyhow::Result<Self> {
-        let listener = bind_retrying(options.listen, BIND_RETRY).await?;
+        let listener = match options.early {
+            Some(early) => {
+                early.set_nonblocking(true)?;
+                tokio::net::TcpListener::from_std(early)?
+            }
+            None => bind_retrying(options.listen, BIND_RETRY).await?,
+        };
         if !options.listen.ip().is_loopback() {
             tracing::warn!(listen = %options.listen, "sandbox server: listening beyond loopback; only the sandbox's secret guards it");
         }
@@ -266,8 +373,16 @@ impl Server {
         Ok(stream)
     }
 
-    /// Take connections for as long as the node runs.
-    pub async fn serve(self, node: Arc<Node>) {
+    /// Starts taking connections, before there is a node to give them: see
+    /// [`Serving`].
+    pub fn start(self) -> Serving {
+        let (give, node) = watch::channel(None);
+        Serving { task: tokio::spawn(self.serve(node)), give }
+    }
+
+    /// Take connections for as long as the node runs. `node` is none until
+    /// it is ready: what needs it waits ([`node_once_ready`]).
+    async fn serve(self, node: watch::Receiver<Option<Arc<Node>>>) {
         if let Ok(addr) = self.listener.local_addr() {
             tracing::info!(listen = %addr, "sandbox server: waiting for its hub");
         }
@@ -285,7 +400,7 @@ impl Server {
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |request| {
                     let (node, secret, sessions) = (node.clone(), secret.clone(), sessions.clone());
-                    async move { Ok::<_, Infallible>(answer(request, &node, &secret, &sessions)) }
+                    async move { Ok::<_, Infallible>(answer(request, node, &secret, &sessions).await) }
                 });
                 let connection = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).with_upgrades();
                 if let Err(err) = connection.await {
@@ -294,6 +409,38 @@ impl Server {
             });
         }
     }
+}
+
+/// A server taking connections while the node still starts. `/healthz`, a
+/// wrong secret and a request that is no upgrade are answered at once; a
+/// hub's `/ws` is held until [`Serving::ready`] gives the node.
+pub struct Serving {
+    task: tokio::task::JoinHandle<()>,
+    give: watch::Sender<Option<Arc<Node>>>,
+}
+
+impl Serving {
+    /// The node is ready: hubs held are let in, and any that comes from here
+    /// on. The task that serves them, which runs as long as the node does.
+    pub fn ready(self, node: Arc<Node>) -> tokio::task::JoinHandle<()> {
+        if let Some(boot) = BootTimes::of_this_start() {
+            boot.serve_ready();
+        }
+        self.give.send_replace(Some(node));
+        self.task
+    }
+}
+
+/// What the hello says this sandbox confines, found beside the start: it is
+/// kept for the process, so the hub's wait for the hello holds none of it.
+pub fn warm_hello(shared: &crate::node::Shared) {
+    let data = shared.config.data.clone();
+    tokio::task::spawn_blocking(move || crate::integrations::confinement(&data));
+}
+
+/// The node, waited for while it starts. None: the start was given up.
+async fn node_once_ready(mut node: watch::Receiver<Option<Arc<Node>>>) -> Option<Arc<Node>> {
+    node.wait_for(Option::is_some).await.ok()?.clone()
 }
 
 /// Caps what the kernel takes from the node before it is sent
@@ -364,7 +511,7 @@ fn presented(request: &Request<Incoming>) -> Option<&[u8]> {
     scheme.eq_ignore_ascii_case(b"bearer ").then(|| value[7..].trim_ascii())
 }
 
-fn answer(request: Request<Incoming>, node: &Arc<Node>, secret: &Secret, sessions: &Arc<Sessions>) -> Response<Body> {
+async fn answer(request: Request<Incoming>, node: watch::Receiver<Option<Arc<Node>>>, secret: &Secret, sessions: &Arc<Sessions>) -> Response<Body> {
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     match (&method, path.as_str()) {
         (&hyper::Method::GET, "/healthz") => {
@@ -378,15 +525,18 @@ fn answer(request: Request<Incoming>, node: &Arc<Node>, secret: &Secret, session
                 response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
                 return response;
             }
-            upgrade(request, node, sessions)
+            upgrade(request, node, sessions).await
         }
         (_, "/healthz" | "/ws") => error(StatusCode::METHOD_NOT_ALLOWED, "only GET"),
         _ => error(StatusCode::NOT_FOUND, "not found"),
     }
 }
 
-/// Accept the hub's WebSocket and give it the session.
-fn upgrade(mut request: Request<Incoming>, node: &Arc<Node>, sessions: &Arc<Sessions>) -> Response<Body> {
+/// Accept the hub's WebSocket, once there is a node to give it, and give it
+/// the session. Held before the upgrade is answered: a hub's time for the
+/// hello begins only after it. One that gives up meanwhile closes its
+/// connection, and the wait ends with it.
+async fn upgrade(mut request: Request<Incoming>, node: watch::Receiver<Option<Arc<Node>>>, sessions: &Arc<Sessions>) -> Response<Body> {
     let headers = request.headers();
     let has = |name: header::HeaderName, token: &str| {
         headers.get_all(name).iter().any(|value| value.to_str().is_ok_and(|value| value.split(',').any(|part| part.trim().eq_ignore_ascii_case(token))))
@@ -403,8 +553,11 @@ fn upgrade(mut request: Request<Incoming>, node: &Arc<Node>, sessions: &Arc<Sess
         return error(StatusCode::BAD_REQUEST, "the WebSocket key is missing");
     };
     let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let Some(node) = node_once_ready(node).await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "the node did not start");
+    };
     let upgrading = hyper::upgrade::on(&mut request);
-    let (node, sessions) = (node.clone(), sessions.clone());
+    let sessions = sessions.clone();
     tokio::spawn(async move {
         let upgraded = match upgrading.await {
             Ok(upgraded) => upgraded,
@@ -1002,7 +1155,7 @@ mod tests {
         let ready = dir.join("sandbox-server.ready");
         let secret = Secret::new("0123456789abcdef0123").unwrap();
         let started = std::time::Instant::now();
-        let server = Server::bind(Options { listen, secret, ready_file: Some(ready.clone()) }).await.expect("bound once the port was let go");
+        let server = Server::bind(Options { listen, secret, ready_file: Some(ready.clone()), early: None }).await.expect("bound once the port was let go");
         assert!(started.elapsed() >= Duration::from_millis(300), "it waited for the port: {:?}", started.elapsed());
         assert_eq!(server.local_addr().unwrap(), listen);
         assert_eq!(std::fs::read_to_string(&ready).unwrap().trim(), listen.to_string());
@@ -1015,6 +1168,81 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A port taken early holds the dials made before the server is: they
+    /// are answered once it serves. One that is busy is left to the wait.
+    #[tokio::test]
+    async fn a_dial_made_before_the_server_is_up_is_answered_not_refused() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let options = |listen| Options { listen, secret: Secret::new("0123456789abcdef0123").unwrap(), ready_file: None, early: None };
+        let mut busy = options(held.local_addr().unwrap());
+        busy.listen_early();
+        assert!(busy.early.is_none(), "a busy port is left to `bind`");
+
+        let mut early = options(addr("127.0.0.1:0"));
+        early.listen_early();
+        let at = early.early.as_ref().expect("a free port is taken at once").local_addr().unwrap();
+        let mut hub = tokio::net::TcpStream::connect(at).await.expect("nothing serves yet, and the dial is not refused");
+        hub.write_all(b"GET /healthz HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n").await.unwrap();
+
+        let server = Server::bind(early).await.unwrap();
+        assert_eq!(server.local_addr().unwrap(), at);
+        let serving = server.start();
+        let mut said = String::new();
+        tokio::time::timeout(Duration::from_secs(5), hub.read_to_string(&mut said)).await.expect("answered with no node yet").unwrap();
+        assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+        serving.task.abort();
+    }
+
+    /// While the node starts, a hub with the secret is held with no answer,
+    /// and everything that needs no node is answered at once. A start given
+    /// up lets the hub go with a refusal.
+    #[tokio::test]
+    async fn a_hub_is_held_until_the_node_is_ready_and_nothing_else_is() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn ask(at: SocketAddr, secret: &str, upgrade: &str) -> tokio::net::TcpStream {
+            let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+            stream.write_all(format!("GET /ws HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {secret}\r\n{upgrade}\r\n").as_bytes()).await.unwrap();
+            stream
+        }
+        async fn status(stream: &mut tokio::net::TcpStream) -> String {
+            let mut head = [0; 12];
+            tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut head)).await.expect("answered").unwrap();
+            String::from_utf8_lossy(&head[9..]).into_owned()
+        }
+        const SECRET: &str = "0123456789abcdef0123";
+        const UPGRADE: &str = "connection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+
+        let server = Server::bind(Options { listen: addr("127.0.0.1:0"), secret: Secret::new(SECRET).unwrap(), ready_file: None, early: None }).await.unwrap();
+        let at = server.local_addr().unwrap();
+        let Serving { task, give } = server.start();
+
+        let mut hub = ask(at, SECRET, UPGRADE).await;
+        assert_eq!(status(&mut ask(at, "not-the-secret-at-all", UPGRADE).await).await, "401");
+        assert_eq!(status(&mut ask(at, SECRET, "").await).await, "400");
+        let mut byte = [0; 1];
+        assert!(tokio::time::timeout(Duration::from_millis(300), hub.read(&mut byte)).await.is_err(), "held, neither answered nor closed");
+        drop(give);
+        assert_eq!(status(&mut hub).await, "503");
+        task.abort();
+    }
+
+    /// The start is said once, by the first hello alone.
+    #[test]
+    fn a_start_is_said_once() {
+        let boot = BootTimes::new();
+        boot.took(BootStep::Store, Duration::from_millis(12));
+        boot.took(BootStep::Engine, Duration::from_millis(340));
+        boot.took(BootStep::Proxy, Duration::from_millis(5));
+        boot.serve_ready();
+        let kept = |slot: &AtomicU64| slot.load(Ordering::Acquire);
+        assert_eq!((kept(&boot.store), kept(&boot.engine), kept(&boot.proxy)), (12, 340, 5));
+        assert!(boot.hello_sent(Duration::from_millis(3)));
+        assert!(!boot.hello_sent(Duration::from_millis(3)), "a later session's hello is no start");
     }
 
     /// Every connection the server takes has its unsent bytes capped, and one
@@ -1035,7 +1263,7 @@ mod tests {
         }
 
         let secret = Secret::new("0123456789abcdef0123").unwrap();
-        let server = Server::bind(Options { listen: addr("127.0.0.1:0"), secret, ready_file: None }).await.unwrap();
+        let server = Server::bind(Options { listen: addr("127.0.0.1:0"), secret, ready_file: None, early: None }).await.unwrap();
         let at = server.local_addr().unwrap();
 
         // Reset while it waits to be taken. Linux hands it over all the same;
@@ -1075,7 +1303,7 @@ mod tests {
         assert!(!secret.matches(b"0123456789abcdef01234"));
         assert!(!secret.matches(b""));
         assert_eq!(format!("{secret:?}"), "Secret(…)");
-        let options = Options { listen: addr(DEFAULT_LISTEN), secret, ready_file: None };
+        let options = Options { listen: addr(DEFAULT_LISTEN), secret, ready_file: None, early: None };
         assert!(!format!("{options:?}").contains("0123456789"));
     }
 

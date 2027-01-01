@@ -2560,14 +2560,20 @@ where
     let outcome = if session.sandbox { None } else { crate::update::take_outcome(&config.data) };
     let capabilities = if session.sandbox { crate::update::capabilities_for(true, crate::shims::shim_bin().is_some()) } else { crate::update::capabilities() };
 
+    // How long the hub waited for the hello, for a sandbox's own account of
+    // its start.
+    let greeting = std::time::Instant::now();
     let holds = holds_for_hello(node).await;
+    // A sandbox server's link, or any node a sandbox provider started
+    // (`PILL_SANDBOX_PROVIDER`): its desktop is no one's to show on, so
+    // whether it has one is not looked at.
+    let sandbox = session.sandbox || node.shared.in_sandbox();
+    let can_reveal = !sandbox && pill_files::reveal::can_reveal_on_this_host();
     let hello = NodeFrame::Hello(Hello {
         wire: WIRE_VERSION,
         min_version: Some(WIRE_MIN_VERSION),
         max_version: Some(WIRE_VERSION),
-        // A sandbox server's link, or any node a sandbox provider started
-        // (`PILL_SANDBOX_PROVIDER`): its desktop is no one's to show on.
-        features: hello_features(session.sandbox || node.shared.in_sandbox(), pill_files::reveal::can_reveal_on_this_host(), holds, crate::integrations::has_pill_printenv()),
+        features: hello_features(sandbox, can_reveal, holds, crate::integrations::has_pill_printenv()),
         node: node.shared.node.clone(),
         key: config.key.clone(),
         engine: engine::version(),
@@ -2594,6 +2600,11 @@ where
         home: home(),
     });
     send_within(&mut sink, Message::Text(serde_json::to_string(&hello)?), &progress, WRITE_TIMEOUT).await?;
+    if session.sandbox
+        && let Some(boot) = crate::sandbox_server::BootTimes::of_this_start()
+    {
+        boot.hello_sent(greeting.elapsed());
+    }
 
     // The hub answers with what it already holds, so nothing it has is sent
     // again: a large answer arriving slowly is waited for.
@@ -2713,6 +2724,9 @@ where
     node.shared.set_hub_takes_codex_security_scan(welcome.features.iter().any(|feature| feature == pill_proto::wire::CODEX_SECURITY_SCAN_FEATURE));
     if session.sandbox {
         tracing::info!("hub: connected to this sandbox");
+        // Its hello asked no harness its version: they are asked now, beside
+        // the session.
+        crate::harness_updates::carries_after_welcome(node);
     } else {
         tracing::info!(hub = %config.hub, "hub: connected");
         crate::update::on_welcome(node, outcome.as_ref());

@@ -2422,6 +2422,12 @@ pub struct Node {
     /// held while it is found and told, so one told never comes after a
     /// newer one.
     pub carries_told: tokio::sync::Mutex<Option<Carries>>,
+    /// What a sandbox's hello said it carries, not yet taken into
+    /// [`Self::carries_told`]: a hello never waits for that one, which is held
+    /// while harnesses are asked their versions.
+    carries_greeted: std::sync::Mutex<Option<Carries>>,
+    /// The versions last found by asking the harnesses, for a sandbox's hello.
+    versions_known: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// Each harness's check or update under way ([`crate::harness_updates`]).
     pub harness_update_slots: crate::harness_updates::Slots,
     /// Standalone terminals opened through the hub ([`crate::terminals`]).
@@ -2439,7 +2445,7 @@ impl Node {
         // host proof is made for the owner's screen on this machine.
         crate::integrations::start(&shared.config.data);
         let skill_cache = crate::skill_sync::Cache::new(shared.config.data.join(crate::skill_sync::SKILL_CACHE));
-        Self { routines, shared, engine, link: Link::new(), threads: Threads::new(), helpers: Helpers::new(), sessions, lanes: crate::drive::Lanes::default(), stop_asked: tokio::sync::Notify::new(), closing: std::sync::atomic::AtomicBool::new(false), stop_why: Mutex::new(String::new()), answered: Mutex::default(), asks: crate::ask::Jobs::default(), ids: Mutex::new(IdGen::new()), gateway_tunnel: std::sync::OnceLock::new(), pending_attachments: crate::staging::Waiting::default(), staging_stops: crate::staging::Stops::default(), pending_skill_blobs: crate::skill_sync::Waiting::default(), skill_cache, harness_models: crate::harness_models::Discovery::default(), carries_told: tokio::sync::Mutex::new(None), harness_update_slots: crate::harness_updates::Slots::default(), terminals: crate::terminals::Terminals::default() }
+        Self { routines, shared, engine, link: Link::new(), threads: Threads::new(), helpers: Helpers::new(), sessions, lanes: crate::drive::Lanes::default(), stop_asked: tokio::sync::Notify::new(), closing: std::sync::atomic::AtomicBool::new(false), stop_why: Mutex::new(String::new()), answered: Mutex::default(), asks: crate::ask::Jobs::default(), ids: Mutex::new(IdGen::new()), gateway_tunnel: std::sync::OnceLock::new(), pending_attachments: crate::staging::Waiting::default(), staging_stops: crate::staging::Stops::default(), pending_skill_blobs: crate::skill_sync::Waiting::default(), skill_cache, harness_models: crate::harness_models::Discovery::default(), carries_told: tokio::sync::Mutex::new(None), carries_greeted: std::sync::Mutex::new(None), versions_known: std::sync::Mutex::default(), harness_update_slots: crate::harness_updates::Slots::default(), terminals: crate::terminals::Terminals::default() }
     }
 
     /// From now on the node is stopping, for the reason given: no new order
@@ -2581,33 +2587,63 @@ impl Node {
     /// What this node carries, for the hub. Each installed harness's
     /// version is what the harness says itself, all asked at once and each
     /// binary only once while it is the same
-    /// ([`crate::harness_updates::probe_installed`]); the engine's, as of
-    /// its last check, only where the harness says none.
+    /// ([`crate::harness_updates::probe_installed`]); where the harness says
+    /// none, a sandbox's is its managed install's, and then the engine's, as
+    /// of its last check.
     pub async fn carries(&self) -> Carries {
         let rows = self.harnesses().await;
-        // A launcher with nothing behind it runs in isolated threads alone:
-        // this machine has no such harness, whatever the engine finds there.
-        let is_here = |row: &Value| {
-            row.get("installed").and_then(Value::as_bool).unwrap_or(false) && !row.get("id").and_then(Value::as_str).is_some_and(|name| crate::vm::exec::is_launcher_alone(&self.shared.config.data, name))
-        };
-        let installed: Vec<String> = rows
-            .iter()
-            .filter(|row| is_here(row))
-            .filter_map(|row| row.get("id").and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect();
+        let installed = self.installed_in(&rows);
         let mut versions = crate::harness_updates::probe_installed(&self.shared.settings(), &installed).await;
-        if installed.iter().any(|name| !versions.contains_key(name)) {
+        self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&versions);
+        let lacks = |versions: &std::collections::HashMap<String, String>| installed.iter().any(|name| !versions.contains_key(name));
+        if self.shared.is_sandbox_server() && lacks(&versions) {
+            for (name, version) in self.managed_versions(&installed) {
+                versions.entry(name).or_insert(version);
+            }
+        }
+        if lacks(&versions) {
             for (name, version) in self.versions().await {
                 versions.entry(name).or_insert(version);
             }
         }
+        self.carries_of(&rows, &versions)
+    }
+
+    /// What this node carries, as far as it is known with no harness run and
+    /// nothing waited for but the engine's own list: each version as last
+    /// said by the harness itself, else as its managed install's files say.
+    /// One known neither way has none.
+    async fn carries_at_once(&self) -> Carries {
+        let rows = self.harnesses().await;
+        let installed = self.installed_in(&rows);
+        let mut versions = self.managed_versions(&installed);
+        versions.extend(self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        self.carries_of(&rows, &versions)
+    }
+
+    fn managed_versions(&self, installed: &[String]) -> std::collections::HashMap<String, String> {
+        crate::harness_updates::managed_versions(&crate::harness_install::harnesses_dir(&self.shared.config.data), installed)
+    }
+
+    /// Whether this machine has the harness of `row`. A launcher with nothing
+    /// behind it runs in isolated threads alone: this machine has no such
+    /// harness, whatever the engine finds there.
+    fn is_here(&self, row: &Value) -> bool {
+        row.get("installed").and_then(Value::as_bool).unwrap_or(false) && !row.get("id").and_then(Value::as_str).is_some_and(|name| crate::vm::exec::is_launcher_alone(&self.shared.config.data, name))
+    }
+
+    fn installed_in(&self, rows: &[Value]) -> Vec<String> {
+        rows.iter().filter(|row| self.is_here(row)).filter_map(|row| row.get("id").and_then(Value::as_str)).map(str::to_owned).collect()
+    }
+
+    /// What this node carries, its harnesses being `rows`, at `versions`.
+    fn carries_of(&self, rows: &[Value], versions: &std::collections::HashMap<String, String>) -> Carries {
         let harnesses = rows
             .iter()
             .filter_map(|row| {
                 let name = row.get("id")?.as_str()?.to_owned();
                 let mut state = HarnessState {
-                    installed: is_here(row),
+                    installed: self.is_here(row),
                     version: versions.get(&name).cloned(),
                     name,
                 };
@@ -2616,6 +2652,8 @@ impl Node {
                     if antigravity_too_old(installed.as_deref(), pinned) {
                         // Said as not installed, so the hub orders the build the engine pins.
                         state.installed = false;
+                        state.version = installed;
+                    } else if state.version.is_none() {
                         state.version = installed;
                     }
                 }
@@ -2630,7 +2668,16 @@ impl Node {
     }
 
     /// What this node carries, for its hello: kept as what the hub was told.
+    /// A sandbox's hub has a thread's first turn waiting on the hello, so no
+    /// harness is asked its version for it, nor is one being asked waited
+    /// for: what they say follows the welcome
+    /// ([`crate::harness_updates::carries_after_welcome`]).
     pub async fn carries_for_hello(&self) -> Carries {
+        if self.shared.is_sandbox_server() {
+            let carries = self.carries_at_once().await;
+            *self.carries_greeted.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(carries.clone());
+            return carries;
+        }
         let mut told = self.carries_told.lock().await;
         let carries = self.carries().await;
         *told = Some(carries.clone());
@@ -2641,6 +2688,7 @@ impl Node {
     pub async fn tell_carries(&self) -> Carries {
         let mut told = self.carries_told.lock().await;
         let carries = self.carries().await;
+        self.take_greeted(&mut told);
         *told = Some(carries.clone());
         self.link.send(pill_proto::wire::NodeFrame::Carries(carries.clone()));
         carries
@@ -2651,9 +2699,18 @@ impl Node {
     pub async fn tell_carries_if_changed(&self) {
         let mut told = self.carries_told.lock().await;
         let carries = self.carries().await;
+        // After they were asked: a hello said meanwhile is what the hub has.
+        self.take_greeted(&mut told);
         if told.as_ref() != Some(&carries) {
             *told = Some(carries.clone());
             self.link.send(pill_proto::wire::NodeFrame::Carries(carries));
+        }
+    }
+
+    /// A sandbox's hello, if one was said since, is what the hub was last told.
+    fn take_greeted(&self, told: &mut Option<Carries>) {
+        if let Some(greeted) = self.carries_greeted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            *told = Some(greeted);
         }
     }
 

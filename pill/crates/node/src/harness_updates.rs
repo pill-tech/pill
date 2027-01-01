@@ -224,6 +224,39 @@ pub fn carries_after_settings(node: &Arc<Node>) {
     tokio::spawn(async move { node.tell_carries_if_changed().await });
 }
 
+/// After a sandbox's hub welcomed it: its hello named only the versions known
+/// without running a harness ([`Node::carries_for_hello`]), so what the
+/// harnesses say themselves is found beside the session. A sandbox with no
+/// settings yet has no way to ask one: theirs follow
+/// ([`carries_after_settings`]).
+pub fn carries_after_welcome(node: &Arc<Node>) {
+    if !node.shared.settings().harnesses.is_empty() {
+        carries_after_settings(node);
+    }
+}
+
+/// The version of each of `names` that runs from the managed install under
+/// `root` ([`crate::harness_install::harnesses_dir`]), read off its files
+/// alone: what its command there says it runs, where that install is whole.
+/// Nothing is run. One a variable points elsewhere, or not installed there,
+/// is left out.
+pub fn managed_versions(root: &std::path::Path, names: &[String]) -> HashMap<String, String> {
+    use crate::harness_install::{complete, override_var, pin};
+    let one = |name: &String| {
+        if override_var(name).is_some_and(|var| std::env::var_os(var).is_some_and(|set| !set.is_empty())) {
+            return None;
+        }
+        let pin = pin(name)?;
+        let command = std::fs::read_to_string(root.join("bin").join(pin.command())).ok()?;
+        let version = command.lines().find_map(|line| {
+            let mut words = line.split_once("pill-harness: ")?.1.split_whitespace();
+            (words.next()? == pin.harness).then(|| words.next())?
+        })?;
+        complete(&root.join(&pin.harness).join(version), pin, None).then(|| (name.clone(), version.to_owned()))
+    };
+    names.iter().filter_map(one).collect()
+}
+
 /// The version each of `names` says it is, asked at once, each within
 /// [`PROBE_WAIT`] ([`probe_one`]). One that says none is left out.
 pub async fn probe_installed(settings: &Settings, names: &[String]) -> HashMap<String, String> {
@@ -800,6 +833,35 @@ mod tests {
         assert_eq!(probe_one(&settings, "codex").await.as_deref(), Some("codex-cli 0.168.0-longer"));
         assert_eq!(asked(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A managed install's version is read off its command and its marker:
+    /// one that would leave a trace if run never is. One half installed, and
+    /// one the folder does not have, are left out.
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_installs_version_is_read_and_nothing_is_run() {
+        use crate::harness_install::{INSTALL_MARKER, pin, wrapper_text};
+        let root = std::env::temp_dir().join(format!("pill-managed-versions-{}-{}", std::process::id(), crate::node::now_ms()));
+        let ran = root.join("ran");
+        let install = |harness: &str, version: &str, whole: bool| {
+            let pin = pin(harness).unwrap();
+            let folder = root.join(harness).join(version);
+            let target = pin.target_in(&folder);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            crate::test_files::write_executable(&target, format!("#!/bin/sh\necho x >> '{}'\n", ran.display()));
+            crate::test_files::write_executable(&root.join("bin").join(pin.command()), wrapper_text(pin, &target, version, "sha512-abc", None));
+            if whole {
+                std::fs::write(folder.join(INSTALL_MARKER), "sha512-abc\n").unwrap();
+            }
+        };
+        install("pi", "99.1.2", true);
+        install("opencode", "99.0.0", false);
+        let names: Vec<String> = ["pi", "opencode", "muse", "mock"].map(str::to_owned).into();
+        assert_eq!(managed_versions(&root, &names), HashMap::from([("pi".to_owned(), "99.1.2".to_owned())]));
+        assert!(!ran.exists(), "no harness was run");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

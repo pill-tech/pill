@@ -327,6 +327,7 @@ fn main() -> anyhow::Result<()> {
         // <path>]`: the node in a cloud thread sandbox; its hub dials it.
         // The secret is read first and wiped from the environment at once.
         Some("sandbox-server") => {
+            sandbox_server::BootTimes::begin();
             // SAFETY: first thing in `main`: no other thread exists yet.
             sandbox = Some(unsafe { sandbox_server::options_from_args(std::env::args().skip(2)) }?);
             // A Linux sandbox runs as root: managed Claude Code takes
@@ -396,6 +397,11 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(ALREADY_RUNNING);
         }
     };
+    // A sandbox's hub dials it as soon as it is there: from here on its dial
+    // waits for the rest of the start instead of being refused.
+    if let Some(options) = sandbox.as_mut() {
+        options.listen_early();
+    }
     // An update the last run left: this start may be the new binary's
     // trial, or due to go back to the old one.
     let boot = if sandbox.is_some() { update::Boot::Normal } else { update::on_start(&config.data, update::version()) };
@@ -424,7 +430,9 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(unix))]
         update::Boot::Exec(_) => None,
     };
+    let opening = std::time::Instant::now();
     let store = store::Store::open(&config.data.join("node.sqlite3"))?;
+    boot_took(sandbox_server::BootStep::Store, opening);
     let settings: Settings = match store.meta("settings")? {
         Some(text) => serde_json::from_str(&text).unwrap_or_default(),
         None => Settings::default(),
@@ -587,10 +595,20 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+/// A step of a sandbox server's start that began at `began` is done
+/// ([`sandbox_server::BootTimes`]). Nothing on any other node.
+fn boot_took(step: sandbox_server::BootStep, began: std::time::Instant) {
+    if let Some(boot) = sandbox_server::BootTimes::of_this_start() {
+        boot.took(step, began.elapsed());
+    }
+}
+
 async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans: usize, trial: Option<update::Pending>, sandbox: Option<sandbox_server::Options>, stop: &mut StopSignals) -> anyhow::Result<()> {
     // A sandbox server listens before anything starts (a port taken fails
     // the start), and its gateway tunnel is in place before the engine
     // brings back any run: no run is ever given the hub's gateway address.
+    // It takes connections from there on, and holds its hub's until the node
+    // is ready, at the end of the start.
     let (server, tunnel) = match sandbox {
         Some(options) => {
             let server = sandbox_server::Server::bind(options).await?;
@@ -599,7 +617,8 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
             shared.set_gateway_override(Some(tunnel.base_url().to_owned()));
             // Where it listens in this run, for whoever may read the node's folder.
             shared.store.set_meta("gateway_tunnel_at", tunnel.base_url())?;
-            (Some(server), Some(tunnel))
+            sandbox_server::warm_hello(&shared);
+            (Some(server.start()), Some(tunnel))
         }
         None => {
             // A paired node: a hub gateway reached over plain `http://` off
@@ -626,7 +645,28 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     };
     let past = sessions::Sessions::open(&shared.config.data)?;
     past.set_shapes(&shared.settings().harnesses);
-    let engine = engine::Engine::start(options, shared.clone(), shared.clone()).await?;
+    // Antigravity's loopback Cloud Code proxy. A sandbox's starts beside the
+    // engine, which it needs nothing of; any other node's just before the
+    // link, as the last of the start.
+    let paths = shared.config.paths();
+    let (engine, ccpa_proxy) = tokio::join!(
+        async {
+            let began = std::time::Instant::now();
+            let engine = engine::Engine::start(options, shared.clone(), shared.clone()).await;
+            boot_took(sandbox_server::BootStep::Engine, began);
+            engine
+        },
+        async {
+            if server.is_none() {
+                return None;
+            }
+            let began = std::time::Instant::now();
+            let proxy = pill_node::antigravity_ccpa_proxy::start(&paths).await;
+            boot_took(sandbox_server::BootStep::Proxy, began);
+            Some(proxy)
+        }
+    );
+    let engine = engine?;
     // ...then their chats (and any other chat working in a job's folder),
     // and their folders, before any new job starts.
     let mut gone = leftover;
@@ -646,10 +686,19 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
         tracing::info!(swept, "what earlier system jobs left was removed");
     }
     // Muse's clean config roots a look or sign-in never ended (the node
-    // killed, a sign-in stopped with Ctrl-C), each a copy of a login.
-    let clean = pill_node::signin::sweep_muse_clean_configs(&pill_node::harness_tools::Paths::new(&shared.config.data));
-    if clean > 0 {
-        tracing::info!(clean, "Muse Code's stale clean config roots were removed");
+    // killed, a sign-in stopped with Ctrl-C), each a copy of a login. A
+    // sandbox's are swept beside its start, which never waits on it.
+    let paths_swept = pill_node::harness_tools::Paths::new(&shared.config.data);
+    let sweep = move || {
+        let clean = pill_node::signin::sweep_muse_clean_configs(&paths_swept);
+        if clean > 0 {
+            tracing::info!(clean, "Muse Code's stale clean config roots were removed");
+        }
+    };
+    if server.is_some() {
+        tokio::task::spawn_blocking(sweep);
+    } else {
+        sweep();
     }
     let node = Arc::new(node::Node::new(shared, engine, past));
     if let Some(tunnel) = tunnel {
@@ -662,25 +711,26 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     node.shared.cua.set_host(pill_node::cua::host::NodeHost::new(&node));
     node.shared.cua.apply_settings(node.shared.settings().computer_use()).await;
     node.shared.cua.run();
-    // The Isolated VM: what this machine has, the exec socket, the reaper,
-    // and what it says to the hub as it changes. Nothing boots here. Its
-    // guest image is fetched from the node's release channel by itself
-    // when it is on and the image is missing (`PILL_VM_AUTO_FETCH=0`: never).
-    node.shared.vm.set_auto_fetch(pill_node::vm::AutoFetch::for_node());
-    // The harnesses of the settings it kept: a new node has none yet.
-    let kept: Vec<String> = node.shared.settings().harnesses.iter().map(|table| table.harness.clone()).collect();
-    if !kept.is_empty() {
-        node.shared.vm.offer(&kept).await;
-    }
-    let probe = node.shared.vm.probe().await;
-    tracing::info!(available = probe.available, reason = probe.reason.as_deref().unwrap_or(""), driver = probe.driver.as_str(), "the Isolated VM");
-    if let Err(err) = node.shared.vm.run() {
-        tracing::warn!(error = %err, "the Isolated VM's exec socket did not start");
-    }
-    pill_node::vm::report_changes(&node);
-    // A sandbox reads no past sessions of the machine it runs on, lists no
-    // harness's models and syncs no password manager.
+    // A sandbox runs no VM of its own (it is the isolation), reads no past
+    // sessions of the machine it runs on, lists no harness's models and syncs
+    // no password manager.
     if server.is_none() {
+        // The Isolated VM: what this machine has, the exec socket, the reaper,
+        // and what it says to the hub as it changes. Nothing boots here. Its
+        // guest image is fetched from the node's release channel by itself
+        // when it is on and the image is missing (`PILL_VM_AUTO_FETCH=0`: never).
+        node.shared.vm.set_auto_fetch(pill_node::vm::AutoFetch::for_node());
+        // The harnesses of the settings it kept: a new node has none yet.
+        let kept: Vec<String> = node.shared.settings().harnesses.iter().map(|table| table.harness.clone()).collect();
+        if !kept.is_empty() {
+            node.shared.vm.offer(&kept).await;
+        }
+        let probe = node.shared.vm.probe().await;
+        tracing::info!(available = probe.available, reason = probe.reason.as_deref().unwrap_or(""), driver = probe.driver.as_str(), "the Isolated VM");
+        if let Err(err) = node.shared.vm.run() {
+            tracing::warn!(error = %err, "the Isolated VM's exec socket did not start");
+        }
+        pill_node::vm::report_changes(&node);
         // What an earlier run's password manager CLIs left on disk.
         pill_vault_sync::providers::sweep_left_behind();
         sessions::run(&node);
@@ -696,7 +746,9 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     // What threads leave on disk is kept bounded (`PILL_NODE_RETENTION_*`).
     pill_node::retention::run(&node);
     // A Mac's code and AI folders kept out of Spotlight, if its member set it.
-    pill_node::spotlight::run(&node);
+    if server.is_none() {
+        pill_node::spotlight::run(&node);
+    }
     tracing::info!(node = %node.shared.node, engine = %engine::version(), orphans, "engine started");
 
     // The node's threads as the last run left them, read before anything of
@@ -737,8 +789,11 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     // turns arrive: a run on a lease is given it, and the lease held from
     // before is handed to it again. One that does not start leaves leased
     // runs reading their token as they did before it, and nothing else.
-    let paths = node.shared.config.paths();
-    let _ccpa_proxy = match pill_node::antigravity_ccpa_proxy::start(&paths).await {
+    let started = match ccpa_proxy {
+        Some(started) => started,
+        None => pill_node::antigravity_ccpa_proxy::start(&paths).await,
+    };
+    let _ccpa_proxy = match started {
         Ok(guard) => {
             pill_node::grants::rehydrate_antigravity_proxy(&paths);
             Some(guard)
@@ -749,7 +804,7 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
         }
     };
     let link = match server {
-        Some(server) => tokio::spawn(server.serve(node.clone())),
+        Some(server) => server.ready(node.clone()),
         None => tokio::spawn(link::run(node.clone())),
     };
     // Beside the rest of the start: the trial's watch, the store's tidy and
