@@ -12,6 +12,9 @@
 //   4. The pool's one isolation guard (one listing of the homes before the
 //      golden world, one at the end, every world's marker added) must hold.
 //
+// The Contact's sandbox takes a pill-node of at most 256 MiB, so give it a
+// release or `quick` build of the node, not a debug one (kit/sandbox.mjs).
+//
 //   node bench/kit/smoke.mjs --hub <pill-hub> --node <pill-node> [--size 2] [--out <dir>]
 //
 // Prints one JSON report on stdout. Exit 0 when every check passed, 1 when
@@ -30,6 +33,9 @@ export async function checkRestored(world, seeded) {
   const reader = roles.find((r) => r.id === ids.reader);
   const account = accounts.find((a) => a.name === `HiveBench ${world.harness.display}`);
   const contactThread = threads.find((t) => t.id === ids.contactThread);
+  const contact = contacts.find((c) => c.id === ids.contact);
+  const workspace = (await rows("workspace"))[0];
+  const provider = (workspace?.sandbox_providers ?? []).find((p) => `sandbox:${p.id}` === contact?.access?.runs_at);
   const setup = projects.find((p) => p.id === ids.project)?.setup_thread ?? null;
   const setupThread = threads.find((t) => t.id === setup);
   const setupAsks = (await rows("ask")).filter((a) => a.thread === setup && a.state === "open");
@@ -39,6 +45,10 @@ export async function checkRestored(world, seeded) {
     tasks: ids.tasks.length === 3 && ids.tasks.every((id) => has(items, id)) || `tasks ${JSON.stringify(ids.tasks)} not all there`,
     wiki: ids.wiki.length === 2 && ids.wiki.every((slug) => pages.some((p) => p.slug === slug && p.project === ids.project)) || `wiki pages ${JSON.stringify(ids.wiki)} not all there`,
     contact: has(contacts, ids.contact) || `contact ${ids.contact} missing`,
+    // A contact whose access was never set is read as read_only.
+    contact_tier: (!!contact && (contact.access?.tier ?? "read_only") === "read_only") || `contact ${ids.contact} is ${contact?.access?.tier ?? "missing"}, not read_only`,
+    // Never a bare machine: this world's own sandbox provider, or this machine's Isolated VM.
+    contact_isolated: (provider?.capabilities?.endpoint === true && provider.capabilities.isolated === true) || contact?.access?.runs_at === `vm:${workspace?.local_node}` || `contact ${ids.contact} runs at ${contact?.access?.runs_at}, which is not isolated in this world: ${JSON.stringify(provider ?? null)}`,
     contact_thread: (contactThread && JSON.stringify(contactThread.origin ?? {}).includes(ids.contact)) || `contact thread ${ids.contactThread} missing or not the contact's`,
     reader_seat: (reader && reader.reads_only === true && reader.scope?.project === ids.project) || `reader role ${ids.reader} missing or not read-only in the project`,
     view: ids.views.length === 1 && ids.views.every((id) => has(views, id)) || `views ${JSON.stringify(ids.views)} not all there`,

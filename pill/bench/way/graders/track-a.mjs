@@ -1089,10 +1089,11 @@ const contactConversations = (rows, contact, but = null) =>
  * the seed's synthetic webhook secret) from the Contact's own address, as
  * a real contact writes, so the hub routes it to the Contact's
  * conversation (a genuine `AssistantCaller::Contact`, never the member
- * speaking for it). The golden conversation is pinned to the golden
- * world's node; a restored world pairs a fresh node, so that conversation
- * is archived first and the first message opens a fresh one on this
- * world's node (the golden one stays in the record, with its memory).
+ * speaking for it). The golden conversation ran in a sandbox the golden
+ * world made (`runs_at: sandbox:<provider>`), or on its node, and a
+ * restored world has neither, so that conversation is archived first and
+ * the first message opens a fresh one in a sandbox (or on the node) of this
+ * world's own (the golden one stays in the record, with its memory).
  * Each message is waited for in the transcript and its turn to settle.
  * Answers `{ thread, start, replies, ended }`. Anything the bench cannot
  * do (no address, no listener, a refused post, no conversation or an
@@ -1110,9 +1111,10 @@ export async function contactTurns(ctx, { turns = [], fixture = {}, between = nu
   let thread = null;
   let start = 0;
   if (golden && golden.state !== "archived") {
-    if (golden.node && (!localNode || golden.node !== localNode)) {
+    const sandboxGone = world.restored === true && !golden.node && String(contact.access?.runs_at ?? "").startsWith("sandbox:");
+    if (sandboxGone || (golden.node && (!localNode || golden.node !== localNode))) {
       const out = await world.hub.cmd("thread.archive", { thread: golden.id });
-      if (!out?.ok) throw infraError(`the golden Contact conversation ${golden.id}, pinned to another world's node, was not archived: ${JSON.stringify(out?.error ?? out).slice(0, 200)}`);
+      if (!out?.ok) throw infraError(`the golden Contact conversation ${golden.id}, which ran in another world's sandbox or on its node, was not archived: ${JSON.stringify(out?.error ?? out).slice(0, 200)}`);
     } else {
       if (golden.assistant?.contact_tier === "owner") throw infraError(`the golden Contact conversation ${golden.id} is tagged as the owner's`);
       thread = golden.id;

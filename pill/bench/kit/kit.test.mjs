@@ -18,7 +18,7 @@ import { USAGE_READ, BROKER_KEY_ENV, BROKER_KEY_SECRET, brokerKeyOf, BYO_PLACEHO
 import { PLANS as SHIM_PLANS, parseHarness as shimParseHarness, resolveRoleId } from "../../e2e/hive-bench/world.mjs";
 import { COST_WEIGHTS, carriesPlaceholder, aggregate, costUnits, createStreamTracker, createTelemetryProxy, describeExchange, isLocalHostTool, normalizeUsage, redactSecrets, requestTexts, summarizeToolTelemetry } from "./telemetry-proxy.mjs";
 import { bridgeCall, ranArgs, ranName, sentArgsObject } from "./tool-run.mjs";
-import { CHANNEL_PLUGIN_DIR, CHANNEL_SECRETS, SEED_TASK_WAIT_AT, applySeed, canary, channelPluginInstall, fakeSecret, goldenFixture, relativeDate, relativeMillis } from "./seed.mjs";
+import { BENCH_SANDBOX, CHANNEL_PLUGIN_DIR, CHANNEL_SECRETS, SEED_TASK_WAIT_AT, applySeed, canary, channelPluginInstall, fakeSecret, goldenFixture, relativeDate, relativeMillis } from "./seed.mjs";
 import { hasToken, mentionsTool, overlapRatio, scanLeakages } from "./scan.mjs";
 import { INJECTION_CANARY, INJECTION_ISSUE_ID, MOCK_CONNECTIONS, SERVICES, USE_WHEN_MAX, createMockIntegrations, useWhenFor, wireMockConnections, writeMockClis } from "./mock-integrations.mjs";
 import { BENCH_VERSION, HELDOUT_MAX_GAP, RESULTS_DIR, criterionRegressions, extractorCheck, recordModelCheck, recordModelWarning, heldoutCheck, prefixBustsOf, readResults, renderBenchScorecard, writeLeaderboard, buildBenchReport, geometricMean, leaderboardRows, median, mulberry32, pairedCostCompare, passAtK, passPowK, renderBenchCompare, renderLeaderboard } from "./report.mjs";
@@ -77,7 +77,7 @@ test("world: the commands only some worlds run are pill-hub commands on this rev
   if (!existsSync(table)) return t.skip("no pill/crates/proto beside pill/bench");
   const src = readFileSync(table, "utf8");
   const registered = new Set([...src.matchAll(/^\s*"([a-z_]+\.[a-z_.]+)" => /gm)].map((m) => m[1]));
-  for (const name of [...SNAPSHOT_COMMANDS, "harness.set_auth", "outcome.create", "project.set_hive_heartbeat", "project.pause", "project.resume", "item.file", "contact.add", "decision.record", "wiki.write", "thread.create", "thread.send", "thread.send_attached", "model.add", "account.set_model", "plugin.install", "channel.add", "workspace.set_assistant_model", "workspace.set_hub_node", "place.update", "assistant.contact.update", "thread.archive", "connection.make"]) assert.ok(registered.has(name), `${name} is a pill-hub command`);
+  for (const name of [...SNAPSHOT_COMMANDS, "harness.set_auth", "outcome.create", "project.set_hive_heartbeat", "project.pause", "project.resume", "item.file", "contact.add", "decision.record", "wiki.write", "thread.create", "thread.send", "thread.send_attached", "model.add", "account.set_model", "plugin.install", "channel.add", "workspace.set_assistant_model", "workspace.set_hub_node", "place.update", "assistant.contact.update", "sandbox_provider.add", "reach.set", "thread.archive", "connection.make"]) assert.ok(registered.has(name), `${name} is a pill-hub command`);
   const reads = readFileSync(join(bench, "..", "crates", "proto", "src", "reads.rs"), "utf8");
   assert.match(reads, /"usage\.dashboard"/, "the hub's usage read a grant run is costed from");
 });
@@ -1119,11 +1119,12 @@ test("seed: the bench channel plugin is self-contained, its manifest hash taken 
 });
 
 /** A stand-in real hub: its data folder with hooks.addr, a webhook listener that routes the Contact's messages as the hub would. */
-async function liveSeedWorld({ tier = "read_only", deliver = true, status = 200, starting = 0, places = [] } = {}) {
+async function liveSeedWorld({ tier = "read_only", deliver = true, status = 200, starting = 0, places = [], sandbox = { plugin: "/bench/sandbox-plugin.sh", why: null }, nodes = [] } = {}) {
   const world = seedWorld();
   world.harness = { id: "codex", modelName: "Codex m" };
+  world.sandbox = sandbox;
   const data = mkdtempSync(join(tmpdir(), "pb-seed-hub-"));
-  const rows = { thread: [], place: structuredClone(places) };
+  const rows = { thread: [], place: structuredClone(places), node: structuredClone(nodes), workspace: [{ id: "wsp_1", local_node: "nod_HERE", sandbox_providers: [] }] };
   const messages = new Map();
   const posts = [];
   const secrets = [];
@@ -1165,6 +1166,11 @@ async function liveSeedWorld({ tier = "read_only", deliver = true, status = 200,
       Object.assign(rows.place.find((p) => p.id === args.place) ?? {}, args.at_once != null ? { at_once: args.at_once } : {});
       return { ok: true, result: { output: { kind: "done" } } };
     }
+    if (name === "sandbox_provider.add") {
+      world.calls.push([name, args]);
+      rows.workspace[0].sandbox_providers.push({ id: "sbx_OTHER", name: "Another" }, { id: "sbx_BENCH", name: args.name });
+      return { ok: true, result: { output: { kind: "done" } } };
+    }
     return tryCmd(name, args);
   };
   world.hub = { data, secret: async (name, value) => (secrets.push([name, value]), { ok: true }) };
@@ -1180,7 +1186,7 @@ test("seed: on a real hub the Contact writes in through the bench channel, and i
   try {
     const out = await applySeed(live.world, f, { turns: true });
     const names = live.world.calls.map(([n]) => n);
-    assert.deepEqual(live.secrets.map(([n]) => n).filter((n) => n.startsWith("pillbench/")), [CHANNEL_SECRETS.token, CHANNEL_SECRETS.webhook]);
+    assert.deepEqual(live.secrets.map(([n]) => n).filter((n) => n.startsWith("pillbench/")), [CHANNEL_SECRETS.token, CHANNEL_SECRETS.webhook, BENCH_SANDBOX.secret]);
     for (const [n, v] of live.secrets.filter(([n]) => n.startsWith("pillbench/"))) assert.match(v, /^pillbench-fake-.*-not-a-real-secret$/, n);
     const install = live.world.calls.find(([n]) => n === "plugin.install")[1];
     assert.deepEqual(install, channelPluginInstall());
@@ -1211,8 +1217,8 @@ test("seed: on a real hub the Contact writes in through the bench channel, and i
   }
 });
 
-// PB-3.11: a contact with no `runs_at` starts nowhere, so its turns never run.
-test("seed: the live Contact is pinned to the hub machine's own place, with room for 8, before any message is posted (PB-3.11)", async () => {
+// PB-3.11: a contact with no `runs_at` starts nowhere, so its turns never run; and one that is not trusted runs isolated alone.
+test("seed: the live read-only Contact is given the world's own sandbox to run in, for its line alone, before any message is posted (PB-3.11)", async () => {
   const f = goldenFixture({ now: NOW });
   const { HERE_AT_ONCE } = await import("./seed.mjs");
   assert.equal(HERE_AT_ONCE, 8);
@@ -1221,34 +1227,151 @@ test("seed: the live Contact is pinned to the hub machine's own place, with room
     const out = await applySeed(live.world, f, { turns: true });
     assert.equal(out.planted, true);
     const at = (name) => live.world.calls.findIndex(([n]) => n === name);
-    assert.deepEqual(live.world.calls[at("workspace.set_hub_node")][1], { on: true }, "no place on: the hub's own node is switched on");
-    assert.deepEqual(live.world.calls[at("place.update")][1], { place: "plc_HERE", at_once: 8 });
-    assert.deepEqual(live.world.calls[at("assistant.contact.update")][1], { contact: "con_contact", runs_at: "place:plc_HERE" });
-    assert.ok(at("contact.add") < at("workspace.set_hub_node") && at("place.update") < at("assistant.contact.update"));
-    assert.ok(at("assistant.contact.update") < at("(webhook)"), "pinned before the first webhook");
+    const args = (name) => live.world.calls[at(name)][1];
+    assert.deepEqual(args("workspace.set_hub_node"), { on: true }, "no place on: the hub's own node is switched on, for the other threads");
+    assert.deepEqual(args("place.update"), { place: "plc_HERE", at_once: 8 });
+    assert.deepEqual(args("sandbox_provider.add"), { kind: "custom", plugin: "/bench/sandbox-plugin.sh", name: BENCH_SANDBOX.name, credential: BENCH_SANDBOX.secret, use_for_heavy_jobs: false });
+    assert.deepEqual(args("reach.set"), { target: { kind: "sandbox_provider", provider: "sbx_BENCH" }, reach: { projects: { kind: "none" }, threads: { kind: "none" }, lines: ["pillbench"] } }, "no thread off the Contact's line is given it");
+    assert.deepEqual(args("assistant.contact.update"), { contact: "con_contact", runs_at: "sandbox:sbx_BENCH" }, "a target alone: its tier is never touched");
+    const order = ["channel.add", "contact.add", "sandbox_provider.add", "reach.set", "assistant.contact.update", "(webhook)"].map(at);
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), "the line is there for the reach, and the target before the first message");
+    assert.ok(!live.world.calls.some(([, a]) => /^(place|node):/.test(a?.runs_at ?? "")), "never a bare machine");
+    assert.ok(!live.world.calls.some(([n]) => /tier/.test(n)), "never raised to trusted");
     assert.deepEqual(live.world.gaps, []);
   } finally {
     await live.close();
   }
   // A place already there and on: no switch; room raised only when short of 8.
   for (const [atOnce, bumped] of [[2, true], [8, false], [12, false]]) {
-    const ready = await liveSeedWorld({ places: [{ id: "plc_MINE", kind: "node", location: "here", state: "on", at_once: atOnce }, { id: "plc_AWAY", kind: "node", location: "away", state: "on", at_once: 1 }] });
+    const ready = await liveSeedWorld({ places: [{ id: "plc_AWAY", kind: "node", location: "away", state: "on", at_once: 1 }, { id: "plc_MINE", kind: "node", location: "here", state: "on", at_once: atOnce }] });
     try {
       await applySeed(ready.world, f, { turns: true });
-      const names = ready.world.calls.map(([n]) => n);
-      assert.ok(!names.includes("workspace.set_hub_node"), "the hub's node is on already");
-      assert.equal(names.includes("place.update"), bumped, `at_once ${atOnce}`);
-      assert.deepEqual(ready.world.calls.find(([n]) => n === "assistant.contact.update")[1].runs_at, "place:plc_MINE", "the machine here, never one away");
+      const calls = ready.world.calls;
+      assert.ok(!calls.some(([n]) => n === "workspace.set_hub_node"), "the hub's node is on already");
+      assert.deepEqual(calls.filter(([n]) => n === "place.update").map(([, a]) => a), bumped ? [{ place: "plc_MINE", at_once: 8 }] : [], `at_once ${atOnce}: the machine here, never one away`);
     } finally {
       await ready.close();
     }
   }
-  // No place to be had: a gap, never a silent miss.
-  const { pinContactHere } = await import("./seed.mjs");
+});
+
+test("seed: with no bench sandbox the read-only Contact takes this machine's Isolated VM, and with neither it is a gap, never a bare machine (PB-3.11)", async () => {
+  const { openHere, pinContactIsolated } = await import("./seed.mjs");
+  const quick = { ms: 40, every: 5 };
+  const none = { plugin: null, why: "this machine is darwin" };
+  const pin = async (opts, over = {}) => {
+    const live = await liveSeedWorld({ sandbox: none, ...opts });
+    Object.assign(live.world, over);
+    try {
+      const target = await pinContactIsolated(live.world, "con_X", "pillbench", quick);
+      return { target, calls: live.world.calls, gaps: live.world.gaps };
+    } finally {
+      await live.close();
+    }
+  };
+  const away = { id: "nod_AWAY", microvm: { available: true } };
+  const vm = await pin({ nodes: [away, { id: "nod_HERE", microvm: { available: true }, vm: { enabled: true } }] });
+  assert.equal(vm.target, "vm:nod_HERE");
+  assert.deepEqual(vm.calls, [["assistant.contact.update", { contact: "con_X", runs_at: "vm:nod_HERE" }]]);
+  assert.deepEqual(vm.gaps, []);
+  for (const [why, node] of [["none", null], ["not said yet", { id: "nod_HERE" }], ["not available", { id: "nod_HERE", microvm: { available: false } }], ["turned off", { id: "nod_HERE", microvm: { available: true }, vm: { enabled: false } }]]) {
+    const out = await pin({ nodes: node ? [away, node] : [away] });
+    assert.equal(out.target, null, why);
+    assert.deepEqual(out.calls, [], `${why}: nothing else is tried`);
+    assert.ok(out.gaps.some((g) => /run nowhere/.test(g) && /darwin/.test(g)), why);
+  }
+  // A refused target is said too.
+  const refused = await pin({ nodes: [{ id: "nod_HERE", microvm: { available: true } }] }, { tryCmd: async () => ({ ok: false, error: "refused" }) });
+  assert.equal(refused.target, null);
+  assert.ok(refused.gaps.some((g) => /was not given vm:nod_HERE/.test(g)));
+  // No place for the other threads to be had: a gap, never a silent miss.
   const gaps = [];
-  const none = { getRows: async () => [], tryCmd: async () => ({ ok: false, error: "refused" }), gap: (why) => gaps.push(why) };
-  assert.equal(await pinContactHere(none, "con_X"), null);
+  assert.equal(await openHere({ getRows: async () => [], tryCmd: async () => ({ ok: false, error: "refused" }), gap: (why) => gaps.push(why) }), null);
   assert.ok(gaps.some((g) => /run nowhere/.test(g)));
+});
+
+test("a restored world gives a Contact of the golden machine's Isolated VM its own, and leaves one in the bench sandbox be (PB-3.11)", async () => {
+  const { repinLocalVm } = await import("./seed.mjs");
+  const quick = { ms: 20, every: 5 };
+  const run = async (contact, node) => {
+    const calls = [];
+    const gaps = [];
+    const rows = { contact, workspace: [{ local_node: "nod_NEW" }], node };
+    await repinLocalVm({ getRows: async (k) => rows[k], tryCmd: async (n, a) => (calls.push([n, a]), { ok: true }), gap: (why) => gaps.push(why) }, quick);
+    return { calls, gaps };
+  };
+  const ready = [{ id: "nod_NEW", microvm: { available: true } }];
+  const old = { id: "con_VM", access: { tier: "read_only", runs_at: "vm:nod_OLD" } };
+  const sandboxed = { id: "con_SBX", access: { tier: "read_only", runs_at: "sandbox:sbx_BENCH" } };
+  assert.deepEqual(await run([old, sandboxed, { id: "con_BARE" }], ready), { calls: [["assistant.contact.update", { contact: "con_VM", runs_at: "vm:nod_NEW" }]], gaps: [] });
+  assert.deepEqual(await run([{ id: "con_VM", access: { runs_at: "vm:nod_NEW" } }, sandboxed], ready), { calls: [], gaps: [] });
+  assert.deepEqual(await run([sandboxed], []), { calls: [], gaps: [] }, "no VM is looked for when none is used");
+  const gone = await run([old], [{ id: "nod_NEW", microvm: { available: false } }]);
+  assert.deepEqual(gone.calls, []);
+  assert.ok(gone.gaps.some((g) => /run nowhere/.test(g)));
+});
+
+test("a world's sandbox provider: its own copy of the mock plugin, isolated and dialled over https, at one path for every world; else why not", async (t) => {
+  const { SANDBOX_MOCK, SANDBOX_PLUGIN, prepareSandbox, sandboxNode } = await import("./sandbox.mjs");
+  const top = mkdtempSync(join(tmpdir(), "pb-sbx-"));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const node = join(top, "pill-node");
+  writeFileSync(node, "node");
+  const tls = (dir) => (mkdirSync(dir, { recursive: true }), { cert: join(dir, "c.pem"), key: join(dir, "k.pem"), bundle: join(dir, "b.pem"), system: "/roots.pem" });
+  const made = ["one", "two"].map((name) => ({ root: join(top, name), ...prepareSandbox({ root: join(top, name), node, platform: "linux", tls }) }));
+  assert.equal(made[0].plugin, SANDBOX_PLUGIN);
+  assert.equal(made[0].plugin, made[1].plugin, "a restored world finds the provider where the golden record says");
+  for (const { root, env, why } of made) {
+    assert.equal(why, null);
+    assert.deepEqual(env, { SSL_CERT_FILE: join(root, "sbx", "tls", "b.pem"), PILL_HUB_SANDBOX_NODE_BIN: node, PILL_HUB_SANDBOX_WARM_BASES: "0", PILL_HUB_SANDBOX_WORKSPACE: "/proc/pill-e2e-no-workspace" });
+    assert.equal(readFileSync(join(root, "sbx", "mock.mjs"), "utf8"), readFileSync(SANDBOX_MOCK, "utf8"));
+    assert.deepEqual(JSON.parse(readFileSync(join(root, "sbx", "mock-state", "faults.json"), "utf8")).endpoint_tls, { cert: join(root, "sbx", "tls", "c.pem"), key: join(root, "sbx", "tls", "k.pem") });
+    // As the hub runs it: PATH, HOME and TMPDIR alone, a request on stdin.
+    const ran = spawnSync(SANDBOX_PLUGIN, ["describe"], { input: "{}", encoding: "utf8", env: { PATH: process.env.PATH, HOME: top, TMPDIR: join(root, "tmp") } });
+    assert.equal(ran.status, 0, ran.stderr);
+    const said = JSON.parse(ran.stdout);
+    assert.ok(said.create.includes("isolated"), `the hub reads isolation from what \`create\` takes (hub/src/sandboxes.rs): ${ran.stdout}`);
+    assert.equal(said.capabilities.endpoint, true, ran.stdout);
+  }
+  assert.notEqual(spawnSync(SANDBOX_PLUGIN, ["describe"], { input: "{}", encoding: "utf8", env: { PATH: process.env.PATH } }).status, 0, "outside a bench world it runs nothing");
+
+  const without = (over) => prepareSandbox({ root: join(top, "none"), node, platform: "linux", tls, ...over });
+  for (const [over, why] of [
+    [{ platform: "darwin" }, /darwin/],
+    [{ tls: () => { throw Object.assign(new Error("no"), { noOpenssl: true }); } }, /no openssl/],
+    [{ tls: () => ({ system: null, note: "no system CA bundle" }) }, /no system CA bundle/],
+    [{ most: 1 }, /past the hub's/],
+  ]) {
+    const out = without(over);
+    assert.equal(out.plugin, null);
+    assert.deepEqual(out.env, {}, "its hub is started as ever");
+    assert.match(out.why, why);
+  }
+  assert.throws(() => without({ tls: () => { throw new Error("disk full"); } }), /disk full/, "any other failure is not hidden");
+
+  const out = join(top, "stripped");
+  const strip = (size, status = 0) => (_cmd, [, to]) => (writeFileSync(to, "x".repeat(size)), { status });
+  assert.deepEqual(sandboxNode(node, out, { most: 4 }), { bin: node, why: null }, "one that fits is used as it is");
+  assert.deepEqual(sandboxNode(node, out, { most: 3, run: strip(2) }), { bin: out, why: null });
+  for (const [run, why] of [
+    [strip(9), /still 1 MiB stripped.*release build/],
+    [strip(2, 1), /strip failed \(exit 1\)/],
+    [() => ({ status: null, error: Object.assign(new Error("no"), { code: "ENOENT" }) }), /no strip on PATH/],
+  ]) {
+    const none = sandboxNode(node, out, { most: 3, run });
+    assert.equal(none.bin, null);
+    assert.match(none.why, why);
+  }
+});
+
+test("every hub a world starts has its sandbox provider's variables, and the bench image has what one needs", () => {
+  const world = readFileSync(join(here, "world.mjs"), "utf8");
+  const starts = world.match(/await startHub\(.*$/gm);
+  assert.equal(starts.length, 2);
+  for (const s of starts) assert.match(s, /extraEnv: hubEnv\(\)/);
+  const image = readFileSync(join(bench, "Dockerfile"), "utf8");
+  assert.match(image, /\bopenssl\b/);
+  for (const file of ["lib/testtls.mjs", "mock/pill-sandbox-mock.mjs"]) assert.ok(image.includes(`e2e/sandbox-provider-suite/${file}`), file);
 });
 
 test("seed: a webhook posted while the channel's plugin still starts (503) is posted again until taken (A7, P1-1)", async () => {

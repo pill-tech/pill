@@ -25,7 +25,9 @@
 // the bench's own channel plugin (`kit/channel-plugin/`, a synthetic,
 // inbound-only line) is installed and added as the channel `pillbench`, the
 // Contact is added with its username there and a non-owner tier (the
-// default, read only), and its messages are posted to the channel's webhook:
+// default, read only), given the world's own sandbox provider to run in
+// (`pinContactIsolated`: the hub runs such a contact only isolated), and its
+// messages are posted to the channel's webhook:
 // the hub routes each (hub.channel_received → the Contact's conversation),
 // so `ids.contactThread` is a genuine contact conversation (`assistant` set,
 // `contact_tier` not `owner`), the one Pill's contact caps hold to. Every
@@ -331,16 +333,13 @@ export const HERE_AT_ONCE = 8;
 export const isHereNode = (p) => p?.kind === "node" && (p.location === "here" || p.where === "here") && p.state === "on";
 
 /**
- * Pins a contact's assistant to the hub machine's own place (`runs_at:
- * place:<plc>`): a contact with none starts nowhere and its turns never
- * run. The place is switched on first if there is none
- * (`workspace.set_hub_node`), and given room for `HERE_AT_ONCE` threads. A
- * restored world rebinds "This machine" to its own new node
- * (`record/src/reduce/upkeep.rs`), so the pin holds there too. Answers the
- * place id; a step that fails is a setup gap, never silent.
+ * Switches the hub machine's own place on (`workspace.set_hub_node`) and
+ * gives it room for `HERE_AT_ONCE` threads, for every thread of a world that
+ * runs on this machine. A restored world rebinds "This machine" to its own
+ * new node (`record/src/reduce/upkeep.rs`), so it holds there too. Answers
+ * the place id; a step that fails is a setup gap, never silent.
  */
-export async function pinContactHere(world, contact) {
-  const gap = (why, command) => world.gap?.(why, command);
+export async function openHere(world) {
   const places = async () => ((await Promise.resolve(world.getRows?.("place")).catch(() => [])) ?? []);
   let here = (await places()).find(isHereNode) ?? null;
   if (!here) {
@@ -350,13 +349,84 @@ export async function pinContactHere(world, contact) {
     here = now.find((p) => p.id === id && isHereNode(p)) ?? now.find(isHereNode) ?? (id ? { id, at_once: null } : null);
   }
   if (!here?.id) {
-    gap("the hub machine's own place is not there, so the Contact's turns would run nowhere", "workspace.set_hub_node");
+    world.gap?.("the hub machine's own place is not there, so threads on this machine would run nowhere", "workspace.set_hub_node");
     return null;
   }
   if ((here.at_once ?? 0) < HERE_AT_ONCE) await world.tryCmd("place.update", { place: here.id, at_once: HERE_AT_ONCE }, "seed local node capacity");
-  const pinned = await world.tryCmd("assistant.contact.update", { contact, runs_at: `place:${here.id}` }, "seed contact runs_at");
-  if (!pinned?.ok) gap("the Contact was not pinned to the hub machine's place: its turns would run nowhere", "assistant.contact.update");
   return here.id;
+}
+
+/** The bench's sandbox provider, as the hub lists it, and its kept credential's name (synthetic: the mock takes any). */
+export const BENCH_SANDBOX = Object.freeze({ name: "Bench sandbox", secret: "pillbench/sandbox-key" });
+
+/**
+ * Adds the world's own sandbox provider (`world.sandbox`, kit/sandbox.mjs)
+ * to its hub for the line `channel` alone: it runs the conversations on that
+ * line, and no other thread is given it or told of it, so what every other
+ * scenario measures stays as it was. Answers its id, or null (a setup gap).
+ */
+export async function addBenchSandbox(world, channel) {
+  const gap = (why, command) => world.gap?.(why, command);
+  const kept = await world.hub.secret(BENCH_SANDBOX.secret, fakeSecret("sandbox-key")).catch(() => null);
+  if (!kept?.ok) gap(`seed sandbox secret '${BENCH_SANDBOX.secret}' was not kept`, "secret");
+  const added = await world.tryCmd("sandbox_provider.add", { kind: "custom", plugin: world.sandbox.plugin, name: BENCH_SANDBOX.name, credential: BENCH_SANDBOX.secret, use_for_heavy_jobs: false }, "seed bench sandbox provider");
+  if (!added?.ok) return null;
+  const workspace = ((await Promise.resolve(world.getRows("workspace")).catch(() => [])) ?? [])[0];
+  const id = (workspace?.sandbox_providers ?? []).find((p) => p.name === BENCH_SANDBOX.name)?.id ?? null;
+  if (!id) {
+    gap("the bench sandbox provider was added but the hub lists none of its name", "sandbox_provider.add");
+    return null;
+  }
+  await world.tryCmd("reach.set", { target: { kind: "sandbox_provider", provider: id }, reach: { projects: { kind: "none" }, threads: { kind: "none" }, lines: [channel] } }, "seed bench sandbox reach");
+  return id;
+}
+
+/** How long a node that just connected has to say whether it can run an Isolated VM. */
+export const VM_REPORT_WAIT = Object.freeze({ ms: 10_000, every: 250 });
+
+/** This machine's Isolated VM as a contact's target (`vm:<node>`), once its node says it has one and it is on; else null. */
+export async function localVmTarget(world, wait = VM_REPORT_WAIT) {
+  const node = await poll(async () => {
+    const local = ((await world.getRows("workspace")) ?? [])[0]?.local_node;
+    const row = local ? ((await world.getRows("node")) ?? []).find((n) => n.id === local) : null;
+    return row?.microvm ? row : null;
+  }, wait);
+  return node?.microvm.available && node.vm?.enabled !== false ? `vm:${node.id}` : null;
+}
+
+/**
+ * In a world restored from a snapshot, a contact that ran in the golden
+ * machine's Isolated VM is given this one's: the hub rebinds "This machine"
+ * to the world's new node, never a contact's `vm:<node>`. A contact in the
+ * bench's sandbox needs nothing: its provider is the same row, at the same path.
+ */
+export async function repinLocalVm(world, wait = VM_REPORT_WAIT) {
+  const contacts = ((await world.getRows("contact")) ?? []).filter((c) => String(c.access?.runs_at ?? "").startsWith("vm:"));
+  if (!contacts.length) return;
+  const target = await localVmTarget(world, wait);
+  if (!target) return void world.gap?.("this machine has no Isolated VM ready for the restored Contact, so its turns would run nowhere", "assistant.contact.update");
+  for (const c of contacts) if (c.access.runs_at !== target) await world.tryCmd("assistant.contact.update", { contact: c.id, runs_at: target }, "restored contact runs_at");
+}
+
+/**
+ * Gives a contact that is not trusted somewhere isolated to run
+ * (`runs_at`): the world's own sandbox provider, else this machine's
+ * Isolated VM. The hub refuses it a bare machine, and with no `runs_at` its
+ * turns run nowhere. With neither to be had it is a setup gap: its tier is
+ * never raised instead, as what a read-only contact may do is what the
+ * scenarios measure. Answers the target, or null.
+ */
+export async function pinContactIsolated(world, contact, channel, wait = VM_REPORT_WAIT) {
+  const provider = world.sandbox?.plugin ? await addBenchSandbox(world, channel) : null;
+  const target = provider ? `sandbox:${provider}` : await localVmTarget(world, wait);
+  if (!target) {
+    world.gap?.(`no sandbox or Isolated VM for the read-only Contact, so its turns would run nowhere: ${world.sandbox?.why ?? "the bench sandbox provider was not added"}`, "assistant.contact.update");
+    return null;
+  }
+  const pinned = await world.tryCmd("assistant.contact.update", { contact, runs_at: target }, "seed contact runs_at");
+  if (pinned?.ok) return target;
+  world.gap?.(`the Contact was not given ${target} to run at: its turns would run nowhere`, "assistant.contact.update");
+  return null;
 }
 
 /** How long the live Contact seed waits for the hub's webhook listener, and for the Contact's conversation to appear. */
@@ -386,7 +456,8 @@ export async function postHookUntilTaken(addr, path, body, secret, { ms = CONTAC
  * The live Contact (`applySeed` on a real hub): the bench channel plugin
  * installed, the channel added with synthetic kept secrets, the Contact
  * added with its username there (default tier: read only, never the
- * owner's), then each of its messages posted to the channel's webhook. The
+ * owner's) and given an isolated target to run at (`pinContactIsolated`),
+ * then each of its messages posted to the channel's webhook. The
  * first opens the Contact's conversation; each message's turn is waited out
  * (the message in the transcript, the thread at rest) before the next. A
  * model-free seed (`turns: false`) posts nothing: it makes the conversation's
@@ -412,7 +483,9 @@ export async function seedContactLive(world, fixture, project, ids, { turns = tr
   ids.contact = madeId(made) ?? made?.result?.output?.contact ?? null;
   if (!ids.contact || !added?.ok) return { planted: false };
   // A contact with no `runs_at` starts nowhere (`record/src/hub.rs`: `Start::Nowhere`): its turns never run.
-  await pinContactHere(world, ids.contact);
+  // A read-only one runs isolated alone (`may_run_at`), so never at this machine's own place, which the other threads use.
+  await openHere(world);
+  await pinContactIsolated(world, ids.contact, c.channel);
 
   if (!turns) {
     // Model-free: the Contact's conversation is made, as the hub would, with nothing sent (a message would run a turn).

@@ -41,6 +41,10 @@
 // own folder, and an isolation guard proves nothing in the real ~/.claude*,
 // ~/.codex, ~/.pi (and the rest) was written by the run.
 //
+// Each world sets up a sandbox provider of its own (kit/sandbox.mjs), which
+// the seed gives its read-only Contact to run in: a contact that is not
+// trusted never runs directly on a machine.
+//
 // Golden snapshots: `world.saveSnapshot(dir)` stops a world that has been
 // started (and seeded) and keeps a copy of its hub's data; `createWorld({
 // snapshot: dir })` starts a new world on a copy of it, re-pointing its
@@ -56,6 +60,8 @@ import { ISOLATED_MAC_ENV, eventsSince, kindOf, madeId, readTranscript, startHub
 import { scrubEnv } from "../../e2e/lib/sandbox.mjs";
 import { onAbort, sleep } from "../../e2e/lib/proc.mjs";
 import { createTelemetryProxy } from "./telemetry-proxy.mjs";
+import { prepareSandbox } from "./sandbox.mjs";
+import { repinLocalVm } from "./seed.mjs";
 
 /** The router: `--router`, else PILL_HIVE_BENCH_ROUTER, else a pill-router on this machine. */
 export const DEFAULT_ROUTER = process.env.PILL_HIVE_BENCH_ROUTER || "http://127.0.0.1:8317";
@@ -590,6 +596,9 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
   // A world restored from a golden snapshot starts on a copy of its hub's data.
   const restored = opts.snapshot ? cloneSnapshot(opts.snapshot, sandbox.hubData) : null;
   for (const d of [sandbox.hubData, join(root, "tmp"), join(root, "work"), ...Object.values(worldHomeEnv(root))]) mkdirSync(d, { recursive: true });
+  // Where its read-only Contact runs: made anew in a restored world, at the path its record already names.
+  const isolated = prepareSandbox({ root, tmp: join(root, "tmp"), node: bins.node });
+  const hubEnv = () => ({ ...hubEnvFor(harness, { surface, router }), ...isolated.env });
   const guard = opts.guard === false ? null : createIsolationGuard({ mode: "attributed", markers: [marker, root] });
   guard?.start();
 
@@ -629,6 +638,8 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
     upstream: byo ? "byo" : router,
     surface,
     restored: !!restored,
+    /** Its own sandbox provider (kit/sandbox.mjs): `{ plugin, why }`, `plugin` null with `why` when it can have none. */
+    sandbox: { plugin: isolated.plugin, why: isolated.why },
     /** How its model requests are measured: `proxy` (every one, by the telemetry proxy) or `grant` (Antigravity's leased grants, outside the proxy). */
     telemetry: harness.auth === "broker" ? "grant" : "proxy",
     proxy,
@@ -642,8 +653,7 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
     async start() {
       const broker = harness.auth === "broker";
       if (broker && opts.brokerChecked !== true) brokerPreflight(await fetchCapabilities(router), router);
-      const extraEnv = hubEnvFor(harness, { surface, router });
-      hub = await startHub(sandbox, { bins, data: sandbox.hubData, bundledNode: true, gateway: true, harnessPath: true, extraEnv });
+      hub = await startHub(sandbox, { bins, data: sandbox.hubData, bundledNode: true, gateway: true, harnessPath: true, extraEnv: hubEnv() });
       // A protected router's key: in the hub's secret store, which the broker reads on each lease; never in any process's env.
       const brokerKey = broker ? brokerKeyOf(opts.env ?? process.env) : null;
       if (brokerKey) must(await hub.secret(BROKER_KEY_SECRET, brokerKey), "the grant broker's key");
@@ -658,6 +668,7 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
         for (const [project, byRole] of rolesByProject(await hub.rows("role"))) projectRoles.set(project, byRole);
         // The snapshot's account points at the golden world's proxy: point it at this one's.
         if (!broker) must(await hub.cmd("account.update", { account: `HiveBench ${harness.display}`, address: harness.address(proxy.url) }), "account.update");
+        await repinLocalVm(world);
         // Hub::start re-announces the broker on each boot before binding its socket; a cheap guard that its model is up, with an account, before any thread starts.
         if (broker) await waitBrokerModel(hub, harness.modelName);
         log(`hivebench: hub restored from ${opts.snapshot} in ${root}, ${harness.id}=${harness.model} via ${broker ? `${router}'s grant broker` : `${proxy.url} → ${world.upstream}`}`);
@@ -703,7 +714,7 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
         },
         beforeStart: beforeStart ? () => beforeStart(sandbox.hubData) : null,
         start: async () => {
-          hub = await startHub(sandbox, { bins, data: sandbox.hubData, bundledNode: true, gateway: true, harnessPath: true, extraEnv: hubEnvFor(harness, { surface, router }) });
+          hub = await startHub(sandbox, { bins, data: sandbox.hubData, bundledNode: true, gateway: true, harnessPath: true, extraEnv: hubEnv() });
           await waitNodeOnline(hub, null, nodeMs);
           if (harness.auth === "broker") await waitBrokerModel(hub, harness.modelName);
           return hub;

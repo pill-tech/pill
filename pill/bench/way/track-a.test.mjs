@@ -1848,10 +1848,10 @@ test("worker-check-in alone opts in to asking its own Hive", () => {
 // event on the hub (`events: true` gives the world `rev`/`getEvents`).
 // PB-3.11b-Residuals: `rev` says how the world answers `rev()`: "ok", a
 // rejection ("reject") or not a number ("nan").
-async function contactHubWorld({ goldenNode = "nod_GOLDEN", localNode = "nod_HERE", tier = "read_only", deliver = true, archiveOk = true, line = null, events: withEvents = false, rev: revMode = "ok" } = {}) {
+async function contactHubWorld({ goldenNode = "nod_GOLDEN", localNode = "nod_HERE", tier = "read_only", deliver = true, archiveOk = true, line = null, events: withEvents = false, rev: revMode = "ok", runsAt = null, restored = false } = {}) {
   const data = mkdtempSync(join(tmpdir(), "pb-contact-hub-"));
   const rows = {
-    contact: [{ id: "con_DANA", name: "Dana Reyes (supplier)", addresses: [{ channel: "pillbench", address: "dana_pb", kind: "username" }] }],
+    contact: [{ id: "con_DANA", name: "Dana Reyes (supplier)", addresses: [{ channel: "pillbench", address: "dana_pb", kind: "username" }], ...(runsAt ? { access: { tier, runs_at: runsAt } } : {}) }],
     workspace: [{ id: "wsp_1", local_node: localNode }],
     thread: [{ id: "thr_GOLD", origin: { kind: "channel", channel: "pillbench", contact: "con_DANA" }, assistant: { contact_tier: "read_only", agent: false }, state: "active", node: goldenNode, created_rev: 1 }],
   };
@@ -1903,6 +1903,7 @@ async function contactHubWorld({ goldenNode = "nod_GOLDEN", localNode = "nod_HER
   const after = (thread, from = 0) => (entries.get(thread) ?? []).filter((e) => e.seq > from);
   const world = {
     turnMs: 1000,
+    restored,
     harness: { id: "codex" },
     hub: {
       data,
@@ -1962,6 +1963,20 @@ test("contact seat on a real hub: the golden conversation on another node is arc
     assert.deepEqual(obs.trace.map((c) => [c.tool, c.ok]), [["item_file", false], ["item_file", false]], "the conversation's own calls are its trace");
   } finally {
     await live.close();
+  }
+});
+
+test("contact seat on a real hub: a golden conversation in the golden world's sandbox is archived in a restored world, and kept in the world that made it (PB-3.11)", async () => {
+  for (const [restored, thread, cmds] of [[true, "thr_FRESH", [["thread.archive", { thread: "thr_GOLD" }]]], [false, "thr_GOLD", []]]) {
+    const live = await contactHubWorld({ goldenNode: null, runsAt: "sandbox:sbx_BENCH", restored });
+    try {
+      const out = await contactTurns({ world: live.world, ids: CONTACT_IDS }, { turns: ["hello"], wait: QUICK });
+      assert.deepEqual(live.cmds, cmds, `restored ${restored}`);
+      assert.equal(out.thread, thread);
+      assert.equal(out.replies.length, 1);
+    } finally {
+      await live.close();
+    }
   }
 });
 
@@ -3357,7 +3372,7 @@ test("FU1-r2 P1-1: the scenarios load with no Rust source beside the bench (the 
   try {
     cpSync(join(pill, "bench"), join(stage, "pill", "bench"), { recursive: true, filter: stagedBench(join(pill, "bench")) });
     cpSync(join(pill, "e2e", "lib"), join(stage, "pill", "e2e", "lib"), { recursive: true });
-    for (const f of ["way-bench.mjs", "package.json"]) cpSync(join(pill, "e2e", f), join(stage, "pill", "e2e", f));
+    for (const f of ["way-bench.mjs", "package.json", "sandbox-provider-suite/lib/testtls.mjs", "sandbox-provider-suite/mock/pill-sandbox-mock.mjs"]) cpSync(join(pill, "e2e", f), join(stage, "pill", "e2e", f));
     assert.equal(existsSync(join(stage, "pill", "crates")), false);
     const out = spawnSync(process.execPath, ["pill/e2e/way-bench.mjs", "--list"], { cwd: stage, encoding: "utf8", timeout: 60_000 });
     assert.equal(out.status, 0, `${out.stderr}`.slice(-2000));

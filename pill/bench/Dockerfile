@@ -74,7 +74,7 @@ RUN bash /src/pill/scripts/harness-smoke-install.sh --mode pinned --prefix /opt/
 # ------------------------------------------------------------------ runner
 FROM node:22-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git procps \
+ && apt-get install -y --no-install-recommends ca-certificates git openssl procps \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --shell /bin/bash bench
 COPY --from=build /out/bin/ /usr/local/bin/
@@ -82,6 +82,9 @@ COPY --from=harnesses /opt/harnesses /opt/harnesses
 WORKDIR /opt/pill
 COPY pill/bench pill/bench
 COPY pill/e2e/lib pill/e2e/lib
+# The Contact's own sandbox (pill/bench/kit/sandbox.mjs): the mock provider and its test certificate.
+COPY pill/e2e/sandbox-provider-suite/lib/testtls.mjs pill/e2e/sandbox-provider-suite/lib/testtls.mjs
+COPY pill/e2e/sandbox-provider-suite/mock/pill-sandbox-mock.mjs pill/e2e/sandbox-provider-suite/mock/pill-sandbox-mock.mjs
 COPY pill/e2e/hive-bench pill/e2e/hive-bench
 COPY pill/e2e/hive-bench.mjs pill/e2e/hive-bench.mjs
 COPY pill/e2e/way-bench.mjs pill/e2e/way-bench.mjs
