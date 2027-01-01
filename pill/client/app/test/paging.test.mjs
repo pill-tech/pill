@@ -79,7 +79,7 @@ test("every client starts a working set; reads wait for the engine's own ready e
   assert.doesNotMatch(start, /phone\(\)\s*\?\s*\{\s*workingSet/, "never only on a phone");
   // 5a402f0's write lanes stay beside it.
   assert.match(start, /resetWriteLanes\(\);\s*const fresh = sessionWatch\(\);/);
-  assert.match(start, /if \(fresh\(s\)\) resetWriteLanes\(\);/);
+  assert.match(start, /if \(fresh\(s\)\) resetWriteLanes\(fresh\.wentBack\(\)\);/);
   assert.match(start, /watchReady\(pill\);/);
   assert.match(start, /setLineReady\(false\);/, "a new engine's line is not ready yet");
   assert.match(start, /onLineOpen\(\(\) => \{\s*lines\+\+;\s*openedAt = Date\.now\(\);\s*setLink\(\(n\) => n \+ 1\);\s*paging\.relink\(\);/);

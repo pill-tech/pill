@@ -500,7 +500,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pill.watchOtherItemCounts((counts) => setOtherItemCounts(() => counts));
   pill.onCaughtUp(() => setCaughtUps((n) => n + 1));
   pill.onStatus((s) => {
-    if (fresh(s)) resetWriteLanes();
+    if (fresh(s)) resetWriteLanes(fresh.wentBack());
     setStatus(s);
     if (s.device && s.device !== ownDevice) {
       noteDevice((ownDevice = s.device));

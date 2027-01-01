@@ -506,9 +506,9 @@ test("a hub switch forgets what one hub's History kept: its filters, its past no
   S.hubSwitched();
   assert.equal(n, 1);
   // On the write lanes' own edges: a line started, and a status that says another hub, a sign-out or the copy gone back.
-  assert.match(source("settings/writeLane.ts"), /export function resetWriteLanes\(\): void \{[\s\S]*?hubSwitched\(\);\s*\}/);
+  assert.match(source("settings/writeLane.ts"), /export function resetWriteLanes\(wentBack = false\): void \{[\s\S]*?hubSwitched\(wentBack\);\s*\}/);
   assert.match(source("sync.ts"), /resetWriteLanes\(\);\s*const fresh = sessionWatch\(\);/);
-  assert.match(source("sync.ts"), /if \(fresh\(s\)\) resetWriteLanes\(\);/);
+  assert.match(source("sync.ts"), /if \(fresh\(s\)\) resetWriteLanes\(fresh\.wentBack\(\)\);/);
   assert.match(source("asks/inboxHistory.ts"), /onHubSwitch\(forgetFilters\);/);
   assert.match(source("asks/noticeRow.ts"), /onHubSwitch\(forgetNotices\);/);
   assert.match(source("settings/integrations/api.ts"), /onHubSwitch\(forgetAccessRequests\);/);

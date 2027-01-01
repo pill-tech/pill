@@ -156,6 +156,20 @@ const key = (app, k, code, vk) => app.send("Input.dispatchKeyEvent", { type: "ke
 const poll = (detected) => ({ kind: "pair_status", helper_installed: false, daemon_running: false, extension_connected: false, paired: false, browsers: [], detected_browsers: detected });
 const FOUND = ["chrome", "arc", "brave", "helium", "edge", "vivaldi"];
 
+/** What the sheet says and what was asked of the hub, for a wait that came to nothing: a setup that failed says why here. */
+const sheetNow = async (app) => `the sheet says ${J(await sheetText(app))}, sent ${J((await sentList(app)).slice(-8).map((s) => [s.name, s.args.step ?? "", ...(s.refused ? ["refused"] : [])]))}`;
+/** Presses Continue once it is offered and the sheet stands still: one still growing moves it from under the press. */
+async function pressContinue(app, what = "Continue") {
+  assert.ok(await until(async () => (await sheetPrimary(app)) === "Continue", 10_000), `${what}: not offered, but "${await sheetPrimary(app)}"; ${await sheetNow(app)}`);
+  await still(app, `[...document.querySelectorAll('.um-int-sheet .u-sheet-f .u-btn.pri')].filter((b) => b.getClientRects().length).at(-1)`);
+  assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), what);
+}
+const pairButtons = (app) => app.run(`[...document.querySelectorAll('.um-int-sheet .um-int-pairrows button')].map((b) => b.textContent.trim())`);
+/** Waits for the pairing step's two buttons: a setup that failed instead is told by what the sheet says. */
+async function pairingShown(app) {
+  assert.ok(await until(async () => (await pairButtons(app)).length === 2, 15_000), `the pairing step never came: buttons ${J(await pairButtons(app))}; ${await sheetNow(app)}`);
+}
+
 /** Opens Your Browser's sheet from its page. `answered: false`: handed over before the machine has said what it has. */
 async function openSheet(app, { answered = true } = {}) {
   await settings(app, "your-browser");
@@ -351,11 +365,9 @@ test("the store's button and Copy link both shown: the line says when to copy, a
     await stub(app, { poll: maybe, here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
     await openSheet(app);
     assert.ok(await chip(app, "brave"), "Brave's chip");
-    await until(async () => (await sheetPrimary(app)) === "Continue", 10_000);
-    assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), "Continue");
-    const buttons = () => app.run(`[...document.querySelectorAll('.um-int-sheet .um-int-pairrows button')].map((b) => b.textContent.trim())`);
-    await until(async () => (await buttons()).length === 2, 15_000);
-    assert.deepEqual(await buttons(), ["Open Chrome Web Store", "Copy link"]);
+    await pressContinue(app);
+    await pairingShown(app);
+    assert.deepEqual(await pairButtons(app), ["Open Chrome Web Store", "Copy link"]);
     assert.match(await sheetText(app), /Already added\? Copy the link\./, "the line says what the second button is for");
     step("Copy link, from the keyboard");
     const focused = () => app.run(`document.activeElement?.textContent.trim() ?? ''`);
@@ -399,8 +411,8 @@ const stepsSent = async (app, from) => (await sentList(app)).slice(from).filter(
 async function braveTested(app) {
   await openSheet(app);
   assert.ok(await chip(app, "brave"), "Brave's chip");
-  assert.ok(await until(() => press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), 10_000), "Continue");
-  assert.ok(await until(() => press(app, ".um-int-sheet .um-int-pairrows", /^Open Chrome Web Store$/), 15_000), "the store's page");
+  await pressContinue(app);
+  assert.ok(await until(() => press(app, ".um-int-sheet .um-int-pairrows", /^Open Chrome Web Store$/), 15_000), `the store's page; ${await sheetNow(app)}`);
   await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "open_store");
   await sleep(300);
   await inHelper(app, "brave-1", {});
@@ -414,12 +426,11 @@ async function braveTested(app) {
 async function connectFailsOnce(app) {
   await app.run(`(globalThis.__wbRefuse = { "integration.profile_update": {} }, true)`);
   assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Connect$/), "Connect");
-  await until(async () => (await sheetPrimary(app)) === "Continue", 10_000);
-  assert.equal(await sheetPrimary(app), "Continue", "Connect failed: back at the first half");
+  assert.ok(await until(async () => (await sheetPrimary(app)) === "Continue", 10_000), `Connect failed: back at the first half, not "${await sheetPrimary(app)}"; ${await sheetNow(app)}`);
   await app.run(`(globalThis.__wbRefuse = {}, true)`);
   const from = (await sentList(app)).length;
-  assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), "Continue again");
-  await until(async () => /Passed/.test(await pairRow(app, 2)), 15_000);
+  await pressContinue(app, "Continue again");
+  assert.ok(await until(async () => /Passed/.test(await pairRow(app, 2)), 15_000), `never answered again; ${await sheetNow(app)}`);
   assert.match(await pairRow(app, 1), /Paired/);
   assert.match(await pairRow(app, 2), /Passed/, "the browser this sheet paired answers again");
   const sent = await stepsSent(app, from);
@@ -476,12 +487,11 @@ test("Chrome set up where Brave's pairing was left behind: Brave never answers f
     await openSheet(app);
     assert.ok(await chip(app, "chrome"), "Chrome's chip");
     const from = (await sentList(app)).length;
-    assert.ok(await until(() => press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), 10_000), "Continue");
-    const buttons = () => app.run(`[...document.querySelectorAll('.um-int-sheet .um-int-pairrows button')].map((b) => b.textContent.trim())`);
-    await until(async () => (await buttons()).length === 2, 15_000);
+    await pressContinue(app);
+    await pairingShown(app);
     // Two reads more of the machine: still nothing answered.
     await sleep(4_500);
-    assert.deepEqual(await buttons(), ["Open Chrome Web Store", "Copy link"], "Chrome is still waited for");
+    assert.deepEqual(await pairButtons(app), ["Open Chrome Web Store", "Copy link"], `Chrome is still waited for; ${await sheetNow(app)}`);
     assert.ok(!(await stepsSent(app, from)).includes("test:brave-left"), "Brave is never tested as Chrome");
 
     step("Copy link: Brave's old pairing goes first");

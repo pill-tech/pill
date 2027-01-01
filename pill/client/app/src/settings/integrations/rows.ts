@@ -41,15 +41,23 @@ export const integrationRows = shared(() => {
  * page draws. A row added later is for a moment a key with no row, which `loaded` says no to again, and a page that hid
  * what it says until then would go blank for that moment. What takes something away reads `loaded` itself, which waits for
  * that row too.
+ *
+ * A hub that sends its core rows whole sends them as they last changed, not kind by kind (`Mirror::whole`), over as many
+ * frames as they fill: a connection may come frames before its profiles, or after them. While that goes on the page is
+ * shown none of it (`releaseHeld`), but a line that drops part way shows what came, a connection with no profile among
+ * it. That is not told apart here: `loaded` is false from the moment the rows are emptied until all are in, so what
+ * takes something away stays shut, and the page says there are none until the line is back rather than going blank.
  */
 export function useCameOnce(loaded: Accessor<boolean>): Accessor<boolean> {
   const [came, setCame] = createSignal(false, { ownedWrite: true });
   const now = createMemo(loaded);
   // Kept as they come, never while they stand: a hub switch is told before the last hub's rows go, and those, still
-  // loaded, are not the next hub's. `now` itself covers the time between.
+  // loaded, are not the next hub's. `now` itself covers the time between. The same hub's copy gone back keeps it: told
+  // with its rows settled, and `loaded` may never have been seen to go (said no to and yes again in one flush), so
+  // nothing would say they came again.
   createEffect(now, (is) => {
     if (is) setCame(true);
   });
-  onCleanup(onHubSwitch(() => setCame(false)));
+  onCleanup(onHubSwitch((wentBack) => void (wentBack || setCame(false))));
   return () => came() || now();
 }

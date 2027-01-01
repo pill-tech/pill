@@ -42,13 +42,14 @@ export const placeLane = (place: string) => `place:${place}`;
 /**
  * A new session (another hub, or the copy's revision gone back): every lane's applied mark and every value held by a
  * writer is forgotten, so the next write goes against the row (`expect`) again. The writes still out keep their order
- * (the lanes' tails are kept), and one out across the reset marks nothing when it answers.
+ * (the lanes' tails are kept), and one out across the reset marks nothing when it answers. `wentBack`: the same hub's
+ * copy gone back (`SessionWatch`), as `onHubSwitch` passes on.
  */
-export function resetWriteLanes(): void {
+export function resetWriteLanes(wentBack = false): void {
   session++;
   for (const lane of lanes.values()) lane.applied = 0;
   // What one screen read of the hub (Inbox History's filters, its past notices and requests) goes on the same edges.
-  hubSwitched();
+  hubSwitched(wentBack);
 }
 
 /** A line's status as a session watch reads it (`@pill/sync`'s `Status`, in part). */
@@ -68,17 +69,24 @@ export interface SessionStatus {
  */
 const settled = (s: SessionStatus) => s.caughtUp === true && (!s.sync || s.sync.phase === "ready");
 
+/** A line's watch: whether a status starts a new session, and whether the last one that did is the same hub's copy gone back. */
+export interface SessionWatch {
+  (s: SessionStatus): boolean;
+  wentBack(): boolean;
+}
+
 /**
  * Watches the line's status for a new session: true when the hub is another (its key), the device was signed out, or
  * the copy's settled revision went back (a hub restored, caught up from it). Only settled revisions are compared, so a
  * routine catch-up on the same hub, whose whole collections read 0 until it ends at or past where it was, starts none.
  * Each line's status goes through one watch, made when the line starts.
  */
-export function sessionWatch(): (s: SessionStatus) => boolean {
+export function sessionWatch(): SessionWatch {
   let hub: string | null = null;
   let rev = 0;
   let out = false;
-  return (s) => {
+  let back = false;
+  const watch = (s: SessionStatus) => {
     const key = s.hubKey || null;
     const at = Number(s.rev) || 0;
     const gone = !!s.signedOut;
@@ -91,8 +99,10 @@ export function sessionWatch(): (s: SessionStatus) => boolean {
     if (moved) rev = 0;
     if (still) rev = at;
     out = gone;
+    if (fresh) back = !moved && !gone;
     return fresh;
   };
+  return Object.assign(watch, { wentBack: () => back });
 }
 
 /**

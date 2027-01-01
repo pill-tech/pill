@@ -253,6 +253,17 @@ test("a session starts again on another hub, a sign-out, or the copy's revision 
   assert.equal(old({ rev: 20, caughtUp: true }), true, "caught up below where it was");
 });
 
+test("a new session says whether it is the same hub's copy gone back, and passes it on", async () => {
+  const fresh = lane.sessionWatch();
+  const at = (rev, hubKey, more) => ({ rev, hubKey, caughtUp: true, sync: { phase: "ready" }, ...more });
+  const back = (s) => (assert.equal(fresh(s), true), fresh.wentBack());
+  fresh(at(100, "hpk_a"));
+  assert.equal(back(at(40, "hpk_a")), true, "the same hub, restored");
+  assert.equal(back(at(30, "hpk_b")), false, "another hub, settled at once");
+  assert.equal(back(at(20, "hpk_b")), true, "then that one restored");
+  assert.equal(back(at(10, "hpk_b", { signedOut: "revoked" })), false, "signed out, whatever its revision");
+});
+
 test("another hub starts one session, not a second when its first settled revision is below the last hub's (#24080 n3)", () => {
   const fresh = lane.sessionWatch();
   let resets = 0;
@@ -330,14 +341,14 @@ test("sync.ts starts the lanes' session with each line, and watches each status 
   const shown = start.indexOf("setStatus(pill.status);");
   const each = start.indexOf("pill.onStatus(");
   assert.ok(first > begun && shown > first && each > shown, "the first status watched, then shown, then every one after");
-  assert.match(start, /pill\.onStatus\(\(s\) => \{\s*if \(fresh\(s\)\) resetWriteLanes\(\);\s*setStatus\(s\);/);
+  assert.match(start, /pill\.onStatus\(\(s\) => \{\s*if \(fresh\(s\)\) resetWriteLanes\(fresh\.wentBack\(\)\);\s*setStatus\(s\);/);
   // Watched before any early return in the handler (a changed hub key returns early), so no status goes unwatched.
   const handler = start.slice(each);
-  const seen = handler.indexOf("if (fresh(s)) resetWriteLanes();");
+  const seen = handler.indexOf("if (fresh(s)) resetWriteLanes(fresh.wentBack());");
   const early = handler.indexOf("if (s.hubKeyChanged)");
   assert.ok(seen >= 0 && (early < 0 || seen < early), "each status watched before the hub-key early return");
   assert.equal((start.match(/sessionWatch\(\)/g) ?? []).length, 1, "one watch per line");
-  assert.equal((src.match(/resetWriteLanes\(\)/g) ?? []).length, 2, "reset when a line starts and when its status says so, nowhere else");
+  assert.equal((src.match(/resetWriteLanes\((?:fresh\.wentBack\(\))?\)/g) ?? []).length, 2, "reset when a line starts and when its status says so, nowhere else");
 });
 
 test("a count's steps: a saved value among those stepped keeps the latest shown while one is out; any other shows (#23779 Minor 3)", () => {
