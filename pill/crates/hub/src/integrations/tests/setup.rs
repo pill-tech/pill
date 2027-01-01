@@ -2771,6 +2771,8 @@ async fn a_moved_connections_own_use_is_wiped_wherever_it_was_as_it_is_disconnec
         assert!(!files.wipes_pending_of(&node, BROWSER) && !files.wipes_pending_of(&attic, BROWSER), "cleared: {cleared}");
         left.back(&hub, &node, 2);
         beside.back(&hub, &attic, 2);
+        // There to answer its own wipe, which is owed for as long as it is away.
+        let _now = Machine::connect(&hub, &cellar, 2);
         assert_eq!(kept(), [true, true], "cleared: {cleared}");
         on_the_way_in(&hub, &actor, "disconnect", json!({ "name": "integration.disconnect", "args": { "connection": id } })).await;
         until_so("the wipe wherever it was", || kept() == [false, false]).await;
