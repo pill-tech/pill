@@ -1,7 +1,10 @@
 // The integration rows the device holds, read off the sync store in one place. No catalog and no page here: the sidebar's
 // Inbox count and the phone's widgets read these as the app starts, and the bundled roster (`api.ts`) is not for them.
 
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
+import { onHubSwitch } from "../../shell/hubSwitch";
 import { useRows, useRowsLoaded } from "../../sync";
 import { shared } from "../shared";
 import type { AccessPolicyRow, AccessRequestRow, ConnectionRow, ProfileRow, ThreadGrantRow } from "./types";
@@ -32,3 +35,21 @@ export const integrationRows = shared(() => {
     legacyLoaded: legacy.loaded,
   };
 });
+
+/**
+ * Whether rows have come once (`loaded`, `profilesLoaded` say), and so from then on, until the hub changes: for what a
+ * page draws. A row added later is for a moment a key with no row, which `loaded` says no to again, and a page that hid
+ * what it says until then would go blank for that moment. What takes something away reads `loaded` itself, which waits for
+ * that row too.
+ */
+export function useCameOnce(loaded: Accessor<boolean>): Accessor<boolean> {
+  const [came, setCame] = createSignal(false, { ownedWrite: true });
+  const now = createMemo(loaded);
+  // Kept as they come, never while they stand: a hub switch is told before the last hub's rows go, and those, still
+  // loaded, are not the next hub's. `now` itself covers the time between.
+  createEffect(now, (is) => {
+    if (is) setCame(true);
+  });
+  onCleanup(onHubSwitch(() => setCame(false)));
+  return () => came() || now();
+}

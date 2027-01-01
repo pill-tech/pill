@@ -121,12 +121,14 @@ const S = await loadTsx(`${DIR}/SetupGuide`, { "./catalog": C });
 const ACCESS = { usePlaces: () => () => world.places, toolAccessSays: () => "No access", who: (p) => p.account_label ?? "" };
 const GIT = { "../Git": { gitRows: () => ({ accounts: () => [] }) }, "../../sync": { useRows: () => () => [] }, "../../features": { hasFeature: (id) => world.features.includes(id) } };
 const WORDS = await load(`${DIR}/lastError`);
+/** Each page is drawn once, as it opens: nothing has come before what the rows say then. */
+const CAME = { "./rows": { useCameOnce: (loaded) => loaded } };
 /** Each place's row of Access, as what it says. */
 const ROWS = { AccessRows: (p) => p.places.map((pl) => h("row", { name: pl.name }, p.says(pl))) };
 // Your Browser's page is one of its own (BrowserDetail.tsx), which takes its parts from Detail: read when it is drawn.
 let BD;
-const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C, "./api": API, "./parts": { ...parts, IntegrationIcon: stub }, "./SetupGuide": S, "./AccessSheet": ACCESS, "./AccessRows": ROWS, "./lastError": WORDS, "./BrowserDetail": { BrowserDetail: (p) => BD.BrowserDetail(p) }, ...GIT });
-BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, "./AccessRows": ROWS, ...GIT });
+const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C, "./api": API, "./parts": { ...parts, IntegrationIcon: stub }, "./SetupGuide": S, "./AccessSheet": ACCESS, "./AccessRows": ROWS, "./lastError": WORDS, "./BrowserDetail": { BrowserDetail: (p) => BD.BrowserDetail(p) }, ...GIT, ...CAME });
+BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, "./AccessRows": ROWS, ...GIT, ...CAME });
 const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, "./lastError": WORDS, ...GIT });
 
 const mac = (o = {}) => ({ id: "n1", name: "Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true, ...o });

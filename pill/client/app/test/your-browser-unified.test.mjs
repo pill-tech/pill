@@ -763,7 +763,11 @@ test("nothing paired yet: Health's Pair browser is the one way to it; Add browse
   assert.equal(BD.pairsFirst([healthOf({ ...yb, ps: yb.ps.map((p) => ({ ...p, auth_state: "expired" })) })]), false, "Pair again is another step");
   assert.equal(BD.pairsFirst([none, healthOf({ ...dia, ps: [{ ...dia.ps[0], auth_state: "permission_revoked" }] })]), false, "Dia's Allow again is said first");
   const page = source(`${DIR}/BrowserDetail.tsx`);
-  assert.match(page, /const reading = \(\) => !all\(\)\.length && !rows\.profilesLoaded\(\);/);
+  assert.match(page, /const came = useCameOnce\(rows\.profilesLoaded\);\s*const reading = \(\) => !all\(\)\.length && !came\(\);/);
+  assert.match(source(`${DIR}/Detail.tsx`), /const came = useCameOnce\(rows\.profilesLoaded\);\s*const reading = \(\) => !profiles\(\)\.length && !came\(\);/);
+  // What takes a browser away waits for a row still on its way, so never reads the one that stays said.
+  assert.equal(page.match(/rows\.profilesLoaded\(\)/g).length, 4, "Disconnect's press, its confirm and its call");
+  assert.equal(source(`${DIR}/Detail.tsx`).match(/rows\.profilesLoaded\(\)/g).length, 4, "and every other integration's");
   assert.match(page, /<Show when=\{!reading\(\) && listed\(\)\.length\}/, "nor a Dia whose profile has not come said to be Disconnected");
   assert.match(page, /line=\{withReason\(listedName\(machines, r\(\)\.node\), s\(\)\.detail\)/, "nor a machine said to be gone before they have come");
   assert.match(page, /fallback=\{reading\(\) \? null : <LEmpty text="None paired yet" \/>\}/, "never said before the profiles have come");

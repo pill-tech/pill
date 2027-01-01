@@ -85,7 +85,8 @@ export async function seedAsks(app, node) {
 
 /**
  * Before the stand-in: the lists and rows of the kind `hold` named (`sessionStorage.__heldKind`) are kept from the page
- * until `__lateLet()`, everything else as it comes: a slow start, stopped where it can be read. And a late refusal's
+ * until `__lateLet()`, everything else as it comes: a slow start, stopped where it can be read. `__lateRows()` then keeps
+ * the rows alone, their lists as they come: one added later, stopped between its key and its row. And a late refusal's
  * toast stays up (`__toastsStay`), so what takes it down is never its own time.
  */
 export const HELD = `(() => {
@@ -108,20 +109,23 @@ export const HELD = `(() => {
   if (!kind) return;
   const Real = globalThis.Worker;
   const subs = new Set();
+  const rows = new Set();
   const late = [];
-  let held = true;
-  const note = (x) => JSON.stringify(x?.what ?? null).includes('"kind":"' + kind + '"') && subs.add(x.sub);
+  let held = subs;
+  const note = (x) => JSON.stringify(x?.what ?? null).includes('"kind":"' + kind + '"') && (subs.add(x.sub), x.what.row && rows.add(x.sub));
   globalThis.__lateHeld = () => late.length;
-  globalThis.__lateLet = () => ((held = false), late.splice(0).map((go) => go()).length);
+  globalThis.__lateLet = () => ((held = null), late.splice(0).map((go) => go()).length);
+  globalThis.__lateRows = () => ((held = rows), true);
   globalThis.Worker = class extends Real {
     constructor(...a) {
       super(...a);
       this.addEventListener("message", (ev) => {
         const d = ev.data;
         if (!held || !ev.isTrusted || d?.op !== "values" || !Array.isArray(d.values)) return;
-        const values = d.values.filter((v) => subs.has(v.sub));
+        const of = held;
+        const values = d.values.filter((v) => of.has(v.sub));
         if (!values.length) return;
-        d.values = d.values.filter((v) => !subs.has(v.sub));
+        d.values = d.values.filter((v) => !of.has(v.sub));
         late.push(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "values", values, rev: d.rev } })));
       });
     }
@@ -135,6 +139,9 @@ export const HELD = `(() => {
 /** The next page loaded is kept waiting for its rows of `kind` ("integration_profile", "node"), until `letGo`. */
 export const hold = (app, kind) => app.run(`(sessionStorage.setItem("__heldKind", ${J(kind)}), true)`);
 export const letGo = async (app) => assert.ok((await until(() => app.run("globalThis.__lateHeld()"))) && (await app.run("globalThis.__lateLet()")) > 0, "there was something held");
+
+/** From now on the page is told of a row of the kind `hold` named, but not the row itself, until `letGo`. */
+export const holdRows = (app) => app.run("globalThis.__lateRows()");
 
 export const settings = (app, ...path) => app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", ...(path.length ? { path } : {}) })} }), true)`);
 export const go = (app, screen, project = null) => app.run(`(__pill.go({ project: ${J(project)}, screen: ${J(screen)} }), true)`);

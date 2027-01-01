@@ -19,6 +19,7 @@ import { plainWords } from "../../shell/refusals";
 import { asSentence } from "./sentence";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
 import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
+import { useCameOnce } from "./rows";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
 import { doneToast, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
@@ -273,8 +274,9 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
     else if (mute.length) toast({ text: plainWords(why.trim(), t("settingsInline.auth.notTested")) || t("settingsInline.auth.notTested"), tone: "fault" });
     else if (tried.length) toast(t("settingsInline.detail.answered", { said: said(tried.map(name), "browsers") }));
   };
-  /** No browser is known of before the profiles have come: until then none is said to be missing. */
-  const reading = () => !all().length && !rows.profilesLoaded();
+  /** No browser is known of before the profiles have first come: until then none is said to be missing. */
+  const came = useCameOnce(rows.profilesLoaded);
+  const reading = () => !all().length && !came();
   const firstPair = () => pairsFirst(props.sides);
   const action = () => {
     if (testing() || reading()) return undefined;

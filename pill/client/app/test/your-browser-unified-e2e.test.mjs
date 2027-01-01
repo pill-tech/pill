@@ -1250,7 +1250,12 @@ test("a Mac renamed after iMessage and Chrome were set up on it: every page and 
   }
 });
 
-/** Before the stand-in: the profiles' lists and rows reach the page `ms` after everything else, as on a slow start. */
+/**
+ * Before the stand-in: the profiles' lists and rows reach the page `ms` after everything else, as on a slow start. In the
+ * order the worker sent them: it sends what a catch-up brought before it says it is caught up (`engine.ts`), so what it
+ * said before then is kept until it is, the newest of each subscription alone. An empty list read before the catch-up is
+ * never said after it.
+ */
 const LATE_PROFILES = (ms) => `(() => {
   const Real = globalThis.Worker;
   const subs = new Set();
@@ -1258,14 +1263,28 @@ const LATE_PROFILES = (ms) => `(() => {
   globalThis.Worker = class extends Real {
     constructor(...a) {
       super(...a);
+      const early = new Map();
+      let caughtUp = false;
+      const later = (read) => setTimeout(() => {
+        const { values, rev } = read();
+        if (values.length) this.dispatchEvent(new MessageEvent("message", { data: { op: "values", values, rev } }));
+      }, ${ms});
+      let rev = 0;
       this.addEventListener("message", (ev) => {
         const d = ev.data;
-        if (!ev.isTrusted || d?.op !== "values" || !Array.isArray(d.values)) return;
+        if (!ev.isTrusted) return;
+        if (d?.op === "status" && d.status?.caughtUp && !caughtUp) {
+          caughtUp = true;
+          later(() => ({ values: [...early.values()], rev }));
+        }
+        if (d?.op !== "values" || !Array.isArray(d.values)) return;
         const late = d.values.filter((v) => subs.has(v.sub));
         if (!late.length) return;
         d.values = d.values.filter((v) => !subs.has(v.sub));
         globalThis.__lateHeld = (globalThis.__lateHeld ?? 0) + late.length;
-        setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: late, rev: d.rev } })), ${ms});
+        if (caughtUp) return void later(() => ({ values: late, rev: d.rev }));
+        rev = d.rev;
+        for (const v of late) early.set(v.sub, v);
       });
     }
     postMessage(m, ...rest) {

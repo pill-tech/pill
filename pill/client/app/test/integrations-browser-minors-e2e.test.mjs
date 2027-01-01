@@ -12,7 +12,8 @@
 // - Chrome disconnected on its own page says "Chrome" while Dia stays connected, "Your Browser" where it is the only one;
 //   and goes back to Your Browser's page while another browser there stays connected, from Dia's page too, else to the list.
 // - Allow again keeps the label the member gave; a profile with none is given the machine's.
-// - Health says "Other browsers" where Dia works and no other browser is paired; alone, Your Browser names nothing.
+// - Health says "Other browsers" where Dia works and no other browser is paired; alone, Your Browser names nothing. It
+//   never goes blank while a first browser added is on its way, and Disconnect waits for that one.
 // - An offer never says no machine is connected before the machines have come, and says so once they have and none is.
 //   Nor does a connected one's Runs on or its Disconnect say its machine is gone.
 //
@@ -27,7 +28,7 @@ import { existsSync } from "node:fs";
 import { openApp } from "./browser.mjs";
 import { holdsCalls } from "./integrations-machines.mjs";
 import { STUB, recordOf } from "./integrations-stand-in.mjs";
-import { DIALOGS, HELD, HUB, J, MAC_OS, STAND_IN, browser, connect, conns, danger, dia, dialogOf, go, hold, imessage, letGo, madeId, must, nodeCalled, pageOf, pageText, press, profs, refusedOnceLeft, rows, section, seedAsks, sentOf, settings, signIn, sleep, titleOf, toastsOf, until } from "./integrations-browser-minors-lib.mjs";
+import { DIALOGS, HELD, HUB, J, MAC_OS, STAND_IN, browser, connect, conns, danger, dia, dialogOf, go, hold, holdRows, imessage, letGo, madeId, must, nodeCalled, pageOf, pageText, press, profs, refusedOnceLeft, rows, section, seedAsks, sentOf, settings, signIn, sleep, titleOf, toastsOf, until } from "./integrations-browser-minors-lib.mjs";
 
 const why = !process.env.CHROME ? "CHROME is not set" : !existsSync(HUB) || !existsSync(STAND_IN) ? "no release pill-hub and stand-in node (npm -C ../sync run stand-in)" : "";
 const opts = { skip: why || false };
@@ -463,12 +464,53 @@ test("Health where no other browser is paired: Other browsers beside a Dia that 
     connect(hub, "dia", studio);
     dia(hub, studio);
     signIn(hub);
-    assert.ok(await until(async () => /Affects\s+Other browsers/.test(await section(app, "Health"))), await section(app, "Health"));
-    assert.match(await section(app, "Health"), /Status\s+Not paired\s+Disconnected/);
+    // Both read at once: what Dia brings comes a change at a time.
+    assert.ok(await until(async () => /Status\s+Not paired\s+Disconnected\s+Affects\s+Other browsers/.test(await section(app, "Health"))), await section(app, "Health"));
     browser(hub, studio, "Chrome", "chrome-e2e");
     signIn(hub);
     assert.ok(await until(async () => /Status\s+Connected/.test(await section(app, "Health"))), await section(app, "Health"));
     assert.doesNotMatch(await section(app, "Health"), /Affects/);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Dia added while Your Browser is open with none paired: Health never goes blank while Dia's row is on its way, and Disconnect waits for it", opts, async (t) => {
+  const { app, studio } = await open(t);
+  try {
+    const { hub } = app;
+    connect(hub, "your-browser", studio);
+    await load(app, studio, { held: "integration_profile" });
+    await pageOf(app, "Your Browser", "your-browser");
+    assert.ok(await until(async () => /Last checked/.test(await section(app, "Health"))), "the page is drawn");
+    await sleep(500);
+    assert.doesNotMatch(await pageText(app), /Not paired|None paired yet|Pair browser|Not yet/, "nothing said to be missing before the first load");
+    await letGo(app);
+    assert.ok(await until(async () => /Status\s+Not paired/.test(await section(app, "Health"))), await section(app, "Health"));
+    assert.ok(await until(async () => (await danger(app))?.off === false), "the profiles have come");
+    // Every word Health says from here, at every change of the page.
+    await app.run(`(() => {
+      const said = (globalThis.__healthSaid = []);
+      const read = () => { const s = document.querySelector('section[data-sec-name="Health"]')?.innerText ?? ""; if (said.at(-1) !== s) said.push(s); };
+      read();
+      new MutationObserver(read).observe(document, { childList: true, subtree: true, characterData: true });
+      return true;
+    })()`);
+    step("Dia's key has come, its row has not");
+    await holdRows(app);
+    connect(hub, "dia", studio);
+    dia(hub, studio);
+    signIn(hub);
+    assert.ok(await until(() => app.run("globalThis.__lateHeld()")), "its row is on its way, or this proves nothing");
+    assert.ok(await until(async () => /Status\s+Not paired\s+Disconnected\s+Affects\s+Other browsers/.test(await section(app, "Health"))), await section(app, "Health"));
+    assert.ok(await until(async () => (await danger(app))?.off === true), "Disconnect waits for it");
+    step("its row comes");
+    await letGo(app);
+    assert.ok(await until(async () => /Dia/.test(await section(app, "Profiles"))), await section(app, "Profiles"));
+    assert.ok(await until(async () => (await danger(app))?.off === false), "and can be pressed again");
+    const said = await app.run("globalThis.__healthSaid");
+    assert.ok(said.length > 1, `it was read as it changed: ${J(said)}`);
+    for (const s of said) assert.match(s, /Status\s+Not paired[\s\S]*Last checked\s+\S/, J(said));
   } finally {
     await app.close();
   }

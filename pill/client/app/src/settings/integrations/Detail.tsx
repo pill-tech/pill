@@ -40,6 +40,7 @@ import type { HostBlocked } from "./api";
 import { lastErrorSays } from "./lastError";
 import { doneToast, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import { AUTH_STATE_WORD, inEnglishName, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfiles, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, profilesNeeded, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow, accessWaits, listedMachine, workingLevel } from "./catalog";
+import { useCameOnce } from "./rows";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -596,8 +597,9 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
   const e = () => props.entry;
   const kept = createMemo(() => profilesOf(rows.profiles(), e().id));
   const profiles = createMemo(() => profilesNow(e(), props.k, kept(), machines()));
-  /** No profile is known of yet: with one, a line that has dropped for a moment takes nothing back. */
-  const reading = () => !profiles().length && !rows.profilesLoaded();
+  /** No profile is known of yet: once they have come, a first one added or a line that drops takes nothing back. */
+  const came = useCameOnce(rows.profilesLoaded);
+  const reading = () => !profiles().length && !came();
   const online = (p: ProfileRow) => browserOnline(e().id, p);
   const h = createMemo(() => health(e(), props.k, profiles(), machines(), Date.now(), online, hasFeature("vault_lease"), machines.loaded()));
   const along = createMemo(() => leaning(catalog(), e(), rows.connections()));
