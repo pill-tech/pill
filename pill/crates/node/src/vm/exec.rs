@@ -1146,7 +1146,7 @@ fn with_kept_sessions(name: &str, tmp: &str, argv: &[String]) -> Option<Vec<Stri
     let script = format!(
         "kept=\"$1\"\n\
          shift\n\
-         command -v \"$1\" >/dev/null 2>&1 || {{ echo \"pill: $1 is not installed in the thread's Isolated VM\" >&2; exit 127; }}\n\
+         command -v \"$1\" >/dev/null 2>&1 || {{ echo \"pill: $1 is not installed in the thread's Isolated VM\" >&2; exit {NOT_THERE}; }}\n\
          {link}\
          mkdir -p \"$kept\" && link || echo \"pill: the sessions of $1 end with this Isolated VM: they could not be kept outside it\" >&2\n\
          exec \"$@\"\n"
@@ -1354,7 +1354,7 @@ const CODEX_GUEST_DATABASES: &str = "/home/pill/.codex-databases";
 /// the scans of the VM before (`super::sessions`) in the scratch folder `tmp`.
 fn codex_security_argv(argv: Vec<String>, tmp: &str) -> Vec<String> {
     let restore = if tmp.is_empty() { String::new() } else { super::sessions::restore(&super::sessions::CODEX_SECURITY, tmp) };
-    let there = "command -v codex-security-codex >/dev/null 2>&1 || { echo \"pill: codex-security is not installed in the thread's Isolated VM\" >&2; exit 127; }\n".to_owned();
+    let there = format!("command -v codex-security-codex >/dev/null 2>&1 || {{ echo \"pill: codex-security is not installed in the thread's Isolated VM\" >&2; exit {NOT_THERE}; }}\n");
     let script = there + &restore + "CODEX_SECURITY_STATE_DIR=\"${HOME:-/home/pill}/.pill-harness/codex-security/state\"\nexport CODEX_SECURITY_STATE_DIR\n(umask 077 && mkdir -p \"$CODEX_SECURITY_STATE_DIR\") || exit 126\nexec codex-security-codex \"$@\"\n";
     ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned()].into_iter().chain(argv.into_iter().skip(1)).collect()
 }
@@ -1898,19 +1898,24 @@ fn harness(socket: &Path, vm: &str, mut args: HarnessArgs, argv: Vec<String>) ->
     ended(&args, &name, in_a_shell, outcome)
 }
 
+/// What a shell that starts a harness in the guest exits with where it finds none,
+/// having said so: 127 to whoever asked ([`ended`]), as of any program that is not
+/// there. Not that itself, which a harness that ran may exit with too.
+pub(super) const NOT_THERE: i32 = 213;
+
 /// What a run that ended so exits with, its reason said. `in_a_shell`: a shell of
 /// the guest's started it.
 fn ended(args: &HarnessArgs, name: &str, in_a_shell: bool, outcome: Result<Outcome, String>) -> i32 {
     match outcome {
         Ok(Outcome::Exit(exit)) => {
+            if !in_a_shell || exit.shell_code() != NOT_THERE {
+                return exit.shell_code();
+            }
             // The shell that starts it found none (and said so): it ran nowhere.
-            if in_a_shell
-                && exit.shell_code() == 127
-                && let Some(file) = &args.mode_file
-            {
+            if let Some(file) = &args.mode_file {
                 let _ = std::fs::remove_file(file);
             }
-            exit.shell_code()
+            127
         }
         Ok(Outcome::Stopped(signal)) => 128 + signal,
         Ok(Outcome::NotFound) => not_in_the_vm(args, name, &format!("{name} is not installed in the thread's Isolated VM")),
@@ -3129,6 +3134,32 @@ mod tests {
         };
         assert_eq!(copies(&["scan", "--host"]), Some("codex-security"));
         assert_eq!(copies(&["set-scan-thread", "scan-1", "thread-1"]), None);
+        // Its Codex's too, and as a Windows machine starts that: by a second shell.
+        let codex = codex_security_argv(["codex-security", "app-server"].map(str::to_owned).into(), "/tmp/vm");
+        let wrapped = with_kept_sessions("codex-security", "/tmp/vm", &codex).unwrap();
+        for argv in [codex, wrapped] {
+            assert_eq!(super::super::sessions::started_by(&argv).map(|of| of.harness), Some("codex-security"), "{argv:?}");
+        }
+    }
+
+    /// Only the shell that finds no harness says it ran nowhere: one that ran and
+    /// exits as a shell does of a program that is not there, ran.
+    #[test]
+    fn a_harness_that_exits_127_ran_in_the_vm() {
+        let file = std::env::temp_dir().join(format!("pill-mode-{}", uuid::Uuid::new_v4().simple()));
+        let args = HarnessArgs { mode_file: Some(file.clone()), ..Default::default() };
+        let exits = |code, in_a_shell| {
+            std::fs::write(&file, "{}").unwrap();
+            let code = ended(&args, "muse", in_a_shell, Ok(Outcome::Exit(Exit { code, signal: None })));
+            (code, file.exists())
+        };
+        assert_eq!(exits(127, true), (127, true));
+        assert_eq!(exits(127, false), (127, true));
+        assert_eq!(exits(NOT_THERE, true), (127, false));
+        // (Of a harness no shell started, it is its own.)
+        assert_eq!(exits(NOT_THERE, false), (NOT_THERE, true));
+        assert_eq!(exits(0, true), (0, true));
+        let _ = std::fs::remove_file(&file);
     }
 
     /// The mode file is in the VM's folder, which its VMM may write: what was put
@@ -4682,7 +4713,7 @@ mod tests {
         assert!(base.join("vm-3/.claude/projects/one.jsonl").exists());
         std::fs::remove_file(bin.join("codex")).unwrap();
         let (code, _, why) = run("vm-1", &["codex", "one"]);
-        assert!(code == Some(127) && why.contains("not installed"), "{why}");
+        assert!(code == Some(NOT_THERE) && why.contains("not installed"), "{why}");
         assert!(with_kept_sessions("pi", "/t", &["pi".into()]).is_none() && with_kept_sessions("claude", "", &["claude".into()]).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }

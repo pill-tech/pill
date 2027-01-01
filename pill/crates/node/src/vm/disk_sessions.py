@@ -12,17 +12,17 @@
 #
 # What is kept is only ever replaced by a VM that has all of it: one that was
 # given it and could not take it all keeps nothing until it has.
-import contextlib, errno, fcntl, json, os, shutil, signal, sqlite3, stat, sys, time
+import contextlib, errno, fcntl, json, os, shutil, signal, sqlite3, stat, sys, threading, time
 from urllib.parse import quote
 
 BASE = os.path.join(os.environ.get("HOME") or "/home/pill", ".pill-harness")
 # Of a harness's folder here. RESTORING: a restore is under way, or was cut short;
-# RESTORED: all that was kept is here. KEPT: what was kept last is this disk's, and
-# what that was.
+# RESTORED: all that was kept is here, but for what is to be set aside. KEPT: what
+# was kept last is this disk's, and what that was.
 RESTORED, RESTORING, KEPT = ".pill-restored", ".pill-restoring", ".pill-kept"
-# In the two folders: the paths a restore has put in place, and what it found older;
-# what of the kept is older than what is here, and is to be set aside as this disk's
-# takes its place.
+# In the two folders: the paths a restore has put in place, and the files of them it
+# has not; those files, for this disk has its own by their names or they could not be
+# read: they are to be set aside as this disk's take the place of what is kept.
 PLACED, OLDER = ".placed", ".older"
 # Beside what is kept, in the shared folder: the next one, and the one before.
 # (The one before is put back by the machine too: `sessions::mend`.)
@@ -34,17 +34,85 @@ ASIDE = ".pill-aside"
 SIGN_INS = {"auth.json", "mcp-auth.json", "acp_token.json", "google_accounts.json", "oauth_creds.json", ".credentials.json"}
 # The most of one harness that is kept; and the seconds this may take, which hold
 # a slow disk to less.
-MOST_BYTES, MOST_FILES, MOST_SECONDS = 1 << 30, 100_000, 60
+MOST_BYTES, MOST_FILES = 1 << 30, 100_000
+MOST_SECONDS = 60
+# Those it may wait before them, for another that copies: a little more than that
+# one has.
+WAIT_SECONDS = MOST_SECONDS + 5
+# What it exits with when it ran out of either.
+LATE = 124
 # How long a database may be held by another before it is let be.
 STUCK_SECONDS = 3
 # Longer than a file's times may lag behind the clock: something written after a
 # look has other times than one written this long before it.
 SETTLED_NS = 100_000_000
+# How long before what could not be copied is tried once more.
+AGAIN_SECONDS = 0.2
+# How long a folder of the shared one is asked to move again, and all of them
+# together: on Windows none moves while anything in it is open, as a virus scanner
+# has it for a moment. (As the machine does: `sessions::Patience`.)
+MOVE_SECONDS, MOVES_SECONDS = 1, 3
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+# What it is at, for when it runs out of time; and how long it has waited for
+# folders to move.
+at_work, waited = "", 0
+
+
+class Unreadable(OSError):
+    """What was to be copied could not be read: no fault of where it was to go."""
+
+
+@contextlib.contextmanager
+def reading():
+    try:
+        yield
+    except FileNotFoundError:
+        raise
+    except OSError as err:
+        raise Unreadable(err.errno, err.strerror, err.filename) from err
 
 
 def say(row, *words):
     print(f"pill: {row['harness']}:", *words, file=sys.stderr)
+
+
+def ends_by_itself():
+    """Has the alarm end this, and say why. In a thread that waits for it: a
+    handler would not run while SQLite waits for a file."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM])
+
+    def late():
+        signal.sigwait([signal.SIGALRM])
+        # The next one ends it outright, should nobody take what it says.
+        signal.alarm(1)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+        try:
+            os.write(2, f"pill: out of time: {at_work}\n".encode(errors="replace"))
+        finally:
+            os._exit(LATE)
+
+    threading.Thread(target=late, daemon=True).start()
+
+
+def move(at, to):
+    """Renames a folder of the shared one, asked again for a while."""
+    global waited
+    began = time.monotonic()
+    most = min(MOVE_SECONDS, MOVES_SECONDS - waited)
+    try:
+        while True:
+            try:
+                return os.rename(at, to)
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if time.monotonic() - began >= most:
+                    raise
+            time.sleep(0.02)
+    finally:
+        waited += time.monotonic() - began
 
 
 def kind(at):
@@ -98,6 +166,13 @@ def stands(root, place):
             raise OSError(errno.ENOTDIR, "no folder", at)
         at = os.path.join(at, part)
     return kind(at)
+
+
+def in_the_way(root, path, place):
+    """Whether what is at `path` below `root`, or on the way from there to
+    `place`, is no folder."""
+    parts = place.split("/")
+    return any(kind(os.path.join(root, *parts[:n])) not in (None, "dir") for n in range(path.count("/") + 1, len(parts)))
 
 
 def make_folders(root, place):
@@ -182,12 +257,18 @@ def look(root, places):
 
 
 def copy_file(root, place, to):
-    with opened(root, place) as file:
+    with reading():
+        file = opened(root, place)
+    with file:
         at = os.fstat(file.fileno())
         with open(os.open(to, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 | at.st_mode & 0o100), "wb") as out:
             # No more than it was: one that is written to all the while ends too.
             left = at.st_size
-            while left and (part := file.read(min(left, 1 << 20))):
+            while left:
+                with reading():
+                    part = file.read(min(left, 1 << 20))
+                if not part:
+                    break
                 out.write(part)
                 left -= len(part)
     os.utime(to, ns=(at.st_atime_ns, at.st_mtime_ns))
@@ -269,7 +350,7 @@ def mend(shared, kept):
     """What a swap cut short set aside is the one kept again."""
     before = os.path.join(shared, BEFORE + kept)
     if kind(before) == "dir" and kind(os.path.join(shared, kept)) is None:
-        os.rename(before, os.path.join(shared, kept))
+        move(before, os.path.join(shared, kept))
 
 
 def written(row, shared):
@@ -307,18 +388,21 @@ def write_note(note, text):
 
 def set_aside(target, following, older):
     """What was set aside before is in the next one too, and with it `older`, the
-    files of the last one that this disk never took."""
+    files of the last one that this disk never took. What of those is now, and
+    where."""
     missed = []
     for place in plain_files(target, ASIDE, missed):
         link_file(target, place, os.path.join(following, place))
     if missed:
         raise OSError(errno.EIO, "what was set aside could not be read")
-    if older:
-        there = os.path.join(target, ASIDE)
-        name = str(len(os.listdir(there)) + 1 if kind(there) == "dir" else 1)
-        for place in older:
-            if stands(target, place) == "file":
-                link_file(target, place, os.path.join(following, ASIDE, name, place))
+    there = os.path.join(target, ASIDE)
+    # After the last: one before it may have been removed.
+    taken = [int(name) for name in os.listdir(there) if name.isdecimal()] if kind(there) == "dir" else []
+    into = f"{ASIDE}/{max(taken, default=0) + 1}"
+    those = [place for place in older if stands(target, place) == "file"]
+    for place in those:
+        link_file(target, place, os.path.join(following, into, place))
+    return those, into
 
 
 def keep(due, shared):
@@ -369,22 +453,28 @@ def keep(due, shared):
     for place in sorted(had):
         if any(place.startswith(folder + "/") for folder in missed) and not kind(os.path.join(following, place)):
             as_before(place)
+    those = []
     if kind(target) == "dir":
         outdated = []
         with contextlib.suppress(FileNotFoundError):
             with open(older) as file:
                 outdated = json.load(file)
-        set_aside(target, following, outdated)
+        those, into = set_aside(target, following, outdated)
     # From here what is kept is this disk's.
     write_note(note, "")
     remove(before)
     if kind(target) == "dir":
-        os.rename(target, before)
+        move(target, before)
     try:
-        os.rename(following, target)
+        move(following, target)
     except OSError:
         mend(shared, row["kept"])
         raise
+    if those:
+        # (For the node's log: it asked for this, and a restore is heard by its
+        # harness alone.)
+        some = ", ".join(those[:3]) + (", ..." if len(those) > 3 else "")
+        say(row, f"set aside {len(those)} of the files kept before, in {into}: this VM has its own by those names, or could not read them ({some})")
     remove(older)
     remove(before)
     if whole:
@@ -433,7 +523,7 @@ def restore(row, shared):
     for name in os.listdir(stage):
         remove(os.path.join(stage, name))
     if older:
-        say(row, len(older), "files kept before are older than this VM's own: they are set aside")
+        say(row, len(older), "of the files kept before are not in this VM, which has its own by those names or could not read them: they are set aside")
         write_note(os.path.join(stage, OLDER), json.dumps(older))
     # At once: never both, nor neither.
     os.rename(stage, done)
@@ -442,33 +532,48 @@ def restore(row, shared):
 
 def take(row, source, root, stage, path, again):
     """Puts what is kept at `path` in its place, all of it or none. Whether each
-    file could be read, whether it is in place, and the files that are not, for
-    this disk has newer ones or they could not be read twice."""
-    missed, staged, older, whole = [], [], [], True
+    file could be copied, whether it is in place, and the files that are not, for
+    this disk has its own or they could not be read, `again` and after a second
+    try. One there was no room for is no such file: it is asked for the next time."""
+    missed, due, staged, older, failed = [], [], [], [], {}
     to = os.path.join(root, path)
     if stands(root, path) == "dir" and not os.listdir(to):
         os.rmdir(to)
     new = stands(root, path) is None
     for place in sessions(source, [path], missed):
-        if not new and stands(root, place):
+        if not new and in_the_way(root, path, place):
+            older.append(place)
+        elif not new and stands(root, place):
             here, there = os.lstat(os.path.join(root, place)), os.lstat(os.path.join(source, place))
             # (The same: put there by a restore that was cut short.)
             if (here.st_size, here.st_mtime_ns) != (there.st_size, there.st_mtime_ns):
                 older.append(place)
-            continue
-        try:
-            make_folders(stage, place)
-            copy_file(source, place, os.path.join(stage, place))
-            staged.append(place)
-        except OSError as err:
-            say(row, place, err)
-            remove(os.path.join(stage, place))
-            whole = False
-            if again:
-                older.append(place)
+        else:
+            due.append(place)
+
+    def stage_all(places):
+        for place in places:
+            failed.pop(place, None)
+            try:
+                make_folders(stage, place)
+                copy_file(source, place, os.path.join(stage, place))
+                staged.append(place)
+            except OSError as err:
+                failed[place] = err
+                remove(os.path.join(stage, place))
+
+    stage_all(due)
+    if failed:
+        time.sleep(AGAIN_SECONDS)
+        stage_all(list(failed))
+    for place, err in failed.items():
+        say(row, place, err)
     for folder in missed:
         say(row, folder, "could not be looked in")
-    if missed or not whole and not again:
+    unread = [place for place, err in failed.items() if isinstance(err, (Unreadable, FileNotFoundError))]
+    if missed or len(unread) < len(failed) or unread and not again:
+        # (Nor is its room taken meanwhile.)
+        remove(os.path.join(stage, path))
         return False, False, []
     if staged and new:
         make_folders(root, path)
@@ -478,15 +583,16 @@ def take(row, source, root, stage, path, again):
             make_folders(root, place)
             if kind(os.path.join(root, place)) is None:
                 os.rename(os.path.join(stage, place), os.path.join(root, place))
-    return whole, True, older
+    return not failed, True, older + unread
 
 
 def main():
+    global at_work
     does, rows, shared = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
     first = sys.argv[4] if len(sys.argv) > 4 else None
     os.umask(0o077)
-    # Ends by itself, whoever started it: nothing half copied is ever in place.
-    signal.alarm(MOST_SECONDS)
+    # Whoever started it: nothing half copied is ever in place.
+    ends_by_itself()
     if kind(BASE) is None:
         if does == "keep":
             return 0
@@ -496,17 +602,22 @@ def main():
     whole = True
 
     def each(does, those):
+        global at_work
         nonlocal whole
         for one in those:
+            at_work = f"{MOST_SECONDS} seconds were not enough, and ended amid the sessions of {one.get('row', one)['harness']}: what was kept before stays"
             try:
                 yield does(one, shared)
             except (OSError, sqlite3.Error, ValueError) as err:
                 say(one.get("row", one), err)
                 whole = False
 
-    # One at a time.
+    # One at a time: what it waits for another is none of its own time.
+    at_work = f"another copy of this VM's sessions did not end in {WAIT_SECONDS} seconds: none was begun"
+    signal.alarm(WAIT_SECONDS)
     with open(os.open(os.path.join(BASE, ".pill-sessions.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        signal.alarm(MOST_SECONDS)
         if does == "restore":
             did = list(each(restore, rows))
         else:

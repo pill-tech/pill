@@ -1124,7 +1124,7 @@ impl Guest {
         }
         let moves = if moved { format!("rm -rf {HOMES}\nmkdir -p {HOMES} && cp -R \"$1\" {home} || exit 126\nshift\nset -- {home} \"$@\"\n", home = quoted(&self.home)) } else { String::new() };
         // (Looked for first: nothing is readied for one that is not there.)
-        let script = format!("command -v \"$2\" >/dev/null 2>&1 || {{ echo \"pill: $2 is not installed in the thread's Isolated VM\" >&2; exit 127; }}\n{moves}{}shift\nexec \"$@\"\n", self.prepare);
+        let script = format!("command -v \"$2\" >/dev/null 2>&1 || {{ echo \"pill: $2 is not installed in the thread's Isolated VM\" >&2; exit {}; }}\n{moves}{}shift\nexec \"$@\"\n", super::exec::NOT_THERE, self.prepare);
         ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned(), made].into_iter().chain(self.argv.iter().cloned()).collect()
     }
 }

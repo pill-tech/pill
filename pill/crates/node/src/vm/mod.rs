@@ -2872,9 +2872,11 @@ impl VmManager {
         Some((paths::host_to_guest_path(&vm.dir.join("tmp")).ok()?, paths::guest_cwd(&folder).unwrap_or_default()))
     }
 
-    fn said_of_sessions(vm: &Vm, copied: Result<anyhow::Result<()>, tokio::time::error::Elapsed>) {
-        if let Err(err) = copied.unwrap_or_else(|_| Err(anyhow::anyhow!("the guest did not copy them in time"))) {
-            tracing::warn!(vm = %vm.dir.display(), error = %format!("{err:#}"), "the harness sessions on a VM's own disk could not all be copied out of it: those copied before are kept");
+    fn said_of_sessions(vm: &Vm, copied: Result<anyhow::Result<String>, tokio::time::error::Elapsed>) {
+        match copied.unwrap_or_else(|_| Err(anyhow::anyhow!("the guest did not copy them in time"))) {
+            Ok(said) if said.is_empty() => {}
+            Ok(said) => tracing::warn!(vm = %vm.dir.display(), said, "the harness sessions on a VM's own disk were copied out of it, and not all that was kept before is among them"),
+            Err(err) => tracing::warn!(vm = %vm.dir.display(), error = %format!("{err:#}"), "the harness sessions on a VM's own disk could not all be copied out of it: those copied before are kept"),
         }
     }
 

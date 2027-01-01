@@ -527,18 +527,20 @@ pub const KEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 /// that is stopped without waking again, and most was copied as its harness ended.
 pub const KEEP_ASLEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long once a harness ended: nothing waits for it. A little more than the
-/// guest gives itself (`disk_sessions.py`, 60 seconds), which then says why.
-pub const KEEP_ENDED_GRACE: std::time::Duration = std::time::Duration::from_secs(65);
+/// guest gives itself (`disk_sessions.py`: 65 seconds for another copy to end, a
+/// harness's that starts, then 60), which then says why.
+pub const KEEP_ENDED_GRACE: std::time::Duration = std::time::Duration::from_secs(130);
 
 /// Has the guest behind `stream` copy the harness sessions on its disk to its
 /// scratch folder `tmp`, `first`'s before the others', as the user of the folder
 /// `cwd`, its harness's. Let go before its end, what was copied before stays
-/// ([`super::sessions::keep_argv`]).
-pub async fn keep_sessions(stream: Box<dyn GuestStream>, tmp: &str, cwd: &str, first: Option<&super::sessions::OnDisk>) -> anyhow::Result<()> {
+/// ([`super::sessions::keep_argv`]). What it said of them, if anything: what it
+/// set aside.
+pub async fn keep_sessions(stream: Box<dyn GuestStream>, tmp: &str, cwd: &str, first: Option<&super::sessions::OnDisk>) -> anyhow::Result<String> {
     let argv = super::sessions::keep_argv(tmp, first);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     match run_in_guest_at(stream, &argv, cwd).await? {
-        (0, _) => Ok(()),
+        (0, said) => Ok(said),
         (code, said) => anyhow::bail!("the guest could not copy them all (exit {code}): {said}"),
     }
 }
@@ -1144,6 +1146,7 @@ mod tests {
 #[cfg(test)]
 mod find_tests {
     use super::*;
+    use pill_proto::vm::exec;
 
     /// A program is found by its plain name whatever the system calls its
     /// file: by its variable, else beside this one, else on `PATH`.
@@ -1182,5 +1185,29 @@ mod find_tests {
         let find = |last: Option<&Path>| find_program_in(&planted.command, None, None, Some(&planted.path(last)));
         assert_eq!(find(None), None);
         assert_eq!(find(Some(good)), Some(good.join(&planted.file)));
+    }
+
+    /// What the guest says as it copies its sessions is the node's to log: what it set
+    /// aside where all went well, and why it ended where it did not.
+    #[tokio::test]
+    async fn what_a_copy_of_sessions_says_is_told() {
+        async fn kept(code: i32, says: &'static str) -> anyhow::Result<String> {
+            let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+            let guest = async move {
+                while let Some((kind, _)) = pill_vm_wire::read_frame(&mut theirs).await.unwrap() {
+                    if kind == exec::STDIN_END {
+                        break;
+                    }
+                }
+                pill_vm_wire::write_frame(&mut theirs, exec::STDERR, says.as_bytes()).await.unwrap();
+                let exit = serde_json::to_vec(&exec::Exit { code, signal: None }).unwrap();
+                pill_vm_wire::write_frame(&mut theirs, exec::EXIT, &exit).await.unwrap();
+            };
+            tokio::join!(keep_sessions(Box::new(ours), "/tmp/vm", "/work", None), guest).0
+        }
+        assert_eq!(kept(0, "").await.unwrap(), "");
+        assert_eq!(kept(0, "pill: muse: set aside 1\n").await.unwrap(), "pill: muse: set aside 1");
+        let why = kept(124, "pill: out of time: 60 seconds\n").await.unwrap_err().to_string();
+        assert!(why.contains("exit 124") && why.contains("out of time: 60 seconds"), "{why}");
     }
 }

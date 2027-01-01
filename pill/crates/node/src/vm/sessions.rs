@@ -112,9 +112,9 @@ const ASIDE: &str = ".pill-before-";
 /// What the guest runs to copy the sessions on its disk to its scratch folder,
 /// `tmp` as it sees it: those of every harness that wrote any since the last time,
 /// `first`'s before the others', then the smallest. At most 1 GiB or 100,000 files
-/// of each are, in at most 60 seconds: what is over is as it was kept before, and
-/// the node says so. Where none of them ever ran it is a shell that looks, and no
-/// more.
+/// of each are, in at most 60 seconds once no other copy is under way: what is over
+/// is as it was kept before, and the node says so. Where none of them ever ran it is
+/// a shell that looks, and no more.
 pub fn keep_argv(tmp: &str, first: Option<&OnDisk>) -> Vec<String> {
     let script = "[ -d \"${HOME:-/home/pill}/.pill-harness\" ] || exit 0\nexec python3 -I -c \"$@\"\n";
     let harnesses = serde_json::to_string(&ON_DISK).expect("plain data");
@@ -127,9 +127,17 @@ fn restored(of: &OnDisk) -> String {
 }
 
 /// Whose sessions the shell `argv` copies back before it starts its harness
-/// ([`restore`]): the harness that runs, where it keeps them on the VM's disk.
+/// ([`restore`]): the harness that runs, where it keeps them on the VM's disk. What
+/// the shell runs says so, and nothing a harness is told. (A Windows machine's Codex
+/// Security is started by a shell that another starts, after that one's own two:
+/// `exec::with_kept_sessions`.)
 pub fn started_by(argv: &[String]) -> Option<&'static OnDisk> {
-    ON_DISK.iter().find(|of| argv.iter().any(|arg| arg.contains(&restored(of))))
+    fn script(argv: &[String]) -> Option<&String> {
+        argv.get(2).filter(|_| argv[0] == "/bin/sh" && argv[1] == "-c")
+    }
+    let outer = script(argv)?;
+    let scripts = [Some(outer), argv.get(5..).and_then(script)];
+    ON_DISK.iter().find(|of| scripts.iter().flatten().any(|script| script.contains(&restored(of))))
 }
 
 /// The lines of a shell that copy what is kept of `of` in the scratch folder `tmp`
@@ -855,6 +863,16 @@ mod disk_tests {
             self.run(&keep_argv(self.shared().to_str().unwrap(), None))
         }
 
+        fn keep_with(&self, change: &str) -> (bool, String) {
+            self.run(&with(&keep_argv(self.shared().to_str().unwrap(), None), change))
+        }
+
+        fn restore_with(&self, of: &OnDisk, change: &str) -> String {
+            let (ran, said) = self.run(&with(&["/bin/sh", "-c", &restore(of, self.shared().to_str().unwrap())].map(str::to_owned), change));
+            assert!(ran, "a harness starts whatever comes of it: {said}");
+            said
+        }
+
         /// With no file of more than a few KiB written: a disk that is full, for
         /// the large ones.
         fn small_files_alone(argv: Vec<String>) -> Vec<String> {
@@ -878,6 +896,26 @@ mod disk_tests {
     fn write(at: PathBuf, text: &str) {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, text).unwrap();
+    }
+
+    /// `argv` with `change` made to its program before that runs: what fails on a
+    /// machine, and on none when asked to. (It is a word of a shell's: no `'`.)
+    fn with(argv: &[String], change: &str) -> Vec<String> {
+        let runs = "sys.exit(main())";
+        assert!(!change.contains('\'') && argv.iter().filter(|arg| arg.contains(runs)).count() == 1);
+        argv.iter().map(|arg| arg.replace(runs, &format!("{change}\n{runs}"))).collect()
+    }
+
+    /// What is kept and named `name` cannot be read, the first `times` it is tried.
+    fn unreadable(name: &str, times: usize) -> String {
+        format!(
+            "really, left = opened, [{times}]\n\
+             def opened(root, place):\n\
+             \x20   if left[0] and root.startswith(sys.argv[3]) and place.endswith(\"{name}\"):\n\
+             \x20       left[0] -= 1\n\
+             \x20       raise OSError(errno.EIO, \"a bad disk\")\n\
+             \x20   return really(root, place)"
+        )
     }
 
     fn read(at: PathBuf) -> String {
@@ -1298,7 +1336,8 @@ mod disk_tests {
         let said = vm.restore(of);
         assert!(said.contains("set aside"), "{said}");
         assert_eq!((read(vm.disk(of).join(a)), read(vm.disk(of).join(b)), read(vm.disk(of).join(other))), ("a, anew".to_owned(), large.clone(), "c, and on".to_owned()));
-        assert_eq!(vm.keep(), (true, String::new()));
+        let (whole, said) = vm.keep();
+        assert!(whole && said.contains(&format!("set aside 1 of the files kept before, in .pill-aside/1: this VM has its own by those names, or could not read them ({a})")), "for the node's log: {said}");
         assert_eq!((in_kept(&vm, of, a).as_deref(), in_kept(&vm, of, b), in_kept(&vm, of, other).as_deref()), (Some("a, anew"), Some(large), Some("c, and on")));
         // The one it had a newer of, and not the one it had been given and went on with.
         let aside = |vm: &Vm| all(&vm.kept(of).join(".pill-aside"));
@@ -1341,10 +1380,10 @@ mod disk_tests {
         assert!(!holds(&vm.shared(), SECRET));
     }
 
-    /// One that can never be given back holds up nothing for ever: from its second
-    /// time it is set aside, by its name alone.
+    /// One there is no room for is at no fault: it is asked for until there is, and
+    /// takes up none meanwhile.
     #[test]
-    fn a_file_that_cannot_be_given_back_twice_is_set_aside() {
+    fn a_file_there_is_no_room_for_is_never_set_aside() {
         let of = &MUSE;
         let (small, large) = ("data/muse/sessions/a/session.jsonl", "data/muse/sessions/b/session.jsonl");
         let text = "b".repeat(1 << 18);
@@ -1353,15 +1392,178 @@ mod disk_tests {
         write(first.disk(of).join(large), &text);
         assert!(first.keep().0);
         let vm = first.next();
-        for _ in 0..2 {
-            assert!(!vm.disk(of).join(".pill-restored").exists());
+        // Cut short once, before any of it.
+        std::fs::create_dir_all(vm.disk(of).join(".pill-restoring")).unwrap();
+        for _ in 0..3 {
             assert!(vm.restore_small_files_alone(of).contains(large));
+            assert!(!vm.disk(of).join(".pill-restored").exists());
+            assert!(!all(&vm.disk(of)).iter().any(|place| place.ends_with("session.jsonl")));
+            assert!(!vm.keep().0);
         }
-        assert_eq!(read(vm.disk(of).join(small)), "a");
-        assert!(vm.keep().0);
-        assert_eq!((in_kept(&vm, of, small).as_deref(), in_kept(&vm, of, large)), (Some("a"), None));
-        assert_eq!(in_kept(&vm, of, &format!(".pill-aside/1/{large}")), Some(text));
+        assert_eq!(vm.restore(of), "");
+        assert_eq!((read(vm.disk(of).join(small)).as_str(), read(vm.disk(of).join(large))), ("a", text));
+        assert_eq!(vm.keep(), (true, String::new()));
+        assert!(!vm.kept(of).join(".pill-aside").exists());
+    }
+
+    /// One that can never be read holds up nothing for ever: once a restore was not
+    /// whole for it, and it cannot be read in the next either, it is set aside.
+    #[test]
+    fn a_file_that_cannot_be_read_is_set_aside() {
+        let of = &MUSE;
+        let (good, bad) = ("data/muse/sessions/a/session.jsonl", "data/muse/sessions/b/session.jsonl");
+        let first = Vm::new();
+        write(first.disk(of).join(good), "a");
+        write(first.disk(of).join(bad), "b");
+        assert!(first.keep().0);
+        let vm = first.next();
+        let never = unreadable("b/session.jsonl", 100);
+        let said = vm.restore_with(of, &never);
+        assert!(said.contains("a bad disk") && !said.contains("set aside"), "{said}");
+        assert!(!vm.disk(of).join(".pill-restored").exists() && !vm.disk(of).join("data").exists());
+        let said = vm.restore_with(of, &never);
+        assert!(said.contains("could not read them: they are set aside"), "{said}");
+        assert_eq!(read(vm.disk(of).join(good)), "a");
+        let (whole, said) = vm.keep();
+        assert!(whole && said.contains(".pill-aside/1") && said.contains(bad), "{said}");
+        assert_eq!((in_kept(&vm, of, good).as_deref(), in_kept(&vm, of, bad)), (Some("a"), None));
+        assert_eq!(in_kept(&vm, of, &format!(".pill-aside/1/{bad}")).as_deref(), Some("b"));
         assert!(!vm.disk(of).join(".pill-restoring").exists());
+        assert_eq!(vm.keep(), (true, String::new()), "said once");
+    }
+
+    /// One that fails for a moment is tried again before its harness starts, in the
+    /// first restore and in one after a restore that was cut short.
+    #[test]
+    fn a_file_that_cannot_be_read_once_is_there_as_its_harness_starts() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/a/session.jsonl";
+        let first = Vm::new();
+        write(first.disk(of).join(place), "a");
+        assert!(first.keep().0);
+        for cut_short in [false, true] {
+            let vm = Vm::new();
+            write(vm.kept(of).join(place), "a");
+            if cut_short {
+                std::fs::create_dir_all(vm.disk(of).join(".pill-restoring")).unwrap();
+            }
+            assert_eq!(vm.restore_with(of, &unreadable("session.jsonl", 1)), "");
+            assert_eq!(read(vm.disk(of).join(place)), "a");
+            assert_eq!(vm.keep(), (true, String::new()));
+        }
+    }
+
+    /// What is set aside is after all that was, whichever of those was removed.
+    #[test]
+    fn what_is_set_aside_takes_no_others_place() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/s/session.jsonl";
+        let vm = Vm::new();
+        write(vm.kept(of).join(place), "kept");
+        for (name, text) in [("2", "the second"), ("\u{b2}", "no number"), ("notes", "nor this")] {
+            write(vm.kept(of).join(".pill-aside").join(name).join(place), text);
+        }
+        write(vm.disk(of).join(place), "its own");
+        vm.restore(of);
+        let (whole, said) = vm.keep();
+        assert!(whole && said.contains(".pill-aside/3"), "{said}");
+        assert_eq!(in_kept(&vm, of, place).as_deref(), Some("its own"));
+        for (name, text) in [("2", "the second"), ("3", "kept"), ("\u{b2}", "no number"), ("notes", "nor this")] {
+            assert_eq!(in_kept(&vm, of, &format!(".pill-aside/{name}/{place}")).as_deref(), Some(text), "{name}");
+        }
+    }
+
+    /// A file of this VM's where a folder was kept stays, and what was in that is set
+    /// aside: the others come, and its sessions are kept from then on.
+    #[test]
+    fn a_file_where_a_folder_was_kept_holds_up_nothing() {
+        let of = &MUSE;
+        let (clash, deep, other) = ("data/muse/sessions/s", "data/muse/sessions/s/a/session.jsonl", "data/muse/sessions/t/session.jsonl");
+        for in_the_way in [clash, "data/muse/sessions"] {
+            let vm = Vm::new();
+            write(vm.kept(of).join(deep), "deep");
+            write(vm.kept(of).join(other), "other");
+            write(vm.disk(of).join(in_the_way), "a file");
+            assert!(vm.restore(of).contains("set aside"));
+            assert_eq!(read(vm.disk(of).join(in_the_way)), "a file");
+            let (whole, said) = vm.keep();
+            assert!(whole && said.contains(deep), "{said}");
+            assert_eq!(in_kept(&vm, of, in_the_way).as_deref(), Some("a file"));
+            assert_eq!(in_kept(&vm, of, &format!(".pill-aside/1/{deep}")).as_deref(), Some("deep"));
+            let other_at = if in_the_way == clash { other.to_owned() } else { format!(".pill-aside/1/{other}") };
+            assert_eq!(in_kept(&vm, of, &other_at).as_deref(), Some("other"));
+        }
+    }
+
+    /// Out of time it says so, and amid whose sessions, even as SQLite waits for a
+    /// file without end; and what it waits for another copy is none of its time.
+    #[test]
+    fn a_copy_that_is_out_of_time_says_why() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/s/session.jsonl";
+        let vm = Vm::new();
+        write(vm.disk(of).join(place), "one");
+        assert!(vm.keep().0);
+        write(vm.disk(of).join(place), "one, two");
+        let pipe = vm.at.join("pipe");
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let waits = format!("MOST_SECONDS = 1\ndef copy_file(*_): sqlite3.connect(\"file:{}?mode=ro\", uri=True).execute(\"select * from sqlite_master\")", pipe.display());
+        let started = std::time::Instant::now();
+        let (whole, said) = vm.keep_with(&waits);
+        assert!(!whole && said.contains("out of time: 1 seconds were not enough, and ended amid the sessions of muse"), "{said}");
+        assert!(started.elapsed().as_secs() < 20);
+        assert_eq!(in_kept(&vm, of, place).as_deref(), Some("one"));
+        let next = vm.next();
+        let said = next.restore_with(of, &waits);
+        assert!(said.contains("out of time") && said.contains("not every session of muse"), "{said}");
+
+        // Another has the lock, for longer than this one's own time.
+        let lock = std::fs::File::options().write(true).open(vm.at.join("home/.pill-harness/.pill-sessions.lock")).unwrap();
+        lock.lock().unwrap();
+        let (whole, said) = vm.keep_with("WAIT_SECONDS = 1");
+        assert!(!whole && said.contains("another copy of this VM's sessions did not end in 1 seconds"), "{said}");
+        let kept = std::thread::scope(|scope| {
+            let keeps = scope.spawn(|| vm.keep_with("MOST_SECONDS = 1"));
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            assert!(!keeps.is_finished());
+            lock.unlock().unwrap();
+            keeps.join().unwrap()
+        });
+        assert_eq!(kept, (true, String::new()));
+        assert_eq!(in_kept(&vm, of, place).as_deref(), Some("one, two"));
+    }
+
+    /// A folder that does not move for a moment, as on a Windows machine while
+    /// anything in it is open, is asked again; one that never does is soon let be,
+    /// and what was kept before is there.
+    #[test]
+    fn a_folder_that_does_not_move_at_once_is_asked_again() {
+        let of = &MUSE;
+        let place = "data/muse/sessions/s/session.jsonl";
+        let vm = Vm::new();
+        write(vm.disk(of).join(place), "one");
+        assert!(vm.keep().0);
+        let held = |of_them: &str, times: usize| {
+            format!(
+                "moves, left = os.rename, [{times}]\n\
+                 def rename(at, to):\n\
+                 \x20   if left[0] and {of_them} in at:\n\
+                 \x20       left[0] -= 1\n\
+                 \x20       raise OSError(errno.EACCES, \"it is open\")\n\
+                 \x20   return moves(at, to)\n\
+                 os.rename = rename"
+            )
+        };
+        write(vm.disk(of).join(place), "one, two");
+        assert_eq!(vm.keep_with(&held("sys.argv[3]", 5)), (true, String::new()));
+        assert_eq!(in_kept(&vm, of, place).as_deref(), Some("one, two"));
+        write(vm.disk(of).join(place), "one, two, three");
+        let started = std::time::Instant::now();
+        let (whole, said) = vm.keep_with(&held("NEXT", 1_000_000));
+        assert!(!whole && said.contains("it is open") && started.elapsed().as_secs() < 10, "{said}");
+        assert_eq!(in_kept(&vm, of, place).as_deref(), Some("one, two"));
+        assert!(vm.keep().0);
+        assert_eq!((names(&vm.shared()), in_kept(&vm, of, place).as_deref()), (vec![of.kept.to_owned()], Some("one, two, three")));
     }
 
     /// Two older ones of two tries are both set aside, though another folder held
@@ -1527,6 +1729,11 @@ mod disk_tests {
             assert_eq!(started_by(&argv).map(|of| of.harness), Some(of.harness));
         }
         assert!(started_by(&["claude", "--print"].map(str::to_owned)).is_none());
+        // Nothing but what the shell runs says so: not what a harness is told.
+        let told = restored(&MUSE);
+        for argv in [vec!["claude", "-c", &told], vec!["/bin/sh", "-c", "exec \"$@\"", "pill", "/home", "claude", "--print", &told], vec!["/bin/sh", &told], vec!["/bin/sh"], vec![]] {
+            assert!(started_by(&argv.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).is_none(), "{argv:?}");
+        }
     }
 
     /// Its harness starts all the same where nothing can be copied.
