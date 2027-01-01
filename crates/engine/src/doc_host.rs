@@ -6823,7 +6823,8 @@ impl DocHost {
     }
 
     /// The commands that left the queue row `id`, which is an agent's or not,
-    /// as noted then or, since a restart, as their rows say.
+    /// as noted then or, once no note is left (as after a restart), as their
+    /// rows say.
     fn left_by(&self, handle: &ChatDocHandle, id: &str, by_agent: bool) -> Vec<String> {
         if let Some(left) = lock(&handle.left_rows).get(id) {
             // (An agent's, gone out since, is none of a person's row's.)
@@ -6860,15 +6861,17 @@ impl DocHost {
             return true;
         }
         // A command cut short by a restart, or run by relay before one, may
-        // have left a row with neither a note nor an outcome to say so. That
-        // row has the command's own time, and this host put it there.
+        // have left a row with neither a note nor an outcome to say so. This
+        // host put that row there, and it is no later than the command: it has
+        // the command's own time, or an earlier one where the sender's clock
+        // is ahead or the command is a retry of the send that left it.
         let commands = handle.doc.read_commands().unwrap_or_default();
         let sent_at = commands.iter().find(|sent| sent.id == command_id).map(|sent| sent.issued_at).or_else(|| {
             let relayed = lock(&handle.relayed_prompts);
             relayed.iter().find(|sent| sent.command_id == command_id).map(|sent| sent.issued_at)
         });
         // (Nothing known of the command: it may be its row.)
-        sent_at.is_none_or(|at| row.issued_at == at && row.issued_by == self.inner.config.device_id)
+        sent_at.is_none_or(|at| row.issued_at <= at && row.issued_by == self.inner.config.device_id)
     }
 
     /// Take the id `entry`'s message goes under, in one look with whether it
@@ -14007,6 +14010,58 @@ mod sent_message_tests {
             rig.never_told("second", &what).await;
             rig.close().await;
         }
+    }
+
+    /// So too where its sender's clock is ahead of this host's: its row has
+    /// this host's time, and with no note of it left, not the command's own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_own_row_is_dropped_though_its_senders_clock_is_ahead() {
+        let rig = Rig::new();
+        rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+        rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+        let second = SessionCommandEntry { issued_at: now_ms() + 3_600_000, ..Rig::steer("c-2", "m-2", "second") };
+        assert_eq!(rig.host().ingest_relayed_command(CHAT, second.clone()).await.unwrap(), "executed");
+        let rows = rig.handle.doc.read_queue().unwrap();
+        assert!(rows.iter().any(|row| row.id == "m-2" && row.issued_at < second.issued_at), "the premise");
+        // (Its time is still known, by the relay: only who left the row is not.)
+        lock(&rig.handle.left_rows).clear();
+        rig.core.sessions.cancel_sent_command(CHAT, "c-2", "m-2");
+        rig.host().spend_cancel_mark(&rig.core.sessions, &rig.handle, "c-2");
+        assert!(rig.marked("c-2"), "its row's to take");
+        assert!(rig.core.sessions.interrupt(CHAT).await.unwrap());
+        rig.until("the row went", || !rig.queued("m-2") && !rig.marked("c-2")).await;
+        rig.never_told("second", "stopped").await;
+        rig.close().await;
+    }
+
+    /// With no note or outcome to say whose a row is, it may be the command's
+    /// where this host put it there, no later than the command was sent.
+    /// Another device's never is, whenever it was sent.
+    #[tokio::test]
+    async fn a_row_nothing_tells_of_is_a_commands_by_its_host_and_time() {
+        let rig = Rig::new();
+        let held_back = rig.handle.command_drain_lock.lock().await;
+        let sent = Rig::run("c-1", "m-1", "first");
+        rig.send(&sent);
+        let here = rig.host().inner.config.device_id.clone();
+        for (by, after, may) in [
+            (here.as_str(), 0, true),
+            (here.as_str(), -1, true),
+            (here.as_str(), 1, false),
+            ("device-b", 0, false),
+            ("device-b", -1, false),
+            ("device-b", 1, false),
+        ] {
+            let row = QueuedMessage {
+                issued_by: by.into(),
+                issued_at: sent.issued_at + after,
+                ..Rig::row("m-1", "first", &[])
+            };
+            let _under_way = lock(&rig.handle.under_way);
+            assert_eq!(rig.host().may_have_left(&rig.handle, &row, "c-1"), may, "by {by}, {after} ms after");
+        }
+        drop(held_back);
+        rig.close().await;
     }
 }
 
