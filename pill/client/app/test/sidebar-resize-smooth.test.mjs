@@ -78,8 +78,8 @@ const nested = (parent, sel) =>
     })
     .join(",");
 /** Every style rule of a sheet that declares anything, with the at-rules around it, outermost first (`@scope …`,
- *  `@media …`, `@container …`). A rule nested in another follows it, its selector written out; any at-rule nested in
- *  one (`@starting-style` too) gives its own declarations under that rule's selector. */
+ *  `@media …`, `@container …`, `@starting-style`). A rule nested in another follows it, its selector written out; any
+ *  at-rule nested in one gives its own declarations under that rule's selector. */
 const cssRules = (css, ctx = [], out = [], parent = null) => {
   const first = out.length;
   let i = 0, decl = "";
@@ -91,7 +91,7 @@ const cssRules = (css, ctx = [], out = [], parent = null) => {
     decl += text.slice(0, semi);
     const pre = text.slice(semi).trim().replace(/\s+/g, " ");
     const body = cssBlock(css, open);
-    if (/^@(media|supports|scope|container|layer)\b/.test(pre) || (parent !== null && pre.startsWith("@"))) cssRules(body, [...ctx, pre], out, parent);
+    if (/^@(media|supports|scope|container|layer|starting-style)\b/.test(pre) || (parent !== null && pre.startsWith("@"))) cssRules(body, [...ctx, pre], out, parent);
     else if (!pre.startsWith("@")) cssRules(body, ctx, out, parent === null ? pre : nested(parent, pre));
     i = open + body.length + 2;
   }
@@ -338,14 +338,18 @@ test("the thread pane (a phone's too) and, beside a sidebar, the sidebar's head 
   assert.match(watch, /if \(!wide && !el\.classList\.contains\("th"\)\) \{/, "a phone's thread pane is marked");
   // No twin of the pane's steps is a wide pane's alone: each reads the pane on every surface. But for the steps that stand
   // for no container query and are meant for a wide pane only (`WIDE_ONLY`), each named whole.
-  const steps = sheets.flatMap((f) => cssRules(stripCss(f.css)).flatMap((r) => selItems(r.sel).map((it) => ({ it, rule: `${[f.name, ...r.ctx, it].join(" ")}{${declKey(r.decl)}}` }))));
-  assert.deepEqual(steps.filter((s) => WIDE_STEP.test(s.it)).map((s) => s.rule), WIDE_ONLY, "a pane's token rule for every surface, but for the wide pane's own");
+  const steps = sheets.flatMap((f) => rulesOf(f));
+  assert.deepEqual(sheets.flatMap((f) => wideSteps(f)), WIDE_ONLY, "a pane's token rule for every surface, but for the wide pane's own");
   // The phone's own step for the same part, on every surface: without it a phone would never drop the time.
   assert.ok(steps.some((s) => s.rule === `design/exec-location.css .th[data-pw~="le359.98"] ${RUN_TIME}`), "a phone's turn time has its own step");
 });
 
 /** A selector that reads a pane's token beside a sidebar alone, never on a phone. */
 const WIDE_STEP = /:not\(\.phn\)\s*>\s*\.th\[data-pw/;
+/** Every rule of a sheet, a list's selectors one by one: `sheet @media … selector{declarations}`. */
+const rulesOf = (f) => cssRules(stripCss(f.css)).flatMap((r) => selItems(r.sel).map((it) => ({ it, rule: `${[f.name, ...r.ctx, it].join(" ")}{${declKey(r.decl)}}` })));
+/** Those of them that are a wide pane's token rule alone. */
+const wideSteps = (f) => rulesOf(f).filter((s) => WIDE_STEP.test(s.it)).map((s) => s.rule);
 /** A turn's time beside an Agent-Managed server's pill in the thread's header, stepping out (exec-location.css). */
 const RUN_TIME = ".thh .th-q:has(>.exw>.exl-am)>.th-el{display:none}";
 /**
@@ -359,6 +363,14 @@ const WIDE_ONLY = [
   `design/exec-location.css @media (max-width:1199.98px) .app:not(.phn)>.th[data-pw~="le460"] ${RUN_TIME}`,
   `design/exec-location.css @media (pointer:coarse) .app:not(.phn)>.th[data-pw~="le479.98"] ${RUN_TIME}`,
 ];
+
+test("a wide pane's own token rule is found in any at-rule, a top-level `@starting-style` too", () => {
+  const rule = '.app:not(.phn)>.th[data-pw~="le520"] .x{opacity:0}';
+  for (const css of [rule, `@starting-style{${rule}}`, `@media (pointer:coarse){@starting-style{${rule}}}`, `@starting-style{@media (pointer:coarse){.y,${rule}}}`])
+    assert.equal(wideSteps({ name: "design/zz-probe.css", css }).length, 1, `${css} is found`);
+  for (const css of ['@starting-style{.th[data-pw~="le520"] .x{opacity:0}}', "@keyframes x{from{opacity:0}}"])
+    assert.deepEqual(wideSteps({ name: "design/zz-probe.css", css }), [], `${css} is not`);
+});
 
 /**
  * What a thread's breakpoint ratchet counts as the pane's (below). The thread pane is no query container, on any
@@ -443,40 +455,44 @@ const subject = (sel) => {
 const listIn = (names, simple) => selItems(new RegExp(`^:(?:${names})\\((.*)\\)$`, "is").exec(simple)?.[1] ?? "");
 /** The enlarged live session's classes, as LiveSessionPreview.tsx writes them: a `.cua-big` rule reaches it too. */
 const LSP_BIG = "cua-big lsp-big";
-/** Whether a simple selector picks that element by its class: `.lsp-big`, `[class~="cua-big"]`, `[class*=lsp-]`. */
-const byClass = (simple) => {
-  const names = LSP_BIG.split(" ");
+/** The phone's folds', computer use's (CuaPreview.tsx) and a live session's: a `.cua` rule reaches both, a `.lsp` one the second. */
+const FOLDS = ["cua cua-fold", "cua cua-fold lsp"];
+/** Whether a simple selector picks the element of these classes by one: `.lsp-big`, `[class~="cua-big"]`, `[class*=lsp-]`. */
+const byClass = (classes, simple) => {
+  const names = classes.split(" ");
   if (simple.startsWith(".")) return names.includes(simple.slice(1));
   const m = /^\[\s*class\s*([~|^$*]?)=\s*(["']?)(.*?)\2\s*(?:\b([is])\s*)?\]$/i.exec(simple);
   if (!m?.[3]) return false;
   const v = /i/i.test(m[4] ?? "") ? m[3].toLowerCase() : m[3];
-  return { "": LSP_BIG === v, "~": names.includes(v), "|": LSP_BIG === v || LSP_BIG.startsWith(`${v}-`), "^": LSP_BIG.startsWith(v), "$": LSP_BIG.endsWith(v), "*": LSP_BIG.includes(v) }[m[1]];
+  return { "": classes === v, "~": names.includes(v), "|": classes === v || classes.startsWith(`${v}-`), "^": classes.startsWith(v), "$": classes.endsWith(v), "*": classes.includes(v) }[m[1]];
 };
 /** Whether a selector matches that element whatever its state or place: its classes alone, no ancestor or attribute. */
-const always = (sel) => {
+const always = (classes, sel) => {
   const parts = subject(sel);
-  return parts.join("") === sel.trim() && parts.every((p) => byClass(p) || listIn("is|where", p).some(always));
+  return parts.join("") === sel.trim() && parts.every((p) => byClass(classes, p) || listIn("is|where", p).some((it) => always(classes, it)));
 };
 /**
- * A selector whose subject is the enlarged live session, picked by either class (`.th .lsp-big[data-x]`,
+ * A selector whose subject is the element of these classes, picked by any of them (`.th .lsp-big[data-x]`,
  * `:is(.lsp-big, .a .b)`): not one that only names it, nor one of its pseudo-elements, nor one whose `:not()` always
  * leaves it out (`.cua-big:not(.lsp-big)`). A rule that reaches it by no class (`*`, `[role=dialog]`) is not seen.
  */
-const onLspBig = (sel) => {
+const onElement = (classes, sel) => {
   const parts = subject(sel);
-  if (parts.some((p) => /^(?:::|:(?:before|after|first-line|first-letter)$)/i.test(p) || listIn("not", p).some(always))) return false;
-  return parts.some((p) => byClass(p) || listIn("is|where", p).some(onLspBig));
+  if (parts.some((p) => /^(?:::|:(?:before|after|first-line|first-letter)$)/i.test(p) || listIn("not", p).some((it) => always(classes, it)))) return false;
+  return parts.some((p) => byClass(classes, p) || listIn("is|where", p).some((it) => onElement(classes, it)));
 };
-/** A selector whose subject is the computer use fold (`.th .cua[data-x]`, `:is(.cua-fold, .x)`), not one that only names
- *  it on the way or in a `:not()` or `:has()`. By either of its classes: the element is `cua cua-fold` (CuaPreview.tsx),
- *  so a `.cua` rule reaches it too. */
-const onCuaFold = (it) =>
-  /\.cua(?:-fold)?(?![\w-])(?:[^\s>+~()[\]]|\[[^\]]*\]|\([^()]*\)|\))*$/.test(
-    it.replace(/:(?:not|has)\((?:[^()]|\([^()]*\))*\)/g, "").replace(/\s*,\s*/g, ",").replace(/\s+\)/g, ")"),
-  );
-/** Every declaration of a sheet that says whether the computer use fold is a container, with its at-rules and selector. */
+const onLspBig = (sel) => onElement(LSP_BIG, sel);
+/** Whether a selector's subject is a preview's card or bar (`.cua-pv.lsp`, `:is(.cua-pv, .cua-bar).lsp`), never a fold. */
+const notFold = (sel) =>
+  subject(sel).some((p) => {
+    const list = listIn("is|where", p);
+    return p === ".cua-pv" || p === ".cua-bar" || (list.length > 0 && list.every(notFold));
+  });
+/** A selector whose subject is either fold (`.th .cua[data-x]`, `:is(.cua-fold, .x)`, `.th .lsp[data-open]`). */
+const onFold = (sel) => !notFold(sel) && FOLDS.some((classes) => onElement(classes, sel));
+/** Every declaration of a sheet that says whether either fold is a container, with its at-rules and selector. */
 const foldContainers = (css) =>
-  cssRules(stripCss(css)).flatMap((r) => (selItems(r.sel).some(onCuaFold) ? containerDecls(r).map((d) => `${[...r.ctx, r.sel].join(" ")}{${d}}`) : []));
+  cssRules(stripCss(css)).flatMap((r) => (selItems(r.sel).some(onFold) ? containerDecls(r).map((d) => `${[...r.ctx, r.sel].join(" ")}{${d}}`) : []));
 /** Every declaration of a sheet that makes `.lsp-big` no size container (`none`, `normal`, a `container` shorthand that
  *  names no size, or `all`), with its selector. */
 const lspBigResets = (css) =>
@@ -682,7 +698,8 @@ test("a rule that makes `.lsp-big` no size container is caught by either class, 
     assert.deepEqual(lspBigResets(css), [], `${css} is not`);
 });
 
-test("a rule that says whether the computer use fold is a container is caught by either of its classes", () => {
+test("a rule that says whether a fold, computer use's or a live session's, is a container is caught by any of its classes", () => {
+  for (const [i, f] of ["CuaPreview.tsx", "LiveSessionPreview.tsx"].entries()) assert.ok(src(`thread/${f}`).includes(`class="${FOLDS[i]}"`), `${f}: the fold's classes, as the check reads them`);
   for (const css of [
     ".cua-fold{container:none}",
     ".cua{container:none}",
@@ -691,9 +708,24 @@ test("a rule that says whether the computer use fold is a container is caught by
     ".cua:not(.cua-pv,.cua-bar){container-type:normal}",
     ":is(.cua, .x){container:none}",
     "@media (pointer:coarse){.x,.cua{container:none}}",
+    // A live session's, by `.lsp` too.
+    ".lsp{container:none}",
+    ".bd .th .lsp{container:none}",
+    ".th .lsp[data-open]{container-type:normal}",
+    ".cua.lsp{all:unset}",
+    ".lsp:not(.cua-pv,.cua-bar){container:none}",
+    ":is(.lsp,.x)[data-open]{container:none}",
+    ":is(.cua-pv,.cua-fold).lsp{container:none}",
+    "[class~=lsp]{container:none}",
+    ".th{.lsp{container:none}}",
+    "@media (pointer:coarse){.x,.lsp{container:none}}",
+    "@starting-style{.lsp{container:none}}",
   ])
     assert.equal(foldContainers(css).length, 1, `${css} is caught`);
-  for (const css of [".cua-pv{container:none}", ".cua>.cua-hd{container:none}", ".cua-fold .cua-fh{all:unset}", ".cua-fh:not(.cua){container:none}", ".cua{overflow:hidden}"])
+  for (const css of [".cua-pv{container:none}", ".cua>.cua-hd{container:none}", ".cua-fold .cua-fh{all:unset}", ".cua-fh:not(.cua){container:none}", ".cua{overflow:hidden}",
+    // The card and the bar of a live session, what is in it, and another class.
+    ".cua-pv.lsp{container:none}", ".th .cua-bar.lsp{container-type:normal}", ":is(.cua-pv,.cua-bar).lsp{container:none}", ".cua.cua-pv.lsp[data-form]{all:unset}",
+    ".lsp>.lsp-stage{container-type:inline-size}", ".lsp .cua-pic{container:none}", ".lsp-big{container:none}", ".lsp-stage{container:none}", ".lsp:not(.cua-fold){container:none}", ".lsp::before{all:unset}"])
     assert.deepEqual(foldContainers(css), [], `${css} is not`);
 });
 
