@@ -20,7 +20,10 @@
 //! What the record and the placement promise:
 //!
 //! - a job that ended never runs again nor ends otherwise: a later word is
-//!   skipped and changes nothing, but that the sandbox it kept is destroyed
+//!   skipped and changes nothing, but that the sandbox it kept is destroyed,
+//!   and which one that is, with the provider it is on, where a job that
+//!   asked to keep the one it makes ended before the record was told: taken
+//!   from the first word that says, once, or nothing would lead back to it
 //!   (`job-terminal-immutable`);
 //! - a job pinned to a provider, or naming a sandbox, never moves to
 //!   another; an unpinned one goes only to providers that take heavy jobs
@@ -149,6 +152,15 @@ pub struct JobView {
     pub notified: Vec<String>,
 }
 
+/// Where a word of the hub's (`hub.job_state`) put a job, and the sandbox it
+/// said the job made and keeps.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Said {
+    /// `[provider, reason]`.
+    pub placement: Option<(String, String)>,
+    pub sandbox_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct JobReply {
     /// The job the action was about, if any.
@@ -159,6 +171,8 @@ pub struct JobReply {
     pub output: Option<String>,
     pub before: Option<JobView>,
     pub after: Option<JobView>,
+    /// What the hub said of the job, if the action was its word.
+    pub said: Option<Said>,
     /// The providers the hub's placement gave the job, in order.
     pub candidates: Vec<String>,
     /// For checking them: the providers that take heavy jobs, reach its
@@ -191,6 +205,8 @@ pub struct JobApp {
     providers: Vec<SandboxProviderId>,
     jobs: Vec<JobId>,
     placed: Vec<Option<Placed>>,
+    /// The hub's word in the action being applied.
+    said: Option<Said>,
     bug: bool,
 }
 
@@ -234,13 +250,17 @@ impl JobApp {
         self.threads.iter().position(|t| t == id).map_or_else(|| "someone else".to_owned(), |at| format!("t{}", at + 1))
     }
 
+    fn placement(&self, p: &JobPlacement) -> (String, String) {
+        (self.p(&p.provider), p.reason.as_str().to_owned())
+    }
+
     fn view_of(&self, job: &Job) -> JobView {
         JobView {
             thread: self.t(&job.thread),
             state: state_name(job.state),
             ended: job.state.ended(),
             exit_code: job.exit_code,
-            placement: job.placement.as_ref().map(|p| (self.p(&p.provider), p.reason.as_str().to_owned())),
+            placement: job.placement.as_ref().map(|p| self.placement(p)),
             keep: job.sandbox.as_ref().is_some_and(|s| s.keep),
             pinned: job.sandbox.as_ref().and_then(|s| s.provider.as_ref()).map(|p| self.p(p)),
             sandbox_named: job.sandbox.as_ref().and_then(|s| s.sandbox.clone()),
@@ -310,6 +330,7 @@ impl JobApp {
             JobState::Failed => Some(1),
             _ => None,
         };
+        self.said = Some(Said { placement: placement.as_ref().map(|p| self.placement(p)), sandbox_id: sandbox_id.clone() });
         let set = JobStateSet {
             job: self.jobs[j].clone(),
             state,
@@ -330,6 +351,7 @@ impl JobApp {
 
     fn apply(&mut self, action: JobAct) -> Result<JobReply, Failure> {
         let mut reply = JobReply { ok: true, ..JobReply::default() };
+        self.said = None;
         let j = match &action {
             JobAct::Place { j } | JobAct::Failover { j } | JobAct::End { j, .. } | JobAct::Destroy { j } | JobAct::Late { j, .. } | JobAct::Stop { j, .. } | JobAct::Observe { j, .. } => Some(*j),
             _ => None,
@@ -481,6 +503,7 @@ impl JobApp {
             }
             None => {}
         }
+        reply.said = self.said.clone();
         if let Some(j) = reply.j {
             reply.after = self.view(j);
             if let Some(job) = self.rec.job(&self.jobs[j]) {
@@ -524,7 +547,7 @@ impl Host for JobHost {
             for (at, sizing) in [json!({ "max_size": "xlarge" }), json!({ "max_size": "large", "allow_gpu": true }), json!({ "max_size": "xlarge" })].into_iter().enumerate() {
                 rec.update_provider(&providers[at], sizing).map_err(|r| format!("`sandbox_provider.update` was refused while setting the scene: {r}"))?;
             }
-            Ok(JobApp { rec, threads, projects, providers, jobs: Vec::new(), placed: Vec::new(), bug: ctx.bug.as_deref() == Some(BUG) })
+            Ok(JobApp { rec, threads, projects, providers, jobs: Vec::new(), placed: Vec::new(), said: None, bug: ctx.bug.as_deref() == Some(BUG) })
         };
         scene().map_err(|e| Failure::assert("scene", e))
     }
@@ -547,13 +570,26 @@ pub struct JobsState {
     reached: Vec<(usize, &'static str)>,
 }
 
-const REACHED: [&str; 9] = ["passed-over-out-of-reach", "none-in-reach-fails", "pinned-job", "failover-move", "kept-sandbox-destroyed-after-end", "self-stop-running", "observe-before-end", "observe-after-end", "terminal-ignored"];
+const REACHED: [&str; 10] = ["passed-over-out-of-reach", "none-in-reach-fails", "pinned-job", "failover-move", "kept-sandbox-destroyed-after-end", "kept-sandbox-named-after-end", "self-stop-running", "observe-before-end", "observe-after-end", "terminal-ignored"];
 
 fn fail(name: &str, message: String) -> Result<(), Failure> {
     Err(Failure::assert(name, message))
 }
 
 pub struct JobTest;
+
+/// A job that had ended as `was`, after the hub said `said` of it (none: the
+/// record took no word of it). Nothing of it changes but the sandbox it asked
+/// to keep, where it has none yet and was not run in one it names: the word
+/// that says which gives it that one, and where it is.
+fn ended_after(was: &JobView, said: Option<&Said>) -> JobView {
+    let mut now = was.clone();
+    if let Some(said) = said.filter(|said| said.sandbox_id.is_some() && was.sandbox_id.is_none() && was.keep && was.sandbox_named.is_none()) {
+        now.sandbox_id = said.sandbox_id.clone();
+        now.placement = said.placement.clone().or(now.placement);
+    }
+    now
+}
 
 /// Holds the placement to the reach of its providers: none it gives leaves
 /// the work out.
@@ -688,12 +724,13 @@ impl Test for JobTest {
         w.state.reached.retain(|(at, _)| *at == step);
 
         // Every job, against how it was last seen: an ended one stays as it
-        // ended, a kept sandbox is never another, a destroyed one stays so.
+        // ended (but for its kept sandbox, `ended_after`), a kept sandbox is
+        // never another, a destroyed one stays so.
         for (j, now) in r.all.iter().enumerate() {
             let name = format!("j{}", j + 1);
             if let Some(was) = w.state.seen.get(j) {
                 if was.ended {
-                    let mut expected = was.clone();
+                    let mut expected = ended_after(was, r.said.as_ref().filter(|_| r.ok && r.j == Some(j)));
                     expected.sandbox_destroyed = now.sandbox_destroyed && was.sandbox_id.is_some();
                     expected.notified = now.notified.clone();
                     if *now != expected {
@@ -732,7 +769,12 @@ impl Test for JobTest {
         let name = r.j.map_or_else(String::new, |j| format!("j{}", j + 1));
         if before.ended && r.ok {
             let changed = after != before;
-            if changed && !(after.sandbox_destroyed && !before.sandbox_destroyed) && after.notified == before.notified {
+            let named = before.sandbox_id.is_none() && after.sandbox_id.is_some();
+            if named {
+                // Held to the hub's word above, with every other job.
+                w.state.reached.push((w.step, "kept-sandbox-named-after-end"));
+            }
+            if changed && !named && !(after.sandbox_destroyed && !before.sandbox_destroyed) && after.notified == before.notified {
                 return fail("job-terminal-immutable", format!("a word of ended {name} changed it: {before:?} became {after:?}"));
             }
             if !changed && r.output.as_deref() == Some("skipped") {
