@@ -2378,6 +2378,15 @@ test("Under a finger, Try again is as wide as its word in every language, and a 
       assert.ok(at.apart >= 0 && at.apart <= 6, `${locale}: it stands apart from its sentence: ${J(at)}`);
       assert.ok(at.tap[0] >= 43.5 && at.tap[1] >= 43.5, `${locale}: too small for a finger: ${J(at)}`);
       assert.ok(at.over <= 0, `${locale}: its reach lies over Cancel: ${J(at)}`);
+      // How wide the word is drawn is the machine's fonts' to say: set tight, it is as narrow as any of them draws it.
+      const tight = await app.run(`(() => {
+        const lk = ${CONFIRM}.querySelector('.us-stops-fail .lk');
+        lk.style.letterSpacing = '-5px';
+        const a = getComputedStyle(lk, '::after'), box = lk.getBoundingClientRect().width, tap = box - parseFloat(a.left) - parseFloat(a.right);
+        lk.style.letterSpacing = '';
+        return { box, tap };
+      })()`);
+      assert.ok(tight.box < 26 && tight.tap >= 43.5, `${locale}: a narrow word is too small for a finger: ${J(tight)}`);
     }
   } finally {
     await app.close();

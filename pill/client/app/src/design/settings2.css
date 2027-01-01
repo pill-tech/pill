@@ -781,7 +781,8 @@ html[data-u-at] .pcf > .us-said > .us-rows.us-stops {
     padding-bottom: 0;
   }
 }
-/* The check that did not come back: one line as tall as the check was, "Try again" in it, a finger's 44 reached past it. */
+/* The check that did not come back: one line as tall as the check was, "Try again" in it, a finger's 44 reached past it,
+   and past both sides of a word that is narrower ("重试"). */
 html[data-u-at] .pcf .us-stops-fail > .lk {
   position: relative;
   display: inline;
@@ -798,7 +799,7 @@ html[data-u-at] .pcf .us-stops-fail > .lk::after {
 }
 @media (pointer: coarse) {
   html[data-u-at] .pcf .us-stops-fail > .lk::after {
-    inset: -13px -9px;
+    inset: -13px min(-9px, 50% - 22px);
   }
 }
 /* Opened while it checks what stops (`Confirm`): centred as it was then, its foot stays there and the answer grows it upwards.
