@@ -38,12 +38,14 @@ For both regions:
   - "Read your documents, templates, contacts and workspace data"
   - "Create and edit content, and manage workspace users, settings and payments"
   - "Send documents and forms, and manage approvals and payments"
-- **`tools/list`.** 51 tools for Standard, 48 for Read-only. `documents_list`, `documents_details_get` and `documents_content_get` are marked `readOnlyHint: true, destructiveHint: false`; `documents_send` is marked `readOnlyHint: false, destructiveHint: true`.
-- **A write with a Read-only token.** `documents_delete`, called straight on the server with a made-up document ID, was refused: HTTP 200, with the JSON-RPC `result` `isError: true` and "Authorization failed for tool 'documents_delete': not found or not authorized".
+- **`tools/list`.** 51 tools for Standard, 48 for Read-only. `documents_list`, `documents_details_get` and `documents_content_get` are marked `readOnlyHint: true, destructiveHint: false`; `documents_send` is marked `readOnlyHint: false, destructiveHint: true`. The 48 are more than the 31 tools PandaDoc's pages call reads (`crates/hub/src/integrations/preflight/hosted/reads.rs`), and how each is marked was not recorded: some may be writes, which Pill's own `readOnlyHint` check would hide.
+- **A write with a Read-only token.** `documents_delete`, called straight on the server with a made-up document ID, was refused: HTTP 200, with the JSON-RPC `result` `isError: true` and "Authorization failed for tool 'documents_delete': not found or not authorized". The message names the tool, which points to the permission, but it also says "not found", and the same call was not made with a Standard token to compare.
 - **Disconnecting.** With Pill disconnected in PandaDoc (Settings, Authorized apps), the Standard and the Read-only token each got **HTTP 401** on `initialize`.
 - **Inputs.** The two reads before a send take no property but these (`additionalProperties: false`). `documents_details_get` requires `document_id` (a string, `format: "pd-shortuuid"`); `documents_content_get` requires `document_id` and `content_format` (`"plaintext"` or `"markdown"`).
 - **Answers.** Both reads give `{content: [{type: "text", text: "<JSON>"}], isError: false, structuredContent: {...}}`, with no `_meta`.
-  - `documents_details_get`: `structuredContent` is the document itself, under no wrapper: `id` (the one asked for), `content_date_modified`, and `recipients`, each with `email`, `recipient_type` (`"signer"`), `signing_order` (`null`), `delivery_methods` (`{sms: false, email: true}`) and `phone` (`""`).
+  - `documents_details_get`: `structuredContent` is the document itself, under no wrapper, with 34 fields. A send is checked against three: `id` (the one asked for), `content_date_modified`, and `recipients`, each with `email`, `recipient_type` (`"signer"`), `signing_order` (`null`), `delivery_methods` (`{sms: false, email: true}`) and `phone` (`""`).
+    - A recipient also has a `type`, which is checked too: one that is neither `recipient` nor `contact` is refused as a contact group. It was a text, but its value was not recorded. The rest of a recipient (`id`, `contact_id`, `roles`, `redirect`, `shared_link` and others) is not checked.
+    - Among the fields Pill does not look at are `fields` (each with a `value` and `is_filled`), `pricing`, `grand_total` and `hidden_blocks_sending`.
   - `documents_content_get`, as Markdown: `structuredContent` is `{format: "markdown", body, etag: null}`, and the text block's JSON is `{format: "markdown", content, etag: null}`. `body` and `content` are the same text once normalized.
 
 ## Sign-in
@@ -72,11 +74,11 @@ What this cannot do:
 
 - **Documents without text.** An uploaded or scanned PDF that `documents_content_get` gives no text for is refused, never sent unchecked. A PDF Deliverable is refused too: send such a document from PandaDoc.
 - **An edit in between.** `documents_send` takes no version to send, so an edit made in PandaDoc between Pill's read and PandaDoc's send goes out unseen.
-- **Only what the text says.** Pictures, layout, and whatever else PandaDoc leaves out of that text are not compared. Pricing tables are in the text: an item's name and its price were both there (2027-01-01). Whether the values filled into a document's fields are has not been verified: the test draft's one field, a signer's, could not be filled while editing. Filling a draft's fields needs no approval.
+- **Only what the text says.** Pictures, layout, and whatever else PandaDoc leaves out of that text are not compared. Pricing tables are in the text: an item's name and its price were both there (2027-01-01). Whether the values filled into a document's fields are has not been verified: the test draft's one field, a signer's, could not be filled while editing. `documents_details_get`, which Pill already reads before a send, gives each field's `value` and `is_filled`, so it may be a way to check them; Pill does not look at them today. Filling a draft's fields needs no approval.
 - **Characters that draw nothing.** An invisible character, or one that turns the direction of a text, is compared like any other. How Pill's text view shows one has not been verified.
 - **PandaDoc's word.** PandaDoc prepares the text itself, and its API can answer that it is not ready yet. Pill cannot tell a text that lags behind a recent edit from the current one.
 
-Both reads' inputs and answers are as seen signed in (Signed-in checks, above), and the hub's tests hold its parser to those shapes (`crates/hub/src/integrations/preflight/hosted/tests.rs`). Were they to change, the send would be refused. `documents_send` itself has not been called live.
+Both reads' inputs and answers are as seen signed in (Signed-in checks, above), and the hub's tests hold its parser to those shapes (`crates/hub/src/integrations/preflight/hosted/tests.rs`). Were they to change, what happens depends on the read. In `documents_content_get`, any field Pill does not know refuses the send. In `documents_details_get`, a field Pill needs that is missing or unreadable refuses it (the recipients, their emails, who signs, or when the content last changed), but a field Pill does not know is ignored, and so is a missing `id`. `documents_send` itself has not been called live.
 
 ## Runtime review
 
@@ -113,7 +115,8 @@ Read from PandaDoc's own MCP pages (https://developers.pandadoc.com/docs/mcp-too
 
 Still to check:
 
-- whether `documents_content_get` gives the values filled into fields, by the sender or by default;
+- whether `documents_content_get` gives the values filled into fields, by the sender or by default, and whether `fields[].value` and `fields[].is_filled` in `documents_details_get` do;
+- a write refused with a Read-only token that a Standard token is allowed, on a document made for the test, and how each of the 48 Read-only tools is marked;
 - what a non-null `etag` means, if `documents_content_get` ever gives one;
-- one approved `documents_send`, live, of a text document;
+- one approved `documents_send`, live, of a text document. Record the recipient as `documents_details_get` gives it before the send, above all the exact `recipients[].type`, then `id`, `contact_id`, `roles`, `redirect` and `shared_link`. If `type` is neither `recipient` nor `contact`, Pill refuses every send as one to a contact group. Put the value in the hub's test, which assumes `recipient`;
 - both regions' RFC 9728/8414 metadata and scopes, when PandaDoc changes its MCP documentation.

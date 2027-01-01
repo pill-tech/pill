@@ -1489,20 +1489,28 @@ fn h1_a_document_is_read_whole_before_it_is_sent() {
 }
 
 /// PandaDoc's answers in the shapes its server gave them signed in
-/// (2027-01-01), each read as the hub reads it; the values are made up.
+/// (2027-01-01), each read as the hub reads it; the values are made up. The
+/// recipient has every key the live one had; the document, only those the hub
+/// reads. A recipient's `type` was seen to be a text, but not which: that it
+/// is `recipient` is assumed here, until a live send records it.
 #[test]
 fn h1_pandadocs_live_answers_are_read_as_they_come() {
     const ID: &str = "QaDraft7NorthfieldAbcd";
     const CHANGED: &str = "2027-01-01T06:00:00.000000Z";
     const TEXT: &str = "# Proposal\n\nFor **Dana**.\n\n| Item | Qty | Price |\n| --- | --- | --- |\n| QA-ITEM-1 | 1 | 10.00 |";
     let rpc = |structured: Value, text: Value| json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": text.to_string() }], "isError": false, "structuredContent": structured } });
-    let details = |id: &str| {
+    let details_of = |id: &str, kind: &str| {
         let document = json!({
             "id": id, "content_date_modified": CHANGED,
-            "recipients": [{ "email": "dana@example.com", "recipient_type": "signer", "signing_order": null, "delivery_methods": { "sms": false, "email": true }, "phone": "" }],
+            "recipients": [{
+                "type": kind, "id": "QaRecipient7Abcd", "contact_id": "QaContact7Abcd", "email": "dana@example.com", "first_name": null, "last_name": null, "phone": "",
+                "recipient_type": "signer", "role": null, "roles": [], "signing_order": null, "has_completed": false, "signature_date": null, "date_current_revision_signed": null,
+                "delivery_methods": { "sms": false, "email": true }, "redirect": { "is_enabled": false, "url": null }, "shared_link": "https://example.com/d/QaLink7Abcd", "verification_settings": null,
+            }],
         });
         rpc(document.clone(), document)
     };
+    let details = |id: &str| details_of(id, "recipient");
     let structured = |body: &str, etag: Value| json!({ "format": "markdown", "body": body, "etag": etag });
     let block = |content: &str, etag: Value| json!({ "format": "markdown", "content": content, "etag": etag });
     let args = json!({ "document_id": ID });
@@ -1519,6 +1527,10 @@ fn h1_pandadocs_live_answers_are_read_as_they_come() {
     };
     let null = Value::Null;
     assert_eq!(ask(details(ID), rpc(structured(TEXT, null.clone()), block(TEXT, null.clone()))), Ok(()));
+    // A `type` Pill does not know is taken for a group: should the live one
+    // be neither `recipient` nor `contact`, every send is refused.
+    assert_eq!(ask(details_of(ID, "contact"), rpc(structured(TEXT, null.clone()), block(TEXT, null.clone()))), Ok(()));
+    no(ask(details_of(ID, "signer"), rpc(structured(TEXT, null.clone()), block(TEXT, null.clone()))), "contact group");
     // Another document's details, which say so by `id` alone.
     no(ask(details("QaDraft8NorthfieldAbcd"), rpc(structured(TEXT, null.clone()), block(TEXT, null.clone()))), "another record");
     // An `etag` that says something, in either place.
