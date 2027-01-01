@@ -86,11 +86,20 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   runs). `0` turns the desktop app's automatic checks off too; its own times, and where it looks,
   have no setting yet. When enabled, `releases.pill.dev` counts each update check, download and
   install-script fetch: the release track, version and platform (from the address asked for and the
-  `User-Agent`), the country, and three hashes of your IP address made with a secret key (one
-  changes each day, one each week, and one each month). The more often a hub checks, the more
-  closely those counts show when it was running. It never stores the IP address itself or
-  anything that names your hub; individual counts are kept for about 90 days (see
-  `https://pill.dev/privacy/`).
+  `User-Agent`), the country, and three rotating hashes of your IP address (for IPv6, only the
+  `/64` prefix) made with a secret key (one changes each day, one each week, and one each month).
+  For hub update checks alone (not downloads, install scripts, or desktop or mobile app checks),
+  `releases.pill.dev` also records a fourth, non-rotating hash of your IP address (IPv6 `/64`
+  prefix) made with a separate secret key used solely for that purpose, so active and inactive hubs
+  can be counted across months without adding an installation identifier to the hub. The more often
+  a hub checks, the more closely those counts show when it was running. It never stores the IP
+  address itself or anything that names your hub, and we do not use these keys to trace counts back
+  to an IP address or link them with `pill.dev` or `pill.link` records. Individual counts are kept
+  for about 90 days; for the non-rotating hub hash, daily activity records and first- and last-seen
+  dates with only the release track (no IP address, country, version or other detail) are kept in
+  our private analytics database and Cloudflare R2 archive, with daily activity records purged
+  after 12 months and each hash deleted 12 months after its last update check, leaving only
+  hash-free aggregate totals (see `https://pill.dev/privacy/`).
 - **The mobile apps' screens (`releases.pill.dev`).** The iOS and Android apps carry their screens (the
   web app) inside them. Versions that can update those screens (1.0.0 cannot) ask for a newer signed
   copy about two seconds after they start, when you come back to the app and the last check was five
