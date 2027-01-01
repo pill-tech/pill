@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A deep nightly simulation campaign over every tear suite in Pill (anomalyco/tear, wiki engineering/tear-testing),
-# far longer than CI's per-push runs: off the Mac, on boat.dev or a nightly runner. Run from anywhere; paths are
-# from the repository's root. Needs `npm ci` done in pill/client/sync and pill/client/app (it installs tear), Bun,
+# far longer than CI's per-push runs: off the Mac, on boat.dev or a nightly runner (.github/workflows/tear-nightly.yml
+# runs every stage on main each night, and keeps an issue open while one fails). Run from anywhere; paths are from the
+# repository's root. Needs `npm ci` done in pill/client/sync and pill/client/app (it installs tear), Bun,
 # and cargo for the rust stage.
 #
 #   bash pill/scripts/tear-nightly.sh                      # every stage, default depths
