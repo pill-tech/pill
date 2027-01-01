@@ -825,6 +825,41 @@ fn a_readers_ask_for_leave_goes_to_the_member() {
     w.ok(World::agent(&talk), answer(&edit.id, AnswerValue::Yes));
 }
 
+/// One started to edit the folder named for it itself (`worktree: false`) has
+/// no worktree of its own either: its leave to act there is the member's,
+/// and so is that of a helper its harness starts, whose row says nothing of
+/// it. Its plain question is still Hive's.
+#[test]
+fn leave_to_act_in_a_folder_edited_in_place_is_the_members() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let talk = w.discussion(&launch, "The press kit");
+    let mut create = new_thread(Some(&launch), "Fix the kit in place");
+    create.folder = Some("/Users/owner/code/kit".into());
+    create.worktree = Some(false);
+    let edits: ThreadId = made(&w.ok(World::agent(&talk), Command::ThreadCreate(create)));
+    assert!(row(&w, &edits).shares_folder, "the premise");
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: edits.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let wanted = HelperWanted { id: None, parent: edits.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
+    let helper: ThreadId = made(&w.hub(Command::HubHelperWanted(wanted)).unwrap());
+    assert!(!row(&w, &helper).shares_folder, "the premise: a helper's row does not say");
+    for thread in [&edits, &helper] {
+        let mut ask = question(thread, "Run `rm -rf build`?");
+        let mut spec = PartKind::Approve.example();
+        spec["id"] = "p1".into();
+        ask.parts = vec![serde_json::from_value(spec).unwrap()];
+        let applied = w.hub(Command::AskRaise(ask)).unwrap();
+        assert!(told(&applied.events).is_empty(), "no Hive told: {:?}", told(&applied.events));
+        let asked = raised(&applied);
+        assert_eq!(asked.for_hive, None, "{thread}");
+        assert!(matches!(w.refused(World::agent(&talk), answer(&asked.id, AnswerValue::Yes)), Rejected::NotAllowed { .. }));
+        w.ok(w.member(), answer(&asked.id, AnswerValue::Yes));
+        assert_eq!(w.ask(&asked.id).state, AskState::Answered);
+    }
+    let plain = raised(&w.ok(World::agent(&edits), Command::AskRaise(question(&edits, "Which section first?"))));
+    assert_eq!(plain.for_hive.as_ref(), Some(&check_in(&w, &launch)));
+}
+
 /// A Hive thread sees the project's other Hive threads: their subjects,
 /// the threads they started and what those hold.
 #[test]

@@ -495,7 +495,8 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // judge it and its Hive takes it, as for any action across projects.
     //
     // A thread whose role only reads runs in the member's own folder, not a
-    // worktree of its own, so leave to act there (a command, a file change
+    // worktree of its own, as does one started to edit that folder itself
+    // (`worktree: false`), so leave to act there (a command, a file change
     // its harness asks to make) is the member's too, never Hive's.
     //
     // An ask the thread addresses to a member (`to`) is that member's: it
@@ -513,7 +514,8 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // scope), the ask's own gate when the
     // member decides it, or any of several (`ask_gates`; the gate of the item being worked on is
     // never read here, so a plain question about a gated item stays
-    // Hive's), or a reader's leave to act. Everything else is Hive's.
+    // Hive's), or leave to act in a folder that is not the thread's
+    // own (`in_given_folder`). Everything else is Hive's.
     //
     // A job a thread under Hive asks to start is Hive's too, while its
     // project's Hive may decide it (`setting::asks_member`), and only if
@@ -546,7 +548,7 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
         || ask_gates.iter().any(|gate| gate_asks_member(Some(gate.as_str()), gated_in.as_ref()))
         || (a.parts.iter().any(|part| matches!(part.spec, PartSpec::Approve { .. }))
             && match &thread {
-                Some(thread) => reads_only(ctx, thread)?,
+                Some(thread) => in_given_folder(ctx, thread)?,
                 None => false,
             });
     let members = member_only || a.to.is_some();
@@ -7659,6 +7661,19 @@ pub(crate) const NOTED_TAKEN_BACK: &str = "Attached to the note given with it:";
 /// (`pill_proto::rows::reads_only_through_helpers`).
 pub(crate) fn reads_only(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     reads_only_in(ctx.conn, thread)
+}
+
+/// Whether a thread works in the folder it was given itself, with no worktree
+/// of its own: it only reads ([`reads_only`]), or it was started to edit that
+/// folder ([`Thread::shares_folder`]), or it helps a thread that does. Looked
+/// for up its helper parents as [`reads_only`] is, and for the same reason: a
+/// helper's own row says neither.
+fn in_given_folder(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+    Ok(reads_only(ctx, thread)?
+        || pill_proto::rows::reads_only_through_helpers(thread, |id| -> R<_> {
+            let row = ctx.get::<Thread>(id.as_str())?;
+            Ok(row.map(|row| (row.shares_folder, pill_proto::rows::helper_parent(row.parent.as_ref()))))
+        })?)
 }
 
 /// [`reads_only`], read straight from the record.
