@@ -9,9 +9,9 @@
 // Not so on the computer that is driven (`here`): there the person goes on in the machine's own windows. The machine hands
 // back one that nobody drove from Pill for 5 minutes, there too: a page left open says nothing of a person being there.
 //
-// What is done goes in the order it was done, and never twice. Input the hub refuses as from a device that does not drive
-// (its line is new, and the take over is still on its way) was not passed on: the desktop is taken over again, once, and
-// that input sent after it. Any other that did not go is said.
+// What is done goes in the order it was done, and never twice. On a new line it waits until the desktop is taken over again.
+// Input the hub refuses as from a device that does not drive was not passed on: the desktop is taken over again, once, and
+// that input sent after it, unless something done after it may have gone already. Any other that did not go is said.
 
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -45,6 +45,8 @@ export interface CuaTakeoverOptions {
 }
 
 export interface CuaTakeover {
+  /** It may be taken over now: not while its machine is offline. */
+  can: Accessor<boolean>;
   /** This member may take it over and hand it back: the owner alone, where the hub offers it. */
   owner: Accessor<boolean>;
   /** Taken over or handed back from here: offered at all. */
@@ -81,6 +83,10 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
   /** What was done while the desktop is taken over again, in order: none of it kept once that is answered. */
   let held: Done[] | null = null;
   let made = 0;
+  /** The last input that reached the machine, or may have: none done before it is sent any more. */
+  let past = -1;
+  /** What was sent and is not answered yet. */
+  const out = new Set<Promise<void>>();
   /** When this device last said it drives, or was last on its line. */
   let there = 0;
   const human = createMemo(() => o.active() && o.human());
@@ -101,6 +107,8 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
     const had = untrack(mine);
     const now = { to };
     clearTimeout(waits);
+    // Done before this was asked: no longer wanted.
+    held = null;
     setAsked(now);
     setMine(to === "human");
     const failed = (late: boolean) => {
@@ -165,7 +173,7 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
   createEffect(link, (_, was) => {
     if (was === undefined || !untrack(mine)) return;
     if (Date.now() - there > GRACE_MS || !untrack(human)) return void setMine(false);
-    void send("human", untrack(o.thread), untrack(o.node)).then((ok) => void (!ok && setMine(false)));
+    retake();
   });
 
   const asking = () => asked()?.to ?? null;
@@ -175,28 +183,49 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
   // ── What is done on it ──
   // One notice, however many went nowhere at once.
   const unsent = () => void toast({ id: "cua-input", text: t("thread.cua.inputFailed"), icon: "i-warn" });
-  /** Sends one input. `again`: one that was refused, sent after the desktop was taken over again. */
-  const tell = (one: Done, again = false) =>
-    sendCuaInput(untrack(o.thread), one.event, untrack(o.node)).catch((err: unknown) => {
-      // Handed back meanwhile: no longer wanted.
-      if (!drives()) return;
-      if ((err as Error | null)?.message !== NOT_DRIVING) return unsent();
-      if (!again) return void (held ? held.push(one) : ((held = [one]), retake()));
-      setMine(false);
-      unsent();
-    });
+  /** Sends one input. `again`: one that waited for the desktop to be taken over again, sent after it. */
+  const tell = (one: Done, again = false) => {
+    const thread = untrack(o.thread);
+    const sent: Promise<void> = sendCuaInput(thread, one.event, untrack(o.node))
+      .then(
+        () => void (past = Math.max(past, one.n)),
+        (err: unknown) => {
+          const refused = (err as Error | null)?.message === NOT_DRIVING;
+          if (!refused) past = Math.max(past, one.n);
+          // Handed back meanwhile, or another thread's: no longer wanted.
+          if (!drives() || untrack(o.thread) !== thread) return;
+          if (refused && !again && one.n > past) return void (held ? held.push(one) : ((held = [one]), retake()));
+          if (refused && again) setMine(false);
+          unsent();
+        },
+      )
+      .then(() => void out.delete(sent));
+    out.add(sent);
+  };
+  /** Takes the desktop over again: what is done meanwhile waits, and goes in order once that is answered. */
   const retake = () => {
     const [thread, node] = [untrack(o.thread), untrack(o.node)];
-    void send("human", thread, node).then((ok) => {
-      const was = (held ?? []).sort((a, b) => a.n - b.n);
+    const waiting = (held = [...(held ?? [])]);
+    void send("human", thread, node).then(async (ok) => {
+      // What was sent before is answered first: nothing goes again behind something that was done after it.
+      await Promise.all(out);
+      // Asked again since (another new line, or the person's own press): that one's to answer.
+      if (held !== waiting) return;
       held = null;
-      if (!drives() || untrack(o.thread) !== thread || untrack(o.node) !== node) return;
-      if (ok) return was.forEach((one) => void tell(one, true));
-      setMine(false);
-      unsent();
+      const wanted = drives();
+      if (untrack(o.thread) !== thread || untrack(o.node) !== node) return;
+      if (!ok) {
+        if (!untrack(asking)) setMine(false);
+        return void (wanted && waiting.length && unsent());
+      }
+      if (!wanted) return;
+      const due = waiting.filter((one) => one.n > past).sort((a, b) => a.n - b.n);
+      if (due.length < waiting.length) unsent();
+      for (const one of due) tell(one, true);
     });
   };
   return {
+    can: o.can,
     owner: o.owner,
     offered: () => o.active() && (o.can() || human()),
     held: driven,
@@ -212,7 +241,7 @@ export function createCuaTakeover(o: CuaTakeoverOptions): CuaTakeover {
       // Behind what waits for the desktop to be taken again.
       const one = { n: made++, event };
       if (held) return void held.push(one);
-      void tell(one);
+      tell(one);
     },
   };
 }

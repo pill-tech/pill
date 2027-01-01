@@ -94,7 +94,7 @@ pub(super) struct Pin {
     pub(super) works: Works,
     pub(super) app: Option<String>,
     /// They were sent no picture of it yet, and saw none before they took
-    /// over: a point of theirs was meant for something else.
+    /// over: what they point at or type was meant for something else.
     unseen: bool,
 }
 
@@ -537,7 +537,8 @@ impl CuaRuntime {
     /// What an input acts on: what the picture the person sees is of. With
     /// none taken for them yet, or by a driver that ended since, one is taken
     /// now; where none can be, only what needs no point may still go to what
-    /// they drive ([`Pin`]).
+    /// they drive ([`Pin`]), and nothing but its coming to the front to a
+    /// window that took its place, until they were shown it.
     async fn grounded(self: &Arc<Self>, thread: &ThreadId, session: &str, generation: u64, client: &McpClient, act: &Act) -> Result<Grounding, String> {
         let (pin, known) = self.takeovers.with(session, |taken| (taken.pin.clone(), taken.grounding.clone())).ok_or("nobody drives this desktop now")?;
         if let Some(known) = known.filter(|on| on.generation == generation && pin.is(on.of)) {
@@ -548,11 +549,12 @@ impl CuaRuntime {
             (None, Works::App(Some(pid))) => self.find_window(client, thread, pid, Some(session)).await,
             (target, _) => target,
         };
+        // Meant for what was there before: never done to what took its place,
+        // a password typed least of all. To bring it to the front harms nothing.
+        if pin.unseen && !matches!(act, Act::Input(CuaHumanInput::FocusTarget)) {
+            return Err("the person was shown no picture of this window yet".into());
+        }
         if matches!(act, Act::Input(input) if input.points()) {
-            // Aimed at what was there before: never at what took its place.
-            if pin.unseen {
-                return Err("the person was shown no picture of this window yet".into());
-            }
             let frame = match target {
                 Some(window) => self.window_frame(client, thread, window, Some(session)).await,
                 None if works == Works::Desktop => self.desktop_frame(client, Some(session)).await,

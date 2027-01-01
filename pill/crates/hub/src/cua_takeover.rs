@@ -410,7 +410,7 @@ mod tests {
         desktops.take(one.clone(), 3, owner(), now + 14 * SEC);
         assert!(desktops.weigh(&human, now + 60 * SEC).is_empty());
         desktops.leave(now + 60 * SEC, |_, line, _| line == 3);
-        assert_eq!(desktops.weigh(&human, now + 75 * SEC), [one.clone()]);
+        assert_eq!(desktops.weigh(&human, now + 75 * SEC), std::slice::from_ref(&one));
         // The order lost on its way: asked again, a while later.
         assert!(desktops.weigh(&human, now + 76 * SEC).is_empty());
         assert_eq!(desktops.weigh(&human, now + 91 * SEC), [one]);
@@ -432,7 +432,7 @@ mod tests {
         assert!(desktops.weigh(&human, now).is_empty(), "another thread's");
         desktops.bar(now, |member, _| *member == owner());
         assert_eq!(desktops.next_input(1, &one.1, None, 1, |_| Ok(())), Err(NOT_DRIVING));
-        assert_eq!(desktops.weigh(&human, now), [one.clone()]);
+        assert_eq!(desktops.weigh(&human, now), std::slice::from_ref(&one));
         // One whose line is gone has a while still, and who takes it over
         // after one that was barred has theirs.
         desktops.take(one.clone(), 3, owner(), now);

@@ -224,7 +224,7 @@
 .lsp-said{flex:none;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans));white-space:nowrap}
 .lsp-said[data-held]{color:var(--u-text,var(--text))}
 .lsp-said:empty{display:none}
-.btn.lsp-takeover[aria-disabled="true"]{opacity:.6;cursor:default}
+.btn:is(.lsp-takeover,.cua-here)[aria-disabled="true"]{opacity:.6;cursor:default}
 /* Its fill, its words' tone and its label turn at once: faded together, light and dark would meet half way and the words be gone. */
 .btn.lsp-takeover{transition-property:scale,translate!important}
 /* Its edge holds still through its labels. */

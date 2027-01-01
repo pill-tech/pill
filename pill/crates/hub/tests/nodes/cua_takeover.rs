@@ -254,7 +254,7 @@ async fn an_owner_whose_access_goes_while_they_drive_is_out_at_once() {
 
     // No command makes one a member only yet: written in.
     {
-        let db = rusqlite::Connection::open(Config::at(&scratch.dir.join("hub")).record_path()).unwrap();
+        let db = rusqlite::Connection::open(Config::at(scratch.dir.join("hub")).record_path()).unwrap();
         db.busy_timeout(QUICK).unwrap();
         let changed = db.execute("UPDATE r_member SET body = json_set(body, '$.role', 'member') WHERE id = ?1", [&hub.owner]).unwrap();
         assert_eq!(changed, 1);

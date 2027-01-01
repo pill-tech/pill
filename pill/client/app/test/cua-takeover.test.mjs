@@ -285,13 +285,14 @@ const typed = (text) => ({ kind: "type_text", text });
 function device(t, { owner = true, here = false } = {}) {
   const [human, setHuman] = createSignal(false);
   const [may, setMay] = createSignal(owner);
+  const [online, setOnline] = createSignal(true);
   const [link, setLink] = createSignal(1);
-  const d = { log: [], toasts: [], refuse: () => null, takes: () => ({ ok: true }), setHuman: (v) => (setHuman(v), flush()), setMay: (v) => (setMay(v), flush()), setLink: (v) => (setLink(v), flush()) };
+  const d = { log: [], toasts: [], refuse: () => null, takes: () => ({ ok: true }), setHuman: (v) => (setHuman(v), flush()), setMay: (v) => (setMay(v), flush()), setOnline: (v) => (setOnline(v), flush()), setLink: (v) => (setLink(v), flush()) };
   globalThis.__cua = {
     link,
     take: async (_, mode) => (d.log.push(mode), d.takes(mode)),
     input: async (_, event) => {
-      const why = d.refuse(event);
+      const why = await d.refuse(event);
       d.log.push(why ? `${event.text}?` : event.text);
       if (why) throw new Error(why);
     },
@@ -299,7 +300,7 @@ function device(t, { owner = true, here = false } = {}) {
   };
   createRoot((dispose) => {
     t.after(dispose);
-    d.c = K.createCuaTakeover({ thread: () => T, node: () => null, can: may, owner: may, active: () => true, human, here: () => here });
+    d.c = K.createCuaTakeover({ thread: () => T, node: () => null, can: () => may() && online(), owner: may, active: () => true, human, here: () => here });
   });
   flush();
   /** Taken over from here. */
@@ -366,6 +367,130 @@ test("what is typed while it is taken over again waits its turn", async (t) => {
   answer();
   await settled();
   assert.deepEqual(d.log, ["a?", "human", "a", "b"]);
+});
+
+/** Answers each input by its own text, as the test says: null taken, else why it was refused. */
+function answers(d) {
+  const waiting = new Map();
+  d.refuse = (event) => new Promise((r) => waiting.set(event.text, r));
+  return async (text, why) => {
+    waiting.get(text)(why);
+    waiting.delete(text);
+    await settled();
+  };
+}
+
+test("on a new line what is typed waits until the desktop is taken over again, then goes in order", async (t) => {
+  const d = device(t);
+  await d.drive();
+  let answer;
+  d.takes = () => new Promise((r) => (answer = r));
+  d.setLink(2);
+  await settled();
+  for (const text of ["a", "b"]) d.c.input(typed(text));
+  await settled();
+  assert.deepEqual(d.log, ["human"], "nothing goes ahead of it, to be refused");
+  // Another new line before that is answered: the last one's answer counts.
+  const before = answer;
+  d.setLink(3);
+  await settled();
+  before({ ok: false });
+  await settled();
+  assert.deepEqual([d.log, d.c.mine()], [["human", "human"], true]);
+  d.c.input(typed("c"));
+  answer({ ok: true });
+  await settled();
+  d.c.input(typed("d"));
+  await settled();
+  assert.deepEqual([d.log, d.toasts], [["human", "human", "a", "b", "c", "d"], []]);
+});
+
+test("not given back on a new line, this device drives no more, and only what did not go is said", async (t) => {
+  for (const text of [null, "a"]) {
+    const d = device(t);
+    await d.drive();
+    d.takes = () => ({ ok: false });
+    d.setLink(2);
+    if (text) d.c.input(typed(text));
+    await settled();
+    assert.deepEqual([d.log, d.toasts, d.c.mine()], [["human"], text ? ["Couldn't send input"] : [], false]);
+  }
+});
+
+test("input refused once a later one was taken is never sent after it: it is said", async (t) => {
+  const d = device(t);
+  await d.drive();
+  const say = answers(d);
+  d.c.input(typed("1"));
+  d.c.input(typed("2"));
+  let taken;
+  d.takes = () => new Promise((r) => (taken = r));
+  d.setLink(2);
+  await settled();
+  // The take over is on its way: the second is taken, then the first's refusal comes.
+  await say("2", null);
+  d.c.input(typed("3"));
+  await say("1", K.NOT_DRIVING);
+  assert.deepEqual([d.toasts, d.c.mine()], [["Couldn't send input"], true]);
+  d.refuse = () => null;
+  taken({ ok: true });
+  await settled();
+  assert.deepEqual(d.log.filter((said) => said === "human"), ["human"], "nor is it taken over once more for it");
+  assert.deepEqual(d.log, ["human", "2", "1?", "3"]);
+});
+
+test("one refused first waits for the answers of those sent after it: taken, it is not sent behind them", async (t) => {
+  for (const second of [null, "the line dropped", K.NOT_DRIVING]) {
+    const d = device(t);
+    await d.drive();
+    const say = answers(d);
+    d.c.input(typed("1"));
+    d.c.input(typed("2"));
+    await settled();
+    await say("1", K.NOT_DRIVING);
+    assert.deepEqual(d.log, ["1?", "human"], "taken over again, and not sent while the second may yet be done");
+    d.refuse = () => null;
+    const from = d.log.length;
+    await say("2", second);
+    assert.equal(d.c.mine(), true);
+    if (second === K.NOT_DRIVING) assert.deepEqual([d.log.slice(from), d.toasts], [["2?", "1", "2"], []], "neither was done: both, in order");
+    else assert.deepEqual([d.log.slice(from), d.toasts.length > 0], [[second ? "2?" : "2"], true], "it was done, or may have been");
+  }
+});
+
+test("what waited as the desktop was handed back and taken again is let go", async (t) => {
+  const d = device(t);
+  await d.drive();
+  const say = answers(d);
+  d.c.input(typed("1"));
+  d.c.input(typed("2"));
+  await settled();
+  await say("1", K.NOT_DRIVING);
+  d.c.handBack();
+  d.setHuman(false);
+  await settled();
+  d.c.take();
+  await settled();
+  d.setHuman(true);
+  await settled();
+  d.log.length = 0;
+  await say("2", null);
+  d.refuse = () => null;
+  d.c.input(typed("3"));
+  await settled();
+  assert.deepEqual([d.log, d.toasts], [["2", "3"], []]);
+});
+
+test("its machine offline, what another device drives cannot be taken over from here, and its button says so", async (t) => {
+  const d = device(t);
+  d.setHuman(true);
+  assert.deepEqual([d.c.elsewhere(), d.c.can()], [true, true]);
+  d.setOnline(false);
+  assert.deepEqual([d.c.elsewhere(), d.c.can()], [true, false]);
+  d.c.take();
+  await settled();
+  assert.deepEqual(d.log, []);
+  assert.match(source("thread/CuaPreview.tsx"), /class="btn cua-here" aria-disabled=\{!props\.takeover!\.can\(\) \? "true" : undefined\}/);
 });
 
 test("refused again, or not given back, this device drives no more and the person is told", async (t) => {

@@ -386,7 +386,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   const takeoverBtn = () => (
     <Show when={offered() && may()}>
       <Show when={props.takeover!.elsewhere()}>
-        <button type="button" class="btn cua-here" onClick={() => props.takeover!.take()}>
+        <button type="button" class="btn cua-here" aria-disabled={!props.takeover!.can() ? "true" : undefined} onClick={() => props.takeover!.take()}>
           {t("thread.live.takeOver")}
         </button>
       </Show>

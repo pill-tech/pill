@@ -326,6 +326,43 @@ async fn a_window_that_closes_under_a_person_takes_no_more_of_their_points() {
     assert_eq!(hands(&mock, 1).await[0]["arguments"]["target"], json!({ "kind": "window", "pid": 9200, "window_id": 192 }));
 }
 
+/// Nor is anything typed into what takes its place before they were shown it: a
+/// password on its way as their window closed lands in no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_typed_into_a_window_a_person_was_not_shown() {
+    let Some(mock) = Mock::new("takeover-typed-unseen") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    std::fs::write(mock.dir.join("log/packed"), "").unwrap();
+    settled(&runtime, "apps", json!({ "select": 9200 })).await;
+    settled(&runtime, "computer", json!({})).await;
+    runtime.set_watched([thread(1)]);
+    hand(&runtime, CuaController::Human).await;
+    assert!(framed(&runtime).await);
+
+    std::fs::write(mock.dir.join("log/closed-92"), "").unwrap();
+    assert!(!free_and_framed(&runtime).await);
+    std::fs::write(mock.dir.join("log/reopened-92"), "").unwrap();
+    let keys = || {
+        does(&runtime, CuaHumanInput::TypeText { text: "hunter2".into() });
+        does(&runtime, CuaHumanInput::PressKey { key: "v".into(), modifiers: vec!["ctrl".into()] });
+        does(&runtime, CuaHumanInput::PressKey { key: "enter".into(), modifiers: vec![] });
+    };
+    keys();
+    // Done after them, in its turn: they were weighed by then, and it alone goes.
+    does(&runtime, CuaHumanInput::FocusTarget);
+    let names = |calls: Vec<Value>| calls.iter().map(|call| call["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(hands(&mock, 1).await), ["bring_to_front"]);
+
+    assert!(framed(&runtime).await);
+    assert_eq!(pictured(&mock), 192);
+    keys();
+    let calls = hands(&mock, 4).await;
+    for call in &calls[1..] {
+        assert_eq!(call["arguments"]["target"], json!({ "kind": "window", "pid": 9200, "window_id": 192 }), "{call}");
+    }
+    assert_eq!(names(calls), ["bring_to_front", "type_text", "press_key", "press_key"]);
+}
+
 /// A picture that is not sent is none to point at: one taken as the desktop
 /// changed hands grounds nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
