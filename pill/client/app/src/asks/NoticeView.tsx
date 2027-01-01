@@ -1147,8 +1147,8 @@ function NoticeFile(props: {
       },
     };
   };
-  // Open over the notice, the file is left with it: its close steps run first, whichever way the notice is left.
-  onCleanup(guardInPlace({ open: () => props.placement !== "panel", save: () => save, check: () => check }));
+  // In the column or over the notice, the file is left with it: its close steps run first, whichever way the notice is left.
+  onCleanup(guardInPlace({ save: () => save, check: () => check }));
   /** The placement the surface is given: a phone keeps Compare, drawn for its width, as an ask's pin does (`AskPin`). */
   const surfacePlacement = (): DeliverablePlacement => (phone() && props.placement !== "panel" && props.placement !== "compare" ? "mobile" : props.placement);
   // Gone, its checks go with it: Dismiss never waits on a file no longer drawn.

@@ -1032,8 +1032,8 @@ function PinnedFile(props: {
       },
     };
   };
-  // Open over the ask, the file is left with it: its close steps run first, whichever way the ask is left.
-  onCleanup(guardInPlace({ open: () => props.open !== "panel", save: () => save, check: () => check }));
+  // In the column or over the ask, the file is left with it: its close steps run first, whichever way the ask is left.
+  onCleanup(guardInPlace({ save: () => save, check: () => check }));
   /** The placement the surface is given. */
   // A phone keeps Compare (Review from the banner opens it), drawn for its width as Compare is anywhere.
   const shown = (): DeliverablePlacement => (phone() ? (props.open === "compare" ? "compare" : props.open === "panel" ? "panel" : "mobile") : props.open);

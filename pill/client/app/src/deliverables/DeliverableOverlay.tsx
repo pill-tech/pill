@@ -87,7 +87,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
     if (done && n > 0) o.after?.();
   };
   // Whichever way the screen under it is left (the browser's Back, a link), its close steps run first.
-  onCleanup(guardInPlace({ open: () => true, save: () => save, check: () => check }));
+  onCleanup(guardInPlace({ save: () => save, check: () => check }));
   // Left all the same, the file goes with that screen: it was opened from there, its notes go there, and what it would
   // shrink onto or give the focus back to is on its way out.
   onCleanup(

@@ -533,7 +533,7 @@ test("what a screen stood under, given back once to a refused address, never to 
 
 /** A file's close steps as `DeliverableSurface` keeps them: a yes stands a while for the move it was asked for. */
 function openFile(answers) {
-  const f = { open: true, unsaved: true, prompts: 0, closed: 0, approved: false };
+  const f = { unsaved: true, prompts: 0, approved: false };
   f.steps = async () => {
     if (f.approved) return true;
     f.prompts++;
@@ -541,8 +541,7 @@ function openFile(answers) {
     if (ok) f.approved = true;
     return ok;
   };
-  f.file = { open: () => f.open, save: () => () => (f.unsaved ? "unsaved" : null), check: () => f.steps };
-  f.close = () => (f.closed++, (f.open = false));
+  f.file = { save: () => () => (f.unsaved ? "unsaved" : null), check: () => f.steps };
   return f;
 }
 
@@ -598,7 +597,7 @@ test("the browser's Back while the file is asking already (Escape): the one ques
   assert.equal(await broken(), true);
 });
 
-test("a file with nothing unsaved, or back in its column, holds nothing: every move is made at once", async () => {
+test("a file with nothing unsaved holds nothing: every move is made at once", async () => {
   const { R, G } = await app("#/");
   open(R, thr("c"), ask("k"));
   const f = openFile(async () => false);
@@ -606,8 +605,6 @@ test("a file with nothing unsaved, or back in its column, holds nothing: every m
   const stop = G.guardInPlace(f.file);
   R.back();
   assert.equal(here(), R.hashOf(thr("c")));
-  f.unsaved = true;
-  f.open = false;
   R.go(thr("x"));
   assert.equal(here(), R.hashOf(thr("x")));
   assert.equal(f.prompts, 0);
@@ -615,12 +612,9 @@ test("a file with nothing unsaved, or back in its column, holds nothing: every m
 });
 
 test("the three hosts of a file open in place hold their screen by its own close steps and save state, for as long as they live", () => {
-  const hosts = {
-    "asks/AskPin.tsx": 'open: () => props.open !== "panel"',
-    "asks/NoticeView.tsx": 'open: () => props.placement !== "panel"',
-    "deliverables/DeliverableOverlay.tsx": "open: () => true",
-  };
-  for (const [path, open] of Object.entries(hosts)) assert.ok(source(path).includes(`onCleanup(guardInPlace({ ${open}, save: () => save, check: () => check }));`), path);
+  // Said with no word of where the file is drawn: one in an ask's or a notice's column holds its screen as one over it does.
+  const hosts = ["asks/AskPin.tsx", "asks/NoticeView.tsx", "deliverables/DeliverableOverlay.tsx"];
+  for (const path of hosts) assert.ok(source(path).includes("onCleanup(guardInPlace({ save: () => save, check: () => check }));"), path);
   const surface = source("deliverables/DeliverableSurface.tsx");
   assert.match(surface, /const closeSteps = oneAtATime\(async \(\): Promise<boolean> => \{\s*if \(closeApproved\) return true;/, "asked once at a time, and the yes a move shares with the close it follows");
   // An older mount going never takes the close steps of the one after it.
