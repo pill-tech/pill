@@ -2556,10 +2556,13 @@ impl Scheduler {
 
     /// Whether a job turned away by a provider has another it may go to as
     /// it asks now, and which: the first with room that would be given it
-    /// now, as [`Self::scan`] has it, else the first at its cap, which it
-    /// waits in line for. Skips any it passed over (one out of capacity
-    /// too, though its cooldown is over: it is asked again only in line, on
-    /// a try of [`State::recovered_full`], or by the job's own backoff),
+    /// now, as [`Self::scan`] has it. Else, with one at its cap, the one it
+    /// is given as it gets in line ([`Self::choose`]): one out of capacity
+    /// before whose cooldown is over, asked again once behind the last at
+    /// its cap, or on a try of [`State::recovered_full`]. Given none, the
+    /// first at its cap, which it waits in line for. Skips any other it
+    /// passed over (with none at its cap, one out of capacity too, though
+    /// its cooldown is over: the job's own backoff asks that one again),
     /// failing, cooling down, spent, or closed to its overflow; one that
     /// takes overflow only after a wait is not named over one at its cap
     /// until the job waited that long. Err: none, room or not, and why each
@@ -2645,7 +2648,11 @@ impl Scheduler {
             }
             return Ok(id.clone());
         }
-        first_at_cap.ok_or(skipped)
+        let Some(at_cap) = first_at_cap else { return Err(skipped) };
+        match self.choose(&st, ask, now) {
+            Pick::Now(id, _) => Ok(id),
+            _ => Ok(at_cap),
+        }
     }
 
     /// Whether `ask` may wait in line for a provider it did not pass over,
@@ -4400,8 +4407,8 @@ mod tests {
 
     /// Where a job turned away by a provider may go next: the first
     /// provider it did not pass over and that may take it as it asks now,
-    /// room or not; else why each later one was skipped, in order, never
-    /// naming those it passed over itself.
+    /// one with room before one at its cap; else why each later one was
+    /// skipped, in order, never naming those it passed over itself.
     #[tokio::test]
     async fn elsewhere_names_the_next_provider_or_why_each_later_one_was_skipped() {
         let budget = |l: ProviderJobLimits| ProviderJobLimits { daily_minutes: Some(1), ..l };
@@ -4409,7 +4416,7 @@ mod tests {
         let full_on = |n: u8, a: Ask| Ask { out: HashMap::from([(id(n), Out::Full(Instant::now() + Duration::from_secs(60)))]), ..a };
         let err = |r: Result<SandboxProviderId, Vec<String>>| r.expect_err("nowhere else");
 
-        // Room or not: the next healthy one, at its cap.
+        // None has room: the next healthy one, though at its cap.
         let w = workspace(None, &[limits(8, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::WhenFull)]);
         let (s, _) = scheduler_paced(&w, steady());
         let _busy = s.ask(pinned("x", 2)).try_take().unwrap();
@@ -5311,6 +5318,39 @@ mod tests {
         let (s, _slot) = held(2, &[limits(8, WhenFull), limits(1, WhenFull), limits(8, WhenFull)]);
         assert_eq!(s.elsewhere(&failed_a(ask("a", &[1, 2, 3]))), Ok(id(3)));
         assert_eq!(s.elsewhere(&failed_a(Ask { overflow: false, ..ask("a", &[1, 2, 3]) })), Ok(id(2)));
+    }
+
+    /// With none but one at its cap left to ask, one that turned the job
+    /// away is named once it would be given it again: its cooldown over,
+    /// behind the last at its cap, and open to its overflow. Until then, and
+    /// ahead of the one at its cap, that one is, which it waits for.
+    #[tokio::test]
+    async fn elsewhere_names_a_cooled_down_one_it_would_be_given_over_one_at_its_cap() {
+        use OverflowPolicy::{Never, WhenFull};
+        let asks = |full: u8, until: Instant, failed: u8| Ask { out: HashMap::from([(id(full), Out::Full(until)), (id(failed), Out::Failed)]), ..ask("a", &[1, 2, 3]) };
+        let (over, later) = (Instant::now(), Instant::now() + Duration::from_secs(60));
+        let w = workspace(None, &[limits(1, WhenFull), limits(8, WhenFull), limits(8, WhenFull)]);
+        let (s, _) = scheduler_paced(&w, steady());
+        let _slot = s.ask(pinned("x", 1)).try_take().unwrap();
+
+        // A at its cap, B cooled down, C just failed it.
+        assert_eq!(s.elsewhere(&asks(2, over, 3)), Ok(id(2)));
+        assert_eq!(on(&s.ask(asks(2, over, 3)).try_take().unwrap()), ('B', PlacementReason::Overflow), "where it then goes");
+        // B still cooling down for it, or the job takes no overflow.
+        for waits in [asks(2, later, 3), Ask { overflow: false, ..asks(2, over, 3) }] {
+            assert_eq!(s.elsewhere(&waits), Ok(id(1)));
+            assert!(s.ask(waits).try_take().is_none(), "it waits in line");
+        }
+        // B takes no overflow.
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(1, WhenFull), limits(8, Never), limits(8, WhenFull)]), steady());
+        let _slot = s.ask(pinned("x", 1)).try_take().unwrap();
+        assert_eq!(s.elsewhere(&asks(2, over, 3)), Ok(id(1)));
+
+        // A cooled down, ahead of B at its cap: it waits for B.
+        let (s, _) = scheduler_paced(&workspace(None, &[limits(8, WhenFull), limits(1, WhenFull), limits(8, WhenFull)]), steady());
+        let _slot = s.ask(pinned("x", 2)).try_take().unwrap();
+        assert_eq!(s.elsewhere(&asks(1, over, 3)), Ok(id(2)));
+        assert!(s.ask(asks(1, over, 3)).try_take().is_none(), "it waits in line");
     }
 
     /// A group whose job was given a provider that then turned it away keeps

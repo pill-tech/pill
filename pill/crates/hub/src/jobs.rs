@@ -7307,8 +7307,10 @@ impl Jobs {
         let (jobs, id) = (self.clone(), row.id.clone());
         let printed = move |stream: JobStream, text: String| jobs.printed(&id, stream, text);
         // A provider that failed its check is passed over from the start: one
-        // ahead of every provider that may be tried says so, with the first
-        // that will be. So is one lately seen paused by its operator
+        // ahead of every provider that may be tried says so, with the one
+        // that would be given the job now ([`Scheduler::elsewhere`]: one at
+        // its cap, or cooling down, is gone by for one with room), or the
+        // first it then waits for. So is one lately seen paused by its operator
         // ([`Sandboxes::provider_pause_seen`], as `places.targets` and a
         // thread's own sandbox have it), when the job fails over and another
         // it may go to is not, though never for good: only until that
@@ -7327,24 +7329,35 @@ impl Jobs {
         let pinned_only = if pinned { HashSet::new() } else { scheduler.pinned_only() };
         let aside: Vec<bool> = candidates.iter().map(|p| pinned_only.contains(&p.id)).collect();
         let (first, skip_paused) = paused_passed_over(&ready, &paused, &aside);
+        // What is said of those ahead: where it goes instead is known only
+        // once every one passed over is.
+        let mut passed: Vec<String> = Vec::new();
         for (at, provider) in candidates.iter().enumerate() {
             match (&ready[at], &paused[at]) {
                 (Err(why), _) => {
                     let why = hide(why);
                     if at < first && !aside[at] && !aside[first] {
-                        printed(JobStream::Stderr, format!("sandbox: {} unavailable ({why}); failing over to {}\n", hide(&provider.name), hide(&candidates[first].name)));
+                        passed.push(format!("{} unavailable ({why})", hide(&provider.name)));
                     }
                     failed.push(why);
                     out.insert(provider.id.clone(), Out::Failed);
                 }
                 (Ok(()), Some((reason, seen))) if skip_paused && !aside[at] => {
                     if at < first {
-                        printed(JobStream::Stderr, format!("sandbox: {} is paused by its operator ({}); failing over to {}\n", hide(&provider.name), one_line(&hide(reason), CAPACITY_WHY_MOST), hide(&candidates[first].name)));
+                        passed.push(format!("{} is paused by its operator ({})", hide(&provider.name), one_line(&hide(reason), CAPACITY_WHY_MOST)));
                     }
                     pauses.insert(provider.id.clone(), HeldPause::new(*seen));
                     out.insert(provider.id.clone(), Out::Paused(on_tokio_clock(seen.until)));
                 }
                 _ => {}
+            }
+        }
+        if !passed.is_empty() {
+            let asks = Ask { group: group.clone(), candidates: candidates.iter().map(|p| p.id.clone()).collect(), pinned, overflow: asked.overflow, out: out.clone(), since: tokio::time::Instant::now(), not_before: None, capacity_key: capacity_key.clone(), spooled: false, existing_sandbox: asked.sandbox.clone() };
+            // None to go to now (each cooling down, say): the first it waits for.
+            let next = scheduler.elsewhere(&asks).ok().and_then(|id| candidates.iter().find(|p| p.id == id)).unwrap_or(&candidates[first]);
+            for what in passed {
+                printed(JobStream::Stderr, format!("sandbox: {what}; failing over to {}\n", hide(&next.name)));
             }
         }
         // Stopped before anything is packed: nothing is.
@@ -17382,6 +17395,55 @@ esac
         assert!(!w.row(&holder).await.state.ended());
         std::fs::remove_file(&gate).unwrap();
         assert_eq!(w.ended(&holder).await.state, JobState::Done);
+    }
+
+    /// A job whose first provider is passed over from the start, its check
+    /// failed or paused by its operator, is said to go where it then goes:
+    /// the third, with room, never the second, at its cap or cooling down.
+    /// With the third closed to its overflow, it waits for the second, and
+    /// that one is named.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_passing_over_its_first_provider_from_the_start_names_the_one_it_goes_to() {
+        for (n, (paused, at_cap, third)) in [(true, true, "when_full"), (false, true, "when_full"), (true, false, "when_full"), (true, true, "never")].into_iter().enumerate() {
+            let case = format!("paused: {paused}, at its cap: {at_cap}, third: {third}");
+            let mut w = World::new(&format!("start-names-{n}")).await;
+            let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+            // Secondary cools down for the whole test.
+            pace.placement.cooldown = Duration::from_secs(120);
+            let named = [("Primary", PRIMARY_SECRET), ("Secondary", SECONDARY_SECRET), ("Tertiary", "tertiary-secret")];
+            let (jobs, [primary, secondary, tertiary], _) = w.providers_pausing(named, pace, crate::sandboxes::PROVIDER_PAUSE_TTL).await;
+            let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+            for (provider, mut args) in [(second.clone(), json!({ "max_jobs": 1, "overflow": "when_full" })), (w.provider_id("Tertiary").await, json!({ "overflow": third }))] {
+                args["provider"] = json!(provider);
+                let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": args })).unwrap();
+                assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+            }
+            let parts = jobs.sandboxes.get().unwrap();
+            if paused {
+                parts.sandboxes.note_provider_paused(&first, "provider_paused: create: primary is paused by operator");
+            } else {
+                std::fs::remove_file(primary.join("pill-sandbox-mock")).unwrap();
+            }
+            let held = at_cap.then(|| parts.scheduler.attach(second.clone(), "another".into(), None));
+            if !at_cap {
+                parts.scheduler.capacity_exhausted(&second);
+            }
+            let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            let (to, other) = if third == "never" { ("Secondary", "Tertiary") } else { ("Tertiary", "Secondary") };
+            if to == "Secondary" {
+                until("it says where it goes", || all_text(&jobs, &job).contains("failing over to ")).await;
+                drop(held);
+            }
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{case}: {text} {:?}", row.log);
+            let why = if paused { "sandbox: Primary is paused by its operator (" } else { "sandbox: Primary unavailable (" };
+            assert!(text.contains(why) && text.contains(&format!("); failing over to {to}\n")), "{case}: {text}");
+            assert!(!text.contains(&format!("failing over to {other}")) && text.contains(&format!("sandbox: on {to} (")) && text.contains("ran\n"), "{case}: {text}");
+            assert_eq!((creates(&primary), creates(&secondary), creates(&tertiary)), (0, usize::from(to == "Secondary"), usize::from(to == "Tertiary")), "{case}: {text}");
+        }
     }
 
     /// A job asking a full provider again, then in line behind that one's
