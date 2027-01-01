@@ -237,7 +237,12 @@ function settle(hub, ask, went) {
 }
 const ARC = `document.querySelector('.th .arc')`;
 const receipt = (app) => app.run(`(() => { const a = ${ARC}; if (!a) return null; const probe = document.createElement('i'); probe.style.color = 'var(--u-fault)'; a.append(probe); const fault = getComputedStyle(probe).color; probe.remove(); const i = a.querySelector('.arc-i'); return { says: a.querySelector('.arc-s').textContent.trim(), icon: i.querySelector('use').getAttribute('href'), fault: getComputedStyle(i).color === fault, failed: a.hasAttribute('data-failed') }; })()`);
-const says = (app, words) => app.until(`${ARC}?.querySelector('.arc-s')?.textContent.trim() === ${J(words)}`, 15_000);
+const says = (app, words) =>
+  app.until(`${ARC}?.querySelector('.arc-s')?.textContent.trim() === ${J(words)}`, 15_000).catch(async (e) => {
+    // What was there instead: the address, the line, and the thread's own words.
+    const was = await app.run(`({ at: location.hash, line: ${ARC}?.textContent ?? null, unread: document.querySelectorAll('.th .arc-at').length, thread: [...document.querySelectorAll('.th')].map((e) => e.innerText.slice(0, 400)) })`).catch(() => null);
+    throw new Error(`${e.message}\n  instead: ${J(was)}`);
+  });
 /** The turn that raised it, as its node tells it: a thread opened later draws a closed ask only where a turn holds it. */
 async function told(app, ask) {
   const entries = [{ kind: "text", text: "The signed order form is ready for Dana." }, { kind: "ask", ask: ask.id }];
@@ -318,6 +323,8 @@ test("the question and the thread's line at every frame, Dark and Light", { skip
           await shoot(app, `${f.name}-${m}-leave`);
           await app.run(`(${choice("Discard")}.click(), true)`);
           await gone(app);
+          // Back at the list before anything else is opened: the way there is a step through the history.
+          await app.until(`!${SHOWN}`, 10_000);
           for (const { ask, end } of ended) {
             await inThread(app, w, ask);
             await says(app, end.as);
