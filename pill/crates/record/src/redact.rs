@@ -56,7 +56,8 @@ mod logins;
 /// Version 6: a password that holds a closing tag and a `<` after it
 /// (`…</p><a!a0`), or a label's word in more marks than a label has
 /// (`((((((((((user:`, `-#&+|/<>*-OK====`); and the next label kept where
-/// digits are in it (`…,DB2Password: …`) or code sets a field by it.
+/// digits are in it (`…,DB2Password: …`) or code sets a field by it; and one
+/// that starts as JSON's numbers do, its label in no quotes (`0,'A':!a00a`).
 pub(crate) const RULES_VERSION: u32 = 6;
 
 /// What the rules are now, for whoever keeps redacted text and redacts it
@@ -864,7 +865,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (6, "149ebc6ffa12b55a9618412cdb7ce89241025beebe97847b54221910454adafc");
+        const MADE_AT: (u32, &str) = (6, "7cca60876279fc6ea4de995c1a063a961fbfb73bfc4c967b2016d2f832deb22e");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1296,6 +1297,8 @@ mod tests {
             ("!!0!aA0</p><a!a0", ""),
             ("!!0!aA0</b><x7", ""),
             ("!!0!aA0</td></a!a0", ""),
+            ("0,'A':!a00aA0AA!", ""),
+            ("12,\"Ab\":!a00aA0A", ""),
         ] {
             for (before, after) in [("_Password:_ ", " ok"), ("**_Password:_** ", " ok"), ("<b>Password:</b> ", " ok"), ("root password: ", ""), ("host: 192.0.2.10\nuser: root\npass: ", "\nrack 4")] {
                 let out = secrets(&format!("{before}{password}{after}")).into_owned();
@@ -1354,6 +1357,15 @@ mod tests {
         for (text, kept) in [("Password: Kes77!.user = x", format!("Password: {VALUE} = x")), ("Password: kestrel.user=x", format!("Password: {VALUE}"))] {
             assert_eq!(secrets(text), kept, "{text}");
         }
+    }
+
+    /// JSON's own, its label in quotes, keeps the field after it.
+    #[test]
+    fn a_bare_json_value_ends_at_the_next_field() {
+        for kept in [r#"{"password": 0,"host": "web01"}"#, r#"{"password" : 0,"host":"web01"}"#, r#"{"usage": {"pass": 12,"fail":3}}"#, "{'pass': 0,'A':'x'}"] {
+            assert_eq!(secrets(kept), kept);
+        }
+        assert_eq!(secrets(r#"{"password": 12345678,"host":"web01"}"#), format!(r#"{{"password": {VALUE},"host":"web01"}}"#));
     }
 
     #[test]

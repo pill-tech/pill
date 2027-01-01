@@ -232,11 +232,13 @@ impl<'a> Scan<'a> {
         let end = self.within(at, most);
         let rest = &self.text[at..end];
         if !tight {
-            // Only what JSON writes with no quotes has a field after it: told
-            // at the first `,`, before the rest is looked through.
+            // Only what JSON writes with no quotes has a field after it, and
+            // only where its label is in quotes too (never `pass: 0,'A':!a0`):
+            // told at the first `,`, before the rest is looked through.
             let first = rest.find(|c: char| c.is_whitespace() || c == ',').unwrap_or(rest.len());
             let bare = matches!(&rest[..first], "null" | "true" | "false") || (first > 0 && rest[..first].bytes().all(|b| b.is_ascii_digit()));
-            if bare && (rest[first..].starts_with(",\"") || rest[first..].starts_with(",'")) && self.field(at + first + 2, true) {
+            let keyed = self.text[..at].trim_end().strip_suffix(':').is_some_and(|label| label.trim_end().ends_with(['"', '\'']));
+            if bare && keyed && (rest[first..].starts_with(",\"") || rest[first..].starts_with(",'")) && self.field(at + first + 2, true) {
                 return at + first;
             }
             return at + rest[first..].find(char::is_whitespace).map_or(rest.len(), |n| first + n);
