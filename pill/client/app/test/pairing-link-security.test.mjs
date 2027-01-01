@@ -128,6 +128,16 @@ test("main.tsx reads the link through takeOpenedLink before anything is awaited,
   assert.doesNotMatch(main, /location\.hash\s*=/);
 });
 
+test("an installed web app opens at the root, never at the pairing link it was installed from", () => {
+  // With no `start_url`, a browser takes the address the page was opened at, and `id` and `scope` from it: the manifest
+  // is read from the head before main.tsx cleans the address, so the link's secret would be kept in the installed app.
+  const manifest = JSON.parse(readFileSync(resolve(here, "../public/site.webmanifest"), "utf8"));
+  const html = readFileSync(resolve(here, "../index.html"), "utf8");
+  assert.match(html, /<link rel="manifest" href="\/site\.webmanifest" \/>/);
+  // Exactly the root: no path, no query, no fragment.
+  for (const key of ["id", "start_url", "scope"]) assert.equal(manifest[key], "/", key);
+});
+
 test("only a relay other than pill.link asks first, naming the relay and the hub its key gives", async () => {
   const { relayToConfirm, shortHub, DEFAULT_RELAY } = await load("home/relayLink");
   // The same default as the sync package's.

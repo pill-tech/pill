@@ -1,6 +1,9 @@
 {
   "name": "pill.dev",
   "short_name": "pill.dev",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
   "theme_color": "#121311",
   "background_color": "#121311",
   "display": "standalone",
