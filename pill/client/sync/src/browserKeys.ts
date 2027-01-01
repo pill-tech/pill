@@ -142,12 +142,26 @@ export const writeKeys = (record: KeyRecord): Promise<void> => withStore("readwr
 export const dropKeys = (id: string): Promise<void> => withStore("readwrite", (s) => s.delete(id)).then(() => undefined);
 
 /**
+ * The browser's databases, or undefined where it cannot say, or does not within `STORE_MOST`. Asked with the lock of
+ * `shell/deviceAuth.ts` held (`alone`), where every wait is to end: one that never did would keep every tab out of it.
+ */
+async function databasesKnown(): Promise<IDBDatabaseInfo[] | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), STORE_MOST)));
+  try {
+    return await Promise.race([indexedDB.databases?.(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Lets go of the records `which` picks, told of all there are, in one step: none written meanwhile goes unseen. A
  * browser that never kept any is given no database for the asking, where it can say so.
  */
 export async function dropKeysWhere(which: (record: KeyRecord, all: readonly KeyRecord[]) => boolean): Promise<void> {
   if (typeof indexedDB === "undefined") return;
-  const known = await indexedDB.databases?.();
+  const known = await databasesKnown();
   if (known && !known.some((db) => db.name === AUTH_DATABASE)) return;
   await withStore<KeyRecord[]>("readwrite", (s) => {
     const all = s.getAll() as IDBRequest<KeyRecord[]>;

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { IdbDisk } from "../src/disk.js";
+import type { Locks } from "../src/engine.js";
 import { startLocal } from "../src/local.js";
 import { LISTS } from "../src/lists.js";
 import { StandIn, until } from "./hub.js";
@@ -99,6 +100,99 @@ test("a device revoked while it was away is told at its hello, and its commands 
       assert.ok(!JSON.stringify(record.rows).includes("Made offline"));
     } finally {
       await second.close();
+    }
+  } finally {
+    await hub.stop();
+  }
+});
+
+/** The browser's databases, to a tab that is frozen once `freeze` is called: no connection it holds steps aside any more. */
+function freezable() {
+  const held: IDBDatabase[] = [];
+  const factory = {
+    open(name: string, version?: number) {
+      const asked = indexedDB.open(name, version);
+      asked.addEventListener("success", () => held.push(asked.result));
+      return asked;
+    },
+  } as unknown as IDBFactory;
+  return {
+    factory,
+    freeze: () => held.forEach((db) => (db.onversionchange = null)),
+    /** The tab is gone, and all it held open with it: a delete still waiting on it ends. */
+    gone: () => held.forEach((db) => db.close()),
+  };
+}
+
+/** What a tab paired again meets as it deletes the copy. */
+const deleted = (name: string) =>
+  new Promise<string>((resolve) => {
+    const asked = indexedDB.deleteDatabase(`pill-sync:${name}`);
+    asked.onsuccess = () => resolve("deleted");
+    asked.onblocked = () => resolve("held open");
+    asked.onerror = () => resolve("failed");
+  });
+
+/** One browser's locks, as `navigator.locks` grants them: in order, each until what it was given to is done. */
+function oneLock(): Locks {
+  let held = false;
+  const queue: Array<() => void> = [];
+  return {
+    async request(_name, options, fn) {
+      if (held && options.ifAvailable) return fn(null);
+      if (held) await new Promise<void>((resolve) => queue.push(resolve));
+      held = true;
+      try {
+        return await fn({});
+      } finally {
+        const next = queue.shift();
+        if (next) next();
+        else held = false;
+      }
+    },
+  };
+}
+
+test("a tab signed out, left open and frozen, holds up no delete of the copy: the one that wrote, one that read, and one that took over", async () => {
+  const hub = await StandIn.start();
+  try {
+    const thread = (await hub.ask("thread", { title: "A thread" })).id as string;
+    await hub.ask("say", { thread, count: 10, per_block: 5 });
+    await hub.ask("pair", { token: "browser" });
+    const name = "revoked-frozen";
+    const locks = oneLock();
+    const [writing, reading] = [freezable(), freezable()];
+    const writer = await startLocal({ url: hub.url, token: "browser", disk: new IdbDisk(name, writing.factory), locks, ...quick });
+    await assertEqualsRecord(hub, writer.engine);
+    await sleep(100); // saved
+    const reader = await startLocal({ url: hub.url, token: "browser", disk: new IdbDisk(name, reading.factory), locks, ...quick });
+    try {
+      await assertEqualsRecord(hub, reader.engine);
+      assert.deepEqual([writer.pill.status.writer, reader.pill.status.writer], [true, false]);
+      await hub.ask("revoke", { token: "browser" });
+      for (const tab of [writer, reader]) {
+        await until(() => tab.pill.status.signedOut !== undefined, 3_000, "the tab shown signed out");
+        // What it does with its disk as it signs out is done.
+        await tab.engine.saveNow();
+      }
+      writing.freeze();
+      reading.freeze();
+      assert.equal(await deleted(name), "deleted", "as they were signed out");
+
+      // The one that wrote goes, with something of the copy on the device: the other forgets it, and lets go again.
+      const left = new IdbDisk(name);
+      await left.putCommand({ n: 1, id: "left", name: "thread.rename", args: { thread, title: "Left" }, made: 1 });
+      await writer.close();
+      await until(() => reader.pill.status.writer === true, 3_000, "the other tab taking over");
+      assert.deepEqual(await left.loadOutbox(), [], "forgotten as it took over");
+      left.close();
+      reading.freeze();
+      assert.equal(await deleted(name), "deleted", "as it took over");
+    } finally {
+      await writer.close();
+      await reader.close();
+      writing.gone();
+      reading.gone();
     }
   } finally {
     await hub.stop();

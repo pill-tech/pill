@@ -1385,7 +1385,7 @@ export class Engine {
     await this.launched.read;
     await this.wholeRead;
     if (this.signedOut !== null) {
-      await this.disk.clear().catch(() => {});
+      await this.forgetDisk();
       this.status();
       return;
     }
@@ -5548,10 +5548,11 @@ export class Engine {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     // The tab that writes forgets what the device held; a tab that reads
-    // leaves it to that one, or forgets it when it takes over.
+    // leaves it to that one, or forgets it when it takes over. Neither goes
+    // on holding the database open.
     this.saving = this.saving
       .then(() => this.decided)
-      .then(() => (this.writer ? this.disk.clear() : undefined))
+      .then(() => (this.writer ? this.forgetDisk() : this.letGoOfDisk()))
       .catch(() => {});
     for (const w of refused) {
       this.post({ op: "answer", answer: { id: w.id, ok: false, reason, rejected: { why: "signed_out" } } });
@@ -5562,6 +5563,27 @@ export class Engine {
     for (const sub of this.subs.values()) this.sentNow(sub);
     this.touched.clear();
     this.status(reason);
+  }
+
+  /**
+   * Signed out, in the tab that writes: what the device held is forgotten, then the disk closed for good. A tab left
+   * open on its signed-out screen may be frozen, and a frozen one cannot step aside: its connection would hold up the
+   * delete of the copy, and the open after it, in the tab this device is paired again in.
+   */
+  private async forgetDisk(): Promise<void> {
+    await this.disk.clear().catch(() => {});
+    this.disk.close();
+  }
+
+  /**
+   * Signed out, in a tab that reads: its connection is let go too, once no read of the launch's or of a run is left to
+   * open it again. Not closed for good: this tab forgets the copy should it take over (`takeOver`), which closes it.
+   */
+  private async letGoOfDisk(): Promise<void> {
+    await this.launched.read;
+    await this.wholeRead;
+    await Promise.allSettled([...this.runReads.values()]);
+    if (!this.writer) this.disk.letGo?.();
   }
 
   /** The digest of the copy's rows (`digest.ts`), and its revision. */

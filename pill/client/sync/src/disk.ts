@@ -389,6 +389,9 @@ export interface Disk {
   replaceOutbox(commands: Waiting[]): Promise<void>;
   /** Forget everything: another workspace, or the device was signed out. */
   clear(): Promise<void>;
+  /** Holds nothing open until it is next used, which opens it again. */
+  letGo?(): void;
+  /** Closes it for good: every use after fails. */
   close(): void;
 }
 
@@ -962,7 +965,7 @@ export class IdbDisk implements Disk {
   }
 
   /** Lets go of the connection held now, or being opened (closed once it opens): the next use opens afresh. */
-  private letGo(): void {
+  letGo(): void {
     const db = this.db;
     if (!db) return;
     this.db = null;

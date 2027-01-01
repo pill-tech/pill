@@ -216,7 +216,8 @@ test("signed in before: moved off its token, and reloads by its session, then by
   // Its cookie gone (cleared, or the browser's own doing): the key signs it in, and it is not signed out.
   await chrome.cdp.send("Storage.clearCookies", {});
   await reload(page);
-  assert.deepEqual(await page.run(`__pill.the().status.authLost`), ["session"]);
+  // The session is given up as soon as the line is up, there being no token to ask for another with: lost, or let go of.
+  assert.ok(await page.run(`__pill.the().status.authLost.includes('session') || !(${AUTH})?.session`), "by its key");
   assert.equal(rows("device").filter((d) => d.id === own.device && !d.revoked).length, 1, "the same device throughout");
   await close(page);
   await forget(origin());
@@ -463,6 +464,55 @@ test("signed out with a second tab open, and paired again beside it: signed in, 
   await two.navigate(`${at}/`);
   await two.until(UP, 30_000);
   assert.equal(await two.run(`__pill.the().status.device`), now.device);
+  await close(one);
+  await close(two);
+  await forget(at);
+});
+
+test("signed out from elsewhere with a second tab frozen on its signed-out screen: the copy is deleted, and paired again, without waiting for it", async (t) => {
+  const at = await secured();
+  const one = await paired(at);
+  await one.until(UP, 30_000);
+  const was = await hardened(one, null, ["session", "key", "sealed"]);
+  const two = await open(`${at}/`);
+  await two.until(UP, 30_000);
+  const copies = `indexedDB.databases().then((all) => all.map((d) => d.name).filter((n) => n.startsWith('pill-sync:')))`;
+  assert.equal((await one.run(copies)).length, 1, "one copy, which both tabs hold");
+  cmd("device.revoke", { device: was.device });
+  for (const page of [one, two]) await page.until(`!!__pill.the().status.signedOut`, 15_000);
+  // Each lets go of the copy as it says so: a moment for that, then the second tab runs nothing more.
+  await wait(1_000);
+  await two.send("Page.setWebLifecycleState", { state: "frozen" });
+
+  // Marks the copy, and deletes it as the page starts again (`wipePending`): held open by any tab, its mark would stay.
+  const again = `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign in again')`;
+  await one.run(`(document.querySelector('.sft .hm').click(), true)`);
+  await one.until(`!!${again}`, 15_000);
+  const asked = Date.now();
+  await one.run(`(${again}.click(), true)`);
+  await one.until(SIGNED_OUT, 30_000);
+  t.diagnostic(`its sign-in page after ${Date.now() - asked} ms`);
+  assert.equal(await one.run(`localStorage.getItem('pill.wipe')`), null, "the copy's delete waits for no tab");
+  assert.deepEqual(await one.run(copies), []);
+
+  await paired(at, one);
+  await one.until(UP, 30_000);
+  const now = await hardened(one, null, ["session", "key", "sealed"]);
+  assert.notEqual(now.device, was.device);
+  const loaded = Date.now();
+  await one.navigate(`${at}/`);
+  await one.until(UP, 30_000);
+  t.diagnostic(`signed in again, loaded in ${Date.now() - loaded} ms`);
+  assert.equal(await one.run(`localStorage.getItem('pill.wipe')`), null);
+  assert.equal(await one.run(`__pill.the().status.device`), now.device);
+
+  // Thawed, the second tab takes nothing of the first's from it; loaded again, it is the same device.
+  await two.send("Page.setWebLifecycleState", { state: "active" });
+  await two.navigate(`${at}/`);
+  for (const page of [two, one]) {
+    await page.until(UP, 30_000);
+    assert.equal(await page.run(`__pill.the().status.device`), now.device);
+  }
   await close(one);
   await close(two);
   await forget(at);

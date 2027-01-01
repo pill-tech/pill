@@ -391,6 +391,22 @@ test("signing out lets go of the keys and the session, and of nothing of another
   assert.ok(await A.readKeys(other.auth.id));
 });
 
+test("a browser that never says which databases it has keeps no key from going, nor any other tab waiting", async (t) => {
+  await A.writeKeys({ id: "k1", device: DEVICE, bind: "b" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  indexedDB.databases = () => new Promise(() => {});
+  try {
+    const gone = A.dropKeysWhere((r) => r.device === DEVICE);
+    t.mock.timers.tick(5_000);
+    t.mock.timers.reset();
+    await gone;
+  } finally {
+    delete indexedDB.databases;
+  }
+  assert.equal(typeof indexedDB.databases, "function");
+  assert.deepEqual(await records(), []);
+});
+
 test("signing in again waits for the keys to go before the page does, though nothing says which device it is", async () => {
   hubSessions();
   kept.set(HUB_KEY, JSON.stringify(PAIRED));

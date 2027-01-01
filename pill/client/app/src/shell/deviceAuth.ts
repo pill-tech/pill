@@ -89,7 +89,11 @@ export interface HardenWith {
   origin?: string;
 }
 
-/** One tab at a time where the browser can say so: two would each make a key, and the hub keeps one a device. */
+/**
+ * One tab at a time where the browser can say so: two would each make a key, and the hub keeps one a device. The wait
+ * for the lock has no end of its own, on purpose: nothing of signing in or out waits on it, each step taken with it held
+ * ends by itself (the hub's answers, the browser's store), and one given up would only have to be queued for again.
+ */
 function alone<T>(fn: () => Promise<T>): Promise<T> {
   const locks = (globalThis as { navigator?: { locks?: { request(name: string, fn: () => Promise<T>): Promise<T> } } }).navigator?.locks;
   return locks ? locks.request("pill-auth", fn) : fn();
