@@ -2163,10 +2163,11 @@ The source is exactly libgit2 1.9.7 as vendored by
 on crates.io (the crate's `libgit2/` folder; its SHA-256,
 `7f7c568b25d7489bc3fb2988ed69ab111d2944d2f5fec3d5c987fe545ea97b50`, is pinned
 in `Cargo.lock` and `pill/crates/node/Cargo.lock`), and upstream at
-[libgit2 v1.9.7](https://github.com/libgit2/libgit2/tree/v1.9.7). pill.dev
-will also provide it on request at `security@pill.dev`. What is made for
-Windows also carries a written offer of source (`notices/WRITTEN_OFFER.txt` in
-the desktop app, `WRITTEN_OFFER.txt` in the release tarball).
+[libgit2 v1.9.7](https://github.com/libgit2/libgit2/tree/v1.9.7). Pill
+Technologies OÜ will also provide it on request at `legal@pill.dev` (see the
+Three-Year Written Offer below and `notices/WRITTEN_OFFER.txt`). What is made
+for Windows also carries a written offer of source (`notices/WRITTEN_OFFER.txt`
+in the desktop app, `WRITTEN_OFFER.txt` in the release tarball).
 
 libgit2's `COPYING`, reproduced in full below, holds the GPL-2.0 text, the
 linking exception, the LGPL-2.1 text that covers LibXDiff and the licenses of
@@ -3880,3 +3881,138 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
+
+## Windows desktop runtime, installers, and source offer
+
+### Microsoft Edge WebView2 Runtime (Windows)
+
+Pill Desktop for Windows uses Microsoft Edge WebView2 Runtime software provided
+by Microsoft Corporation under the Microsoft Software License Terms for
+Microsoft Edge WebView2 Runtime.
+
+- **Microsoft data collection and Microsoft Defender SmartScreen notice:**
+  Pill Desktop for Windows includes Microsoft Edge WebView2 Runtime software
+  provided by Microsoft, and Microsoft Defender SmartScreen is enabled by
+  default in WebView2. The Microsoft Edge WebView2 Runtime software may collect
+  information about the end user's use of the software and send that
+  information to Microsoft to provide services and SmartScreen protection, as
+  disclosed in Microsoft's Privacy Statement (<https://aka.ms/privacy>) and the
+  Microsoft Edge Privacy Whitepaper
+  (<https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen>).
+- **Non-endorsement:** Microsoft, Windows, Microsoft Edge, and Microsoft
+  Defender SmartScreen are trademarks of the Microsoft group of companies. Pill
+  Technologies OÜ is not affiliated with or endorsed by Microsoft.
+
+### NSIS installer runtime and `nsis_tauri_utils.dll` (Windows `.exe` installer)
+
+The Windows NSIS installer (`Pill_<version>_x64-setup.exe`) embeds:
+
+1. **NSIS (Nullsoft Scriptable Install System)** core runtime stub
+   (<https://nsis.sourceforge.io/>), licensed under the zlib/libpng license.
+2. **NSIS LZMA compression module** (when built with Tauri's default `lzma`
+   compression), licensed under the Common Public License Version 1.0 (CPL-1.0,
+   <https://opensource.org/license/cpl-1-0>) with the NSIS Special Exception for
+   linking compiled code. In accordance with CPL-1.0 Section 3:
+   - Contributors disclaim all express and implied warranties and exclude
+     liability for indirect, incidental, special, exemplary, or consequential
+     damages; any additional provisions in Pill's terms are offered solely by
+     Pill Technologies OÜ and not by any NSIS/LZMA contributor.
+   - Complete source code for the NSIS LZMA module is publicly available from
+     the upstream NSIS source archive at
+     <https://sourceforge.net/projects/nsis/files/> (and on request via
+     `legal@pill.dev`).
+   *(If a release is built with `"compression": "zlib"`, no CPL-1.0 LZMA stub
+   is embedded and the entire NSIS decompression stub is under zlib/libpng.)*
+3. **`nsis_tauri_utils.dll`** (<https://github.com/tauri-apps/nsis-tauri-utils>),
+   Copyright (c) 2019 - present The Tauri Programme within The Commons
+   Conservancy, dual-licensed under the MIT License or Apache License, Version
+   2.0 (elected under the MIT License reproduced above).
+
+### WiX Toolset v3.14 MSI runtime extensions (Windows `.msi` installer)
+
+The Windows MSI installer (`Pill_<version>_x64_en-US.msi`) is generated with
+WiX Toolset v3 (`WixUIExtension` and `WixUtilExtension`) and embeds the
+precompiled WiX custom action runtime libraries (`uica.dll`, `wixca.dll`).
+
+- **Copyright:** Copyright (c) .NET Foundation and contributors. All rights
+  reserved.
+- **License:** Microsoft Reciprocal License (`MS-RL`), reproduced verbatim
+  below.
+- **Source Code Availability (`MS-RL` § 3(A)):** Complete source code for the
+  embedded WiX Toolset v3.14 runtime files (`uica.dll`, `wixca.dll`) is
+  publicly available at <https://github.com/wixtoolset/wix3/releases> (matching
+  the WiX v3.14 release tag used by `tauri-bundler`) and upon request from
+  `legal@pill.dev`. Pill's own application files are independent works licensed
+  under MIT and are not subject to `MS-RL`.
+
+```text
+Microsoft Reciprocal License (Ms-RL)
+
+This license governs use of the accompanying software. If you use the software, you accept this license. If you do not accept the license, do not use the software.
+
+1.  Definitions
+The terms "reproduce," "reproduction," "derivative works," and "distribution" have the same meaning here as under U.S. copyright law.
+
+A "contribution" is the original software, or any additions or changes to the software.
+
+A "contributor" is any person that distributes its contribution under this license.
+
+"Licensed patents" are a contributor's patent claims that read directly on its contribution.
+
+2.  Grant of Rights
+     (A) Copyright Grant- Subject to the terms of this license, including the license conditions and limitations in section 3, each contributor grants you a non-exclusive, worldwide, royalty-free copyright license to reproduce its contribution, prepare derivative works of its contribution, and distribute its contribution or any derivative works that you create.
+
+     (B) Patent Grant- Subject to the terms of this license, including the license conditions and limitations in section 3, each contributor grants you a non-exclusive, worldwide, royalty-free license under its licensed patents to make, have made, use, sell, offer for sale, import, and/or otherwise dispose of its contribution in the software or derivative works of the contribution in the software.
+
+3.  Conditions and Limitations
+     (A) Reciprocal Grants- For any file you distribute that contains code from the software (in source code or binary format), you must provide recipients the source code to that file along with a copy of this license, which license will govern that file. You may license other files that are entirely your own work and do not contain code from the software under any terms you choose.
+
+     (B) No Trademark License- This license does not grant you rights to use any contributors' name, logo, or trademarks.
+
+     (C) If you bring a patent claim against any contributor over patents that you claim are infringed by the software, your patent license from such contributor to the software ends automatically.
+
+     (D) If you distribute any portion of the software, you must retain all copyright, patent, trademark, and attribution notices that are present in the software.
+
+     (E) If you distribute any portion of the software in source code form, you may do so only under this license by including a complete copy of this license with your distribution. If you distribute any portion of the software in compiled or object code form, you may only do so under a license that complies with this license.
+
+     (F) The software is licensed "as-is." You bear the risk of using it. The contributors give no express warranties, guarantees, or conditions. You may have additional consumer rights under your local laws which this license cannot change. To the extent permitted under your local laws, the contributors exclude the implied warranties of merchantability, fitness for a particular purpose and non-infringement.
+```
+
+### Host-fetched third-party agent CLIs (not redistributed)
+
+Third-party agent CLIs such as Claude Code (published by Anthropic) and Codex
+(published by OpenAI) are not bundled, hosted, mirrored, or redistributed in
+Pill installers or VM images. When you enable a harness, `pill-node` downloads
+the official, unmodified release package directly from its publisher onto your
+machine, verifies its SHA-256 digest, unpacks it verbatim (preserving upstream
+license and notice files), and mounts it read-only into your local VM under
+that publisher's own terms and licenses. Pill is an independent product by Pill
+Technologies OÜ and is not built by, affiliated with, sponsored by, or endorsed
+by Anthropic or OpenAI.
+
+### Three-year written offer for GPL-2.0 / LGPL-2.1 Corresponding Source
+
+For any component licensed under GPL-2.0 or LGPL-2.1 distributed with a Pill
+release — including statically linked `libgit2` 1.9.7 / `LibXDiff`
+(`deps/xdiff`) in `pill-node` and the Linux kernel / GPL-2.0 packages inside
+`pill-vm-image-*.tar.gz` — Pill Technologies OÜ hereby offers, valid for at
+least three (3) years from the date of our last distribution of that release,
+to provide any third party with a complete machine-readable copy of the
+Corresponding Source code (including exact kernel configurations, vendored
+sources, patches, and build scripts) at no charge via electronic download, or
+on a physical medium for a charge no more than our reasonable cost of
+physically performing source distribution.
+
+To request Corresponding Source, contact:
+
+```text
+Pill Technologies OÜ (Estonian Registry Code 17658519)
+Attn: Open Source Compliance / Legal
+Harju maakond, Tallinn, Kesklinna linnaosa, Ahtri tn 12, 15551, Estonia
+Email: legal@pill.dev
+Subject: OSS Source Request — Pill (<RELEASE_VERSION>)
+```
+
+The standalone written offer file (`notices/WRITTEN_OFFER.txt` in the Windows
+desktop installer, `WRITTEN_OFFER.txt` in release tarballs) accompanies each
+Windows release.
