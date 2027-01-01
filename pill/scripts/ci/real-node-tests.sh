@@ -34,8 +34,8 @@ dir="${PILL_REAL_NODE_TESTS_DIR:-crates/hub/tests}"
 
 # "<binary> <test's path in it> <the one system it is built on, or any>" a
 # line: tests/<name>.rs is a binary of its own, tests/<group>/<module>.rs a
-# module of <group>'s. An attribute holds for the item below it: any line that
-# is no attribute or comment ends it.
+# module of <group>'s. An attribute holds for the item after it, on its own line
+# or below: anything that is no attribute or comment ends it.
 shopt -s nullglob
 files=("$dir"/*.rs "$dir"/*/*.rs)
 shopt -u nullglob
@@ -52,7 +52,11 @@ every="$(awk -v reason="#[ignore = \"$REASON\"]" -v dir="$dir/" '
     else print part[1], part[2] "::" name, os
     due = 0
   }
-  !/^[ \t]*(#\[|\/\/|$)/ { os = "any" }' "${files[@]}" | LC_ALL=C sort)"
+  {
+    rest = $0
+    while (match(rest, /^[ \t]*#\[([^]"]|"[^"]*")*\]/)) rest = substr(rest, RLENGTH + 1)
+    if (rest !~ /^[ \t]*(#\[|\/\/|$)/) os = "any"
+  }' "${files[@]}" | LC_ALL=C sort)"
 [ -n "$every" ] || die "no test in $dir is ignored with \"$REASON\""
 marks="$(cat "${files[@]}" | grep -cF "#[ignore = \"$REASON\"]")"
 count="$(wc -l <<<"$every" | tr -d ' ')"

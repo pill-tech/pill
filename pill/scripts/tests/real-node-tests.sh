@@ -67,6 +67,18 @@ systems on_a_mac" "$(grep '^systems ' "$tmp/out")"
 exits "  ... on neither" 0 lists FreeBSD
 same "  ... those of every system alone" "systems anywhere
 systems last" "$(grep '^systems ' "$tmp/out")"
+
+# An item on its cfg's own line ends it too, whatever attributes are between;
+# an attribute or a comment there does not.
+printf '#[cfg(target_os = "linux")] const ABOVE: u8 = 0;\n#[test]\n#[ignore = "%s"]\nfn below_an_item() {}\n\n#[cfg(target_os = "linux")] #[doc = "[0]"] const ABOVE_TOO: u8 = 0;\n#[test]\n#[ignore = "%s"]\nfn below_another() {}\n\n#[cfg(target_os = "linux")] #[test]\n#[ignore = "%s"]\nfn on_linux() {}\n\n#[cfg(target_os = "linux")] // Why.\n#[doc = "[0]"]\n#[test]\n#[ignore = "%s"]\nfn on_linux_too() {}\n' "$reason" "$reason" "$reason" "$reason" >"$tmp/tests/systems.rs"
+exits "a folder with items on their cfg's line, on a Mac" 0 lists Darwin
+same "  ... the tests below them are the Mac's as well" "systems below_an_item
+systems below_another" "$(grep '^systems ' "$tmp/out")"
+exits "  ... on Linux" 0 lists Linux
+same "  ... every one" "systems below_an_item
+systems below_another
+systems on_linux
+systems on_linux_too" "$(grep '^systems ' "$tmp/out")"
 rm "$tmp/tests/systems.rs"
 
 # cargo, stood in for: it says what it was asked, and `nextest list` answers

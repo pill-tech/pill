@@ -47,6 +47,11 @@ Cargo runs for pill.dev's crates go from `pill/` (or below it, for the node), as
 (cd pill && cargo build --locked -p pill-gateway && \
   cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1)
 
+# The hub's test that needs the Sendblue plugin's program
+(cd pill && cargo build --locked -p pill-plugin --bin pill-sendblue && \
+  cargo test --locked -p pill-hub --test channels -- --ignored --exact \
+  replies::a_thread_answers_on_the_channel_its_message_came_in_on_by_sending)
+
 # The hub's tests that need a real node (needs cargo-nextest; builds the node itself)
 bash pill/scripts/ci/real-node-tests.sh
 
