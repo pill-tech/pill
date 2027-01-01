@@ -1345,12 +1345,20 @@ fn a_helper_a_harness_starts_runs_by_the_hubs_leave_or_is_refused_for_want_of_ro
     assert!(threads_titled(&mut w.client, "One too many").is_empty(), "a refused helper leaves no row");
     assert!(w.client.get("queue", json!({})).as_array().unwrap().is_empty(), "nor waits in the queue");
 
-    // The helper's run is stopped: there is room, and the second helper,
-    // asked for again, starts.
+    // The helper's run is stopped: there is room. The refused helper's chat
+    // was deleted, and no new one is made under its id, room or not.
     w.client.done("thread.interrupt", json!({ "thread": helper }));
     let rested = w.client.at_rest(&helper, 0, SOON);
     assert_eq!(rested["outcome"], "interrupted");
-    rt.block_on(asker.start(second, "One too many", "Do the thing", SOON)).expect("room for it now");
+    let why = rt.block_on(asker.start(second, "One too many", "Do the thing", SOON)).expect_err("a deleted chat's id is not used again");
+    assert!(why.contains("was deleted: a new chat needs an id of its own"), "{why}");
+    assert!(threads_titled(&mut w.client, "One too many").is_empty(), "a deleted chat's id leaves no row");
+    assert!(w.client.get("queue", json!({})).as_array().unwrap().is_empty(), "nor waits in the queue");
+
+    // Asked for again under an id of its own, as the tool bridge does for
+    // every helper, the second helper starts.
+    let second_retry = "7e3a9c52-4d18-4f6b-8a27-91c0b5d2e6f4";
+    rt.block_on(asker.start(second_retry, "One too many", "Do the thing", SOON)).expect("room for it now");
     let rows = threads_titled(&mut w.client, "One too many");
     assert_eq!(rows.len(), 1, "{rows:?}");
     let other = rows[0]["id"].as_str().unwrap().to_owned();
