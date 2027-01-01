@@ -113,7 +113,7 @@ the share.
   (NTFS symlinks without the privilege).
 
 diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
-index 4649d8c..d5a8b40 100644
+index 4649d8c..3bcfc92 100644
 --- a/src/devices/src/virtio/fs/windows/passthrough.rs
 +++ b/src/devices/src/virtio/fs/windows/passthrough.rs
 @@ -1,11 +1,11 @@
@@ -3154,7 +3154,7 @@ index 4649d8c..d5a8b40 100644
 +        assert_eq!((us.Length, us.MaximumLength), (65_532, 65_534));
 +        let share = Share::new("long-name");
 +        let fs = share.served();
-+        refused(fs.lookup(CTX, fuse::ROOT_ID, &wraps), linux(libc::ENOENT), "a name cut short");
++        refused(fs.lookup(CTX, fuse::ROOT_ID, &wraps), einval(), "a name cut short");
 +        assert!(query_by_name(ptr::null_mut(), &wraps).is_err());
 +    }
 +
@@ -3559,7 +3559,7 @@ index 4649d8c..d5a8b40 100644
 +
 +        refused(
 +            fs.lookup(CTX, fuse::ROOT_ID, c"sub\\inside.txt"),
-+            linux(libc::ENOENT),
++            einval(),
 +            "a separator in a name reached an entry of another directory",
 +        );
 +        refused(
