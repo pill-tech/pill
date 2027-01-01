@@ -47,6 +47,11 @@ const SPREAD_OUT = {
   svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500">${times(1_500, (i) => `<text y="${i % 500}" font-size="20" letter-spacing="90000" text-decoration="underline wavy">${"x".repeat(20)}</text>`)}</svg>`,
 };
 const lined = (at, more = "") => `<style>${more}p{display:grid}b{${at}}</style>${"<p><b></b></p>".repeat(900)}`;
+const own = (n) => "<p><b></b></p>".repeat(n);
+const deep = (n, a = "(", z = ")") => a.repeat(n) + z.repeat(n);
+const WORDS = "<p>Some words on it that go on for a dozen words or more</p>";
+const layers = (n, one = "0 0 9em") => Array(n).fill(one).join();
+const SHADED = "b{display:block;width:700px;height:400px;margin-top:-399px;";
 const over = (at, grid = "", n = 105) => `<style>p{display:grid;${grid}}b{${at}}</style><p>${"<b></b>".repeat(n)}</p>`;
 /** Grids of a million lines, or of as many cells for each thing in them, by every way there is to say so: never drawn on the app's own thread. */
 const VAST = {
@@ -97,6 +102,38 @@ const VAST = {
   "variables that ask for each other, on their way in": `<style>html{--a:1000}body{--b:calc(var(--a) * 1000)}p{display:grid;--a:var(--b)}b{grid-row:var(--a)}</style>${"<p><b></b></p>".repeat(60)}`,
   "variables that ask for each other, both ways": `<style>html{--a:400}body{--b:calc(var(--a) * 100)}p{display:grid;--a:var(--b)}b{grid-area:1/1/var(--a)/var(--a)}</style><p><b></b></p>`,
   "a variable that takes itself from what it stands in": lined("grid-row:var(--a)", "p{--a:1000}b{--a:calc(inherit(--a) * 1000)}"),
+  // A `;` in brackets ends no declaration.
+  ...Object.fromEntries(["(;)", "[;]", "{;}"].map((s) => [`a semicolon in brackets, ${s}`, `<style>:root{--x:1000}p{display:grid}b{grid-row:calc(var(--x,${s}) * 1000 * 1000)}</style>${own(60)}`])),
+  "a semicolon in brackets, both ways": `<style>:root{--x:400}p{display:grid}b{grid-area:1/1/calc(var(--x,(;)) * 100)/calc(var(--x,(;)) * 100)}</style><p><b></b></p>`,
+  // What is a space elsewhere is a letter of a name in CSS.
+  ...Object.fromEntries(["\u00a0", "\u1680", "\u3000", "\ufeff"].map((c) => [`a variable with U+${c.charCodeAt(0).toString(16)} in its name`, `<style>:root{--a${c}b:1000}p{display:grid}b{grid-row:calc(var(--a${c}b) * 1000)}</style>${own(60)}`])),
+  "a variable with U+1680 in its name, both ways": "<style>:root{--a\u1680b:40000}p{display:grid}b{grid-area:1/1/var(--a\u1680b)/var(--a\u1680b)}</style><p><b></b></p>",
+  "a line named by a space that is none": `<style>p{display:grid;grid-template:[\u00a0-start] repeat(1400,1px) [\u00a0]/[\u00a0-start] repeat(1400,1px) [\u00a0]}b{grid-row:1/\u00a0;grid-column:1/\u00a0}</style><p>${"<b></b>".repeat(105)}</p>`,
+  "a variable asked for by an escape": `<style>:root{--\u00e9:1000}p{display:grid}b{grid-row:calc(var(\\2d-\u00e9) * 1000)}</style>${own(60)}`,
+  // A browser puts one that is important, or said again, after one whose bracket is never closed.
+  "a bracket never closed, in a sheet": `<style>p{display:grid}b{grid-row:calc(1000 * 1000) !important;--x:(</style>${own(60)}`,
+  "a bracket never closed, in a style": `<style>p{display:grid}</style>${'<p><b style="grid-row:calc(1000 * 1000) !important;--x:("></b></p>'.repeat(60)}`,
+  "a bracket never closed, in one said before": `<style>p{display:grid}</style>${'<p><b style="--x:1;grid-row:calc(1000 * 1000);--x:["></b></p>'.repeat(60)}`,
+  "a bracket never closed, and a backslash": `<style>p{display:grid}</style>${'<p><b style="--x:1;grid-row:calc(1000 * 1000);--x:[\\"></b></p>'.repeat(60)}`,
+  // Of one that says several things, a browser writes nothing where a part of it is said again.
+  "a line said again after both": lined("grid-row:env(nope,1000000);grid-row-end:1"),
+  "a line said first, and important": lined("grid-row-end:1!important;grid-row:env(nope,1000000)"),
+  "a place with a part of it said again, by a variable": `<style>:root{--n:1000000}p{display:grid}b{grid-area:var(--n);grid-column:1/2}</style>${own(60)}`,
+  "a place with a part of it said again, in a style": `<style>p{display:grid}</style>${'<p><b style="grid-area:var(--n,1000000);grid-column-end:2"></b></p>'.repeat(60)}`,
+  "both ways, each with a part of it said again": `<style>p{display:grid}b{grid-row:env(nope,40000);grid-column:env(nope,40000);grid-row-end:1;grid-column-end:1}</style><p><b></b></p>`,
+  "tracks with a part of them said again": `<style>p{display:grid;grid-template:env(nope,repeat(100000,1px) / repeat(100000,1px));grid-template-areas:none}</style>${own(60)}`,
+};
+/** Thousands of layers in what a variable, or `env`, falls back on, or that two variables make of each other: never drawn there either. */
+const LAYERED = {
+  "text shadows, on five lines": `<style>p{text-shadow:env(nope,${layers(8_000)})}</style>${WORDS.repeat(5)}`,
+  "text shadows, on sixty lines": `<style>p{text-shadow:env(nope,${layers(8_000)})}</style>${WORDS.repeat(60)}`,
+  "text shadows, by a variable": `<style>p{text-shadow:var(--nope,${layers(8_000)})}</style>${WORDS.repeat(5)}`,
+  "box shadows, on five boxes": `<style>${SHADED}box-shadow:env(nope,${layers(8_000)})}</style>${"<b></b>".repeat(5)}`,
+  "box shadows, on sixty boxes": `<style>${SHADED}box-shadow:env(nope,${layers(8_000)})}</style>${"<b></b>".repeat(60)}`,
+  "gradients, with their ground said again": `<style>${SHADED}background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")});background-color:red}</style>${"<b></b>".repeat(5)}`,
+  "masks, with their size said again": `<style>${SHADED}background:red;mask:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")});mask-size:9px}</style>${"<b></b>".repeat(5)}`,
+  gradients: `<style>${SHADED}background:env(nope,${layers(1_600, "linear-gradient(#0001,#1000)")})}</style>${"<b></b>".repeat(5)}`,
+  "variables that double each other on their way in": `<style>html{--a:0 0 9em}.o{--b:var(--a),var(--a)}.e{--a:var(--b),var(--b)}p{text-shadow:var(--a)}</style>${'<div class="o"><div class="e">'.repeat(6)}${WORDS.repeat(5)}`,
 };
 const htmlOf = (inside) => `<!doctype html><title>Made to harm</title><p>Some words on it</p>${inside}`;
 /** What is little to draw, or is not drawn at all, and once took the count of it seconds to minutes, or for ever. */
@@ -107,6 +144,32 @@ const nestMin = (n) => {
 const drawing = (inside, own = 'viewBox="0 0 760 500"') => `<svg xmlns="http://www.w3.org/2000/svg" ${own}><rect width="300" height="200" fill="#38c"/>${inside}</svg>`;
 const nestBoxless = (deep, more) => drawing(`<style>g{display:contents;grid-row:2}</style>${"<g>".repeat(deep)}${"<g/>".repeat(more)}${"</g>".repeat(deep)}`);
 const COUNTED = {
+  // Past the brackets there may be, a word taken out of its styles came back.
+  "dots by a function, in many brackets": ["html", htmlOf(`<style>${"@media all{".repeat(31)}b{position:absolute;top:0;bottom:-900000px;width:9px;border:1px dotted() #000;border-radius:9px}${"}".repeat(31)}</style>${"<b></b>".repeat(2_600)}`)],
+  "dots by a function, in many variables": ["html", htmlOf(`<style>b{position:absolute;top:0;bottom:-900000px;width:9px;border-radius:9px;border:${"var(--n,".repeat(32)}1px dotted() #000${")".repeat(32)}}</style>${"<b></b>".repeat(2_600)}`)],
+  "as many tracks as there is room for by a function, in many brackets": ["html", htmlOf(`<style>${"@media all{".repeat(30)}p{display:grid;width:3000px;height:3000px;grid-template:repeat(auto-fill(),1px)/repeat(auto-fill(),1px)}${"}".repeat(30)}</style>${"<p>x</p>".repeat(2_900)}`)],
+  "a grid's line by a function of the page's own": ["html", htmlOf(`<style>@function --f(--x){result:calc(var(--x) * 1000)}:root{--n:--f(1000)}p{display:grid}b{grid-row:var(--n)}</style>${own(60)}`)],
+  // What else a browser reads as CSS while it reads the file.
+  ...Object.fromEntries(
+    Object.entries({
+      "what a sheet is for": (b) => `<style media="${b}">p{top:0}</style>`,
+      "what a picture's source is for": (b) => `<picture><source media="${b}"><img alt=""></picture>`,
+      "what a film's source is for": (b) => `<video><source media="${b}"></video>`,
+      "a picture's sizes": (b) => `<img sizes="${b}" srcset="a 1w">`,
+      "where words stand": (b) => `<p align="${b}">Words</p>`,
+      "where a cell's words stand": (b) => `<table><tr><td valign="${b}">Words</table>`,
+      "what a line is clear of": (b) => `<br clear="${b}">`,
+    }).map(([name, of]) => [`brackets sixty thousand deep, in ${name}`, ["html", htmlOf(`${of(deep(60_000))}${WORDS}`)]]),
+  ),
+  "brackets two hundred and forty thousand deep, in where words stand": ["html", htmlOf(`<p align="${deep(240_000)}">Words</p>`)],
+  "colours sixty thousand deep, in a page's own": ["html", htmlOf(`<meta name="theme-color" content="${deep(60_000, "color-mix(in srgb,")}">${WORDS}`)],
+  "colours sixty thousand deep, in one to be picked": ["html", htmlOf(`<input type="color" value="${deep(60_000, "color-mix(in srgb,")}">${WORDS}`)],
+  "colours sixty thousand deep, in one to be picked, with no quotes": ["html", htmlOf(`<input type=color value=${deep(60_000, "color-mix(in/**/srgb,")}>${WORDS}`)],
+  ...Object.fromEntries(["width", "x", "rx"].flatMap((k) => [[`variables sixty thousand deep, in a shape's ${k}`, ["svg", drawing(`<rect ${k}="${deep(60_000, "var(--a,")}"/>`)]], [`variables sixty thousand deep, in the ${k} of a shape in a page`, ["html", htmlOf(`<svg width="9" height="9"><rect ${k}='${deep(60_000, "var(--a,")}'/></svg>${WORDS}`)]]])),
+  "brackets sixty thousand deep, in what a drawing's sheet is for": ["svg", drawing(`<style media="${deep(60_000)}">a{top:0}</style>`)],
+  ...Object.fromEntries(
+    ["\u1680", "\ufeff"].flatMap((c) => [["rules twenty thousand deep", "a{".repeat(20_000)], ["brackets sixty thousand deep", `u{--x:${deep(30_000, "[(", ")]")}}`]].map(([what, css]) => [`${what}, in a sheet of a drawing named by U+${c.charCodeAt(0).toString(16)}`, ["svg", drawing(`<${c}:style xmlns:${c}="http://www.w3.org/2000/svg">${css}</${c}:style>`)]])),
+  ),
   // Read by a browser as it reads the file, before anything here has seen them: each once ended one, or held it up for seconds.
   "rules in rules, twenty thousand deep": ["html", htmlOf(`<style>${"a{".repeat(20_000)}</style>`)],
   "rules in rules, twenty thousand deep, in a drawing": ["svg", drawing(`<style>${"a{".repeat(20_000)}</style>`)],
@@ -156,6 +219,14 @@ const ORDINARY = {
   "names a framework writes with escapes": `<style>.md\\:grid-cols-\\[1fr_2fr\\]{display:grid;grid-template-columns:1fr 2fr}.w-1\\/2{width:50%}.lg\\:col-span-2{grid-column:span 2 / span 2}</style><div class="md:grid-cols-[1fr_2fr]">${'<p class="w-1/2 lg:col-span-2">Some words</p>'.repeat(40)}</div>`,
   "a dashed line down four thousand points": `<style>.t{height:4000px;border-left:3px dashed #38c;padding:9px}</style><div class="t">${"<p>Some words on it</p>".repeat(20)}</div>`,
   "cards in as many columns as there is room for": `<style>.g{display:grid;gap:9px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}.g b{background:#38c;height:90px}</style><div class="g">${"<b>Card</b>".repeat(30)}</div>`,
+  "shadows as frameworks write them": `<style>p{box-shadow:var(--ro,0 0 #0000),var(--r,0 0 #0000),var(--s,0 1px 3px #0002,0 1px 2px #0002)}</style>${WORDS.repeat(20)}`,
+  "shadows kept in variables": `<style>*{--in:0 0 #0000;--ring:0 0 #0000;--off:0 0 #0000;--sh:0 0 #0000}.s{--sh:0 1px 3px 0 var(--c,#0000001a),0 1px 2px -1px var(--c,#0000001a);box-shadow:var(--in),var(--off),var(--ring),var(--sh)}</style>${'<p class="s">Words on a card</p>'.repeat(20)}`,
+  "grounds and lines by variables, with a part of them said again": `<style>:root{--g:linear-gradient(#fff,#eee);--at:2}main{display:grid}p{background:var(--g);background-size:cover;grid-row:var(--r,span 1);grid-row-end:auto;animation:var(--in,none);animation-delay:1s}</style><main>${WORDS.repeat(40)}</main>`,
+  "a form, and sizes worked out": `<form><input type="color" value="#3388cc"><input value="A word (or two)"><input type="submit" value="Send (now)"></form><svg width="calc(9px + 9px)" height=18><rect width="calc(1px + 50%)" height='9' rx="calc(1px)"/></svg>${WORDS}`,
+  "a variable that asks for itself": `<style>p{--c:var(--c);display:grid;grid-template-columns:repeat(var(--c),1fr)}</style>${WORDS.repeat(20)}`,
+  "a rule for one old browser": `<style>@-moz-document url-prefix(){p{color:#123;display:grid;grid-template-columns:1fr 2fr}}</style>${WORDS.repeat(20)}`,
+  "variables named in other letters": `<style>:root{--宽度:200px;--größe:2}main{display:grid;grid-template-columns:var(--宽度) repeat(var(--größe),1fr)}</style><main><p>One</p><p>Two</p></main>${WORDS}`,
+  "a sheet for a screen, and pictures by its width": `<style media="screen and (min-width:100px)">p{color:#123}</style><picture><source media="(min-width:9px)" srcset="a.png"><img sizes="(max-width:9px) 1px, 2px" alt=""></picture>${WORDS.repeat(5)}`,
 };
 const svgOf = (inside) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500"><rect width="300" height="200" fill="#38c"/><foreignObject width="760" height="500"><div xmlns="http://www.w3.org/1999/xhtml">${inside}</div></foreignObject></svg>`;
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="" width="24" height="24"><path d="M4 4h16v16H4z" fill="#38c"/></svg>';
@@ -166,7 +237,7 @@ const MANY = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><defs><g
 async function built() {
   const entry = join(mkdtempSync(join(tmpdir(), "pill-offstage-")), "entry.ts");
   const src = (p) => JSON.stringify(resolve(HERE, "../src", p));
-  writeFileSync(entry, `export { sitPicture, sitSite } from ${src("deliverables/library/darkroom.ts")};\nexport { offstage } from ${src("deliverables/library/offstage.ts")};\n`);
+  writeFileSync(entry, `export { sitPicture, sitSite } from ${src("deliverables/library/darkroom.ts")};\nexport { offstage } from ${src("deliverables/library/offstage.ts")};\nexport { siteStill } from ${src("deliverables/library/still.ts")};\n`);
   const { build } = await import("vite");
   const out = await build({
     configFile: false,
@@ -195,7 +266,7 @@ window.draw = async (kind, name, text, { abortAfter } = {}) => {
   const got = await (kind === "svg" ? b.sitPicture(s) : b.sitSite(s)).catch((e) => ({ k: e.constructor.name === "DOMException" ? e.name : "refused", why: String(e) }));
   const took = Math.round(performance.now() - from);
   await new Promise((r) => setTimeout(r, 60));
-  return { k: got.k, title: got.title ?? "", src: got.src ?? "", why: got.why ?? "", late, took, held: window.heldSince(from) };
+  return { k: got.k, title: got.title ?? "", blurb: got.blurb ?? "", src: got.src ?? "", why: got.why ?? "", late, took, held: window.heldSince(from) };
 };
 /** Whether this browser draws a file apart from the app. */
 window.apart = async () => (await b.offstage(new AbortController().signal, async () => true)) === true;
@@ -222,6 +293,8 @@ window.view = () => new Promise((ok) => {
   f.src = "/sandbox/frame.html#" + channel;
   document.body.append(f);
 });
+/** A page as it is written out to be drawn on the app's own thread. */
+window.still = (html) => b.siteStill(html, "here").svg;
 window.up = true;
 `;
 
@@ -348,6 +421,27 @@ test("a grid of a million lines, or cells, is never drawn on the app's thread, h
     assert.deepEqual([got.k, got.src, got.title], ["site", "", "Made to harm"], `${name}: said in its words`);
     assert.ok(got.held < 500, `${name}: ${got.held} ms`);
   }
+});
+
+test("thousands of layers are never drawn on the app's thread, however they are listed", async () => {
+  for (const [name, inside] of Object.entries(LAYERED)) {
+    const got = await soon(name, 20_000, draw(old, "html", name, htmlOf(inside)));
+    console.log(`${BROWSER} before html ${name}: held ${got.held} ms`);
+    assert.deepEqual([got.k, got.src, got.title], ["site", "", "Made to harm"], `${name}: said in its words`);
+    assert.ok(got.held < 500, `${name}: ${got.held} ms`);
+  }
+});
+
+test("what a page says of itself is read though it was put by, and a rule for one browser is counted as any other", async () => {
+  const made = await old.evaluate(async () => (await window.draw("html", "Said", '<!doctype html><title>Said</title><meta name="description" content="What its content=one is, and style=two">')).blurb);
+  assert.equal(made, "What its content=one is, and style=two");
+  const shown = await old.evaluate((html) => window.still(html), htmlOf(`<input value="Send (now)"><input value='${"(".repeat(40)}'><svg><rect width="calc(1px + 9px)" height=7 /></svg>${WORDS}`));
+  assert.match(shown, /value="Send \(now\)"/);
+  assert.match(shown, /width="calc\(1px \+ 9px\)"/);
+  assert.match(shown, /height="7"/);
+  assert.doesNotMatch(shown, /\({33}|[\u0298\u01c0-\u01c2]/);
+  const vast = await draw(old, "html", "Old", htmlOf(`<style>@-moz-document url-prefix(){p{display:grid}b{grid-row:calc(1000 * 1000)}}</style>${own(60)}`));
+  assert.equal(!!vast.src, BROWSER !== "firefox", "only the one that reads it has anything to refuse");
 });
 
 test("what a file comes to is counted in no time, whatever it is written as", { timeout: 300_000 }, async () => {

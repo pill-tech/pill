@@ -71,7 +71,13 @@ test("what a little of can take for ever to draw is written another way for a pa
     ["q{quotes:'a' 'b'}q::before{content:open-quote open-quote}", 'q{x-quotes:"a" "b"}q::before{content:x-open-quote x-open-quote}'],
     ["p{hyphenate-character:'long'}", 'p{x-hyphenate-character:"long"}'],
     ["@counter-style w{symbols:'x'}", '@x-counter-style w{symbols:"x"}'],
+    ["@function --f(--x){result:calc(var(--x) * 9)}", "@x-function --f(--x){result:calc(var(--x) * 9)}"],
+    ["@FUNCTI\\4fn --f(){result:1}", "@x-function --f(){result:1}"],
     ["*:has(~ .x){top:0}", "*:x-has(~ .x){top:0}"],
+    // What is never closed is closed: put before something else by whoever writes it out, it takes none of that in.
+    ["a{top:0;--x:([{", "a{top:0;--x:([{}])}"],
+    ["--x:(\\", "--x:(\\fffd )"],
+    ['--x:("a', '--x:("a")'],
     ["a{grid-row:pow(10,6);content:attr(data-x) counters(n,'.')}", 'a{grid-row:x-pow(10,6);content:x-attr(data-x) x-counters(n,".")}'],
     ["a{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}", "a{grid-template-columns:repeat(3,minmax(220px,1fr))}"],
     ["a{grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}", "a{grid-template-columns:repeat(3,minmax(min(100%,15rem),1fr))}"],
@@ -87,6 +93,16 @@ test("what a little of can take for ever to draw is written another way for a pa
   const from = performance.now();
   spare("a{border:1px dotted red}".repeat(100_000));
   assert.ok(performance.now() - from < 1_500, `${performance.now() - from} ms`);
+});
+
+test("a word taken out of a page's styles never comes back past the brackets there may be", () => {
+  const spare = (css) => I.cssInert(css, undefined, true);
+  for (const word of ["dotted", "dashed", "wavy", "auto-fill", "auto-fit", "quotes", "open-quote", "hyphenate-character", "-webkit-hyphenate-character"])
+    for (const deep of [0, 30, 31, 32, 33, 60])
+      for (const [a, z] of [["var(--n,", ")"], ["(", ")"], ["[", "]"], ["@media all{", "}"]]) {
+        const out = spare(`${a.repeat(deep)}x ${word}() ${word}(1) ${word} y${z.repeat(deep)}`);
+        assert.doesNotMatch(out, new RegExp(`(?<![-\\w])${word}(?![-\\w(])`), `${deep} ${a}: ${out}`);
+      }
 });
 
 test("a font in an address is one by how it begins, never by what it is called", () => {

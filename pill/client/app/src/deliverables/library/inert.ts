@@ -112,7 +112,7 @@ const WORKED = /^(?:-(?:webkit|moz)-)?(?:has|attr|counters|symbols|if|random|sib
  * How deep brackets go, of every kind together, a sheet's rules with them: a page made with care has ten or so. A browser
  * reads what is in each once more for each it is in, so a thousand in each other take it seconds before a thing is drawn.
  */
-const NESTED_MOST = 32;
+export const NESTED_MOST = 32;
 const CLOSES: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
 
 /** As many tracks as `auto-fill` comes to in a tile's window, by the first length in the `repeat` it opens: a few, always. */
@@ -205,11 +205,11 @@ export function cssInert(css: string, keep: (address: string) => string | null =
   const open: string[] = [];
   /** A bracket past the most there may be: a space, unless there is one. */
   const blank = () => say(last === " " ? "" : " ");
-  /** A bracket opened, after its function's `name`; past the most there may be it is left out, and what closes it. */
+  /** A bracket opened, after its function's `name`; past the most there may be both are left out, and what closes it: with no bracket after it, a name is a word again. */
   const opens = (c: string, name = "") => {
     if (mute) return;
     open.push(CLOSES[c]!);
-    if (spare && open.length > NESTED_MOST) say(name), blank();
+    if (spare && open.length > NESTED_MOST) blank();
     else say(name + c);
   };
   /** The last letter said: reading it off `out` would lay all of it out again each time. */
@@ -238,12 +238,13 @@ export function cssInert(css: string, keep: (address: string) => string | null =
     } else if (c === "@") {
       const { name, end } = nameAt(s, i + 1);
       // No browser knows the rule this becomes: it is passed over to its end, with all it says.
-      say(/^import$/i.test(name) || (spare && /^counter-style$/i.test(name)) ? `@x-${name.toLowerCase()}` : s.slice(i, end));
+      say(/^import$/i.test(name) || (spare && /^(?:counter-style|function)$/i.test(name)) ? `@x-${name.toLowerCase()}` : s.slice(i, end));
       i = end;
     } else if (c === "\\" || inName(s.charCodeAt(i))) {
       const { name, end } = nameAt(s, i);
       if (!name) {
-        say(c);
+        // The last letter of all stands for one that is not known: what is closed after it is not escaped by it.
+        say(spare && i + 1 === s.length ? "\\fffd " : c);
         i++;
         continue;
       }
@@ -300,5 +301,7 @@ export function cssInert(css: string, keep: (address: string) => string | null =
       i++;
     }
   }
+  // Whoever reads this in parts, put in another order, finds each part whole.
+  if (spare) for (mute = 0; open.length; open.pop()) if (open.length <= NESTED_MOST) say(open.at(-1)!);
   return out;
 }
