@@ -1305,7 +1305,7 @@ impl RunHook for Shared {
             self.note_run_mode(harness, own.as_ref(), false, None);
             guard_http_servers(&mut extras);
             isolate(harness, vm_env, &mut extras);
-            crate::tools::mark_error_percents_escaped(&mut extras.tool_servers, harness, &extras.env);
+            crate::tools::mark_error_percents_escaped(&mut extras, harness);
             self.grant_host_access(harness, own.as_ref(), &mut extras);
             self.vouch_for_worktree(harness, own.as_ref(), &mut extras);
             return Ok(extras);
@@ -1456,7 +1456,7 @@ impl RunHook for Shared {
         guard_http_servers(&mut extras);
         isolate(harness, vm_env, &mut extras);
         // Last, once the run's variables say which Antigravity it starts.
-        crate::tools::mark_error_percents_escaped(&mut extras.tool_servers, harness, &extras.env);
+        crate::tools::mark_error_percents_escaped(&mut extras, harness);
         self.grant_host_access(harness, own.as_ref(), &mut extras);
         self.vouch_for_worktree(harness, own.as_ref(), &mut extras);
         Ok(extras)
@@ -3838,8 +3838,10 @@ mod tests {
 
     /// Antigravity's `agy_acp_server` reads a tool's error as a format
     /// string: each relay of the node's own in its run is marked for it
-    /// (`pill`, `pill_cua`, a hub MCP server), never the run itself, whose
-    /// `pill-tool` reads errors as they are, nor any other harness's relay.
+    /// (`pill`, `pill_cua`, a hub MCP server), and the bridge to a server at
+    /// an address, never the run itself, whose `pill-tool` reads errors as
+    /// they are, nor any other harness's relay. A server that is none of
+    /// these is started through the node, as it was given.
     #[test]
     fn an_antigravity_runs_relays_alone_are_marked_for_its_reading_of_errors() {
         use crate::tools::HARNESS_VAR;
@@ -3857,13 +3859,45 @@ mod tests {
                 assert_eq!(server.env.get(HARNESS_VAR).map(String::as_str), marked.then_some("antigravity"), "{harness}: {name}");
             }
         }
-        // Computer use is not offered on every machine, and a server that is
-        // no relay of the node's stays as its settings have it.
-        let own = ToolServer { name: "own".into(), command: "/usr/bin/own".into(), ..Default::default() };
-        let mut servers = vec![shared.tools.server_for(&shared.store, &row.thread).unwrap(), shared.tools.cua_server_for(&shared.store, &row.thread).unwrap(), shared.tools.mcp_server_for(&shared.store, &row.thread, &hub_server).unwrap(), own];
-        crate::tools::mark_error_percents_escaped(&mut servers, "antigravity", &Default::default());
-        let marked: Vec<bool> = servers.iter().map(|server| server.env.contains_key(HARNESS_VAR)).collect();
-        assert_eq!(marked, [true, true, true, false]);
+        // Computer use is not offered on every machine.
+        let own = ToolServer { name: "own".into(), command: "/usr/bin/own".into(), args: vec!["--stdio".into()], env: [("TOKEN".to_owned(), "t".to_owned())].into(), ..Default::default() };
+        let bridged = ToolServer { name: "bridged".into(), command: "/opt/pill-node".into(), args: vec![crate::mcp_http::ARG.into()], env: [(crate::mcp_http::URL_VAR.to_owned(), "https://x.example/mcp".to_owned())].into(), ..Default::default() };
+        let at_url = ToolServer { name: "at-url".into(), url: Some("https://x.example/mcp".into()), ..Default::default() };
+        let servers = vec![shared.tools.server_for(&shared.store, &row.thread).unwrap(), shared.tools.cua_server_for(&shared.store, &row.thread).unwrap(), shared.tools.mcp_server_for(&shared.store, &row.thread, &hub_server).unwrap(), bridged, own.clone(), at_url.clone()];
+        let mut run = RunExtras { tool_servers: servers.clone(), ..Default::default() };
+        crate::tools::mark_error_percents_escaped(&mut run, "antigravity");
+        let marked: Vec<bool> = run.tool_servers.iter().map(|server| server.env.contains_key(HARNESS_VAR)).collect();
+        assert_eq!(marked, [true, true, true, true, false, false]);
+        for (now, was) in run.tool_servers.iter().zip(&servers).take(4) {
+            assert_eq!((&now.command, &now.args), (&was.command, &was.args), "{}: started as it was", was.name);
+        }
+        let node = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let through = ToolServer { command: node, args: [crate::mcp_escaped::ARG, "/usr/bin/own", "--stdio"].map(str::to_owned).into(), ..own };
+        assert_eq!(run.tool_servers[4..], [through, at_url]);
+
+        // Google's CLI, and every other harness, reads an error as it is.
+        let gateway = [(zeron_harness::acp::ANTIGRAVITY_GATEWAY_WIRE.to_owned(), "genai".to_owned())].into();
+        for (harness, env) in [("antigravity", gateway), ("claude-code", BTreeMap::new()), ("codex", BTreeMap::new())] {
+            let mut run = RunExtras { env: env.clone(), tool_servers: servers.clone(), ..Default::default() };
+            crate::tools::mark_error_percents_escaped(&mut run, harness);
+            assert_eq!((run.tool_servers, run.env), (servers.clone(), env), "{harness}");
+        }
+    }
+
+    /// A VM's run has no relay to mark: its egress proxy is told instead,
+    /// for Antigravity on `agy_acp_server` alone.
+    #[test]
+    fn a_vm_runs_egress_proxy_is_told_of_antigravitys_reading_of_errors() {
+        use crate::vm::egress::{MCP_AT_VAR, MCP_HARNESS_VAR};
+        let vm = [(MCP_AT_VAR.to_owned(), "127.0.0.1:9".to_owned())];
+        let gateway = [(zeron_harness::acp::ANTIGRAVITY_GATEWAY_WIRE.to_owned(), "genai".to_owned())];
+        let on_cli: BTreeMap<String, String> = vm.iter().chain(&gateway).cloned().collect();
+        for (harness, env, told) in [("antigravity", vm.clone().into(), Some("antigravity")), ("agy", vm.clone().into(), Some("antigravity")), ("antigravity", on_cli, None), ("codex", vm.clone().into(), None), ("claude-code", vm.into(), None), ("antigravity", BTreeMap::new(), None)] {
+            let mut run = RunExtras { env, ..Default::default() };
+            crate::tools::mark_error_percents_escaped(&mut run, harness);
+            assert_eq!(run.env.get(MCP_HARNESS_VAR).map(String::as_str), told, "{harness}: {:?}", run.env);
+            assert!(!run.env.contains_key(crate::tools::HARNESS_VAR), "{harness}: `pill-tool`'s own");
+        }
     }
 
     /// Spec #35512 M3: a VM run's MCP servers variable leaves out the hub's

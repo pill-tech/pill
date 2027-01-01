@@ -51,8 +51,8 @@ fn read_request(socket: &mut TcpStream) -> Option<Seen> {
 }
 
 /// A stand-in Streamable HTTP MCP server: `initialize` starts a session,
-/// `tools/call` answers with an event stream written in pieces, the rest
-/// with JSON. A message without the session is refused.
+/// `tools/call` answers with an event stream written in pieces (or, called
+/// `fail`, with an error that holds a `%`), the rest with JSON. A message without the session is refused.
 fn serve() -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -80,6 +80,8 @@ fn serve() -> (String, Arc<Mutex<Vec<Seen>>>) {
                     "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned()
                 } else if method == "notifications/initialized" {
                     "HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned()
+                } else if method == "tools/call" && request.message["params"]["name"] == "fail" {
+                    json_reply("", &json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "70% Core"}], "isError": true}}))
                 } else if method == "tools/call" {
                     let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n: open\r\n\r\n");
                     let pieces = [
@@ -114,9 +116,17 @@ struct Bridge {
 
 impl Bridge {
     fn start(url: &str) -> Bridge {
+        Bridge::start_for(url, None)
+    }
+
+    /// Started for `harness`'s reading of a tool's error.
+    fn start_for(url: &str, harness: Option<&str>) -> Bridge {
         // As a run starts it: the address in its environment, never its
         // arguments (it may hold a key).
-        let mut child = node().arg("mcp-http").env("PILL_MCP_HTTP_URL", url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut command = node();
+        command.arg("mcp-http").env("PILL_MCP_HTTP_URL", url).env_remove("PILL_TOOLS_HARNESS");
+        command.envs(harness.map(|harness| ("PILL_TOOLS_HARNESS", harness)));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::channel();
@@ -202,6 +212,22 @@ fn the_nodes_mcp_http_bridge_round_trips_json_rpc_over_stdio() {
     assert_eq!(methods, ["POST initialize", "POST notifications/initialized", "POST tools/list", "POST tools/call", "DELETE "]);
     assert_eq!(seen[0].session, None);
     assert!(seen[1..].iter().all(|seen| seen.session.as_deref() == Some("s-42")), "{seen:?}");
+}
+
+/// A failed call's `%` is doubled for the harness that reads the error as a
+/// format string, and for no other.
+#[test]
+fn the_bridge_escapes_a_failed_calls_percents_for_antigravity_alone() {
+    let (url, _) = serve();
+    for (harness, said) in [(Some("antigravity"), "70%% Core"), (Some("codex"), "70% Core"), (None, "70% Core")] {
+        let mut bridge = Bridge::start_for(&url, harness);
+        bridge.say(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}));
+        assert_eq!(bridge.next()["id"], 0);
+        bridge.say(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "fail"}}));
+        assert_eq!(bridge.next(), json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": said}], "isError": true}}), "{harness:?}");
+        let (status, rest) = bridge.end();
+        assert!(status.success() && rest.is_empty(), "{harness:?}: {status:?} {rest:?}");
+    }
 }
 
 /// An address that is missing or not `http(s)://` is refused at once,

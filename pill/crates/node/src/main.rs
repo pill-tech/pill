@@ -226,6 +226,9 @@ fn main() -> anyhow::Result<()> {
             let args: Vec<String> = std::env::args().skip(2).collect();
             std::process::exit(pill_node::mcp_http::main(&args));
         }
+        // What a run on Antigravity's `agy_acp_server` starts a project's
+        // own MCP server through: its errors escaped, all else its own.
+        Some(pill_node::mcp_escaped::ARG) => std::process::exit(pill_node::mcp_escaped::main(std::env::args_os().skip(2).collect())),
         Some("--noop-browser") => return Ok(()),
         // What computer use asks a fresh process of its own: how the OS
         // permissions stand now (macOS reads a process's Screen Recording

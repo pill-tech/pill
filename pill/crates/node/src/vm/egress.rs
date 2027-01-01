@@ -1375,6 +1375,11 @@ pub const MCP_SERVERS_VAR: &str = "PILL_NODE_MCP_SERVERS";
 /// guest has no key of the thread's and no program for them: a call is the
 /// node's to take or refuse as the thread's, as from any of its harnesses.
 pub const MCP_PILL_VAR: &str = "PILL_NODE_MCP_PILL";
+/// Which harness's reading of a tool's error the run's calls are answered
+/// for, as [`crate::tools::HARNESS_VAR`] says it of a relay on the machine
+/// (a guest starts none): said to the node with each call
+/// ([`crate::tools::http::HARNESS_HEADER`]). Unset for most.
+pub const MCP_HARNESS_VAR: &str = "PILL_NODE_MCP_HARNESS";
 /// What the guest is given: the base its servers are under (`.../mcp`).
 pub const GUEST_MCP_URL_VAR: &str = "PILL_MCP_URL";
 /// And this run's placeholder, its bearer there.
@@ -1401,6 +1406,8 @@ pub struct McpRoute {
     /// Whether the thread's own Pill tools are among them.
     pill: bool,
     servers: Vec<(pill_proto::McpServerId, String)>,
+    /// What [`MCP_HARNESS_VAR`] said, for the node alone.
+    harness: Option<HeaderValue>,
 }
 
 impl McpRoute {
@@ -1469,9 +1476,10 @@ pub fn mcp_plan(vars: &BTreeMap<String, String>, endpoint: &str) -> Option<(McpR
     if servers.is_empty() && !pill {
         return None;
     }
+    let harness = vars.get(MCP_HARNESS_VAR).filter(|harness| !harness.is_empty()).and_then(|harness| HeaderValue::from_str(harness).ok());
     let placeholder = format!("pill-vm-mcp-{}", uuid::Uuid::new_v4().simple());
     let guest = BTreeMap::from([(GUEST_MCP_URL_VAR.to_owned(), format!("{}/mcp", endpoint.trim_end_matches('/'))), (GUEST_MCP_TOKEN_VAR.to_owned(), placeholder.clone())]);
-    Some((McpRoute { at: at.to_string(), key, placeholder, pill, servers }, guest))
+    Some((McpRoute { at: at.to_string(), key, placeholder, pill, servers, harness }, guest))
 }
 
 /// The names the guest is given the servers of [`mcp_plan`] by.
@@ -1877,6 +1885,9 @@ impl Proxy {
             }
         }
         headers.insert(hyper::header::AUTHORIZATION, route.key.clone());
+        if let Some(harness) = &route.harness {
+            headers.insert(crate::tools::http::HARNESS_HEADER, harness.clone());
+        }
         let target = format!("http://{}{node_path}", route.at);
         let mut upstream = match self.configured.request(parts.method.clone(), target).headers(headers).body(body).send().await {
             Ok(response) => response,
@@ -2947,6 +2958,21 @@ mod tests {
             last = Some(path);
         }
         assert_eq!(last.as_deref(), Some("/mcp"), "Pill's own, and nothing else of the node's");
+        // Which harness its errors are written for is the run's to say, with
+        // every call, never the guest's.
+        for (said, sent) in [(Some("antigravity"), vec!["antigravity"]), (Some(""), vec![]), (None, vec![])] {
+            let mut given = vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "thread-tools-key"), (MCP_PILL_VAR, "1")]);
+            given.extend(said.map(|harness| (MCP_HARNESS_VAR.to_owned(), harness.to_owned())));
+            let (route, guest) = mcp_plan(&given, GUEST_ENDPOINT).expect("a route");
+            assert!(!guest.contains_key(MCP_HARNESS_VAR), "the node's alone");
+            let bearer = format!("Bearer {}", guest[GUEST_MCP_TOKEN_VAR]);
+            let proxy = Proxy::new(Vec::new()).unwrap().with_mcp(Some(route));
+            let asked = request("POST", "/mcp/pill", &[("authorization", &bearer), (crate::tools::http::HARNESS_HEADER, "the-guests")]);
+            assert_eq!(status_of(proxy.handle(asked).await), StatusCode::OK);
+            let (_, headers) = seen.recv().await.unwrap();
+            let named: Vec<&str> = headers.iter().filter(|(name, _)| name == crate::tools::http::HARNESS_HEADER).map(|(_, value)| value.as_str()).collect();
+            assert_eq!(named, sent, "{said:?}");
+        }
         // A run given none has no such route at all.
         assert!(mcp_plan(&vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "k")]), GUEST_ENDPOINT).is_none());
     }

@@ -617,8 +617,9 @@ fn is_inner_runtime(process: &Started) -> bool {
 
 /// The subcommands of the node's own executable that serve tools over stdio:
 /// the relay (`pill`, computer use and the hub's MCP servers), the engine's
-/// bridge, and the one to a server at an address.
-const NODE_TOOL_SERVERS: &[&str] = &["tools", "mcp", crate::mcp_http::ARG];
+/// bridge, the one to a server at an address, and the one a server of the
+/// member's is started through (which only starts it: [`is_launcher`]).
+const NODE_TOOL_SERVERS: &[&str] = &["tools", "mcp", crate::mcp_http::ARG, crate::mcp_escaped::ARG];
 
 /// Programs that only start another: a tool server given as one of these is
 /// what it starts. (`env` and the like become the other program instead.)
@@ -712,7 +713,8 @@ fn program_name(program: &str) -> String {
 
 /// Whether a process only starts another: one of [`LAUNCHERS`], itself or
 /// run by its language's interpreter (`node /usr/bin/npx ...`), or another
-/// program used as one (`go run`, `op run -- ...`, `bun run <name>`).
+/// program used as one (`go run`, `op run -- ...`, `bun run <name>`, the
+/// node's own `mcp-escaped`).
 fn is_launcher(process: &Started) -> bool {
     let launches = |program: &str| {
         let name = program_name(program);
@@ -721,6 +723,9 @@ fn is_launcher(process: &Started) -> bool {
     let Some((first, args)) = process.words.split_first() else { return false };
     // npm calls itself `npm exec <package>`, all in its first word.
     if launches(first) || first.split_whitespace().next().is_some_and(launches) {
+        return true;
+    }
+    if args.first().is_some_and(|word| word == crate::mcp_escaped::ARG) {
         return true;
     }
     let name = program_name(first);
@@ -1616,6 +1621,7 @@ mod tests {
             ("node --no-warnings /x/npx-cli.js docs-mcp", "node /cache/docs-mcp"),
             ("python3 -u -m pipx run tracker-mcp", "/cache/bin/python /cache/bin/tracker-mcp"),
             ("bun run start", "node server.js"),
+            ("/opt/pill-node mcp-escaped notes-mcp --stdio", "notes-mcp --stdio"),
         ] {
             for under in [10, 11] {
                 for of_server in [true, false] {

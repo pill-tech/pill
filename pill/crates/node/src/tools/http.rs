@@ -22,6 +22,10 @@
 //!   place of a socket ([`Session`]): every call is gated, waited for, sent
 //!   again, cancelled (`notifications/cancelled`) and answered exactly as a
 //!   relay's is, and a session's list is the relay's list.
+//! - A session opened with [`HARNESS_HEADER`] naming the harness that reads a
+//!   failed call's text as a format string has it escaped
+//!   ([`super::escape_error_percents`]), as a relay marked for it does. Only
+//!   an Isolated VM's egress proxy sends it ([`crate::vm::egress`]).
 //! - A `POST` with requests is answered as a server-sent event stream where
 //!   the harness takes one (`Accept: text/event-stream`), with a comment
 //!   every [`KEEPALIVE`] so no idle timer of the harness's own cuts a long
@@ -92,6 +96,9 @@ pub const CUA_PATH: &str = "/mcp/cua";
 /// Where a harness reaches one of the hub's MCP servers its thread's turn
 /// was given: this, then the server's id (`/mcp/hub/<id>`).
 pub const HUB_MCP_PREFIX: &str = "/mcp/hub/";
+/// Which harness's reading of a tool's error a session is opened for, as
+/// [`super::HARNESS_VAR`] says it of a relay. No secret.
+pub const HARNESS_HEADER: &str = "x-pill-tools-harness";
 /// The header that names a session.
 pub const SESSION_HEADER: &str = "mcp-session-id";
 /// The largest request body taken.
@@ -427,11 +434,14 @@ pub struct Session {
     /// Its harness has opened a stream of notices: it is gone once it holds
     /// nothing open for [`STREAM_GONE`].
     streamed: std::sync::atomic::AtomicBool,
+    /// Whether a failed call's text is escaped ([`HARNESS_HEADER`]).
+    escapes: bool,
 }
 
 impl Session {
-    /// Starts `server` for `thread`, which showed `key`, over a new pipe.
-    pub fn start(backend: &dyn Backend, thread: ThreadId, key: &str, server: Server) -> Arc<Session> {
+    /// Starts `server` for `thread`, which showed `key`, over a new pipe; its
+    /// errors escaped where it `escapes` ([`HARNESS_HEADER`]).
+    pub fn start(backend: &dyn Backend, thread: ThreadId, key: &str, server: Server, escapes: bool) -> Arc<Session> {
         let (ours, theirs) = tokio::io::duplex(PIPE);
         let (their_read, their_write) = tokio::io::split(theirs);
         let (our_read, our_write) = tokio::io::split(ours);
@@ -451,6 +461,7 @@ impl Session {
             opened: Instant::now(),
             over: std::sync::atomic::AtomicBool::new(false),
             streamed: std::sync::atomic::AtomicBool::new(false),
+            escapes,
         });
         let serving = backend.serve(thread.clone(), key, server, BufReader::new(their_read), their_write);
         tokio::spawn(async move {
@@ -525,12 +536,15 @@ impl Session {
     /// it (none waits: it is dropped), progress to the stream of the request
     /// that asked for it under its token ([`Session::follow`]), anything
     /// else (and progress no such stream follows) to the event stream.
-    fn route(&self, message: Value) {
+    fn route(&self, mut message: Value) {
         let answers = message.get("method").is_none() && (message.get("result").is_some() || message.get("error").is_some());
         if answers {
             if let Some(id) = message.get("id").filter(|id| !id.is_null())
                 && let Some((_, waiter)) = self.waiting_locked().remove(&id.to_string())
             {
+                if self.escapes {
+                    super::escape_error_percents(&mut message);
+                }
                 let _ = waiter.send(Some(message));
             }
             return;
@@ -1023,6 +1037,7 @@ pub async fn answer<B: Backend>(backend: &B, request: Request<Incoming>) -> Resp
 
 async fn post<B: Backend>(backend: &B, thread: ThreadId, key: &str, server: Server, named: Option<String>, request: Request<Incoming>) -> Response<Body> {
     let events = takes_events(&request);
+    let escapes = request.headers().get(HARNESS_HEADER).is_some_and(|harness| harness.as_bytes() == super::ESCAPES_ERROR_PERCENTS.as_bytes());
     let body = match read_body(request.into_body()).await {
         Ok(body) => body,
         Err(refused) => return *refused,
@@ -1045,7 +1060,7 @@ async fn post<B: Backend>(backend: &B, thread: ThreadId, key: &str, server: Serv
             Some(session) => (session, None),
             None => return refuse(StatusCode::NOT_FOUND, "no such session: initialize again"),
         },
-        None if initializes => match backend.sessions().admit(&thread, &server, || Session::start(backend, thread.clone(), key, server.clone())) {
+        None if initializes => match backend.sessions().admit(&thread, &server, || Session::start(backend, thread.clone(), key, server.clone(), escapes)) {
             Ok((id, session)) => (session, Some(id)),
             Err((status, why)) => return refuse(status, why),
         },
@@ -1209,7 +1224,8 @@ mod tests {
     use super::*;
 
     /// A stand-in for the node: one key, one thread, and a server that
-    /// answers `initialize`, `tools/list` and `tools/call` (an echo), holds
+    /// answers `initialize`, `tools/list` and `tools/call` (an echo, or an
+    /// error with a `%` when called `fail`), holds
     /// `slow` until told, says `list_changed` when called `change`, and
     /// holds `beats` until told while it says `notifications/progress`
     /// under the call's own progress token every 10 ms.
@@ -1340,6 +1356,7 @@ mod tests {
                                     });
                                     continue;
                                 }
+                                Some("tools/call") if message["params"]["name"] == "fail" => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": "70% Core" }], "isError": true } }),
                                 Some("tools/call") => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": message["params"]["arguments"]["word"] }] } }),
                                 _ if id.is_null() => continue,
                                 _ => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601 } }),
@@ -1476,6 +1493,33 @@ mod tests {
         assert!(fake.sessions.is_empty());
         let gone = post(&client, &url, Some(KEY), Some(&session), json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list" })).send().await.unwrap();
         assert_eq!(gone.status(), 404);
+    }
+
+    /// A session opened for the harness that reads a failed call's text as a
+    /// format string has it escaped, as JSON and as an event stream; what a
+    /// call that did not fail says, and any other session's errors, go out as
+    /// they are. What a session is opened for is what it stays.
+    #[tokio::test]
+    async fn a_failed_calls_percents_are_escaped_for_a_session_opened_for_antigravity_alone() {
+        let fake = Fake::new();
+        let url = format!("{}{PILL_PATH}", listening(fake.clone()).await);
+        let client = client();
+        for (harness, failed) in [(Some("antigravity"), "70%% Core"), (Some("codex"), "70% Core"), (None, "70% Core")] {
+            let mut opening = post(&client, &url, Some(KEY), None, json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize" }));
+            if let Some(harness) = harness {
+                opening = opening.header(HARNESS_HEADER, harness);
+            }
+            let opened = opening.send().await.unwrap();
+            let session = opened.headers().get(SESSION_HEADER).expect("a session id").to_str().unwrap().to_owned();
+            for (call, said) in [(json!({ "name": "fail" }), failed), (json!({ "name": "say_back", "arguments": { "word": "5% isError" } }), "5% isError")] {
+                let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call });
+                let streamed = post(&client, &url, Some(KEY), Some(&session), body.clone()).send().await.unwrap().text().await.unwrap();
+                assert_eq!(events(&streamed)[0]["result"]["content"][0]["text"], said, "{harness:?}, as events");
+            }
+            let batch = client.post(&url).bearer_auth(KEY).header(SESSION_HEADER, &session).header("accept", "application/json");
+            let batch: Value = batch.body(json!([{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "fail" } }]).to_string()).send().await.unwrap().json_text().await;
+            assert_eq!(batch[0]["result"]["content"][0]["text"], failed, "{harness:?}, as JSON");
+        }
     }
 
     #[tokio::test]
@@ -1753,7 +1797,7 @@ mod tests {
     #[tokio::test]
     async fn a_request_sent_as_its_session_ends_is_refused_not_left_waiting() {
         let fake = Fake::new();
-        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill);
+        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill, false);
         session.end(); // DELETE / reap / eviction, just after a POST's get()
         if let Ok((asked, _)) = session.send(&[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })], false).await {
             let Asked { id, answered, .. } = asked.into_iter().next().unwrap();
@@ -1768,7 +1812,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_asked_of_an_ended_session_is_refused() {
         let fake = Fake::new();
-        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill);
+        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill, false);
         assert!(session.listen().is_some(), "a live session takes a stream");
         session.end();
         assert!(session.listen().is_none(), "an ended one never does");
@@ -2037,7 +2081,7 @@ mod tests {
     #[tokio::test]
     async fn an_id_used_again_after_its_answer_keeps_its_waiter_when_the_first_response_goes() {
         let fake = Fake::new();
-        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill);
+        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill, false);
         let (first, _) = session.send(&[json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" })], false).await.unwrap();
         let first_open = Open::new(session.clone(), Asked::waiting(&first));
         let Asked { id, answered, .. } = first.into_iter().next().unwrap();
@@ -2331,7 +2375,7 @@ mod tests {
             }
         }
         let backend = Arc::new(Ends(Sessions::default()));
-        let session = Session::start(backend.as_ref(), backend.thread_of("").unwrap(), "", Server::Pill);
+        let session = Session::start(backend.as_ref(), backend.thread_of("").unwrap(), "", Server::Pill, false);
         let (asked, _) = session.send(&[json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })], false).await.unwrap();
         let Asked { id, answered, .. } = asked.into_iter().next().unwrap();
         let said = tokio::time::timeout(Duration::from_secs(5), next_answer(id, answered)).await.unwrap().expect("an answer, not a cancel");

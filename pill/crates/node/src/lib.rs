@@ -38,6 +38,8 @@
 //! - `gateway_proxy`: a paired node's loopback proxy to a hub gateway
 //!   reached over plain `http://` at a non-loopback address.
 //! - `mcp_http`: `pill-node mcp-http` (the address in `PILL_MCP_HTTP_URL`), stdio to an MCP server over HTTP.
+//! - `mcp_escaped`: `pill-node mcp-escaped <command>`, a stdio MCP server
+//!   started for a harness that reads its errors as a format string.
 //! - `connections`: a connection's CLI, MCP server or reader, checked on
 //!   this machine for the hub.
 //! - `integrations`: an integration this machine keeps, run for a thread
@@ -100,6 +102,7 @@ pub mod jobs;
 pub mod lazy_tools;
 pub mod lifeline;
 pub mod link;
+pub mod mcp_escaped;
 pub mod mcp_host;
 pub mod mcp_http;
 pub mod mcp_proxy;

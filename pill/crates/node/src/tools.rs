@@ -124,14 +124,15 @@ const SERVER_VAR: &str = "PILL_TOOLS_SERVER";
 /// Which harness's reading of a tool's error a relay's lines are written
 /// for: [`ESCAPES_ERROR_PERCENTS`], or unset. No secret. On a relay's own
 /// environment alone ([`mark_error_percents_escaped`]), never on the run's:
-/// `pill-tool`, run from the agent's shell, reads an error as it is.
+/// `pill-tool`, run from the agent's shell, reads an error as it is. The
+/// bridge to a server at an address reads it too ([`crate::mcp_http`]).
 pub const HARNESS_VAR: &str = "PILL_TOOLS_HARNESS";
 /// The one harness that reads a tool's error through a format string
-/// ([`escaped_error_percents`]).
-const ESCAPES_ERROR_PERCENTS: &str = "antigravity";
+/// ([`escape_error_percents`]).
+pub const ESCAPES_ERROR_PERCENTS: &str = "antigravity";
 /// What a session holds of its lines until [`escaping_error_percents`]
 /// passes them on; a longer line goes through in pieces, whole.
-const ESCAPING_PIPE: usize = 64 * 1024;
+pub(crate) const ESCAPING_PIPE: usize = 64 * 1024;
 /// How long the hub has to answer a call when the settings do not say.
 const DEFAULT_WAIT_MS: u64 = 30_000;
 /// How long Memory's `recall_ask` is waited for: only a safety net for an
@@ -289,17 +290,43 @@ pub fn expose_for_run(env: &mut std::collections::BTreeMap<String, String>, thre
     }
 }
 
-/// Marks the node's own relays among `servers` ([`HARNESS_VAR`]) where a run
-/// of `harness` with `run_env` reads a tool's error through a format string
-/// ([`escaped_error_percents`]): Antigravity on `agy_acp_server`. Never on
+/// Has every tool server of a run of `harness` (`extras`, its variables all
+/// in) write its errors for a harness that reads them through a format string
+/// ([`escape_error_percents`]): Antigravity on `agy_acp_server`. Never on
 /// google's CLI, which runs its gateway turns and reads an error as it is
 /// (probed on 1.6.4 and 1.6.7: `%%` stays `%%`), nor any other harness.
-pub fn mark_error_percents_escaped(servers: &mut [ToolServer], harness: &str, run_env: &std::collections::BTreeMap<String, String>) {
-    if pill_proto::api::harness_id(harness) != ESCAPES_ERROR_PERCENTS || zeron_harness::acp::antigravity_runs_on_cli(run_env) {
+///
+/// - The node's own relays, and its bridge to a server at an address
+///   ([`crate::mcp_http`]), are told by [`HARNESS_VAR`].
+/// - Any other command (a project's server, which the harness would start
+///   directly) is started through [`crate::mcp_escaped`].
+/// - A run in an Isolated VM starts none of them: its egress proxy, which
+///   passes its calls on to the node over HTTP, is told
+///   ([`crate::vm::egress::MCP_HARNESS_VAR`]).
+///
+/// Every `agy_acp_server` is taken to read an error as the pinned 1.5.2 does.
+/// The one that runs may be another: an `ANTIGRAVITY_ACP_EXECUTABLE`, or a
+/// newer one on `PATH`, which wins over the pin. Nothing tells from outside
+/// whether a build reads errors so, and no release is known to have stopped;
+/// one that did would show its model `%%` for each `%` of an error. So an
+/// upgrade of the pin is to be probed with a failing call whose error holds a
+/// `%`, and this escaping dropped, or kept to older versions, with the first
+/// release that reads it as it is.
+pub fn mark_error_percents_escaped(extras: &mut crate::engine::RunExtras, harness: &str) {
+    if pill_proto::api::harness_id(harness) != ESCAPES_ERROR_PERCENTS || zeron_harness::acp::antigravity_runs_on_cli(&extras.env) {
         return;
     }
-    for relay in servers.iter_mut().filter(|server| server.env.contains_key(ADDRESS_VAR) && server.env.contains_key(KEY_VAR)) {
-        relay.env.insert(HARNESS_VAR.to_owned(), ESCAPES_ERROR_PERCENTS.to_owned());
+    if extras.env.contains_key(crate::vm::egress::MCP_AT_VAR) {
+        extras.env.insert(crate::vm::egress::MCP_HARNESS_VAR.to_owned(), ESCAPES_ERROR_PERCENTS.to_owned());
+    }
+    let own = std::env::current_exe().ok().map(|exe| exe.to_string_lossy().into_owned());
+    for server in extras.tool_servers.iter_mut().filter(|server| server.url.is_none()) {
+        let relay = server.env.contains_key(ADDRESS_VAR) && server.env.contains_key(KEY_VAR);
+        if relay || server.env.contains_key(crate::mcp_http::URL_VAR) {
+            server.env.insert(HARNESS_VAR.to_owned(), ESCAPES_ERROR_PERCENTS.to_owned());
+        } else if let Some(own) = &own {
+            crate::mcp_escaped::wrap(server, own);
+        }
     }
 }
 
@@ -1096,7 +1123,7 @@ where
 
 /// Passes a session's lines on, each as [`escaped_error_percents`] has it,
 /// until the session drops its end.
-async fn escaping_error_percents<R, W>(from: R, mut to: W) -> std::io::Result<()>
+pub(crate) async fn escaping_error_percents<R, W>(from: R, mut to: W) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -1114,14 +1141,9 @@ where
     }
 }
 
-/// `line` with each `%` doubled in the text of every failed tool call it
-/// answers (`isError: true`), or `None` where it goes out as it is.
-///
-/// Antigravity's `agy_acp_server` (1.5.2, its `localharness_external`) gives
-/// that text to Go's `fmt` as the format: `70% Core` reaches the model as
-/// `70%!C(MISSING)ore`, and `%%` as `%`. An error may carry a whole page (a
-/// `wiki_conflict`'s), which the model then writes back.
-fn escaped_error_percents(line: &str) -> Option<Vec<u8>> {
+/// `line` with the errors of every answer in it as [`escape_error_percents`]
+/// has them, or `None` where it goes out as it is.
+pub(crate) fn escaped_error_percents(line: &str) -> Option<Vec<u8>> {
     if !line.contains('%') || !line.contains("isError") {
         return None;
     }
@@ -1132,18 +1154,31 @@ fn escaped_error_percents(line: &str) -> Option<Vec<u8>> {
     };
     let mut escaped = false;
     for answer in answers {
-        let Some(result) = answer.get_mut("result").filter(|result| result.get("isError") == Some(&Value::Bool(true))) else { continue };
-        let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { continue };
-        for block in content.iter_mut().filter(|block| block.get("type").and_then(Value::as_str) == Some("text")) {
-            if let Some(Value::String(text)) = block.get_mut("text")
-                && text.contains('%')
-            {
-                *text = text.replace('%', "%%");
-                escaped = true;
-            }
-        }
+        escaped |= escape_error_percents(answer);
     }
     escaped.then(|| pill_proto::json_line::line(&message).ok()).flatten()
+}
+
+/// Doubles each `%` in the text of a failed tool call (`isError: true`), if
+/// `answer` is one's; whether there was any.
+///
+/// Antigravity's `agy_acp_server` (1.5.2, its `localharness_external`) gives
+/// that text to Go's `fmt` as the format: `70% Core` reaches the model as
+/// `70%!C(MISSING)ore`, and `%%` as `%`. An error may carry a whole page (a
+/// `wiki_conflict`'s), which the model then writes back.
+pub(crate) fn escape_error_percents(answer: &mut Value) -> bool {
+    let Some(result) = answer.get_mut("result").filter(|result| result.get("isError") == Some(&Value::Bool(true))) else { return false };
+    let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { return false };
+    let mut escaped = false;
+    for block in content.iter_mut().filter(|block| block.get("type").and_then(Value::as_str) == Some("text")) {
+        if let Some(Value::String(text)) = block.get_mut("text")
+            && text.contains('%')
+        {
+            *text = text.replace('%', "%%");
+            escaped = true;
+        }
+    }
+    escaped
 }
 
 /// The hub's tools for `thread`'s harness, a JSON-RPC message a line each

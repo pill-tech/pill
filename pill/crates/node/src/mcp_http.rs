@@ -38,6 +38,10 @@
 //! redirect to another origin. Nothing the bridge says on stderr or to the
 //! harness carries the address, which may hold a key.
 //!
+//! Told by [`crate::tools::HARNESS_VAR`] that its harness reads a failed
+//! call's text as a format string, it escapes that text, as a relay does
+//! (`crate::tools::escape_error_percents`).
+//!
 //! Not carried: the server's own stream (`GET`), resuming a broken stream,
 //! headers of the member's (a key goes in the address), and servers of the
 //! older HTTP+SSE transport.
@@ -133,7 +137,17 @@ pub fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let result = runtime.block_on(bridge(url, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()));
+    let escapes = std::env::var(crate::tools::HARNESS_VAR).is_ok_and(|harness| harness == crate::tools::ESCAPES_ERROR_PERCENTS);
+    let result = runtime.block_on(async {
+        let input = tokio::io::BufReader::new(tokio::io::stdin());
+        if !escapes {
+            return bridge(url, input, tokio::io::stdout()).await;
+        }
+        let (lines, session) = tokio::io::duplex(crate::tools::ESCAPING_PIPE);
+        let (bridged, sent) = tokio::join!(bridge(url, input, session), crate::tools::escaping_error_percents(lines, tokio::io::stdout()));
+        bridged?;
+        Ok(sent?)
+    });
     runtime.shutdown_timeout(Duration::from_millis(200));
     match result {
         Ok(()) => 0,
