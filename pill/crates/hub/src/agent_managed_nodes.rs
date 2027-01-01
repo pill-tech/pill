@@ -3010,7 +3010,8 @@ mod tests {
             let out = child.wait_with_output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         };
-        let alive = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.split_whitespace().nth(2) != Some("Z"));
+        // No pid is no process: `/proc//stat` is the whole system's.
+        let alive = |pid: &str| !pid.is_empty() && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.split_whitespace().nth(2) != Some("Z"));
         let args_of = |pid: &str| std::fs::read(format!("/proc/{pid}/cmdline")).map(|raw| String::from_utf8_lossy(&raw).replace('\0', " ")).unwrap_or_default();
         let until = |what: &str, ok: &dyn Fn() -> bool| {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -3042,7 +3043,9 @@ mod tests {
         // Started again twice: the first is ended, never both kept.
         run(RESTART, &["ws://127.0.0.1:31000"], "");
         until("the one before ended", &|| !alive(&restarted));
-        until("started once more", &|| read_pid() != restarted && alive(&read_pid()));
+        // By its name, not only alive: it keeps its pid just before it
+        // becomes `pill-node`, and a tidy-up ends nothing else.
+        until("started once more", &|| read_pid() != restarted && args_of(&read_pid()).contains("pill-node run"));
         let last = read_pid();
 
         run(CLEANUP, &[], "");
