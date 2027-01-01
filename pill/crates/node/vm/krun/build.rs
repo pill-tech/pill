@@ -34,6 +34,11 @@ fn main() {
             // the optional feature is on: loaded when first called (never by
             // `probe`), the helper still starts without it and says so.
             println!("cargo:rustc-link-arg=/DELAYLOAD:krun.dll");
+            // Only the supervisor calls userenv.dll (the profiles, the user's
+            // folders), but the worker is this same program: with a restricted
+            // token (`confine::Mode::Restricted`) it may not open the file,
+            // which is no KnownDLL, and would end before `main` (0xC0000135).
+            println!("cargo:rustc-link-arg=/DELAYLOAD:userenv.dll");
             println!("cargo:rustc-link-lib=delayimp");
         }
         Ok("macos") => {

@@ -269,6 +269,12 @@ if grep -qix 'krun.dll' <<<"$(table "$out/pill-vm-krun.exe" load)"; then
   echo "build-windows.sh: pill-vm-krun.exe imports krun.dll at load: probe would fail without WinHvPlatform.dll" >&2
   failed=1
 fi
+# As krun.dll: delay-loaded (build.rs says why), and seen to be.
+grep -qix 'userenv.dll' <<<"$(table "$out/pill-vm-krun.exe" delay)" || { echo "build-windows.sh: pill-vm-krun.exe does not delay-load userenv.dll" >&2; failed=1; }
+if grep -qix 'userenv.dll' <<<"$(table "$out/pill-vm-krun.exe" load)"; then
+  echo "build-windows.sh: pill-vm-krun.exe imports userenv.dll at load: a worker with a restricted token would end before main (0xC0000135)" >&2
+  failed=1
+fi
 for s in krunfw_get_version krunfw_get_kernel; do
   grep -qx "$s" <<<"$(exports "$out/libkrunfw.dll")" || { echo "build-windows.sh: libkrunfw.dll does not export $s" >&2; failed=1; }
 done
