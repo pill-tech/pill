@@ -13991,9 +13991,9 @@ mod sent_message_tests {
             rig.handle.doc.push_queued(&Rig::row(id, "THEIRS", &[])).unwrap();
             let drain = rig.handle.drain_lock.lock().await;
             let delivering = rig.host().take_row(&rig.handle, &rig.key(id)).unwrap().unwrap();
-            // Over by relay, its row still pending: how it ended is not said.
-            rig.host().inner.store.mark_processed("c-1").unwrap();
             assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "still pending");
+            assert!(rig.marked("c-1"), "{id}: the premise");
+            rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, None);
             assert!(!rig.marked("c-1"), "{id}: spent at once");
             drop(delivering);
             drop(drain);
