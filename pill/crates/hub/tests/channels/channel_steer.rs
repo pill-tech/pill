@@ -1854,6 +1854,33 @@ async fn a_stop_goes_at_once_past_a_steer_kept_behind_one_not_answered() {
     wait("his message, waiting right behind the answer", SOON, || queued_in_order(&mut line.client, &home, "Thursday", "And book the dentist"));
 }
 
+/// The same, its node saying the steer it had was given before the turn the
+/// stop was for ends, whether or not it answered the stop by then: the one
+/// kept behind that steer never follows the stop into the turn. It waits for
+/// the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_kept_behind_one_given_after_a_stop_never_goes_into_the_turn_stopped() {
+    for stop_answered in [false, true] {
+        let (mut line, again, handed) = kept_behind_the_hubs_own(&format!("steer-old-node-stop-given-{stop_answered}")).await;
+        let home = line.home.clone();
+        begun(line.node(), &home, &handed, 1).await;
+        line.client.done("thread.interrupt", json!({ "thread": home }));
+        let stop = line.node().until("the stop", |frame| match frame {
+            HubFrame::Interrupt(order) if order.thread == home => Some(order.id.clone()),
+            HubFrame::Steer(steer) if steer.thread == home => panic!("a steer overtook the one not answered: {}", steer.message.text),
+            _ => None,
+        });
+        let stop = tokio::time::timeout(QUICK, stop).await.expect("the stop, in time");
+        if stop_answered {
+            line.node().applied(&stop).await;
+        }
+        line.node().applied(&again.id).await;
+        no_steer(line.node(), &home, Duration::from_millis(1_500)).await;
+        let waiting = queued(&mut line.client, &home).iter().filter(|m| m["text"].as_str().is_some_and(|text| text.contains("And book the dentist"))).count();
+        assert_eq!(waiting, 1, "stop answered {stop_answered}: waiting for the next turn, once");
+    }
+}
+
 /// One of a group's people writes on the line, the group's own name and
 /// the name the line shows for them given as a plugin gives them.
 async fn says_in_group(line: &mut Line, from: &str, from_name: Option<&str>, id: &str, text: &str) {

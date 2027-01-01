@@ -2105,41 +2105,56 @@ impl Runner {
     /// for a turn its node was only now handed
     /// ([`Runner::send_kept_behind_start`]): the orders at the front of the
     /// thread's kept, up to the next durable steer still waiting for its
-    /// answer, go now, in order. Each goes to the node where
-    /// [`Runner::on_order`] would send it: the one ahead was given
-    /// (`answered_ok`), and the turn it was for still runs there, handed,
-    /// and takes it (a compaction there takes a stop, never a steer). One
-    /// whose node is away while its turn runs waits for it. Else a durable
+    /// answer, go now, in order. One sent to a node the thread has since
+    /// left waits for none ([`Runner::went_elsewhere`]): it goes as one never
+    /// sent, in its place, so nothing behind it overtakes it. Each goes to
+    /// the node where [`Runner::on_order`] would send it: the one ahead was
+    /// given (`answered_ok`), and the turn it was for still runs there,
+    /// handed, and takes it (a compaction there takes a stop, never a
+    /// steer). One whose node is away while its turn runs waits for it. Else
+    /// a durable
     /// steer goes into the thread's next message, right after the one just
     /// answered (folded first when it was handed back, so never overtaken by
-    /// what came after it), and the rest is dropped. A turn held after a
-    /// limit keeps them all, unsent, for
-    /// the message it is run again with, as `on_order` keeps a steer then.
-    /// Never left behind with nothing to send it.
+    /// what came after it), and the rest is dropped. So it is with every
+    /// steer once a stop of that turn went past them ([`Runner::on_order`]):
+    /// none follows it into the turn it ends. One its node has answered
+    /// already is kept no longer: `answered_ok` is false then too
+    /// ([`Runner::stop_answered`]). A turn held after a limit keeps them all,
+    /// unsent, for the message it is run again with, as `on_order` keeps a
+    /// steer then. Never left behind with nothing to send it.
     pub(super) async fn release_kept(&mut self, thread: &ThreadId, answered_ok: bool) {
         if self.retrying.get(thread).is_some_and(|r| r.held) {
             return;
         }
         let Some(kept) = self.kept.get(thread) else { return };
-        let ahead = kept.iter().position(|kept| kept.sent && is_durable_steer(&kept.order)).unwrap_or(kept.len());
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner());
+        let ahead = kept.iter().position(|kept| kept.sent && is_durable_steer(&kept.order) && !self.went_elsewhere(kept, runner.as_ref())).unwrap_or(kept.len());
         if !kept[..ahead].iter().any(|kept| !kept.sent) {
             return;
         }
-        let Some(mut kept) = self.kept.remove(thread) else { return };
-        let rest = kept.split_off(ahead);
         let running = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
-        let node = self.transcripts.view(thread).and_then(|view| view.runner()).and_then(|node| self.taken_link(thread, &node).map(|link| (node, link)));
+        let Some(mut kept) = self.kept.remove(thread) else { return };
+        // A stop still to go keeps its place, behind what came before it.
+        let stopping = kept.iter().any(|kept| kept.sent && matches!(kept.order, Order::Interrupt { .. }) && (kept.turn.is_none() || kept.turn == running));
+        let rest = kept.split_off(ahead);
+        let node = runner.and_then(|node| self.taken_link(thread, &node).map(|link| (node, link)));
         let open = self.transcripts.view(thread).is_some_and(|view| view.turn_open) || self.handed_running(thread, running.as_deref());
         let compacting = self.compacting.contains_key(thread);
         let mut keep = Vec::new();
         let mut send = Vec::new();
         let mut late = Vec::new();
-        for kept in kept {
+        for mut kept in kept {
+            // Sent, and ahead of any that waits for its answer: to a node the
+            // thread has since left.
+            if kept.sent && is_durable_steer(&kept.order) {
+                self.unsend(&mut kept);
+            }
             if kept.sent {
                 keep.push(kept);
                 continue;
             }
-            let runs = answered_ok && running.is_some() && (kept.turn.is_none() || kept.turn == running);
+            let stopped = stopping && matches!(kept.order, Order::Steer { .. });
+            let runs = answered_ok && !stopped && running.is_some() && (kept.turn.is_none() || kept.turn == running);
             match &node {
                 Some((_, (_, speaks))) if runs && open && takes_steer(speaks, &kept.order) && (!compacting || matches!(kept.order, Order::Interrupt { .. })) => {
                     send.push(kept.order.clone());
@@ -2171,6 +2186,15 @@ impl Runner {
         if !late.is_empty() {
             self.fold(thread, late).await;
         }
+    }
+
+    /// Whether the node answered a stop of `thread`'s running turn, which
+    /// runs on until it says that turn ended: one was asked for
+    /// ([`Runner::stop_asked`]), and none is kept or held still to go.
+    pub(super) async fn stop_answered(&self, thread: &ThreadId) -> bool {
+        let Some(asked) = self.stop_asked.get(thread) else { return false };
+        let waits = self.kept.get(thread).is_some_and(|kept| kept.iter().any(|kept| matches!(kept.order, Order::Interrupt { .. }))) || self.chunked.preps.holds_stop(thread);
+        !waits && self.thread(thread).await.is_some_and(|row| row.turn.as_ref().is_some_and(|turn| turn.as_str() == asked))
     }
 
     /// Whether `message`, taken up again for `thread`, holds the words of

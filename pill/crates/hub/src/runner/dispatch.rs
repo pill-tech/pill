@@ -552,6 +552,12 @@ impl DispatchPreps {
         }
     }
 
+    /// Whether a stop is held for `thread`'s turn, being prepared or waiting.
+    pub(super) fn holds_stop(&self, thread: &ThreadId) -> bool {
+        let held = self.flight.get(thread).map(|prep| &prep.ask.held).or_else(|| self.waiting.get(thread).map(|waiting| &waiting.held));
+        held.is_some_and(|held| held.iter().any(|held| held.event.kind == EventKind::ThreadInterruptAsked))
+    }
+
     /// `thread`'s turn ended: the next is not the one that rested.
     pub(super) fn rested_turn_ended(&mut self, thread: &ThreadId) {
         self.rested_fresh.remove(thread);
@@ -7747,8 +7753,10 @@ impl Runner {
                         self.fold(&thread, vec![late]).await;
                     }
                 }
-                // What was kept unsent behind it goes now, after it.
-                self.release_kept(&thread, applied.ok).await;
+                // What was kept unsent behind it goes now, after it: never
+                // into a turn whose stop its node has answered.
+                let goes = applied.ok && !self.stop_answered(&thread).await;
+                self.release_kept(&thread, goes).await;
             }
             "interrupt" if !applied.ok => {
                 eprintln!("pill-hub: the node did not carry out {}: {}", applied.id, applied.error.as_deref().unwrap_or("no reason given"));

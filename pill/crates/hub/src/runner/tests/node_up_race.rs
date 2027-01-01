@@ -833,6 +833,49 @@ async fn a_stop_kept_for_a_turn_handed_and_not_begun_ends_it_and_starts_none() {
     world.end().await;
 }
 
+/// A hub that starts again with a steer that went out to a node its thread
+/// has since left, never answered, and one kept unsent behind it: no answer
+/// is to come, so neither waits for the turn's end. Both go behind the start
+/// of the thread's turn on its own node, once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_sent_to_a_node_the_thread_left_holds_back_none_kept_behind_it() {
+    let world = World::start("sent-elsewhere").await;
+    world.hub.stop().await;
+    let config = crate::Config::at(&world.dir);
+    {
+        let orders = crate::orders::PendingOrders::open(&config.transcripts_path()).unwrap();
+        let left: NodeId = pill_proto::IdGen::new().id(1);
+        for (id, text) in [("m-sent", "Use March"), ("m-kept", "Use April")] {
+            let order = Order::Steer { id: id.into(), by: world.owner.clone(), text: text.into(), thread: world.thread.clone(), mentions: Vec::new(), context: None, ephemeral: false, channel: Default::default(), signal: None };
+            orders.keep(None, &order);
+            if id == "m-sent" {
+                orders.sent(&crate::orders::frame_id(&order), &left);
+            }
+        }
+    }
+    let hub = crate::Hub::start(config, world.clock.clone()).await.unwrap();
+    crate::mirror(&hub.record, &hub.keys).await.unwrap();
+    hub.settle().await;
+    let world = World { hub, ..world };
+    let (mut line, go) = world.dial_into_the_window(READS).await;
+    world.up(&go).await;
+    world.send().await;
+    let turn = line.made_and_handed().await;
+    let steers = [line.steer().await, line.steer().await];
+    assert_eq!(steers.each_ref().map(|steer| steer.message.text.as_str()), ["Use March", "Use April"], "in the order they came");
+    line.hears_nothing("each sent once").await;
+    line.begin(&turn, 1).await;
+    for steer in &steers {
+        line.applied(&steer.id).await;
+    }
+    world.shows_open(true).await;
+    line.piece(2, None, ended_as(TurnOutcome::Completed)).await;
+    world.row_is("its turn over", |row| row.last_turn.is_some() && row.turn.is_none()).await;
+    line.hears_no_more().await;
+    assert!(world.row().await.queued.is_empty(), "never queued as well");
+    world.end().await;
+}
+
 /// A compaction handed on the new line before its `NodeUp` is taken, a steer
 /// kept from before it was, and a stop kept behind that steer: with that
 /// `NodeUp`, the compaction's start not said yet, the stop goes to it, never
