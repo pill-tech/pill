@@ -16,7 +16,7 @@ export const id = 1;
 
 const FIELDS = ["active_count", "live_sandboxes", "owning_thread", "image", "age", "resources", "stop_action", "warm_bases"];
 // The hub's own list (`CREATE_OPTIONS`, crates/hub/src/sandboxes.rs).
-export const CREATE_OPTIONS = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral"];
+export const CREATE_OPTIONS = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral", "endpoint_port"];
 
 export async function run(ctx, cat) {
   const p = ctx.plugin;
