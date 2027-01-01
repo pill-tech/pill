@@ -1488,6 +1488,48 @@ fn h1_a_document_is_read_whole_before_it_is_sent() {
     no(learn(&mut held, &reads[0], &other), "another record");
 }
 
+/// PandaDoc's answers in the shapes its server gave them signed in
+/// (2027-01-01), each read as the hub reads it; the values are made up.
+#[test]
+fn h1_pandadocs_live_answers_are_read_as_they_come() {
+    const ID: &str = "QaDraft7NorthfieldAbcd";
+    const CHANGED: &str = "2027-01-01T06:00:00.000000Z";
+    const TEXT: &str = "# Proposal\n\nFor **Dana**.\n\n| Item | Qty | Price |\n| --- | --- | --- |\n| QA-ITEM-1 | 1 | 10.00 |";
+    let rpc = |structured: Value, text: Value| json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": text.to_string() }], "isError": false, "structuredContent": structured } });
+    let details = |id: &str| {
+        let document = json!({
+            "id": id, "content_date_modified": CHANGED,
+            "recipients": [{ "email": "dana@example.com", "recipient_type": "signer", "signing_order": null, "delivery_methods": { "sms": false, "email": true }, "phone": "" }],
+        });
+        rpc(document.clone(), document)
+    };
+    let structured = |body: &str, etag: Value| json!({ "format": "markdown", "body": body, "etag": etag });
+    let block = |content: &str, etag: Value| json!({ "format": "markdown", "content": content, "etag": etag });
+    let args = json!({ "document_id": ID });
+    let yes = signed("Send the proposal for signature", &[("dana@example.com", "", None)], &[("Document ID", ID), ("Content date modified", CHANGED)]);
+    let ask = |details: Value, content: Value| {
+        let mut need = need(PANDADOC, "documents_send", &args);
+        let reads = first_reads(&need, &args, &[])?;
+        // The details by their record; the text by the result whole, so that
+        // nothing beside it goes unseen.
+        learn(&mut need, &reads[0], &crate::integrations::docusign_envelopes::envelope_body(&details))?;
+        learn(&mut need, &reads[1], &content["result"])?;
+        need.hosted.as_mut().unwrap().pinned_deliverables.insert((NDA.parse().unwrap(), NDA_REVISION.parse().unwrap()), Ok(pinned(TEXT)));
+        approval_fits(&yes, &need, None, &Call::Remote(&args))
+    };
+    let null = Value::Null;
+    assert_eq!(ask(details(ID), rpc(structured(TEXT, null.clone()), block(TEXT, null.clone()))), Ok(()));
+    // Another document's details, which say so by `id` alone.
+    no(ask(details("QaDraft8NorthfieldAbcd"), rpc(structured(TEXT, null.clone()), block(TEXT, null.clone()))), "another record");
+    // An `etag` that says something, in either place.
+    no(ask(details(ID), rpc(structured(TEXT, json!("v1")), block(TEXT, null.clone()))), "`etag`, which Pill does not know");
+    no(ask(details(ID), rpc(structured(TEXT, null.clone()), block(TEXT, json!("v1")))), "`etag`, which Pill does not know");
+    // A price that differs between the two, whichever of them is the pinned one.
+    let dearer = TEXT.replace("10.00", "90.00");
+    no(ask(details(ID), rpc(structured(TEXT, null.clone()), block(&dearer, null.clone()))), "two different texts");
+    no(ask(details(ID), rpc(structured(&dearer, null.clone()), block(TEXT, null))), "two different texts");
+}
+
 #[test]
 fn h1_the_one_deliverable_is_pinned_at_its_revision() {
     let held = || Some(Ok(pinned(NDA_TEXT)));
