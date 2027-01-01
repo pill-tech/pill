@@ -52,11 +52,13 @@
 //!   `.bashrc` and the rest). Not everything a tool reads from its profile
 //!   is covered: its own config files that name commands (a cloud
 //!   CLI's config) and the caches a call from elsewhere may fill are the
-//!   residual tracked in `itm_01MA9ZHBE3ANWDJMCSS2DJ4045`.
+//!   residual tracked in `itm_01MA9ZHBE3ANWDJMCSS2DJ4045`, closed for the tools
+//!   in [`KEPT_APART`] alone.
 //! - **A call from elsewhere** (`proxied`) runs, besides, in the OS's own
 //!   sandbox: Seatbelt (`sandbox-exec`) on macOS,
 //!   Landlock on Linux. It writes only its run's two and its profile's folders
-//!   (its run's alone for the tools in [`KEPT_APART`]), and reads none of
+//!   (its run's alone for the tools in [`KEPT_APART`], laid out as the
+//!   profile's and given a copy of the little in [`BROUGHT_IN`]), and reads none of
 //!   pill's other files (another profile's secrets, the host proof) or, on
 //!   macOS, the person's private folders. A machine that cannot apply it
 //!   refuses the call.
@@ -3554,7 +3556,8 @@ impl Runner {
         let dir_text = dir.to_str().ok_or("the profile's folder is not UTF-8")?.to_owned();
         let shared = self.shared_dir(&run.integration_id)?;
         let shared_text = shared.to_str().ok_or("the integration's shared folder is not UTF-8")?.to_owned();
-        let prefix: Vec<String> = pinned.words.iter().cloned().chain(run.prefix_args.iter().map(|word| with_dirs(word, &dir_text, &shared_text))).collect();
+        let prefix_in = |profile: &str| -> Vec<String> { pinned.words.iter().cloned().chain(run.prefix_args.iter().map(|word| with_dirs(word, profile, &shared_text))).collect() };
+        let prefix = prefix_in(&dir_text);
         let manifest_args = &run.fixed_args[pinned.of_manifest..];
         if !owner_step {
             if let Some(prefix) = blocked_prefix(&run.blocked_subcommands, &prefix, manifest_args, argv) {
@@ -3657,10 +3660,10 @@ impl Runner {
         if proxied && let Some(word) = proxied_escaping_word_with(argv, opts, &run.non_path_flags, &run.non_path_positionals) {
             return Err(escape_reason(word, opts));
         }
-        // One kept from its profile's folder is pointed at nothing in it, nor
-        // is anything written there for it, a held browser's call included.
+        // One kept from its profile's folder is led to nothing in it, nor is
+        // anything written there for it, a held browser's call included.
         if proxied {
-            check_kept_apart(run, &dir_text, &shared_text)?;
+            check_kept_apart(run, &dir_text, &shared_text, drives_browser)?;
         }
         // The folders, private, parents first.
         let root = self.data.join(DIR);
@@ -3691,8 +3694,14 @@ impl Runner {
         // folders there ([`isolation_env`]), for any other once its secrets are
         // checked. One refused from here on drops it, and with it the folder.
         let apart = if kept_apart { Some(own_scratch(&root)?) } else { None };
-        // Where its own folders are.
+        // Where its own folders are, and what its manifest's `{profile_dir}`
+        // says: the profile's, or the run's own in place of it, laid out the same.
         let base = apart.as_ref().map_or_else(|| dir.clone(), |settings| settings.0.clone());
+        let base_text = base.to_str().ok_or("the run's folder is not UTF-8")?.to_owned();
+        let prefix = if kept_apart { prefix_in(&base_text) } else { prefix };
+        if kept_apart {
+            bring_in(&run.integration_id, &dir, &base)?;
+        }
 
         let mut env = passthrough_env(&self.path_for(run), |name| std::env::var(name).ok());
         // Empty host variables are dropped above; a manifest's `""` here is kept on purpose (an
@@ -3737,13 +3746,14 @@ impl Runner {
             }
         }
         // More folders of the profile's own (`profiles.extra_dir_envs`),
-        // each made `0700` with its parents.
+        // each made `0700` with its parents: in the run's own for a call kept
+        // from the profile's, as its files and `{profile_dir}` below.
         for (name, sub) in &run.profile_dirs {
             if !env_name_ok(name) || env_reserved(name) || run.profile_env.contains_key(name) || run.secret_envs.contains(name) {
                 return Err(format!("{name} may not be pointed at a folder"));
             }
             profile_subdir_check(sub)?;
-            let made = private_dirs_under(&dir, sub)?;
+            let made = private_dirs_under(&base, sub)?;
             env.insert(name.clone(), made.to_string_lossy().into_owned());
         }
         // Files of the profile's own (`profiles.file_envs`): their folders
@@ -3758,8 +3768,8 @@ impl Runner {
             }
             profile_file_check(rel)?;
             let file = match rel.rsplit_once('/') {
-                Some((folders, leaf)) => private_dirs_under(&dir, folders)?.join(leaf),
-                None => dir.join(rel),
+                Some((folders, leaf)) => private_dirs_under(&base, folders)?.join(leaf),
+                None => base.join(rel),
             };
             check_profile_leaf_file(&file, &format!("the profile's file for {name}"))?;
             env.insert(name.clone(), file.to_string_lossy().into_owned());
@@ -3769,7 +3779,7 @@ impl Runner {
             if !env_name_ok(name) || env_reserved(name) || run.profile_dirs.contains_key(name) {
                 return Err(format!("{name} may not be set for a profile"));
             }
-            env.insert(name.clone(), with_dirs(value, &dir_text, &shared_text));
+            env.insert(name.clone(), with_dirs(value, &base_text, &shared_text));
         }
         // Where its service keeps its sockets, over anything said of it:
         // never the person's own (`~/.agent-browser`), nor a path too long.
@@ -9356,12 +9366,16 @@ fn has_own_home(system: bool, run: &IntegrationRunSpec) -> bool {
 /// This machine's own runs start programs, or load code, settings or templates
 /// from that folder, and no list names all a tool may find there: on Linux any
 /// Node program takes a module it lacks from `~/.node_modules`. So every CLI
-/// with no sign-in is here, unless its profile holds something its calls need or
-/// a person would miss: a test names those, each with its reason
-/// (`every_cli_with_no_sign_in_is_kept_apart_or_says_why_not`).
+/// with no sign-in is here, unless its calls need what an earlier one left in
+/// its profile: a test names those, each with its reason
+/// (`every_cli_with_no_sign_in_is_kept_apart_or_says_why_not`). What a tool
+/// downloads to run (Playwright's browsers, Foundry's compilers) is no such
+/// reason: a call from elsewhere may start none of it, only replace it. What the
+/// person set up there and its calls need is brought to them ([`BROUGHT_IN`]).
 const KEPT_APART: &[(&str, Before)] = &[
     (pill_proto::agent_browser::AGENT_BROWSER, Before::Untouched),
     ("actionlint", Before::SetAside),
+    ("adeu", Before::SetAside),
     ("auto-editor", Before::SetAside),
     ("beancount", Before::SetAside),
     ("betterleaks", Before::SetAside),
@@ -9369,13 +9383,19 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("cadquery", Before::SetAside),
     ("citeurl", Before::SetAside),
     ("conftest", Before::SetAside),
+    ("cosign", Before::SetAside),
     ("diff-pdf", Before::SetAside),
+    ("docker", Before::SetAside),
     ("duckdb", Before::SetAside),
     ("excalidraw", Before::SetAside),
     ("ffmpeg", Before::SetAside),
+    ("foundry", Before::SetAside),
     ("gltf-tools", Before::SetAside),
+    ("helm", Before::SetAside),
+    ("hledger", Before::SetAside),
     ("imagemagick", Before::SetAside),
     ("jupyter", Before::Deleted),
+    ("kicad", Before::SetAside),
     ("kubectl", Before::SetAside),
     ("lean4", Before::SetAside),
     ("lighthouse", Before::SetAside),
@@ -9383,6 +9403,7 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("mediainfo", Before::SetAside),
     ("mustang", Before::SetAside),
     ("ncbi-datasets", Before::SetAside),
+    ("notesmd", Before::SetAside),
     ("ocrmypdf", Before::SetAside),
     ("opa", Before::SetAside),
     ("opencolorio", Before::SetAside),
@@ -9390,6 +9411,8 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("opentimelineio", Before::SetAside),
     ("opentofu", Before::SetAside),
     ("pandoc", Before::SetAside),
+    ("pdfcpu", Before::SetAside),
+    ("playwright", Before::SetAside),
     ("qpdf", Before::SetAside),
     ("quarto", Before::SetAside),
     ("samtools", Before::SetAside),
@@ -9425,20 +9448,107 @@ fn is_kept_apart(id: &str) -> bool {
     KEPT_APART.iter().any(|(tool, _)| *tool == id.trim())
 }
 
+/// What of its profile's folder a call kept from that ([`KEPT_APART`]) is given
+/// a copy of ([`bring_in`]), by tool: what the person set up there and its calls
+/// need. Files, or folders whole, never a program or anything a tool runs: what
+/// this machine's own runs made, as no call from elsewhere writes there.
+const BROUGHT_IN: &[(&str, &[&str])] = &[
+    // The registries it is signed in to (`cosign login`).
+    ("cosign", &["config/docker/config.json"]),
+    // Its settings, and the fonts and certificates installed for it.
+    ("pdfcpu", &["pdfcpu/config.yml", "pdfcpu/fonts", "pdfcpu/certs"]),
+];
+
+/// The most of [`BROUGHT_IN`] one call is given: bytes, then files and folders.
+const BROUGHT_IN_MOST: (u64, usize) = (64 * 1024 * 1024, 4096);
+
+/// Copies what [`BROUGHT_IN`] names for the tool `id` from its profile's folder
+/// `dir` into `base`, the run's own, at the same places. What is not there is
+/// left out. Plain files alone, each `0600`: a link on the way or in its place,
+/// a hard link or anything else refuses the call, as more than
+/// [`BROUGHT_IN_MOST`] does. Nothing is ever copied back.
+fn bring_in(id: &str, dir: &Path, base: &Path) -> Result<(), String> {
+    bring_in_most(id, dir, base, BROUGHT_IN_MOST)
+}
+
+fn bring_in_most(id: &str, dir: &Path, base: &Path, (mut bytes, mut entries): (u64, usize)) -> Result<(), String> {
+    use std::io::Read;
+    let id = id.trim();
+    let Some((_, brought)) = BROUGHT_IN.iter().find(|(tool, _)| *tool == id) else {
+        return Ok(());
+    };
+    let too_much = || format!("{id} cannot be called from another machine or a sandbox: its profile holds too much to give the call a copy of");
+    // Never a path of this machine's in what the caller is told.
+    let refused = |rel: &str, why: &str| format!("{id} cannot be called from another machine or a sandbox: {rel} in its profile {why}");
+    let mut left: Vec<String> = brought.iter().map(|rel| (*rel).to_owned()).collect();
+    while let Some(rel) = left.pop() {
+        // Each folder on the way looked at, the profile's own first.
+        let mut at = dir.to_path_buf();
+        let parts: Vec<&str> = rel.split('/').collect();
+        let (leaf, folders) = parts.split_last().ok_or("no path to bring in")?;
+        let mut there = private_dir_there(&at).map_err(|_| refused(&rel, "is not in a folder of its own"))?;
+        for folder in folders {
+            at.push(folder);
+            there = there && private_dir_there(&at).map_err(|_| refused(&rel, "is not in a folder of its own"))?;
+        }
+        at.push(leaf);
+        if !there {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(&at) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(refused(&rel, &format!("could not be looked at: {err}"))),
+        };
+        entries = entries.checked_sub(1).ok_or_else(too_much)?;
+        if meta.is_dir() {
+            private_dirs_under(base, &rel)?;
+            for entry in std::fs::read_dir(&at).map_err(|err| refused(&rel, &format!("could not be read: {err}")))? {
+                let name = entry.map_err(|err| refused(&rel, &format!("could not be read: {err}")))?.file_name();
+                let name = name.to_str().ok_or_else(|| refused(&rel, "holds a name that is not UTF-8"))?;
+                // Files the system or an editor leaves (`.DS_Store`) are not its own.
+                if !name.starts_with('.') {
+                    left.push(format!("{rel}/{name}"));
+                }
+                // Each is counted as it is looked at, and what is listed above
+                // may not be there: this only keeps the list itself short.
+                if left.len() > entries + brought.len() {
+                    return Err(too_much());
+                }
+            }
+            continue;
+        }
+        // Held to what was opened, whatever is at its name by then.
+        check_profile_leaf_file(&at, "it").map_err(|_| refused(&rel, "is not a plain file of its own"))?;
+        let file = open_plugin_file(&at).map_err(|err| refused(&rel, &format!("could not be read: {err}")))?;
+        if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+            return Err(refused(&rel, "is not a plain file of its own"));
+        }
+        let mut content = Vec::new();
+        file.take(bytes.saturating_add(1)).read_to_end(&mut content).map_err(|err| refused(&rel, &format!("could not be read: {err}")))?;
+        bytes = bytes.checked_sub(content.len() as u64).ok_or_else(too_much)?;
+        seed_one(base, &rel, &content, true).map_err(|why| format!("{rel} could not be given to the call: {why}"))?;
+    }
+    Ok(())
+}
+
 /// Refuses a call from elsewhere of a tool in [`KEPT_APART`] whose manifest
-/// would start it in its profile's folder (`dir_text`), name that or the one
-/// every profile shares (`shared_text`) to it, or have files written there for
-/// it: only the folders every run is given ([`isolation_env`]) are its run's own. Said before
-/// anything is made for the run.
-fn check_kept_apart(run: &IntegrationRunSpec, dir_text: &str, shared_text: &str) -> Result<(), String> {
+/// would start it in its profile's folder, name that by its path (`dir_text`) or
+/// the one every profile shares (`shared_text`) to it, or have files written
+/// there for it. Its `extra_dir_envs`, its `file_envs` and `{profile_dir}` are
+/// let through: they are in the run's own folder, as those every run is given
+/// ([`isolation_env`]); but not where it drives a browser held for it
+/// (`held_browser`), which has its profile's. Said before anything is made for
+/// the run.
+fn check_kept_apart(run: &IntegrationRunSpec, dir_text: &str, shared_text: &str, held_browser: bool) -> Result<(), String> {
     use pill_proto::integrations_exec::{PROFILE_DIR, RunFolder, SHARED_DIR};
     if !is_kept_apart(&run.integration_id) {
         return Ok(());
     }
-    let named = |word: &String| [PROFILE_DIR, SHARED_DIR, dir_text, shared_text].iter().any(|folder| word.contains(folder));
+    let named = |word: &String| (held_browser && word.contains(PROFILE_DIR)) || [SHARED_DIR, dir_text, shared_text].iter().any(|folder| word.contains(folder));
     let what = if matches!(run.run_folder, Some(RunFolder::Profile)) {
         "start in".to_owned()
-    } else if let Some(name) = run.profile_dirs.keys().chain(run.profile_files.keys()).next() {
+    } else if let Some(name) = run.profile_dirs.keys().chain(run.profile_files.keys()).next().filter(|_| held_browser) {
         format!("be pointed by {name} at")
     } else if let Some((name, _)) = run.profile_env.iter().find(|(_, value)| named(value)) {
         format!("be pointed by {name} at")
@@ -16519,7 +16629,7 @@ done
         if !confinable() {
             return;
         }
-        for (tool, program) in [("jupyter", "jupyter-nbconvert"), ("quarto", "quarto"), ("duckdb", "duckdb"), ("imagemagick", "magick"), ("kubectl", "kubectl")] {
+        for (tool, program) in [("jupyter", "jupyter-nbconvert"), ("quarto", "quarto"), ("duckdb", "duckdb"), ("imagemagick", "magick"), ("kubectl", "kubectl"), ("playwright", "playwright"), ("foundry", "forge"), ("docker", "docker"), ("helm", "helm"), ("hledger", "hledger")] {
             let dir = scratch("kept-apart-held");
             let profile = dir.join("data").join(DIR).join(PROFILES).join(tool).join("work");
             let left = profile.join("data").join("left");
@@ -16658,7 +16768,7 @@ done
                 let prepared = runner.prepare(&run, &[], false, false).unwrap_or_else(|why| panic!("{id:?}: {why}"));
                 let (tmp, git) = (PathBuf::from(&prepared.env["TMPDIR"]), PathBuf::from(&prepared.env[GIT_CONFIG_GLOBAL.0]));
                 let settings = git.parent().unwrap().to_path_buf();
-                let browser = ["agent-browser", "excalidraw", "lighthouse", "quarto"].contains(tool);
+                let browser = ["agent-browser", "excalidraw", "lighthouse", "playwright", "quarto"].contains(tool);
                 assert_eq!(tmp.as_os_str().len() <= short_dirs::SHORT_DIR_MOST && short_dirs::parents().iter().any(|parent| tmp.starts_with(parent)), browser, "{id:?}: {}", tmp.display());
                 let pinned = *tool == "imagemagick";
                 assert_eq!(tmp == prepared.cwd, pinned, "{id:?}: {}", tmp.display());
@@ -16699,14 +16809,11 @@ done
             let shared = runner.shared_dir(id).unwrap();
             for (why, run) in [
                 ("start in", IntegrationRunSpec { run_folder: Some(RunFolder::Profile), ..base.clone() }),
-                ("EX_DIR", IntegrationRunSpec { profile_dirs: one("EX_DIR", "data/ex".into()), ..base.clone() }),
-                ("EX_FILE", IntegrationRunSpec { profile_files: one("EX_FILE", "ex/session.json".into()), ..base.clone() }),
-                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", PROFILE_DIR.into()), ..base.clone() }),
-                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", format!("{PROFILE_DIR}/data")), ..base.clone() }),
                 ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", profile.join("data").to_string_lossy().into_owned()), ..base.clone() }),
                 ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", SHARED_DIR.into()), ..base.clone() }),
                 ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", shared.to_string_lossy().into_owned()), ..base.clone() }),
-                ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={PROFILE_DIR}")], ..base.clone() }),
+                ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={}", profile.display())], ..base.clone() }),
+                ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={SHARED_DIR}")], ..base.clone() }),
                 ("its first files", IntegrationRunSpec { seed_files: vec![pill_proto::integrations_exec::SeedFile { path: "data/ex.py".into(), content: "x".into(), ..Default::default() }], ..base.clone() }),
                 ("its sign-in", IntegrationRunSpec { secret_envs: vec!["EX_TOKEN".into()], home_secret_files: one("EX_TOKEN", ".ex/tokens.json".into()), ..base.clone() }),
             ] {
@@ -16719,18 +16826,186 @@ done
                 if run.run_folder.is_none() {
                     // Of another tool it says nothing.
                     let other = IntegrationRunSpec { integration_id: "example".into(), ..run };
-                    assert_eq!(check_kept_apart(&other, profile.to_str().unwrap(), shared.to_str().unwrap()), Ok(()), "{id} {why}");
+                    assert_eq!(check_kept_apart(&other, profile.to_str().unwrap(), shared.to_str().unwrap(), false), Ok(()), "{id} {why}");
                 }
             }
             assert!(!profile.exists() && !shared.exists(), "{id}: nothing was made");
-            // What names no folder of the profile's is let through.
+            // What names no folder of the profile's is let through, and what is
+            // made in the run's own in place of it, but for a browser held for
+            // it, which has its profile's.
+            let check = |run: &IntegrationRunSpec, held| check_kept_apart(run, profile.to_str().unwrap(), shared.to_str().unwrap(), held);
             let site = IntegrationRunSpec { profile_env: one("EX_SITE", "https://example.com".into()), ..base.clone() };
-            assert_eq!(check_kept_apart(&site, profile.to_str().unwrap(), shared.to_str().unwrap()), Ok(()), "{id}");
+            assert_eq!((check(&site, false), check(&site, true)), (Ok(()), Ok(())), "{id}");
+            for (why, run) in [
+                ("EX_DIR", IntegrationRunSpec { profile_dirs: one("EX_DIR", "data/ex".into()), ..base.clone() }),
+                ("EX_FILE", IntegrationRunSpec { profile_files: one("EX_FILE", "ex/session.json".into()), ..base.clone() }),
+                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", format!("{PROFILE_DIR}/data")), ..base.clone() }),
+                ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={PROFILE_DIR}")], ..base.clone() }),
+            ] {
+                assert_eq!(check(&run, false), Ok(()), "{id} {why}");
+                assert!(check(&run, true).unwrap_err().contains(why), "{id} {why}");
+            }
             let own = IntegrationRunSpec { profile_env: one("EX_HOME", PROFILE_DIR.into()), ..base };
             let prepared = runner.prepare(&own, &[], false, false).unwrap();
             assert_eq!(prepared.env["EX_HOME"], profile.to_string_lossy(), "{id}: this machine's own run");
         }
         assert!(!runner.data.join(DIR).join(RUNS).read_dir().unwrap().any(|left| left.is_ok()), "no run's folder is left");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `bytes` in a file at `parts` under `root`, its folders made.
+    fn put(root: &Path, parts: &[&str], bytes: &[u8]) -> PathBuf {
+        let file = parts.iter().fold(root.to_path_buf(), |at, part| at.join(part));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, bytes).unwrap();
+        file
+    }
+
+    /// What a manifest points a tool at in its profile (Docker's and KiCad's
+    /// config folder, cosign's trust root, pdfcpu's `--conf`) is in the run's own
+    /// folder for a call kept apart, laid out the same and gone with it, and in
+    /// the profile's for this machine's own runs.
+    #[tokio::test]
+    async fn a_call_kept_apart_has_its_manifests_folders_in_its_own() {
+        use pill_proto::integrations_exec::PROFILE_DIR;
+        if !confinable() {
+            return;
+        }
+        let one = |name: &str, value: &str| BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        for tool in ["docker", "cosign", "kicad", "pdfcpu", "duckdb"] {
+            let dir = scratch("kept-apart-pointed");
+            let script = "#!/bin/sh\nprintf 'conf=%s\\nhome=%s\\ndir=%s\\nfile=%s\\n' \"$2\" \"$EX_HOME\" \"$EX_DIR\" \"$EX_FILE\"\nfor at in \"$2/c\" \"$EX_HOME/h\" \"$EX_DIR/d\" \"$EX_FILE\"; do echo x > \"$at\" && echo wrote; done\n";
+            let runner = runner(&dir, "ex-tool", script);
+            let profile = runner.profile_dir(tool, "work").unwrap();
+            let run = |proxied| IntegrationRunSpec {
+                integration_id: tool.into(),
+                proxied,
+                prefix_args: vec!["--conf".into(), PROFILE_DIR.into()],
+                profile_env: one("EX_HOME", PROFILE_DIR),
+                profile_dirs: one("EX_DIR", "cache/ex/deep"),
+                profile_files: one("EX_FILE", "ex/session.json"),
+                ..spec("ex-tool", &[])
+            };
+            let said = |out: &str, key: &str| PathBuf::from(out.lines().find_map(|line| line.strip_prefix(key)).unwrap());
+            let held = ran(&runner, run(true)).await;
+            assert_eq!(held.stdout.matches("wrote").count(), 4, "{tool}: {held:?}");
+            let own = said(&held.stdout, "conf=");
+            assert!(own.starts_with(runner.data.join(DIR).join(RUNS)) && !own.exists(), "{tool}: the run's alone, gone with it: {own:?}");
+            assert_eq!((said(&held.stdout, "home="), said(&held.stdout, "dir="), said(&held.stdout, "file=")), (own.clone(), own.join("cache/ex/deep"), own.join("ex/session.json")), "{tool}");
+            assert!(!profile.exists(), "{tool}: none made");
+
+            let local = ran(&runner, run(false)).await;
+            assert_eq!(local.stdout.matches("wrote").count(), 4, "{tool}: {local:?}");
+            assert_eq!((said(&local.stdout, "conf="), said(&local.stdout, "dir="), said(&local.stdout, "file=")), (profile.clone(), profile.join("cache/ex/deep"), profile.join("ex/session.json")), "{tool}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// What a person set up that its calls need is copied into the run's own
+    /// folder, that alone and never back: a call reads and changes its copy, and
+    /// the profile's stays as it was.
+    #[tokio::test]
+    async fn a_call_kept_apart_is_given_a_copy_of_what_it_needs() {
+        if !confinable() {
+            return;
+        }
+        for (tool, brought, left) in [
+            ("cosign", vec!["config/docker/config.json"], vec!["config/docker/cli-plugins/docker-x", "cache/sigstore/root.json", "home/.docker/config.json"]),
+            ("pdfcpu", vec!["pdfcpu/config.yml", "pdfcpu/fonts/Own-Regular.gob", "pdfcpu/certs/own/ca.p7c"], vec!["pdfcpu/fonts/.half-made", "pdfcpu/other", "config/x"]),
+            ("docker", vec![], vec!["config.json", "cli-plugins/docker-x", "contexts/meta/x/meta.json"]),
+            ("helm", vec![], vec!["data/helm/plugins/x/plugin.yaml", "config/helm/repositories.yaml"]),
+        ] {
+            let dir = scratch("kept-apart-brought");
+            // The shell's own words alone: a confined run starts no other program.
+            let all: Vec<&str> = brought.iter().chain(&left).copied().collect();
+            let script = format!("#!/bin/sh\ncd \"$XDG_CONFIG_HOME/..\" || exit 9\nfor at in {}; do\n  [ -e \"$at\" ] || continue\n  l=; IFS= read -r l < \"$at\"\n  echo \"has=$at $l\"\n  echo changed > \"$at\" && echo \"changed=$at\"\ndone\n", all.join(" "));
+            let runner = runner(&dir, "ex-tool", &script);
+            let profile = runner.profile_dir(tool, "work").unwrap();
+            for rel in brought.iter().chain(&left) {
+                put(&profile, &rel.split('/').collect::<Vec<_>>(), format!("kept:{rel}").as_bytes());
+            }
+            let run = IntegrationRunSpec { integration_id: format!(" {tool} "), proxied: true, ..spec("ex-tool", &[]) };
+            let prepared = runner.prepare(&run, &[], false, false).unwrap();
+            let own = Path::new(&prepared.env["XDG_CONFIG_HOME"]).parent().unwrap().to_path_buf();
+            for rel in &brought {
+                let meta = std::fs::metadata(own.join(rel)).unwrap_or_else(|why| panic!("{tool} {rel}: {why}"));
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{tool}: {rel}");
+            }
+            assert!(left.iter().all(|rel| !own.join(rel).exists()), "{tool}: nothing else");
+            drop(prepared);
+            assert!(!own.exists(), "{tool}: gone with the run");
+            let out = ran(&runner, run).await;
+            for rel in &brought {
+                assert!(out.stdout.contains(&format!("has={rel} kept:{rel}\n")) && out.stdout.contains(&format!("changed={rel}\n")), "{tool} {rel}: {out:?}");
+            }
+            assert_eq!((out.exit_code, out.stdout.matches("has=").count()), (Some(0), brought.len()), "{tool}: nothing else: {out:?}");
+            for rel in brought.iter().chain(&left) {
+                assert_eq!(std::fs::read_to_string(profile.join(rel)).unwrap(), format!("kept:{rel}"), "{tool}: {rel} is as it was");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Only a plain file of the profile's own is copied: a link in its place, or
+    /// in that of a folder on the way, a second name of a file elsewhere, or a
+    /// pipe refuses the call before anything of it is read.
+    #[test]
+    fn nothing_is_brought_to_a_call_kept_apart_through_a_link() {
+        type Plant = fn(&Path, &Path);
+        let plants: [(&str, Plant); 5] = [
+            ("a link to a file", |at, secret| std::os::unix::fs::symlink(secret, at).unwrap()),
+            ("a hard link", |at, secret| std::fs::hard_link(secret, at).unwrap()),
+            ("a pipe", |at, _| {
+                let name = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+                // SAFETY: mkfifo(3) of a NUL-terminated path.
+                assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            }),
+            ("a folder that is a link", |at, secret| {
+                std::fs::remove_dir_all(at.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(secret.parent().unwrap(), at.parent().unwrap()).unwrap();
+            }),
+            ("a link in a folder brought whole", |at, secret| std::os::unix::fs::symlink(secret, at.parent().unwrap().join("fonts").join("x.gob")).unwrap()),
+        ];
+        for (tool, rel) in [("cosign", "config/docker/config.json"), ("pdfcpu", "pdfcpu/config.yml")] {
+            for (what, plant) in plants {
+                if tool == "cosign" && what.contains("whole") {
+                    continue;
+                }
+                let dir = scratch("kept-apart-linked");
+                let (profile, base) = (dir.join("profile"), dir.join("own"));
+                let secret = put(&dir, &["outside", rel.rsplit('/').next().unwrap()], b"secret");
+                std::fs::create_dir_all(profile.join("pdfcpu").join("fonts")).unwrap();
+                std::fs::create_dir_all(profile.join(rel).parent().unwrap()).unwrap();
+                std::fs::create_dir_all(&base).unwrap();
+                plant(&profile.join(rel), &secret);
+                let why = bring_in(tool, &profile, &base).unwrap_err();
+                assert!(why.contains(tool) && !why.contains(dir.to_str().unwrap()), "{tool}, {what}: no path in what the caller is told: {why}");
+                assert!(!base.join(rel).exists() && !base.join("pdfcpu/fonts/x.gob").exists(), "{tool}, {what}");
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// What one call is given a copy of is bounded, in bytes and in files, and a
+    /// profile with none of it, or none at all, is no error.
+    #[test]
+    fn what_is_brought_to_a_call_kept_apart_is_bounded() {
+        let dir = scratch("kept-apart-bounded");
+        let (profile, base) = (dir.join("profile"), dir.join("own"));
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(bring_in("pdfcpu", &profile, &base), Ok(()), "no profile yet");
+        std::fs::create_dir_all(&profile).unwrap();
+        assert_eq!(bring_in("pdfcpu", &profile, &base), Ok(()), "nothing in it yet");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        for name in ["a.gob", "b.gob"] {
+            put(&profile, &["pdfcpu", "fonts", name], b"12345");
+        }
+        // The folder and its two files.
+        assert_eq!(bring_in_most("pdfcpu", &profile, &base, (10, 3)), Ok(()));
+        assert_eq!(std::fs::read(base.join("pdfcpu/fonts/b.gob")).unwrap(), b"12345");
+        for most in [(9, 3), (10, 2), (0, 3), (10, 0)] {
+            assert!(bring_in_most("pdfcpu", &profile, &base, most).unwrap_err().contains("too much"), "{most:?}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -22883,32 +23158,22 @@ mod every_system_tests {
     }
 
     /// The CLIs with no sign-in of their own whose calls from elsewhere still
-    /// write in their profile's folder, and why: each needs a way of its own to
-    /// be kept from it, not an empty folder at every call.
+    /// write in their profile's folder, and why: each needs part of it shared
+    /// between calls, not an empty folder at every one.
     const NOT_KEPT_APART: &[(&str, &str)] = &[
-        ("adeu", "its manifest points ADEU_CACHE_DIR in the profile; its cache is off"),
         ("appdrop", "its config folder holds the tokens its uploads are owned by"),
         ("australia-legislation", "its cache and the pace it keeps to its source"),
         ("biomcp", "its cache of public data"),
         ("blender", "its sessions, which one call starts and the next goes on with"),
         ("canada-laws", "its cache and the pace it keeps to its source"),
         ("comfyui", "its job records, which a later call reads"),
-        ("cosign", "its trust root and registry sign-ins"),
-        ("docker", "its client config and contexts"),
         ("eur-lex", "its cache and the pace it keeps to its source"),
         ("european-law", "its cache and the pace it keeps to its source"),
-        ("foundry", "the Solidity compilers it downloads"),
         ("gleif", "its cache and the pace it keeps to its source"),
-        ("helm", "the repositories and registry sign-ins a person adds"),
-        ("hledger", "on Linux and Windows its default journal is in the profile's home"),
         ("japan-laws", "its cache and the pace it keeps to its source"),
-        ("kicad", "its manifest points its config, cache and documents in the profile"),
         ("korea-law", "its cache and the pace it keeps to its source"),
         ("mlflow", "its store, where a call from elsewhere starts"),
-        ("notesmd", "the vaults a person adds"),
         ("osv-scanner", "its offline databases"),
-        ("pdfcpu", "its config folder, a person's fonts and certificates in it"),
-        ("playwright", "the browsers it downloads"),
         ("prowler", "the databases of the Trivy it runs"),
         ("taiwan-laws", "its cache and the pace it keeps to its source"),
         ("tectonic", "the TeX packages it downloads"),
@@ -22937,7 +23202,7 @@ mod every_system_tests {
     fn the_manifests_of_the_tools_kept_apart_lead_no_call_to_their_profiles() {
         let mut shipped = shipped();
         let manifests: Vec<serde_json::Value> = KEPT_APART.iter().map(|(id, _)| shipped.remove(*id).unwrap_or_else(|| panic!("no built-in integration {id}"))).collect();
-        let check = |manifest: &serde_json::Value| check_kept_apart(&planned(manifest), "/profile", "/shared");
+        let check = |manifest: &serde_json::Value| check_kept_apart(&planned(manifest), "/profile", "/shared", false);
         for manifest in &manifests {
             let id = &manifest["id"];
             assert_eq!(check(manifest), Ok(()), "{id}");
@@ -22945,22 +23210,32 @@ mod every_system_tests {
             // check, before a name is added here.
             // A pinned config file (Conftest's) is made for the run alone,
             // beside its folder ([`SecretFiles`]), never in the profile's.
-            let known = ["multi_profile", "isolation", "default_profile", "isolate_home", "pinned_config_file"];
+            // What it points at in the profile is in the run's own folder.
+            let known = ["multi_profile", "isolation", "default_profile", "isolate_home", "pinned_config_file", "extra_dir_envs", "file_envs", "config_dir_env", "config_dir_flag"];
             assert!(manifest["profiles"].as_object().unwrap().keys().all(|key| known.contains(&key.as_str())), "{id}: {}", manifest["profiles"]);
-            assert_eq!(manifest["profiles"]["isolation"], "xdg_env", "{id}");
+            assert!(["xdg_env", "config_dir_flag"].iter().any(|isolation| manifest["profiles"]["isolation"] == *isolation), "{id}");
             assert!(manifest["auth"]["flow"] == "none" && manifest["auth"].get("providers").is_none(), "{id}: no sign-in kept in a home: {}", manifest["auth"]);
             // Each that would lead there is refused.
             for (part, key, value) in [
-                ("profiles", "extra_dir_envs", serde_json::json!({ "EX_DIR": "data/ex" })),
-                ("profiles", "file_envs", serde_json::json!({ "EX_FILE": "ex.json" })),
-                ("profiles", "config_dir_env", serde_json::json!("EX_HOME")),
-                ("profiles", "isolation", serde_json::json!("config_dir_flag")),
                 ("profiles", "seed_files", serde_json::json!([{ "path": "ex.json" }])),
                 ("runtime", "run_folder", serde_json::json!("thread_or_profile")),
             ] {
                 let mut other = manifest.clone();
                 other[part][key] = value;
                 assert!(check(&other).is_err(), "{id}: {key}");
+            }
+        }
+    }
+
+    /// What a call is given a copy of is a kept-apart tool's, a plain path in its
+    /// profile, and never what Pill keeps for itself there.
+    #[test]
+    fn what_is_brought_to_a_call_is_a_kept_apart_tools() {
+        for (tool, brought) in BROUGHT_IN {
+            assert!(is_kept_apart(tool) && !brought.is_empty(), "{tool}");
+            for rel in *brought {
+                assert_eq!(pill_proto::integrations_exec::profile_subdir_check(rel), Ok(()), "{tool}: {rel}");
+                assert!(rel.contains('/') && !rel.contains("plugin") && !rel.ends_with(SECRETS_FILE), "{tool}: {rel}");
             }
         }
     }

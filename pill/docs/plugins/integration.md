@@ -3816,6 +3816,13 @@ notes that only what the script prints goes on.
   Not covered: a tool's own config files that name commands to run (a
   cloud CLI's config) and the caches it fills. A call from
   elsewhere can still change those for later runs of its profile.
+
+  The node keeps its own short list of built-in CLIs this is closed for
+  (no sign-in, and nothing their calls need from an earlier one): from
+  elsewhere, every folder such a tool is given is the run's own, empty and
+  gone with it, with `extra_dir_envs`, `file_envs`, `config_dir_env`,
+  `config_dir_flag` and `{profile_dir}` at the same places in it. No
+  manifest can ask for it. `SECURITY.md` names them.
 - **A call from elsewhere names no host path.** The hub, before it sends
   the call, and the node again refuse any word, or any value inside one
   (after `=`, `@`, a long flag's `:`, or a short flag's attached value),

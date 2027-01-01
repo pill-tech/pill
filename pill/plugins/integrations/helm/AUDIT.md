@@ -50,6 +50,8 @@ None yet. `releases.changed`, a poll of `helm list --all-namespaces --max 0 -o j
 
 Single profile. Helm follows the profile's XDG folders (`HELM_*_HOME` default to them); the cluster comes from the node's kubeconfig.
 
+Since 2027-01-01 a call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run. A plugin left in `data/helm/plugins` ran at the next `helm` call on the machine itself, where nothing confines it, and a repository changed in `repositories.yaml` is where the next chart comes from: checked on 2027-01-01 with the pinned version. Such a call reaches no cluster, repository or registry (below), so it has no use for the ones the profile keeps. The node's first start that does this moves the profiles' folder to `integrations/set-aside/helm-<id>` in its data, never deleting it: add again the repositories, registry sign-ins and plugins you need, on the machine itself. Removing the profile deletes its part of it too.
+
 ## Advisories
 
 OSV query for `Go:helm.sh/helm/v4@4.3.3` on 2026-12-13: no known vulnerabilities.
@@ -83,7 +85,7 @@ Verdict: **KEEP**. Reason: `works against each member's own cluster API and char
 
 - **Bar 1, egress.** `permissions.network` is absent (see Notes): a cluster's API server is any host, often a private address, and chart repositories and OCI registries are any host. Under egress confinement a call from elsewhere reaches none of them, so `install`, `upgrade`, `list`, `status`, `repo update` and remote `pull` all fail. Listing hosts would only allow the few a manifest can guess, and a wildcard broad enough to work (`*`) is exactly what bar 1 forbids.
 - **Bar 3, local code.** A kubeconfig's `users[].exec` runs a credential plugin (`kubelogin`, `aws`, `gke-gcloud-auth-plugin`): refused at exec when called from elsewhere, but the cluster model depends on it. Helm 4 plugins include in-process Wasm plugins as well as subprocess plugins, so an installed plugin is code that runs; `plugin install|add|update|up` stay blocked, and `--post-renderer*` too. `--kube-apiserver`, `--kube-token` and `--kube-insecure-skip-tls-verify` are blocked for every caller (see Blocked flags), and egress denies any host `--plain-http` would reach.
-- **Bar 2.** `auth.flow` is `none`; Helm holds no Pill secret. `registry login` / `repo add --password` write a caller's own credentials into the profile's Helm config, which later runs reuse.
+- **Bar 2.** `auth.flow` is `none`; Helm holds no Pill secret. `registry login` / `repo add --password` write a caller's own credentials into the profile's Helm config, which later runs reuse (since 2027-01-01 those of a call from elsewhere go in its own folders, gone with the run: see Profiles).
 - Helm is a local infra tool that depends on the member's kubeconfig and chart sources, which this audit keeps. Nothing new is blocked.
 - **Bar 4, smoke (once promotable).** `helm show chart oci://registry-1.docker.io/bitnamicharts/nginx` against a public OCI registry, if that host were ever allowed. Today it is refused at egress.
 

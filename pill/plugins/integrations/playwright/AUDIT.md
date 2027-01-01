@@ -46,6 +46,8 @@ No triggers. Two paths that `blocked_subcommands` cannot see are now refused by 
 
 Single profile. Browsers are cached by `computeDefaultCacheDirectory()`: the profile's XDG cache folder on Linux, but `~/Library/Caches/ms-playwright` on **macOS**, shared with the node user's own Playwright.
 
+Since 2027-01-01 a call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run. Such a call may write where it is let write and start no program but Playwright's own, so it never could start a browser kept in the profile (`EACCES`), only replace one that a later run on the machine itself starts with nothing confining it: checked on 2027-01-01 with the pinned version, where a program put in place of the cached headless shell ran at the next `screenshot`. What works from elsewhere (`--version`, `install --list`, `install --dry-run`) needs nothing of the profile's. The node's first start that does this moves the profiles' folder to `integrations/set-aside/playwright-<id>` in its data, never deleting it: on Linux and Windows, run `playwright install` once more on the machine itself for the browsers its runs need. Removing the profile deletes its part of it too.
+
 ## Advisories
 
 OSV query for `npm:playwright@1.66.0` on 2026-12-13: no known vulnerabilities.

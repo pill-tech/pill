@@ -77,6 +77,8 @@ Single profile, `xdg_env`. Two folders are not under the profile's XDG folders, 
 - `~/.foundry` (keystores, RPC cache, a global `foundry.toml`) is read from the node user's home on every platform, shared with their own Foundry. A global `foundry.toml` there applies to Pill's runs too.
 - `svm-rs` keeps compilers in `~/.svm` when that folder exists, else in `$XDG_DATA_HOME/svm` on Linux (the profile's own folder) or `~/Library/Application Support/svm` on macOS.
 
+Since 2027-01-01 a call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run. A `solc` such a call put in place of a kept one (`svm/<version>/solc-<version>`) was run by the next `forge build` on the machine itself, where nothing confines it: checked on 2027-01-01 with the pinned version on Linux. The call itself may start no `solc`, kept or not, so it loses nothing by an empty folder. The node's first start that does this moves the profiles' folder to `integrations/set-aside/foundry-<id>` in its data, never deleting it: on Linux, `forge` downloads the compilers it needs again, at the next build on the machine itself. Removing the profile deletes its part of it too.
+
 ## Calls from other machines
 
 Like every connected integration, Foundry is reachable from the owner's other machines and sandboxes by default (a project still needs an access grant), and the owner can turn that off with the "Other machines and sandboxes" switch in Settings. A call from elsewhere may only run the integration's own program and its install folder, and `forge` runs the `solc` compilers it downloads (and `git` for `install`, `update` and `init`), so such calls fail. Use it from threads on the machine the integration is set up on.
