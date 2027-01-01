@@ -653,6 +653,7 @@ const HELLO = String(input.hello || "");
 const DOC = MODE === "check" ? Buffer.from(String(input.doc_b64 || ""), "base64").toString("utf8") : "";
 const PER = Number(input.per_width_ms);
 const SETTLE = Number(input.settle_ms);
+const LOOK = 50;
 const TOTAL = Number(input.total_ms);
 const LAUNCH = Number(input.launch_ms);
 const LAUNCH_BUDGET = Number(input.launch_budget_ms);
@@ -976,12 +977,6 @@ function harness(HELLO) {
   document.body.style.cssText = fill;
   let st = null;
   let frame = null;
-  let waiters = [];
-  const wake = () => {
-    const w = waiters;
-    waiters = [];
-    for (const f of w) f();
-  };
   window.addEventListener("message", (e) => {
     const mine = st;
     if (!mine || !frame || mine.hello || e.source !== frame.contentWindow) return;
@@ -991,13 +986,9 @@ function harness(HELLO) {
     e.ports[0].onmessage = (m) => {
       const x = m.data;
       if (mine !== st || mine.closed || !x || typeof x !== "object") return;
-      if (x.t === "leave") {
-        mine.nav = true;
-        wake();
-      } else if (x.t === "ready") {
-        mine.ready = true;
-        wake();
-      } else if (x.t === "error" && mine.errors.length < 20) mine.errors.push(String(x.message).slice(0, 500));
+      if (x.t === "leave") mine.nav = true;
+      else if (x.t === "ready") mine.ready = true;
+      else if (x.t === "error" && mine.errors.length < 20) mine.errors.push(String(x.message).slice(0, 500));
     };
   });
   const drop = () => {
@@ -1007,7 +998,6 @@ function harness(HELLO) {
       frame = null;
     }
     st = null;
-    wake();
   };
   window.__pillSmoke = {
     mount(doc) {
@@ -1028,23 +1018,12 @@ function harness(HELLO) {
         }
         if (mine.closed) return;
         mine.loads += 1;
-        if (mine.loads > 1) {
-          mine.nav = true;
-          wake();
-        }
+        if (mine.loads > 1) mine.nav = true;
       });
       f.srcdoc = "<!doctype html><title></title>";
       frame = f;
       document.body.appendChild(f);
       return true;
-    },
-    wait(ms) {
-      const mine = st;
-      return new Promise((r) => {
-        if (!mine || mine.ready || mine.nav) return r();
-        waiters.push(r);
-        setTimeout(r, ms);
-      }).then(() => JSON.stringify(mine));
     },
     look() {
       return JSON.stringify(st);
@@ -1069,10 +1048,26 @@ function child(cdp, sid) {
     cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => {}),
   ]).then(() => cdp.send("Runtime.runIfWaitingForDebugger", {}, sid).catch(() => {}));
 }
-async function evaluate(cdp, page, expression, ms, wait) {
-  const r = await within(cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: !!wait }, page), ms, "the page");
+// Values only: Chromium is never asked to await a promise of the page's. It
+// holds one weakly, so a pending one may be collected, and one that never
+// settles would keep its answer back.
+async function evaluate(cdp, page, expression, ms) {
+  const r = await within(cdp.send("Runtime.evaluate", { expression, returnByValue: true }, page), ms, "the page");
   if (r.exceptionDetails) throw new Error("the harness failed: " + clip(r.exceptionDetails.text || ""));
   return r.result ? r.result.value : undefined;
+}
+
+// How the page stands once it is ready or has left, or after `ms`: looked at
+// every LOOK ms. All the looks share one deadline, a little past `ms`, so a
+// page that stops answering is told of by then.
+async function settled(cdp, page, ms) {
+  const from = Date.now();
+  for (;;) {
+    const st = JSON.parse(await evaluate(cdp, page, "window.__pillSmoke.look()", Math.max(1, from + ms + 1500 - Date.now())));
+    const left = from + ms - Date.now();
+    if (!st || st.ready || st.nav || left <= 0) return st;
+    await sleep(Math.min(LOOK, left));
+  }
 }
 
 async function main() {
@@ -1166,7 +1161,7 @@ async function main() {
       await within(cdp.send("Emulation.setDeviceMetricsOverride", { width: v.width, height: v.height, deviceScaleFactor: 1, mobile: v.mobile }, page), 3000, "Chromium");
       await within(cdp.send("Emulation.setTouchEmulationEnabled", { enabled: v.mobile, maxTouchPoints: v.mobile ? 5 : 1 }, page), 3000, "Chromium").catch(() => {});
       if ((await evaluate(cdp, page, "window.__pillSmoke.mount(" + JSON.stringify(DOC) + ")", 3000)) !== true) throw new Error("the harness could not mount the page");
-      st = JSON.parse(await evaluate(cdp, page, "window.__pillSmoke.wait(" + PER + ")", PER + 1500, true));
+      st = await settled(cdp, page, PER);
       if (st && st.ready && !st.nav) {
         await sleep(SETTLE);
         st = JSON.parse(await evaluate(cdp, page, "window.__pillSmoke.look()", 2000));
@@ -2576,6 +2571,8 @@ mod tests {
             assert!(DRIVER.contains(flag), "{flag}");
         }
         assert!(!DRIVER.contains("allow-same-origin") && !DRIVER.contains("--remote-debugging-port"));
+        // A page's promise is never Chromium's to await: the wait is the driver's own looks, each one bounded.
+        assert!(!DRIVER.contains("awaitPromise") && DRIVER.contains("st = await settled(cdp, page, PER);"));
         // Inert since Chrome 151: the profile's policy and the namespace close UDP.
         assert!(!DRIVER.contains("\"--force-webrtc-ip-handling-policy"), "the switch Chromium dropped is not passed");
     }
