@@ -50,6 +50,7 @@ mod media_proxy;
 mod menu_bar;
 mod notify;
 mod oauth_capture;
+mod offstage;
 mod outside;
 mod page_server;
 mod permissions;
@@ -810,6 +811,10 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         // The app still runs; its links are the web view's to ask for, as a framed site's are.
         hub::say(&shell.data, &err);
     }
+    if let Err(err) = offstage::allow_ipc(app, port) {
+        // The app still runs; the Library draws its files as it does where there is no view for them.
+        hub::say(&shell.data, &err);
+    }
     if let Err(err) = oauth_capture::allow_ipc(app, port) {
         // The app still runs; a sign-in's address is pasted instead.
         hub::say(&shell.data, &err);
@@ -1163,6 +1168,9 @@ fn main() {
             windows::pill_window_set_theme,
             windows::pill_window_list,
             outside::pill_open_outside,
+            offstage::pill_offstage_open,
+            offstage::pill_offstage_paint,
+            offstage::pill_offstage_close,
             oauth_capture::oauth_capture_start,
             oauth_capture::oauth_capture_cancel,
             workspace::pill_workspace_connect,
@@ -1314,7 +1322,10 @@ fn main() {
                 }
             }
         }
-        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => downloads::window_closed(&label),
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => {
+            downloads::window_closed(&label);
+            offstage::window_closed(&label);
+        }
         // The Dock icon with the window hidden to the Menu Bar: the window comes back.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(app, None),
@@ -1324,6 +1335,7 @@ fn main() {
                 captures.shutdown();
             }
             downloads::quitting();
+            offstage::quitting();
             if let Some(shell) = app.try_state::<Shell>() {
                 shell.quitting.store(true, Ordering::SeqCst);
                 // A copy opened while the hub drains waits for this one rather than bringing it forward.

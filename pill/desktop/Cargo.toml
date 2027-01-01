@@ -76,11 +76,14 @@ windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Jo
 core-foundation = "0.10"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSSet", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSSet", "NSString", "NSURL", "NSURLRequest"] }
 # NSWorkspace, and (Finder interop, `files_native`) a file dragged out of the
 # web view: the drag session, its items and their icons, the current event.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphicsContext", "NSImage", "NSPasteboard", "NSResponder", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+# The web view that is never shown (`offstage`), a bare WKWebView; already in
+# Cargo.lock through tauri.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentRuleList", "WKContentRuleListStore", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKProcessPool", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 
 # Linux: the freedesktop notification service over one session-bus
 # connection, and logind and the screensaver for the screen's lock and sleep
@@ -94,6 +97,9 @@ gtk = "0.19"
 # The web view's own downloads and navigations (`downloads`): the crate and
 # version Tauri hands the view as, already in Cargo.lock through it.
 webkit2gtk = { version = "3", features = ["v2_40"] }
+# What the web view that is never shown says (`offstage`): webkit2gtk hands it
+# over as a value of this crate's; already in Cargo.lock through it.
+javascriptcore-rs = "2"
 
 [profile.release]
 codegen-units = 1

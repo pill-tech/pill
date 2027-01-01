@@ -2,6 +2,10 @@
 // thread of its own, taken down with whatever it is doing once a file's time is up or its tile has gone. What is made to
 // take for ever takes a few seconds of a thread nobody waits on, and is not drawn again.
 //
+// The app for the Mac and for Linux draws it in a web view of the shell's that is never shown, with a process of its own
+// (`nativeStage.ts`): that is asked for first, wherever the shell has one. What follows is the rest: a shell from before it,
+// the app for Windows, a phone's, and a browser.
+//
 // The frame is the app's sandbox host page once more (`shell/sandboxFrame.ts`), `sandbox="allow-scripts"`, an opaque origin
 // that loads nothing, at an address of its own (`sandbox/draw.html`) that has a process to itself (front.rs,
 // `SANDBOX_DRAW_ISOLATION`): the app's Views and cards share one, and would be held up with it.
@@ -20,6 +24,7 @@ import { FRAME_PATH, docMessage, readyOn } from "../../shell/sandboxFrame";
 import { frameToken, inlineScript, FRAME_STYLE } from "../../wiki/diagramFrame";
 import { clip, TooLarge } from "./bounds";
 import { Slow, Unread } from "./keep";
+import { Idle, nativeFrame, nativeTransport, OverTime, Unavailable } from "./nativeStage";
 import scriptUrl from "./offstage.frame.ts?worker&url";
 
 /** What the frame is asked, and what it says: each answer by its question's `n`. */
@@ -66,7 +71,8 @@ export interface Stage {
 }
 
 type Question<A = Asked> = A extends unknown ? Omit<A, "n"> : never;
-interface Frame {
+/** What draws the files: a frame here, or the shell's own view. */
+export interface Frame {
   ask<K extends Told["t"]>(q: Question, want: K): Promise<Extract<Told, { t: K }>>;
   /** Taken down, whatever it is doing: what waits on it fails with `why`. */
   close(why: Error): void;
@@ -234,6 +240,10 @@ let frame: Frame | null = null;
 /** What this browser is known to be, for as long as the page is open: one whose frames run apart, or one that draws files here. */
 let proven = false;
 let here = false;
+/** Whether the shell's view has started while the page was open; how many times in a row it has not; and whether it is asked for no more. */
+let shown = false;
+let unstarted = 0;
+let shellless = false;
 let line: Promise<unknown> = Promise.resolve();
 let idle: ReturnType<typeof setTimeout> | undefined;
 
@@ -242,12 +252,38 @@ const letGo = (why: Error): void => {
   frame = null;
 };
 
+/**
+ * The shell's own view, started on `code`; null where there is none, or none that starts. Throws where that is not known yet,
+ * or its tile has gone. What stops it once may be the moment's: it is asked for again with the next file, twice in all.
+ */
+async function byShell(signal: AbortSignal, code: string): Promise<Frame | null> {
+  const shell = shellless ? null : nativeTransport();
+  if (!shell) return null;
+  let away = document.hidden;
+  const made = nativeFrame(shell, code, START_MOST_MS, FILE_MOST_MS);
+  try {
+    await bounded(signal, START_MOST_MS, "The drawing view did not start", made.up(), made.close);
+    unstarted = 0;
+    shown = true;
+    return made;
+  } catch (e) {
+    made.close(e as Error);
+    if (signal.aborted) throw e;
+    away ||= document.hidden;
+    shellless = e instanceof Unavailable || (!shown && !away && !made.waits() && ++unstarted >= SILENT_MOST);
+    if (shellless) return null;
+    throw e instanceof Unread ? e : new Unread("The drawing view did not start");
+  }
+}
+
 /** A frame that runs apart; null where this browser has none. Throws where that is not known yet, or its tile has gone. `tried`: how many before it were silent. */
 async function apart(signal: AbortSignal, tried = 0): Promise<Frame | null> {
   // The development server hands the script over in parts, which a frame that may ask for nothing can't put together.
   if (here || import.meta.env.DEV) return null;
   if (frame) return frame;
   const code = await bounded(signal, START_MOST_MS, "The drawing frame's script did not come", scriptText());
+  const shells = await byShell(signal, code);
+  if (shells) return (frame = shells);
   // Put away, the app is given time as the browser sees fit: that it stood still says nothing.
   let away = document.hidden;
   const { made, up } = raise(code);
@@ -286,16 +322,24 @@ export function offstage<T>(signal: AbortSignal, use: (stage: Stage) => Promise<
     const stop = () => letGo(gone());
     const from = Date.now();
     // Asleep, or put away, the app was not timing it: nothing is known of the file.
-    const timer = setTimeout(() => letGo(document.hidden || Date.now() - from > FILE_MOST_MS * 2 ? new Unread("Not drawn in time") : new Slow("Too slow to be drawn")), FILE_MOST_MS);
+    const late = () => (document.hidden || Date.now() - from > FILE_MOST_MS * 2 ? new Unread("Not drawn in time") : new Slow("Too slow to be drawn"));
+    const timer = setTimeout(() => letGo(late()), FILE_MOST_MS);
+    // The shell stops a file too, and its view may have gone: either way there is another for the next.
+    const ask: Frame["ask"] = (q, want) =>
+      f.ask(q, want).catch((e: unknown) => {
+        const why = e instanceof OverTime ? late() : e;
+        if (frame === f && (why instanceof Slow || why instanceof Unread)) letGo(why);
+        throw why;
+      });
     signal.addEventListener("abort", stop, { once: true });
     try {
       return await use({
         async open(as, text, side = 0) {
-          const { drawn, title, blurb } = await f.ask({ t: "open", as, text, side }, "opened");
+          const { drawn, title, blurb } = await ask({ t: "open", as, text, side }, "opened");
           return { drawn: drawn === true, title: clip(String(title), 220), blurb: clip(String(blurb), 220) };
         },
         async paint(across, down, x, y, w, h) {
-          const { points } = await f.ask({ t: "paint", across, down, x, y, w, h }, "painted");
+          const { points } = await ask({ t: "paint", across, down, x, y, w, h }, "painted");
           if (!(points instanceof ImageBitmap)) throw new TooLarge();
           if (points.width !== across || points.height !== down) {
             points.close();
@@ -307,7 +351,7 @@ export function offstage<T>(signal: AbortSignal, use: (stage: Stage) => Promise<
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
-      idle = setTimeout(() => letGo(new Error("Idle")), IDLE_MS);
+      idle = setTimeout(() => letGo(new Idle("Idle")), IDLE_MS);
     }
   });
   line = run.catch(() => undefined);

@@ -21,6 +21,10 @@ use crate::i18n::{DesktopLocale, T};
 use crate::workspace::{Mode, Page};
 use tauri::{Manager, Runtime, WebviewWindowBuilder};
 
+/// Whether the shell has a web view that is never shown for the page to have files drawn in (`offstage`). WebView2 gives the
+/// app's own frame a process to itself, so Windows needs none.
+const OFFSTAGE: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 /// The hub's origin as the page sees it.
 pub fn origin(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
@@ -94,7 +98,7 @@ fn script(page: &Page, here_machine: Option<&str>, tray: bool, appimage: bool, m
     };
     let hub = filled(HUB, &[("__PILL_HUB_ENTRY__", &maybe(entry.as_deref())), ("__PILL_DEVICE_TOKEN__", &maybe(page.token.as_ref().map(|token| token.as_str()))), ("__PILL_THEME__", &maybe(page.theme.as_deref()))]);
     let facts = serde_json::to_string(&page.facts).unwrap_or_else(|_| "null".into());
-    let bridge = filled(BRIDGE, &[("__PILL_IS_TRAY__", if tray { "true" } else { "false" }), ("__PILL_WORKSPACE__", &facts), ("__PILL_IN_APPIMAGE__", if appimage { "true" } else { "false" })]);
+    let bridge = filled(BRIDGE, &[("__PILL_IS_TRAY__", if tray { "true" } else { "false" }), ("__PILL_WORKSPACE__", &facts), ("__PILL_IN_APPIMAGE__", if appimage { "true" } else { "false" }), ("__PILL_OFFSTAGE__", if !tray && OFFSTAGE { "true" } else { "false" })]);
     // Only the hub here has this machine's node (Ruling 44).
     let here_machine = here_machine.filter(|_| page.facts.mode == Mode::Local);
     let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| filled(HERE, &[("__PILL_HERE_ID__", &literal(id))])).unwrap_or_default();
@@ -429,6 +433,14 @@ const BRIDGE: &str = r##"  var tauri = function () {
     ackNotice: function () { return call("pill_appimage_ack_notice"); },
     onState: function (cb) { return listen("pill:appimage-state", cb); }
   });
+  // A file drawn in a web view that is never shown (`offstage`): text goes in, and a picture comes back.
+  var millis = function (req) { return Math.max(0, Math.min(60000, Math.floor(Number(req.timeoutMs) || 0))) || null; };
+  var offstage = Object.freeze({
+    version: 1,
+    open: function (req) { return call("pill_offstage_open", { req: { code: String(req.code), as: String(req.as), text: String(req.text), side: Number(req.side), timeoutMs: millis(req) } }); },
+    paint: function (req) { return call("pill_offstage_paint", { req: { sessionId: String(req.sessionId), across: Number(req.across), down: Number(req.down), x: Number(req.x), y: Number(req.y), w: Number(req.w), h: Number(req.h), timeoutMs: millis(req) } }); },
+    close: function (req) { return call("pill_offstage_close", { req: { sessionId: req && typeof req.sessionId === "string" ? req.sessionId : null, kill: !!req && req.kill === true } }); }
+  });
   var methods = {
     version: 2,
     notifyPermission: function () { return call("pill_notify_permission"); },
@@ -508,6 +520,7 @@ const BRIDGE: &str = r##"  var tauri = function () {
     updater: updater
   };
   if (__PILL_IN_APPIMAGE__) methods.appimage = appimage;
+  if (__PILL_OFFSTAGE__) methods.offstage = offstage;
   var api = Object.freeze(methods);
   try {
     Object.defineProperty(window, "__PILL_DESKTOP__", { value: api, writable: false, configurable: false, enumerable: false });
@@ -848,6 +861,26 @@ mod tests {
     }
 
     #[test]
+    fn the_hidden_view_is_offered_where_there_is_one_and_never_to_the_popover() {
+        let start = BRIDGE.find("var offstage = Object.freeze({").unwrap();
+        let end = BRIDGE[start..].find("\n  });\n").unwrap() + start;
+        let offstage = &BRIDGE[start..end];
+        for m in ["open", "paint", "close"] {
+            assert_eq!(offstage.matches(&format!("    {m}: function (")).count(), 1, "{m}");
+        }
+        assert_eq!(offstage.matches(": function (").count(), crate::offstage::COMMANDS.len(), "no other method is offered");
+        for command in crate::offstage::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
+        let page = page(7420, Some("abc123"), local());
+        let here = format!("if ({OFFSTAGE}) methods.offstage = offstage;");
+        for with in [super::init_script_main(&page, None, false), super::init_script(&page, None)] {
+            assert!(with.contains(&here));
+        }
+        assert!(super::init_script_in(&page, None, true).contains("if (false) methods.offstage = offstage;"));
+    }
+
+    #[test]
     fn notify_show_passes_on_only_what_this_shell_reads() {
         let line = BRIDGE.lines().find(|l| l.contains("var V1_FIELDS = ")).unwrap();
         let fields: Vec<String> = serde_json::from_str(line.trim().trim_start_matches("var V1_FIELDS = ").trim_end_matches(';')).unwrap();
@@ -999,6 +1032,7 @@ mod tests {
             "appimage": super::init_script_main(&page(7420, Some("abc123"), local()), None, true),
             "main": super::init_script_main(&page(7420, Some("abc123"), local()), None, false),
             "popover": init_script_in(7420, Some("abc123"), None, true),
+            "offstage": OFFSTAGE,
             "signedOut": init_script(7420, None, Some(ID)),
             "entry": hub_entry(7420),
             "connected": super::init_script(&Page { theme: Some("light".into()), ..page(7420, Some("abc123"), connected()) }, Some(ID)),
@@ -1357,6 +1391,24 @@ const resolvesTo = async (w, want, what) => {
     ["pill_appimage_get_state", {}], ["pill_appimage_add", {}], ["pill_appimage_restart", {}], ["pill_appimage_remove", {}], ["pill_appimage_undo_remove", {}],
     ["pill_appimage_dismiss", { mode: "never" }], ["pill_appimage_dismiss", { mode: "later" }], ["pill_appimage_ack_notice", {}],
   ]), "the applications menu's commands: " + JSON.stringify(w.calls));
+  // The hidden view: what each of its commands takes and no more, in Pill's own windows on macOS and Linux.
+  check(!("offstage" in run(s.popover, page()).__PILL_DESKTOP__), "no hidden view for the popover");
+  w = run(s.main, page());
+  check(("offstage" in w.__PILL_DESKTOP__) === s.offstage, "a hidden view where there is one");
+  if (s.offstage) {
+    const stage = w.__PILL_DESKTOP__.offstage;
+    check(Object.isFrozen(stage) && stage.version === 1, "the hidden view is frozen");
+    const box = { across: 20, down: 10, x: -1.5, y: 0, w: 20, h: 10 };
+    await stage.open({ code: "1", as: "site", text: "<p>", side: 760, timeoutMs: 4000, url: "https://evil.example/" });
+    await stage.paint({ sessionId: "s", ...box, timeoutMs: 4000, path: "/etc/passwd" });
+    await stage.close({ sessionId: "s", kill: true });
+    await stage.close({ kill: "yes" });
+    await stage.close();
+    check(JSON.stringify(w.calls.filter((c) => c.cmd.startsWith("pill_offstage")).map((c) => [c.cmd, c.args.req])) === JSON.stringify([
+      ["pill_offstage_open", { code: "1", as: "site", text: "<p>", side: 760, timeoutMs: 4000 }], ["pill_offstage_paint", { sessionId: "s", ...box, timeoutMs: 4000 }],
+      ["pill_offstage_close", { sessionId: "s", kill: true }], ["pill_offstage_close", { sessionId: null, kill: false }], ["pill_offstage_close", { sessionId: null, kill: false }],
+    ]), "the hidden view's commands: " + JSON.stringify(w.calls));
+  }
   // The language: said once the page is read and at each change, one at a time, by the main window's page alone.
   const doc = (lang, readyState) => {
     const o = { lang: lang, readyState: readyState || "complete", ready: null, watch: null, opts: null };

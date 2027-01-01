@@ -440,6 +440,7 @@ mod tests {
         a_frame_loads_in_place_and_a_link_opens_outside_once();
         a_frame_opens_nothing_and_reaches_nothing_here_without_a_press();
         a_window_sent_to_an_empty_page_is_put_back();
+        crate::offstage::platform::real::a_file_is_drawn_apart_and_stopped_when_its_time_is_up();
     }
 
     /// What WebKit says of a navigation, and what comes of it. The real one below is told of no frame before 2.56.

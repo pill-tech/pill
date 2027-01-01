@@ -18,7 +18,10 @@
 // AppImage to a Linux desktop's menu (`appimage::capability`, granted only
 // while Pill runs from one). `pill_open_outside` (a link opened in the person's
 // own browser) is for the main window, its pop-outs and the popover
-// (`outside::capability`). No other page gets IPC.
+// (`outside::capability`). The `pill_offstage_*` ones, which have a file drawn in
+// a web view that is never shown, are for the main window and its pop-outs, on
+// macOS and Linux alone (`offstage::capability`); that view itself gets none. No
+// other page gets IPC.
 fn main() {
     // An app that looks elsewhere for its updates is for a test of them, and
     // is said to be: no other build is made with it set by mistake.
@@ -65,6 +68,9 @@ fn main() {
         "pill_window_set_theme",
         "pill_window_list",
         "pill_open_outside",
+        "pill_offstage_open",
+        "pill_offstage_paint",
+        "pill_offstage_close",
         "oauth_capture_start",
         "oauth_capture_cancel",
         "pill_workspace_connect",

@@ -382,6 +382,8 @@ let now;
 let old;
 /** A page of the app in `b`, on a host where the drawing frame's page and script are as `draws` says: `page` may be a status for that request, which it is told, `script` how long it is kept waiting. */
 let serve;
+/** What the app's own build makes (`built`). */
+let files;
 /** The app's page at an address, in `b`. */
 const open = async (url, b = browser) => {
   const p = await b.newPage();
@@ -391,7 +393,7 @@ const open = async (url, b = browser) => {
   return p;
 };
 before(async () => {
-  const files = await built();
+  files = await built();
   assert.ok(scriptOf(files), `the frame's script, among ${[...files.keys()].filter((f) => f.endsWith(".js"))}`);
   assert.doesNotMatch(scriptOf(files), /(?:^|[;}\n])\s*(?:import|export)\s*[{"'*\w]|\bimport\(/);
   serve = async (draws, b = browser) => {
@@ -715,4 +717,120 @@ test("a tab put away settles nothing of where its frames run", async () => {
   await away(false);
   assert.equal(await told(), BROWSER === "chromium");
   await p.close();
+});
+
+// The same script in the page the desktop app's shell gives it (`pill/desktop/src/offstage.rs`, `PAGE`), at the top of a
+// page of its own: in WebKit, the one it is made for, and in the others. The shell here is a stand-in that passes on what is
+// asked and what is said; the shell's own half, its walls and its stopping of a file, is tested in `pill/desktop`.
+const SHELL_PAGE = /const PAGE: &str = r#"([^]*?)"#;/.exec(readFileSync(resolve(HERE, "../../../desktop/src/offstage.rs"), "utf8"))?.[1];
+const TOKEN = "0123456789abcdef0123456789abcdef";
+
+/** A hidden view on `code`: `ask` is answered as the script answers, `said` is all it has said. */
+async function shellView(code) {
+  const p = await browser.newPage();
+  const said = [];
+  const waiting = new Map();
+  let ready;
+  const up = new Promise((ok) => (ready = ok));
+  await p.exposeFunction("toShell", (text) => {
+    const told = JSON.parse(text);
+    said.push(told);
+    if (told.t === "ready") ready();
+    waiting.get(told.n)?.(told);
+  });
+  await p.evaluate(() => void Object.defineProperty(window, "webkit", { configurable: true, value: { messageHandlers: { pillOffstage: { postMessage: (text) => void window.toShell(text) } } } }));
+  const words = { __NONCE__: "bm9uY2U", __TOKEN__: TOKEN, __CODE__: code };
+  await p.setContent(SHELL_PAGE.replace(/__(?:NONCE|TOKEN|CODE)__/g, (w) => words[w]));
+  await soon("the view's script", 10_000, up);
+  let n = 0;
+  const post = (token, asked) => p.evaluate(([t, a]) => window.pillOffstage(t, a), [token, asked]);
+  return { p, said, post, ask: (q) => soon(q.t, 10_000, new Promise((ok, no) => (waiting.set(++n, ok), post(TOKEN, { ...q, n }).catch(no)))) };
+}
+
+/** The app's page in a shell that has such a view. `asked`: what it was asked, by name. */
+async function inShell() {
+  const p = await browser.newPage();
+  p.on("pageerror", (e) => console.error(`page: ${e.message}`));
+  const asked = [];
+  let view = null;
+  const failed = (told) => {
+    if (told.t === "failed") throw new Error("failed");
+    return told;
+  };
+  const does = {
+    async open({ code, as, text, side }) {
+      if (view?.code !== code) view = { code, ...(await shellView(code)) };
+      const { drawn, title, blurb } = failed(await view.ask({ t: "open", as, text, side }));
+      return { sessionId: "s1", drawn, title, blurb };
+    },
+    paint: async ({ across, down, x, y, w, h }) => ({ pngBase64: failed(await view.ask({ t: "paint", across, down, x, y, w, h })).png }),
+    async close() {
+      await view?.p.close();
+      view = null;
+    },
+  };
+  await p.exposeFunction("shell", async (name, q) => {
+    asked.push({ name, ...q });
+    return { got: await does[name](q).catch((e) => ({ refused: e.message })) };
+  });
+  await p.addInitScript(() => {
+    const ask = (name) => async (q) => {
+      const { got } = await window.shell(name, q);
+      if (got?.refused) throw got.refused;
+      return got;
+    };
+    window.__PILL_DESKTOP__ = { offstage: Object.freeze({ version: 1, open: ask("open"), paint: ask("paint"), close: ask("close") }) };
+  });
+  await p.goto(now.url());
+  await p.waitForFunction("window.up === true", undefined, { timeout: 30_000 });
+  return { p, asked, view: () => view };
+}
+
+test("in a shell with a view for it, a file is drawn there and not in a frame, in every browser", { timeout: 120_000 }, async () => {
+  const { p, asked, view } = await inShell();
+  assert.equal(await p.evaluate(() => window.apart()), true);
+  const svg = await draw(p, "svg", "Plain", PLAIN);
+  assert.deepEqual([!!svg.src, svg.late], [true, false], JSON.stringify(svg).slice(0, 400));
+  const site = await draw(p, "html", "Page", htmlOf("<p>More words</p>"));
+  assert.deepEqual([site.k, site.title, !!site.src, site.late], ["site", "Made to harm", true, false], JSON.stringify(site).slice(0, 400));
+  assert.equal(await p.evaluate(() => document.querySelectorAll(".dlv-offstage").length), 0, "no frame was made");
+  assert.ok(asked.filter((a) => a.name === "paint").length >= 2);
+  assert.deepEqual([...new Set(asked.filter((a) => a.name === "open").map((a) => a.as))].sort(), ["drawing", "site"]);
+  assert.ok(view().said.every((m) => m.type === "pill-offstage-native" && m.token === TOKEN));
+  await view().p.close();
+  await p.close();
+});
+
+test("the script in the shell's page hands over the points it drew, and hears the shell alone", { timeout: 120_000 }, async () => {
+  const { p, view } = await inShell();
+  assert.equal(await p.evaluate(() => window.apart()), true);
+  const { code } = view();
+  const v = await shellView(code);
+  assert.deepEqual(v.said.map((m) => [m.n, m.t]), [[0, "ready"]]);
+  assert.deepEqual(await v.p.evaluate(() => [typeof window.offstageToken, typeof window.offstageNative, document.scripts.length, document.documentElement.outerHTML.includes(TOKEN)].join()), "undefined,undefined,0,false", "the token is nowhere a file could reach");
+  // Words and boxes in a <foreignObject> too: a browser that holds such points back would give none.
+  const inside = '<div style="position:absolute;left:400px;top:0;width:360px;height:500px;background:rgb(200,40,40)"></div>';
+  const page = '<!doctype html><title>T</title><body style="margin:0;background:rgb(200,40,40)"><p style="margin:0;height:2000px">Some words on it</p>';
+  for (const [as, text] of [["drawing", svgOf(inside)], ["slide", svgOf(inside)], ["site", page]]) {
+    const opened = await v.ask({ t: "open", as, text, side: 760 });
+    assert.deepEqual([opened.t, opened.drawn], ["opened", true], as);
+    const told = await v.ask({ t: "paint", across: 380, down: 250, x: 0, y: 0, w: 380, h: 250 });
+    assert.equal(told.t, "painted", `${BROWSER}: the points of a ${as}`);
+    const got = await p.evaluate(async (png) => {
+      const i = new Image();
+      await new Promise((ok, no) => ((i.onload = ok), (i.onerror = () => no(new Error("No picture"))), (i.src = `data:image/png;base64,${png}`)));
+      const c = Object.assign(document.createElement("canvas"), { width: i.width, height: i.height }).getContext("2d");
+      c.drawImage(i, 0, 0);
+      return [i.width, i.height, ...c.getImageData(300, 100, 1, 1).data];
+    }, told.png);
+    assert.deepEqual(got.slice(0, 2), [380, 250]);
+    assert.ok([200, 40, 40, 255].every((c, i) => Math.abs(got[i + 2] - c) < 12), `${BROWSER}, ${as}: ${got}`);
+  }
+  const before = v.said.length;
+  await v.post("another", { t: "open", as: "site", text: page, side: 0, n: 99 });
+  assert.equal((await v.ask({ t: "spin", ms: 1 })).t, "failed", "it has no thread to be told of");
+  assert.equal(v.said.length, before + 1, "and who has not its token is not answered");
+  assert.equal((await v.ask({ t: "open", as: "drawing", text: "no drawing", side: 760 })).drawn, false);
+  assert.equal((await v.ask({ t: "paint", across: 9, down: 9, x: 0, y: 0, w: 9, h: 9 })).t, "failed");
+  for (const q of [v.p, view().p, p]) await q.close();
 });

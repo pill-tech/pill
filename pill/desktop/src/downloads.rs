@@ -1180,7 +1180,8 @@ mod tests {
     #[test]
     fn every_window_that_closes_is_told_of_and_quitting_too() {
         let main = include_str!("main.rs");
-        assert!(main.contains("RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => downloads::window_closed(&label),"));
+        let closed = &main[main.find("RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => {").unwrap()..];
+        assert!(closed[..closed.find("\n        }").unwrap()].contains("downloads::window_closed(&label);"));
         let exit = &main[main.find("RunEvent::Exit => {").unwrap()..];
         let at = |what: &str| exit.find(what).expect(what);
         assert!(at("downloads::quitting();") < at("stop_hub(&shell);"), "before the wait for the hub");
