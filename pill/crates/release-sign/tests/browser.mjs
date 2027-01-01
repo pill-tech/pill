@@ -8,7 +8,7 @@
 //   cargo build -p pill-release -p pill-release-sign
 //   node crates/release-sign/tests/browser.mjs --bin target/debug [--shots <dir>]
 //
-// Needs Chrome (e2e/lib/chrome.mjs finds it: PILL_CHROME_BIN), openssl and bash.
+// CI's rust-workspace job runs it. Needs Chrome (e2e/lib/chrome.mjs finds it: PILL_CHROME_BIN), openssl and bash.
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";

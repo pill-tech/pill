@@ -16,10 +16,11 @@
 # - rust-workspace (Boat): the pill/ workspace's tests under cargo-nextest
 #   (profile `boat`, pill/.config/nextest.toml) but pill-hub's, then its doc
 #   tests, then pill/tear-hosts (a workspace of its own) type-checked, the
-#   hub's gateway end-to-end tests with the real `pill-gateway`, and the
-#   hub's tests with the real `pill-node`
-#   (pill/scripts/ci/real-node-tests.sh). On main, a pull request from a
-#   branch of this repository opened by a person, and by hand.
+#   hub's gateway end-to-end tests with the real `pill-gateway`, the hub's
+#   tests with the real `pill-node` (pill/scripts/ci/real-node-tests.sh), and
+#   the release signing console in a real Chrome
+#   (pill/crates/release-sign/tests/browser.mjs). On main, a pull request from
+#   a branch of this repository opened by a person, and by hand.
 # - rust-hub-unit (Boat): pill-hub's unit tests, whenever rust-workspace
 #   runs. The one rustc that compiles them needs more than boat-large has.
 # - rust-hub-integration (Boat): pill-hub's other integration tests, whenever
@@ -207,6 +208,21 @@ jobs:
       - name: Hub with the real pill-node
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: bash scripts/ci/real-node-tests.sh
+      # A release signed and published from the console's own pages, which its
+      # Rust tests never open. Whatever the steps before it said, as above.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Release signing console in a real Chrome
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cargo build --locked -p pill-release -p pill-release-sign
+          PILL_CHROME_BIN="$(sh client/sync/bench/chrome.sh)"
+          export PILL_CHROME_BIN
+          node crates/release-sign/tests/browser.mjs --bin target/debug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

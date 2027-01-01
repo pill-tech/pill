@@ -17,7 +17,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
@@ -523,7 +523,7 @@ function serve(root) {
   const s = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
     const file = join(root, path === "/" ? "index.html" : path);
-    if (!file.startsWith(root)) return res.writeHead(403).end();
+    if (!file.startsWith(root + sep)) return res.writeHead(403).end();
     try {
       const body = await readFile(file);
       res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(body);

@@ -570,7 +570,9 @@ test("the harnesses that keep what a page said in words hear Chrome take an exce
 /**
  * A mark by count on what a page said: `const before = app.said.length;`, by any name (`lab.page.said`, `pages[0].said`,
  * `said` alone), with or without a fallback. Not a list kept under it (`v.said.lists.length`), what a call gives
- * (`said().length`), a sum (`+=`) or a comparison, nor a page fixture's own (`globalThis.__said`).
+ * (`said().length`), a sum (`+=`) or a comparison, nor a page fixture's own (`globalThis.__said`). Rarer spellings go
+ * unseen, as no harness has one: `(app.said || []).length`, the whole in parentheses, a comment after it, and a count
+ * kept as a property or handed on (`{ from: app.said.length }`).
  */
 const COUNT_MARK = /(?<![=!<>+*/-])=\s*\(*(?:[\w$]+(?:\[[^\]\n]*\])*\??\.)*said(?:\s*\?\?\s*\[\]\s*\))?\)*\??\.length\s*(?:\?\?\s*0\s*)?(?:[;,]|$)/m;
 

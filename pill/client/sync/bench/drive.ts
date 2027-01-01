@@ -17,7 +17,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, resolve, dirname } from "node:path";
+import { extname, join, resolve, dirname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { digest } from "../src/digest.js";
@@ -47,11 +47,17 @@ const addressed = (script: string) => script.replace(/(\bfrom\s*|\bimport\s*\(?\
 
 function serve(): Promise<{ port: number; close(): void }> {
   const server = createServer(async (req, res) => {
-    const path = decodeURIComponent((req.url ?? "/").split("?")[0]!);
+    let path: string;
+    try {
+      path = decodeURIComponent((req.url ?? "/").split("?")[0]!);
+    } catch {
+      res.writeHead(400).end(); // a malformed escape (`/%zz`)
+      return;
+    }
     const named = path.startsWith(PACKAGE_AT) && path.endsWith(".js") ? path.slice(PACKAGE_AT.length, -".js".length) : "";
     const known = Object.hasOwn(PACKAGES, named);
     const file = known ? PACKAGES[named]! : resolve(ROOT, "." + path);
-    if (!known && !file.startsWith(ROOT)) {
+    if (!known && !file.startsWith(ROOT + sep)) {
       res.writeHead(403).end();
       return;
     }
