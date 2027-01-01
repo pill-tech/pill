@@ -15,9 +15,6 @@
 .gs .gs-steps>li>.gr{grid-column:1/-1}
 .gr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:var(--u-r-panel,12px);background:none;color:var(--u-text,var(--text));text-align:start;font:var(--u-t-ui,var(--t-ui));box-sizing:border-box}
 button.gr{cursor:pointer}
-/* The step to do: its words whole, then what is added and not set up yet, quiet, up against the way in. */
-.gr.to{grid-template-columns:auto minmax(0,1fr) auto}
-.gr.to>.gv{color:var(--u-text-2,var(--text-2));text-align:end}
 button.gr:hover{background:var(--u-hover,var(--control-g))}
 .gr>.ic{color:var(--u-text-2,var(--text-2))}
 .gr.dn,.gr.nx{color:var(--u-text-2,var(--text-2))}

@@ -598,6 +598,45 @@ test("High Contrast: whatever Pill's theme and the contrast theme's ground, ever
   }
 });
 
+for (const [name, width, height] of [["desktop", 1440, 900], ["short window", 1280, 640]])
+  test(`${name}: scrolled, no word shows through the bar; at rest, each step's first line is whole`, async (t) => {
+    const app = await open(t, NEW, { width, height });
+    try {
+      // Where the words are gone and where they are whole again, as the page draws it, and the bar they go under.
+      const fade = `(() => { const m = getComputedStyle(document.querySelector('.ofl-pane')).maskImage; return { mask: m, at: [...m.matchAll(/([\\d.]+)px/g)].map((x) => +x[1]), bar: document.querySelector('.ofl-bar').getBoundingClientRect().bottom }; })()`;
+      const first = `(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.ofl-pane .ofl-h')); return r.getBoundingClientRect().top; })()`;
+      for (const step of ["welcome", "assistant", "harnesses", "devices", "agent", "ready"]) {
+        await app.run(`__pill.onboarding.open(${J(step)})`);
+        await at(app, step);
+        await new Promise((r) => setTimeout(r, 900));
+        const f = await app.run(fade);
+        assert.match(f.mask, /^linear-gradient\(rgba\(0, 0, 0, 0\) /, step);
+        assert.deepEqual(f.at, [f.bar, f.bar + 24], `${step}: ${J(f)}`);
+        const top = await app.run(first);
+        assert.ok(top >= f.at[1] - 0.5, `${step}: its first line at ${top}, whole from ${f.at[1]}`);
+      }
+      await app.run(`__pill.onboarding.open('harnesses')`);
+      await at(app, "harnesses");
+      await app.run(`document.querySelector('.ofl .ofl-more .onb-lk').click()`);
+      await app.until(`(() => { const p = document.querySelector('.ofl-pane'); p.scrollTop = p.scrollHeight; return ${first} < document.querySelector('.ofl-bar').getBoundingClientRect().bottom; })()`, 10_000);
+    } finally {
+      await app.close();
+    }
+  });
+
+test("only a harness too old for Pill on the machine: Connect still offers Claude and ChatGPT beside it", async (t) => {
+  const app = await open(t, NEW);
+  try {
+    await app.run(`(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [{ harness: 'opencode', installed: true, version: '1.4.0', signed_in: null, error: 'OpenCode 2.3.1 or later is required' }] }] }) : read(name, args)); __pill.onboarding.open('harnesses'); return true; })()`);
+    await at(app, "harnesses");
+    const list = `[...document.querySelectorAll('.ofl .ofl-list:not(.ofl-more):not(.ofl-router) .onb-hr[data-harness]')].map((r) => [r.dataset.harness, r.querySelector('.st2').textContent])`;
+    await app.until(`${list}.length >= 3`, 10_000);
+    assert.deepEqual(await app.run(list), [["claude-code", "Installs on first use"], ["codex", "Installs on first use"], ["opencode", "Updates on first use"]]);
+  } finally {
+    await app.close();
+  }
+});
+
 for (const [name, width, height] of [["phone", 390, 844], ["smallest phone", 360, 640], ["tablet", 834, 1194], ["laptop", 1280, 720]])
   test(`${name}: nothing goes past the side, every control can be reached, and the page's own button is on screen`, async (t) => {
     const app = await open(t, NEW, { width, height });

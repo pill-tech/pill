@@ -33,7 +33,7 @@
 
 /* ---------- the words ---------- */
 .ofl-pane{position:relative;z-index:1;display:flex;flex-direction:column;min-width:0;height:100%;padding-inline-start:var(--ofl-edge);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
-  -webkit-mask-image:linear-gradient(transparent 48px,#000 88px);mask-image:linear-gradient(transparent 48px,#000 88px)}
+  -webkit-mask-image:linear-gradient(transparent var(--ofl-bar),#000 calc(var(--ofl-bar) + 24px));mask-image:linear-gradient(transparent var(--ofl-bar),#000 calc(var(--ofl-bar) + 24px))}
 .ofl-pane::-webkit-scrollbar{display:none}
 .ofl-body{display:flex;flex-direction:column;align-items:stretch;flex:none;padding-top:max(112px,23vh)}
 .ofl .ofl-h{font:600 42px/46px var(--u-sans);letter-spacing:-.03em;text-wrap:balance;overflow-wrap:anywhere}
@@ -134,13 +134,13 @@
 .ofl .onb-hr .ok{height:36px;padding:0 8px;font:600 13px/20px var(--u-sans)}
 .ofl .onb-hr .onb-hx{margin-top:18px;padding-inline-end:6px}
 /* a form's end and the card's own buttons, brought into sight, stand clear of the bar over them and the button at the foot */
-.ofl .onb-hx :is(.stfa,.onb-pick),.ofl .ofl-list>.onb-hr{scroll-margin-block:calc(var(--ofl-bar) + 16px) 132px}
+.ofl .onb-hx :is(.stfa,.onb-pick),.ofl .ofl-list>.onb-hr{scroll-margin-block:calc(var(--ofl-bar) + 24px) 132px}
 .ofl .ofl-more>.onb-lk{justify-self:start;font:500 14px/20px var(--u-sans)}
 .ofl .ofl-more [data-slot=collapsible-panel],.ofl .ofl-more>div{display:grid;gap:6px}
 
 /* ---------- past sessions to import: a row as above. A fact of its line is never broken in two ---------- */
 .ofl .ofl-mem{padding:0;list-style:none}
-.ofl .ofl-mem>.onb-hr,.ofl .ofl-mem .onb-btn{scroll-margin-block:calc(var(--ofl-bar) + 16px) 132px}
+.ofl .ofl-mem>.onb-hr,.ofl .ofl-mem .onb-btn{scroll-margin-block:calc(var(--ofl-bar) + 24px) 132px}
 .ofl-fact{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:top}
 /* what comes in the button's place takes no more than was kept for it: a line that wraps, wraps the same after a press */
 .ofl .ofl-mem>.onb-hr{grid-template-columns:24px minmax(0,1fr) minmax(100px,auto)}
@@ -158,7 +158,7 @@
 .ofl .ofl-perms>.onb-hr{padding-block:12.5px}
 .ofl .ofl-perms .st2{text-wrap:balance}
 /* brought into sight by a press or by Tab, it stands clear of the bar over it and the button at the foot */
-.ofl .ofl-perms>.onb-hr,.ofl .ofl-perms .onb-btn{scroll-margin-block:calc(var(--ofl-bar) + 16px) 132px}
+.ofl .ofl-perms>.onb-hr,.ofl .ofl-perms .onb-btn{scroll-margin-block:calc(var(--ofl-bar) + 24px) 132px}
 .ofl .ofl-perms>.onb-hr>.onb-ic{width:24px;height:24px;color:var(--u-text)}
 .ofl .ofl-perms .ok{padding-inline-end:16px}
 .ofl .ofl-end{display:inline-flex;align-items:center;gap:12px;color:var(--u-text-2);font:500 13px/20px var(--u-sans)}

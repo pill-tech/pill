@@ -589,11 +589,13 @@ test("no harness on any machine: Claude Code and Codex suggested, each staying p
     assert.deepEqual((await app.run(all)).slice(2), ["antigravity", "opencode", "pi", "muse"]);
     assert.equal(await app.run(`document.querySelector('.onb .onb-hr[data-harness=pi] .st2').textContent`), "Installs on first use");
 
-    step("one found that is too old for Pill: on this machine still, said to update, never Installed here");
+    step("one found that is too old for Pill: on this machine still, said to update, and the two still suggested beside it");
     await openOver([{ harness: "opencode", installed: true, version: "1.4.0", error: "OpenCode 2.3.1 or later is required", signed_in: null }]);
     await app.until(`${heads}.includes('On this machine')`, 20_000);
-    assert.ok(!(await app.run(heads)).includes("Suggested"), J(await app.run(heads)));
+    assert.deepEqual(await suggested(), ["claude-code", "codex"]);
     assert.equal(await app.run(`document.querySelector('.onb .onb-hr[data-harness=opencode] .st2').textContent`), "Updates on first use");
+    const listed = await app.run(all);
+    assert.equal(new Set(listed).size, listed.length, J(listed));
     await openOver([]);
     await app.until(`${heads}.includes('Suggested')`, 20_000);
 

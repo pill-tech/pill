@@ -8,6 +8,7 @@ import { For, Show, createEffect, createMemo, createSignal, onSettled } from "so
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { go, settingsAt } from "../route";
 import { openSystem } from "../settings/state";
 import { send, the, useRows } from "../sync";
 import { ASSISTANT_NAME, Ic, Pg, harnessName, str } from "../ui";
@@ -59,8 +60,9 @@ function useSteps(whole?: () => void): Steps {
   const added = () => harnesses().filter((h: Row) => h.state !== "available");
   const has = (name: string) => added().some((h) => squash(str(h.name)) === squash(name));
   // Harnesses a machine has installed that the workspace has not added yet, each once.
-  // Only harnesses Pill supports: the workspace's (available or added) and those it ships.
-  const installed = createMemo(() => installedHarnesses(machines(), has, known(harnesses())));
+  // Only harnesses Pill supports: the workspace's (available or added) and those it ships. One too old for Pill is left to
+  // the page Connect AI opens, which says its first use updates it.
+  const installed = createMemo(() => installedHarnesses(machines(), has, known(harnesses())).filter((h) => !h.outdated));
   const addHarness = (harness: string) => {
     setBusy(harness);
     setWhy(null);
@@ -79,13 +81,19 @@ function useSteps(whole?: () => void): Steps {
   return { added, ready, installed, busy, whyFor: (key) => (why()?.key === key ? why()!.text : null), addHarness };
 }
 
-/** One step: an AI connected. To do, it is its way in, with what is added and not set up yet at its end; done, its fact, quiet. */
+/** One step: an AI connected. To do, it is its way in: the one added and not set up yet, by name, to its own page, else
+ *  where one is chosen; done, its fact, quiet. */
 function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boolean | void> }): JSX.Element {
   const s = props.s;
   // Whoever opened the list may hold the way in (Welcome, while the assistant's name failed to save).
-  const open = async (part: string) => {
+  const open = async (to: () => void) => {
     if ((await props.onOpen?.()) === false) return;
-    openSystem(part, null, true);
+    to();
+  };
+  const only = () => (s.added().length === 1 ? str(s.added()[0]!.name) : "");
+  const connect = () => {
+    const name = only();
+    void open(() => (name ? go(settingsAt("models", name)) : openSystem("Harnesses", null, true)));
   };
   return (
     <ul class="gs-steps">
@@ -109,9 +117,8 @@ function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boo
         <Show
           when={s.ready().length}
           fallback={
-            <button type="button" class="gr to" onClick={() => open("Harnesses")}>
-              <span class="one">{t("panels.steps.setUp")}</span>
-              <span class="gv">{and(s.added().map((h) => harnessName(str(h.name))))}</span>
+            <button type="button" class="gr" onClick={connect}>
+              <span class="one">{only() ? t("panels.steps.connect", { name: harnessName(only()) }) : t("panels.steps.setUp")}</span>
               <Ic i="i-chev" class="ic s" />
             </button>
           }

@@ -426,7 +426,8 @@ export function useSetup(): Setup {
   const rowOf = (harness: string) => added().find((h) => squash(str(h.name)) === squash(harness));
   // Only harnesses Pill supports: the workspace's (available or added) and those it ships.
   const installed = createMemo(() => installedHarnesses(machines(), (name) => !!rowOf(name), known(harnesses())));
-  const noneInstalled = createMemo(() => detected() && !installedHarnesses(machines(), () => false, known(harnesses())).length);
+  // One too old for Pill is not one to start with: the two suggested still stand beside it.
+  const noneInstalled = createMemo(() => detected() && !installedHarnesses(machines(), () => false, known(harnesses())).some((h) => !h.outdated));
   const ws = () => m.workspace();
   const pillRouter = () => (ws()?.pill_router as Row | undefined) ?? null;
   const routing = () => routingRead(ws()?.routing);

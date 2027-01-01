@@ -108,13 +108,27 @@ test("a new workspace: the Assistant's first-run card, and a message sent before
     // What is still missing is its way in: it opens the Settings page where it is done (Settings is a place, 7.12:
     // Harnesses is Models' page), and Back (the sidebar header's: the list has none of its own beside it then) leads home
     // again.
-    const todo = await app.until(`(${text(".gs button.gr .one")})[0]`);
-    assert.ok(todo, "a line still to do");
+    // The one added and not set up is named, and its own page is where it is signed in; none, or several: Models.
+    const addedNow = () => rows(app.hub, "harness").filter((h) => h.state !== "available").map((h) => h.name);
+    const had = addedNow();
+    const wayIn = (words) => app.until(`(${text(".gs button.gr")}).join('|') === ${JSON.stringify(words)}`, 15_000);
+    for (const h of had.filter((h) => h !== "claude-code")) assert.ok(cmd(app.hub, "harness.remove", { harness: h }).ok, h);
+    if (!had.includes("claude-code")) assert.ok(cmd(app.hub, "harness.add", { name: "claude-code", version: "1" }).ok);
+    await wayIn("Connect Claude");
+    await app.run(click(".gs button.gr"));
+    await app.until(`location.hash === '#/settings/models/claude-code' && !!document.querySelector('.us-page')`, 15_000);
+    await app.run(`(__pillRoute.back(), true)`);
+    await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('.gs button.gr')`, 15_000);
+    assert.ok(cmd(app.hub, "harness.add", { name: "codex", version: "1" }).ok);
+    await wayIn("Connect AI");
+    for (const h of addedNow()) assert.ok(cmd(app.hub, "harness.remove", { harness: h }).ok, h);
+    await wayIn("Connect AI");
     await app.run(click(".gs button.gr"));
     await app.until(`location.hash.startsWith('#/settings/models') && document.querySelector('.us-page #us-t')?.textContent.trim() === 'Models'`, 15_000);
     await app.run(`(__pillRoute.back(), true)`);
     await app.until(`!location.hash.startsWith('#/settings') && !!document.querySelector('#msg')`, 15_000);
 
+    for (const h of had) assert.ok(cmd(app.hub, "harness.add", { name: h, version: "1" }).ok, h);
     step("sent before setup: the draft stays, the banner says what to connect, no thread is made");
     // A bare workspace has no account (and no harness unless the hub was given its own): never ready.
     const status = await app.run(`__pill.the().read('hub.status', {})`);

@@ -56,6 +56,7 @@ export const panels: Translated<typeof en> = {
   "steps.title": "設定 Pill",
   "steps.guide": "入門指南",
   "steps.setUp": "連接 AI",
+  "steps.connect": "連接{name}",
   "steps.ai": "AI",
   "steps.notAdded": "無法加入{name}",
   // The kit's parts that come later: the context menu, a sealed field, a stepper.

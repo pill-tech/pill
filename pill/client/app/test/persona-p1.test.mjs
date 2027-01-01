@@ -150,12 +150,18 @@ test("a row says it installs on first use only once every machine has said what 
   assert.match(source("onboarding/HarnessesStep.tsx"), /if \(s\.allLooked\(\)\) return "Installs on first use";/);
 });
 
-test("Home: one row to connect an AI, what is added and not set up yet at its end", () => {
-  const home = source("home/GettingStartedCard.tsx");
-  assert.equal(home.split('open("Harnesses")').length, 2, "one way in");
-  assert.match(home, /<span class="one">Connect AI<\/span>\s*<span class="gv">\{and\(s\.added\(\)/);
-  assert.match(home, /<span class="gk">AI<\/span>/);
-  assert.doesNotMatch(home, /Choose an AI|>Harnesses<|common\.harnesses/);
+test("Home: one row to connect an AI, by name where one is added and not set up yet", () => {
+  const home = raw("home/GettingStartedCard.tsx");
+  assert.equal(home.split('openSystem("Harnesses"').length, 2, "one way in");
+  assert.match(home, /const only = \(\) => \(s\.added\(\)\.length === 1 \? str\(s\.added\(\)\[0\]!\.name\) : ""\);/);
+  assert.match(home, /name \? go\(settingsAt\("models", name\)\) : openSystem\("Harnesses", null, true\)/, "its own page, where its sign-in is");
+  assert.match(home, /only\(\) \? t\("panels\.steps\.connect", \{ name: harnessName\(only\(\)\) \}\) : t\("panels\.steps\.setUp"\)/);
+  assert.match(home, /\.filter\(\(h\) => !h\.outdated\)/, "one too old for Pill has no one-tap Add here");
+  assert.doesNotMatch(raw("design/start.css"), /\.gr\.to\b/);
+  for (const [lang, all, one] of [["en", "Connect AI", "Connect {name}"], ["zh-CN", "连接 AI", "连接{name}"], ["zh-TW", "連接 AI", "連接{name}"]]) {
+    const words = raw(`i18n/catalogs/${lang}/panels.ts`);
+    assert.ok(words.includes(`"steps.setUp": "${all}"`) && words.includes(`"steps.connect": "${one}"`), lang);
+  }
 });
 
 test("Connect: plain words, two privacy facts by the computer the files are on, and an API key in one press", () => {
@@ -173,16 +179,21 @@ test("Connect: plain words, two privacy facts by the computer the files are on, 
   assert.doesNotMatch(css, /flex-wrap/, "always one line");
 });
 
-test("New project's folded line: one model said once with its harness, or each role's where they differ, two said by role, none asked for", async () => {
+test("New project's folded line: what the team runs on, each said once; the role with no model asks for one", async () => {
   const { teamLine } = await load("project/newProjectState");
   const on = (role, model, harness) => ({ role, model, harness });
-  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "Claude")], "Choose a model"), ["Opus 5.6", "Claude"]);
-  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "OpenCode")], "Choose a model"), ["Opus 5.6", "Hive Claude", "Workhorse OpenCode"]);
-  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Sonnet 5.6", "OpenCode")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Sonnet 5.6"]);
-  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Opus 5.6"]);
-  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "", "")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Choose a model"]);
-  assert.deepEqual(teamLine([on("Hive", "", ""), on("Workhorse", "", "")], "Choose a model"), ["Choose a model"]);
+  const line = (hive, workhorse) => teamLine([on("Hive", ...hive), on("Workhorse", ...workhorse)], "Choose a model");
+  assert.deepEqual(line(["Sonnet 5.5", "Claude"], ["Sonnet 5.5", "Claude"]), ["Sonnet 5.5", "Claude"]);
+  assert.deepEqual(line(["Sonnet 5.5", "Claude"], ["Sonnet 5.5", "OpenCode"]), ["Sonnet 5.5", "Claude, OpenCode"]);
+  assert.deepEqual(line(["Sonnet 5.5", "OpenCode"], ["Sonnet 5.5", "Claude"]), ["Sonnet 5.5", "OpenCode, Claude"], "in the roles' order");
+  assert.deepEqual(line(["Opus 5.6", "Claude"], ["Sonnet 5.6", "OpenCode"]), ["Opus 5.6, Sonnet 5.6"]);
+  assert.deepEqual(line(["Opus 5.6", "Claude"], ["Sonnet 5.6", "Claude"]), ["Opus 5.6, Sonnet 5.6"]);
+  for (const unknown of [["Claude", ""], ["", "Claude"], ["", ""]]) assert.deepEqual(line(["Opus 5.6", unknown[0]], ["Opus 5.6", unknown[1]]), ["Opus 5.6"], "a harness not known");
+  assert.deepEqual(line(["Opus 5.6", "Claude"], ["", ""]), ["Workhorse", "Choose a model"]);
+  assert.deepEqual(line(["", ""], ["Opus 5.6", "Claude"]), ["Hive", "Choose a model"]);
+  assert.deepEqual(line(["", ""], ["", ""]), ["Choose a model"]);
   assert.deepEqual(teamLine([], "Choose a model"), []);
+  assert.match(raw("project/newProjectState.ts"), /\.join\(nameComma\(\)\)/, "the language's own comma");
   // Each opening is a new draft: its team folded.
   assert.match(source("project/NewProject.tsx"), /setName\(""\);\s*setTeamOpen\(false\);/);
 });

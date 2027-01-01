@@ -2,6 +2,7 @@
 // project just made until the rail shows it. The sheet itself is `NewProject.tsx`, fetched after the first screen.
 
 import { createSignal, untrack } from "solid-js";
+import { nameComma } from "../settings/commas";
 
 const [isOpen, setOpen] = createSignal(false, { ownedWrite: true });
 export { isOpen, setOpen };
@@ -20,13 +21,16 @@ export function openNewProject(): void {
   setOpen(true);
 }
 
-/** Who starts on it, on one line: the one model both run on and its harness (each role's, where they differ), else each role's own model. `none`: what a role with no model says. */
+/** Who starts on it, on one line: what it runs on, each model and harness once and in the roles' order (who runs on which is said
+ *  open, where there is room). A harness is said only of one model, and only where every role's is known. `none`: what is
+ *  said of a role with no model. */
 export function teamLine(team: ReadonlyArray<{ role: string; model: string; harness: string }>, none: string): string[] {
-  const [first] = team;
-  if (!first) return [];
-  if (team.every((x) => x.model === first.model && x.harness === first.harness)) return first.model ? [first.model, first.harness].filter(Boolean) : [none];
-  if (first.model && team.every((x) => x.model === first.model && x.harness)) return [first.model, ...team.map((x) => `${x.role} ${x.harness}`)];
-  return team.map((x) => `${x.role} ${x.model || none}`);
+  const list = (xs: string[]) => [...new Set(xs)].join(nameComma());
+  const without = team.filter((x) => !x.model);
+  if (without.length) return without.length === team.length ? [none] : [list(without.map((x) => x.role)), none];
+  const models = list(team.map((x) => x.model));
+  const one = team.every((x) => x.model === team[0]!.model && x.harness);
+  return [models, one ? list(team.map((x) => x.harness)) : ""].filter(Boolean);
 }
 
 /** A project just made here, until the rail has brought its button into view. */
