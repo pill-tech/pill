@@ -132,7 +132,8 @@ for (const device of devices) {
     app.run(`[...document.querySelectorAll('button, [role=option]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && ${words}.test(e.textContent.trim()) && !!e.closest(${J(within)}); })`);
   /**
    * `shows`: the words of the paging control the picture is there to show, noted when it is not drawn `within` (a
-   * selector): its own surface alone, as the column's Load more stands beside most of them.
+   * selector for the part of the page that holds it), so a button elsewhere could not pass for it. None of the pictures
+   * checked here draws a second one.
    */
   const both = async (name, shows, within) => {
     for (const mode of ["ink", "paper"]) {
@@ -197,7 +198,7 @@ for (const device of devices) {
         await wait(2500);
         await toControl(/^Load more/);
         await wait(400);
-        await both("access-channel-threads", /^Load more/, ".pgm");
+        await both("access-channel-threads", /^Load more/, ".u-sheet");
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await wait(500);
       });
@@ -214,7 +215,7 @@ for (const device of devices) {
         await wait(2500);
         await toControl(/^Load more/);
         await wait(400);
-        await both("access-place-threads", /^Load more/, ".pgm");
+        await both("access-place-threads", /^Load more/, ".u-sheet");
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await wait(500);
       });
@@ -289,13 +290,14 @@ for (const device of devices) {
     }
     if (want("sidebar")) {
       await step("sidebar", async () => {
+        const list = ".col > section:not(.tfl):is([aria-label=Discussions],[aria-label=Threads])";
         await go(s.cobalt);
         await drawer();
-        await app.run(`(() => { const all = document.querySelector('.col > section:not(.tfl):is([aria-label=Discussions],[aria-label=Threads]) [data-more-toggle=expand]'); all?.click(); return true; })()`);
+        await app.run(`(() => { const all = document.querySelector(${J(`${list} [data-more-toggle=expand]`)}); all?.click(); return true; })()`);
         await wait(1500);
         await app.run(`(() => { const b = [...document.querySelectorAll('.col .row.mo')].find((e) => /^(Load more|Loading)/.test(e.textContent.trim())); if (!b) return false; let s = b.parentElement; while (s && !/(auto|scroll)/.test(getComputedStyle(s).overflowY)) s = s.parentElement; if (s) s.scrollTop = s.scrollHeight; return true; })()`);
         await wait(600);
-        await both("sidebar-discussions", /^Load more/, ".col");
+        await both("sidebar-discussions", /^Load more/, list);
       });
     }
   } finally {

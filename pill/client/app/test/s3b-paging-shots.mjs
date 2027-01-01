@@ -82,7 +82,8 @@ for (const device of devices) {
     app.run(`[...document.querySelectorAll('button, [role=option]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && ${words}.test(e.textContent.trim()) && !!e.closest(${J(within)}); })`);
   /**
    * `shows`: the words of the paging control the picture is there to show, noted when it is not drawn `within` (a
-   * selector): its own surface alone, as the column's Load more stands beside most of them.
+   * selector for the part of the page that holds it). The column can draw other Load mores, above Settled's and beside
+   * Inbox, and those must not pass for the one checked.
    */
   const both = async (name, shows, within) => {
     for (const mode of ["ink", "paper"]) {
