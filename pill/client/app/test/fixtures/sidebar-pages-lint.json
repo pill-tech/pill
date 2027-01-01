@@ -3045,6 +3045,42 @@
     {
       "html": "<script>const keycap = (c) => c === '\\u20E3' || /\\d\\uFE0F?\\u20E3/.test(c);</script>",
       "refused": false
+    },
+    {
+      "html": "<style>/* ✅ \n🚀 */ .a { margin: 0; }</style>",
+      "refused": false
+    },
+    {
+      "html": "<style>/* ✓ */ .a::before { content: '✅'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<style>/* ✅ */ .a::before { content: '\\2705'; }</style>",
+      "refused": true
+    },
+    {
+      "html": "<script>// ✅ ▶️ 1️⃣\nel.textContent = 'x'; /* 🚀\n ✅ */</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const u = 'a//b'; // ✅ \\u2713</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>// done\nel.textContent = '✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>/* ok */ el.textContent = '✅'; // fine</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = '// ✅';</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>el.textContent = `/* 🚀 */`;</script>",
+      "refused": true
     }
   ],
   "system_colors": [

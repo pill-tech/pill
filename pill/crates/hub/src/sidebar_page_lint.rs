@@ -635,33 +635,47 @@ enum Escapes {
 }
 
 /// Every emoji in `text`, written as itself or with `escapes`, which are
-/// drawn alike: where each starts, and as it is written. An escape in a
-/// style's or a script's comment is none.
+/// drawn alike: where each starts, and as it is written. One in a style's or
+/// a script's comment is none, either way: nothing draws it. The app's lint
+/// blanks the same comments first.
 fn emojis(text: &str, escapes: Escapes) -> Vec<(usize, &str)> {
-    // `text` with its escapes read, and where each ends, there and here.
+    let escape = match escapes {
+        Escapes::Html => "&#",
+        Escapes::Css => "\\",
+        Escapes::Js => "\\u",
+    };
+    // No emoji is ASCII, and most pages are.
+    if text.is_ascii() && !text.contains(escape) {
+        return Vec::new();
+    }
+    // What is drawn, each offset the same as in `text`.
+    let drawn: std::borrow::Cow<'_, str> = match escapes {
+        Escapes::Html => text.into(),
+        Escapes::Css => without_css_comments(text).into(),
+        Escapes::Js => blank_js(text, true).into(),
+    };
+    // `drawn` with its escapes read, and where each ends, there and here.
     let mut read = String::new();
     let mut ends = vec![(0, 0)];
     let mut from = 0;
     let mut put = |at: usize, c: char, end: usize| {
-        read.push_str(&text[from..at]);
+        read.push_str(&drawn[from..at]);
         read.push(c);
         from = end;
         ends.push((read.len(), end));
     };
     match escapes {
         Escapes::Html => {
-            for (at, _) in text.match_indices("&#") {
-                if let Some((c, used)) = numeric_reference(&text[at + 1..]) {
+            for (at, _) in drawn.match_indices(escape) {
+                if let Some((c, used)) = numeric_reference(&drawn[at + 1..]) {
                     put(at, c, at + 1 + used);
                 }
             }
         }
-        Escapes::Css if text.contains('\\') => css_escapes(&without_css_comments(text), put),
-        Escapes::Js if text.contains("\\u") => js_escapes(&blank_js(text, true), put),
-        Escapes::Css | Escapes::Js => {}
+        Escapes::Css => css_escapes(&drawn, put),
+        Escapes::Js => js_escapes(&drawn, put),
     }
-    read.push_str(&text[from..]);
-    // No emoji is ASCII, and most pages are.
+    read.push_str(&drawn[from..]);
     if read.is_ascii() {
         return Vec::new();
     }
@@ -3822,6 +3836,20 @@ mod tests {
         }
     }
 
+    /// One in a style's or a script's comment is not told, as itself or
+    /// escaped; one drawn past it is, at its own line.
+    #[test]
+    fn an_emoji_in_a_comment_is_not_told() {
+        for (html, expected) in [
+            ("<style>/* \u{2705}\n\u{1F680} */\n.a::before { content: \"\u{2705}\"; }</style>", (3, "\u{2705}")),
+            ("<script>// \u{2705} \\u2705\n/* \u{1F680}\n\u{25B6}\u{FE0F} */ let s = 'a // \u{1F389}'; // \u{2705}</script>", (3, "\u{1F389}")),
+        ] {
+            let linted = check(html);
+            assert_eq!(linted.issues.iter().map(|issue| (issue.line, issue.found.as_str())).collect::<Vec<_>>(), [expected], "{html}");
+            assert_eq!(linted.total, 1, "{html}");
+        }
+    }
+
     /// The Pull requests View, whole, as its own test in the app lints it
     /// (`pull-requests-view.test.mjs`).
     #[test]
@@ -4137,6 +4165,7 @@ mod tests {
             ("emoji in a style", format!("<style>.a{{--b:'{}'}}</style>", "\\2705 ".repeat((most - 32) / 6))),
             ("emoji in a style attribute", format!("<p style=\"--b:'{}'\">x</p>", "\\2705 \u{2705}".repeat((most - 32) / 9))),
             ("emoji in a script", format!("<script>'{}'</script>", "\\u2705\\u{1F680}\\uD83D\\uDE80".repeat((most - 32) / 27))),
+            ("emoji in comments", format!("<script>{}</script>", "/*\u{2705}*/".repeat((most - 32) / 7))),
             ("ranges in a script", format!("<script>'{}'</script>", "\\u2705-".repeat((most - 32) / 7))),
             ("script escapes with no end", format!("<script>'\u{e9}{}'</script>", "\\u{0".repeat((most - 32) / 4))),
             ("a script escape of zeros", format!("<script>'\u{e9}\\u{{{}'</script>", "0".repeat(most - 48))),
