@@ -2851,6 +2851,11 @@ impl Hub {
     pub async fn drain_with(mut self, within: Duration, mode: DrainMode) -> bool {
         // A drain holds the runner up on purpose: no stall is said of it.
         self.runner_watch.stop();
+        // First: what a node says its jobs did is written before its
+        // connection ends, and waits for a rewrite of their output.
+        if let Some(jobs) = self.places.jobs.get() {
+            jobs.end_output_rewrite();
+        }
         self.lets_go();
         if let Some(clients) = &self.clients {
             clients.stop();
@@ -2905,7 +2910,6 @@ impl Hub {
             // Every node's last word is taken in: what its jobs printed is
             // written now, for the hub that comes back to go on from.
             if let Some(jobs) = self.places.jobs.get() {
-                jobs.end_output_rewrite();
                 jobs.flush_all_output().await;
             }
             self.sweeps.abort_all();

@@ -30,7 +30,7 @@ use std::time::Duration;
 use pill_proto::reads::{JobOutputArgs, JobOutputFrom};
 use pill_proto::sandbox_jobs::PackGit;
 use pill_proto::wire::JobStream;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 
 use crate::job_receipts::{DigestKey, RewriteStop};
@@ -1106,7 +1106,9 @@ impl JobOutputStore {
     /// when the store holds this version of the job or a newer one.
     pub fn write(&self, snap: &Snapshot) -> Result<bool, String> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // Immediate: it reads first, and SQLite waits for no lock
+        // ([`WaitsOut`]) in a transaction that has read.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let kept: Option<i64> = tx.query_row("SELECT version FROM job_output_meta WHERE job_id = ?1", [&snap.job], |row| row.get(0)).optional().map_err(|e| e.to_string())?;
         if kept.is_some_and(|v| snap.version <= v as u64) {
             return Ok(false);
@@ -1233,7 +1235,8 @@ impl JobOutputStore {
     pub fn prune_with_stats(&self, now: i64) -> Result<Pruned, String> {
         let retention = self.retention;
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // Immediate, as in [`Self::write`]: it reads first.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let compacted = Self::compact_oldest(&tx, &retention, now).map_err(|e| e.to_string())?;
         let deleted = Self::delete_oldest(&tx, &retention, now).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -1427,6 +1430,37 @@ mod tests {
         assert_eq!((stands.ended, stands.ended_at_ms, stands.version), (true, Some(1_000), 5));
         assert!(store.write(&snap("job_a", 6, "newer still", Some(2_000))).unwrap());
         assert_eq!(text_of(&store, "job_a").as_deref(), Some("newer still"));
+    }
+
+    /// A job's output, new or kept already, and a prune wait for another
+    /// connection's write lock, as a rewrite holds it, and are done once it
+    /// is let go: never refused for having read first.
+    #[test]
+    fn a_write_and_a_prune_wait_for_the_write_lock_a_rewrite_holds() {
+        let dir = Dir::new("write-lock");
+        let store = JobOutputStore::open_with(&dir.db(), Retention { hard_max_jobs: 2, ..Retention::default() }).unwrap();
+        let now = now_ms();
+        assert_eq!(store.write(&snap("job_kept", 1, "so far", None)), Ok(true));
+        let other = Connection::open(dir.db()).unwrap();
+        let _waits = WaitsOut::of(&store).unwrap();
+        let waited = |what: &str, done: &(dyn Fn() -> Result<bool, String> + Sync)| {
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            std::thread::scope(|threads| {
+                let (said, over) = std::sync::mpsc::channel();
+                threads.spawn(move || said.send(done()));
+                let early = over.recv_timeout(Duration::from_millis(300));
+                other.execute_batch("COMMIT").unwrap();
+                assert_eq!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout), "{what}: it waits while the lock is held");
+                assert_eq!(over.recv_timeout(Duration::from_secs(30)), Ok(Ok(true)), "{what}: done once it is let go");
+            });
+        };
+        waited("a new job", &|| store.write(&snap("job_new", 1, "all of it", Some(now - 2))));
+        waited("a job kept already", &|| store.write(&snap("job_kept", 2, "to its end", Some(now - 1))));
+        assert_eq!(text_of(&store, "job_new").as_deref(), Some("all of it"));
+        assert_eq!(text_of(&store, "job_kept").as_deref(), Some("to its end"));
+        assert_eq!(store.write(&snap("job_last", 1, "", Some(now))), Ok(true));
+        waited("a prune", &|| store.prune_with_stats(now).map(|pruned| pruned.deleted == 1));
+        assert!(store.stands("job_new").unwrap().is_none(), "the oldest went");
     }
 
     /// Chunks are written as they come; those cut from the front go, and a
