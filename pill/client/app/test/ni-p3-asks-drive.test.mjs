@@ -29,6 +29,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -279,8 +280,13 @@ test("NI-W5: where the engine does not size a field itself, both are fitted, and
   }
 });
 
-/** The face a field waits in: a wide one, so that on any machine the same words take fewer lines once the font is in. */
-const WIDE = `.nip-od .od-title, .nip-od .od-body { font-family: "Instrument Sans", monospace !important; }`;
+/**
+ * The face a field waits in: a wide one, so that on any machine the same words take fewer lines once the font is in. The
+ * app's JetBrains Mono under a name of the test's own, there before the page draws (`WIDE_FACE`, a script of `unsized`),
+ * never the machine's `monospace`: a full Chrome takes that from fontconfig, and it may be as narrow as the font itself.
+ */
+const WIDE = `.nip-od .od-title, .nip-od .od-body { font-family: "Instrument Sans", "Lab Wide" !important; }`;
+const WIDE_FACE = `document.fonts.add(new FontFace("Lab Wide", Uint8Array.from(atob(${J(readFileSync(new URL("../public/fonts/JetBrainsMono-latin.woff2", import.meta.url), "base64"))}), (c) => c.charCodeAt(0)), { weight: "100 800" }));`;
 /** WebKit, where the page has preloaded nothing: `ready` settles before the font is asked for, and no event tells of it. */
 const UNTOLD = `Object.defineProperty(document.fonts, "ready", { value: Promise.resolve(document.fonts) }); { const add = document.fonts.addEventListener; document.fonts.addEventListener = function (type, ...a) { if (type !== "loadingdone") add.call(this, type, ...a); }; }`;
 const FACE = `[...document.fonts].find((f) => f.family.includes("Instrument Sans") && f.status !== "unloaded")?.status`;
@@ -296,7 +302,7 @@ async function waiting(fonts, what) {
 
 test("NI-W5: where the engine does not size a field itself, a web font that comes in late has both fitted to it", async () => {
   for (const [engine, script] of [["told", ""], ["untold", UNTOLD]]) {
-    const sized = await unsized(WIDE, script);
+    const sized = await unsized(WIDE, `${WIDE_FACE} ${script}`);
     const fonts = await heldFonts();
     try {
       for (const width of [390, 1440]) {
@@ -327,7 +333,7 @@ test("NI-W5: where the engine does not size a field itself, neither a late font 
   // The page itself scrolls, or a pane of it does, as in the app. No scroll anchoring, as in WebKit.
   const PANE = `html, body { height: 100% !important; overflow: hidden !important; } #root { height: 100% !important; overflow: auto !important; }`;
   for (const [scroller, css, el] of [["page", "", "document.scrollingElement"], ["pane", PANE, `document.querySelector("#root")`]]) {
-    const sized = await unsized(`${WIDE} * { overflow-anchor: none !important; } ${css}`);
+    const sized = await unsized(`${WIDE} * { overflow-anchor: none !important; } ${css}`, WIDE_FACE);
     const fonts = await heldFonts();
     const at = () => b.run(`(() => { const e = ${el}; return { y: e.scrollTop, end: e.scrollHeight - e.clientHeight }; })()`);
     const toEnd = async () => {
