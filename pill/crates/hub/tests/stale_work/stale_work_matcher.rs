@@ -321,7 +321,8 @@ fn presentation_words_are_no_topic() {
 fn a_viewport_size_is_no_shared_value() {
     let project = project();
     let t = ids(6);
-    let share = candidate(&t[1], &project, "Native share sheet redesign", "Redesign the share sheet", &["Desktop 1440 (Light).png", "Checked at 1440×900, 834 × 1194 and Phone 390/844", "Share sheet redesign 1440×900.png", "desktop-1440.png", "Share sheet at 1440px and 390px", "Share sheet (1440, 900)"], true);
+    let share = candidate(&t[1], &project, "Native share sheet redesign", "Redesign the share sheet", &["Desktop 1440 (Light).png", "Checked at 1440×900, 834 × 1194 and Phone 390/844", "Share sheet redesign 1440×900.png", "desktop-1440.png", "Share sheet at 1440px and 390px", "Share sheet (1440, 900)",
+        "Share sheet desktop-1440px.png", "Share sheet 834 px x 1194 px", "Share sheet 834px"], true);
     let relay = candidate(&t[2], &project, "Relay listener", "Relay listens on port 1440, 900 tickets left", &[], true);
     let all = vec![
         share.clone(),
@@ -334,7 +335,8 @@ fn a_viewport_size_is_no_shared_value() {
     let c = ctx(&project, &[]);
     let deliverable = |title: &str| StaleSourceEvent::DeliverableChanged { id: "del_01SHOT".into(), path: None, title: title.into(), source_thread: Some(t[0].clone()), rev: 1 };
     for title in ["Action sheet polish - Desktop 1440 (Dark).png", "Action sheet polish 1440×900.png", "action-sheet-polish-1440×900-dark.png", "Action sheet polish 834 x 1194", "Action sheet polish, phone 390",
-        "Action sheet polish 1440x900.png", "Action sheet polish 1440 ×900", "Action sheet polish 1440× 900", "Action sheet polish desktop-1440.png", "Action sheet polish at 1440px", "Action sheet polish at 834px", "Action sheet polish 1440 px wide", "Action sheet polish (1440, 900)"] {
+        "Action sheet polish 1440x900.png", "Action sheet polish 1440 ×900", "Action sheet polish 1440× 900", "Action sheet polish desktop-1440.png", "Action sheet polish at 1440px", "Action sheet polish at 834px", "Action sheet polish 1440 px wide", "Action sheet polish (1440, 900)",
+        "Action sheet polish desktop-390px.png", "Action sheet polish 390px.png", "Action sheet polish 1440 px x 900 px", "Action sheet polish 390px", "Action sheet polish 1440px and 390px"] {
         let found = classify(&c, &deliverable(title), &share, &stats);
         assert_eq!(found.tier, MatchTier::Ignore, "{title}: {found:?}");
         let plan = StaleWorkPlanner::plan(&c, &deliverable(title), &all, &StaleDispatchGuard::new());
@@ -350,7 +352,10 @@ fn a_viewport_size_is_no_shared_value() {
     let numbers = |text: &str| terms_of(text).values.into_iter().map(|v| format!("{}{}", v.kind, v.value)).collect::<Vec<_>>();
     for size in ["1440×900", "1440 × 900", "1440 x 900", "1234×567", "1440×900px", "1440/900", "Desktop 1440", "Desktop (1440)", "iPad at 834", "Phones: 390/844", "390/834/1440 dark", "share-sheet-desktop 1440", "1440 wide",
         "1440 ×900", "1440× 900", "1440px × 900px", "1440px x 900px", "at 1440px", "at 1440 px", "1440 px wide", "1440px", "at 1440px, 834px and 390px", "(1440, 900)", "[1440,900]", "(1440px, 900px)",
-        "1440×900.png", "1440x900.png", "desktop-1440.png", "mobile_390.webp"] {
+        "1440×900.png", "1440x900.png", "desktop-1440.png", "mobile_390.webp",
+        "at 1440px/900", "Desktop 1440px 900", "desktop-1440px.png", "1440 px x 900 px", "1440 px × 900 px", "1234 px x 567 px", "1440px x 900 px",
+        "Sheet polish 1440px", "Sheet polish 1440 px", "Sheet polish 1440px and 390px", "Sheet polish 1440px/900",
+        "Share sheet 390px/834 dark", "Share sheet 390px/834", "Share sheet 390px/834/1440 wide", "Desktop 390px/834"] {
         assert!(numbers(size).is_empty(), "{size}: {:?}", numbers(size));
         assert!(!terms_of(size).identifiers.iter().any(|id| id.contains("1440") || id.contains("390")), "{size}: {:?}", terms_of(size).identifiers);
     }
@@ -376,8 +381,70 @@ fn a_viewport_size_is_no_shared_value() {
         ("Sidebar is 320px", "px320"),
         ("at 1440px and 900 tickets", "#900"),
         ("Counts (1440, 512)", "#1440"),
+        ("Rows render at 768px (900 rows)", "#900"),
+        ("Rows at 1440px/900 (834 rows)", "#834"),
+        ("Sidebar 320px", "px320"),
+        ("Sidebar stays 320px", "px320"),
+        ("Sheet width 360px", "px360"),
+        ("max-width: 1440px", "px1440"),
+        ("Collapse below 768px", "px768"),
+        ("Breakpoint 768px", "px768"),
+        ("2 px x 1440 workers", "#1440"),
+        ("sheet-width-333px", "px333"),
+        ("Rows render at 390px/834 (900 rows)", "#834"),
+        ("Make the dialog 640px", "px640"),
+        ("Dialog 800px", "px800"),
+        ("Dialog 640px and 390px", "px640"),
+        ("Container 1440px", "px1440"),
+        ("max-w-[1440px]", "px1440"),
+        ("min-h-[720px]", "px720"),
+        ("Hero h-[390px]", "px390"),
     ] {
         assert!(numbers(text).contains(&value.to_owned()), "{text}: {:?}", numbers(text));
+    }
+
+    // A count after a size in `px` is shared as any other.
+    let backlog = candidate(&t[1], &project, "Backlog: 900 rows", "Backlog of the importer", &[], true);
+    let mut with_backlog = all.clone();
+    with_backlog[0] = backlog.clone();
+    let found = classify(&c, &deliverable("Rows render at 768px (900 rows)"), &backlog, &TermStats::of(&with_backlog));
+    assert_eq!(found.tier, MatchTier::Medium, "{found:?}");
+    let MatchReason::SameTopic { terms, .. } = &found.reason else { panic!("{found:?}") };
+    assert!(terms.contains(&"900".to_owned()), "{terms:?}");
+
+    // A thread's viewport in brackets contradicts no width, though its
+    // phrases are cut at a comma; a width it states still does.
+    for (said, tier) in [("Sheet width audit (1440px, 900px)", MatchTier::Ignore), ("Sheet width audit [1440 PX, 900 PX]", MatchTier::Ignore), ("Sheet is 320px", MatchTier::Medium)] {
+        let sheet = candidate(&t[1], &project, "Share flow", "Redesign of sharing", &[said], true);
+        let mut with_sheet = all.clone();
+        with_sheet[0] = sheet.clone();
+        let found = classify(&c, &deliverable("Sheet is 360px"), &sheet, &TermStats::of(&with_sheet));
+        assert_eq!(found.tier, tier, "{said}: {found:?}");
+    }
+
+    // An owner's width is not contradicted by a thread's viewports, `px` on
+    // the first alone or on each; it is by another width of the same
+    // component, at the phrase's end too.
+    let owner = |statement: &str| StaleSourceEvent::DecisionChanged {
+        id: "dec_01WIDTH".into(),
+        title: statement.into(),
+        statement: statement.into(),
+        supersedes: None,
+        decided_by: DecidedBy::Owner,
+        source_thread: Some(t[0].clone()),
+        rev: 1,
+    };
+    for (statement, said, tier) in [
+        ("Sheet width is 360px", "Share sheet 390px/834 dark", MatchTier::Ignore),
+        ("Sheet width is 360px", "Share sheet 390px/834px dark", MatchTier::Ignore),
+        ("Make the dialog 640px", "Dialog is 800px", MatchTier::High),
+        ("Container 1280px", "Container 1440px", MatchTier::High),
+    ] {
+        let other = candidate(&t[1], &project, "Share flow", said, &[], true);
+        let mut with_other = all.clone();
+        with_other[0] = other.clone();
+        let found = classify(&c, &owner(statement), &other, &TermStats::of(&with_other));
+        assert_eq!(found.tier, tier, "{statement} against {said}: {found:?}");
     }
 
     // A multiplier's value is shared as any other.
@@ -388,7 +455,8 @@ fn a_viewport_size_is_no_shared_value() {
     assert_eq!(found.tier, MatchTier::Medium, "{found:?}");
 
     // A file or an id that says more than a size is still one two texts share.
-    for id in ["share-sheet-1440.png", "issue-1440", "step-900.log"] {
+    assert!(numbers("share-sheet-desktop-390px-dark.png").is_empty());
+    for id in ["share-sheet-1440.png", "share-sheet-desktop-390px-dark.png", "issue-1440", "step-900.log"] {
         assert!(terms_of(id).identifiers.contains(id), "{id}: {:?}", terms_of(id).identifiers);
     }
 

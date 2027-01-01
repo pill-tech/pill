@@ -2388,6 +2388,66 @@ async fn a_stop_hands_the_hubs_durable_message_back_and_drops_its_reminder() {
     assert_nothing_marked(&node.mark());
 }
 
+/// The member's message on a line, sent only for a running turn
+/// (`only_running`), while the turn's command runs in a harness a steer would
+/// stop: held, its frame unanswered. The command returned, it goes into that
+/// turn, answered then. The turn stopped, or cut with the node, before that,
+/// it is handed back to the hub, which answers it on its line: the node keeps
+/// it for no other turn and begins none with it, after a restart either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_message_held_behind_a_command_goes_into_its_turn_or_back_to_the_hub() {
+    const TEXT: &str = "And book the dentist";
+    for how in ["returns", "stopped", "cut"] {
+        let scratch = Scratch::new(&format!("line-held-{how}"));
+        let hub = Hub::start().await;
+        let secs = if how == "returns" { "10" } else { "60" };
+        let env = [("ZERON_MOCK_LONG_TOOL", "1"), ("ZERON_MOCK_TOOL_SECS", secs), ("ZERON_MOCK_AFTER_TOOL_MS", "10000")];
+        let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &env);
+        hub.hellos(1, SOON).await;
+        let thread = hub.create("Assistant", STAND_IN).await;
+        hub.start_turn(&thread, "Plan my day").await;
+        hub.wait("the agent's command, running", SOON, |seen| foreground_runs(seen, &thread).then_some(())).await;
+
+        let (id, frame) = hub.turn_frame(&thread, TEXT, None);
+        let HubFrame::StartTurn(order) = frame else { unreachable!() };
+        let mut message = order.message;
+        message.via = Some("imessage".into());
+        let texted = message.id.clone();
+        assert!(hub.send(&HubFrame::Steer(pill_proto::wire::Steer { id, thread: thread.clone(), message, ephemeral: Some(false), only_running: true })));
+        hub.wait("word that it is held", SOON, |seen| (seen.held(&thread) == [texted.clone()]).then_some(())).await;
+        assert!(hub.answered(&texted).is_none(), "{how}: its frame is answered once it goes");
+
+        match how {
+            "stopped" => hub.interrupt(&thread).await,
+            "cut" => {
+                node.kill();
+                node.start_again(&env);
+                hub.hellos(2, SOON).await;
+            }
+            _ => {}
+        }
+        let answer = hub.answer_to(&texted).await;
+        assert_eq!(answer.ok, how == "returns", "{how}: {answer:?}\n{}", node.log_tail());
+        hub.turns_ended(&thread, 1, SOON).await;
+        // Had it been kept, it would begin a turn by now.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        hub.seen(|seen| {
+            let list = seen.list(&thread);
+            let texts = message_texts(list);
+            assert_eq!(turn_starts(list), 1, "{how}: no turn began by itself: {:?}", outline(list));
+            assert!(seen.held(&thread).is_empty(), "{how}: nothing is kept: {:?}", seen.held(&thread));
+            if how == "returns" {
+                assert_eq!((texts, said_back(list, TEXT)), (vec!["Plan my day".to_owned(), TEXT.to_owned()], 1), "given once: {:?}", outline(list));
+            } else {
+                assert_eq!((texts, said_back(list, TEXT)), (vec!["Plan my day".to_owned()], 0), "{how}: never in the list: {:?}", outline(list));
+            }
+            assert!(seen.faults.is_empty(), "{how}: {:?}", seen.faults);
+        });
+        hub.end_thread(&thread).await;
+        node.stop();
+    }
+}
+
 /// B67: an ask's answer held while the turn's command runs, whose turn then
 /// ends of itself (the command was its last step): it goes into that turn
 /// if the turn still runs when the command returns, else it is handed back

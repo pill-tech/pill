@@ -33,7 +33,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use pill_proto::{AccountState, IdGen, Millis};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::credentials::Keeper;
@@ -63,6 +63,11 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// nowhere before its ports are let go of. With [`SETTLE`], less than the
 /// hub gives a gateway to stop before it kills it.
 const WITHDRAW: Duration = Duration::from_secs(2);
+/// How long a caller still sending when its connection ends is read from
+/// before the socket is closed ([`read_out`]).
+const LINGER: Duration = Duration::from_millis(500);
+/// The most read from it meanwhile.
+const LINGER_MOST: usize = 4 * 1024 * 1024;
 
 /// How the gateway is set up.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1418,24 +1423,56 @@ async fn serve(worker: Arc<Worker>, accepted: Accepted) {
         inner: stream,
         conn: conn.clone(),
         began: core.began,
+        eof: false,
     });
     let service = service_fn(move |request| {
         let worker = worker.clone();
         let conn = conn.clone();
         async move { Ok::<_, Infallible>(relay::handle(worker, conn, request).await) }
     });
-    let serving = http1::Builder::new()
+    let mut serving = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(core.config.waits.rest())
         .max_buf_size(READ_BUFFER)
         .serve_connection(io, service);
+    let served = async move {
+        // Ended by the gateway, its last answer written and its side shut.
+        if Pin::new(&mut serving).await.is_ok() {
+            let mut caller = serving.into_parts().io.into_inner();
+            if !caller.eof {
+                read_out(&mut caller).await;
+            }
+        }
+    };
     // Shut down by the watch: the connection is dropped, with the request
     // it carried and what was read for it. A write waiting on a caller
     // that takes nothing is not woken by the shutdown on Windows.
     tokio::select! {
-        _ = serving => {}
+        _ = served => {}
         _ = cut.notified() => {}
     }
+}
+
+/// Reads and drops what a caller still sends on a connection the gateway
+/// has shut its side of, until the caller closes its own (RFC 9112, 9.6).
+/// A request refused before its body was read is answered while the caller
+/// is still sending. Closed then, with bytes unread or still to come, the
+/// socket is reset, and the caller finds a broken pipe where the refusal
+/// was. For at most [`LINGER`] and [`LINGER_MOST`]: a caller that stalls or
+/// never stops is closed on. Not called for one seen to close its side
+/// already ([`Stamped::eof`]): nothing of it is left to read.
+async fn read_out(caller: &mut (impl AsyncRead + Unpin)) {
+    let mut left = LINGER_MOST;
+    let _ = tokio::time::timeout(LINGER, async {
+        let mut sink = vec![0; 16 * 1024];
+        while left > 0 {
+            match caller.read(&mut sink).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    })
+    .await;
 }
 
 /// A caller's socket that notes when the bytes of each request arrive.
@@ -1445,6 +1482,8 @@ struct Stamped {
     inner: tokio::net::TcpStream,
     conn: Arc<Conn>,
     began: Instant,
+    /// The caller has closed its side, and all it sent was read.
+    eof: bool,
 }
 
 impl AsyncRead for Stamped {
@@ -1455,7 +1494,11 @@ impl AsyncRead for Stamped {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let before = buf.filled().len();
+        let room = buf.remaining() > 0;
         let read = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if room && matches!(read, Poll::Ready(Ok(()))) && buf.filled().len() == before {
+            this.eof = true;
+        }
         if buf.filled().len() > before && this.conn.mark.load(Ordering::Relaxed) == 0 {
             let nanos = this.began.elapsed().as_nanos() as u64;
             this.conn.mark.store(nanos.max(1), Ordering::Relaxed);
@@ -1589,5 +1632,50 @@ mod tests {
         let one = arrival_of(first.swap(false, Ordering::Relaxed), accepted, 0, began, now, HEAD);
         let two = arrival_of(first.swap(false, Ordering::Relaxed), accepted, 0, began, now, HEAD);
         assert_eq!((one, two), (accepted, now));
+    }
+
+    /// A caller is taken to have closed its side only by a read that had room
+    /// for more and found none: never by one with no room, nor while bytes
+    /// of it wait. What it is not taken to have done, [`read_out`] waits for.
+    #[test]
+    fn a_caller_is_known_to_have_closed_once_a_read_with_room_finds_nothing() {
+        let watch = Arc::new(Watch::new(Duration::from_secs(60), Duration::ZERO));
+        let (door, mut handed) = unbounded_channel();
+        let beat = Arc::new(Beat::new(watch.now_ms()));
+        watch.seat_workers(1, |_| (beat.clone(), door.clone()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        watch.hand(stream, Instant::now(), Duration::from_secs(60));
+        let accepted = handed.try_recv().expect("the connection, handed over");
+        accepted.stream.set_nonblocking(true).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut socket = Stamped {
+                _held: accepted.release,
+                inner: tokio::net::TcpStream::from_std(accepted.stream).unwrap(),
+                conn: Arc::new(Conn {
+                    sock: accepted.sock,
+                    accepted: accepted.at,
+                    first: AtomicBool::new(true),
+                    mark: AtomicU64::new(0),
+                }),
+                began: Instant::now(),
+                eof: false,
+            };
+            io::Write::write_all(&mut caller, b"ab").unwrap();
+            let mut byte = [0; 1];
+            assert_eq!(socket.read(&mut byte).await.unwrap(), 1);
+            assert_eq!(socket.read(&mut []).await.unwrap(), 0);
+            assert!(!socket.eof, "no room to read into");
+            drop(caller);
+            assert_eq!(socket.read(&mut byte).await.unwrap(), 1);
+            assert!(!socket.eof, "its last byte was still to read");
+            assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+            assert!(socket.eof);
+        });
     }
 }

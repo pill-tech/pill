@@ -7018,6 +7018,9 @@ fn close_unfinished_cleanup(store: &Store, frame: &HubFrame) -> bool {
     true
 }
 
+/// What the frame of a steer handed back at start says ([`put_back`]).
+const CUT_TURN: &str = "the turn it was sent into was cut";
+
 /// What becomes, at start, of a steer that never reached the turn a stop of
 /// the node cut ([`put_back`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -7025,19 +7028,25 @@ enum CutSteer {
     /// Only for that turn, whoever sent it (a nudge, another thread's
     /// question, B112): noted as arrived and never given.
     Drop,
-    /// The hub's durable own, whose frame was never answered: the frame is
-    /// answered not done, and the hub carries it on.
+    /// The hub's durable own, or a durable one it sent only for a running
+    /// turn ([`pill_proto::wire::Steer::only_running`]: one sent again
+    /// after a reconnect, or a member's a line brought in), whose frame was
+    /// never answered: the frame is answered not done, and the hub carries
+    /// it on (with its channel, for a line's).
     HandBack,
     /// Held for the thread's next turn ([`threads::hold_for_next_turn`]).
     Hold,
 }
 
 /// [`CutSteer`] for `message`, a steer of `thread`'s the cut turn never
-/// took; `unanswered`: its frame was never answered.
-fn cut_steer(thread: &ThreadId, message: &MessageRow, unanswered: bool) -> CutSteer {
+/// took; `unanswered`: its frame was never answered, and `Some(only_running)`
+/// says whether the frame was marked only for a running turn. Such a steer
+/// never begins a turn nor is kept for the next one while it runs
+/// ([`threads::steer`]): cut, it is handed back the same.
+fn cut_steer(thread: &ThreadId, message: &MessageRow, unanswered: Option<bool>) -> CutSteer {
     if threads::is_ephemeral(thread, message) {
         CutSteer::Drop
-    } else if unanswered && threads::from_the_hub(thread, message) {
+    } else if unanswered.is_some_and(|only_running| only_running || threads::from_the_hub(thread, message)) {
         CutSteer::HandBack
     } else {
         CutSteer::Hold
@@ -7162,7 +7171,11 @@ pub async fn put_back_settled(most: std::time::Duration) -> bool {
 /// starts again in place of the cut one. A durable message given past an
 /// action in progress (the member's message from a channel) that the agent
 /// never said it took is held so too, though the engine's transcript shows
-/// it ([`crate::store::Store::note_untaken`]).
+/// it ([`crate::store::Store::note_untaken`]). A durable one the hub sent only
+/// for a running turn (`only_running`: sent again after a reconnect, or a
+/// member's a line brought in) whose frame was never answered is handed
+/// back, so the hub folds it with its channel, never held here for a turn
+/// the hub knows nothing of.
 ///
 /// `left` is the node's threads as its last run left them
 /// ([`crate::store::Store::startup_threads`]): their ids, chats and parents
@@ -7180,17 +7193,18 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
     let cuts_due = node.shared.starts_underway.cuts_due();
     node.threads.listed().await;
     let unfinished = node.store().unfinished()?;
-    // The hub's own steers whose frames were never answered (held for a turn
-    // when the node went down), by thread and message.
-    let unanswered: HashSet<(ThreadId, String)> = unfinished
+    // The steers whose frames were never answered (held for a turn when the
+    // node went down), by thread and message: each one's frame, and whether
+    // it was sent only for a running turn.
+    let unanswered: HashMap<(ThreadId, String), (String, bool)> = unfinished
         .iter()
         .filter_map(|raw| match serde_json::from_str::<HubFrame>(raw) {
-            Ok(HubFrame::Steer(order)) => Some((order.thread, order.message.id)),
+            Ok(HubFrame::Steer(order)) => Some(((order.thread, order.message.id), (order.id, order.only_running))),
             _ => None,
         })
         .collect();
-    // Those of them to hand back to the hub.
-    let mut cut_hub_steers: HashSet<(ThreadId, String)> = HashSet::new();
+    // The frames of those handed back to the hub, answered as they are.
+    let mut handed_back: HashSet<String> = HashSet::new();
     for entry in &left {
         // A node stopping puts nothing more back: what is left is put back
         // at its next start.
@@ -7239,29 +7253,41 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
         // The turn it was given into was cut with the node, and the harness
         // and the engine dropped it with that turn: it is held again, as one
         // that never arrived is.
+        let mut let_go = false;
         for (message, untaken) in node.store().steers_to_put_back(&entry.thread)? {
             if !untaken && transcript_has(node, &entry.chat, &message.id).await {
                 node.store().message_arrived(&entry.thread, &message.id)?;
                 continue;
             }
-            let key = (entry.thread.clone(), message.id.clone());
-            match cut_steer(&entry.thread, &message, unanswered.contains(&key)) {
+            let frame = unanswered.get(&(entry.thread.clone(), message.id.clone()));
+            match cut_steer(&entry.thread, &message, frame.map(|(_, only_running)| *only_running)) {
                 CutSteer::Drop => {
                     tracing::info!(thread = %entry.thread, message = %message.id, "a message only for a turn that was cut: dropped");
                     node.store().message_arrived(&entry.thread, &message.id)?;
                     node.store().forget_untaken(&entry.thread, &message.id)?;
+                    let_go = true;
                 }
                 CutSteer::HandBack => {
-                    tracing::info!(thread = %entry.thread, message = %message.id, "the hub's own message for a turn that was cut: handed back to the hub");
-                    node.store().message_arrived(&entry.thread, &message.id)?;
-                    node.store().forget_untaken(&entry.thread, &message.id)?;
-                    cut_hub_steers.insert(key);
+                    // Only ever one whose frame waits ([`cut_steer`]).
+                    let Some((frame, _)) = frame else { continue };
+                    tracing::info!(thread = %entry.thread, message = %message.id, "a message for a turn that was cut, sent only for a running turn: handed back to the hub");
+                    // Its frame's answer is kept with it, never after the
+                    // rest is put back: a node that stops before then would
+                    // find the message arrived, and answer its frame done.
+                    node.store().hand_back_steer(&entry.thread, &message.id, frame, CUT_TURN)?;
+                    node.link.send(NodeFrame::Applied(Applied { id: frame.clone(), ok: false, error: Some(CUT_TURN.into()), stopped: false, rotated: false }));
+                    handed_back.insert(frame.clone());
+                    let_go = true;
                 }
                 CutSteer::Hold => {
                     tracing::warn!(thread = %entry.thread, message = %message.id, "a message never reached the turn it was sent into: held for the thread's next turn");
                     threads::hold_for_next_turn_by_id(node, &entry.thread, message).await;
                 }
             }
+        }
+        // The hub shows them held, as the node last said before it went down.
+        if let_go {
+            threads::say_held_again(node, &entry.thread).await;
         }
     }
     for raw in unfinished {
@@ -7275,6 +7301,10 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
                 continue;
             }
         };
+        // Handed back to the hub above, and answered so.
+        if id_of(&frame).is_some_and(|id| handed_back.contains(id)) {
+            continue;
+        }
         let (frame, raw) = without_kept_grant(frame, raw);
         // Settings or a tool's answer an earlier node noted and never
         // finished: never taken again. The hub sends the settings of now
@@ -7292,9 +7322,7 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
             HubFrame::Steer(order) => node.store().message(&order.thread, &order.message.id)?.is_some(),
             _ => false,
         };
-        let cut = matches!(&frame, HubFrame::Steer(order) if cut_hub_steers.contains(&(order.thread.clone(), order.message.id.clone())));
         match (noted, id_of(&frame).map(str::to_owned)) {
-            (true, Some(id)) if cut => finish(node, id, Err(anyhow::anyhow!("the turn it was sent into was cut"))),
             (true, Some(id)) => finish(node, id, Ok(())),
             _ => REPLAYING.scope((), apply(node, frame, raw)).await,
         }
@@ -10045,16 +10073,39 @@ mod tests {
         let hubs = pill_proto::transcript::MessageFrom::Thread { thread: thread.clone() };
         let peer = pill_proto::transcript::MessageFrom::Thread { thread: asker };
         let member = pill_proto::transcript::MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap_or_else(|err| panic!("a member id: {err}")) };
-        for unanswered in [true, false] {
+        for unanswered in [Some(false), Some(true), None] {
             assert_eq!(cut_steer(&thread, &steer_from(&peer, Some(true)), unanswered), CutSteer::Drop, "another thread's question for the cut turn");
             assert_eq!(cut_steer(&thread, &steer_from(&hubs, Some(true)), unanswered), CutSteer::Drop, "the hub's reminder");
             assert_eq!(cut_steer(&thread, &steer_from(&hubs, None), unanswered), CutSteer::Drop, "the hub's own, from a hub from before");
+        }
+        for unanswered in [Some(false), None] {
             assert_eq!(cut_steer(&thread, &steer_from(&peer, Some(false)), unanswered), CutSteer::Hold, "another thread's durable steer lasts");
             assert_eq!(cut_steer(&thread, &steer_from(&peer, None), unanswered), CutSteer::Hold, "another thread's, from a hub from before");
             assert_eq!(cut_steer(&thread, &steer_from(&member, Some(false)), unanswered), CutSteer::Hold, "the member's lasts");
         }
-        assert_eq!(cut_steer(&thread, &steer_from(&hubs, Some(false)), true), CutSteer::HandBack, "an ask's answer whose frame waits");
-        assert_eq!(cut_steer(&thread, &steer_from(&hubs, Some(false)), false), CutSteer::Hold, "an ask's answer already answered");
+        assert_eq!(cut_steer(&thread, &steer_from(&hubs, Some(false)), Some(false)), CutSteer::HandBack, "an ask's answer whose frame waits");
+        assert_eq!(cut_steer(&thread, &steer_from(&hubs, Some(false)), None), CutSteer::Hold, "an ask's answer already answered");
+    }
+
+    /// `waves/active #811` P2-2: a durable steer the hub sent only for a
+    /// running turn (a member's a line brought in, or one sent again after
+    /// a reconnect) that a stop of the node cut before its frame was
+    /// answered is handed back, so the hub folds it with its channel, its
+    /// typing and where its turn answers; never held here for a next turn
+    /// the hub knows nothing of. Answered already, it is held as before.
+    #[test]
+    fn a_cut_turns_steer_sent_only_for_a_running_turn_is_handed_back() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000009").unwrap_or_else(|err| panic!("a thread id: {err}"));
+        let asker = ThreadId::parse("thr_01JD0000000000000000000010").unwrap_or_else(|err| panic!("a thread id: {err}"));
+        let peer = pill_proto::transcript::MessageFrom::Thread { thread: asker };
+        let member = pill_proto::transcript::MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap_or_else(|err| panic!("a member id: {err}")) };
+        let mut lined = steer_from(&member, Some(false));
+        lined.via = Some("telegram".into());
+        assert_eq!(cut_steer(&thread, &lined, Some(true)), CutSteer::HandBack, "a member's line steer whose frame waits");
+        assert_eq!(cut_steer(&thread, &steer_from(&peer, Some(false)), Some(true)), CutSteer::HandBack, "one sent again after a reconnect");
+        assert_eq!(cut_steer(&thread, &lined, Some(false)), CutSteer::Hold, "from a hub that did not mark it");
+        assert_eq!(cut_steer(&thread, &lined, None), CutSteer::Hold, "answered already");
+        assert_eq!(cut_steer(&thread, &steer_from(&member, Some(true)), Some(true)), CutSteer::Drop, "only for its turn");
     }
 
     /// A folder is in a thread's own worktree however it is spelt, and
@@ -13577,6 +13628,55 @@ mod tests {
         for name in ["asked", "asked-unnamed", "ended"] {
             assert_eq!(turns_over(&node, of(name)), (0, false), "{name}");
         }
+        node.engine.shutdown().await;
+    }
+
+    /// A steer sent only for a running turn, its turn cut with the node: handed
+    /// back as the node starts, its frame's answer kept with it. A node that
+    /// stops before it has put back the rest finds that answer at its next
+    /// start, never the message arrived and its frame unanswered, which it
+    /// would answer done: the hub would never carry a message no turn took.
+    #[tokio::test]
+    async fn a_steer_handed_back_by_a_start_that_stopped_midway_is_never_answered_done() {
+        let place = crate::node::test_node::Place::new("hand-back-midway");
+        let node = place.node().await;
+        let member = serde_json::to_string(&pill_proto::transcript::MessageFrom::Member { member: pill_proto::IdGen::new().id(9) }).unwrap();
+        let texted = |id: &str| MessageRow { sender: member.clone(), ephemeral: Some(false), via: Some("imessage".into()), ..steer_row(id, "And book the dentist") };
+        let mut rows = Vec::new();
+        for (name, only_running) in [("back", true), ("kept", false)] {
+            let row = place.thread(node.store(), name, None);
+            crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+            node.store().add_message(&row.thread, &texted(name)).unwrap();
+            let from: Value = serde_json::from_str(&member).unwrap();
+            let steer: Steer = serde_json::from_value(json!({ "id": format!("frame-{name}"), "thread": row.thread, "message": { "id": name, "from": from, "text": "And book the dentist", "via": "imessage" }, "ephemeral": false, "only_running": only_running })).unwrap();
+            node.store().take(&steer.id.clone(), &serde_json::to_string(&HubFrame::Steer(steer)).unwrap(), 1).unwrap();
+            rows.push(row);
+        }
+        threads::watch_engine(&node);
+        let left = || rows.iter().map(|row| StartupThread { thread: row.thread.clone(), chat: row.chat.clone(), parent: None }).collect::<Vec<_>>();
+        let back = || node.store().done("frame-back").unwrap();
+        let to_put_back = || node.store().steers_to_put_back(&rows[0].thread).unwrap().len();
+        let handed_back = Some((false, Some(CUT_TURN.to_owned())));
+        assert_eq!((back(), to_put_back()), (None, 1), "the premise");
+        {
+            // Held up at the second thread, whose message is to be held.
+            let second = threads::moving(&node, &rows[1].thread).await;
+            let mut starting = std::pin::pin!(put_back(&node, left(), HashSet::new()));
+            tokio::select! {
+                biased;
+                done = &mut starting => panic!("not held up: {done:?}"),
+                () = until("the first is put back", || to_put_back() == 0) => {}
+            }
+            assert_eq!(back(), handed_back, "answered with it");
+            drop(second);
+            // The node stops here: the rest is never put back.
+        }
+        assert_eq!(node.store().done("frame-kept").unwrap(), None, "the premise: stopped midway");
+        in_time("the node's next start", put_back(&node, left(), HashSet::new())).await.unwrap();
+        assert_eq!(back(), handed_back, "never done");
+        assert_eq!((to_put_back(), threads::held_ids(&node, &rows[0].thread).await.len()), (0, 0), "nor held here as well");
+        assert_eq!(node.store().done("frame-kept").unwrap(), Some((true, None)), "the other is held, and said so");
+        assert_eq!(threads::held_ids(&node, &rows[1].thread).await, HashSet::from(["kept".to_owned()]));
         node.engine.shutdown().await;
     }
 

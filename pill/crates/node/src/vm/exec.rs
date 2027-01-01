@@ -774,9 +774,14 @@ pub fn read_mode(file: &Path) -> Option<ModeRecord> {
 pub const SKILLS_VAR: &str = "PILL_VM_SKILLS";
 
 /// Set for a run whose VM is to have a network and gets none, as this machine's
-/// driver gives its VMs no network device (`super::VmManager::env_for`). For
+/// driver gives its VMs no network device (`super::VmManager::env_for`):
+/// [`NET_PROGRAM_MISSING`] where only its network program is not there. For
 /// `vm-exec` alone, to say why it refuses: never passed on to the guest.
 pub const NO_NET_DRIVER_VAR: &str = "PILL_VM_NO_NET_DRIVER";
+
+/// What [`NO_NET_DRIVER_VAR`] says of a driver that gives its VMs a network
+/// through pill-vm-net, on a machine without that program.
+pub const NET_PROGRAM_MISSING: &str = "pill-vm-net";
 
 /// What a harness in the VM is given of its variables: what any command
 /// takes ([`request_env`]), less what names a place on the machine the VM
@@ -1927,12 +1932,21 @@ const NO_NETWORK: &str = "its Isolated VM's network is off, and it reaches its m
 /// As [`NO_NETWORK`], where the network is on and the driver gives VMs none:
 /// there is nothing to turn on. A turn refused so is not run again, on the node
 /// and the hub, by its words `cannot run an Isolated VM` (`process::VM_REFUSED`,
-/// and `pill-hub`'s `runner::recovery::VM_REFUSED`).
-const NO_NETWORK_DRIVER: &str = "this machine cannot run an Isolated VM with a network (its VM driver provides no network device), and it reaches its models through that alone (a driver with pill-vm-net networking is required)";
+/// and `pill-hub`'s `runner::recovery::VM_REFUSED`, whose test reads this and
+/// [`NO_NETWORK_PROGRAM`] from this file).
+pub(crate) const NO_NETWORK_DRIVER: &str = "this machine cannot run an Isolated VM with a network: the virtualization runtime it uses offers none, and the agent reaches its models through the network alone (reinstall Pill on this machine, or use a thread that is not isolated)";
+
+/// As [`NO_NETWORK_DRIVER`], where the driver would give them one and
+/// pill-vm-net is not installed.
+pub(crate) const NO_NETWORK_PROGRAM: &str = "this machine cannot run an Isolated VM with a network: pill-vm-net, the part of Pill that provides it, is missing, and the agent reaches its models through the network alone (reinstall Pill on this machine to restore it)";
 
 /// Why the run whose variables are `vars` has no way to its models.
 fn no_network(vars: &std::collections::BTreeMap<String, String>) -> &'static str {
-    if vars.get(NO_NET_DRIVER_VAR).is_some_and(|said| !said.is_empty()) { NO_NETWORK_DRIVER } else { NO_NETWORK }
+    match vars.get(NO_NET_DRIVER_VAR).map(String::as_str) {
+        None | Some("") => NO_NETWORK,
+        Some(NET_PROGRAM_MISSING) => NO_NETWORK_PROGRAM,
+        Some(_) => NO_NETWORK_DRIVER,
+    }
 }
 
 /// The harness did not run in the VM, and nothing of it did: it does not run at
@@ -3505,11 +3519,12 @@ mod tests {
     fn a_driver_with_no_network_is_said_by_the_refusal_and_never_to_the_guest() {
         let vars = |said: &str| std::collections::BTreeMap::from([(NO_NET_DRIVER_VAR.to_owned(), said.to_owned()), ("PILL_VM".to_owned(), "vm-1".to_owned())]);
         assert_eq!((no_network(&vars("1")), no_network(&vars("")), no_network(&Default::default())), (NO_NETWORK_DRIVER, NO_NETWORK, NO_NETWORK));
-        for env in [request_env(vars("1").into_iter()), harness_env(&vars("1"), &[])] {
-            assert_eq!(env.into_keys().collect::<Vec<_>>(), ["PILL_VM"]);
+        assert_eq!(no_network(&vars(NET_PROGRAM_MISSING)), NO_NETWORK_PROGRAM);
+        for said in ["1", NET_PROGRAM_MISSING] {
+            for env in [request_env(vars(said).into_iter()), harness_env(&vars(said), &[])] {
+                assert_eq!(env.into_keys().collect::<Vec<_>>(), ["PILL_VM"]);
+            }
         }
-        // A turn it ended is never taken for a crash, and run again.
-        assert!(!crate::process::is_crash(&format!("Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: {NO_NETWORK_DRIVER}")));
     }
 
     /// An interrupt typed at a terminal is the harness's to take as it likes;

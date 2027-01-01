@@ -1712,6 +1712,28 @@ pub fn acked(frame: &HubFrame, thread: &ThreadId, seq: u64) -> Option<u64> {
     }
 }
 
+/// A program the hub keeps as its gateway that never connects to it: a
+/// `/bin/sh` script.
+#[cfg(unix)]
+pub fn stand_in_gateway(scratch: &Scratch) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = scratch.dir.join("stand-in-gateway");
+    std::fs::write(&path, "#!/bin/sh\nexec sleep 120\n").expect("the stand-in gateway is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("it runs");
+    path.display().to_string()
+}
+
+/// The gateway's end of the link, connected to `hub` and welcomed.
+#[cfg(unix)]
+pub async fn gateway_back(hub: &HubProcess) -> pill_gateway::link::GatewayLink {
+    use pill_gateway::link::{GatewayLink, LinkSettings};
+    let path = hub.data.join("gateway.sock");
+    tokio::task::spawn_blocking(move || GatewayLink::connect(LinkSettings { path, ..LinkSettings::default() }))
+        .await
+        .expect("the link's task")
+        .expect("the gateway is welcomed")
+}
+
 pub fn thread_id(text: &str) -> ThreadId {
     ThreadId::parse(text).expect("a thread's id")
 }

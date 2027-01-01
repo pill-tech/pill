@@ -13,7 +13,7 @@
 //!
 //! Also here: the lock a data folder's key is found, made and kept under
 //! ([`KeyLock`]), and the files only their owner may open ([`private_file`];
-//! on Windows [`windows::protect`] and [`windows::check_private`], what modes
+//! on Windows `windows::protect` and `windows::check_private`, what modes
 //! 0600 and 0400 are on Unix: `pill-platform`'s owner-only access lists,
 //! which the node's private files share).
 
@@ -157,7 +157,7 @@ pub fn make_private(_file: &std::fs::File, path: &Path) -> Result<bool, String> 
 
 /// A file only its owner may open, made if it is not there, and open for
 /// writing: mode 0600 on Unix. On Windows one made here is opened shared with
-/// nobody and given its owner-only access list ([`windows::protect`]) before
+/// nobody and given its owner-only access list (`windows::protect`) before
 /// that handle is let go, so no one else holds a handle opened before it;
 /// one that is there already is given the same list.
 #[cfg(unix)]

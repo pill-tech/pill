@@ -1850,10 +1850,20 @@ async fn a_coder_path_a_drive_relative_path_or_a_bare_variable_is_never_sent_to_
         ("ffmpeg", "--in:text:/etc/passwd"),
         ("ffmpeg", "C:\\Windows"),
         ("ffmpeg", "..:/host"),
+        // Split by quoting FFmpeg takes out before it opens them.
+        ("ffmpeg", "amovie=.\\./x.wav"),
+        ("ffmpeg", "amovie='.'./x.wav"),
+        ("ffmpeg", "amovie=conc'at'\\:a.wav|/etc/passwd"),
+        ("ffmpeg", "amovie=conc\\'at:a.wav|/etc/passwd\\'"),
+        ("ffmpeg", "subtitles=x.srt:fontsdir=./'..'"),
+        ("ffmpeg", "subtitles=x.srt:fontsdir='..',null"),
     ] {
         let args = if integration == "github" { json!(["api", "repos/o/r", bad]) } else { json!(["-i", bad, "out.mp4"]) };
         let refused = w.refused(EXEC_TOOL, json!({ "integration": integration, "args": args })).await;
-        assert!(refused.contains(&format!("`{bad}` names a path outside this run's own folder")), "{integration} {bad}: {refused}");
+        // FFmpeg's manifest also refuses a `data:,` URI itself (it can hide
+        // a path), whichever check reads the word first.
+        let by_path = refused.contains(&format!("`{bad}` names a path outside this run's own folder"));
+        assert!(by_path || (bad.contains("data:,") && refused.contains("argument holding `data:,`")), "{integration} {bad}: {refused}");
     }
     assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
     // What names no host path goes, the switches riding the orders.

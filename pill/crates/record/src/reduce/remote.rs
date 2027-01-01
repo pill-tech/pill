@@ -459,6 +459,9 @@ pub(crate) enum Onto {
     /// Any of the machines that reach it, one of them another than its
     /// starter's.
     Any,
+    /// None yet: let go of where it was while no machine reaches it
+    /// ([`let_loose`]), it waits for one.
+    Waits,
 }
 
 /// What `caller` would put on another machine by making or moving a thread
@@ -466,6 +469,14 @@ pub(crate) enum Onto {
 /// where its caller runs and was not elsewhere ([`was_off`]): on another
 /// machine, in a cloud sandbox, on an Agent-Managed server or in an Isolated
 /// VM.
+///
+/// One moved to wait for a machine while none reaches it crosses as it leaves
+/// where it was ([`let_loose`]): once there, nothing of its row says it came
+/// from elsewhere, and whichever machine comes to reach it takes it. One
+/// started so does not: it came from nowhere, and a machine reaches it later
+/// only by the member's word or a move weighed then ([`stays`]). Either waits
+/// on its caller's word ([`Thread::placed_by`]), so no machine that takes no
+/// work from other places is sent it.
 pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, after: &Thread) -> R<Option<Onto>> {
     // A contact's conversation's helper is held to its contact's own pin.
     if super::assistant::is_contact_thread(caller) && caller.runs_at == after.runs_at {
@@ -480,9 +491,14 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
         }
         Lands::Pool => {
             let machines = machines_reaching(ctx, after)?;
+            if machines.is_empty() {
+                // No machine may take it yet.
+                let loose = before.map(|before| let_loose(ctx, before, home.as_ref())).transpose()?.unwrap_or(false);
+                return Ok(loose.then_some(Onto::Waits));
+            }
             let crosses = match (&home, before) {
                 // The caller's own machine alone may take it.
-                (Some(home), Some(before)) if machines.iter().all(|m| m.id == *home) => !machines.is_empty() && was_off(ctx, before, home)?,
+                (Some(home), Some(before)) if machines.iter().all(|m| m.id == *home) => was_off(ctx, before, home)?,
                 (home, _) => machines.iter().any(|m| Some(&m.id) != home.as_ref()),
             };
             Ok(crosses.then_some(Onto::Any))
@@ -500,22 +516,70 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
 /// placed elsewhere, though it is set to run on another machine or in a cloud
 /// sandbox next: such a move taken back brings nothing there. Only what says
 /// its turn is off that machine, or was left off it, counts then
-/// ([`super::containment::kept_now`], `containment::left_off_machines`). One
-/// set to run in an Isolated VM next lives on none.
+/// ([`super::containment::kept_now`], `containment::left_off_machines`), or a
+/// turn let in that the hub has not said it placed ([`unsaid_off`]), whatever
+/// machine its row names from the turn before. One set to run in an Isolated VM
+/// next lives on none.
+///
+/// Its row must name `machine` itself (`Thread::node`): one with no more than a
+/// place there may have run on a server it was let go of since, so it is read
+/// by where it lands.
 fn was_off(ctx: &Ctx, before: &Thread, machine: &NodeId) -> R<bool> {
     use super::containment;
     let home = home_node(ctx, before)?;
-    if home.as_ref() == Some(machine) {
-        return Ok(containment::kept_now(ctx, before)?.is_some() || containment::left_off_machines(before));
+    let there = home.as_ref() == Some(machine);
+    let lands_off = || -> R<bool> {
+        Ok(match lands(ctx, before)? {
+            Lands::Away => true,
+            Lands::Machine(was) => was != *machine,
+            Lands::Pool => false,
+        })
+    };
+    if there && before.node.is_some() {
+        return Ok(containment::kept_now(ctx, before)?.is_some() || containment::left_off_machines(before) || unsaid_off(ctx, before, machine, lands_off)?);
     }
-    if home.is_some() || in_sandbox(before) || containment::kept(ctx, before)?.is_some() {
+    if (home.is_some() && !there) || in_sandbox(before) || containment::kept(ctx, before)?.is_some() {
         return Ok(true);
     }
-    Ok(match lands(ctx, before)? {
-        Lands::Away => true,
-        Lands::Machine(was) => was != *machine,
-        Lands::Pool => false,
-    })
+    lands_off()
+}
+
+/// Whether a turn of `before` let in, that the hub has not said it placed
+/// ([`Thread::turn_unsaid`]), may be off `machine`.
+///
+/// One the hub sends runs, or is about to, where the thread is set to
+/// (`lands_off`). One its parent's harness runs is where that parent is
+/// (`containment::beside_parent_off`), wherever the thread is set to run next,
+/// and the hub may say nothing of it as long as it runs: so a parent takes back
+/// a move of the helper beside it that no turn made yet.
+///
+/// A helper names the turn of its parent's it was asked for in
+/// (`Thread::helper_of_turn`), but for one its parent waits on by name since,
+/// and a message that waits may be what the hub is sending it. Where the two
+/// leave open whose turn it is, it is off where either would be.
+fn unsaid_off(ctx: &Ctx, before: &Thread, machine: &NodeId, lands_off: impl Fn() -> R<bool>) -> R<bool> {
+    if !before.turn_unsaid {
+        return Ok(false);
+    }
+    let helps = before.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
+    let (asked, waits) = (helps && before.helper_of_turn.is_some(), !before.queued.is_empty());
+    let hubs = !asked || waits;
+    let parents = asked || (helps && !waits);
+    Ok((hubs && lands_off()?) || (parents && super::containment::beside_parent_off(ctx, before, machine)?))
+}
+
+/// Whether a thread that stood as `before`, let go to wait for a machine while
+/// none reaches it, was somewhere its caller, on `home`, could not have put it
+/// unweighed: off that machine ([`was_off`]); or, for a caller on none,
+/// anywhere at all, on a machine of the owner's (by its row, its target or the
+/// place it is pinned to) as much as off every one: such a caller puts nothing
+/// on any machine unweighed, and once the thread waits, whoever moves it next
+/// is told nothing of where it was. One that waited already was nowhere.
+fn let_loose(ctx: &Ctx, before: &Thread, home: Option<&NodeId>) -> R<bool> {
+    match home {
+        Some(home) => was_off(ctx, before, home),
+        None => Ok(home_node(ctx, before)?.is_some() || in_sandbox(before) || super::containment::kept(ctx, before)?.is_some() || lands(ctx, before)? != Lands::Pool),
+    }
 }
 
 /// Every place and machine of the workspace, read once for many threads.
@@ -560,7 +624,7 @@ pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> 
     match crossing(ctx, &caller, before, after)? {
         None => Ok(()),
         Some(Onto::Machine(dest)) => check_exec_target(ctx, &caller, before, &dest, Exec::Thread).map(|_| ()),
-        Some(Onto::Any) => {
+        Some(Onto::Any | Onto::Waits) => {
             caller_walls(ctx, &caller, before, Exec::Thread)?;
             some_machine_on(ctx, Some(&caller), after)
         }
@@ -648,11 +712,15 @@ fn weigh_moved(ctx: &Ctx, caller: &Thread, before: &Thread, after: &Thread) -> R
     takes_it_there(ctx, Some(caller), after).map(|_| ())
 }
 
-/// The threads under one the calling thread moves into another project (not
-/// archived), each as it stood before the move. They keep their own project,
-/// but every parent's narrows what reaches a thread, so the move may bring one
-/// a machine it could not run on, and it frees one at rest from an
-/// Agent-Managed server or a place that no longer takes its work.
+/// The threads under one the calling thread moves into another project, each as
+/// it stood before the move. They keep their own project, but every parent's
+/// narrows what reaches a thread, so the move may bring one a machine it could
+/// not run on, and it frees one at rest from an Agent-Managed server or a place
+/// that no longer takes its work.
+///
+/// One archived by hand is not among them: only the member brings it back. One
+/// the hub settled by itself is (`run::settled_by_hub`): a message or a new
+/// task brings it back with no wall weighed, by when nothing says who moved it.
 ///
 /// Read before the moved thread's row is written: after, a helper's reach is
 /// read through its parent's new project whichever row of its own is asked
@@ -674,7 +742,10 @@ impl Helpers {
             if id == *moved {
                 continue;
             }
-            let Some(row) = ctx.get::<Thread>(id.as_str())?.filter(|row| row.state != ThreadState::Archived) else { continue };
+            let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
+            if row.state == ThreadState::Archived && !super::run::settled_by_hub(ctx, &id)? {
+                continue;
+            }
             let stood = Stands::of(ctx, &fleet, &row)?;
             each.push((row, stood));
         }
@@ -687,8 +758,8 @@ impl Helpers {
     /// pass. Each of those, and each freed from what it was bound to, is
     /// where it is on the caller's word from now ([`Thread::placed_by`]), so
     /// no machine that takes no work from other places is sent it later
-    /// (`pill_hub::targets::exec_withheld`). One archived, or that goes on
-    /// where it was, is left as it is.
+    /// (`pill_hub::targets::exec_withheld`). One archived by hand, or that
+    /// goes on where it was, is left as it is.
     pub(crate) fn check(&self, ctx: &mut Ctx) -> R<()> {
         let Some(by) = &self.by else { return Ok(()) };
         if self.each.is_empty() {
@@ -770,11 +841,12 @@ fn takes_it_there(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<bool>
 /// Refused where every machine `after` could be sent to is another's than
 /// `caller`'s (none: a caller gone, from elsewhere) and takes no work from
 /// other places. One that takes it, but is paused or off now, does not
-/// refuse it: the thread waits for it.
+/// refuse it: the thread waits for it. So it does where no machine reaches it
+/// yet.
 fn some_machine_on(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<()> {
     let home = caller.map(|caller| home_node(ctx, caller)).transpose()?.flatten();
     let machines = machines_reaching(ctx, after)?;
-    if machines.iter().any(|m| m.remote_commands || Some(&m.id) == home.as_ref()) {
+    if machines.is_empty() || machines.iter().any(|m| m.remote_commands || Some(&m.id) == home.as_ref()) {
         return Ok(());
     }
     not_allowed(off_words(ctx, caller, &machines.into_iter().map(|m| m.id).collect::<Vec<_>>()))
@@ -803,7 +875,7 @@ pub(crate) fn check_discussion(ctx: &Ctx, after: &Thread) -> R<()> {
             Some(row) if !row.remote_commands => not_allowed(off_words(ctx, Some(&caller), &[dest])),
             _ => Ok(()),
         },
-        Some(Onto::Any) => some_machine_on(ctx, Some(&caller), after),
+        Some(Onto::Any | Onto::Waits) => some_machine_on(ctx, Some(&caller), after),
         None => Ok(()),
     }
 }
@@ -967,11 +1039,11 @@ pub(crate) fn asks_everything(ctx: &Ctx, thread: &Thread) -> R<bool> {
 
 /// Whether a command may put a thread on another machine: what a thread
 /// whose approvals ask everything is asked for first, where it would
-/// (`setting::exec_by_thread`).
+/// (`setting::exec_by_thread`). One unpinned too: it goes wherever the hub
+/// sends it from then.
 pub(crate) fn moves_threads(command: &Command) -> bool {
     match command {
-        Command::ThreadCreate(_) | Command::ThreadSetTarget(_) | Command::DiscussionCreate(_) | Command::ThreadMove(_) => true,
-        Command::ThreadPinPlace(a) => a.place.is_some(),
+        Command::ThreadCreate(_) | Command::ThreadSetTarget(_) | Command::DiscussionCreate(_) | Command::ThreadMove(_) | Command::ThreadPinPlace(_) => true,
         Command::ThreadHandoff(a) => a.place.is_some(),
         _ => false,
     }

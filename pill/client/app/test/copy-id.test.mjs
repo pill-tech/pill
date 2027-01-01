@@ -200,23 +200,27 @@ async function holdToasts(app, on = true) {
 const TICK_MS = Number(/^const TICK_MS = (\d+);$/m.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/CopyId.tsx"), "utf8"))?.[1]);
 /**
  * Holds the ticks of the copies made from now on, so a loaded machine never sees one clear itself before it is read;
- * `false` lets go: each held tick's own timer runs at once.
+ * `false` lets go: each held tick's own timer runs at once. None held fails: the button's timer is then no longer
+ * `TICK_MS`, and a tick could clear itself before it is read again.
  */
 async function holdTicks(app, on = true) {
   assert.ok(TICK_MS > 0, "CopyId.tsx's TICK_MS");
-  await app.run(on
-    ? `(() => {
-      const wait = window.setTimeout, held = [];
-      window.setTimeout = (run, ms, ...rest) => {
-        if (ms !== ${TICK_MS}) return wait(run, ms, ...rest);
-        const id = wait(run, 3_600_000, ...rest);
-        held.push([id, run]);
-        return id;
-      };
-      window.__letTicks = () => { window.setTimeout = wait; for (const [id, run] of held) { clearTimeout(id); run(); } return held.length; };
-      return true;
-    })()`
-    : `(window.__letTicks(), true)`);
+  if (!on) {
+    const held = await app.run(`window.__letTicks()`);
+    assert.ok(held > 0, `no copy's tick was held: its timer is not TICK_MS (${TICK_MS} ms)`);
+    return;
+  }
+  await app.run(`(() => {
+    const wait = window.setTimeout, held = [];
+    window.setTimeout = (run, ms, ...rest) => {
+      if (ms !== ${TICK_MS}) return wait(run, ms, ...rest);
+      const id = wait(run, 3_600_000, ...rest);
+      held.push([id, run]);
+      return id;
+    };
+    window.__letTicks = () => { window.setTimeout = wait; for (const [id, run] of held) { clearTimeout(id); run(); } return held.length; };
+    return true;
+  })()`);
 }
 /** Every copy button's words, what the toast says: none hold an ID. */
 const shown = `[document.querySelector('${CARD} .u-toast-t')?.textContent ?? '', ...[...document.querySelectorAll('.cpi')].flatMap((b) => [b.textContent, b.getAttribute('aria-label') ?? '', b.getAttribute('title') ?? ''])].join('\\n')`;
@@ -392,12 +396,33 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
     // A sidebar row: Copy ID in its `···` menu (the row's one action on hover or focus), and a press on it is not the row's.
     const sideRow = `[...document.querySelectorAll('.col li.trw')].find((li) => li.querySelector('.row .one')?.textContent === ${J(lead.title)})`;
     // The seed's threads are still at work, so the list may be drawn again between two calls: a row is waited for and
-    // read (`read`, given it as `li`) in the same step, never found in one call and read in the next.
-    const onRow = async (li, read) => (await app.until(`(() => { const li = ${li}; return li?.querySelector('.ra .row-more') ? { v: (${read})(li) } : null; })()`)).v;
-    const chooseInRowMenu = async (li, label) => {
-      await onRow(li, `(li) => li.querySelector('.ra .row-more').click()`);
-      await app.until(`(() => { const mi = [...document.querySelectorAll('.rmn:popover-open .mi')].find((m) => m.textContent.trim() === ${J(label)}); if (!mi) return false; mi.click(); return true; })()`);
+    // read (`read`, given it as `li`) in the same step, never found in one call and read in the next. A read that throws
+    // fails at once with its own error: `until` alone would try it again until its time is up, and say only that.
+    const onRow = async (li, read) => {
+      const got = await app.until(`(() => { const li = ${li}; if (!li?.querySelector('.ra .row-more')) return null; try { return { v: (${read})(li) }; } catch (e) { return { threw: String(e?.stack ?? e) }; } })()`);
+      if (got.threw !== undefined) throw new Error(`reading a row threw in the page: ${got.threw}`);
+      return got.v;
     };
+    // The menu is its row's own: a row drawn again takes its open menu with it, and one moved in the list has it hidden
+    // while its `···` may still say open. So each step looks at the row as it is then, and presses `···` (again) unless
+    // the menu shows: at once where it says closed, else only after a second, never on a menu still opening.
+    const chooseInRowMenu = (li, label) =>
+      app.until(`(() => {
+        const more = (${li})?.querySelector('.ra .row-more');
+        if (!more) return false;
+        const menu = document.querySelector('.rmn:popover-open');
+        if (!menu) {
+          if (more.getAttribute('aria-expanded') !== 'true' || performance.now() - (window.__menuAsked ?? 0) > 1000) {
+            window.__menuAsked = performance.now();
+            more.click();
+          }
+          return false;
+        }
+        const mi = [...menu.querySelectorAll('.mi')].find((m) => m.textContent.trim() === ${J(label)});
+        if (!mi) return false;
+        mi.click();
+        return true;
+      })()`);
     const own = await onRow(sideRow, `(li) => ({ label: li.querySelector('.ra .row-more').getAttribute('aria-label'), copy: !!li.querySelector('.ra .cpi'), icon: li.querySelector('.ra .row-more svg').getAttribute('class') })`);
     assert.equal(own.label, `More actions for ${lead.title}`);
     assert.equal(own.copy, false, "no Copy ID icon on the row: it is in the menu");

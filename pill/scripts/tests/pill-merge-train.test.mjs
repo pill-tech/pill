@@ -17,6 +17,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
 import * as train from "../pill-merge-train.mjs";
 import {
+  worktreeHolding,
+  isAncestor,
+  hasPath,
+  askGit,
+  advanceRef,
   AGENT_SKILL_PKG,
   CliBoard,
   DEFAULT_MAX_BATCH,
@@ -65,6 +70,8 @@ import {
   STOPPED_OUTCOME,
   stoppedOutcome,
   runnerAiIdentity,
+  revParse,
+  sharesHistory,
   INLINE_FILES_MAX,
   backoffMs,
   buildVerifyEnv,
@@ -87,6 +94,8 @@ import {
   crateOf,
   makeGit,
   mergedRepo,
+  otherRepo,
+  repoOfUrl,
   mergeTree,
   messagesOf,
   packageName,
@@ -139,11 +148,18 @@ import {
   hubCallOf,
   neverCompiledIn,
   COMPILED_IN_DIRS,
+  CLIENT_HEAP,
   CLIENT_VECTORS,
+  docOnlyRust,
+  isHubHandoff,
+  pushesThroughHub,
+  rustWithoutComments,
+  stacksOn,
   COMPILED_IN_ELSEWHERE,
   COMPILED_IN_FILES,
   EXCLUDED_CRATES,
   COMPILED_IN_GUARD,
+  HUB_WORDS_GUARD,
   compiledInBy,
   FRAME_TEST,
   MOBILE_OUTSIDE_READS,
@@ -488,7 +504,7 @@ test("planVerification: path-scoped steps (client build + related tests, integra
   const client = planVerification(["pill/client/app/src/thread/blocks.ts", "pill/client/app/test/tray.test.mjs"], fs);
   assert.deepEqual(client.map((s) => s.name), ["pill/client/app: build", "pill/client/app: node tests (2)"]);
   assert.equal(client[0].cwd, "pill/client/app");
-  assert.equal(client[0].cmd, "npm run build");
+  assert.equal(client[0].cmd, 'NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}" npm run build', "V8's 2 GiB default runs out on client/app");
   assert.equal(client[0].pkg, "pill/client/app");
   assert.equal(client[0].forceCi, false);
   assert.match(client[1].cmd, /test\/blocks\.test\.mjs test\/tray\.test\.mjs$/);
@@ -940,13 +956,16 @@ test("planVerification: a change to anything the brand icon gate reads runs it, 
   }
 });
 
-test("planVerification: a file outside pill/scripts that its node tests load, by a static or a dynamic import, runs them", async () => {
+test("planVerification: a file outside pill/scripts that its node tests load, by a static or a dynamic import, or run as a program, runs them", async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   if (!existsSync(join(root, "pill/client/app/package.json"))) return; // not run from a pill checkout
   const { importSpecifiers, lex } = await import("../../client/app/tools/list-unit-tests.mjs");
-  // From each test, through every file it imports.
+  // The programs outside pill/scripts a test runs, which no import tells: named here, by the test and its words for it.
+  const spawned = [{ by: "pill/scripts/tests/green-main-watch.test.mjs", words: 'spawnSync(process.execPath, ["tools/run-tests.mjs"', file: "pill/client/app/tools/run-tests.mjs" }];
+  for (const { by, words, file } of spawned) assert.ok(readFileSync(join(root, by), "utf8").includes(words), `${by} no longer runs ${file}: take it out here`);
+  // From each test and each such program, through every file it imports.
   const nodeTests = readdirSync(join(root, "pill/scripts/tests")).filter((n) => n.endsWith(".test.mjs")).map((n) => `pill/scripts/tests/${n}`);
-  const loaded = new Set(nodeTests);
+  const loaded = new Set([...nodeTests, ...spawned.map((s) => s.file)]);
   for (const file of loaded) {
     const { code, literals } = lex(readFileSync(join(root, file), "utf8"));
     assert.doesNotMatch(code, /(?:^|[^\w$.])import\s*\(\s*(?!"@L\d+@"\s*\))/, `${file}: import() a path written out in full, or this test cannot follow it`);
@@ -955,7 +974,7 @@ test("planVerification: a file outside pill/scripts that its node tests load, by
     }
   }
   assert.ok(loaded.has("pill/scripts/pill-merge-train.mjs"), [...loaded].join());
-  assert.deepEqual([...loaded].filter((f) => !f.startsWith("pill/scripts/")).sort(), [...SCRIPT_TESTS_IMPORT].sort(), "SCRIPT_TESTS_IMPORT is what they load");
+  assert.deepEqual([...loaded].filter((f) => !f.startsWith("pill/scripts/")).sort(), [...SCRIPT_TESTS_IMPORT].sort(), "SCRIPT_TESTS_IMPORT is what they load or run");
 
   const step = "pill/scripts: node tests";
   for (const file of SCRIPT_TESTS_IMPORT) {
@@ -965,6 +984,11 @@ test("planVerification: a file outside pill/scripts that its node tests load, by
   const fs = fakeFs({ "pill/scripts/tests/pill-merge-train.test.mjs": "", [BRAND_ICONS]: "" });
   const names = (file) => planVerification([file], fs).map((s) => s.name);
   assert.deepEqual(names(BRAND_DRAWINGS), ["brand icons: every icon and mark as its master", step]);
+  const watcher = fakeFs({ "pill/scripts/tests/green-main-watch.test.mjs": "" });
+  for (const tool of ["run-tests", "test-shard"]) {
+    const planned = planVerification([`pill/client/app/tools/${tool}.mjs`], watcher).find((s) => s.name === step);
+    assert.match(planned?.cmd ?? "", /green-main-watch\.test\.mjs/, `${tool}.mjs alone plans the watcher's tests`);
+  }
   assert.deepEqual(names("assets/brand/icon-system/tools/audit-icons.mjs"), ["brand icons: every icon and mark as its master"], "a tool none of them loads");
 });
 
@@ -2013,13 +2037,15 @@ test("merge (non-squash): a branch with an AI trailer or an AI author/committer 
   const r102 = board.replies.find((r) => r.seq === 102).body;
   assert.ok(r102.includes(AI_TRAILER) && r102.includes("wip-push.sh") && !r102.includes("--reset-author"));
   const from = before.slice(0, 12);
-  assert.ok(r102.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r102);
-  assert.ok(r102.includes("\n3. at each stop run `git commit --amend`, deleting its AI trailer lines, then"), r102);
+  assert.ok(r102.includes(`\n3. \`git rebase -i --rebase-merges ${from}\` and mark each named commit \`edit\` (for a merge,`), r102);
+  assert.ok(r102.includes("\n4. at each stop run `git commit --amend`, deleting its AI trailer lines, then"), r102);
   const r103 = board.replies.find((r) => r.seq === 103).body;
   // The named commits alone, from where the branch left main: no `--exec` over every commit, whoever wrote it.
-  assert.ok(r103.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r103);
-  assert.ok(r103.includes("\n3. at each stop run `git commit --amend --no-edit` (adding `--reset-author` where an AI author is named), then"), r103);
-  assert.ok(!r103.includes("--exec") && !r103.includes("--rebase-merges") && !r103.includes("git diff"), r103);
+  assert.ok(r103.includes(`\n3. \`git rebase -i --rebase-merges ${from}\` and mark each named commit \`edit\` (for a merge,`), r103);
+  assert.ok(r103.includes("\n4. at each stop run `git commit --amend --no-edit` (adding `--reset-author` where an AI author is named), then"), r103);
+  assert.ok(!r103.includes("--exec"), r103);
+  // The head kept and the files checked with no merge in it too: the branch may merge main before this is followed.
+  assert.ok(r103.includes("\n2. keep the branch's head from before the rebase: `git update-ref refs/worktree/pre-rebase HEAD`") && r103.includes("\n5. before you push, check that `git diff refs/worktree/pre-rebase HEAD` is empty"), r103);
   assert.ok(r103.includes("committer: Codex CLI <codex@openai.com>"));
   const history = mainHistory(fx, before);
   assert.ok(!/anthropic|openai|claude|codex/i.test(history), history);
@@ -2091,6 +2117,235 @@ test("squash: AI trailers (single or multi-commit) and AI identities are refused
   assert.equal(sh(fx.origin, "log", "-1", "--format=%B", "main"), `feat: ok\n\nCo-authored-by: Claude Dupont <claude@dupont.fr>\n\nmerge-train: lane A, item itm_104, reviewed ${ok.slice(0, 10)} (#104)`);
   const history = mainHistory(fx, before);
   assert.ok(!/anthropic|gemini|copilot/i.test(history), history);
+});
+
+/** A branch on a history of its own, sharing no commit with main, pushed to origin; its head. */
+function orphanOf(fx, name, files, { message = `fix: ${name}\n`, author = null } = {}) {
+  sh(fx.dev, "checkout", "--quiet", "--orphan", name);
+  sh(fx.dev, "rm", "-rf", "--quiet", ".");
+  write(fx.dev, files);
+  sh(fx.dev, "add", "-A");
+  sh(fx.dev, "commit", "--quiet", "-m", message, ...(author ? ["--author", `${author[0]} <${author[1]}>`] : []));
+  const head = sh(fx.dev, "rev-parse", "HEAD");
+  sh(fx.dev, "push", "--quiet", "origin", name);
+  sh(fx.dev, "checkout", "--quiet", "--force", "main");
+  return head;
+}
+
+test("a root that shares no commit with main is ejected alone, told to replay onto main; the rest of the batch merges", (t) => {
+  const fx = fixture(t);
+  const before = fx.originMain();
+  const ok1 = fx.branch("fix/ok1", { "ok1.txt": "ok\n" });
+  const apart = orphanOf(fx, "fix/apart", { "apart.txt": "apart\n" });
+  // A squashed one, by an AI: said as unrelated alone, since most of such a history may not be its author's.
+  const aiApart = orphanOf(fx, "fix/ai-apart", { "ai.txt": "ai\n" }, { message: `fix: ai\n\n${AI_TRAILER}\n`, author: ["Claude Code", "noreply@anthropic.com"] });
+  sh(fx.dev, "checkout", "--quiet", "-B", "fix/on-apart", apart);
+  write(fx.dev, { "on.txt": "on\n" });
+  sh(fx.dev, "add", "-A");
+  sh(fx.dev, "commit", "--quiet", "-m", "fix: on apart");
+  const on = sh(fx.dev, "rev-parse", "HEAD");
+  sh(fx.dev, "push", "--quiet", "origin", "fix/on-apart");
+  sh(fx.dev, "checkout", "--quiet", "main");
+  const ok2 = fx.branch("fix/ok2", { "ok2.txt": "ok\n" });
+  const posts = () => [post(101, "fix/apart", apart), post(102, "fix/ok1", ok1), post(103, "fix/ai-apart", aiApart, { merge_strategy: "squash" }), post(104, "fix/on-apart", on, { stacks_on: "101" }), post(105, "fix/ok2", ok2)];
+
+  // A dry run says the same and writes nothing.
+  const dryBoard = new MockBoard(posts());
+  const dry = runBatch(opts(fx, { dryRun: true }), deps(fx, dryBoard));
+  assert.equal(dry.status, "dry-run");
+  assert.deepEqual(dry.ejected.map((e) => [e.seq, e.kind]), [[101, "unrelated-history"], [103, "unrelated-history"]]);
+  assert.equal(dryBoard.replies.length, 0);
+
+  const board = new MockBoard(posts());
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.equal(s.status, "merged");
+  assert.deepEqual(s.merged.map((m) => m.seq), [102, 105]);
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "unrelated-history"], [103, "unrelated-history"]]);
+  assert.deepEqual(s.deferred.map((d) => d.seq), [104], "stacked on it: waits, not at fault");
+  assert.deepEqual([101, 102, 103, 104, 105].map((seq) => board.labels(seq).status), ["needs-rebase", "merged", "needs-rebase", "ready", "merged"]);
+  assert.ok(fx.has(fx.originMain(), "ok1.txt") && fx.has(fx.originMain(), "ok2.txt") && !fx.has(fx.originMain(), "apart.txt") && !fx.has(fx.originMain(), "ai.txt"));
+  assert.equal(board.labels(LOCKS.A).lock, "free");
+  for (const seq of [101, 103]) {
+    const body = board.replies.find((r) => r.seq === seq).body;
+    assert.ok(body.includes(`: shares no commit with ${before.slice(0, 10)} (main), so git cannot merge it.\n\nTo fix, on the branch:\n\n1. the branch shares no commit with origin/main, so do not rewrite it where it is: replay your own changes alone onto it (\`git rebase --onto origin/main <old-base>\``), body);
+    assert.ok(!body.includes("rebase -i") && !body.includes("AI attribution on the branch") && !body.includes("Rebase onto `origin/main`"), body);
+    assert.ok(body.includes("set the root back to `status=ready` with the new `commit`"), body);
+  }
+});
+
+test("a batch of one root that shares no commit with main: ejected, not thrown and tried again", (t) => {
+  const fx = fixture(t);
+  const before = fx.originMain();
+  const board = new MockBoard([post(101, "fix/apart", orphanOf(fx, "fix/apart", { "apart.txt": "apart\n" }))]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.equal(s.status, "all-ejected");
+  assert.equal(board.labels(101).status, "needs-rebase");
+  assert.equal(fx.originMain(), before);
+  assert.equal(runBatch(opts(fx), deps(fx, board)).status, "idle");
+});
+
+test("sharesHistory: no shared commit is false, but on a shallow checkout or a git that fails it throws", (t) => {
+  const fx = fixture(t);
+  const main = fx.landOnMain({ "more.txt": "more\n" });
+  const apart = orphanOf(fx, "fix/apart", { "apart.txt": "apart\n" });
+  const git = makeGit(fx.dev);
+  assert.equal(sharesHistory(git, `${main}~1`, main), true);
+  assert.equal(sharesHistory(git, main, apart), false);
+  assert.throws(() => sharesHistory(git, main, "no-such-ref"), /merge-base .* failed/);
+  // A git that does not start, on that one call: code 1 as well, told apart by its error.
+  const unstarted = Object.assign((args, o) => git(args, o), git, { try: (args, o = {}) => git.try(args, { ...o, cwd: join(fx.dev, "gone") }) });
+  const res = unstarted.try(["merge-base", main, apart]);
+  assert.deepEqual([res.code, res.error?.code], [1, "ENOENT"]);
+  assert.throws(() => sharesHistory(unstarted, main, apart), /merge-base .* failed: .*ENOENT/);
+  // Cut below main's tip, what a branch shares with it may not be here: never the branch's fault.
+  const shallow = join(fx.dev, "..", "shallow");
+  sh(fx.dev, "clone", "--quiet", "--depth", "1", "--no-single-branch", pathToFileURL(fx.origin).href, shallow);
+  assert.throws(() => sharesHistory(makeGit(shallow), main, apart), /shallow checkout/);
+});
+
+/** `git`, but each `git.try` whose args `hit` picks does not start: code 1 with an error, as a real failed spawn. */
+function gitUnstarted(git, hit) {
+  const wrapped = (args, o) => git(args, o);
+  return Object.assign(wrapped, git, {
+    try: (args, o = {}) => git.try(args, hit(args) ? { ...o, cwd: join(git.repo, "gone") } : o),
+  });
+}
+
+/** gitUnstarted for each `rev-parse` of a ref `hit` picks. */
+const revParseUnstarted = (git, hit) => gitUnstarted(git, (args) => args[0] === "rev-parse" && hit(args.at(-1)));
+
+test("revParse: no such commit is null, but a git that does not start throws", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.dev);
+  const main = git(["rev-parse", "HEAD"]).trim();
+  assert.equal(revParse(git, "HEAD"), main);
+  assert.equal(revParse(git, "no-such-ref"), null);
+  assert.equal(revParse(git, "1".repeat(40)), null);
+  const unstarted = revParseUnstarted(git, () => true);
+  const res = unstarted.try(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  assert.deepEqual([res.code, res.stderr, res.error?.code], [1, "", "ENOENT"]);
+  assert.throws(() => revParse(unstarted, "HEAD"), /git rev-parse .*HEAD.* failed: .*ENOENT/);
+});
+
+test("askGit, isAncestor, hasPath, worktreeHolding: git's no is an answer, but a git that does not start or is killed throws", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.dev);
+  const was = git(["rev-parse", "HEAD"]).trim();
+  const main = fx.landOnMain({ "more.txt": "more\n" });
+  assert.deepEqual([isAncestor(git, was, main), isAncestor(git, main, was)], [true, false]);
+  assert.deepEqual([hasPath(git, main, "more.txt"), hasPath(git, was, "more.txt")], [true, false]);
+  assert.equal(worktreeHolding(git, "refs/heads/none"), null);
+  const unstarted = gitUnstarted(git, () => true);
+  assert.throws(() => isAncestor(unstarted, was, main), /git merge-base --is-ancestor .* failed: .*ENOENT/);
+  assert.throws(() => hasPath(unstarted, main, "more.txt"), /git cat-file -e .*more\.txt failed: .*ENOENT/);
+  assert.throws(() => worktreeHolding(unstarted, "refs/heads/main"), /git worktree list .* failed: .*ENOENT/);
+  assert.throws(() => askGit({ try: () => ({ code: 137, stdout: "", stderr: "", signal: "SIGKILL" }) }, ["status"]), /git status failed: killed by SIGKILL/);
+});
+
+test("gitTreeFs: a read whose git does not start throws, never a file that is not there", (t) => {
+  const fx = fixture(t);
+  const git = makeGit(fx.dev);
+  const fs = gitTreeFs(gitUnstarted(git, () => true), "HEAD");
+  for (const read of ["exists", "readText", "readJson", "listDir"]) assert.throws(() => fs[read]("README.md"), /ENOENT/, read);
+});
+
+test("runBatch boat-warm: a red branch never merges, whichever one of its plan's git reads does not start", (t) => {
+  const fx = fixture(t);
+  const bad = fx.branch("fix/bad", { "pill/scripts/tests/bad.sh": "echo 'red in sandbox'; exit 1\n" });
+  const before = fx.originMain();
+  const board = new HoldBoard([post(101, "fix/bad", bad, { lane: "B" })]);
+  const fake = fakeSandboxes(t);
+  board.destroySandbox = (id) => fake.board.destroySandbox(id);
+  const d = deps(fx, board, { runJob: (a) => fake.run(a) });
+  delete d.verify;
+  const batch = (git) => runBatch(opts(fx, { lane: "B", verifyMode: "boat-warm", stateDir: join(fx.root, "state"), sandboxTtl: 28_800, sandboxSize: "large" }), { ...d, git });
+  const failedOn = [];
+  for (let n = 1; ; n++) {
+    assert.ok(n < 200, "the plan's reads end");
+    let reads = 0;
+    let failed = null;
+    const git = gitUnstarted(d.git, (args) => {
+      if (!["cat-file", "ls-tree"].includes(args[0]) || ++reads !== n) return false;
+      failed = args.join(" ");
+      return true;
+    });
+    let s = null;
+    let thrown = null;
+    try {
+      s = batch(git);
+    } catch (err) {
+      thrown = err;
+    }
+    assert.equal(fx.originMain(), before, `read ${n} (${failed}): main has not moved`);
+    if (!failed) {
+      // Every read was failed once: with none failing, the branch is checked and ejected.
+      assert.deepEqual(s?.ejected.map((e) => [e.seq, e.kind]), [[101, "verify"]], String(thrown));
+      break;
+    }
+    failedOn.push(failed);
+    assert.match(String(thrown?.message), /ENOENT/, `read ${n} (${failed}) stops the batch`);
+    assert.equal(board.labels(101).status, "ready", `read ${n} (${failed})`);
+    for (const lock of [LOCKS.B, LOCKS["main-push"]]) assert.equal(board.labels(lock).lock, "free", `read ${n} (${failed})`);
+  }
+  assert.ok(failedOn.some((a) => a.startsWith("cat-file -e") && a.endsWith("bad.sh")), failedOn.join("\n"));
+});
+
+test("a roster-only conflict whose git cat-file does not start is never ejected: not by the pre-flight, not by its batch", (t) => {
+  const fx = fixture(t, { roster: true });
+  const beta = fx.branch("feat/beta", { "pill/plugins/integrations/beta/pill-plugin.json": '{"id":"beta"}\n', [ROSTER_PATH]: '// generated\nexport const BUNDLED = ["alpha","beta"];\n' });
+  const hard = fx.branch("fix/hard", { "shared.txt": "one\nTWO-b\nthree\n" });
+  const main = fx.landOnMain({ "shared.txt": "one\nTWO-main\nthree\n", "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n', [ROSTER_PATH]: '// generated\nexport const BUNDLED = ["alpha","gamma"];\n' });
+  const git = makeGit(fx.runner);
+  git(["fetch", "--quiet", "origin"]);
+  const posts = [post(101, "feat/beta", beta), post(102, "fix/hard", hard)];
+  // Its `cat-file -e` of the generator, or the is-ancestor before it: both are logged, and the next root is still checked.
+  for (const hit of [(a) => a[0] === "cat-file" && a[1] === "-e", (a) => a.includes("--is-ancestor") && a.includes(beta)]) {
+    const board = new HoldBoard(posts);
+    const lines = [];
+    const candidates = posts.map((p) => ({ seq: p.seq, labels: { ...p.labels } }));
+    const pf = preflightCandidates({ git: gitUnstarted(git, hit), board, base: main, candidates, log: (l) => lines.push(l) });
+    assert.deepEqual(pf.ejected.map((e) => e.seq), [102]);
+    assert.equal(board.labels(101).status, "ready");
+    assert.ok(lines.some((l) => /^preflight #101: git .* failed: .*ENOENT/.test(l)), lines.join("\n"));
+  }
+  const board = new MockBoard([posts[0]]);
+  const d = deps(fx, board);
+  assert.throws(() => runBatch(opts(fx), { ...d, git: gitUnstarted(d.git, (a) => a[0] === "cat-file" && a[1] === "-e") }), /git cat-file -e .* failed: .*ENOENT/);
+  assert.equal(board.labels(101).status, "ready");
+  assert.equal(fx.originMain(), main);
+  assert.equal(runBatch(opts(fx), deps(fx, board)).status, "merged");
+});
+
+test("runBatch: a git rev-parse that does not start stops the batch, its root back to ready, never ejected as missing", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const before = fx.originMain();
+  const board = new MockBoard([post(101, "fix/a", a)]);
+  const d = deps(fx, board);
+  const git = revParseUnstarted(d.git, (ref) => ref === `${a}^{commit}`);
+  assert.throws(() => runBatch(opts(fx), { ...d, git }), /git rev-parse .* failed: .*ENOENT/);
+  assert.equal(board.labels(101).status, "ready");
+  assert.equal(fx.originMain(), before);
+  // The same root merges once git starts again.
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual([s.status, s.merged.map((m) => m.seq)], ["merged", [101]]);
+});
+
+test("preflightCandidates: a root whose git rev-parse does not start is logged and left to its batch; the rest are checked", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const b = fx.branch("fix/b", { "shared.txt": "one\nTWO-b\nthree\n" });
+  const base = fx.landOnMain({ "shared.txt": "one\nTWO-main\nthree\n" });
+  const posts = [post(101, "fix/a", a, { lane: "C" }), post(102, "fix/b", b, { lane: "C" })];
+  const board = new HoldBoard(posts);
+  const git = makeGit(fx.runner);
+  git(["fetch", "--quiet", "origin"]);
+  const lines = [];
+  const candidates = posts.map((p) => ({ seq: p.seq, labels: { ...p.labels } }));
+  const pf = preflightCandidates({ git: revParseUnstarted(git, (ref) => ref === `${a}^{commit}`), board, base, candidates, log: (l) => lines.push(l) });
+  assert.deepEqual(pf.ejected.map((e) => e.seq), [102]);
+  assert.equal(board.labels(101).status, "ready");
+  assert.ok(lines.some((l) => /^preflight #101: git rev-parse .* failed: .*ENOENT/.test(l)), lines.join("\n"));
 });
 
 test("a root stacked on one ejected for AI attribution waits for it, back to ready", (t) => {
@@ -3299,6 +3554,31 @@ test("rosterGuard: a tree without the roster generator has nothing to check", (t
   assert.deepEqual([w.status, w.ok, w.error, w.commit, w.checks], ["error", false, "no space left", tip, []]);
 });
 
+test("rosterGuard: a drifted tip is an error, never no-generator, when git does not start; --fix moves nothing it could not ask about", (t) => {
+  const fx = fixture(t, { icons: true });
+  const tip = fx.branch("feat/gamma", { "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n' });
+  const { git, guard } = guardRig(t, fx);
+  const wt = makeWorktree(git, fx.root);
+  t.after(() => wt.dispose());
+  const ask = (hit) => rosterGuard({ git: gitUnstarted(git, hit), worktree: wt, base: "origin/main", tip });
+  const r = ask((a) => a[0] === "cat-file");
+  assert.deepEqual([r.status, r.ok, r.commit], ["error", false, tip]);
+  assert.match(r.error, /git cat-file -e .* failed: .*ENOENT/);
+  assert.throws(() => ask((a) => a[0] === "merge-base"), /git merge-base .* failed: .*ENOENT/);
+
+  // The branch is checked out in a linked worktree: a listing that did not run is not "checked out nowhere".
+  const drift = guard("origin/main", tip);
+  assert.equal(drift.status, "drift");
+  const linked = join(fx.root, "linked");
+  git(["worktree", "add", "--quiet", "-b", "batch", linked, tip]);
+  for (const cmd of ["worktree", "symbolic-ref", "rev-parse"]) {
+    const fix = advanceRef(gitUnstarted(git, (a) => a[0] === cmd), "batch", tip, drift.commit);
+    assert.equal(fix.moved, false, cmd);
+    assert.match(fix.why, new RegExp(`git ${cmd} .* failed: .*ENOENT`));
+    assert.equal(sh(fx.runner, "rev-parse", "batch"), tip, cmd);
+  }
+});
+
 test("parseArgs --roster-guard: no lane or holder; --base/--tip/--fix are its alone", () => {
   const o = parseArgs(["--roster-guard", "--base", "origin/main", "--tip=feat/x", "--fix", "--json"]);
   assert.equal(o.rosterGuard, true);
@@ -3902,6 +4182,8 @@ test("#32119 preflightCandidates: a hard conflict with main is ejected before an
     const c = cands.map((x) => (x.seq === 202 ? { ...x, labels: { ...x.labels, stacks_on: "#199" } } : x));
     return preflightCandidates({ git, board: b, base, candidates: c, opts: { dryRun: true }, log: () => {} }).ejected.map((e) => e.seq);
   };
+  const unreadable = cands.map((x) => (x.seq === 202 ? { ...x, labels: { ...x.labels, depends_on: "itm_01ABC" } } : x));
+  assert.deepEqual(preflightCandidates({ git, board: new HoldBoard(posts), base, candidates: unreadable, opts: { dryRun: true }, log: () => {} }).ejected, [], "waits, as its batch has it");
   assert.deepEqual(stacked("ready"), []);
   assert.deepEqual(stacked("merging"), []);
   assert.deepEqual(stacked("merged"), [202]);
@@ -6372,8 +6654,10 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
     "rust: tests pill-hub (--test oauth_broker_cli)",
     "rust: reads pill-hub (--test channels --test nodes)",
   ]);
-  // A reader gone from the tree reads nothing (viewHost.ts's reader, sidebar_page_bridge.rs, is not in it here).
-  assert.deepEqual(names(["pill/client/app/src/views/viewHost.ts"]), ["pill/client/app: build", "pill/scripts: compiled-in drift guard"]);
+  // A reader gone from the tree reads nothing (catalog.ts's reader, integrations/tests/catalog.rs, is not in it here).
+  assert.deepEqual(names(["pill/client/app/src/settings/integrations/catalog.ts"]).filter((n) => n.startsWith("rust:")), []);
+  // viewHost.ts: its reader in the tree alone (sidebar_page_smoke.rs; sidebar_page_bridge.rs and sidebar_pages.rs are not in it here).
+  assert.deepEqual(names(["pill/client/app/src/views/viewHost.ts"]), ["pill/client/app: build", "pill/scripts: compiled-in drift guard", "rust: reads pill-hub (--lib sidebar_page_smoke::)"]);
   // Not a runtime read: the app's other files plan no Rust.
   assert.deepEqual(names(["pill/client/app/src/main.ts"]), ["pill/client/app: build"]);
 });
@@ -6887,4 +7171,603 @@ test("#55424 the tree's own: pill-node's other members keep its check, and a roo
   assert.ok(!under("crates").includes(NODE_WORKSPACE));
   for (const file of ["rust-toolchain.toml", ".cargo/config.toml", "pill/rust-toolchain"]) assert.equal(planned(file), true, file);
   assert.equal(planned("crates/rust-toolchain.toml"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Ruleset 30433716: roots published on the hub alone (`handoff=gho_...`, `pushed=no`), main pushed by the hub,
+// `depends_on`, comment-only Rust changes, the warm sandbox's incremental target/
+
+/**
+ * A board on the thread's tool server: its branch tools, as the hub does them
+ * but with git between the fixture's own repositories. `handoffs` maps an id
+ * to the commit it carries (in `dev`, never on origin).
+ */
+class HubGitBoard extends MockBoard {
+  constructor(fx, posts, handoffs = {}) {
+    super(posts);
+    this.fx = fx;
+    this.handoffs = handoffs;
+    this.hubGit = true;
+    this.fetches = [];
+    this.pushes = [];
+    this.fetchError = null;
+    this.pushHook = null;
+  }
+  fetchHandoff(args) {
+    this.fetches.push(args);
+    if (this.fetchError) return { ok: false, error: this.fetchError, gone: false };
+    const commit = args.handoff ? this.handoffs[args.handoff] : Object.values(this.handoffs).find((c) => c === args.commit);
+    if (!commit) return { ok: false, error: `no handoff ${args.handoff} in this project (or it was kept past its 14 days)`, gone: true };
+    sh(args.folder, "fetch", "--quiet", "--no-tags", this.fx.dev, `+${commit}:${args.ref}`);
+    return { ok: true, commit };
+  }
+  fetchOrigin({ branch, folder }) {
+    sh(folder, "fetch", "--quiet", this.fx.origin, `+refs/heads/${branch}:refs/remotes/origin/${branch}`);
+    return { ok: true };
+  }
+  pushThroughHub(args) {
+    this.pushes.push(args);
+    assert.equal(sh(args.folder, "rev-parse", `refs/heads/${args.branch}`), args.commit, "published from a local branch at the tip");
+    const answer = this.pushHook?.(args, this.pushes.length);
+    if (answer) return answer;
+    return this.land(args);
+  }
+  land({ folder, commit, to }) {
+    const r = spawnSync("git", ["push", "--quiet", this.fx.origin, `${commit}:refs/heads/${to}`], { cwd: folder, encoding: "utf8" });
+    return r.status === 0 ? { ok: true, handoff: "gho_TRAIN" } : { ok: false, final: false, error: `branch_push: ${r.stderr.trim()}` };
+  }
+}
+
+/** Makes every raw `git push` a test failure: the hub alone pushes. */
+function noGitPush(fx) {
+  const git = makeGit(fx.runner);
+  const real = git.try;
+  git.try = (args, o) => {
+    assert.notEqual(args[0], "push", "no raw git push");
+    return real(args, o);
+  };
+  return git;
+}
+
+const refsOf = (dir) => sh(dir, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/pill", "refs/merge-train").split("\n").filter(Boolean);
+
+test("hub-only handoffs: fetched by id, merged at the reviewed commit and pushed by the hub, with no raw git push and no ref left behind", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" }, { push: false });
+  const b = fx.branch("fix/b", { "b.txt": "b\n" }, { push: false });
+  const board = new HubGitBoard(fx, [post(101, "fix/a", a, { handoff: "gho_A", pushed: "no" }), post(102, "fix/b", b, { pushed: "no" })], { gho_A: a, gho_B: b });
+  const d = deps(fx, board, { git: noGitPush(fx) });
+  const s = runBatch(opts(fx), d);
+  assert.equal(s.status, "merged", d.lines.join("\n"));
+  assert.deepEqual(s.merged.map((m) => [m.seq, m.reviewed]), [[101, a], [102, b]]);
+  assert.deepEqual(
+    board.fetches.map((f) => [f.handoff, f.branch, f.commit, f.folder, f.ref]),
+    [
+      ["gho_A", "fix/a", a, fx.runner, "refs/pill/handoffs/merge-train/A/101"],
+      [null, "fix/b", b, fx.runner, "refs/pill/handoffs/merge-train/A/102"],
+    ],
+  );
+  assert.equal(board.pushes.length, 1);
+  assert.deepEqual([board.pushes[0].to, board.pushes[0].base, board.pushes[0].commit], ["main", s.base, s.head]);
+  assert.equal(fx.originMain(), s.head);
+  assert.deepEqual(refsOf(fx.runner), ["refs/heads/main"]);
+});
+
+test("hub-only handoffs: a reviewed commit already here asks the hub for nothing", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin", "fix/a");
+  const board = new HubGitBoard(fx, []);
+  const r = resolveCandidate(makeGit(fx.runner), post(101, "fix/a", a, { handoff: "gho_A" }), { remote: "origin", lane: "C", hub: board });
+  assert.deepEqual([r.ok, r.sha, r.from], [true, a, "commit label"]);
+  assert.equal(board.fetches.length, 0);
+});
+
+test("hub-only handoffs: one not at the reviewed commit, or that the hub no longer has, is ejected; a hub that fails puts the root back to ready", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" }, { push: false });
+  const other = fx.branch("fix/other", { "o.txt": "o\n" }, { push: false });
+  const git = makeGit(fx.runner);
+  const ask = (labels, handoffs, fetchError = null) => {
+    const board = new HubGitBoard(fx, [], handoffs);
+    board.fetchError = fetchError;
+    return resolveCandidate(git, { seq: 101, labels }, { remote: "origin", lane: "C", hub: board });
+  };
+  const labels = { branch: "fix/a", commit: a, handoff: "gho_A", pushed: "no" };
+
+  const moved = ask(labels, { gho_A: other });
+  assert.equal(moved.ok, false);
+  assert.equal(moved.retry, undefined);
+  assert.match(moved.reason, new RegExp(`handoff gho_A is at ${other.slice(0, 10)}, not the reviewed commit ${a}`));
+
+  const gone = ask(labels, {});
+  assert.deepEqual([gone.ok, gone.retry], [false, undefined]);
+  assert.match(gone.reason, /reviewed commit .* was not found; handoff gho_A was not fetched: no handoff gho_A/);
+
+  const down = ask(labels, { gho_A: a }, "the tool server at 127.0.0.1:1 did not answer in 715000ms");
+  assert.deepEqual([down.ok, down.retry], [false, true]);
+  const noHub = resolveCandidate(git, { seq: 101, labels }, { remote: "origin", lane: "C", hub: new MockBoard([]) });
+  assert.deepEqual([noHub.ok, noHub.retry], [false, true]);
+  assert.match(noHub.reason, /only be fetched through the hub/);
+  // A short `commit` label is matched as the prefix it is.
+  assert.equal(ask({ ...labels, commit: a.slice(0, 12) }, { gho_A: a }).sha, a);
+  assert.deepEqual(refsOf(fx.runner).filter((r) => r.startsWith("refs/pill/")), []);
+
+  const c = fx.branch("fix/c", { "c.txt": "c\n" });
+  const d2 = fx.branch("fix/d", { "d.txt": "d\n" }, { push: false });
+  const board = new HubGitBoard(fx, [post(201, "fix/d", d2, { handoff: "gho_D" }), post(202, "fix/c", c), post(203, "fix/e", c, { stacks_on: "201" })]);
+  board.fetchError = "the hub is restarting";
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual(s.merged.map((m) => m.seq), [202]);
+  assert.deepEqual(s.ejected, [], "the branch is not at fault");
+  assert.deepEqual([board.labels(201).status, board.labels(201).batch_holder, board.labels(203).status], ["ready", undefined, "ready"]);
+  assert.match(s.deferred.find((x) => x.seq === 201).reason, /the hub is restarting/);
+});
+
+test("hub-only handoffs: roots the hub will refuse every time are ejected with its words, so they stop holding the batch's slots", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" }, { push: false });
+  const b = fx.branch("fix/b", { "b.txt": "b\n" }, { push: false });
+  const c = fx.branch("fix/c", { "c.txt": "c\n" });
+  const board = new HubGitBoard(fx, [post(101, "fix/a", a, { handoff: "gho_A" }), post(102, "fix/b", b, { pushed: "no" }), post(103, "fix/c", c)]);
+  const why = "the handoff's base 0123456789ab is not on origin, and no live handoff of this project carries it, so the hub cannot bridge it";
+  // The refusal as CliBoard itself reads it.
+  const spawn = () => ({ code: 0, stdout: `${JSON.stringify({ ok: true, isError: true, text: why })}\n`, stderr: "" });
+  const cli = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" }, spawn });
+  board.fetchHandoff = (args) => cli.fetchHandoff(args);
+
+  const first = runBatch(opts(fx, { maxBatch: 2 }), deps(fx, board));
+  assert.deepEqual(first.ejected.map((e) => e.seq), [101, 102]);
+  assert.deepEqual([board.labels(101).status, board.labels(102).status], ["needs-rebase", "needs-rebase"]);
+  assert.ok(board.replies.find((r) => r.seq === 101).body.includes(why), "its author is told why");
+  const second = runBatch(opts(fx, { maxBatch: 2 }), deps(fx, board));
+  assert.deepEqual(second.merged.map((m) => m.seq), [103]);
+});
+
+test("hub-only handoffs: with no reviewed commit, what the hub does not give is never replaced by a local or remote head of that name", (t) => {
+  const fx = fixture(t);
+  fx.branch("fix/a", { "a.txt": "older\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin", "fix/a:fix/a");
+  const git = makeGit(fx.runner);
+  const ask = (fetchError) => {
+    const board = new HubGitBoard(fx, []);
+    board.fetchError = fetchError;
+    return resolveCandidate(git, { seq: 101, labels: { branch: "fix/a", handoff: "gho_A" } }, { remote: "origin", lane: "C", hub: board });
+  };
+  const down = ask("the hub is restarting");
+  assert.deepEqual([down.ok, down.retry], [false, true]);
+  assert.match(down.reason, /the hub is restarting/);
+  const gone = ask(null);
+  assert.deepEqual([gone.ok, gone.retry], [false, undefined]);
+  assert.match(gone.reason, /no handoff gho_A/);
+});
+
+test("isHubHandoff / adoptLeafCandidates: what is on the hub alone, and a hub that did not answer is asked again", () => {
+  assert.equal(isHubHandoff({ handoff: "gho_01MB7BPMWRQGFF3MKHZ5AQV4Z0" }), true);
+  assert.equal(isHubHandoff({ pushed: "no" }), true);
+  for (const l of [{}, { handoff: "none" }, { pushed: "yes" }, undefined]) assert.equal(isHubHandoff(l), false);
+  const cache = new Map();
+  let asked = 0;
+  const git = Object.assign(() => "", { try: () => ({ code: 0, stdout: "", stderr: "" }) });
+  const ask = (answer) => adoptLeafCandidates({ git, posts: [post(1, "a", "c1", { lane: "C" })], base: "b", cache, resolve: () => (asked++, answer) });
+  ask({ ok: false, retry: true });
+  ask({ ok: false });
+  ask({ ok: false });
+  assert.equal(asked, 2, "only an answer that stands is kept");
+});
+
+test("--push-mode: auto is the hub on the thread's tool server, git elsewhere; hub on a board without it claims nothing", (t) => {
+  assert.equal(parseArgs(["--lane", "C", "--holder", "h"]).pushMode, "auto");
+  assert.equal(parseArgs(["--lane", "C", "--holder", "h", "--push-mode", "GIT"]).pushMode, "git");
+  assert.throws(() => parseArgs(["--lane", "C", "--holder", "h", "--push-mode", "ssh"]), /--push-mode must be auto, hub or git/);
+  const mcp = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" } });
+  const cli = new CliBoard({ env: { PILL_HUB_BIN: "/opt/pill-hub" } });
+  assert.deepEqual([pushesThroughHub("auto", mcp), pushesThroughHub("auto", cli), pushesThroughHub("git", mcp), pushesThroughHub("hub", cli), pushesThroughHub(undefined, new MockBoard([]))], [true, false, false, true, false]);
+  assert.match(cli.fetchHandoff({ handoff: "gho_A", folder: "/r", ref: "refs/pill/handoffs/x" }).error, /--transport mcp/);
+
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const board = new MockBoard([post(101, "fix/a", a)]);
+  assert.throws(() => runBatch(opts(fx, { pushMode: "hub" }), deps(fx, board)), /--push-mode hub needs/);
+  assert.equal(board.labelCalls.length, 0);
+  // Explicit git on a tool server's board pushes with git.
+  const hub = new HubGitBoard(fx, [post(101, "fix/a", a)]);
+  assert.equal(runBatch(opts(fx, { pushMode: "git" }), deps(fx, hub)).status, "merged");
+  assert.equal(hub.pushes.length, 0);
+});
+
+test("--push-mode with another --remote: auto pushes there with git and leaves origin alone; hub is refused, as the hub pushes to origin alone", (t) => {
+  const mcp = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" } });
+  assert.deepEqual([pushesThroughHub("auto", mcp, "origin"), pushesThroughHub("auto", mcp, "scratch"), pushesThroughHub("git", mcp, "scratch")], [true, false, false]);
+  const args = ["--lane", "C", "--holder", "h", "--remote", "scratch"];
+  assert.equal(parseArgs(args).pushMode, "auto");
+  assert.throws(() => parseArgs([...args, "--push-mode", "hub"]), (err) => err instanceof UsageError && /pushes to origin alone/.test(err.message));
+  assert.throws(() => parseArgs(["--push-mode", "hub", ...args]), UsageError);
+
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const scratch = join(fx.root, "scratch.git");
+  execFileSync("git", ["clone", "--quiet", "--bare", fx.origin, scratch]);
+  sh(fx.runner, "remote", "add", "scratch", scratch);
+  const before = fx.originMain();
+  const board = new HubGitBoard(fx, [post(101, "fix/a", a)]);
+  assert.throws(() => runBatch(opts(fx, { remote: "scratch", pushMode: "hub" }), deps(fx, board)), /pushes to origin alone/);
+  assert.equal(board.labelCalls.length, 0, "refused before anything is claimed");
+  const s = runBatch(opts(fx, { remote: "scratch" }), deps(fx, board));
+  assert.equal(s.status, "merged");
+  assert.equal(board.pushes.length, 0);
+  assert.equal(sh(scratch, "rev-parse", "main").trim(), s.head);
+  assert.equal(fx.originMain(), before);
+});
+
+test("hub push: a move of main is stacked on and pushed again; a lost answer is read from main; a refusal for good is not retried", (t) => {
+  const fx = fixture(t);
+  const one = (seq, name) => post(seq, `fix/${name}`, fx.branch(`fix/${name}`, { [`${name}.txt`]: `${name}\n` }));
+
+  const moved = new HubGitBoard(fx, [one(101, "a")]);
+  moved.pushHook = (args, n) => (n === 1 ? (fx.landOnMain({ "lane-b.txt": "b\n" }), moved.land(args)) : null);
+  const s1 = runBatch(opts(fx, { reverifyOnMove: false }), deps(fx, moved, { git: noGitPush(fx) }));
+  assert.equal(s1.status, "merged");
+  assert.equal(moved.pushes.length, 2);
+  assert.ok(fx.has("main", "a.txt") && fx.has("main", "lane-b.txt"));
+
+  const lost = new HubGitBoard(fx, [one(102, "b")]);
+  lost.pushHook = (args) => (lost.land(args), { ok: false, final: false, error: "branch_push gho_X: did not answer in time" });
+  const d = deps(fx, lost, { git: noGitPush(fx) });
+  const s2 = runBatch(opts(fx), d);
+  assert.equal(s2.status, "merged");
+  assert.equal(lost.pushes.length, 1);
+  assert.equal(fx.originMain(), s2.head);
+  assert.equal(lost.labels(102).main_commit, s2.head);
+  assert.ok(d.lines.some((l) => /its answer was lost/.test(l)));
+
+  const refused = new HubGitBoard(fx, [one(103, "c")]);
+  refused.pushHook = () => ({ ok: false, final: true, error: "branch_push gho_X: `main` is a protected branch" });
+  const before = fx.originMain();
+  assert.throws(() => runBatch(opts(fx), deps(fx, refused)), /hub push origin main failed: .*protected branch/);
+  assert.equal(refused.pushes.length, 1);
+  assert.equal(fx.originMain(), before);
+  assert.deepEqual([refused.labels(103).status, refused.labels(LOCKS["main-push"]).lock, refused.labels(LOCKS.A).lock], ["ready", "free", "free"]);
+  assert.deepEqual(refsOf(fx.runner), ["refs/heads/main"]);
+});
+
+test("hub push: branches all on main already publish nothing; a checkout whose git cannot fetch main fetches it through the hub", (t) => {
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  fx.landOnMain({ "a.txt": "a\n" });
+  const landed = new HubGitBoard(fx, [post(101, "fix/a", a)]);
+  assert.equal(runBatch(opts(fx), deps(fx, landed)).status, "merged");
+  assert.equal(landed.pushes.length, 0);
+
+  const b = fx.branch("fix/b", { "b.txt": "b\n" }, { push: false });
+  const tip = fx.landOnMain({ "c.txt": "c\n" });
+  const git = noGitPush(fx);
+  const real = git.try;
+  git.try = (args, o) => (args[0] === "fetch" ? { code: 128, stdout: "", stderr: "could not read Username" } : real(args, o));
+  const board = new HubGitBoard(fx, [post(102, "fix/b", b, { handoff: "gho_B" })], { gho_B: b });
+  const s = runBatch(opts(fx), deps(fx, board, { git }));
+  assert.equal(s.status, "merged");
+  assert.equal(s.base, tip);
+});
+
+test("CliBoard's branch tools over mcp: their names, arguments and timeout, and which refusals are for good", () => {
+  const answers = [];
+  const sent = [];
+  const spawn = (_cmd, _args, o) => {
+    sent.push({ ...JSON.parse(o.input), outer: o.timeoutMs });
+    return { code: 0, stdout: `${JSON.stringify(answers.shift())}\n`, stderr: "" };
+  };
+  const says = (v) => answers.push({ ok: true, isError: false, text: JSON.stringify(v) });
+  const refuses = (text) => answers.push({ ok: true, isError: true, text });
+  const board = new CliBoard({ env: { PILL_TOOLS_AT: "127.0.0.1:1", PILL_TOOLS_KEY: "k" }, project: "prj_X", spawn });
+
+  says({ handoff: "gho_A", commit: "c1" });
+  assert.deepEqual(board.fetchHandoff({ handoff: "gho_A", branch: "fix/a", commit: "c1", folder: "/r", ref: "refs/pill/handoffs/x" }), { ok: true, commit: "c1" });
+  assert.deepEqual([sent[0].tool, sent[0].arguments], ["branch_fetch", { handoff: "gho_A", folder: "/r", ref_name: "refs/pill/handoffs/x" }]);
+  assert.ok(sent[0].timeoutMs > 630_000 && sent[0].outer > sent[0].timeoutMs, "outlasts the node's own wait");
+  says({ commit: "c1" });
+  board.fetchHandoff({ branch: "fix/a", commit: "c1", folder: "/r", ref: "refs/pill/handoffs/x" });
+  assert.deepEqual(sent[1].arguments, { branch: "fix/a", commit: "c1", folder: "/r", ref_name: "refs/pill/handoffs/x" });
+
+  const gone = (why) => (refuses(why), board.fetchHandoff({ handoff: "gho_A", folder: "/r", ref: "r" }).gone);
+  assert.equal(gone("no handoff gho_A in this project (or it was kept past its 14 days)"), true);
+  assert.equal(gone("branch_fetch (not known by its name; through tool_run): no handoff of `fix/a` in this project: publish it first (branch_publish)"), true);
+  assert.equal(gone("handoff gho_A's bundle is gone from the hub: publish it again"), true);
+  // git_handoff.rs unstacked and past_stack, the git-handoff crate's build_bridge_for, wire.rs: refused again every time.
+  assert.equal(gone("the handoff's base 0123456789ab is not on origin, and no live handoff of this project carries it, so the hub cannot bridge it"), true);
+  assert.equal(gone("the handoff's prerequisite 0123456789ab is not on origin, and the live handoff that carries it needs ba9876543210, which is neither on origin nor in a live handoff of this project, so the hub cannot bridge it"), true);
+  assert.equal(gone("the handoff's base 0123456789ab is not on origin, so the hub cannot bridge it"), true);
+  assert.equal(gone("the handoff's base is not on origin, and it is stacked on more than 64 handoffs never pushed, the most the hub joins: push one of those under it (branch_push), or publish it again from a base on origin"), true);
+  assert.equal(gone("`98d3320…` is not a commit id: give 7 to 40 hex"), true);
+  assert.equal(gone("`fix/a b` is not a branch name Pill hands to Git: it holds a space, a control character or one of `~^:?*[\\`"), true);
+  assert.equal(gone("name a handoff: `handoff`, or `branch` (and `commit`)"), true);
+  // These may pass, or are this checkout's: asked again.
+  assert.equal(gone("the handoff's base is not on origin, and finding the handoffs never pushed it is stacked on took longer than the 20 s the hub gives it: push one of those under it (branch_push), or publish it again from a base on origin"), false);
+  assert.equal(gone("the receiver is 900 commits from the handoff's base, past the 500 the hub bridges: run git_fetch with unshallow: true, or start from a newer checkout"), false);
+  assert.equal(gone("could not resolve host: github.com (this checkout lacks the base commit 0123456789ab it is built on, which the hub bridges from that repository: a checkout that already holds it fetches this as it is)"), false);
+  assert.equal(gone("the machine is offline"), false);
+  answers.push({ ok: false, error: "the tool server closed the line" });
+  assert.equal(board.fetchHandoff({ handoff: "gho_A", folder: "/r", ref: "r" }).gone, false);
+
+  const push = () => board.pushThroughHub({ folder: "/r", branch: "merge-train/C-run_1", base: "b0", commit: "c9", to: "main", note: "n" });
+  sent.length = 0;
+  says({ handoff: "gho_T", commit: "c9" });
+  says({ handoff: "gho_T", new: "c9", pushed: true });
+  assert.deepEqual(push(), { ok: true, handoff: "gho_T" });
+  assert.deepEqual(
+    sent.map((c) => [c.tool, c.arguments]),
+    [
+      ["branch_publish", { folder: "/r", branch: "merge-train/C-run_1", base: "b0", item: null, note: "n" }],
+      ["branch_push", { handoff: "gho_T", remote_branch: "main" }],
+    ],
+  );
+  says({ handoff: "gho_T", commit: "c8" });
+  assert.match(push().error, /at c8, not c9/, "another commit published is never pushed");
+  const refusal = (why) => {
+    says({ handoff: "gho_T", commit: "c9" });
+    refuses(why);
+    const r = push();
+    return [r.ok, r.final];
+  };
+  assert.deepEqual(refusal("not a fast-forward: main moved"), [false, false]);
+  // The hub's own words (git_handoff.rs): a worker, a Hive a routine capped, a thread that may push nothing.
+  const read = new Set();
+  const source = (file) => (read.add(`pill/crates/${file}`), readFileSync(resolve(dirname(SCRIPT), "../crates", file), "utf8"));
+  const src = source("hub/src/git_handoff.rs");
+  for (const words of ["this thread pushes wip/<slug> and other unprotected branches alone", "this Hive thread is capped to wip/<slug>", "this thread may push no branch"]) {
+    assert.ok(src.includes(words), `the hub no longer says: ${words}`);
+    assert.deepEqual(refusal(`\`main\` is a protected branch: ${words}`), [false, true]);
+  }
+  const stillSays = (file, all) => {
+    const text = source(file);
+    for (const words of all) assert.ok(text.includes(words), `${file} no longer says: ${words}`);
+  };
+  stillSays("hub/src/git_handoff.rs", [
+    "no handoff {id} in this project",
+    "no handoff of `{b}`",
+    "no handoff at {c}",
+    "bundle is gone from the hub",
+    "bundle on the hub no longer matches",
+    "names more than one handoff",
+    "name a handoff: `handoff`, or",
+    "the handoff's {what} {commit} is not on origin, and no live handoff of this project carries it",
+    "the handoff's {what} {commit} is not on origin, and the live handoff that carries it needs",
+    'if lost.commit == base { "base" } else { "prerequisite" }',
+    "the handoff's base is not on origin, and {why}",
+    "it is stacked on took longer than the",
+  ]);
+  stillSays("git-handoff/src/lib.rs", ["the handoff's base {} is not on origin, so the hub cannot bridge it", "the handoff's prerequisite {} is not on origin, so the hub cannot bridge it"]);
+  stillSays("proto/src/wire.rs", ["is not a commit id: give 7 to 40 hex", "is not a branch name Pill hands to Git: it {why}"]);
+  assert.deepEqual([...read].sort(), [...HUB_WORDS_GUARD.files].sort(), "HUB_WORDS_GUARD.files is what this test reads: a change to one plans it");
+});
+
+test("planVerification: a change to where the hub words its refusals plans HUB_WORDS_GUARD on its own, and an edit to how they are read overlaps it", () => {
+  const fs = fakeFs({ [HUB_WORDS_GUARD.test]: "" });
+  const guard = (files, plan) => planVerification(files, fs, plan).filter((s) => s.keys.includes("scripts:hub-words"));
+  const want = {
+    name: "pill/scripts: the hub's refusals as the merge train reads them",
+    cwd: ".",
+    cmd: `node --test --test-name-pattern='${HUB_WORDS_GUARD.pattern}' pill/scripts/tests/pill-merge-train.test.mjs`,
+    keys: ["scripts:hub-words"],
+  };
+  for (const file of HUB_WORDS_GUARD.files) for (const lane of [undefined, "A", "B", "C", "C-leaf"]) assert.deepEqual(guard([file], { lane }), [want], `${file}, lane ${lane}`);
+  assert.deepEqual(guard([...HUB_WORDS_GUARD.files]), [want], "once");
+  assert.deepEqual(guard(["pill/crates/hub/src/git_handoff/tests.rs", "pill/crates/hub/src/board.rs", "pill/crates/proto/src/wiki.rs"]), []);
+  assert.deepEqual(guard([HUB_WORDS_GUARD.files[0], "pill/scripts/pill-merge-train.mjs"]), [], "in the scripts' node tests already");
+  assert.deepEqual(planVerification([HUB_WORDS_GUARD.files[0]], fakeFs({})), [], "a tree without the test");
+  // Beside the compiled-in guard's key, which an edit to the scripts overlaps too, this one alone is enough.
+  const table = planVerification(["pill/scripts/pill-merge-train.mjs"], fs);
+  for (const [a, b] of [[[want], table], [table, [want]]]) assert.equal(reverifyOverlap(a, b), "scripts:hub-words");
+  // As COMPILED_IN_GUARD's: the pattern runs that test and nothing else (matching nothing, it would pass).
+  const titles = [...readFileSync(fileURLToPath(import.meta.url), "utf8").matchAll(/^test\(\s*("(?:[^"\\\n]|\\.)*")\s*,/gm)].map((m) => JSON.parse(m[1]));
+  assert.deepEqual(titles.filter((t) => new RegExp(HUB_WORDS_GUARD.pattern).test(t)).map((t) => t.split(":")[0]), ["CliBoard's branch tools over mcp"]);
+  assert.ok(!new RegExp(HUB_WORDS_GUARD.pattern).test(GUARD_TITLE));
+});
+
+test("repoOfUrl / otherRepo: the checkout's repository from its remote, and a root that names another", () => {
+  for (const url of ["https://github.com/pill-tech/pill.git", "https://x-access-token@github.com/Pill-Tech/pill/", "git@github.com:pill-tech/pill.git", "ssh://git@github.com:22/pill-tech/pill", "gh:pill-tech/pill\n"]) {
+    assert.equal(repoOfUrl(url), "pill-tech/pill", url);
+  }
+  for (const url of ["/srv/git/pill-tech/pill.git", "../pill.git", "file:///srv/git/pill.git", "https://github.com/", "", null, undefined]) assert.equal(repoOfUrl(url), null, String(url));
+  assert.equal(otherRepo({ repo: " Pill-Tech/Pill-Link " }, "pill-tech/pill"), "pill-tech/pill-link");
+  for (const labels of [{ repo: "Pill-Tech/Pill" }, { repo: "pill" }, { repo: "" }, {}, undefined]) assert.equal(otherRepo(labels, "pill-tech/pill"), null);
+  assert.equal(otherRepo({ repo: "pill-tech/pill-link" }, null), null, "a checkout that names none holds nobody back");
+});
+
+test("a root whose repo label names another repository stays ready: never fetched, no slot of the batch, and what stacks on it waits", (t) => {
+  const fx = fixture(t);
+  // The checkout's origin as a runner has it, served from the fixture's.
+  const url = "https://github.com/pill-tech/pill.git";
+  sh(fx.runner, "remote", "set-url", "origin", url);
+  sh(fx.runner, "config", `url.${fx.origin}.insteadOf`, url);
+  const link = fx.branch("fix/link", { "l.txt": "l\n" }, { push: false });
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const b = fx.branch("fix/b", { "b.txt": "b\n" });
+  const roots = (lane) => [
+    post(101, "fix/link", link, { lane, repo: "pill-tech/pill-link", handoff: "gho_LINK", pushed: "no", priority: "p0" }),
+    post(102, "fix/a", a, { lane, repo: "Pill-Tech/pill" }),
+    post(103, "fix/b", b, { lane, stacks_on: "101" }),
+  ];
+  const full = "this full checkout shares no fetched origin commit with the hub; fetch on a machine with origin credentials (git fetch origin) or start from a fresh checkout";
+  const queue = (lane) => Object.assign(new HubGitBoard(fx, roots(lane)), { fetchError: full });
+
+  const board = queue("A");
+  const d = deps(fx, board);
+  const s = runBatch(opts(fx, { maxBatch: 1 }), d);
+  assert.equal(s.status, "merged", d.lines.join("\n"));
+  assert.deepEqual(s.merged.map((m) => m.seq), [102], "the one slot went to this repository's root");
+  assert.deepEqual([s.ejected, board.fetches], [[], []]);
+  assert.deepEqual(board.labels(101), roots("A")[0].labels, "left as it was");
+  assert.equal(board.replies.filter((r) => r.seq === 101).length, 0);
+  assert.deepEqual(s.deferred.find((x) => x.seq === 101), { seq: 101, branch: "fix/link", reason: "repo=pill-tech/pill-link is another repository than this checkout's pill-tech/pill" });
+  assert.ok(d.lines.some((l) => l.includes("#101 fix/link: waits (repo=pill-tech/pill-link")));
+  const next = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual([next.status, next.merged, board.fetches], ["idle", [], []]);
+  assert.match(next.deferred.find((x) => x.seq === 103).reason, /stacks on #101, which is ready/);
+
+  // C-leaf adopts none from lane C, and its pre-flight looks for none.
+  const leaf = queue("C");
+  const c = runBatch(opts(fx, { lane: "C-leaf", dryRun: true, verify: false }), deps(fx, leaf));
+  assert.ok(!c.queue.some((q) => q.seq === 101), JSON.stringify(c.queue));
+  assert.deepEqual(leaf.fetches, []);
+});
+
+test("depends_on is stacks_on by another name: it waits alike, is written again as stacks_on, and one that is no #seq waits", (t) => {
+  assert.deepEqual([stacksOn({ depends_on: "#50" }), stacksOn({ stacks_on: "51", depends_on: "50" }), stacksOn({ depends_on: "itm_1" }), stacksOn({})], [50, 51, null, null]);
+  const fx = fixture(t);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const b = fx.branch("fix/b", { "b.txt": "b\n" }, { from: "fix/a" });
+  const c = fx.branch("fix/c", { "c.txt": "c\n" });
+  const board = new MockBoard([
+    { seq: 50, labels: { status: "needs-rebase" } },
+    post(101, "fix/a", a),
+    post(102, "fix/b", b, { depends_on: "#101" }),
+    post(103, "fix/c", c, { depends_on: "50" }),
+    post(104, "fix/c", c, { depends_on: "itm_01ABC" }),
+  ]);
+  const dry = runBatch(opts(fx, { dryRun: true, verify: false }), deps(fx, board));
+  assert.ok(dry.notes.some((n) => n === "#102: depends_on=#101 is read as stacks_on=101"));
+  assert.equal(board.labelCalls.length, 0, "a dry run writes nothing");
+
+  // Both labels: stacks_on counts, and a depends_on that says otherwise is noted.
+  const both = (on) => runBatch(opts(fx, { dryRun: true, verify: false }), deps(fx, new MockBoard([{ seq: 50, labels: { status: "merged" } }, post(105, "fix/c", c, { stacks_on: "50", depends_on: on })]))).notes;
+  assert.deepEqual([both("#50"), both("51")], [[], ["#105: stacks_on=50 counts; depends_on=51 is ignored"]]);
+
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.deepEqual(s.merged.map((m) => m.seq), [101, 102]);
+  assert.deepEqual(
+    s.deferred.map((d) => [d.seq, d.reason]),
+    [
+      [103, "stacks on #50, which is needs-rebase"],
+      [104, "depends_on=itm_01ABC is no #seq: set stacks_on=<seq>"],
+    ],
+  );
+  assert.deepEqual([board.labels(102).stacks_on, board.labels(103).stacks_on, board.labels(104).stacks_on], ["101", "50", undefined]);
+});
+
+test("rustWithoutComments: comments and layout go, and a comment's look-alike in a string, a raw string or a char literal stays", () => {
+  const same = (a, b) => assert.equal(rustWithoutComments(a), rustWithoutComments(b), `${a} | ${b}`);
+  const differ = (a, b) => assert.notEqual(rustWithoutComments(a), rustWithoutComments(b), `${a} | ${b}`);
+  same("/// Old.\nfn a() {}\n", "/// New [`b`].\n///\n/// More.\nfn a() {} // tail\n");
+  same("//! Old\n\nuse x;", "//! New\nuse x;");
+  same("fn a(/* one /* nested */ still */ x: u8) {}", "fn a( x: u8) {}");
+  differ("fn a() {}", "fn b() {}");
+  differ('let u = "https://a";', 'let u = "https://b";');
+  differ('let u = "a\\" // one";', 'let u = "a\\" // two";');
+  differ('let s = r#"\n/// one "quoted"\n"#;', 'let s = r#"\n/// two "quoted"\n"#;');
+  differ('let s = br"\\"; // x\nlet t = 1;', 'let s = br"\\"; // x\nlet t = 2;');
+  differ("let q = '\"'; // a\nlet z = \"// one\";", "let q = '\"'; // a\nlet z = \"// two\";");
+  differ("let q = '\\''; let z = 1;", "let q = '\\''; let z = 2;");
+  same("fn f<'a>(x: &'a str) {} // one", "fn f<'a>(x: &'a str) {} // two");
+  same("let r#type = 1; // one", "let r#type = 1; // two");
+  differ("#[doc = \"one\"] fn a() {}", "#[doc = \"two\"] fn a() {}");
+});
+
+test("rustWithoutComments: a file of 1 MB takes time in line with its size (not its square, tens of seconds)", () => {
+  const item = (n) => `/// Item ${n}.\npub fn f${n}(a: u8) -> &'static str {\n    // one\n    "a // b"\n}\n\n`;
+  let text = "";
+  let want = "";
+  for (let n = 0; text.length < 1 << 20; n++) {
+    text += item(n);
+    want += `pub fn f${n}(a: u8) -> &'static str { "a // b" } `;
+  }
+  const at = performance.now();
+  assert.ok(rustWithoutComments(text) === want.trim());
+  const ms = performance.now() - at;
+  assert.ok(ms < 8_000, `took ${Math.round(ms)} ms`);
+});
+
+test("docOnlyRust: changed .rs files whose change is comments; never one added, deleted, with code, or whose derive reads its docs", (t) => {
+  const fx = fixture(t);
+  const schema = (doc) => `/// ${doc}\n#[derive(Debug, JsonSchema)]\npub struct A;\n`;
+  fx.landOnMain({ "a.rs": "/// One.\npub fn a() {}\n", "b.rs": "pub fn b() {}\n", "s.rs": schema("One."), "gone.rs": "// x\n", "n.md": "one\n" });
+  const head = fx.branch("docs/x", { "a.rs": "/// Two.\npub fn a() {}\n", "b.rs": "/// Two.\npub fn b2() {}\n", "s.rs": schema("Two."), "gone.rs": null, "new.rs": "// new\n", "n.md": "two\n" });
+  const git = makeGit(fx.runner);
+  git(["fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+  const base = git(["rev-parse", "origin/main"]).trim();
+  const files = changedFiles(git, base, head);
+  assert.equal(files.length, 6);
+  assert.deepEqual(docOnlyRust(git, base, head, files), ["a.rs"]);
+  assert.deepEqual(docOnlyRust(git, base, base, files), [], "nothing changed: nothing is said of it");
+});
+
+const RUST_TREE = {
+  "pill/Cargo.toml": '[workspace]\nmembers = ["crates/hub", "crates/proto"]\n',
+  "pill/crates/hub/Cargo.toml": '[package]\nname = "pill-hub"\n',
+  "pill/crates/hub/src/a.rs": "/// One.\npub fn a() {}\n",
+  "pill/crates/hub/src/b.rs": "pub fn b() {}\n",
+  "pill/crates/proto/Cargo.toml": '[package]\nname = "pill-proto"\n',
+  "pill/crates/proto/src/lib.rs": "pub fn p() {}\n",
+};
+
+test("planVerification: a crate changed in comments alone gets clippy and cargo doc, not its tests; any code in it brings them back", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-merge-train-docs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  write(dir, RUST_TREE);
+  const [a, b, p] = ["pill/crates/hub/src/a.rs", "pill/crates/hub/src/b.rs", "pill/crates/proto/src/lib.rs"];
+  const plan = (files, docOnly, lane = "C") => planVerification(files, treeFs(dir), { lane, docOnly }).filter((s) => s.name.startsWith("rust:"));
+  const docs = plan([a, b], [a, b]);
+  assert.deepEqual(docs.map((s) => s.name), ["rust: clippy pill-hub", "rust: docs pill-hub"]);
+  assert.equal(docs[1].cmd, 'cd pill && cargo doc --no-deps --locked -p pill-hub', "broken links are not denied: main has some");
+  assert.deepEqual(plan([a, b], [a]).map((s) => s.name), ["rust: clippy pill-hub", "rust: tests pill-hub"]);
+  assert.deepEqual(plan([a, p], [a]).map((s) => s.name), ["rust: clippy pill-hub,pill-proto", "rust: docs pill-hub", "rust: tests pill-proto"]);
+  assert.deepEqual(plan([a], undefined).map((s) => s.name), ["rust: clippy pill-hub", "rust: tests pill-hub"], "not told, it is tested");
+});
+
+test("a comment-only batch: a red doc check is checked on main with the same plan, and blames the branch only when main passes", (t) => {
+  for (const mainRed of [false, true]) {
+    const fx = fixture(t);
+    // A stand-in cargo: `doc` is red on a broken link; nothing may run a test.
+    const bin = join(fx.root, "bin");
+    write(bin, { cargo: `#!/bin/sh\ncase "$1" in\n  doc) ! grep -rq BROKEN crates ;;\n  clippy) exit 0 ;;\n  *) echo "cargo $*"; exit 9 ;;\nesac\n` });
+    chmodSync(join(bin, "cargo"), 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    t.after(() => (process.env.PATH = path));
+    fx.landOnMain({ ...RUST_TREE, ...(mainRed ? { "pill/crates/hub/src/c.rs": "/// [`BROKEN`]\npub fn c() {}\n" } : {}) });
+    const good = fx.branch("docs/good", { "pill/crates/hub/src/b.rs": "/// Two.\npub fn b() {}\n" });
+    const bad = fx.branch("docs/bad", { "pill/crates/hub/src/a.rs": "/// [`BROKEN`]\npub fn a() {}\n" });
+    const board = new MockBoard([post(101, "docs/good", good, { lane: "C" }), post(102, "docs/bad", bad, { lane: "C" })]);
+    const d = deps(fx, board);
+    delete d.verify;
+    const s = runBatch(opts(fx, { lane: "C", preflightLookahead: 0 }), d);
+    process.env.PATH = path;
+    if (mainRed) {
+      assert.deepEqual([s.status, s.baseFailedStep, s.ejected], ["base-red", "rust: docs pill-hub", []], d.lines.join("\n"));
+      continue;
+    }
+    assert.equal(s.status, "merged", d.lines.join("\n"));
+    assert.deepEqual(s.merged.map((m) => m.seq), [101]);
+    assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[102, "verify"]]);
+  }
+});
+
+test("warm sandbox: its kept target/ is built incrementally, and low disk drops the incremental folders before a check", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-merge-train-warmenv-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entries = warmEntries([{ name: "rust: x", cwd: ".", cmd: 'echo "inc=$CARGO_INCREMENTAL"', keys: ["rust:x"] }]);
+  const script = boatWarmScript({ ref: "refs/x", entries });
+  const env = readFileSync(resolve(dirname(SCRIPT), "boat-rust-env.sh"), "utf8");
+  assert.ok(script.indexOf("export CARGO_INCREMENTAL=1") < script.indexOf(". pill/scripts/boat-rust-env.sh"), "before the env script, which keeps one already set");
+  assert.match(env, /if \[ -z "\$\{CARGO_INCREMENTAL:-\}" \]; then export CARGO_INCREMENTAL=0; fi/);
+  assert.doesNotMatch(boatWarmScript({ mode: "bootstrap", ref: "refs/x" }), /CARGO_INCREMENTAL/);
+
+  // The prune lines alone, with a stand-in df.
+  const prune = script.split("\n").filter((l) => l.startsWith("free_gib()") || l.startsWith("if [ -d target ]")).join("\n");
+  const left = (gib) => {
+    write(root, { "target/debug/incremental/a": "x", "target/debug/deps/a": "x", "target/x86/debug/incremental/a": "x", "bin/df": `#!/bin/sh\necho head\necho "d 1 1 ${gib * 1048576} 1% /"\n` });
+    chmodSync(join(root, "bin/df"), 0o755);
+    const r = spawnSync("bash", ["-uc", prune], { cwd: root, encoding: "utf8", env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, TRAIN: root } });
+    assert.equal(r.status === 0 || r.status === 1, true, r.stderr);
+    return ["target/debug/incremental", "target/x86/debug/incremental", "target/debug/deps"].map((p) => existsSync(join(root, p)));
+  };
+  assert.deepEqual(left(40), [true, true, true]);
+  assert.deepEqual(left(20), [false, false, true]);
+  assert.deepEqual(left(6), [false, false, false]);
+});
+
+test("CLIENT_HEAP: 4 GiB for the build, and a caller's own NODE_OPTIONS after it", () => {
+  const says = (env) => spawnSync("sh", ["-c", `${CLIENT_HEAP} sh -c 'echo "$NODE_OPTIONS"'`], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } }).stdout.trim();
+  assert.equal(says({}), "--max-old-space-size=4096");
+  assert.equal(says({ NODE_OPTIONS: "--max-old-space-size=8192" }), "--max-old-space-size=4096 --max-old-space-size=8192");
 });

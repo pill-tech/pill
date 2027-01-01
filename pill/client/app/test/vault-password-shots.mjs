@@ -43,7 +43,10 @@ const MEASURE = `(() => {
   // A switch at a row's end reaches 6px past it for a finger (settings2.css): room to press, nothing drawn.
   for (const el of scope) {
     if (el.textContent.includes("\\u00b7")) out.push("mid-dot in " + el.className);
-    if (el.getClientRects().length && el.scrollWidth > el.clientWidth + 8) out.push("overflow inside " + el.className);
+    // On an entry's page the bare mark at its head's end reaches 12 past it on a phone, of the page's own 16 (vault.css, .vt-head-a).
+    const room = el.querySelector(".vt-head-a > .u-ib:last-child") ? 12 : 8;
+    if (el.getClientRects().length && el.scrollWidth > el.clientWidth + room) out.push("overflow inside " + el.className + ": " + (el.scrollWidth - el.clientWidth));
+    for (let p = el; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) out.push("scrolls sideways: " + p.className);
     if (matchMedia("(pointer: coarse)").matches)
       for (const c of el.querySelectorAll(".vpf button, .vpf input, .vt-lock button, .nip-acts > .u-btn, .vf-acts > .u-btn, .vpf-ck, .vpf-copy")) {
         const r = c.getBoundingClientRect();

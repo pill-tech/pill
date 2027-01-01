@@ -8,7 +8,7 @@
     "CRAM",
     "htslib"
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -288,6 +288,18 @@
         ],
         "flag": "-o",
         "tier": "read_only"
+      },
+      {
+        "subcommand": [
+          "merge"
+        ],
+        "flag": "-b"
+      },
+      {
+        "subcommand": [
+          "cat"
+        ],
+        "flag": "-b"
       }
     ],
     "block_coder_paths": true,
@@ -296,6 +308,7 @@
       "linux"
     ],
     "execution_locality": "any_node",
+    "deny_stdin": true,
     "capability_tiers": [
       "read_only",
       "standard"

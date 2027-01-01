@@ -508,8 +508,8 @@ pub struct Words {
     /// for a task that names places, none of them its; nor where the only
     /// words of it the task has are places; nor, where the task names none
     /// of its places, where its other words the task has are only those any
-    /// law says ([`GENERIC_LAW`]: "employment law article 5"); nor for a
-    /// household bill ([`household_bill`]: "my gas bill"), unless the task
+    /// law says (`GENERIC_LAW`: "employment law article 5"); nor for a
+    /// household bill (`household_bill`: "my gas bill"), unless the task
     /// asks of law or names one of its places.
     pub places: std::collections::BTreeSet<&'static str>,
 }

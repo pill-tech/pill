@@ -1926,13 +1926,14 @@ fn offered_from(registry: &[CommandSpec], only: Option<&[String]>) -> Vec<(ToolS
 /// the workspace the calling thread's work reaches. A node's id is left
 /// for the record to weigh (one it may not reach reads there as one not
 /// there). A name no reachable machine has, or several have, is refused,
-/// naming only machines it reaches: never one across a sealed wall.
-pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &ThreadId, arguments: &mut Value) -> Result<(), String> {
+/// naming only machines it reaches: never one across a sealed wall. With
+/// why, how it bears on the arguments: a look-up that failed, not at all.
+pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &ThreadId, arguments: &mut Value) -> Result<(), (String, ArgsWrong)> {
     let Some(asked) = arguments.get("node").and_then(Value::as_str).map(str::trim).map(str::to_owned) else {
         return Ok(());
     };
     if asked.is_empty() {
-        return Err("`node` names no machine: give a machine's name or id, or leave it out".into());
+        return Err(("`node` names no machine: give a machine's name or id, or leave it out".into(), ArgsWrong::Shape));
     }
     if NodeId::parse(&asked).is_ok() {
         return Ok(());
@@ -1954,7 +1955,7 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
                 .collect::<Vec<_>>())
         })
         .await
-        .map_err(|err| format!("the hub could not look up machines just now: {err}"))?;
+        .map_err(|err| (format!("the hub could not look up machines just now: {err}"), ArgsWrong::None))?;
     let named: Vec<&(NodeId, String, Vec<String>)> = machines.iter().filter(|(_, name, at)| name.trim().eq_ignore_ascii_case(&asked) || at.contains(&asked)).collect();
     let listed = |of: &[&(NodeId, String, Vec<String>)]| of.iter().map(|(id, name, _)| format!("{name} ({id})")).collect::<Vec<_>>().join(", ");
     match named.as_slice() {
@@ -1964,12 +1965,13 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
         }
         [] => {
             let all: Vec<&(NodeId, String, Vec<String>)> = machines.iter().collect();
-            Err(match all.is_empty() {
+            let why = match all.is_empty() {
                 true => format!("No machine is named `{asked}`, and this thread reaches none"),
                 false => format!("No machine is named `{asked}`: pass one of {}", listed(&all)),
-            })
+            };
+            Err((why, ArgsWrong::Shape))
         }
-        many => Err(format!("Several machines are named `{asked}`: pass its id, one of {}", listed(many))),
+        many => Err((format!("Several machines are named `{asked}`: pass its id, one of {}", listed(many)), ArgsWrong::Shape)),
     }
 }
 
@@ -1978,7 +1980,7 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
 fn sandbox_provider_field<'a>(tool: &str, arguments: &'a mut Value) -> Option<(&'static str, &'a mut Value)> {
     match tool {
         "job_start" => Some(("sandbox.provider", arguments.get_mut("sandbox")?.get_mut("provider")?)),
-        "sandboxes_list" | "sandbox_preview" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
+        "sandboxes_list" | "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
         _ => None,
     }
 }
@@ -2021,19 +2023,33 @@ fn sandbox_providers_like<'a>(providers: &'a [pill_proto::SandboxProvider], aske
         .collect()
 }
 
+/// What a thread that reaches no sandbox provider may do instead of naming
+/// one to `tool`. A sandbox a job kept is found by its own id, whatever
+/// provider its caller reaches now (`board::kept_sandbox_for`); a job, or a
+/// list, is held to that reach with none named too
+/// (`sandbox_jobs::job_providers_for`, `sandbox_jobs::list_provider_for`),
+/// so leaving it out is no way round there.
+fn none_reached_hint(tool: &str) -> &'static str {
+    match tool {
+        "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => "leave `provider` out, a kept sandbox is found by its `sandbox` id alone",
+        _ => "add one in Places or set who may use it there first (leaving it out finds none either)",
+    }
+}
+
 /// The sandbox provider a `job_start` (`sandbox.provider`) or a sandbox
 /// read (`provider`) names, when it does by a name
 /// ([`sandbox_providers_like`]) or as a target says it (`sandbox:<id>`):
 /// made that provider's id, of those the calling thread's work reaches. An
 /// id is left for the record, or the read, to weigh. A name no reachable
 /// provider has, or several have, is refused, naming only providers it
-/// reaches: never one across a sealed wall.
-pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, thread: &ThreadId, tool: &str, arguments: &mut Value) -> Result<(), String> {
+/// reaches: never one across a sealed wall. With why, how it bears on the
+/// arguments: a look-up that failed, not at all.
+pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, thread: &ThreadId, tool: &str, arguments: &mut Value) -> Result<(), (String, ArgsWrong)> {
     const TARGET: &str = "sandbox:";
     let Some((field, given)) = sandbox_provider_field(tool, arguments) else { return Ok(()) };
     let Some(asked) = given.as_str().map(str::trim).map(str::to_owned) else { return Ok(()) };
     if asked.is_empty() {
-        return Err(format!("`{field}` names no provider: give a provider's `sbx_` id or name, or leave it out"));
+        return Err((format!("`{field}` names no provider: give a provider's `sbx_` id or name, or leave it out"), ArgsWrong::Shape));
     }
     let of_target = asked.get(..TARGET.len()).filter(|start| start.eq_ignore_ascii_case(TARGET)).map(|_| asked[TARGET.len()..].trim());
     if let Ok(id) = SandboxProviderId::parse(of_target.unwrap_or(&asked)) {
@@ -2041,8 +2057,9 @@ pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, threa
         return Ok(());
     }
     let of = thread.clone();
+    // Each row by its key, so on the short readers.
     let reached = record
-        .read(move |store| {
+        .read_fast(move |store| {
             let Some(row) = store.find::<pill_proto::Thread>(of.as_str())? else { return Ok(Vec::new()) };
             let reaching = crate::reach::reaching(store, &row)?;
             let mut providers = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
@@ -2050,17 +2067,18 @@ pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, threa
             Ok(providers)
         })
         .await
-        .map_err(|err| format!("the hub could not look up sandbox providers just now: {err}"))?;
+        .map_err(|err| (format!("the hub could not look up sandbox providers just now: {err}"), ArgsWrong::None))?;
     let listed = |of: &[&pill_proto::SandboxProvider]| of.iter().map(|p| format!("{} ({})", p.name, p.id)).collect::<Vec<_>>().join(", ");
-    match sandbox_providers_like(&reached, &asked).as_slice() {
+    let why = match sandbox_providers_like(&reached, &asked).as_slice() {
         [one] => {
             *given = json!(one.id);
-            Ok(())
+            return Ok(());
         }
-        [] if reached.is_empty() => Err(format!("No sandbox provider is named `{asked}`, and this thread reaches none")),
-        [] => Err(format!("No sandbox provider is named `{asked}`: pass an `sbx_` id or one of {}, or leave it out for the default", listed(&reached.iter().collect::<Vec<_>>()))),
-        many => Err(format!("Several sandbox providers match `{asked}`: pass an `sbx_` id, one of {}", listed(many))),
-    }
+        [] if reached.is_empty() => format!("No sandbox provider is named `{asked}`, and this thread reaches none: {}", none_reached_hint(tool)),
+        [] => format!("No sandbox provider is named `{asked}`: pass an `sbx_` id or one of {}, or leave it out for the default", listed(&reached.iter().collect::<Vec<_>>())),
+        many => format!("Several sandbox providers match `{asked}`: pass an `sbx_` id, one of {}", listed(many)),
+    };
+    Err((why, ArgsWrong::Shape))
 }
 
 /// The least and most a `job_start` waits for its job's end (`wait_ms`).
@@ -7103,8 +7121,10 @@ pub(crate) fn whole_command_answer(applied: &pill_proto::Applied) -> Value {
 
 /// What a thread is told when the record gave back what it made a moment
 /// ago instead of making it again (a blind retry of a call that timed out:
-/// `reduce::ask`, `job`, `run` and `board` match it): its create tool
-/// answered with no event of making anything. None for any other answer.
+/// `reduce::ask`, `job`, `run`, `item` and `board` match it): its create
+/// tool answered with no event of making anything. None for any other
+/// answer, a `thread_ask_peer` that stopped the turn's wait
+/// (`ThreadPeerWaited`) among them.
 pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<String> {
     use pill_proto::{EventKind, Output, RowKind};
     let made = |kinds: &[EventKind]| applied.events.iter().any(|event| kinds.contains(&event.kind));
@@ -7120,6 +7140,16 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
         }
         ("board_post" | "board_reply" | "board_post_many", Output::Board { .. }) if !made(&[EventKind::BoardPosted]) => {
             Some("Matched your identical message posted moments ago, instead of posting it again.".to_owned())
+        }
+        ("thread_send" | "thread_send_attached", Output::MessageQueued { message, .. }) if !made(&[EventKind::ThreadMessageQueued]) => {
+            Some(format!("Matched your identical message {message} already waiting in that thread's queue, instead of queuing it again."))
+        }
+        // Not blocking alone: a blocking one is answered by its wait.
+        ("thread_ask_peer", Output::PeerAsked { question }) if !made(&[EventKind::ThreadPeerAsked, EventKind::ThreadPeerWaited]) => {
+            Some(format!("Matched your identical open question {question} asked moments ago, instead of asking it again."))
+        }
+        ("item_file", Output::Filed { item, .. }) if !made(&[EventKind::ItemFiled, EventKind::ItemJoined]) => {
+            Some(format!("Matched your identical open item {item} filed moments ago, instead of filing a new one."))
         }
         _ => None,
     }
@@ -9512,13 +9542,13 @@ impl Tools {
         // those its thread reaches, else refused before the record is
         // asked (none, or several, by that name).
         if frame.tool == "job_start" {
-            if let Err(why) = job_node_named(&self.way.record, &frame.thread, &mut arguments).await {
-                return (String::new(), Some(why), ArgsWrong::Shape);
+            if let Err((why, wrong)) = job_node_named(&self.way.record, &frame.thread, &mut arguments).await {
+                return (String::new(), Some(why), wrong);
             }
         }
         // So too the sandbox provider a job or a sandbox read names.
-        if let Err(why) = sandbox_provider_named(&self.way.record, &frame.thread, &frame.tool, &mut arguments).await {
-            return (String::new(), Some(why), ArgsWrong::Shape);
+        if let Err((why, wrong)) = sandbox_provider_named(&self.way.record, &frame.thread, &frame.tool, &mut arguments).await {
+            return (String::new(), Some(why), wrong);
         }
         // A `job_start`'s approved Inbox secret leases (NI-W4): the hub's,
         // never the record's (no field of `job.start`). A lease's own name
@@ -9763,9 +9793,9 @@ impl Tools {
                         answer["status"] = json!("stopped");
                         answer["why"] = json!("stopped waiting; a later answer still arrives");
                     }
-                    // An ask given back is not raised again: nothing new
-                    // collides with it.
-                    if let Some(asked) = checked.filter(|_| !(deduped && frame.tool == "ask_raise")) {
+                    // An ask or an item given back is not made again:
+                    // nothing new collides with it.
+                    if let Some(asked) = checked.filter(|_| !(deduped && matches!(frame.tool.as_str(), "ask_raise" | "item_file"))) {
                         crate::collision::attach(&self.way.record, &self.way.remembered, &frame.thread, &frame.tool, asked, &mut answer).await;
                     }
                     // Heavy jobs given to a provider, done or asked, with
@@ -12126,7 +12156,7 @@ pub(crate) mod tests {
     /// row, any other tool's, and one replayed by its key already are not.
     #[test]
     fn a_reducer_deduped_answer_is_told_as_a_retry() {
-        use pill_proto::{Applied, Event, EventKind, Output, Revision, RowKind, RowRef};
+        use pill_proto::{Applied, Event, EventKind, FiledAs, Output, Revision, RowKind, RowRef};
         let event = |kind: EventKind, row: RowRef| Event {
             seq: 1,
             rev: Revision(7),
@@ -12154,6 +12184,11 @@ pub(crate) mod tests {
         let wake = RowRef::new(RowKind::Wake, "wak_01JD0000000000000000000001");
         let post = RowRef::new(RowKind::BoardPost, "bpo_01JD0000000000000000000001");
         let board = || Output::Board { board: pill_proto::BoardOut { seq: Some(4), ..Default::default() } };
+        let thread = RowRef::new(RowKind::Thread, "thr_01JD0000000000000000000001");
+        let sent = || Output::MessageQueued { message: "01JD0000000000000000000002".into(), thread_state: pill_proto::ThreadState::Warm, waiting: 1, note: None };
+        let peer_asked = || Output::PeerAsked { question: "01JD0000000000000000000003".into() };
+        let item = RowRef::new(RowKind::Item, "itm_01JD0000000000000000000001");
+        let filed = |how: FiledAs| Output::Filed { item: item.id.parse().expect("an item's id"), how, existing: None, undecided: Vec::new() };
 
         // Made nothing: a retry, naming what it matched.
         let note = retry_note("ask_raise", &applied(raised(), Vec::new())).expect("a deduped ask");
@@ -12165,6 +12200,14 @@ pub(crate) mod tests {
         for tool in ["board_post", "board_reply", "board_post_many"] {
             assert!(retry_note(tool, &applied(board(), Vec::new())).is_some(), "{tool}");
         }
+        for tool in ["thread_send", "thread_send_attached"] {
+            let note = retry_note(tool, &applied(sent(), Vec::new())).expect("a deduped message");
+            assert!(note.contains("01JD0000000000000000000002"), "{tool}: {note}");
+        }
+        let note = retry_note("thread_ask_peer", &applied(peer_asked(), Vec::new())).expect("a deduped question");
+        assert!(note.contains("01JD0000000000000000000003"), "{note}");
+        let note = retry_note("item_file", &applied(filed(FiledAs::New), Vec::new())).expect("a deduped item");
+        assert!(note.contains(&item.id), "{note}");
 
         // Made its row: no note.
         assert_eq!(retry_note("ask_raise", &applied(raised(), vec![event(EventKind::AskRaised, ask_row.clone())])), None);
@@ -12172,10 +12215,21 @@ pub(crate) mod tests {
         assert_eq!(retry_note("job_start", &applied(Output::Created { row: job.clone() }, vec![event(EventKind::JobAsked, job.clone())])), None);
         assert_eq!(retry_note("wake_set", &applied(Output::Created { row: wake.clone() }, vec![event(EventKind::WakeSet, wake)])), None);
         assert_eq!(retry_note("board_post", &applied(board(), vec![event(EventKind::BoardPosted, post)])), None);
+        for tool in ["thread_send", "thread_send_attached"] {
+            assert_eq!(retry_note(tool, &applied(sent(), vec![event(EventKind::ThreadMessageQueued, thread.clone())])), None, "{tool}");
+        }
+        assert_eq!(retry_note("thread_ask_peer", &applied(peer_asked(), vec![event(EventKind::ThreadPeerAsked, thread.clone())])), None);
+        // Asked again not blocking, the turn stopped waiting: no retry.
+        assert_eq!(retry_note("thread_ask_peer", &applied(peer_asked(), vec![event(EventKind::ThreadPeerWaited, thread)])), None);
+        // Filed, yielded to another, or joined to one it names a thing of.
+        for (how, kind) in [(FiledAs::New, EventKind::ItemFiled), (FiledAs::Yielded, EventKind::ItemFiled), (FiledAs::Merged, EventKind::ItemJoined)] {
+            assert_eq!(retry_note("item_file", &applied(filed(how), vec![event(kind, item.clone())])), None, "{how:?}");
+        }
         // A job asked first is an ask raised, never a retry; another tool's
         // answer is never one.
         assert_eq!(retry_note("job_start", &applied(raised(), Vec::new())), None);
         assert_eq!(retry_note("item_close", &applied(Output::Done, Vec::new())), None);
+        assert_eq!(retry_note("thread_steer", &applied(Output::Done, Vec::new())), None);
 
         // Told in the answer only where it made nothing and was not
         // replayed by its key already.
@@ -12184,7 +12238,6 @@ pub(crate) mod tests {
 
         // Hill-Climb 5B: a worker's `auto_dispatch: true` was ignored, and
         // it is told; any other hand-on, or another tool, says nothing.
-        let item = RowRef::new(RowKind::Item, "itm_01JD0000000000000000000001");
         let held = |detail: Value| applied(Output::Done, vec![Event { detail, ..event(EventKind::ItemHeld, item.clone()) }]);
         let ignored = held(json!({ "auto_dispatch": null, "auto_dispatch_ignored": true }));
         assert_eq!(command_note("item_hold", &ignored), Some((AUTO_DISPATCH_IGNORED_NOTE.to_owned(), false)));
@@ -19044,7 +19097,10 @@ pub(crate) mod tests {
                 "job_start" => json!({ "command": "ls", "sandbox": { "provider": asked } }),
                 _ => json!({ "provider": asked }),
             };
-            sandbox_provider_named(&self.hub.record, thread, tool, &mut args).await?;
+            sandbox_provider_named(&self.hub.record, thread, tool, &mut args).await.map_err(|(why, wrong)| {
+                assert_eq!(wrong, ArgsWrong::Shape, "{tool}: {why}");
+                why
+            })?;
             Ok(if tool == "job_start" { args["sandbox"]["provider"].take() } else { args["provider"].take() })
         }
     }
@@ -19055,7 +19111,17 @@ pub(crate) mod tests {
         }
     }
 
-    const NAME_A_PROVIDER: [&str; 4] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_destroy"];
+    const NAME_A_PROVIDER: [&str; 5] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_preview_revoke", "sandbox_destroy"];
+
+    /// What `tool` is told of the provider name `asked` where its thread
+    /// reaches no provider: to leave it out only where that finds one.
+    fn none_reached(asked: &str, tool: &str) -> String {
+        let hint = match tool {
+            "job_start" | "sandboxes_list" => "add one in Places or set who may use it there first (leaving it out finds none either)",
+            _ => "leave `provider` out, a kept sandbox is found by its `sandbox` id alone",
+        };
+        format!("No sandbox provider is named `{asked}`, and this thread reaches none: {hint}")
+    }
 
     /// A job's or a sandbox read's provider by its name, its integrated
     /// provider's id, that id's or name's first part, its name's words
@@ -19066,7 +19132,9 @@ pub(crate) mod tests {
     async fn sandbox_provider_named_makes_a_name_its_id() {
         let mut w = Named::new("provider-named").await;
         let thread = w.open.clone();
-        assert_eq!(w.named(&thread, "job_start", json!("boat")).await.unwrap_err(), "No sandbox provider is named `boat`, and this thread reaches none");
+        for tool in NAME_A_PROVIDER {
+            assert_eq!(w.named(&thread, tool, json!("boat")).await.unwrap_err(), none_reached("boat", tool));
+        }
         let boat = w.provider("integrated", "boat.dev", "Build box").await;
         let home = w.provider("custom", "/opt/home", "Home Sandbox").await;
         let one = w.provider("custom", "/opt/lab.one", "lab.one").await;
@@ -19167,10 +19235,11 @@ pub(crate) mod tests {
         // Each refused for what is no provider's name: macOS not allowed
         // there, a list a thread is not given, a sandbox no job kept.
         type Naming = fn(&str, &ThreadId) -> Value;
-        let calls: [(bool, &str, Naming); 4] = [
+        let calls: [(bool, &str, Naming); 5] = [
             (false, "job.start", |p, t| json!({ "thread": t, "command": "ls", "sandbox": { "provider": p, "os": "macos" } })),
             (true, "sandboxes.list", |p, _| json!({ "provider": p, "list": "warm" })),
             (true, "sandbox.preview", |p, _| json!({ "provider": p, "sandbox": "sb-none", "port": 3000 })),
+            (true, "sandbox.preview_revoke", |p, _| json!({ "provider": p, "sandbox": "sb-none", "port": 3000 })),
             (true, "sandbox.destroy", |p, _| json!({ "provider": p, "sandbox": "sb-none" })),
         ];
         for (n, (read, name, args)) in calls.into_iter().enumerate() {
@@ -19183,6 +19252,129 @@ pub(crate) mod tests {
             }
             let (_, why) = w.hub.tools.run_for_socket(&thread, read, name, args("nothing", &thread), format!("none-{n}")).await;
             assert!(why.as_deref().is_some_and(|why| why.contains(&format!("No sandbox provider is named `nothing`: pass an `sbx_` id or one of boat.dev ({boat})"))), "{name}: {why:?}");
+        }
+    }
+
+    /// #54515 Minor 4: a provider named in `job_start`'s `sandbox`, or
+    /// through `tool_run` in its `args`, either an object or the JSON text of
+    /// one, is answered as its id is. (`job_start`, listed to the thread, is
+    /// never run through `tool_run`.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sandbox_provider_named_through_tool_run_or_in_json_text_is_its_id() {
+        let mut w = Named::new("provider-named-tool-run").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let thread = w.open.clone();
+        // Refused for what is no provider's name: macOS not allowed there.
+        let job = |provider: &str, text: bool| {
+            let sandbox = json!({ "provider": provider, "os": "macos" });
+            json!({ "command": "ls", "sandbox": if text { json!(sandbox.to_string()) } else { sandbox } })
+        };
+        let direct = async |call: &str, args: Value| w.hub.tools.call_as_thread(&thread, call, "job_start", args).await;
+        let by_id = direct("direct-id", job(&boat, false)).await;
+        let why = by_id.1.clone().unwrap_or_else(|| panic!("refused by its id: {}", by_id.0));
+        assert!(why.contains("macOS") && !why.contains("sandbox provider is named"), "{why}");
+        assert_eq!(direct("direct-text", job("boat", true)).await, by_id, "`sandbox` as JSON text");
+        let none = direct("direct-none", job("nothing", true)).await.1.unwrap_or_default();
+        assert!(none.contains(&format!("No sandbox provider is named `nothing`: pass an `sbx_` id or one of boat.dev ({boat})")), "{none}");
+
+        let ran = async |call: &str, tool: &str, args: Value| w.hub.tools.call_as_thread(&thread, call, TOOL_RUN, json!({ "name": tool, "args": args })).await;
+        for (tool, rest) in [("sandboxes_list", json!({ "list": "warm" })), ("sandbox_preview", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_preview_revoke", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_destroy", json!({ "sandbox": "sb-none" }))] {
+            let naming = |provider: &str| {
+                let mut args = rest.clone();
+                args["provider"] = json!(provider);
+                args
+            };
+            let by_id = ran(&format!("{tool}-id"), tool, naming(&boat)).await;
+            assert!(by_id.1.as_deref().is_some_and(|why| !why.contains("sandbox provider is named")), "{tool}: {by_id:?}");
+            assert_eq!(ran(&format!("{tool}-name"), tool, naming("boat")).await, by_id, "{tool}");
+            assert_eq!(ran(&format!("{tool}-text"), tool, json!(naming("boat").to_string())).await, by_id, "{tool}: `args` as JSON text");
+            // A name none has is told the tool's schema, unlisted as it is.
+            let none = ran(&format!("{tool}-none"), tool, naming("nothing")).await.1.unwrap_or_default();
+            assert!(none.contains("No sandbox provider is named `nothing`: ") && none.contains(&format!("The input schema of `{tool}`: ")), "{tool}: {none}");
+        }
+    }
+
+    /// #54515 Minor 4: a thread the record has no row of reaches no
+    /// provider, whichever there are, and is told of none; one outside any
+    /// project reaches as its own work does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sandbox_provider_named_for_a_missing_or_an_unplaced_thread() {
+        use pill_proto::{ProjectReach, Reach, ThreadReach};
+        let mut w = Named::new("provider-named-unplaced").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let vault = w.provider("custom", "/opt/vault", "vault.runner").await;
+        let only = Reach { projects: ProjectReach::Only { projects: vec![w.vault.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": vault }, "reach": only.clone() })).await;
+        let missing: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+        let unplaced: ThreadId = w.made("thread.create", json!({ "title": "Unplaced" })).await.parse().unwrap();
+        for tool in NAME_A_PROVIDER {
+            assert_eq!(w.named(&missing, tool, json!("boat")).await.unwrap_err(), none_reached("boat", tool));
+            assert_eq!(w.named(&unplaced, tool, json!("boat")).await, Ok(json!(boat)), "{tool}");
+            let why = w.named(&unplaced, tool, json!("vault")).await.unwrap_err();
+            assert!(why.starts_with("No sandbox provider is named `vault`: ") && why.contains(&boat) && !why.contains(&vault), "{tool}: {why}");
+        }
+        // Every provider kept to another project's work: it reaches none.
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": boat }, "reach": only })).await;
+        for tool in NAME_A_PROVIDER {
+            assert_eq!(w.named(&unplaced, tool, json!("boat")).await.unwrap_err(), none_reached("boat", tool));
+        }
+        // As that hint says, a job or a list with none named finds none.
+        let open = w.open.clone();
+        assert_eq!(w.named(&open, "job_start", json!("boat")).await.unwrap_err(), none_reached("boat", "job_start"));
+        for (read, name, args, said) in [(false, "job.start", json!({ "thread": open, "command": "ls", "sandbox": {} }), "heavy"), (true, "sandboxes.list", json!({}), "no sandbox provider set up reaches this work")] {
+            let (content, error) = w.hub.tools.run_for_socket(&open, read, name, args, format!("out-{name}")).await;
+            assert!(error.as_deref().is_some_and(|why| why.contains(said)), "{name}: {error:?} {content}");
+        }
+    }
+
+    /// #54515 Minor 2: a provider's name is looked up on the short readers:
+    /// answered while a long read holds every shared one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sandbox_provider_named_waits_for_no_long_read() {
+        let mut w = Named::new("provider-named-fast").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let (held, long) = hold_every_shared_reader(&w.hub.record).await;
+        let named = tokio::time::timeout(FAST_ANSWER, w.named(&w.open, "job_start", json!("boat"))).await;
+        held.store(false, std::sync::atomic::Ordering::SeqCst);
+        for read in long {
+            read.await.unwrap().unwrap();
+        }
+        assert_eq!(named.expect("answered while every shared reader is held"), Ok(json!(boat)));
+    }
+
+    /// #54515 Minor 3: a machine's or a provider's name the record could
+    /// not look up is no fault of the call's arguments: said alone, with
+    /// neither the tool's call line nor its schema. A name none has still
+    /// is told them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_name_the_record_could_not_look_up_is_not_the_arguments_fault() {
+        let mut w = Named::new("named-unread").await;
+        w.provider("integrated", "boat.dev", "boat.dev").await;
+        let calls = [
+            ("job_start", json!({ "command": "ls", "node": "Studio" }), "machines"),
+            ("job_start", json!({ "command": "ls", "sandbox": { "provider": "nothing" } }), "sandbox providers"),
+            ("sandboxes_list", json!({ "provider": "nothing" }), "sandbox providers"),
+        ];
+        let done = async |tool: &str, args: &Value| {
+            let frame = ToolCallFrame { call: "c-unread".into(), thread: w.open.clone(), tool: tool.into(), arguments: args.clone(), at: 1_900_000_000_000 };
+            let (_, error, wrong) = w.hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Owner, &CallStart::default(), tokio::time::Instant::now()).await;
+            (error.unwrap_or_default(), wrong)
+        };
+        for (tool, args, _) in &calls {
+            let (why, wrong) = done(tool, args).await;
+            assert!(why.starts_with("No "), "the premise: its row reads: {tool}: {why}");
+            assert_eq!(wrong, ArgsWrong::Shape, "{tool}: {why}");
+        }
+        {
+            // No thread's title is a number: its row can no longer be read.
+            let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.title', 7) WHERE id = ?1", [w.open.as_str()]).unwrap(), 1);
+        }
+        for (tool, args, what) in &calls {
+            let (why, wrong) = done(tool, args).await;
+            assert!(why.starts_with(&format!("the hub could not look up {what} just now: ")), "{tool}: {why}");
+            assert_eq!(wrong, ArgsWrong::None, "{tool}: {why}");
         }
     }
 

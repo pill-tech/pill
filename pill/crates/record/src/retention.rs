@@ -117,6 +117,13 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     EventKind::ItemHeld,
     EventKind::ItemWoken,
     EventKind::WaitRemoved,
+    // And what a hand-on is weighed against to tell whether an item lost its
+    // claim since (`check_in::handed_on_since_lost`): without these, a
+    // hand-on from before that claim would read as the newest word again,
+    // and the check-in never name the item as needing recovery.
+    EventKind::ItemClaimed,
+    EventKind::ItemLeaseLapsed,
+    EventKind::ItemClaimReclaimed,
 ];
 
 /// Where compaction's walk over the rows' histories goes on from: the row

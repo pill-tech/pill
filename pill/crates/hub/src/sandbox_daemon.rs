@@ -308,6 +308,9 @@ struct TarCall {
     within: Duration,
     /// The least it had to be given for its running out of time to count.
     least: Duration,
+    /// Until when it has the provider's others wait on it, where it is the
+    /// one that asks whether a hung `upload_tar` works again.
+    asks_until: Option<Instant>,
     /// Whether it unpacked its archive.
     done: bool,
 }
@@ -318,11 +321,13 @@ impl TarCall {
         let pool = route_of(&key).map(|(pool, _)| pool);
         let mib = std::fs::metadata(archive).map_or(0, |meta| u32::try_from(meta.len().div_ceil(1024 * 1024)).unwrap_or(u32::MAX));
         let least = pool.as_ref().map_or(Duration::MAX, |pool| pool.times.tar_least.saturating_add(TAR_PER_MIB.saturating_mul(mib)));
-        if let Some(hung) = pool.as_ref().map(|pool| held(&pool.hung)).as_mut().and_then(|hung| hung.get_mut(&key)) {
+        let mut asks_until = None;
+        if let Some(hung) = pool.as_ref().map(|pool| held(&pool.hung)).as_mut().and_then(|hung| hung.get_mut(&key)).filter(|hung| hung.again_at <= began) {
             // The one that asks whether it works again: no other waits on it.
-            hung.again_at = hung.again_at.max(began + within);
+            hung.again_at = began + within;
+            asks_until = Some(hung.again_at);
         }
-        TarCall { of: pool.map(|pool| (Arc::downgrade(&pool), key)), began, within, least, done: false }
+        TarCall { of: pool.map(|pool| (Arc::downgrade(&pool), key)), began, within, least, asks_until, done: false }
     }
 }
 
@@ -339,6 +344,11 @@ impl Drop for TarCall {
         // of it spent is all of it.
         let now = Instant::now();
         if self.within < self.least || now.duration_since(self.began) < self.within.mul_f64(0.9) {
+            // It says nothing, so the next asks in its place; not before a
+            // pause another's hanging began meanwhile is over.
+            if let Some(hung) = hung.get_mut(&key).filter(|hung| Some(hung.again_at) == self.asks_until) {
+                hung.again_at = now;
+            }
             return;
         }
         let of = Stamp::of(&key.program);
@@ -2196,9 +2206,10 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
     }
 
     /// A provider whose `upload_tar` hung is sent no archive for a while,
-    /// longer each time it hangs again, asked by one alone in between, until
-    /// one is unpacked there or its plugin is another. Calls that hang
-    /// together, and one let go of as its time is up, count once.
+    /// longer each time it hangs again, asked by one alone in between (by the
+    /// next at once where that one ends early), until one is unpacked there
+    /// or its plugin is another. Calls that hang together, and one let go of
+    /// as its time is up, count once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_upload_that_hangs_is_not_asked_again_for_a_while() {
         const GIVEN: Duration = Duration::from_secs(1);
@@ -2232,7 +2243,16 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
                 came = send(SOON) => panic!("{came:?}"),
                 () = until("no other asks", || !now().upload_tar) => {}
             }
-            assert_eq!(times(), [1], "let go of early: says nothing");
+            assert_eq!((now(), times()), (plain, vec![1]), "let go of early: says nothing, and the next asks at once");
+            // Refused early is no answer either.
+            lab.put("tar-says", "network");
+            assert_eq!(send(SOON).await.unwrap().code, Some(1));
+            assert_eq!((now(), times()), (plain, vec![1]), "daemon {daemon}");
+            // One that began within a pause ends none of it.
+            held(&lab.pool.hung).values_mut().for_each(|hung| hung.again_at = Instant::now() + SOON);
+            assert_eq!(send(GIVEN * 2).await.unwrap().code, Some(1));
+            assert!(!now().upload_tar, "the pause goes on");
+            lab.lift("tar-says");
             over();
             assert!(tokio::time::timeout(GIVEN * 2 - Duration::from_millis(100), send(GIVEN * 2)).await.is_err());
             assert_eq!((now().upload_tar, times()), (false, vec![2]), "let go of as its time was up");

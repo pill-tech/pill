@@ -22,46 +22,141 @@ pub(crate) const STALE: &str = "stale target:";
 /// (`clipped_plain`), so neither pushes the other out.
 const QUOTED_CHARS: usize = 64;
 
-/// How much of `text` a reason says: all of it (`None`), or up to the byte
-/// where [`QUOTED_CHARS`] are spent, each character counted as long as its
-/// escape.
-fn quoted_end(text: &str) -> Option<usize> {
-    let mut left = QUOTED_CHARS;
-    text.char_indices().find_map(|(at, c)| {
-        // `{:?}` leaves a string's `'` as it is.
-        let len = if c == '\'' { 1 } else { c.escape_debug().len() };
-        match left.checked_sub(len) {
+/// Of two texts that differ late, how many of those characters are of what
+/// they share just before, so the place is known.
+const SHARED_CHARS: usize = 24;
+
+/// The fewest of those characters two texts said from their starts have left
+/// for where they differ: with fewer, both are said from near there instead.
+const DIFFERING_CHARS: usize = 16;
+
+/// How long `c` is as a reason writes it: as its escape, where `{:?}` of a
+/// string has one (it leaves a `'` as it is).
+fn said_len(c: char) -> usize {
+    if c == '\'' {
+        1
+    } else {
+        c.escape_debug().len()
+    }
+}
+
+/// How much of `text` is said in `most` characters, each counted as long as
+/// its escape: all of it (`None`), or up to the byte where they are spent.
+fn end_within(text: &str, most: usize) -> Option<usize> {
+    let mut left = most;
+    text.char_indices()
+        .find_map(|(at, c)| match left.checked_sub(said_len(c)) {
             Some(after) => {
                 left = after;
                 None
             }
             None => Some(at),
+        })
+}
+
+/// What a reason says of a text, no more than [`QUOTED_CHARS`] characters.
+struct Excerpt<'a> {
+    /// Whether there was more before it, and after it: a `…` says so.
+    before: bool,
+    said: &'a str,
+    after: bool,
+}
+
+impl<'a> Excerpt<'a> {
+    /// `text` from byte `from` on. The `…` before it takes the place of a
+    /// character, so one from the middle is no longer than one from the start.
+    fn new(text: &'a str, from: usize) -> Self {
+        let (before, rest) = (from > 0, &text[from..]);
+        let end = end_within(rest, QUOTED_CHARS - usize::from(before));
+        Excerpt {
+            before,
+            said: &rest[..end.unwrap_or(rest.len())],
+            after: end.is_some(),
         }
-    })
+    }
+
+    /// `said`, the excerpt as it is written, with a `…` for what was cut.
+    fn marked(&self, said: &str) -> String {
+        let mark = |cut| if cut { "…" } else { "" };
+        format!("{}{said}{}", mark(self.before), mark(self.after))
+    }
+
+    /// Written by `{:?}` as a string is, each `…` inside the quotes.
+    fn quoted(&self) -> String {
+        let said = format!("{:?}", self.said);
+        format!("\"{}\"", self.marked(&said[1..said.len() - 1]))
+    }
+
+    fn plain(&self) -> String {
+        self.marked(self.said)
+    }
+}
+
+/// The byte two different texts are both said from: their start, unless they
+/// share so much of it that the excerpts would not show where they differ.
+/// Then [`SHARED_CHARS`] before that place. It is between two characters of
+/// both, as all before it is the same in both.
+fn said_from(a: &str, b: &str) -> usize {
+    if end_within(a, QUOTED_CHARS).is_none() && end_within(b, QUOTED_CHARS).is_none() {
+        return 0;
+    }
+    let differ = a
+        .char_indices()
+        .zip(b.chars())
+        .find(|((_, x), y)| x != y)
+        .map_or(a.len().min(b.len()), |((at, _), _)| at);
+    let shared = &a[..differ];
+    if end_within(shared, QUOTED_CHARS - DIFFERING_CHARS).is_none() {
+        return 0;
+    }
+    let mut left = SHARED_CHARS;
+    shared
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| match left.checked_sub(said_len(*c)) {
+            Some(after) => {
+                left = after;
+                true
+            }
+            None => false,
+        })
+        .last()
+        .map_or(differ, |(at, _)| at)
+}
+
+fn excerpts<'a>(a: &'a str, b: &'a str) -> [Excerpt<'a>; 2] {
+    let from = said_from(a, b);
+    [Excerpt::new(a, from), Excerpt::new(b, from)]
 }
 
 /// A text of the document's or the caller's as a reason quotes it: written
 /// by `{:?}` as a string is, but no more than [`QUOTED_CHARS`] characters of
-/// it, with a `…` before the closing quote where there was more.
+/// it, with a `…` before the closing quote where there was more. Two texts
+/// that were to be the same: [`quoted_pair`].
 pub(crate) struct Quoted<'a>(pub(crate) &'a str);
 
 impl std::fmt::Debug for Quoted<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Some(end) = quoted_end(self.0) else {
-            return write!(f, "{:?}", self.0);
-        };
-        let said = format!("{:?}", &self.0[..end]);
-        write!(f, "{}…\"", &said[..said.len() - 1])
+        f.write_str(&Excerpt::new(self.0, 0).quoted())
     }
+}
+
+/// What is there and what was expected, each quoted as [`Quoted`] does; but
+/// where they differ only past a long start they share, both from just
+/// before that place, with a `…` after the opening quote too.
+pub(crate) fn quoted_pair(there: &str, expected: &str) -> [String; 2] {
+    excerpts(there, expected).map(|x| x.quoted())
 }
 
 /// `text` said without quotes (a formula, a list of ids), cut as
 /// [`Quoted`] cuts it.
 pub(crate) fn clipped(text: &str) -> String {
-    match quoted_end(text) {
-        Some(end) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
+    Excerpt::new(text, 0).plain()
+}
+
+/// Two texts said without quotes, cut as [`quoted_pair`] cuts them.
+pub(crate) fn clipped_pair(there: &str, expected: &str) -> [String; 2] {
+    excerpts(there, expected).map(|x| x.plain())
 }
 
 pub(crate) fn sha256_str(s: &str) -> String {
@@ -696,5 +791,104 @@ mod tests {
             format!("{:?}", Quoted(&"🙂".repeat(1_000))),
             format!("\"{}…\"", "🙂".repeat(QUOTED_CHARS))
         );
+    }
+
+    #[test]
+    fn two_texts_that_differ_late_are_quoted_where_they_do() {
+        let pair = |a: &str, b: &str| quoted_pair(a, b).map(|q| q.trim_matches('"').to_owned());
+        let shared = "s".repeat(1_000);
+        let lead = "s".repeat(SHARED_CHARS);
+        // Past what the `…`, and what they share, leave of an excerpt.
+        let rest = QUOTED_CHARS - 1 - SHARED_CHARS;
+        let (a, b) = (
+            format!("{shared}30 days"),
+            format!("{shared}45{}", "x".repeat(500)),
+        );
+        assert_eq!(
+            pair(&a, &b),
+            [
+                format!("…{lead}30 days"),
+                format!("…{lead}45{}…", "x".repeat(rest - 2))
+            ]
+        );
+        assert_eq!(
+            clipped_pair(&a, &b),
+            pair(&a, &b),
+            "the same without the quotes"
+        );
+        // One that ends where the other goes on.
+        assert_eq!(
+            pair(&shared, &a),
+            [format!("…{lead}"), format!("…{lead}30 days")]
+        );
+        // Characters of several bytes that share their first ones.
+        assert_eq!(
+            pair(
+                &format!("{}é", "🙂".repeat(100)),
+                &format!("{}è", "🙂".repeat(100))
+            ),
+            ["é", "è"].map(|c| format!("…{}{c}", "🙂".repeat(SHARED_CHARS)))
+        );
+        // An escape before the place they differ is whole or not there.
+        for c in ["\n", "\"", "\u{1b}", "\u{2028}"] {
+            let escape = c.escape_debug().to_string();
+            let lead = escape.repeat(SHARED_CHARS / escape.len());
+            let [a, b] = ["a", "b"].map(|end| format!("{}{end}", c.repeat(200)));
+            assert_eq!(
+                quoted_pair(&a, &b),
+                ["a", "b"].map(|end| format!("\"…{lead}{end}\""))
+            );
+        }
+    }
+
+    #[test]
+    fn two_texts_are_quoted_from_their_start_where_that_shows_the_difference() {
+        let long = "x".repeat(500);
+        let most = QUOTED_CHARS - DIFFERING_CHARS;
+        for (a, b) in [
+            // Both whole, however late they differ.
+            (
+                format!("{}a", "s".repeat(QUOTED_CHARS - 1)),
+                format!("{}b", "s".repeat(QUOTED_CHARS - 1)),
+            ),
+            ("".to_owned(), long.clone()),
+            (format!("a{long}"), format!("b{long}")),
+            // The most they share and are still said from there.
+            (
+                format!("{}a{long}", "s".repeat(most)),
+                format!("{}b{long}", "s".repeat(most)),
+            ),
+        ] {
+            let heads = [&a, &b].map(|t| format!("{:?}", Quoted(t)));
+            assert_eq!(quoted_pair(&a, &b), heads);
+            assert_eq!(clipped_pair(&a, &b), [clipped(&a), clipped(&b)]);
+        }
+        let s = "s".repeat(most + 1);
+        let [a, _] = quoted_pair(&format!("{s}a{long}"), &format!("{s}b{long}"));
+        assert!(a.starts_with("\"…"), "{a}");
+    }
+
+    #[test]
+    fn two_excerpts_differ_and_stay_within_their_characters() {
+        let fills = ["s", "é", "🙂", "\n", "'", "\u{2028}", "e\u{301}"];
+        for fill in fills {
+            for n in 0..150 {
+                let shared = fill.repeat(n);
+                for (a, b) in [("a", "b"), ("", "b"), ("a", ""), ("\u{1b}", "é")] {
+                    for tail in ["", "t", &"t".repeat(200)] {
+                        let (a, b) = (format!("{shared}{a}{tail}"), format!("{shared}{b}{tail}"));
+                        if a == b {
+                            continue;
+                        }
+                        let [x, y] = quoted_pair(&a, &b);
+                        assert_ne!(x, y, "{fill:?} {n}");
+                        for said in [x, y] {
+                            // The quotes, and the `…` at the end.
+                            assert!(said.chars().count() <= QUOTED_CHARS + 3, "{said}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

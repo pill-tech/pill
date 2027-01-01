@@ -24,6 +24,9 @@
 //!   chunked body is held here until its end, and sent whole; only one past
 //!   [`DEFER_START_MAX`] is streamed, from there on. A sandbox slow to send
 //!   the rest never leaves the gateway waiting on a small body.
+//! - **A connection for each request.** None is kept for the next, which the
+//!   gateway may be closing just then. A body sent whole whose connection the
+//!   gateway drops before it answers is sent once more ([`Dialler::answer`]).
 //! - **One budget for all bodies.** Every chunked body in flight on one
 //!   forwarder counts against [`MAX_FORWARDER_CHUNKED_BYTES`] together, so
 //!   a sandbox cannot park many capped bodies in the hub's memory at once;
@@ -33,7 +36,7 @@
 //!   holds a whole capped body, so the sandbox link's reader calls it on
 //!   each frame as it is read.
 //! - **Cancelled at once.** [`GatewayTunnelForwarder::cancel`] (a
-//!   [`GatewayHttpCancel`]) stops the request to the gateway;
+//!   [`pill_proto::sandbox_tunnel::GatewayHttpCancel`]) stops the request to the gateway;
 //!   [`GatewayTunnelForwarder::cancel_all`] stops every one when the
 //!   sandbox's WebSocket drops.
 //!
@@ -48,7 +51,7 @@ use std::time::Duration;
 
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
-use hyper::body::{Bytes, Frame};
+use hyper::body::{Bytes, Frame, Incoming};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -89,7 +92,22 @@ pub const DEFER_START_MAX: usize = 4 * 1024 * 1024;
 /// requests in flight together (each is held to [`REQ_BODY_MAX`] too).
 pub const MAX_FORWARDER_CHUNKED_BYTES: usize = 256 * 1024 * 1024;
 
+/// How soon after a request was sent the gateway must have dropped its
+/// connection for the request to be sent again ([`Dialler::answer`]). A
+/// connection lost at the door is lost at once; one lost later may have had
+/// its request answered by a provider already, and is the harness's to send
+/// again.
+const RESEND_WITHIN: Duration = Duration::from_secs(5);
+
 type ReqBody = UnsyncBoxBody<Bytes, std::io::Error>;
+
+/// A request's body as it is sent to the gateway.
+enum Upload {
+    /// All of it, held: it can be sent again.
+    Whole(Bytes),
+    /// Its pieces as they come, each sent once.
+    Pieces(ReqBody),
+}
 
 /// One piece of a chunked request body, or its end.
 enum Piece {
@@ -235,6 +253,7 @@ pub fn tunnel_base(address: &str) -> Result<String, String> {
 }
 
 /// The gateway's base address, as each request is started.
+#[derive(Clone)]
 enum Base {
     /// `http://<loopback>:<port>`, no path, checked once.
     Fixed(String),
@@ -243,10 +262,83 @@ enum Base {
     Live(Arc<RwLock<Result<String, String>>>),
 }
 
-/// Forwards one sandbox's tunnelled requests to the hub's local gateway.
-pub struct GatewayTunnelForwarder {
+impl Base {
+    /// The address a request started now is sent to, or why it is refused.
+    fn now(&self) -> Result<String, String> {
+        match self {
+            Base::Fixed(base) => Ok(base.clone()),
+            Base::Live(tunnel) => {
+                let now = tunnel.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                now.and_then(|base| GatewayTunnelForwarder::validate_base(&base))
+            }
+        }
+    }
+
+    /// The address now, or the refusal a request is ended with.
+    fn or_refusal(&self) -> Result<String, String> {
+        self.now().map_err(|why| format!("{}: {why}", crate::sandbox_links::NO_MODEL_ACCESS))
+    }
+}
+
+/// Sends requests to the gateway.
+#[derive(Clone)]
+struct Dialler {
     base: Base,
     client: Client<HttpConnector, ReqBody>,
+    /// [`RESEND_WITHIN`], shorter in tests.
+    resend_within: Duration,
+}
+
+impl Dialler {
+    /// The gateway's answer to `request`, sent with `upload`. A whole body
+    /// whose connection the gateway dropped before it answered
+    /// ([`dropped`]) is sent once more, on a new connection to where the
+    /// gateway is by then. Never a body in pieces, some of which are gone,
+    /// and never after [`RESEND_WITHIN`].
+    async fn answer(&self, mut request: hyper::Request<()>, upload: Upload, req_id: &str) -> Result<hyper::Response<Incoming>, String> {
+        let unanswered = |err: hyper_util::client::legacy::Error| format!("the gateway did not answer: {}", chain(&err));
+        let body = match upload {
+            Upload::Pieces(body) => return self.client.request(request.map(|()| body)).await.map_err(unanswered),
+            Upload::Whole(body) => body,
+        };
+        let sent = Instant::now();
+        let err = match self.client.request(request.clone().map(|()| sized(body.clone()))).await {
+            Ok(response) => return Ok(response),
+            Err(err) => err,
+        };
+        if !dropped(&err) || sent.elapsed() > self.resend_within {
+            return Err(unanswered(err));
+        }
+        let base = self.base.or_refusal()?;
+        let path_and_query = request.uri().path_and_query().map_or("/", |path| path.as_str());
+        *request.uri_mut() = format!("{base}{path_and_query}").parse().map_err(|err| format!("the request could not be made: {err}"))?;
+        eprintln!("pill-hub: the gateway dropped tunnel request {req_id}'s connection before it answered ({}); it is sent once more", chain(&err));
+        self.client.request(request.map(|()| sized(body))).await.map_err(unanswered)
+    }
+}
+
+/// Whether a request failed as the gateway dropped the connection it was
+/// taken on. Not one it never took: a gateway that is not there.
+fn dropped(err: &hyper_util::client::legacy::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    if err.is_connect() {
+        return false;
+    }
+    let mut under: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(cause) = under {
+        let closed = cause.downcast_ref::<hyper::Error>().is_some_and(|err| err.is_incomplete_message() || err.is_canceled() || err.is_closed());
+        let broken = cause.downcast_ref::<std::io::Error>().is_some_and(|err| matches!(err.kind(), BrokenPipe | ConnectionReset | ConnectionAborted));
+        if closed || broken {
+            return true;
+        }
+        under = cause.source();
+    }
+    false
+}
+
+/// Forwards one sandbox's tunnelled requests to the hub's local gateway.
+pub struct GatewayTunnelForwarder {
+    dialler: Dialler,
     in_flight: InFlightMap,
     /// The next request's [`InFlight::generation`].
     generations: AtomicU64,
@@ -330,10 +422,13 @@ impl GatewayTunnelForwarder {
     fn with_base(base: Base) -> Self {
         let mut http = HttpConnector::new();
         http.set_nodelay(true);
-        let client = Client::builder(TokioExecutor::new()).build(http);
+        // No connection is kept for the next request. A kept one may be
+        // closed by the gateway just as a request is written to it (its rest
+        // ran out, or it is stopping), which breaks the request. A new one on
+        // loopback costs microseconds.
+        let client = Client::builder(TokioExecutor::new()).pool_max_idle_per_host(0).build(http);
         Self {
-            base,
-            client,
+            dialler: Dialler { base, client, resend_within: RESEND_WITHIN },
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             generations: AtomicU64::new(0),
             body_idle: BODY_IDLE_TIMEOUT,
@@ -392,13 +487,7 @@ impl GatewayTunnelForwarder {
     /// The gateway's base address as a request started now is sent to it,
     /// or why a request started now is refused.
     pub fn base(&self) -> Result<String, String> {
-        match &self.base {
-            Base::Fixed(base) => Ok(base.clone()),
-            Base::Live(tunnel) => {
-                let now = tunnel.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                now.and_then(|base| Self::validate_base(&base))
-            }
-        }
+        self.dialler.base.now()
     }
 
     fn requests(&self) -> std::sync::MutexGuard<'_, HashMap<String, InFlight>> {
@@ -502,11 +591,6 @@ impl GatewayTunnelForwarder {
         }
     }
 
-    /// The gateway's base now, or the refusal a request is ended with.
-    fn base_or_refusal(&self) -> Result<String, String> {
-        self.base().map_err(|why| format!("{}: {why}", crate::sandbox_links::NO_MODEL_ACCESS))
-    }
-
     /// Starts a request, or holds one whose body is still to come. Err is
     /// why it is refused.
     fn start(&self, req: GatewayHttpReq, out: &mpsc::Sender<HubFrame>) -> Result<(), String> {
@@ -524,7 +608,7 @@ impl GatewayTunnelForwarder {
         }
         // Where the gateway is, now: where it cannot be reached, the request
         // is refused before anything of it is read, and nothing is dialled.
-        let base = self.base_or_refusal()?;
+        let base = self.dialler.base.or_refusal()?;
         check_method(&req.method).and_then(|()| check_path(&req.path_and_query))?;
         let body = if req.body_chunked {
             None
@@ -557,7 +641,7 @@ impl GatewayTunnelForwarder {
         // Spawned with the map held: the task takes itself out when done,
         // never before it is in.
         let (abort, body) = match body {
-            Some(body) => (self.send(request, move || sized(body), &req_id, generation, out), Body::Sent),
+            Some(body) => (self.send(request, move || Upload::Whole(body), &req_id, generation, out), Body::Sent),
             None => {
                 let watch = tokio::spawn(watch_held(self.in_flight.clone(), req_id.clone(), generation, self.body_idle, self.body_upload, out.clone()));
                 (watch.abort_handle(), Body::Held(Box::new(Held { request, path_and_query: req.path_and_query, pieces: Vec::new(), heard: Instant::now() })))
@@ -569,9 +653,9 @@ impl GatewayTunnelForwarder {
 
     /// Sends `request` to the gateway on a task of its own, its body made
     /// there: a held one is put together off the link's reader.
-    fn send(&self, request: hyper::Request<()>, body: impl FnOnce() -> ReqBody + Send + 'static, req_id: &str, generation: u64, out: &mpsc::Sender<HubFrame>) -> tokio::task::AbortHandle {
-        let (client, req_id, out, in_flight) = (self.client.clone(), req_id.to_owned(), out.clone(), self.in_flight.clone());
-        tokio::spawn(async move { forward(client, request.map(|()| body()), req_id, generation, out, in_flight).await }).abort_handle()
+    fn send(&self, request: hyper::Request<()>, upload: impl FnOnce() -> Upload + Send + 'static, req_id: &str, generation: u64, out: &mpsc::Sender<HubFrame>) -> tokio::task::AbortHandle {
+        let (dialler, req_id, out, in_flight) = (self.dialler.clone(), req_id.to_owned(), out.clone(), self.in_flight.clone());
+        tokio::spawn(async move { forward(dialler, request, upload(), req_id, generation, out, in_flight).await }).abort_handle()
     }
 
     fn is_in_flight(&self, req_id: &str) -> bool {
@@ -671,13 +755,13 @@ impl GatewayTunnelForwarder {
     /// coming ([`watch_held`]) either ended the request before or finds it
     /// held no more.
     fn dial(&self, request: &mut InFlight, is_whole: bool, req_id: &str, out: &mpsc::Sender<HubFrame>) -> Result<(), String> {
-        let base = self.base_or_refusal()?;
+        let base = self.dialler.base.or_refusal()?;
         let Body::Held(held) = std::mem::replace(&mut request.body, Body::Sent) else { return Ok(()) };
         let Held { request: mut head, path_and_query, pieces, .. } = *held;
         *head.uri_mut() = format!("{base}{path_and_query}").parse().map_err(|err| format!("the request could not be made: {err}"))?;
         request.abort.abort();
         request.abort = if is_whole {
-            self.send(head, move || sized(whole(pieces)), req_id, request.generation, out)
+            self.send(head, move || Upload::Whole(whole(pieces)), req_id, request.generation, out)
         } else {
             // Room for all that is held, besides a whole capped body.
             let (tx, rx) = mpsc::channel(BODY_QUEUE + pieces.len());
@@ -687,7 +771,7 @@ impl GatewayTunnelForwarder {
             }
             request.body = Body::Streaming(tx);
             let (idle, id) = (self.body_idle, req_id.to_owned());
-            self.send(head, move || chunked_body(rx, idle, id), req_id, request.generation, out)
+            self.send(head, move || Upload::Pieces(chunked_body(rx, idle, id)), req_id, request.generation, out)
         };
         Ok(())
     }
@@ -772,8 +856,8 @@ fn chunked_body(rx: mpsc::Receiver<Piece>, idle: Duration, req_id: String) -> Re
 }
 
 /// One request to the gateway, and its answer back as frames.
-async fn forward(client: Client<HttpConnector, ReqBody>, request: hyper::Request<ReqBody>, req_id: String, generation: u64, out: mpsc::Sender<HubFrame>, in_flight: InFlightMap) {
-    let end = run(client, request, &req_id, &out).await;
+async fn forward(dialler: Dialler, request: hyper::Request<()>, upload: Upload, req_id: String, generation: u64, out: mpsc::Sender<HubFrame>, in_flight: InFlightMap) {
+    let end = run(&dialler, request, upload, &req_id, &out).await;
     // Out of the map first: a cancel that comes after the end finds nothing.
     {
         let mut in_flight = in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -786,8 +870,8 @@ async fn forward(client: Client<HttpConnector, ReqBody>, request: hyper::Request
     let _ = out.send(ended(req_id, end.err())).await;
 }
 
-async fn run(client: Client<HttpConnector, ReqBody>, request: hyper::Request<ReqBody>, req_id: &str, out: &mpsc::Sender<HubFrame>) -> Result<(), String> {
-    let response = client.request(request).await.map_err(|err| format!("the gateway did not answer: {}", chain(&err)))?;
+async fn run(dialler: &Dialler, request: hyper::Request<()>, upload: Upload, req_id: &str, out: &mpsc::Sender<HubFrame>) -> Result<(), String> {
+    let response = dialler.answer(request, upload, req_id).await?;
     let headers: Vec<(String, String)> =
         response.headers().iter().filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str().to_owned(), value.to_owned()))).collect();
     let head = GatewayHttpHead { req_id: req_id.to_owned(), status: response.status().as_u16(), headers: strip_hop_by_hop(&headers) };
@@ -1860,5 +1944,152 @@ mod tests {
         // Read again, it is told of the next at once.
         assert!(forwarder.handle_inline(req("bad-after", "POST", "//evil.example/x", b"{}"), &out).is_none());
         assert!(ended_with_error(&mut rx, "bad-after").await.contains("refused"));
+    }
+
+    /// A body larger than a socket holds unread at either end.
+    const LARGE: usize = 3 * 1024 * 1024;
+
+    /// `body` sent in pieces under `id`, and its end.
+    async fn send_in_pieces(forwarder: &GatewayTunnelForwarder, id: &str, body: &[u8], out: &mpsc::Sender<HubFrame>) {
+        forwarder.handle(chunked(id), out).await;
+        for part in body.chunks(REQ_CHUNK) {
+            forwarder.handle(piece(id, b64_encode(part)), out).await;
+        }
+        forwarder.handle(end(id), out).await;
+    }
+
+    /// The hub's own gateway refuses a large request before it reads its
+    /// body: the sandbox is told its status and its words, never that the
+    /// connection broke, whether the body went whole or as it came.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_large_request_the_gateway_refuses_unread_is_told_its_refusal() {
+        let any: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let hub = pill_gateway::memory::MemoryHub::default();
+        hub.secrets.put("live", "live-token-for-tests");
+        let config = pill_gateway::Config { listen: vec![any], live: Some(any), live_token: "live".into(), workers: 1, ..Default::default() };
+        let gateway = pill_gateway::Gateway::start(config, hub.hub()).unwrap();
+        let base = format!("http://{}", gateway.addrs()[0]);
+        let body = vec![b'x'; LARGE];
+        let (out, mut rx) = mpsc::channel(16);
+        for (way, held) in [("whole", DEFER_START_MAX), ("streamed", 1024 * 1024)] {
+            let forwarder = GatewayTunnelForwarder::new(&base).unwrap().with_defer_start_max(held);
+            for n in 0..10 {
+                let id = format!("{way}{n}");
+                send_in_pieces(&forwarder, &id, &body, &out).await;
+                let HubFrame::GatewayHttpHead(head) = next(&mut rx).await else { panic!("{id}: no head") };
+                assert_eq!(head.status, 401, "{id}");
+                let HubFrame::GatewayHttpChunk(said) = next(&mut rx).await else { panic!("{id}: no body") };
+                let said = String::from_utf8(b64_decode(&said.data_b64).unwrap()).unwrap();
+                assert!(said.contains("unknown_token"), "{id}: {said}");
+                assert_eq!(next(&mut rx).await, ended(id, None));
+            }
+        }
+        tokio::task::spawn_blocking(move || gateway.stop()).await.unwrap();
+    }
+
+    /// A stand-in gateway that drops its first `drops` connections `after`
+    /// the first bytes of each, the rest unread, and answers `ok` to those
+    /// after: how many it was dialled on, and what it was sent whole.
+    async fn dropping_gateway(drops: usize, after: Duration) -> (String, Arc<AtomicUsize>, mpsc::Receiver<Seen>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (dialled, (tx, rx)) = (Arc::new(AtomicUsize::new(0)), mpsc::channel(16));
+        let count = dialled.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let number = count.fetch_add(1, Ordering::SeqCst);
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    if number < drops {
+                        let _ = stream.read(&mut [0u8; 64]).await;
+                        tokio::time::sleep(after).await;
+                        return;
+                    }
+                    let mut reader = BufReader::new(stream);
+                    let seen = read_request(&mut reader).await;
+                    let _ = tx.send(seen).await;
+                    let _ = reader.into_inner().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
+                });
+            }
+        });
+        (base, dialled, rx)
+    }
+
+    /// A whole body whose connection the gateway drops before it answers is
+    /// sent once more, the same, and answered: an inline one and a held one.
+    #[tokio::test]
+    async fn a_whole_body_the_gateway_dropped_is_sent_once_more() {
+        for inline in [true, false] {
+            let (base, dialled, mut seen) = dropping_gateway(1, Duration::ZERO).await;
+            let forwarder = GatewayTunnelForwarder::new(&base).unwrap();
+            let (out, mut rx) = mpsc::channel(16);
+            let body: Vec<u8> = (0..if inline { 1000 } else { LARGE }).map(|i| (i % 251) as u8).collect();
+            if inline {
+                forwarder.handle(req("again", "POST", "/v1/messages?beta=true", &body), &out).await;
+            } else {
+                send_in_pieces(&forwarder, "again", &body, &out).await;
+            }
+            answered_ok(&mut rx, "again").await;
+            let seen = seen.recv().await.unwrap();
+            assert!(seen.body == body, "the same body");
+            assert_eq!(seen.line, if inline { "POST /v1/messages?beta=true HTTP/1.1" } else { "POST /v1/messages HTTP/1.1" });
+            assert_eq!(header(&seen, "authorization"), Some("Bearer turn-scoped-token"));
+            assert_eq!(dialled.load(Ordering::SeqCst), 2);
+            assert_eq!((forwarder.in_flight(), forwarder.buffered_bytes()), (0, 0));
+        }
+    }
+
+    /// Never sent a third time; nor again at all once some while passed, nor
+    /// a body whose pieces went as they came.
+    #[tokio::test]
+    async fn a_dropped_request_is_sent_again_only_once_soon_and_whole() {
+        for (way, after, held, dials) in [("always", 0, DEFER_START_MAX, 2), ("late", 300, DEFER_START_MAX, 1), ("streamed", 0, REQ_CHUNK, 1)] {
+            let (base, dialled, _seen) = dropping_gateway(usize::MAX, Duration::from_millis(after)).await;
+            let mut forwarder = GatewayTunnelForwarder::new(&base).unwrap().with_defer_start_max(held);
+            if way == "late" {
+                forwarder.dialler.resend_within = Duration::from_millis(100);
+            }
+            let (out, mut rx) = mpsc::channel(16);
+            send_in_pieces(&forwarder, way, &vec![7; LARGE], &out).await;
+            let error = ended_with_error(&mut rx, way).await;
+            assert!(error.contains("did not answer"), "{way}: {error}");
+            a_while().await;
+            assert_eq!(dialled.load(Ordering::SeqCst), dials, "{way}");
+            assert_eq!((forwarder.in_flight(), forwarder.buffered_bytes()), (0, 0), "{way}");
+        }
+    }
+
+    /// A request dropped as the gateway goes away is not sent to where it was.
+    #[tokio::test]
+    async fn a_dropped_request_is_not_sent_again_once_the_gateway_cannot_be_reached() {
+        let (base, dialled, _seen) = dropping_gateway(usize::MAX, Duration::from_millis(200)).await;
+        let tunnel = Arc::new(RwLock::new(Ok(base)));
+        let forwarder = GatewayTunnelForwarder::from_live(tunnel.clone());
+        let (out, mut rx) = mpsc::channel(16);
+        forwarder.handle(req("lost", "POST", "/v1/messages", b"{}"), &out).await;
+        *tunnel.write().unwrap() = Err("its port was taken".into());
+        let error = ended_with_error(&mut rx, "lost").await;
+        assert!(error.contains("its port was taken"), "{error}");
+        assert_eq!(dialled.load(Ordering::SeqCst), 1);
+    }
+
+    /// No connection is kept for the next request, which the gateway may be
+    /// closing as it is written to.
+    #[tokio::test]
+    async fn each_request_has_a_connection_of_its_own() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let forwarder = GatewayTunnelForwarder::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (out, mut rx) = mpsc::channel(16);
+        for id in ["one", "two"] {
+            forwarder.handle(req(id, "POST", "/v1/messages", b"{}"), &out).await;
+            let (stream, _) = tokio::time::timeout(SOON, listener.accept()).await.expect("dialled afresh").unwrap();
+            let mut reader = BufReader::new(stream);
+            read_request(&mut reader).await;
+            // Kept open by the gateway: it is the hub that lets it go.
+            reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap();
+            answered_ok(&mut rx, id).await;
+            assert_eq!(tokio::time::timeout(SOON, reader.read(&mut [0u8; 8])).await.expect("let go").unwrap(), 0);
+        }
     }
 }

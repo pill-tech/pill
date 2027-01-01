@@ -8,6 +8,7 @@
 //        [--repo DIR] [--remote origin] [--main main] [--holder thr_...]
 //        [--verify] [--no-verify] [--verify-cmd 'sh ...'] [--reverify-on-move]
 //        [--verify-mode local|boat-warm] [--sandbox-size xlarge] [--sandbox-ttl 28800] [--state-dir DIR] [--sandbox-root DIR]
+//        [--push-mode auto|hub|git]
 //        [--preflight-lookahead N | --no-preflight] [--adopt-leaf-from-c | --no-adopt-leaf-from-c]
 //        [--transport auto|cli|mcp] [--board-snapshot FILE] [--interval 60] [--log-dir DIR] [--json]
 //   node pill/scripts/pill-merge-train.mjs --self-test     (runs the offline suite)
@@ -18,8 +19,11 @@
 //      by `priority` (or `prio`) p0 > p1 > p2 > unlabelled > p3, then by seq
 //      (FIFO); take --max-batch (A 8, B 5, C 8, C-leaf 8). A root with a hold label
 //      (`hold`, `release_hold`, `release_gate`, `merge_after`), or with
-//      `stacks_on=<seq>` whose root is neither merged nor earlier in the
-//      batch, waits. A dry run also lists ready roots with no `lane` label.
+//      `stacks_on=<seq>` (or its alias `depends_on=<seq>`, which a live run
+//      writes again as `stacks_on`) whose root is neither merged nor earlier
+//      in the batch, waits. So does one whose `repo` label names another
+//      repository than the checkout's remote (otherRepo): it is never looked
+//      for here and takes no slot. A dry run also lists ready roots with no `lane` label.
 //      Lanes C and C-leaf size the batch by what it touches (selectDynamicBatch):
 //      up to 8 disjoint branches, at most 5 once two of them touch the hot
 //      `pill/crates/hub/src/` or a `Cargo.lock`, so a bisect stays small.
@@ -49,7 +53,11 @@
 //      `batch_holder`). A root someone else claimed first is skipped.
 //   4. Find each branch: the reviewed `commit` label wins (the exact commit
 //      Review 1 approved), then `origin/<branch>`, `origin/wip/<branch>`, then
-//      a local `refs/heads/<branch>`. Stack them on `origin/main` with git
+//      a local `refs/heads/<branch>`. A root published on the hub alone
+//      (`handoff=gho_...` or `pushed=no`: GitHub Ruleset 30433716 refuses
+//      every branch but main) is fetched with the hub's `branch_fetch`, and
+//      must be at exactly the reviewed `commit`; a hub that cannot be
+//      reached puts it back to ready, never ejects it. Stack them on `origin/main` with git
 //      plumbing only (`merge-tree --write-tree` + `commit-tree`, one
 //      `Merge branch '<branch>' (#<seq>)` commit each, as main reads today, or
 //      one single-parent commit for a root labelled `merge_strategy=squash`).
@@ -61,6 +69,8 @@
 //      trailer, or an AI author or committer, on any commit it would bring
 //      (`<tip>..<sha>`), squashed or merged alike, as wip-push.sh refuses one
 //      (wip-common.sh's patterns, CONTRIBUTING.md, `no_ai_attribution`).
+//      And one that shares no commit with main (kind `unrelated-history`),
+//      which git refuses to merge: its author replays it onto main.
 //      A conflict only in the generated integration files (`roster.gen.ts`,
 //      `icons.gen.ts`, either or both) is not one: they are written again
 //      from the plugins.
@@ -95,6 +105,12 @@
 //      carries AI attribution (the train's own commits and identity too: a
 //      hit stops the batch as `ai-attribution`, every root not ejected back
 //      to ready), push `<tip>:main` without force, and let `main-push` go.
+//      --push-mode hub publishes the stack (`branch_publish`) and has the hub
+//      push it with its own key (`branch_push`, a fast-forward alone; the
+//      holder must be an uncapped Hive); git is a plain `git push`. auto (the
+//      default) is hub over the thread's tool server, which alone has those
+//      tools (a cloud sandbox holds no GitHub key), and git over `pill-hub`
+//      or to a --remote other than origin, the only one the hub pushes to.
 //      If main's move plans checks this batch also runs (always with
 //      `--reverify-on-move`, never with `--no-reverify-on-move`; default
 //      auto), main-push is let go, the batch verified again, and main-push
@@ -187,6 +203,9 @@ export const SANDBOX_TTL_MAX = 28_800;
 export const SANDBOX_TTL_REFRESH_S = 1_800;
 /** The fixed checkout path in a warm sandbox (sccache keys on it) and the sccache directory beside it. */
 export const WARM_ROOT = "/workspace";
+/** A warm sandbox's free disk, in GiB, under which a check first drops target/'s incremental folders, then all of target/. */
+export const WARM_DISK_LOW_GIB = 25;
+export const WARM_DISK_LEAST_GIB = 10;
 /** A hold the merge queue put on an item: let go of when its root is ejected. */
 export const MERGE_HOLD_PREFIX = "merge-queue:";
 export const ROSTER_PATH = "pill/client/app/src/settings/integrations/roster.gen.ts";
@@ -267,16 +286,30 @@ export const BRAND_ICONS_OUTSIDE = "assets/brand/icon-system/inventory/outside-s
 /** What finds a drawing in code (drawingsIn): this train and its tests import it. */
 export const BRAND_DRAWINGS = "assets/brand/icon-system/tools/drawings.mjs";
 /**
- * Every file outside pill/scripts that the scripts' node tests load, themselves or through the scripts they import: a
- * change to one runs those tests too (planVerification). Their own test follows the imports and holds this list to them.
+ * Every file outside pill/scripts that the scripts' node tests load, themselves or through the scripts they import, or
+ * run as a program (green-main-watch.test.mjs runs run-tests.mjs, which loads test-shard.mjs): a change to one runs those
+ * tests too (planVerification). Their own test follows the imports, from the programs it names too, and holds this list
+ * to them.
  */
 export const SCRIPT_TESTS_IMPORT = Object.freeze([
   BRAND_DRAWINGS,
   "pill/client/app/tools/list-unit-tests.mjs",
   "pill/client/app/tools/run-directly.mjs",
+  "pill/client/app/tools/run-tests.mjs",
+  "pill/client/app/tools/test-shard.mjs",
   "pill/mobile/scripts/kotlin-source.mjs",
   "pill/mobile/scripts/swift-source.mjs",
 ]);
+/**
+ * The test that holds HANDOFF_GONE and PUSH_NOT_ALLOWED to the words the hub refuses with, the name pattern that runs
+ * it alone, and the sources it reads them in: a change to one runs it (planVerification), so a reworded refusal is
+ * stopped before main has it, not taken for one that may pass. The test holds this list to what it reads.
+ */
+export const HUB_WORDS_GUARD = Object.freeze({
+  test: "pill/scripts/tests/pill-merge-train.test.mjs",
+  pattern: "which refusals are for good",
+  files: Object.freeze(["pill/crates/git-handoff/src/lib.rs", "pill/crates/hub/src/git_handoff.rs", "pill/crates/proto/src/wire.rs"]),
+});
 /**
  * The Windows desktop installer's test (offline, with stand-ins for Tauri), and what it reads that is no script of its
  * own name: the installer's hooks and configurations, the offer of source, and the scripts the build runs.
@@ -311,6 +344,7 @@ const USAGE = `usage: node pill/scripts/pill-merge-train.mjs --lane A|B|C|C-leaf
        [--repo DIR] [--remote origin] [--main main] [--holder ID] [--verify] [--no-verify]
        [--verify-cmd CMD] [--reverify-on-move | --no-reverify-on-move] [--reclaim-own] [--break-stale-lock MIN]
        [--verify-mode local|boat-warm] [--sandbox-size SIZE] [--sandbox-ttl SECS] [--state-dir DIR] [--sandbox-root DIR]
+       [--push-mode auto|hub|git]
        [--preflight-lookahead N | --no-preflight] [--adopt-leaf-from-c | --no-adopt-leaf-from-c]
        [--git-timeout SECS] [--transport auto|cli|mcp] [--board-snapshot FILE] [--interval SECS] [--log-dir DIR] [--json]
 A live run needs a stable holder: --holder, PILL_MERGE_TRAIN_HOLDER or PILL_THREAD.
@@ -355,6 +389,7 @@ export function parseArgs(argv) {
     gitTimeoutMs: 120_000,
     boardSnapshot: null,
     transport: "auto", // "auto" | "cli" | "mcp": see pickTransport
+    pushMode: "auto", // "auto" | "hub" | "git": see pushesThroughHub
     interval: 60,
     logDir: null,
     json: false,
@@ -388,6 +423,7 @@ export function parseArgs(argv) {
     "--verify-cmd": (v) => (opts.verifyCmd = v),
     "--board-snapshot": (v) => (opts.boardSnapshot = v),
     "--transport": (v) => (opts.transport = String(v).toLowerCase()),
+    "--push-mode": (v) => (opts.pushMode = String(v).toLowerCase()),
     "--interval": (v) => (opts.interval = int(v, "--interval")),
     "--log-dir": (v) => (opts.logDir = v),
     "--push-retries": (v) => (opts.pushRetries = int(v, "--push-retries")),
@@ -451,6 +487,8 @@ export function parseArgs(argv) {
   if (opts.maxBatch < 1) throw new UsageError("--max-batch must be at least 1");
   if (!["local", "boat-warm"].includes(opts.verifyMode)) throw new UsageError("--verify-mode must be local or boat-warm");
   if (!TRANSPORTS.includes(opts.transport)) throw new UsageError("--transport must be auto, cli or mcp");
+  if (!PUSH_MODES.includes(opts.pushMode)) throw new UsageError("--push-mode must be auto, hub or git");
+  if (opts.pushMode === "hub" && opts.remote !== "origin") throw new UsageError(HUB_PUSHES_ORIGIN);
   opts.sandboxTtl = clampTtl(opts.sandboxTtl);
   if (opts.preflightLookahead === null) opts.preflightLookahead = DYNAMIC_LANES.includes(opts.lane) ? DEFAULT_PREFLIGHT_LOOKAHEAD : 0;
   if (opts.preflightLookahead < 0) throw new UsageError("--preflight-lookahead is 0 or more");
@@ -512,6 +550,29 @@ export function sortCandidates(posts, lane) {
   return out.sort((a, b) => priorityRank(a.labels) - priorityRank(b.labels) || a.seq - b.seq);
 }
 
+/** `owner/name`, lowercased, or null for anything else. */
+function repoName(value) {
+  const name = String(value ?? "").trim().toLowerCase();
+  return /^[\w.-]+(\/[\w.-]+)+$/.test(name) ? name : null;
+}
+
+/** The repository a remote's URL names (`https://host/owner/name.git`, `git@host:owner/name`), as repoName; null for a path. */
+export function repoOfUrl(url) {
+  const m = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|[^/:]+:(?!\/))(.+?)(?:\.git)?\/*$/i.exec(String(url ?? "").trim());
+  return m ? repoName(m[1]) : null;
+}
+
+/**
+ * The repository `labels.repo` names when it is not `repo` (the checkout's,
+ * repoOfUrl), or null: one of them names none, or they agree. Such a root is
+ * left ready, not ejected: a train run in its own repository takes it, and a
+ * train run in the wrong checkout ejects nobody.
+ */
+export function otherRepo(labels, repo) {
+  const named = repoName(labels?.repo);
+  return repo && named && named !== repo ? named : null;
+}
+
 /** `priority` (or the older `prio`) p0..p2 first, unlabelled next, p3 and below last. */
 export function priorityRank(labels) {
   const p = String(labels.priority || labels.prio || "").toLowerCase();
@@ -541,8 +602,12 @@ export function selectBatch(ready, maxBatch, board) {
       deferred.push({ seq: cand.seq, branch: cand.labels.branch || null, reason: `held by ${hold}=${cand.labels[hold]}` });
       continue;
     }
-    const on = Number.parseInt(String(cand.labels.stacks_on || "").replace(/^#/, ""), 10);
-    if (Number.isFinite(on) && !batch.some((b) => b.seq === on)) {
+    if (unreadableDependsOn(cand.labels)) {
+      deferred.push({ seq: cand.seq, branch: cand.labels.branch || null, reason: `depends_on=${cand.labels.depends_on} is no #seq: set stacks_on=<seq>` });
+      continue;
+    }
+    const on = stacksOn(cand.labels);
+    if (on !== null && !batch.some((b) => b.seq === on)) {
       let status = null;
       try {
         status = board.readMessage(on)?.labels?.status ?? null;
@@ -640,9 +705,10 @@ function generatedOnlyConflict(git, mt) {
  */
 export function preflightCandidates({ git, board, base, candidates, resolved = new Map(), opts = {}, log = () => {}, resolve: resolveFn = null }) {
   const out = { ejected: [], checked: 0 };
-  const find = resolveFn || ((cand) => resolveCandidate(git, cand, { remote: opts.remote || "origin", fetch: true, timeoutMs: opts.gitTimeoutMs ?? 120_000, lane: opts.lane }));
+  const find = resolveFn || ((cand) => resolveCandidate(git, cand, { remote: opts.remote || "origin", fetch: true, timeoutMs: opts.gitTimeoutMs ?? 120_000, lane: opts.lane, hub: board }));
   for (const cand of candidates) {
     if (HOLD_LABELS.some((k) => cand.labels[k])) continue;
+    if (unreadableDependsOn(cand.labels)) continue;
     // Stacked on a root not merged yet: it carries that root's commits, and its batch defers it (not at fault).
     const on = stacksOn(cand.labels);
     if (on !== null) {
@@ -654,21 +720,29 @@ export function preflightCandidates({ git, board, base, candidates, resolved = n
     }
     let sha = resolved.get(cand.seq);
     if (!sha) {
-      const r = find(cand);
+      let r;
+      try {
+        r = find(cand);
+      } catch (err) {
+        log(`preflight #${cand.seq}: ${err.message}`);
+        continue;
+      }
       if (!r?.ok) continue;
       sha = r.sha;
       resolved.set(cand.seq, sha);
     }
-    if (isAncestor(git, sha, base)) continue;
     let mt;
+    let fine;
     try {
+      if (isAncestor(git, sha, base)) continue;
       mt = mergeTree(git, base, sha);
+      fine = mt.clean || generatedOnlyConflict(git, mt);
     } catch (err) {
       log(`preflight #${cand.seq}: ${err.message}`);
       continue;
     }
     out.checked++;
-    if (mt.clean || generatedOnlyConflict(git, mt)) continue;
+    if (fine) continue;
     const entry = { seq: cand.seq, branch: cand.labels.branch || null, item: cand.labels.item || null, kind: "conflict", reason: `conflicts with ${base.slice(0, 10)} (main), found by the lookahead pre-flight`, files: mt.conflicts, log: null };
     log(`preflight #${cand.seq} ${entry.branch}: conflicts with main [${mt.conflicts.join(", ")}]${opts.dryRun ? " (dry run: left as is)" : "; ejected"}`);
     if (!opts.dryRun) {
@@ -710,25 +784,26 @@ export const LEAF_CACHE_MAX = 500;
  * Lane C roots lane C-leaf may take: each ready lane C root (best first, at
  * most `scan`) whose own changes since main are all leaf (isLeafCandidate).
  * Each is resolved as a batch would (`resolve`, default resolveCandidate with
- * a fetch); `cache` (key seq:commit:base) keeps the answer between polls.
+ * a fetch); `cache` (key seq:commit:base) keeps the answer between polls. One
+ * for another repository than `repo` (otherRepo) is left to lane C.
  * Returns the adopted posts, each with `adopted: true` and `sha`.
  */
-export function adoptLeafCandidates({ git, posts, base, cache = new Map(), scan = 24, resolve: resolveFn = null, remote = "origin", timeoutMs = 120_000, lane = "C-leaf", log = () => {} }) {
-  const find = resolveFn || ((cand) => resolveCandidate(git, cand, { remote, fetch: true, timeoutMs, lane }));
+export function adoptLeafCandidates({ git, posts, base, cache = new Map(), scan = 24, resolve: resolveFn = null, remote = "origin", timeoutMs = 120_000, lane = "C-leaf", hub = null, repo = null, log = () => {} }) {
+  const find = resolveFn || ((cand) => resolveCandidate(git, cand, { remote, fetch: true, timeoutMs, lane, hub }));
   // Bounded: answers are for one main; a new main (or more than LEAF_CACHE_MAX of them) starts it again.
   if (cache.get(LEAF_CACHE_BASE) !== base || cache.size > LEAF_CACHE_MAX) {
     cache.clear();
     cache.set(LEAF_CACHE_BASE, base);
   }
   const out = [];
-  for (const cand of sortCandidates(posts, "C").slice(0, scan)) {
+  for (const cand of sortCandidates(posts, "C").filter((c) => !otherRepo(c.labels, repo)).slice(0, scan)) {
     const key = `${cand.seq}:${cand.labels.commit || cand.labels.branch || ""}:${base}`;
     let hit = cache.get(key);
     if (!hit) {
       const r = find(cand);
       hit = r?.ok ? { sha: r.sha, leaf: isLeafCandidate(branchFiles(git, base, r.sha)) } : { sha: null, leaf: false };
-      // A branch (no reviewed commit) may move: only a reviewed commit's answer is kept.
-      if (cand.labels.commit) cache.set(key, hit);
+      // A branch (no reviewed commit) may move, and a hub that did not answer may yet: only a reviewed commit's answer is kept.
+      if (cand.labels.commit && !r?.retry) cache.set(key, hit);
       git.try(["update-ref", "-d", candidateRef(lane, cand.seq)]);
     }
     if (hit.leaf) {
@@ -834,9 +909,20 @@ export function makeGit(repo, env = {}) {
 // ---------------------------------------------------------------------------
 // Git plumbing
 
+/**
+ * `git.try` for a question whose "no" is an exit code: git's answer, whatever
+ * its code. Throws when git never answered (it did not start, timed out or was
+ * killed): `run` gives a failed start code 1 too, which would read as "no".
+ */
+export function askGit(git, args, opts) {
+  const res = git.try(args, opts);
+  if (res.error || res.signal) throw new Error(`git ${args.join(" ")} failed: ${(res.stderr || String(res.error || `killed by ${res.signal}`)).trim()}`);
+  return res;
+}
+
 /** `git merge-tree --write-tree` of two commits: the tree, and the conflicted paths when it is not clean. */
 export function mergeTree(git, ours, theirs) {
-  const res = git.try(["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]);
+  const res = askGit(git, ["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]);
   if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-tree ${ours} ${theirs} failed: ${res.stderr.trim()}`);
   const lines = res.stdout.split("\n");
   const tree = lines[0].trim();
@@ -851,18 +937,113 @@ export function mergeTree(git, ours, theirs) {
   return { clean: res.code === 0, tree, conflicts };
 }
 
+/** The commit `ref` names, or null when there is none here. Throws when git never answered (askGit): that says nothing about `ref`. */
 export function revParse(git, ref) {
-  const res = git.try(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  const res = askGit(git, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   return res.code === 0 ? res.stdout.trim() : null;
 }
 
+/** Whether `a` is in `b`'s history. Throws when git never answered (askGit). */
 export function isAncestor(git, a, b) {
-  return git.try(["merge-base", "--is-ancestor", a, b]).code === 0;
+  return askGit(git, ["merge-base", "--is-ancestor", a, b]).code === 0;
+}
+
+/**
+ * Whether two commits share one in their histories: git refuses to merge two
+ * that do not. Throws when git fails, and on a shallow checkout that shows
+ * none (what they share may be below the cut: never blamed on the branch).
+ */
+export function sharesHistory(git, a, b) {
+  const res = askGit(git, ["merge-base", a, b]);
+  if (res.code === 0) return true;
+  if (res.code !== 1) throw new Error(`git merge-base ${a} ${b} failed: ${res.stderr.trim()}`);
+  if (git(["rev-parse", "--is-shallow-repository"]).trim() === "true") throw new Error(`${a} and ${b} share no commit in this shallow checkout: fetch its full history (git fetch --unshallow)`);
+  return false;
 }
 
 export function changedFiles(git, from, to) {
   if (from === to) return [];
   return git(["diff", "--name-only", "--no-renames", from, to]).split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+/** Derives that read doc comments: a changed one changes what is compiled (a JSON Schema's or a CLI's help text). */
+const DOC_READING_DERIVE = /\bderive\s*\([^)]*\b(?:JsonSchema|ToSchema|Parser|Args|Subcommand|ValueEnum)\b/;
+
+/**
+ * Rust source without its comments, each run of white space one space: equal
+ * for two versions of a file exactly when only comments or layout differ.
+ * Strings (raw ones too) and char literals are kept as they are, so a `//`
+ * inside one is never taken for a comment.
+ */
+export function rustWithoutComments(text) {
+  let out = "";
+  let i = 0;
+  // Whether `out` ends in white space, kept here: asking the growing string itself copies all of it, each time.
+  let spaced = true;
+  const gap = () => {
+    if (!spaced) out += " ";
+    spaced = true;
+  };
+  while (i < text.length) {
+    const two = text.slice(i, i + 2);
+    if (two === "//") {
+      const end = text.indexOf("\n", i);
+      i = end < 0 ? text.length : end;
+      gap();
+    } else if (two === "/*") {
+      let depth = 1;
+      for (i += 2; i < text.length && depth > 0; ) {
+        const at = text.slice(i, i + 2);
+        if (at === "/*") depth++;
+        else if (at === "*/") depth--;
+        i += at === "/*" || at === "*/" ? 2 : 1;
+      }
+      gap();
+    } else if (/\s/.test(text[i])) {
+      i++;
+      gap();
+    } else {
+      // A word whole, so the `r` of a raw string is told from the end of a name; then what literal it opens, if any.
+      const word = /^(?:[A-Za-z_]\w*|\d\w*)/.exec(text.slice(i, i + 256))?.[0] ?? "";
+      const at = i + word.length;
+      let end = word ? at : i + 1;
+      const hashes = /^(?:b|c)?r$/.test(word) ? /^(#*)"/.exec(text.slice(at, at + 256)) : null;
+      if (hashes) {
+        const close = text.indexOf(`"${hashes[1]}`, at + hashes[0].length);
+        end = close < 0 ? text.length : close + 1 + hashes[1].length;
+      } else if (text[at] === '"' && (word === "" || word === "b" || word === "c")) {
+        for (end = at + 1; end < text.length && text[end] !== '"'; end++) if (text[end] === "\\") end++;
+        end++;
+      } else if (text[at] === "'" && (word === "" || word === "b")) {
+        // A char literal (`'x'`, `'\n'`, `'"'`), not a lifetime (`'a`).
+        const char = /^'(?:\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|[^])|[^\\'])'/u.exec(text.slice(at, at + 16));
+        end = at + (char ? char[0].length : 1);
+      }
+      out += text.slice(i, end);
+      spaced = false;
+      i = end;
+    }
+  }
+  return out.trim();
+}
+
+/**
+ * The `.rs` files of `files` whose only changes from `from` to `to` are
+ * comments (`///`, `//!`, `//`, blocks) or layout, none of them read by a
+ * derive. Added and deleted files never are.
+ */
+export function docOnlyRust(git, from, to, files) {
+  if (from === to) return [];
+  const show = (rev, file) => {
+    const res = git.try(["cat-file", "blob", `${rev}:${file}`]);
+    return res.code === 0 ? res.stdout : null;
+  };
+  return files.filter((file) => {
+    if (!file.endsWith(".rs")) return false;
+    const was = show(from, file);
+    const is = was === null ? null : show(to, file);
+    return is !== null && !DOC_READING_DERIVE.test(is) && rustWithoutComments(was) === rustWithoutComments(is);
+  });
 }
 
 function identityEnv(git) {
@@ -911,7 +1092,11 @@ trailers="$(wip_ai_trailers "$2..$3")" || exit 3
 identities="$(wip_ai_identities "$2..$3")" || exit 3
 wip_rewrite_advice "$2" origin/main "$3" "$trailers" "$identities"`;
 
-/** How to rewrite the commits aiAttribution finds in `<base>..<head>`, by wip-common.sh's own wip_rewrite_advice: one numbered step a line. */
+/**
+ * How to rewrite the commits aiAttribution finds in `<base>..<head>`, by
+ * wip-common.sh's own wip_rewrite_advice: one numbered step a line. Of two
+ * that share no commit, whatever it finds: how to replay the branch onto main.
+ */
 export function aiRewriteAdvice(git, base, head) {
   const res = run("bash", ["-c", AI_REWRITE, "pill-merge-train", WIP_COMMON, base, head], { cwd: git.repo, env: git.env });
   if (res.code !== 0) throw new Error(`AI attribution advice for ${base}..${head} failed (${res.code}): ${(res.stderr || res.stdout || String(res.error || "")).trim()}`);
@@ -976,21 +1161,74 @@ function fetchBranch(git, remote, name, into, timeoutMs) {
   return res.code === 0 ? revParse(git, into) : null;
 }
 
-/**
- * Where a candidate's code is. The reviewed `commit` label is the authority:
- * a branch that moved past it is merged at the reviewed commit, and a
- * reviewed commit that cannot be found is never replaced by an unreviewed
- * head.
- */
 /** Where a root's branch is fetched to: per lane, so lanes running at once never delete each other's refs. */
 export function candidateRef(lane, seq) {
   return `refs/merge-train/${lane || "default"}/${seq}`;
 }
 
-export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 120_000, lane = null }) {
+/** Whether a root's code is published on the hub alone: a `handoff=gho_...`, or `pushed=no`. */
+export function isHubHandoff(labels) {
+  return /^gho_[0-9A-Za-z]+$/.test(labels?.handoff || "") || String(labels?.pushed || "").toLowerCase() === "no";
+}
+
+/** Where the hub lands a handoff before candidateRef has it (`branch_fetch` writes only under refs/pill/handoffs/ and refs/heads/). */
+function handoffRef(lane, seq) {
+  return `refs/pill/handoffs/merge-train/${lane || "default"}/${seq}`;
+}
+
+/**
+ * A hub-only root's commit, fetched with `hub.fetchHandoff` onto candidateRef:
+ * { ok: true, sha, from } or { ok: false, reason, mismatch?, retry? }.
+ * `mismatch`: the handoff is not at the reviewed `commit`. `retry`: the hub
+ * did not say it never will (HANDOFF_GONE), so the branch is not at fault.
+ */
+function fetchHandoff(git, cand, { hub, lane }) {
+  const { branch, commit, handoff } = cand.labels;
+  const id = /^gho_/.test(handoff || "") ? handoff : null;
+  const what = id ? `handoff ${id}` : `the hub's handoff of ${branch || commit}`;
+  if (typeof hub?.fetchHandoff !== "function") return { ok: false, retry: true, reason: `${what} can only be fetched through the hub, which this run does not reach` };
+  const ref = handoffRef(lane, cand.seq);
+  const got = hub.fetchHandoff({ handoff: id, branch: branch || null, commit: commit || null, folder: git.repo, ref });
+  try {
+    if (!got.ok) return { ok: false, retry: !got.gone, reason: `${what} was not fetched: ${got.error}` };
+    const landed = revParse(git, ref);
+    if (!landed || landed !== got.commit) return { ok: false, retry: true, reason: `${what} landed at ${landed || "nothing"}, not the ${got.commit} the hub said` };
+    if (commit && !landed.startsWith(String(commit).toLowerCase())) {
+      return { ok: false, mismatch: true, reason: `${what} is at ${landed.slice(0, 10)}, not the reviewed commit ${commit}` };
+    }
+    git(["update-ref", candidateRef(lane, cand.seq), landed]);
+    return { ok: true, sha: landed, from: what };
+  } finally {
+    git.try(["update-ref", "-d", ref]);
+  }
+}
+
+/**
+ * Where a candidate's code is. The reviewed `commit` label is the authority:
+ * a branch that moved past it is merged at the reviewed commit, and a
+ * reviewed commit that cannot be found is never replaced by an unreviewed
+ * head. A hub-only root (isHubHandoff) comes from `hub` (CliBoard's
+ * fetchHandoff) unless its reviewed commit is here already; that commit, when
+ * the hub does not give it, is looked for as any other. Returns { ok: true, sha, from, notes }
+ * or { ok: false, reason, retry? }; `retry` says the hub, not the branch, is
+ * why, so the root is put back to ready and never ejected.
+ */
+export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 120_000, lane = null, hub = null }) {
   const labels = cand.labels || {};
   const branch = labels.branch || "";
   const notes = [];
+  let unfetched = null;
+  if (fetch && isHubHandoff(labels)) {
+    const here = /^[0-9a-f]{40}$/.test(labels.commit || "") ? revParse(git, labels.commit) : null;
+    if (here) return { ok: true, sha: here, from: "commit label", notes };
+    const got = fetchHandoff(git, cand, { hub, lane });
+    if (got.ok) return { ok: true, sha: got.sha, from: got.from, notes };
+    if (got.mismatch) return { ok: false, reason: got.reason };
+    // With no reviewed commit to hold it to, another head of that name (an older local one) would merge in its place.
+    if (!labels.commit) return { ok: false, reason: got.reason, ...(got.retry ? { retry: true } : {}) };
+    unfetched = got;
+  }
+  const missing = (reason) => (unfetched ? { ok: false, reason: `${reason}; ${unfetched.reason}`, ...(unfetched.retry ? { retry: true } : {}) } : { ok: false, reason });
   let head = null;
   let from = null;
   if (branch) {
@@ -1018,7 +1256,7 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
   if (labels.commit) {
     const reviewed = revParse(git, labels.commit);
     if (!reviewed) {
-      return { ok: false, reason: `reviewed commit ${labels.commit} was not found${head ? ` (branch ${branch} is at ${head.slice(0, 10)})` : ""}` };
+      return missing(`reviewed commit ${labels.commit} was not found${head ? ` (branch ${branch} is at ${head.slice(0, 10)})` : ""}`);
     }
     if (head && head !== reviewed) {
       notes.push(
@@ -1029,13 +1267,14 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     }
     return { ok: true, sha: reviewed, from: from || "commit label", notes };
   }
-  if (!head) return { ok: false, reason: `branch ${branch} was found neither on ${remote} (as ${branch} or wip/${branch}) nor locally` };
+  if (!head) return missing(`branch ${branch} was found neither on ${remote} (as ${branch} or wip/${branch}) nor locally`);
   return { ok: true, sha: head, from, notes };
 }
 
 /**
  * Stacks candidates on `base`, one merge commit each. Clean ones go on; a
- * conflicting one is ejected. `resolved` maps seq -> sha.
+ * conflicting one, one with AI attribution or one that shares no commit with
+ * `base` is ejected. `resolved` maps seq -> sha.
  */
 export function stackBranches(git, base, cands, resolved, { lane } = {}) {
   let tip = base;
@@ -1056,6 +1295,20 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
     const branch = cand.labels.branch || sha.slice(0, 10);
     if (isAncestor(git, sha, tip)) {
       merged.push({ cand, sha, mergeCommit: tip, files: [], already: true });
+      continue;
+    }
+    // Before any merge-tree, which fails on one. Against `base`, which every tip is built on. Its AI attribution is
+    // not listed: on a history that is not main's, most of it may not be the author's (the hub says it alone too).
+    if (!sharesHistory(git, base, sha)) {
+      out.add(cand.seq);
+      ejected.push({
+        cand,
+        sha,
+        kind: "unrelated-history",
+        files: [],
+        rewrite: aiRewriteAdvice(git, base, sha),
+        reason: `shares no commit with ${base.slice(0, 10)} (main), so git cannot merge it`,
+      });
       continue;
     }
     const mt = mergeTree(git, tip, sha);
@@ -1114,8 +1367,9 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
   return { tip, merged, ejected, waiting, rosterConflict };
 }
 
+/** Whether `treeish` has `path`. Throws when git never answered (askGit). */
 export function hasPath(git, treeish, path) {
-  return git.try(["cat-file", "-e", `${treeish}:${path}`]).code === 0;
+  return askGit(git, ["cat-file", "-e", `${treeish}:${path}`]).code === 0;
 }
 
 /** `tree` with `path` as it is in `from` (or without it when `from` has none), via a private index. */
@@ -1254,8 +1508,9 @@ function markersMessage(paths) {
  *   clean          both already match the plugins at `tip`
  *   no-generator   `tip` has no roster generator
  *   drift          they do not match: `commit` is `tip` with them written again
- *   error          the generator failed or left a conflict marker, or a
- *                  checkout failed. One that fails once the drift is known
+ *   error          the generator failed or left a conflict marker, a
+ *                  checkout failed, or git did not say whether `tip` has the
+ *                  generator. One that fails once the drift is known
  *                  still gives it: `commit` and `generated` are the drift's,
  *                  `checks` is empty (never planned)
  * Always run, not only when base..tip touched the integrations (`touched`):
@@ -1271,20 +1526,19 @@ function markersMessage(paths) {
  * them.
  */
 export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
-  const mergeBase = git.try(["merge-base", base, tip]);
+  const mergeBase = askGit(git, ["merge-base", base, tip]);
   const from = mergeBase.code === 0 ? mergeBase.stdout.trim() : revParse(git, base) || base;
   const files = changedFiles(git, from, tip);
   const touched = touchesIntegrations(files) || files.some((f) => GENERATED_PATHS.includes(f));
   const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)) };
   // Read from the worktree, checked out anew: the generator leaves it unlike the commit it was run on.
   const checksAt = (commit) => planVerification(changedFiles(git, from, commit), treeFs(worktree.checkout(commit))).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
-  const hasGenerator = git.try(["cat-file", "-e", `${tip}:${ROSTER_GEN}`]).code === 0;
   let commit = tip;
   let generated = [];
   let checks = []; // those of base..`commit`; none known when its checkout fails: that is the error
   try {
     checks = checksAt(tip);
-    if (!hasGenerator) return { ...out, ok: true, status: "no-generator", commit, generated, checks };
+    if (!hasPath(git, tip, ROSTER_GEN)) return { ...out, ok: true, status: "no-generator", commit, generated, checks };
     commit = regenerateRoster(git, worktree, tip, log);
     if (commit === tip) return { ...out, ok: true, status: "clean", commit, generated, checks };
     checks = [];
@@ -1301,18 +1555,27 @@ export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
  * to the guard's commit, a fast-forward. HEAD moves with the checkout
  * (`merge --ff-only`, so a dirty file in the way stops it, nothing lost); a
  * branch not checked out moves by compare-and-set. Anything else (a remote
- * ref, a tag, a bare commit) is left for the caller: `{ moved: false }`.
+ * ref, a tag, a bare commit) is left for the caller: `{ moved: false }`, as
+ * is one git did not answer about (`why` says so).
  */
 export function advanceRef(git, ref, from, to) {
+  try {
+    return moveRef(git, ref, from, to);
+  } catch (err) {
+    return { moved: false, why: err.message };
+  }
+}
+
+function moveRef(git, ref, from, to) {
   if (ref === "HEAD") {
     if (revParse(git, "HEAD") !== from) return { moved: false, why: "HEAD is not the commit the guard checked" };
     const res = git.try(["merge", "--ff-only", "--quiet", to]);
     return res.code === 0 ? { moved: true, ref: "HEAD" } : { moved: false, why: (res.stderr || res.stdout).trim() };
   }
-  const full = git.try(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref]).stdout.trim();
+  const full = askGit(git, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref]).stdout.trim();
   if (!full.startsWith("refs/heads/")) return { moved: false, why: `${ref} is not a local branch` };
-  const current = git.try(["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
-  if (current === full) return advanceRef(git, "HEAD", from, to);
+  const current = askGit(git, ["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
+  if (current === full) return moveRef(git, "HEAD", from, to);
   // Checked out in another linked worktree: moving the ref under it would leave
   // that checkout's index and files at `from`, a silent staged revert of the
   // regenerated files there. Refuse; the caller names the fixed commit.
@@ -1322,9 +1585,9 @@ export function advanceRef(git, ref, from, to) {
   return res.code === 0 ? { moved: true, ref: full } : { moved: false, why: (res.stderr || res.stdout).trim() };
 }
 
-/** The path of the worktree with `full` (`refs/heads/...`) checked out, from `git worktree list --porcelain`; null if none. */
+/** The path of the worktree with `full` (`refs/heads/...`) checked out, from `git worktree list --porcelain`; null if none. Throws when git never answered (askGit). */
 export function worktreeHolding(git, full) {
-  const res = git.try(["worktree", "list", "--porcelain"]);
+  const res = askGit(git, ["worktree", "list", "--porcelain"]);
   if (res.code !== 0) return null;
   for (const block of res.stdout.split(/\n\s*\n/)) {
     const lines = block.split("\n");
@@ -1455,6 +1718,9 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  */
 export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\/web\/test\/vectors[^/]*\.json)$/, skip: "the real hub" });
 
+/** V8's heap for a client's tsc and vite build: its 2 GiB default runs out on pill/client/app (exit 134). A caller's own NODE_OPTIONS win. */
+export const CLIENT_HEAP = 'NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}"';
+
 /**
  * The checks a change to `files` needs, scoped to what it touched.
  * `fs` answers questions about the tree being verified:
@@ -1476,6 +1742,8 @@ export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\
  * A file outside pill/mobile that its static checks read (MOBILE_OUTSIDE_READS)
  * plans the checks that read it, not all of them; and a change to those checks
  * plans that table's drift guard (MOBILE_READS_GUARD).
+ * A change to where the hub words its refusals of a handoff or a push plans
+ * the test of how this train reads them (HUB_WORDS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
  * A client package's tests are those in `test/` and those kept in `src/` that
@@ -1522,6 +1790,10 @@ export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\
  * clippy (`--all-targets`) is unchanged, and any other change to it (its
  * `src/` above all, `tests/common/`, which every group builds, or a fixture)
  * runs the whole suite as on every lane.
+ *
+ * `plan.docOnly` (docOnlyRust): the changed `.rs` files whose change is
+ * comments alone. A crate touched by nothing else gets clippy (whose doc
+ * lints such a change can fail) and `cargo doc`, and none of its tests.
  */
 export function planVerification(files, fs, plan = {}) {
   const steps = [];
@@ -1544,7 +1816,7 @@ export function planVerification(files, fs, plan = {}) {
     // Sibling packages its build reaches into (tsconfig `paths`, `file:` deps) get their node_modules first.
     const prepPkgs = [...siblingPackages(pkg, fs), pkg];
     const js = { cwd: pkg, pkg, forceCi, prepPkgs, keys: [`js:${pkg}`] };
-    const build = scripts.build ? "npm run build" : scripts.typecheck ? "npm run typecheck" : null;
+    const build = scripts.build ? `${CLIENT_HEAP} npm run build` : scripts.typecheck ? `${CLIENT_HEAP} npm run typecheck` : null;
     if (build) add({ name: `${pkg}: build`, cmd: build, ...js });
     const sources = rels.filter((r) => /^src\/.+\.(ts|tsx|js|mjs|jsx)$/.test(r)).map((r) => r.replace(/\.(ts|tsx|js|mjs|jsx)$/, ""));
     // Each test's text is read once, for the wrappers and for what it names: over a commit a read is a git process.
@@ -1592,7 +1864,7 @@ export function planVerification(files, fs, plan = {}) {
     const forceCi = files.includes(`${pkg}/package.json`) || files.includes(`${pkg}/package-lock.json`);
     const js = { cwd: pkg, pkg, forceCi, prepPkgs: [...siblingPackages(pkg, fs), pkg], keys: [`js:${pkg}`] };
     // The TypeScript ones run as built (client/sync's, into dist/); client/app's compile what they load themselves.
-    if (tests.some((n) => n.endsWith(".ts"))) add({ name: `${pkg}: build`, cmd: "npm run build", ...js });
+    if (tests.some((n) => n.endsWith(".ts"))) add({ name: `${pkg}: build`, cmd: `${CLIENT_HEAP} npm run build`, ...js });
     const run = tests.map((n) => (n.endsWith(".ts") ? `dist/test/${n.slice(0, -3)}.js` : `test/${n}`));
     add({ name: `${pkg}: tests that read pill-link's vectors (${run.length})`, cmd: `node --test --test-concurrency=1 --test-timeout=180000 --test-skip-pattern=${sh(CLIENT_VECTORS.skip)} ${run.map(sh).join(" ")}`, ...js });
   }
@@ -1687,6 +1959,11 @@ export function planVerification(files, fs, plan = {}) {
     add({ name: "pill/scripts: mobile reads drift guard", cwd: ".", cmd: `node --test --test-name-pattern=${sh(MOBILE_READS_GUARD.pattern)} ${sh(MOBILE_READS_GUARD.test)}`, keys: ["scripts:mobile-reads"] });
   }
 
+  // The hub's words for a refusal, likewise: the branch that rewords one is the one it stops.
+  if (!steps.some((s) => s.keys.includes("scripts:node")) && fs.exists(HUB_WORDS_GUARD.test) && files.some((f) => HUB_WORDS_GUARD.files.includes(f))) {
+    add({ name: "pill/scripts: the hub's refusals as the merge train reads them", cwd: ".", cmd: `node --test --test-name-pattern=${sh(HUB_WORDS_GUARD.pattern)} ${sh(HUB_WORDS_GUARD.test)}`, keys: ["scripts:hub-words"] });
+  }
+
   // pill-deploy's own suite: the macOS signing/TCC guards (ad hoc refusal,
   // Developer ID pick, entitlements, post-swap WARN) and the hub/web deploy
   // on stand-in hosts. The train gates it before main moves; CI's e2e step
@@ -1747,7 +2024,12 @@ export function planVerification(files, fs, plan = {}) {
   // Test targets that read a changed file at run time (RUNTIME_READS), by crate name:
   // { crate, tests: Set, bins: Set, lib: Set of module filters ("" for the whole lib) }.
   const reads = new Map();
-  const touch = (crate, file) => {
+  // Files whose change is comments alone (docOnlyRust, `plan.docOnly`), and the crates something more changed in: a
+  // crate with none of that is documented, not tested.
+  const docOnly = new Set(plan.docOnly || []);
+  const codeTouched = new Set();
+  const touch = (crate, file, docs = false) => {
+    if (!docs) codeTouched.add(crate.name);
     if (!workspaces.has(crate.workspace)) workspaces.set(crate.workspace, new Set());
     workspaces.get(crate.workspace).add(crate.name);
     if (!crateFiles.has(crate.name)) crateFiles.set(crate.name, []);
@@ -1787,7 +2069,7 @@ export function planVerification(files, fs, plan = {}) {
     if (!plansOwnCrate(file)) continue;
     const crate = crateOfCached(file);
     if (crate) {
-      touch(crate, file);
+      touch(crate, file, docOnly.has(file));
       const root = file === crate.workspace || file === crate.workspace.replace(/Cargo\.toml$/, "Cargo.lock");
       if (root && /^\[workspace\]/m.test(fs.readText(crate.workspace) || "")) ownWorkspaceFiles.add(crate.workspace);
     } else if (/(^|\/)Cargo\.(lock|toml)$/.test(file)) {
@@ -1894,7 +2176,16 @@ export function planVerification(files, fs, plan = {}) {
     add({ name: `rust: clippy ${sorted.join(",")}`, cwd: ".", cmd: `${env}${wsPrep(ws)}${inWs(ws)}cargo clippy --locked ${pkgs} --all-targets -- -D warnings`, keys: [`rust:${ws}`] });
     const whole = [];
     const scoped = [];
+    // Comments alone: its tests (most of a batch's compile) are left out. Few can turn on a comment, but those that read
+    // their crate's own source as text can (pill-hub's board.rs, keys.rs and local_key.rs): green-main-watch runs them
+    // once it is on main. Clippy above stays, as its doc lints are the ones such a change can fail. Broken links stay
+    // warnings: main has dozens (Jan 2027), so denying them would stop every such batch as base-red.
+    const docs = sorted.filter((n) => !codeTouched.has(n));
+    if (docs.length > 0) {
+      add({ name: `rust: docs ${docs.join(",")}`, cwd: ".", keys: [`rust:${ws}`], cmd: `${env}${wsPrep(ws)}${inWs(ws)}cargo doc --no-deps --locked ${docs.map((n) => `-p ${sh(n)}`).join(" ")}` });
+    }
     for (const n of sorted) {
+      if (docs.includes(n)) continue;
       const targets = testTargets(n);
       if (targets) scoped.push([n, targets]);
       else whole.push(n);
@@ -1972,6 +2263,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/packaging/harness-pins.json", ["pill/crates/hub", "pill/crates/node", "crates/harness"]],
   // pill-node's harness_install compiles in each guest lockfile.
   ["pill/packaging/guest-locks/", ["pill/crates/node"]],
+  // pill-node's responsible & parent_death tests compile in PillNode.app's Info.plist.
+  ["pill/packaging/macos-node/Info.plist", ["pill/crates/node"]],
   // Not the built-in integrations as a whole (pill-hub's build.rs carries every manifest in): their
   // offline audit checks them, and a manifest-only change stays lane C-leaf's (no whole pill-hub suite).
   ["pill/plugins/template-channel/", ["pill/crates/hub", "pill/crates/plugin"]],
@@ -2026,6 +2319,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/hub/src/tools.rs", ["pill/crates/node"]],
   ["pill/crates/hub/tests/common/ports.rs", ["pill/crates/node"]],
   ["pill/crates/node/src/cua/discover.rs", ["pill/crates/watchdog"]],
+  ["pill/crates/node/src/vm/exec.rs", ["pill/crates/hub"]],
   ["pill/crates/node/tests/fixtures/usage_frame.json", ["pill/crates/hub"]],
   // What a Stripe Link spend may be, one table for the three that check it.
   ["pill/crates/proto/fixtures/link-spend-amounts.json", ["pill/crates/hub", "pill/crates/record"]],
@@ -2104,7 +2398,7 @@ export const RUNTIME_READS = Object.freeze([
   // The stub-vs-bridge parity test joins the folder with types.ts and bridge.ts (#38183).
   ["pill/client/app/src/sidebar-pages/", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/sidebar-pages/frame.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs", "pill/crates/hub/tests/sidebar_page_smoke.rs"]],
-  ["pill/client/app/src/views/viewHost.ts", ["pill/crates/hub/src/sidebar_page_bridge.rs", "pill/crates/hub/src/sidebar_pages.rs"]],
+  ["pill/client/app/src/views/viewHost.ts", ["pill/crates/hub/src/sidebar_page_bridge.rs", "pill/crates/hub/src/sidebar_page_smoke.rs", "pill/crates/hub/src/sidebar_pages.rs"]],
   ["pill/client/sync/test/usage-ticks.json", ["pill/crates/hub/src/usage/tests.rs"]],
   ["pill/crates/hub/src/sandboxes.rs", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/crates/node/src/node.rs", ["crates/harness/tests/harness_contracts.rs"]],
@@ -2115,7 +2409,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/mobile/test-vectors/ota-verify-vectors.json", ["pill/crates/release/tests/ota_vectors.rs"]],
-  ["pill/packaging/macos-node/Info.plist", ["pill/crates/files/src/volumes.rs", "pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
+  ["pill/packaging/macos-node/Info.plist", ["pill/crates/files/src/volumes.rs"]],
   ["pill/packaging/macos-node/en.lproj/InfoPlist.strings", ["pill/crates/node/src/update.rs"]],
   ["pill/plugins/integrations/adeu/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs", "pill/crates/plugin/tests/legal_core_builtins.rs"]],
   ["pill/plugins/integrations/agent-browser/AUDIT.md", ["pill/crates/plugin/tests/integration_manifest.rs"]],
@@ -2930,7 +3224,8 @@ export function reverifyKeys(steps) {
  * reverifyKeys they share, or the drift guard's own (`scripts:compiled-in`)
  * when one side runs the guard for its Rust and the other edits what it
  * checks against (`scripts:node`: COMPILED_IN_ELSEWHERE, RUNTIME_READS, the
- * guard's test); likewise the mobile reads' guard (`scripts:mobile-reads`).
+ * guard's test); likewise the mobile reads' guard (`scripts:mobile-reads`)
+ * and the hub's words (`scripts:hub-words`: HANDOFF_GONE, PUSH_NOT_ALLOWED).
  */
 export function reverifyOverlap(a, b) {
   const shared = sharedKey(reverifyKeys(a), reverifyKeys(b));
@@ -2938,7 +3233,7 @@ export function reverifyOverlap(a, b) {
   const ka = stepKeys(a);
   const kb = stepKeys(b);
   const cross = (guard) => (ka.has(guard) && kb.has("scripts:node")) || (kb.has(guard) && ka.has("scripts:node"));
-  return ["scripts:compiled-in", "scripts:mobile-reads"].find(cross) ?? null;
+  return ["scripts:compiled-in", "scripts:mobile-reads", "scripts:hub-words"].find(cross) ?? null;
 }
 
 /** The nearest crate holding `file`: its package name and the workspace manifest cargo is run against. */
@@ -3088,10 +3383,11 @@ function pickSteps(steps, name) {
  */
 export function makeVerifier({ git, worktree, opts, log }) {
   let n = 0;
-  return ({ tip, base, files: given = null, onlyStep = null }) => {
+  return ({ tip, base, files: given = null, onlyStep = null, docOnly: givenDocs = null }) => {
     const dir = worktree.checkout(tip);
     const files = given ?? changedFiles(git, base, tip);
-    let steps = opts.verifyCmd ? [{ name: "verify-cmd", cwd: ".", cmd: opts.verifyCmd, keys: ["verify-cmd"] }] : planVerification(files, treeFs(dir), { lane: opts.lane });
+    const docOnly = givenDocs ?? docOnlyRust(git, base, tip, files);
+    let steps = opts.verifyCmd ? [{ name: "verify-cmd", cwd: ".", cmd: opts.verifyCmd, keys: ["verify-cmd"] }] : planVerification(files, treeFs(dir), { lane: opts.lane, docOnly });
     if (onlyStep) {
       const only = pickSteps(steps, onlyStep);
       if (only.length) steps = only;
@@ -3118,7 +3414,7 @@ export function makeVerifier({ git, worktree, opts, log }) {
     }
     const failure = (stepName, res) => {
       writeFileSync(logFile, text);
-      return { ok: false, failed: stepName, steps, logFile, tail: failureTail(res), code: res.code, signal: res.signal, timedOut: res.timedOut, infra: res.infra };
+      return { ok: false, failed: stepName, steps, docOnly, logFile, tail: failureTail(res), code: res.code, signal: res.signal, timedOut: res.timedOut, infra: res.infra };
     };
     const prepared = new Set();
     for (const step of steps) {
@@ -3144,15 +3440,19 @@ export function makeVerifier({ git, worktree, opts, log }) {
 // ---------------------------------------------------------------------------
 // boat-warm: one kept, TTL-bounded boat.dev sandbox per lane
 
-/** The `fs` planVerification reads, over a commit's tree (no checkout). */
+/**
+ * The `fs` planVerification reads, over a commit's tree (no checkout). Each
+ * read throws when git never answered (askGit): a file taken for missing drops
+ * its check from the plan, and a red branch could merge with it never run.
+ */
 export function gitTreeFs(git, rev) {
   const lists = new Map();
   const blob = (p) => {
-    const res = git.try(["cat-file", "blob", `${rev}:${p}`]);
+    const res = askGit(git, ["cat-file", "blob", `${rev}:${p}`]);
     return res.code === 0 ? res.stdout : null;
   };
   return {
-    exists: (p) => git.try(["cat-file", "-e", `${rev}:${p}`]).code === 0,
+    exists: (p) => hasPath(git, rev, p),
     readText: blob,
     readJson: (p) => {
       const text = blob(p);
@@ -3166,7 +3466,7 @@ export function gitTreeFs(git, rev) {
     listDir: (p) => {
       const dir = !p || p === "." ? "" : p.replace(/\/+$/, "");
       if (!lists.has(dir)) {
-        const res = git.try(["ls-tree", "--name-only", dir ? `${rev}:${dir}` : rev]);
+        const res = askGit(git, ["ls-tree", "--name-only", dir ? `${rev}:${dir}` : rev]);
         lists.set(dir, res.code === 0 ? res.stdout.split("\n").filter(Boolean).sort() : []);
       }
       return lists.get(dir).slice();
@@ -3241,8 +3541,8 @@ export function warmJobDirName(now = Date.now()) {
  * out, says `MERGE_TRAIN_SYNCED <commit>`, and then:
  * - `mode: "bootstrap"`: installs the Rust tools (boat-rust-tools.sh);
  * - `mode: "verify"`: runs `entries` (warmEntries; each named with its kind,
- *   `npm` or `step`) with PATH, CARGO_TARGET_DIR, SCCACHE_DIR and
- *   boat-rust-env.sh set, the `rust` and `other` groups side by side (the
+ *   `npm` or `step`) with PATH, CARGO_TARGET_DIR, CARGO_INCREMENTAL=1 (the
+ *   target/ is kept), SCCACHE_DIR and boat-rust-env.sh set, the `rust` and `other` groups side by side (the
  *   first group to fail stops the other; a group's result is written
  *   atomically), each step under `timeout`, and prints each entry's result
  *   as `=== MERGE_TRAIN_STEP <id> exit <code> <secs>s` (or `skipped`,
@@ -3279,6 +3579,15 @@ export function boatWarmScript({ mode = "verify", bundle = "batch.bundle", ref, 
   }
   for (const [k, v] of Object.entries(env)) if (v !== undefined && v !== null) L.push(`export ${k}=${shq(v)}`);
   L.push('[ -n "${PILL_MERGE_TRAIN_FILES_NAME:-}" ] && export PILL_MERGE_TRAIN_FILES_FILE="$here/$PILL_MERGE_TRAIN_FILES_NAME"');
+  // This target/ is kept from batch to batch, so the workspace's own crates are built incrementally: boat-rust-env.sh
+  // would turn that off, for sandboxes thrown away after one build. (It still does when the shared sccache is on.)
+  L.push("export CARGO_INCREMENTAL=1");
+  // What that costs is disk: let go of before boat-rust-env.sh stops a build (5 GiB), which would blame the branch.
+  L.push(
+    `free_gib() { df -Pk "$TRAIN" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }'; }`,
+    `if [ -d target ] && [ "$(free_gib)" -lt ${WARM_DISK_LOW_GIB} ] 2>/dev/null; then echo "low disk: dropping incremental folders"; rm -rf target/*/incremental target/*/*/incremental; fi`,
+    `if [ -d target ] && [ "$(free_gib)" -lt ${WARM_DISK_LEAST_GIB} ] 2>/dev/null; then echo "low disk: dropping target/"; rm -rf target; fi`,
+  );
   L.push("if [ -f pill/scripts/boat-rust-env.sh ]; then . pill/scripts/boat-rust-env.sh; fi");
   L.push(`if command -v timeout >/dev/null 2>&1; then TO="timeout --kill-after=30 ${Math.max(1, Math.round(stepTimeoutS))}"; else TO=""; fi`);
   // One entry, by its kind (never by which files happen to be there): output to logs/<id>.log, `<exit> <secs>` to
@@ -3594,9 +3903,10 @@ export function makeBoatWarmVerifier({ git, board, opts, log = () => {}, runJob 
     }
   };
 
-  const verify = ({ tip, base, files: given = null, onlyStep = null }) => {
+  const verify = ({ tip, base, files: given = null, onlyStep = null, docOnly: givenDocs = null }) => {
     const files = given ?? changedFiles(git, base, tip);
-    let steps = opts.verifyCmd ? [{ name: "verify-cmd", cwd: ".", cmd: opts.verifyCmd, keys: ["verify-cmd"] }] : planVerification(files, gitTreeFs(git, tip), { lane });
+    const docOnly = givenDocs ?? docOnlyRust(git, base, tip, files);
+    let steps = opts.verifyCmd ? [{ name: "verify-cmd", cwd: ".", cmd: opts.verifyCmd, keys: ["verify-cmd"] }] : planVerification(files, gitTreeFs(git, tip), { lane, docOnly });
     if (onlyStep) {
       const only = pickSteps(steps, onlyStep);
       if (only.length) steps = only;
@@ -3644,7 +3954,7 @@ export function makeBoatWarmVerifier({ git, board, opts, log = () => {}, runJob 
     }
     const r = parsed.steps.get(bad.id);
     // `timeout` says 124 (137 after its kill), a signal >= 128: the machine's failure, as the local verifier reads it.
-    return { ok: false, failed: bad.name, steps, logFile, tail: tail(r.tail || ""), code: r.code, timedOut: r.code === 124, infra: r.code === 124 || r.code >= 128 };
+    return { ok: false, failed: bad.name, steps, docOnly, logFile, tail: tail(r.tail || ""), code: r.code, timedOut: r.code === 124, infra: r.code === 124 || r.code >= 128 };
   };
   verify.state = () => (state ? { ...state } : null);
   verify.stateFile = stateFile;
@@ -3663,6 +3973,50 @@ function tail(text, lines = LOG_TAIL_LINES) {
 
 // ---------------------------------------------------------------------------
 // Board
+
+/** `--push-mode`: how main is pushed. */
+export const PUSH_MODES = Object.freeze(["auto", "hub", "git"]);
+
+/** The hub pushes to the checkout's `origin` and nowhere else. */
+const HUB_PUSHES_ORIGIN = "--push-mode hub pushes to origin alone: leave out --remote, or use --push-mode git";
+
+/**
+ * Whether main is pushed by the hub: `--push-mode hub`, or `auto` on a board
+ * that reaches the hub's branch tools, when `remote` is `origin`.
+ */
+export function pushesThroughHub(mode, board, remote = "origin") {
+  if (mode === "git") return false;
+  return mode === "hub" || (!!board?.hubGit && remote === "origin");
+}
+
+/** How long a branch tool may take: past the 630 s the node waits for the hub (`GIT_HANDOFF_WAIT` and its grace). */
+const HUB_GIT_TIMEOUT_MS = 12 * 60_000;
+/**
+ * The hub's words for a fetch it will refuse again until the author publishes
+ * or labels the root anew: no such handoff, labels that name none, or a base
+ * neither on origin (just fetched) nor in a live handoff, or stacked past
+ * what the hub joins. Anything else may pass, a search for that base that
+ * only ran out of time too.
+ */
+const HANDOFF_GONE = new RegExp(
+  [
+    // git_handoff.rs: resolve, fetch_with
+    "\\bno handoff (?:gho_|of |at )",
+    "bundle is gone from the hub",
+    "bundle on the hub no longer matches",
+    "names more than one handoff",
+    "name a handoff: `handoff`",
+    // proto's wire.rs: check_commit_prefix, check_git_ref_name
+    "is not a commit id: give 7 to 40 hex",
+    "is not a branch name Pill hands to Git",
+    // git_handoff.rs: unstacked; the git-handoff crate: build_bridge_for
+    "the handoff's (?:base|prerequisite) [0-9a-f]+ is not on origin",
+    // git_handoff.rs: past_stack
+    "the handoff's base is not on origin, and (?!.*took longer than)",
+  ].join("|"),
+);
+/** The hub's words for a push this thread may never make (`PUSH_REFUSED`, `WIP_ONLY`, a capped Hive): trying again is no use. */
+const PUSH_NOT_ALLOWED = /may push no branch|pushes wip\/<slug>|capped (?:to wip|as a worker)|only the Hive|in an isolated VM/;
 
 /** `--transport`: how CliBoard reaches the hub. */
 export const TRANSPORTS = Object.freeze(["auto", "cli", "mcp"]);
@@ -3693,8 +4047,9 @@ const HUB_CALL_OPTIONS = Object.freeze({
 /**
  * The hub call a `pill-hub` command line of CliBoard's makes, as the hub's
  * own CLI makes it (`crates/hub/src/board_cli.rs`, `main.rs`):
- * { do: "command" | "read", name, args }. `cmd <name> <json>` and `read
- * <name> <json>` as they are; `board read <channel|seq|*>` (`--label`,
+ * { do: "command" | "read" | "tool", name, args }. `cmd <name> <json>` and
+ * `read <name> <json>` as they are, and `tool <name> <json>`, a thread's tool
+ * the CLI has no word for; `board read <channel|seq|*>` (`--label`,
  * `--fields`, `--limit`, `--before`, `--after`, `--re`, `--view`, `--by`,
  * `--text`, `--mentions`, `--notices`), `board label <seq>` (`--set`,
  * `--unset`, `--if`, `--if-unset`) and `board reply <seq> <body>` (`--label`,
@@ -3704,6 +4059,7 @@ const HUB_CALL_OPTIONS = Object.freeze({
  */
 export function hubCallOf(words) {
   const [verb, ...rest] = words;
+  if (verb === "tool") return { do: "tool", name: rest[0], args: JSON.parse(rest[1] ?? "{}") };
   if (verb === "cmd" || verb === "read") return { do: verb === "cmd" ? "command" : "read", name: rest[0], args: JSON.parse(rest[1] ?? "{}") };
   if (verb !== "board") throw new Error(`pill-hub ${verb}: no hub call for it`);
   const sub = rest[0];
@@ -3892,7 +4248,7 @@ export class CliBoard {
     if (this.transport === "mcp" && !(env?.PILL_TOOLS_AT && env?.PILL_TOOLS_KEY)) throw new UsageError("--transport mcp needs PILL_TOOLS_AT and PILL_TOOLS_KEY (a thread's own tool server)");
   }
   /** One hub call over the thread's tool server: the answer as `pill-hub` gives it ({ ok, result } or { ok: false, error }). */
-  #mcp(words) {
+  #mcp(words, timeoutMs = this.mcpTimeoutMs) {
     let call;
     try {
       call = hubCallOf(words);
@@ -3902,10 +4258,10 @@ export class CliBoard {
     const tool = call.name.replace(/\./g, "_");
     // The key stays in the child's environment: its arguments are the helper's code alone.
     const res = this.spawn(process.execPath, ["-e", MCP_CALL_HELPER], {
-      input: JSON.stringify({ tool, arguments: call.args, timeoutMs: this.mcpTimeoutMs - 5_000 }),
+      input: JSON.stringify({ tool, arguments: call.args, timeoutMs: timeoutMs - 5_000 }),
       env: this.env,
       replaceEnv: true,
-      timeoutMs: this.mcpTimeoutMs,
+      timeoutMs,
     });
     let got = null;
     try {
@@ -3931,6 +4287,48 @@ export class CliBoard {
     } catch {}
     if (!answer) return { ok: false, error: (res.stderr || res.stdout || String(res.error || "no answer")).trim() };
     return answer;
+  }
+  /** Whether the hub's branch tools are reached: a thread's tool server has them, `pill-hub` does not. */
+  get hubGit() {
+    return this.transport === "mcp";
+  }
+  /** One of the hub's branch tools: { ok: true, result } or { ok: false, error }. */
+  #git(tool, args) {
+    if (!this.hubGit) return { ok: false, error: `${tool} is a thread's tool, which pill-hub does not have: run with --transport mcp` };
+    const answer = this.#mcp(["tool", tool, JSON.stringify(args)], HUB_GIT_TIMEOUT_MS);
+    if (answer.ok !== true) return { ok: false, error: errorText(answer) };
+    return answer.result && typeof answer.result === "object" ? { ok: true, result: answer.result } : { ok: false, error: `${tool} gave no answer to read: ${String(answer.result).slice(0, 300)}` };
+  }
+  /**
+   * Fetches a published handoff (by its id, else by `branch` and `commit`)
+   * onto `ref` of the repository at `folder`: { ok: true, commit } or
+   * { ok: false, error, gone }, `gone` when asking again is no use (HANDOFF_GONE).
+   */
+  fetchHandoff({ handoff = null, branch = null, commit = null, folder, ref }) {
+    const named = handoff ? { handoff } : { ...(branch ? { branch } : {}), ...(commit ? { commit } : {}) };
+    const got = this.#git("branch_fetch", { ...named, folder, ref_name: ref });
+    return got.ok ? { ok: true, commit: got.result.commit } : { ok: false, error: got.error, gone: HANDOFF_GONE.test(got.error) };
+  }
+  /** Fetches `branch` of origin with the hub's key onto refs/remotes/origin/<branch>: { ok, commit?, error? }. */
+  fetchOrigin({ branch, folder }) {
+    const got = this.#git("git_fetch", { branch, folder });
+    return got.ok ? { ok: true, commit: got.result.commit } : got;
+  }
+  /**
+   * Has the hub push `commit`, the tip of the local branch `branch` built on
+   * `base`, to origin's `to`, as a fast-forward: published (branch_publish),
+   * then pushed (branch_push). { ok: true, handoff } or { ok: false, error,
+   * final }, `final` when this thread may never push there.
+   */
+  pushThroughHub({ folder, branch, base, commit, to, note }) {
+    const made = this.#git("branch_publish", { folder, branch, base, item: null, note });
+    if (!made.ok) return { ok: false, error: `branch_publish: ${made.error}`, final: PUSH_NOT_ALLOWED.test(made.error) };
+    const { handoff, commit: at } = made.result;
+    if (!handoff || at !== commit) return { ok: false, error: `branch_publish gave ${handoff || "no handoff"} at ${at || "no commit"}, not ${commit}`, final: false };
+    const sent = this.#git("branch_push", { handoff, remote_branch: to });
+    if (!sent.ok) return { ok: false, error: `branch_push ${handoff}: ${sent.error}`, final: PUSH_NOT_ALLOWED.test(sent.error) };
+    if (sent.result.new !== commit) return { ok: false, error: `branch_push ${handoff} left ${to} at ${sent.result.new || "no commit"}, not ${commit}`, final: false };
+    return { ok: true, handoff };
   }
   #board(args) {
     const withProject = this.project ? [...args, "--project", this.project] : args;
@@ -4265,10 +4663,15 @@ export function releaseLock(board, seq, holder, head, run = null) {
   return board.label(seq, { if: { lock: "claimed", holder, ...(run ? { run } : {}) }, set, unset: ["holder", "run", "claimed_at"] });
 }
 
-/** `stacks_on` as a seq, or null. */
+/** The seq a root is stacked on (`stacks_on`, else its alias `depends_on`), or null. */
 export function stacksOn(labels) {
-  const on = Number.parseInt(String(labels?.stacks_on || "").replace(/^#/, ""), 10);
+  const on = Number.parseInt(String(labels?.stacks_on || labels?.depends_on || "").replace(/^#/, ""), 10);
   return Number.isFinite(on) ? on : null;
+}
+
+/** A root whose only dependency is a `depends_on` that is not one `#seq`: it waits, since nothing can say it is met. */
+function unreadableDependsOn(labels) {
+  return !labels?.stacks_on && !!labels?.depends_on && !/^#?\d+$/.test(String(labels.depends_on).trim());
 }
 
 /** Splits `cands` (in batch order) into those that stay and those stacked, at any depth, on a seq in `gone`. */
@@ -4319,10 +4722,20 @@ export function runBatch(opts, deps) {
   const lookahead = opts.preflightLookahead ?? (DYNAMIC_LANES.includes(lane) ? DEFAULT_PREFLIGHT_LOOKAHEAD : 0);
   const leafCache = deps.leafCache || new Map();
   const extraRefs = new Set(); // refs/merge-train/<lane>/<seq> made for roots outside the batch (pre-flight)
+  const hubPush = !opts.dryRun && pushesThroughHub(opts.pushMode, board, opts.remote);
+  if (hubPush && opts.remote !== "origin") throw new Error(HUB_PUSHES_ORIGIN);
+  if (hubPush && typeof board.pushThroughHub !== "function") throw new Error("--push-mode hub needs the thread's tool server (--transport mcp): this board cannot push");
+  // Main as origin has it: with git, else (a checkout that holds no key) with the hub's.
+  const fetchMain = () => {
+    const res = git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: gitTimeout });
+    if (res.code === 0 || !board.hubGit || opts.remote !== "origin") return res;
+    const got = board.fetchOrigin({ branch: opts.main, folder: git.repo });
+    return got.ok ? { ...res, code: 0 } : { ...res, stderr: `${res.stderr.trim()}; through the hub: ${got.error}` };
+  };
   let earlyBase;
   const baseNow = () => {
     if (earlyBase === undefined) {
-      git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: gitTimeout });
+      fetchMain();
       earlyBase = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
     }
     return earlyBase;
@@ -4335,7 +4748,7 @@ export function runBatch(opts, deps) {
     if (filesCache.has(key)) return filesCache.get(key);
     let sha = cand.sha || null;
     if (!sha) {
-      const r = resolveCandidate(git, cand, { remote: opts.remote, fetch: true, timeoutMs: gitTimeout, lane });
+      const r = resolveCandidate(git, cand, { remote: opts.remote, fetch: true, timeoutMs: gitTimeout, lane, hub: board });
       git.try(["update-ref", "-d", candidateRef(lane, cand.seq)]);
       sha = r.ok ? r.sha : null;
     }
@@ -4346,15 +4759,21 @@ export function runBatch(opts, deps) {
   // An adopted lane C root goes back to lane C whenever it leaves C-leaf's hands without merging.
   const back = (cand) => (cand.adopted ? { set: { lane: cand.adoptedFrom || "C" }, unset: ["adopted_from"] } : { set: {}, unset: [] });
 
+  // As it is configured, not as `insteadOf` rewrites it (a mirror's path names no repository).
+  const repo = repoOfUrl(git.try(["config", "--get", `remote.${opts.remote}.url`]).stdout);
   let ready = [];
   let batch = [];
   const select = () => {
-    ready = sortCandidates(board.readReady(lane), lane);
+    const queued = sortCandidates(board.readReady(lane), lane);
+    ready = queued.filter((c) => !otherRepo(c.labels, repo));
+    const elsewhere = queued
+      .filter((c) => otherRepo(c.labels, repo))
+      .map((c) => ({ seq: c.seq, branch: c.labels.branch || null, reason: `repo=${c.labels.repo} is another repository than this checkout's ${repo}` }));
     if (adopt) {
       const b = baseNow();
       if (b) {
         const have = new Set(ready.map((c) => c.seq));
-        const adopted = adoptLeafCandidates({ git, posts: board.readReady("C"), base: b, cache: leafCache, scan: opts.adoptScan ?? 24, remote: opts.remote, timeoutMs: gitTimeout, lane, log })
+        const adopted = adoptLeafCandidates({ git, posts: board.readReady("C"), base: b, cache: leafCache, scan: opts.adoptScan ?? 24, remote: opts.remote, timeoutMs: gitTimeout, lane, hub: board, repo, log })
           .filter((c) => !have.has(c.seq))
           .map((c) => ({ ...c, adoptedFrom: c.labels.lane || "C" }));
         if (adopted.length) ready = [...ready, ...adopted].sort((a, b2) => priorityRank(a.labels) - priorityRank(b2.labels) || a.seq - b2.seq);
@@ -4367,8 +4786,8 @@ export function runBatch(opts, deps) {
     summary.batchCap = picked.cap || null;
     if (picked.cap) log(`lane ${lane}: batch capped at ${picked.cap.size}: ${picked.cap.reason}`);
     summary.queue = ready.map((c) => ({ seq: c.seq, branch: c.labels.branch, priority: c.labels.priority || c.labels.prio || null, ...(c.adopted ? { adopted_from: c.adoptedFrom } : {}) }));
-    summary.deferred = picked.deferred.slice();
-    for (const d of picked.deferred) log(`#${d.seq} ${d.branch}: waits (${d.reason})`);
+    summary.deferred = [...elsewhere, ...picked.deferred];
+    for (const d of summary.deferred) log(`#${d.seq} ${d.branch}: waits (${d.reason})`);
   };
   const merging = () =>
     typeof board.readMerging === "function" ? board.readMerging(lane).filter((m) => m.labels?.status === "merging" && normalizeLane(m.labels?.lane) === lane) : [];
@@ -4470,6 +4889,25 @@ export function runBatch(opts, deps) {
       log(`lane ${lane}: ${ready.length} ready, taking ${batch.length}: ${batch.map((c) => `#${c.seq} ${c.labels.branch || c.labels.commit}`).join(", ")}`);
     }
 
+    // `depends_on` says what `stacks_on` does: written again under the name every reader of the queue knows.
+    for (const cand of ready) {
+      if (!cand.labels.depends_on) continue;
+      if (cand.labels.stacks_on) {
+        if (stacksOn(cand.labels) === stacksOn({ depends_on: cand.labels.depends_on })) continue;
+        const both = `stacks_on=${cand.labels.stacks_on} counts; depends_on=${cand.labels.depends_on} is ignored`;
+        log(`#${cand.seq}: ${both}`);
+        summary.notes.push(`#${cand.seq}: ${both}`);
+        continue;
+      }
+      const on = unreadableDependsOn(cand.labels) ? null : stacksOn(cand.labels);
+      const note = on === null ? `depends_on=${cand.labels.depends_on} is no #seq, so it waits: set stacks_on=<seq>` : `depends_on=${cand.labels.depends_on} is read as stacks_on=${on}`;
+      log(`#${cand.seq}: ${note}`);
+      summary.notes.push(`#${cand.seq}: ${note}`);
+      if (on === null || opts.dryRun) continue;
+      const res = board.label(cand.seq, { if: { status: "ready", depends_on: cand.labels.depends_on }, ifUnset: ["stacks_on"], set: { stacks_on: String(on) } });
+      if (!res.ok) log(`#${cand.seq}: could not label stacks_on: ${res.error}`);
+    }
+
     // Claim the candidates.
     for (const cand of batch) {
       if (opts.dryRun) {
@@ -4508,9 +4946,9 @@ export function runBatch(opts, deps) {
       // Zero hold pollution: the item's merge-queue hold goes with the root, so its rebase is ready work at once.
       if (res.ok) releaseHoldOf(board, entry.item, e.cand.seq, log);
     };
-    // A root stacked on one that left the batch waits for it (back to ready): it is not at fault.
+    // A root stacked on one that left the batch, or that the hub could not hand over, waits (back to ready): it is not at fault.
     const defer = (d) => {
-      const entry = { seq: d.cand.seq, branch: d.cand.labels.branch || null, reason: `stacks on #${d.on}, which left this batch` };
+      const entry = { seq: d.cand.seq, branch: d.cand.labels.branch || null, reason: d.reason || `stacks on #${d.on}, which left this batch` };
       summary.deferred.push(entry);
       log(`#${entry.seq} ${entry.branch}: waits (${entry.reason})`);
       drop(d.cand);
@@ -4526,7 +4964,7 @@ export function runBatch(opts, deps) {
     };
 
     // Where main is, and where each branch is.
-    const fetched = git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: gitTimeout });
+    const fetched = fetchMain();
     if (fetched.code !== 0) log(`fetch ${opts.remote}/${opts.main}: ${(fetched.stderr || (fetched.timedOut ? "timed out" : "")).trim()} (using the ref already here)`);
     let base = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
     if (!base) throw new Error(`${opts.remote}/${opts.main} is not known here`);
@@ -4535,7 +4973,11 @@ export function runBatch(opts, deps) {
     const notesBySeq = new Map();
     let live = [];
     for (const cand of claimed.slice()) {
-      const r = resolveCandidate(git, cand, { remote: opts.remote, fetch: true, timeoutMs: gitTimeout, lane });
+      const r = resolveCandidate(git, cand, { remote: opts.remote, fetch: true, timeoutMs: gitTimeout, lane, hub: board });
+      if (!r.ok && r.retry) {
+        defer({ cand, reason: r.reason });
+        continue;
+      }
       if (!r.ok) {
         eject({ cand, kind: "missing", reason: r.reason });
         continue;
@@ -4618,7 +5060,8 @@ export function runBatch(opts, deps) {
       if (!opts.verify) log("verify: skipped");
       if (opts.dryRun) {
         const dir = live.length > 0 ? worktree.checkout(stack.tip) : null;
-        summary.plan = dir ? planVerification(changedFiles(git, base, stack.tip), treeFs(dir), { lane }).map((st) => st.name) : [];
+        const files = changedFiles(git, base, stack.tip);
+        summary.plan = dir ? planVerification(files, treeFs(dir), { lane, docOnly: docOnlyRust(git, base, stack.tip, files) }).map((st) => st.name) : [];
       }
 
       if (live.length === 0) {
@@ -4647,6 +5090,23 @@ export function runBatch(opts, deps) {
         return !!hit;
       };
 
+      // `<tip>:main`, never forced: by git, or by the hub from a local branch made for it alone.
+      const pushMain = (tip) => {
+        if (!hubPush) {
+          const res = git.try(["push", "--quiet", opts.remote, `${tip}:refs/heads/${opts.main}`], { timeoutMs: gitTimeout });
+          return res.code === 0 ? { ok: true } : { ok: false, final: false, error: (res.stderr || (res.timedOut ? "timed out" : "")).trim() };
+        }
+        // Every branch was on main already: there is nothing to publish.
+        if (tip === base) return { ok: true };
+        const branch = `merge-train/${lane}-${runId}`;
+        git(["update-ref", `refs/heads/${branch}`, tip]);
+        try {
+          return board.pushThroughHub({ folder: git.repo, branch, base, commit: tip, to: opts.main, note: `merge-train lane ${lane}: ${live.map((c) => `#${c.seq}`).join(", ")}` });
+        } finally {
+          git.try(["update-ref", "-d", `refs/heads/${branch}`]);
+        }
+      };
+
       // Push under main-push. A re-verify never holds it: main-push is let go, the batch checked, and taken again.
       for (let cycle = 0; ; cycle++) {
         const mainLock = acquireLock(board, LOCKS["main-push"], opts.holder, { ...lockOpts, retries: opts.lockRetries ?? 20, waitMs: opts.lockWaitMs ?? 15_000 });
@@ -4654,7 +5114,7 @@ export function runBatch(opts, deps) {
         let again = false;
         try {
           for (let attempt = 0; ; attempt++) {
-            git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: gitTimeout });
+            fetchMain();
             const moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
             if (moved && moved !== base) {
               const old = base;
@@ -4677,15 +5137,21 @@ export function runBatch(opts, deps) {
                 tail: [`${aiSummary(leaked)} in ${base.slice(0, 10)}..${stack.tip.slice(0, 10)}:`, ...leaked.map((f) => `${f.commit} ${f.text}`)].join("\n"),
               });
             }
-            const res = git.try(["push", "--quiet", opts.remote, `${stack.tip}:refs/heads/${opts.main}`], { timeoutMs: gitTimeout });
-            if (res.code === 0) {
+            const res = pushMain(stack.tip);
+            // An answer lost on the way back (a timeout) is not a push that failed: main itself says which.
+            const landed = () => {
+              fetchMain();
+              const at = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
+              return !!at && at !== base && isAncestor(git, stack.tip, at);
+            };
+            if (res.ok || landed()) {
               pushed = true;
               head = stack.tip;
-              log(`pushed ${stack.tip.slice(0, 10)} to ${opts.remote}/${opts.main}`);
+              log(`pushed ${stack.tip.slice(0, 10)} to ${opts.remote}/${opts.main}${hubPush ? " through the hub" : ""}${res.ok ? "" : ` (its answer was lost: ${res.error.split("\n").pop()})`}`);
               break;
             }
-            if (attempt >= (opts.pushRetries ?? 3)) throw new Error(`git push ${opts.remote} ${opts.main} failed: ${(res.stderr || (res.timedOut ? "timed out" : "")).trim()}`);
-            log(`push refused (${(res.stderr || (res.timedOut ? "timed out" : "")).trim().split("\n").pop()}); trying again`);
+            if (res.final || attempt >= (opts.pushRetries ?? 3)) throw new Error(`${hubPush ? "hub" : "git"} push ${opts.remote} ${opts.main} failed: ${res.error}`);
+            log(`push refused (${res.error.split("\n").pop()}); trying again`);
           }
         } finally {
           const rel = releaseLock(board, LOCKS["main-push"], opts.holder, head, runId);
@@ -4791,7 +5257,7 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
     if (failing.failed === ROSTER_STEP) {
       r = baseRoster ? baseRoster(base) : { ok: true };
       if (!r.ok && r.infra) throw new BatchAbort("infra-error", { step: ROSTER_STEP, tail: r.tail });
-    } else r = check({ tip: base, base, files, onlyStep: failing.failed });
+    } else r = check({ tip: base, base, files, onlyStep: failing.failed, ...(failing.docOnly?.length ? { docOnly: failing.docOnly } : {}) });
     if (!r.ok) throw new BatchAbort("base-red", { step: failing.failed, tail: r.tail || failing.tail, logFile: r.logFile || failing.logFile });
     baseGreen.add(key);
   };
@@ -4866,9 +5332,9 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
 
 /** The repository every merged candidate's `repo` label names (`owner/name`); none when one names none, or another. */
 export function mergedRepo(merged) {
-  const repos = new Set(merged.map((m) => String(m.cand.labels.repo ?? "").trim().toLowerCase()));
+  const repos = new Set(merged.map((m) => repoName(m.cand.labels.repo)));
   const [repo] = repos;
-  return repos.size === 1 && /^[\w.-]+(\/[\w.-]+)+$/.test(repo) ? repo : undefined;
+  return repos.size === 1 && repo ? repo : undefined;
 }
 
 function mergedEntry(m, head) {
@@ -4905,6 +5371,8 @@ function ejectBody(entry, e) {
       const on = rest.length === 0 ? "" : `: ${rest.slice(0, 200).join(", ")}${rest.length > 200 ? ", and others the next run names" : ""}`;
       lines.push(`- (and ${e.findings.length - shown.length} more${on})`);
     }
+  }
+  if (e.rewrite) {
     lines.push("", "To fix, on the branch:", "", ...e.rewrite);
     lines.push("", "Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).");
     return lines.join("\n");
@@ -4964,7 +5432,13 @@ function main(argv) {
     process.stderr.write(`pill-merge-train: ${err.message}\n`);
     return 2;
   }
+  if (!opts.dryRun && opts.pushMode === "hub" && !board.hubGit) {
+    process.stderr.write("pill-merge-train: --push-mode hub needs the thread's tool server (--transport mcp): pill-hub has no branch_push\n");
+    return 2;
+  }
+  if (!opts.dryRun) log(`main is pushed ${pushesThroughHub(opts.pushMode, board, opts.remote) ? "through the hub (branch_publish, branch_push)" : "with git"}`);
   if (board instanceof CliBoard) log(`board: ${board.transport === "mcp" ? `the thread's tool server (PILL_TOOLS_AT ${board.env.PILL_TOOLS_AT})` : `pill-hub (${board.bin})`}`);
+  if (board instanceof CliBoard && !board.hubGit) log("pill-hub fetches no handoff: a root published on the hub alone waits, unless its commit is here or on the remote (--transport mcp fetches it)");
   // The same failure again and again (red main, a dead registry, a broken generator) backs off instead of churning.
   // Lane C-leaf's answers on which lane C roots are leaf-only, kept between polls (keyed by reviewed commit and main).
   const leafCache = new Map();

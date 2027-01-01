@@ -597,6 +597,7 @@ var KINDS = {
     "compartment",
     "device",
     "dictation",
+    "tts",
     "wiki_page",
     "wiki_review_schedule",
     // Never a wiki's pictures (`wiki_asset`): read on demand (`wiki.asset_list`, `wiki.asset_read`), never synced.

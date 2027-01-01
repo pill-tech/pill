@@ -213,6 +213,11 @@ for (const mode of ["ink", "paper"]) {
       assert.equal(c.words.length, 1, `the words once, in the pane's header: ${JSON.stringify(c.words)}`);
       assert.equal(c.words[0].text, "Syncing 64%");
       assert.notEqual(c.words[0].head, "sh", "never in the sidebar's header");
+      // The hub was started again above: for its first 15 s a machine that has not come back is reconnecting, no fault
+      // (`STARTUP_GRACE_MS`, crates/hub/src/health.rs). Only once that is over is the Home server said to be away.
+      await app
+        .until(`(__pill.the().health()?.places ?? []).some((p) => p.kind === 'node' && p.name === 'Home server' && !p.up && !p.reconnecting)`, 30_000)
+        .catch(async () => assert.fail(`the Home server was never said to be away: ${await app.run(`JSON.stringify(__pill.the().health())`)}`));
       // Syncing, the line is open: the hub's health row says, and a real fault in it is never hidden behind "Syncing".
       const mark = await app.run(`(() => { const m = document.querySelector('.sft .hm'); return [m.classList.contains('sync'), m.classList.contains('bad'), m.title, m.getAttribute('aria-label')]; })()`);
       // This hub's stand-in fleet keeps a machine away (demo/run.mjs): its fault stays in the mark's title. A well hub's

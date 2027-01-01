@@ -694,10 +694,11 @@ pub struct BaseCheck {
     pub head_commit: Option<String>,
     pub is_shallow: bool,
     pub shallow_roots: Vec<String>,
-    /// Commits a full checkout holds with all their history that origin
-    /// has too (its `refs/remotes/origin/*` tips, what `git_fetch` landed
-    /// under `refs/pill/handoffs/`, and where its HEAD meets origin's), at
-    /// most [`KNOWN_COMMITS_MOST`]: what a bridge for it is thinned against
+    /// Commits the checkout holds that origin has too (its
+    /// `refs/remotes/origin/*` tips, what `git_fetch` landed under
+    /// `refs/pill/handoffs/`, and where its HEAD meets origin's), at most
+    /// [`KNOWN_COMMITS_MOST`]: with all their history in a full one, down to
+    /// its boundary in a shallow one. What a bridge for it is measured from
     /// when its HEAD is its own.
     pub known_commits: Vec<String>,
     /// The prerequisites asked of it ([`Git::check_prerequisites`]) it does
@@ -2824,9 +2825,15 @@ impl Git {
         // nothing.
         let empty_repo = !repo.is_shallow && head_commit.is_none() && self.is_empty_repo(&repo.root)?;
         let is_shallow = repo.is_shallow || empty_repo;
+        let mut known_commits = if empty_repo { Vec::new() } else { self.known_commits(&repo.root, head_commit.as_deref())? };
+        if is_shallow {
+            // As its boundary commits are: a ref left on a commit it cannot
+            // walk is never counted on.
+            known_commits.retain(|sha| self.has_connected_commit(&repo.root, sha));
+        }
         Ok(BaseCheck {
             has_base,
-            known_commits: if is_shallow { Vec::new() } else { self.known_commits(&repo.root, head_commit.as_deref())? },
+            known_commits,
             missing_prerequisites,
             head_commit,
             is_shallow,
@@ -2846,7 +2853,7 @@ impl Git {
             && self.git(dir, &["rev-list", "-n", "2", sha]).is_ok_and(|ran| ran.ok && ran.stderr.trim().is_empty())
     }
 
-    /// The commits a full checkout shares with origin, at most
+    /// The commits a checkout shares with origin, at most
     /// [`KNOWN_COMMITS_MOST`]: first where its HEAD meets `origin/HEAD` (or
     /// the newest of `refs/remotes/origin/*`), then by turns, newest first,
     /// the tips of `refs/remotes/origin/*` (`origin/HEAD`'s before the
@@ -4815,8 +4822,11 @@ impl Git {
     ///   parents cut off, so `git merge-base R <commit>` is `t`. Of several
     ///   such boundary commits, all of them while they fit the budget, else
     ///   the one [`Git::drifted_way`] picks, the others left as they were.
-    /// - A shallow receiver behind `t`: every commit from its boundary up
-    ///   to `t`.
+    /// - A shallow receiver behind `t`: every commit up to `t` from what it
+    ///   holds above its boundary (its HEAD, its `known_commits`, the base
+    ///   it holds: [`ReceiverView`]), else from the boundary itself. A merge
+    ///   among them with a parent below the boundary has that parent brought
+    ///   alone ([`Git::joined_below`]).
     /// - A shallow receiver whose boundary is neither (`t` on a branch
     ///   beside it, such as a pushed `wip/*` branch): every commit from `t`
     ///   and from one boundary commit `R` down to where they meet (their
@@ -4902,15 +4912,12 @@ impl Git {
         // target), or the base it says it lacks, is not held: an older node
         // reports `.git/shallow` raw, and one left there without its objects
         // must not strip the bridge of the very tree it needs.
-        let target_set: HashSet<&str> = targets.iter().map(String::as_str).collect();
-        let held: Vec<String> = receiver
-            .shallow_roots
-            .iter()
-            .take(GIT_HANDOFF_SHALLOW_ROOTS_MOST)
-            .filter(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
-            .filter(|sha| !(target_set.contains(sha.as_str()) || (primary_base == Some(sha.as_str()) && !receiver.has_base)))
-            .cloned()
-            .collect();
+        let lacked: Vec<String> = targets.iter().cloned().chain(primary_base.filter(|_| !receiver.has_base).map(str::to_owned)).collect();
+        // One the cache never had is no boundary of anything it knows.
+        let named: Vec<String> = unique(&receiver.shallow_roots).into_iter().take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).filter(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha)).collect();
+        let held: Vec<String> = named.iter().filter(|sha| !lacked.contains(sha)).cloned().collect();
+        let mut view = ReceiverView::new(self, cache, receiver, &named, &held, primary_base, out)?;
+        view.settle(&lacked, &[]);
         let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut ancestor = false;
         let mut primary_alone = false;
@@ -4934,9 +4941,15 @@ impl Git {
                 // from `t` up to its boundary, `t`'s parents cut off.
                 self.drifted_way(cache, t, &tips, head, &merged, &ordered[i + 1..], max_commits)?
             } else if held.iter().any(|r| self.is_ancestor(cache, r, t)) {
+                // Past its boundary and its anchors both, in the cache's
+                // whole history: a commit an anchor reaches that lies under
+                // no boundary commit is reached without passing one, so the
+                // receiver holds it. (Cut at the boundary, the walk would
+                // list all that lies below it whenever a branch forked
+                // there is merged.)
                 let mut args = vec!["rev-list".to_owned(), "--parents".to_owned(), t.clone()];
-                args.extend(held.iter().map(|r| format!("^{r}")));
-                self.rev_list(cache, &args)?
+                args.extend(held.iter().chain(&view.anchors).map(|sha| format!("^{sha}")));
+                self.joined_below(cache, self.rev_list(cache, &args)?, &merged, &view, &ordered[i + 1..], max_commits)?
             } else if let Some(set) = self.diverged_way(cache, t, &held, head, &merged, &ordered[i + 1..], max_commits)? {
                 beside = true;
                 set
@@ -4983,10 +4996,15 @@ impl Git {
         }
         let in_set: HashSet<&str> = merged.keys().map(String::as_str).collect();
         let held_set: HashSet<&str> = held.iter().map(String::as_str).collect();
-        let new_roots: Vec<String> = merged.iter().filter(|(_, parents)| parents.iter().any(|p| !in_set.contains(p.as_str()) && !held_set.contains(p.as_str()))).map(|(c, _)| c.clone()).collect();
+        // A parent neither carried nor held is cut off; those outside the
+        // bridge judged in one walk.
+        let outside: Vec<String> = unique(&merged.values().flatten().filter(|p| !in_set.contains(p.as_str())).cloned().collect::<Vec<_>>());
+        view.judge(&outside);
+        let reached = |p: &String| in_set.contains(p.as_str()) || view.is_held(p);
+        let new_roots: Vec<String> = merged.iter().filter(|(_, parents)| !parents.iter().all(reached)).map(|(c, _)| c.clone()).collect();
         let mut drop_roots = Vec::new();
         for r in &held {
-            if in_set.contains(r.as_str()) && !new_roots.contains(r) && self.parents(cache, r)?.iter().all(|p| in_set.contains(p.as_str()) || held_set.contains(p.as_str())) {
+            if in_set.contains(r.as_str()) && !new_roots.contains(r) && self.parents(cache, r)?.iter().all(reached) {
                 drop_roots.push(r.clone());
             }
         }
@@ -4997,30 +5015,16 @@ impl Git {
         let unjoined_beside = primary_alone
             && primary_base.is_some_and(|base| {
                 let cut: HashSet<&str> = new_roots.iter().map(String::as_str).chain(held_set.iter().copied().filter(|r| !drop_roots.iter().any(|d| d == r))).collect();
-                let theirs = reachable(&merged, &cut, held_set.iter().copied());
+                let theirs = reachable(&merged, &cut, held_set.iter().copied().chain(outside.iter().filter(|p| view.is_held(p)).map(String::as_str)));
                 reachable(&merged, &cut, [base]).is_disjoint(&theirs)
             });
         // Every object of the set's commits, but those the receiver holds
-        // already: its boundary commits and their whole trees.
+        // already: its boundary commits and its anchors, and their whole trees.
         let listed = self.run(Some(cache), &os(&["rev-list", "--objects", "--no-walk", "--stdin"]), Input::Bytes(merged.keys().map(|c| format!("{c}\n")).collect::<String>().into_bytes()), Output::Capture, &[], false)?;
         if !listed.ok {
             return Err(format!("the bridge's objects could not be listed: {}", said(&listed.stderr)));
         }
-        let mut owned: HashSet<String> = HashSet::new();
-        for r in &held {
-            owned.insert(r.clone());
-            if let Some(tree) = self.git(cache, &["rev-parse", &format!("{r}^{{tree}}")]).ok().filter(|ran| ran.ok).map(|ran| ran.line()) {
-                owned.insert(tree);
-            }
-            let tree = self.git_ok(cache, &["ls-tree", "-r", "-t", "--full-tree", "--object-only", r]).or_else(|_| self.git_ok(cache, &["ls-tree", "-r", "-t", "--full-tree", r]))?;
-            for line in tree.text().lines() {
-                // `<mode> <type> <oid>\t<path>`, or the oid alone.
-                let oid = line.split('\t').next().unwrap_or_default().split_whitespace().last().unwrap_or_default();
-                if !oid.is_empty() {
-                    owned.insert(oid.to_owned());
-                }
-            }
-        }
+        let owned = self.objects_of(cache, &held.iter().chain(&view.anchors).cloned().collect::<Vec<_>>())?;
         let wanted: String = listed.text().lines().filter(|line| line.split_whitespace().next().is_some_and(|oid| !owned.contains(oid))).map(|line| format!("{line}\n")).collect();
         let packs = match self.pack_one(cache, &[], &wanted, limits.max_pack_bytes, out)? {
             Some(pack) => vec![pack],
@@ -5028,6 +5032,39 @@ impl Git {
             None => self.pack_several(cache, &[], &wanted, self.objects_disk(cache, &wanted), limits, packs_dir)?,
         };
         Ok(BridgePlan { unjoined_beside, ..BridgePlan::of(packs, new_roots, drop_roots, merged.len(), ancestor) })
+    }
+
+    /// `set`, the commits a shallow receiver behind a target lacks, and with
+    /// them each parent below its boundary of a merge that has another one
+    /// carried or held, alone: cut off at the merge instead, the target
+    /// would be joined to nothing the receiver holds. `set` as it is when
+    /// they do not fit the budget too (as [`way_fits`] counts it); a target
+    /// `after` this one comes its own way. With no room for even one more,
+    /// nothing is judged: no parent could be taken, and the walk that finds
+    /// them is slow on a long history.
+    fn joined_below(&self, cache: &Path, mut set: Commits, merged: &BTreeMap<String, Vec<String>>, view: &ReceiverView<'_>, after: &[&String], max_commits: usize) -> Result<Commits, String> {
+        if set.len() >= max_commits || !way_fits(&set, merged, after, max_commits - 1).0 {
+            return Ok(set);
+        }
+        let listed: HashSet<&str> = set.iter().map(|(c, _)| c.as_str()).collect();
+        let coming = |p: &String| listed.contains(p.as_str()) || merged.contains_key(p) || after.contains(&p);
+        let outside: Vec<String> = unique(&set.iter().flat_map(|(_, parents)| parents).filter(|p| !coming(p)).cloned().collect::<Vec<_>>());
+        view.judge(&outside);
+        let reached = |p: &String| coming(p) || view.is_held(p);
+        let below: BTreeSet<String> = set.iter().filter(|(_, parents)| parents.iter().any(reached)).flat_map(|(_, parents)| parents).filter(|p| !reached(p)).cloned().collect();
+        if below.is_empty() || set.len() + below.len() > max_commits {
+            return Ok(set);
+        }
+        let alone = self.commit_parents(cache, &below)?;
+        if alone.len() < below.len() {
+            return Err("a commit below the receiver's boundary could not be read".into());
+        }
+        let mut joined = set.clone();
+        joined.extend(alone);
+        if way_fits(&joined, merged, after, max_commits).0 {
+            set = joined;
+        }
+        Ok(set)
     }
 
     /// Packs what `input` names (`pack-objects` with `args`) into `out`,
@@ -5262,11 +5299,11 @@ impl Git {
 
     /// Whether what the cache knows of `receiver` is all origin could tell it,
     /// so that a bridge cut from it past its [`BridgeLimits`] would be past
-    /// them after a sync too: each boundary commit of a shallow one, and of a
-    /// full one every commit it shares with origin (the cache behind on one
-    /// may carry what that one would leave out).
+    /// them after a sync too: each boundary commit of a shallow one, and of
+    /// either every commit it shares with origin (the cache behind on one may
+    /// carry what that one would leave out).
     pub fn cache_knows_all_of(&self, cache: &Path, receiver: &BaseCheck) -> bool {
-        self.cache_knows_receiver(cache, receiver) && (receiver.is_shallow || receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).all(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha)))
+        self.cache_knows_receiver(cache, receiver) && receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).all(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha))
     }
 
     /// Whether a bridge for `receiver` can still be cut from what the hub's
@@ -5445,12 +5482,14 @@ impl Git {
         let owned = self.objects_of(cache, &owned_roots)?;
         let parents_of = self.commit_parents(cache, &held.iter().cloned().collect())?;
         let parents = |sha: &str| parents_of.get(sha).cloned().unwrap_or_default();
-        let view = ReceiverView::new(self, cache, receiver, held, &owned_roots, base, out)?;
+        let mut view = ReceiverView::new(self, cache, receiver, held, &owned_roots, base, out)?;
         // Every boundary commit's parents judged held or not in one walk,
         // not one walk each: through `--shallow-file` git reads no
         // commit-graph, so each walk is slow on a long history.
         let below: Vec<String> = unique(&owned_roots.iter().flat_map(|r| parents(r)).collect::<Vec<_>>());
-        view.judge(&below, max_commits);
+        // The base it says it lacks is no anchor either, asked for or not.
+        let lacked: Vec<String> = unique(&targets.iter().cloned().chain(base.filter(|b| !receiver.has_base && self.has_commit(cache, b)).map(str::to_owned)).collect::<Vec<_>>());
+        view.settle(&lacked, &below);
         // Each boundary commit with all its parents the receiver lacks,
         // beside the targets, within the most commits; in the order the
         // receiver named them.
@@ -5747,9 +5786,10 @@ impl Git {
     /// - A full receiver holds every ancestor of what it shares with the
     ///   cache (its head, the base it holds, its `known_commits`); anything
     ///   else is missing.
-    /// - A shallow receiver holds its boundary commits and what its HEAD or
-    ///   the base it holds reaches above its boundary; a prerequisite below
-    ///   its boundary, or under neither, is missing.
+    /// - A shallow receiver holds its boundary commits and, its whole
+    ///   boundary named, what its HEAD, the base it holds or its
+    ///   `known_commits` reach above it; a prerequisite below its boundary,
+    ///   or under none of them, is missing.
     ///
     /// In doubt, a prerequisite reads as missing, so it is bridged.
     pub fn infer_missing_prerequisites(&self, cache: &Path, needs: &[String], base_commit: &str, has_base: bool, receiver: &BaseCheck) -> Result<Vec<String>, String> {
@@ -5794,13 +5834,25 @@ impl Git {
                 }
             }
         }
+        // What they reach is held only when its boundary is known whole (as
+        // [`ReceiverView`] has it): at least one boundary commit, none left
+        // unnamed or unheld. And never by a known commit that reaches the
+        // base it says it lacks.
+        let whole = !held.is_empty() && receiver.shallow_roots.len() < GIT_HANDOFF_SHALLOW_ROOTS_MOST && (has_base || !receiver.shallow_roots.iter().any(|sha| sha == base_commit));
+        let anchors: Vec<&str> = if whole {
+            let known = receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).map(String::as_str);
+            let known = known.filter(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha) && (has_base || !self.is_ancestor(cache, base_commit, sha)));
+            head.into_iter().chain(base).chain(known).collect()
+        } else {
+            Vec::new()
+        };
         for p in needs {
             let lacks = if p == base_commit {
                 !has_base
             } else if held.contains(&p.as_str()) {
                 false
             } else {
-                below.iter().any(|b| self.is_ancestor(cache, &p, b)) || !head.into_iter().chain(base).any(|anchor| self.is_ancestor(cache, &p, anchor))
+                below.iter().any(|b| self.is_ancestor(cache, &p, b)) || !anchors.iter().any(|anchor| self.is_ancestor(cache, &p, anchor))
             };
             if lacks {
                 missing.push(p);
@@ -5876,9 +5928,9 @@ impl Tries {
 /// A shallow receiver's history as it sees it, judged in the hub's cache:
 /// cut at its boundary commits (`owned`, in a shallow file of the hub's
 /// own that git reads through `--shallow-file`), and held above them as far
-/// as its HEAD, or the base it holds connected (`anchors`), reaches. Its
-/// anchors are trusted only where that view is the receiver's own: every
-/// boundary commit it has named (fewer than
+/// as its HEAD, the base it holds connected, or one of its `known_commits`
+/// (`anchors`) reaches. Its anchors are trusted only where that view is the
+/// receiver's own: every boundary commit it has named (fewer than
 /// [`GIT_HANDOFF_SHALLOW_ROOTS_MOST`]), none of them a commit it lacks, and
 /// each anchor in the cache; else it holds its boundary commits alone. The
 /// shallow file is removed when it is dropped.
@@ -5908,7 +5960,7 @@ impl<'a> ReceiverView<'a> {
         let mut anchors: Vec<String> = Vec::new();
         if whole {
             let based = base.filter(|_| receiver.has_base);
-            for sha in receiver.head_commit.as_deref().into_iter().chain(based) {
+            for sha in receiver.head_commit.as_deref().into_iter().chain(based).chain(receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).map(String::as_str)) {
                 if check_commit_sha(sha).is_ok() && !anchors.iter().any(|a| a == sha) && git.has_commit(cache, sha) {
                     anchors.push(sha.to_owned());
                 }
@@ -5922,35 +5974,55 @@ impl<'a> ReceiverView<'a> {
         self.owned.contains(sha)
     }
 
+    /// Judges `asked` ([`ReceiverView::judge`]) once its anchors are settled
+    /// against `lacked`, the commits it says it lacks: one of those is no
+    /// anchor, and when an anchor still reaches one above its boundary (its
+    /// history damaged there), or git cannot say, none is trusted.
+    fn settle(&mut self, lacked: &[String], asked: &[String]) {
+        self.anchors.retain(|a| !lacked.contains(a));
+        self.judge(&[lacked, asked].concat());
+        if !self.anchors.is_empty() && lacked.iter().any(|sha| self.holds(sha) != Some(false)) {
+            self.anchors.clear();
+            self.held.borrow_mut().clear();
+        }
+    }
+
     /// Whether it holds `sha`: a boundary commit, or a commit an anchor
     /// reaches without passing its boundary. In doubt (git failing), not.
     fn is_held(&self, sha: &str) -> bool {
+        self.holds(sha) == Some(true)
+    }
+
+    /// [`ReceiverView::is_held`], none when git cannot say.
+    fn holds(&self, sha: &str) -> Option<bool> {
         if self.owns(sha) {
-            return true;
+            return Some(true);
         }
         if self.anchors.is_empty() {
-            return false;
+            return Some(false);
         }
         if let Some(held) = self.held.borrow().get(sha) {
-            return *held;
+            return Some(*held);
         }
         let mut revs = format!("{sha}\n");
         for a in &self.anchors {
             revs.push_str(&format!("^{a}\n"));
         }
         // Listed: no anchor reaches it.
-        let held = self.rev_list(&["rev-list", "--max-count=1"], revs).is_ok_and(|listed| listed.is_empty());
+        let held = self.rev_list(&["rev-list", "--max-count=1"], revs).ok()?.is_empty();
         self.held.borrow_mut().insert(sha.to_owned(), held);
-        held
+        Some(held)
     }
 
     /// Judges at once whether it holds each of `shas` (as
     /// [`ReceiverView::is_held`] would, one walk for them all rather than
-    /// one each), remembered for `is_held`: one its anchors' walk lists
-    /// (at most `most` + 1) it lacks; when that walk ended within them,
-    /// one it never listed it holds. One the walk was cut short of, or
-    /// every one when git fails, is left to `is_held` to judge alone.
-    fn judge(&self, shas: &[String], most: usize) {
+    /// one each), remembered for `is_held`: one the walk past its anchors
+    /// lists it lacks, one it never lists it holds. The walk is never cut
+    /// short: each commit it left unjudged would take one of its own, and
+    /// through `--shallow-file` git reads no commit-graph, so any of them
+    /// may read the whole history. When git fails, every one is left to
+    /// `is_held` to judge alone.
+    fn judge(&self, shas: &[String]) {
         if self.anchors.is_empty() {
             return;
         }
@@ -5962,16 +6034,11 @@ impl<'a> ReceiverView<'a> {
         for not in self.anchors.iter().chain(self.owned.iter()) {
             revs.push_str(&format!("^{not}\n"));
         }
-        let Ok(listed) = self.rev_list(&["rev-list", &format!("--max-count={}", most.saturating_add(1))], revs) else { return };
-        let whole = listed.len() <= most;
+        let Ok(listed) = self.rev_list(&["rev-list"], revs) else { return };
         let listed: HashSet<String> = listed.into_iter().map(|(c, _)| c).collect();
         let mut held = self.held.borrow_mut();
         for sha in asked {
-            if listed.contains(sha.as_str()) {
-                held.insert(sha.clone(), false);
-            } else if whole {
-                held.insert(sha.clone(), true);
-            }
+            held.insert(sha.clone(), !listed.contains(sha.as_str()));
         }
     }
 
@@ -6867,9 +6934,25 @@ mod tests {
         assert!(later[0] >= half, "its base named only by a later commit: stored afresh ({later:?})");
     }
 
+    /// A git that writes down every command it is asked to run, then runs
+    /// it; and how many of them walked history cut at a receiver's boundary.
+    #[cfg(unix)]
+    fn counting_git(dir: &Path) -> (Git, impl Fn() -> usize) {
+        use std::os::unix::fs::PermissionsExt;
+        let (bin, log) = (dir.join("counting-git"), dir.join("git.log"));
+        std::fs::write(&bin, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", log.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test that forked while it was open for writing holds it
+        // busy until its child execs.
+        while Command::new(&bin).arg("--version").output().is_err_and(|e| e.raw_os_error() == Some(26)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (Git::new(&bin), move || std::fs::read_to_string(&log).unwrap().lines().filter(|line| line.contains("--shallow-file ") && line.contains(" rev-list ")).count())
+    }
+
     /// The boundary's parents judged in one walk read as each is judged
-    /// alone, whether the walk ends within its most or is cut short
-    /// (those it never reached left to be judged alone).
+    /// alone, and none is left to a walk of its own.
+    #[cfg(unix)]
     #[test]
     fn commits_judged_together_are_held_as_each_judged_alone() {
         let (dir, repo) = repo("judge");
@@ -6889,21 +6972,59 @@ mod tests {
         let receiver = BaseCheck { head_commit: Some(head), is_shallow: true, shallow_roots: vec![s2.clone()], ..BaseCheck::default() };
         let roots = vec![s2.clone()];
         let out = dir.0.join("bridge.pack");
-        let git = Git::default();
+        let (git, walks) = counting_git(&dir.0);
         let mut all: Vec<String> = sh(&repo, &["rev-list", "main"]).lines().map(str::to_owned).collect();
         all.push(lone);
         let alone = ReceiverView::new(&git, &repo, &receiver, &roots, &roots, None, &out).unwrap();
         let exact: Vec<bool> = all.iter().map(|c| alone.is_held(c)).collect();
         assert_eq!(exact.iter().filter(|held| !**held).count(), 2, "S1 under the cut and the orphan alone are lacked: {exact:?}");
-        // At 0 the walk is cut short of a lacked commit: never read as held.
-        for most in [100, 1, 0] {
-            let view = ReceiverView::new(&git, &repo, &receiver, &roots, &roots, None, &out).unwrap();
-            view.judge(&all, most);
-            if most == 100 {
-                assert_eq!(view.held.borrow().len(), all.len() - 1, "every one but the boundary judged in the one walk");
-            }
-            let judged: Vec<bool> = all.iter().map(|c| view.is_held(c)).collect();
-            assert_eq!(judged, exact, "judged within {most}");
+        assert_eq!(walks(), all.len() - 1, "one each, but for the boundary");
+        let before = walks();
+        let view = ReceiverView::new(&git, &repo, &receiver, &roots, &roots, None, &out).unwrap();
+        view.judge(&all);
+        let judged: Vec<bool> = all.iter().map(|c| view.is_held(c)).collect();
+        assert_eq!(judged, exact);
+        view.judge(&all);
+        assert_eq!(walks() - before, 1, "one for them all, and none again");
+    }
+
+    /// The parents below the boundary are looked for only while the budget
+    /// has room for one: with none, in this target's own commits, beside
+    /// what is carried already, or for the targets after it, nothing is
+    /// walked and the commits come as they were.
+    #[cfg(unix)]
+    #[test]
+    fn parents_below_the_boundary_are_judged_only_with_room_for_one() {
+        let (dir, repo) = repo("joined-below");
+        commit(&repo, "a.txt", b"a0\n", "A0");
+        let below = commit(&repo, "a.txt", b"a1\n", "A1");
+        let root = commit(&repo, "a.txt", b"a2\n", "A2");
+        let head = commit(&repo, "a.txt", b"a3\n", "A3");
+        let merge = sh(&repo, &["commit-tree", "-p", &head, "-p", &below, "-m", "M", "HEAD^{tree}"]);
+        let receiver = BaseCheck { head_commit: Some(head.clone()), is_shallow: true, shallow_roots: vec![root.clone()], ..BaseCheck::default() };
+        let roots = vec![root];
+        let (git, walks) = counting_git(&dir.0);
+        let set: Commits = vec![(merge.clone(), vec![head, below.clone()])];
+        let (carried, later) = ("c".repeat(40), "d".repeat(40));
+        let one = BTreeMap::from([(carried, Vec::new())]);
+        let none = BTreeMap::new();
+        for (merged, after, most, walked) in [
+            (&none, vec![], 0, false),
+            (&none, vec![], 1, false),
+            (&none, vec![], 2, true),
+            (&one, vec![], 2, false),
+            (&one, vec![], 3, true),
+            (&none, vec![&later], 2, false),
+            (&none, vec![&later], 3, true),
+            (&one, vec![&later], 3, false),
+            (&one, vec![&later], 4, true),
+        ] {
+            let view = ReceiverView::new(&git, &repo, &receiver, &roots, &roots, None, &dir.0.join("bridge.pack")).unwrap();
+            let before = walks();
+            let got: Vec<String> = git.joined_below(&repo, set.clone(), merged, &view, &after, most).unwrap().into_iter().map(|(c, _)| c).collect();
+            let case = format!("{} carried, {} after, at most {most}", merged.len(), after.len());
+            assert_eq!(walks() - before, usize::from(walked), "{case}");
+            assert_eq!(got, if walked { vec![merge.clone(), below.clone()] } else { vec![merge.clone()] }, "{case}");
         }
     }
 

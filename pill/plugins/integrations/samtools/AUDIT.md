@@ -112,3 +112,12 @@ Checked against samtools 1.25 built from its release tarball: every prefix of `v
 ## Working folder (`runtime.run_folder`: `thread`)
 
 A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `samtools sort -o s.bam s.sam` opened `s.sam` and `s.bam`, and looked for its own `s.bam.tmp`, nothing else there.
+
+## Input lists read from stdin or an inline list (2026-12-22)
+
+Package `0.1.1`. Probed with samtools 1.19.2 (Ubuntu's) in a clean cloud sandbox; the pinned 1.25 reads these the same way (htslib's `hts_readlines` and `samples`' own list reader).
+
+- **No standard input** (`runtime.deny_stdin`): a call that pipes any is refused on the hub and again on the node. samtools reads a call's stdin as more than alignments: `merge -b -` and `cat -b -` read input lists from it; `samples` with no file arguments reads a list of BAM paths from it (`samples -h -i` printed a host BAM's header and index state), and `samples -F -` read a list of FASTA paths and **wrote** a `.fai` index next to a host FASTA. SAM text on stdin (`view -b -`) goes with it, which also closes the `@SQ UR:` reference load noted above for a piped header.
+- **`merge -b` and `cat -b`** are blocked on those subcommands for every caller and level: htslib also reads a value starting with `:` as an inline comma-separated list (`:a.bam,/x/b.bam`), from the call's words alone, where the path check for calls from other machines does not look. Name the inputs as arguments instead (`merge -o out.bam a.bam b.bam`). `view -b` (BAM output) and `depth -b` (a BED file of regions) are other options and stay.
+- `mpileup -b`/`--bam-list`, `coverage -b`/`--bam-list` and `depth -f` also take a list, but read it with `fopen`: `-` is a file named `-` and `:a,b` a file of that name (both refused as missing in the same sandbox). From another machine the list must sit in the call's own empty folder, so these stay.
+- Regression tests: `crates/plugin/tests/response_file_expansion.rs`; the stdin refusal in `pill-hub` (`a_cli_that_denies_stdin_takes_none_at_any_level`).

@@ -4793,6 +4793,33 @@ impl Runner {
         false
     }
 
+    /// As the hub starts, once nodes may dial in (`Msg::NodesListening`),
+    /// a node or sandbox link that runs a turn running in the record and is
+    /// not connected is away from now, and looked at once it has been away
+    /// as long as it may ([`Runner::on_away`]), as if it had gone then.
+    /// Only `Msg::NodeDown` set a node away before: one already gone when
+    /// the hub restarted, and never back, held its threads' turns running,
+    /// and their place's rooms, for good (none of the ghost watches looks at
+    /// a turn whose node is not connected). One back meanwhile is no longer
+    /// away (`Msg::NodeUp`), and its check does nothing ([`settle_away`]).
+    /// One back before is connected, or away from a going of its own, and
+    /// is left be ([`gone_at_start`]).
+    pub(super) async fn away_at_start(&mut self) {
+        let Ok(running) = self.record.read_fast(|store| store.running_threads()).await else { return };
+        let runners: Vec<NodeId> = running.iter().filter(|row| row.state == ThreadState::Running).filter_map(|row| self.transcripts.view(&row.id).and_then(|view| view.runner())).collect();
+        let gone = gone_at_start(runners, |node| self.outbox.connected(node), &self.away);
+        if gone.is_empty() {
+            return;
+        }
+        let at = self.clock.now();
+        let wait = Duration::from_millis(self.config.node_away_ms);
+        eprintln!("pill-hub: {} node(s) with turns running in the record not yet back as the hub starts: given {} s to come back", gone.len(), self.config.node_away_ms / 1000);
+        for node in gone {
+            self.away.insert(node.clone(), at);
+            self.later(wait, Msg::AwayCheck { node, since: at });
+        }
+    }
+
     // -------------------------------------------------------------- reconcile
 
     /// Puts back to rest (`sweep_rested`) each thread whose wait for a turn
@@ -6698,6 +6725,14 @@ pub(super) fn settle_away(away: &mut HashMap<NodeId, Millis>, node: &NodeId, sin
     }
     away.remove(node);
     true
+}
+
+/// The nodes and sandbox links set away as the hub starts
+/// ([`Runner::away_at_start`]): each that runs a turn running in the record
+/// (`runners`, one per such turn), is not connected, and is not away
+/// already, once and in order.
+pub(super) fn gone_at_start(runners: impl IntoIterator<Item = NodeId>, connected: impl Fn(&NodeId) -> bool, away: &HashMap<NodeId, Millis>) -> std::collections::BTreeSet<NodeId> {
+    runners.into_iter().filter(|node| !away.contains_key(node) && !connected(node)).collect()
 }
 
 /// What [`Runner::on_away`] knows of one turn running in the record on the

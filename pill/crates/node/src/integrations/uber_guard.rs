@@ -264,9 +264,11 @@ pub(crate) async fn retried_off_tokio<T>(step: impl std::future::Future<Output =
     tokio::pin!(step);
     let given = loop {
         tokio::select! {
+            // The sleep first: a stall of this thread can leave both ready at
+            // once, and the worker was free all the same.
             biased;
-            given = &mut step => break given,
             () = tokio::time::sleep(Duration::from_millis(1)) => turns += 1,
+            given = &mut step => break given,
         }
     };
     assert!(started.elapsed() >= AGAIN * 3, "given up after {:?}: not tried again", started.elapsed());

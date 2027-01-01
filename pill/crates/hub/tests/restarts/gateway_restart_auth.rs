@@ -18,11 +18,9 @@
 
 use crate::common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::*;
-use pill_gateway::link::{GatewayLink, LinkSettings};
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
 use pill_proto::ThreadId;
 use serde_json::json;
@@ -101,23 +99,6 @@ fn at_rest(client: &mut Client, thread: &str) -> serde_json::Value {
         let (row, _) = client.thread(thread);
         (row["state"] != "running").then_some(row)
     })
-}
-
-/// A program the hub keeps as its gateway that never connects to it.
-fn stand_in_gateway(scratch: &Scratch) -> String {
-    let path = scratch.dir.join("stand-in-gateway");
-    std::fs::write(&path, "#!/bin/sh\nexec sleep 120\n").expect("the stand-in gateway is written");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("it runs");
-    path.display().to_string()
-}
-
-/// The gateway's end of the link, connected to `hub` and welcomed.
-async fn gateway_back(hub: &HubProcess) -> GatewayLink {
-    let path = hub.data.join("gateway.sock");
-    tokio::task::spawn_blocking(move || GatewayLink::connect(LinkSettings { path, ..LinkSettings::default() }))
-        .await
-        .expect("the link's task")
-        .expect("the gateway is welcomed")
 }
 
 /// The harness through the gateway: a member-added one, put on an API

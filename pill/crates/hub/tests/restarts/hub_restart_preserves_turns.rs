@@ -278,7 +278,9 @@ fn an_adopted_node_runs_on_through_a_second_restart_and_stops_a_grace_after_its_
     let scratch = Scratch::new("restart-twice-then-kill");
     let program: PathBuf = node_program();
     let port = free_port().to_string();
-    const GRACE_MS: u64 = 5_000;
+    // Longer than a restarted hub takes to listen on a busy machine (6 s seen):
+    // a node whose grace runs out first stops, as it should, and never is back.
+    const GRACE_MS: u64 = 20_000;
     let grace = GRACE_MS.to_string();
     let env = [
         ("PILL_HUB_LOCAL_NODE", program.to_str().unwrap()),

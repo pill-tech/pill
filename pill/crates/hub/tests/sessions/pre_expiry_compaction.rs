@@ -97,6 +97,23 @@ async fn ended_at(node: &mut StandIn, thread: &ThreadId, seq: u64, outcome: Turn
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq)).await;
 }
 
+/// What Codex says of a compaction whose request the hub's gateway dropped.
+const DROPPED: &str = "Error running remote compact task: unexpected status 502 Bad Gateway: the gateway did not answer: client error (SendRequest): error writing a body to connection: Broken pipe (os error 32), url: http://127.0.0.1:41234/v1/responses";
+/// Longer than a compaction that failed so waits to be run again.
+const PAST_AGAIN: Duration = Duration::from_millis(4_500);
+
+/// The idle thread's compaction `compact`, begun at `seq` and failed with
+/// `error`: the next piece's number.
+async fn fails(w: &mut World, compact: &StartTurn, seq: u64, error: &str) -> u64 {
+    let thread = w.thread.clone();
+    assert!(compact.compact.is_some(), "a compaction: {}", compact.message.text);
+    begun(&mut w.node, &thread, compact, seq).await;
+    let mark = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.to_owned()), how: None, grant: None, prompt_persisted: false, turn_id: None };
+    w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq + 1, mark))).await;
+    w.node.until("the failed end, acknowledged", |frame| acked(frame, &thread, seq + 1)).await;
+    seq + 2
+}
+
 /// A compaction's last pieces (from `seq`), sent as its node came back
 /// without it, and the turn handed about then: whichever of the end's
 /// acknowledgement and the turn comes first, neither is passed over.
@@ -628,6 +645,154 @@ async fn a_refused_or_failed_idle_compaction_never_loops_and_leaves_cold_compact
         let next = turn_of(&mut w.node, &thread).await;
         assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{name}: {}", next.message.text);
     }
+}
+
+/// Failed by a passing fault, an idle compaction is run once more, though
+/// its cache's window closed meanwhile; failed again, never a third time for
+/// that turn. No turn of the record's runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_a_passing_fault_failed_is_run_once_more_and_never_a_third_time() {
+    let mut w = world("pre-expiry-again", Some("idle"), json!({})).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    let (before, started) = (w.row(), turns_started(&mut w));
+    let first = turn_of(&mut w.node, &thread).await;
+    let seq = fails(&mut w, &first, seq, DROPPED).await;
+    let failed = Instant::now();
+    let again = turn_of(&mut w.node, &thread).await;
+    assert!(failed.elapsed() >= Duration::from_secs(2), "a little after: {:?}", failed.elapsed());
+    assert_ne!(again.message.id, first.message.id);
+    fails(&mut w, &again, seq, DROPPED).await;
+    no_turn_of(&mut w.node, &thread, PAST_AGAIN).await;
+    // Nor as every idle thread is looked at again.
+    w.client.done("workspace.set_idle_compact", json!({ "mode": "off" }));
+    w.client.done("workspace.set_idle_compact", json!({ "mode": "idle" }));
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS)).await;
+    no_record_turn(&mut w, &before, started);
+}
+
+/// Run once more, it compacts the thread as the first would have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_run_once_more_compacts_the_thread() {
+    let mut w = world("pre-expiry-again-done", Some("idle"), json!({})).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    let first = turn_of(&mut w.node, &thread).await;
+    let seq = fails(&mut w, &first, seq, DROPPED).await;
+    let again = turn_of(&mut w.node, &thread).await;
+    assert!(again.compact.is_some());
+    compacts(&mut w, &again, seq).await;
+    w.send("Where were we?");
+    let next = turn_of(&mut w.node, &thread).await;
+    assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{}", next.message.text);
+}
+
+/// Never run again: one that failed for good, and one whose thread was
+/// settled, was sent a message or had the setting turned off before its time
+/// came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_idle_compaction_is_not_run_again_for_good_reason_or_once_its_thread_moved_on() {
+    for (name, error) in [
+        ("pre-expiry-again-refused", "Error running remote compact task: unexpected status 401 Unauthorized: invalid api key"),
+        ("pre-expiry-again-settled", DROPPED),
+        ("pre-expiry-again-message", DROPPED),
+        ("pre-expiry-again-off", DROPPED),
+    ] {
+        let mut w = world(name, Some("idle"), json!({})).await;
+        let thread = w.thread.clone();
+        let (_, seq, _) = w.ran(900_000).await;
+        let first = turn_of(&mut w.node, &thread).await;
+        let seq = fails(&mut w, &first, seq, error).await;
+        match name {
+            "pre-expiry-again-settled" => {
+                w.client.done("thread.archive", json!({ "thread": thread }));
+            }
+            "pre-expiry-again-off" => {
+                w.client.done("workspace.set_idle_compact", json!({ "mode": "off" }));
+            }
+            "pre-expiry-again-message" => {
+                w.send("Where were we?");
+                let next = turn_of(&mut w.node, &thread).await;
+                assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{}", next.message.text);
+                begun(&mut w.node, &thread, &next, seq).await;
+            }
+            _ => {}
+        }
+        no_turn_of(&mut w.node, &thread, PAST_AGAIN).await;
+    }
+}
+
+/// A sign-in refused is run again only where it passes: a thread that signs
+/// in through Pill's gateway, which may have been away for a moment, and not
+/// for a token the gateway refused for good; never one on its harness's own
+/// sign-in, whatever gateway the hub keeps. Once, as any.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_compaction_refused_a_sign_in_is_run_once_more_through_the_gateway_alone() {
+    const REFUSED: &str = "Error running remote compact task: unexpected status 401 Unauthorized: invalid api key";
+    const UNKNOWN: &str = "Error running remote compact task: unexpected status 401 Unauthorized: pill.dev gateway: the token belongs to no thread (unknown_token)";
+    for (name, routed, error, runs_again) in [
+        ("pre-expiry-auth-gateway", true, REFUSED, true),
+        ("pre-expiry-auth-for-good", true, UNKNOWN, false),
+        ("pre-expiry-auth-own", false, REFUSED, false),
+    ] {
+        let programs = Scratch::new(&format!("{name}-program"));
+        let gateway = stand_in_gateway(&programs);
+        let mut w = world_with(name, Some("idle"), json!({}), &[("PILL_HUB_GATEWAY", gateway.as_str())]).await;
+        let hub = w.hub.as_ref().expect("a hub of its own");
+        let _gateway = gateway_back(hub).await;
+        if routed {
+            let put = hub.cli_with(&["secret", "the-account-key"], "sk-not-a-real-key");
+            assert_eq!(put["ok"], json!(true), "{put}");
+            w.client.done(
+                "account.add",
+                json!({ "name": "Routed", "provider": "a-provider", "kind": "key", "format": "messages", "address": "http://127.0.0.1:9", "credential": "the-account-key", "models": { MODEL: MODEL } }),
+            );
+            w.client.done("harness.set_auth", json!({ "harness": "claude-code", "mode": "api", "provider": "Routed" }));
+        }
+        let thread = w.thread.clone();
+        let (_, seq, _) = w.ran(900_000).await;
+        let first = turn_of(&mut w.node, &thread).await;
+        let seq = fails(&mut w, &first, seq, error).await;
+        if runs_again {
+            let again = turn_of(&mut w.node, &thread).await;
+            assert_ne!(again.message.id, first.message.id, "{name}");
+            fails(&mut w, &again, seq, error).await;
+        }
+        no_turn_of(&mut w.node, &thread, PAST_AGAIN).await;
+    }
+}
+
+/// A message whose turn the runner has not yet taken up as the compaction
+/// fails: that turn is sent on its way with the compaction's end, and no
+/// compaction is asked for again beside it. The runner is held as it is
+/// about to ask for the turn (`PILL_HUB_TEST_PAUSE_WANT`), so the end is
+/// waiting for it before the turn's start is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_idle_compaction_is_not_asked_for_again_beside_the_turn_its_end_lets_go() {
+    let held = Scratch::new("pre-expiry-again-beside-pause");
+    let pause = held.dir.join("pause-want");
+    let pause_env = pause.display().to_string();
+    let mut w = world_with("pre-expiry-again-beside", Some("idle"), json!({}), &[("PILL_HUB_TEST_PAUSE_WANT", pause_env.as_str())]).await;
+    let thread = w.thread.clone();
+    let (_, seq, _) = w.ran(900_000).await;
+    let first = turn_of(&mut w.node, &thread).await;
+    begun(&mut w.node, &thread, &first, seq).await;
+    std::fs::write(&pause, b"").unwrap();
+    w.send("Where were we?");
+    // The runner has read of the message by then, and waits.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mark = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(DROPPED.to_owned()), how: None, grant: None, prompt_persisted: false, turn_id: None };
+    w.node.send(&NodeFrame::Entry(mark_piece(&thread, seq + 1, mark))).await;
+    w.node.until("the failed end, acknowledged", |frame| acked(frame, &thread, seq + 1)).await;
+    std::fs::remove_file(&pause).unwrap();
+    let next = turn_of(&mut w.node, &thread).await;
+    assert!(next.compact.is_none() && next.message.text.contains("Where were we?"), "{}", next.message.text);
+    begun(&mut w.node, &thread, &next, seq + 2).await;
+    no_turn_of(&mut w.node, &thread, PAST_AGAIN).await;
+    let log = w.hub.as_ref().expect("a hub of its own").log_text();
+    assert!(log.contains("compaction ended Failed"), "ended while no turn was attached to it: {log}");
+    assert!(!log.contains("compaction is run once more"), "asked for beside the turn: {log}");
 }
 
 /// P2-4: a member's `thread.compact` waiting for the next turn: the idle

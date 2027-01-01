@@ -7,7 +7,7 @@
     "OCR",
     "Tesseract"
   ],
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -50,6 +50,7 @@
     "blocked_flags": [
       { "flag": "--plugin" }
     ],
+    "blocked_arg_prefixes": ["@"],
     "os_support": [
       "macos",
       "linux"

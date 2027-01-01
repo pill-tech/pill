@@ -64,7 +64,9 @@ CHROME=/path/to/chrome node pill/client/app/test/layout-lint.mjs --build
 ```
 
 The hub tests that need a node are skipped when `PILL_NODE_BIN` is unset, so a run without it can
-pass while it checks less. Set it.
+pass while it checks less. Set it. CI runs them with `pill/scripts/ci/real-node-tests.sh`, which
+builds the node itself; mark a new one `#[ignore = "needs the node's program: set PILL_NODE_BIN"]` and
+that script finds it.
 
 ## Your branch
 

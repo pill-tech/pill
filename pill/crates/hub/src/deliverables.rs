@@ -1212,6 +1212,8 @@ pub(crate) fn kept_unseen<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId, 
 pub(crate) enum KeptTarget {
     /// Nothing of a project's: a channel's send, a read by path.
     None,
+    /// A project: one a deliverable is registered in.
+    Project(pill_proto::ProjectId),
     /// A thread: one a message is sent to.
     Thread(pill_proto::ThreadId),
     /// An ask: its thread's, which an answer goes to.
@@ -1255,6 +1257,7 @@ pub(crate) fn kept_project<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId,
                 }
                 let project = match target {
                     KeptTarget::None => None,
+                    KeptTarget::Project(project) => Some(project),
                     KeptTarget::Thread(to) => store.find::<Thread>(to.as_str())?.and_then(|to| to.project),
                     KeptTarget::Ask(ask) => match store.find::<pill_proto::Ask>(ask.as_str())?.and_then(|ask| ask.thread) {
                         Some(to) => store.find::<Thread>(to.as_str())?.and_then(|to| to.project),
@@ -4435,8 +4438,9 @@ impl Deliverables {
         }
     }
 
-    /// A new deliverable: its bytes kept (the owner's, carried into its
-    /// project once the record placed it), registered as that kept file
+    /// A new deliverable: its bytes kept (the owner's, carried into a thread
+    /// of work's own project, or else into the deliverable's once the record
+    /// placed it), registered as that kept file
     /// (`deliverable.register`, as the thread: the record holds it to the
     /// projects the thread may register in), and its first revision
     /// committed (or proposed) as that file. A registration refused lets
@@ -4445,11 +4449,18 @@ impl Deliverables {
     #[allow(clippy::too_many_arguments)]
     async fn commit_new(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, name: String, media_type: String, project: Option<pill_proto::ProjectId>, outcome: Option<pill_proto::OutcomeId>, role: NewRole, state: RevisionState, summary: String, bytes: Vec<u8>) -> Result<Value, ToolError> {
         let actor = Actor::Thread { thread: thread.clone() };
-        // Kept in no project yet: carried into the one the record places
-        // it in, never one the thread only named.
+        // A thread of work's is carried into its own project, the only one
+        // the record places it in, so it may name it
+        // (`WayIn::named_unusable`). Any other's is kept in no project yet:
+        // carried into the one the record places it in, never one the
+        // thread only named.
+        let own = match way.sender_of(&actor).await {
+            crate::attachments::Sender::Work(project) => project,
+            _ => None,
+        };
         let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
         let call: Cow<'_, str> = if by_content { format!("{call}-{sha256}").into() } else { call.into() };
-        let kept = keep_new_owned(way, bytes, &name, &media_type, None).await.map_err(bytes_error)?;
+        let kept = keep_new_owned(way, bytes, &name, &media_type, own.as_ref()).await.map_err(bytes_error)?;
         let mut args = json!({ "name": name, "media_type": media_type, "source": { "kind": "artifact", "attachment": kept } });
         if let Some(project) = &project {
             args["project"] = json!(project);
@@ -5100,6 +5111,21 @@ async fn deliverable_seen_by(way: &WayIn, actor: &Actor, id: &DeliverableId) -> 
         .map_err(|err| err.to_string())
 }
 
+/// The kept file the deliverable `id` is, where whoever registered it hands
+/// it to `actor` ([`reader_for`], [`named_by`]): the member's or the hub's
+/// deliverable, which `actor` sees. A thread commits it as a revision though
+/// it was never carried to it, as it reads it. None for any other
+/// deliverable, one it does not see among them.
+pub(crate) fn file_handed<'a>(way: &'a WayIn, actor: &'a Actor, id: &'a DeliverableId) -> OnHeap<'a, Result<Option<pill_proto::AttachmentId>, String>> {
+    Box::pin(async move {
+        let seen = deliverable_seen_by(way, actor, id).await?;
+        Ok(seen.filter(|seen| reader_for(actor, &seen.created_by) == Actor::Hub).and_then(|seen| match seen.source {
+            DeliverableSource::Artifact { attachment } => Some(attachment),
+            _ => None,
+        }))
+    })
+}
+
 /// The deliverable's head as the record has it now: its row by its key,
 /// on the fast readers.
 async fn head_of(record: &Record, id: &DeliverableId) -> Option<DeliverableRevisionId> {
@@ -5657,7 +5683,7 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     }
     let result = pill_office::apply_patches_with_limits(before, patches, &PackageLimits::default()).map_err(patch_error)?;
     if !result.preservation.ok {
-        return Err(ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", result.preservation.issues.clone()));
+        return Err(preservation_failed(&result.preservation.issues));
     }
     let after_audit = pill_office::audit_package(&result.bytes).map_err(|err| ToolError::new("preservation_failed", err.to_string()))?;
     if audit.external_relationships_truncated || after_audit.external_relationships_truncated {
@@ -5671,10 +5697,27 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     Ok(Gated { warning: package_warning(&audit), after: result.bytes, recalc_on_load: result.recalc_on_load, preservation: result.preservation, changes })
 }
 
+/// The most issues a failed preservation check says. Past the 51 `pill_office`
+/// makes of changes no patch named (50, and how many more there were), so
+/// those are all said; what it finds of the parts themselves has no such
+/// bound.
+const ISSUES_SAID: usize = 64;
+
+/// A package the patches changed more of than they said: its issues, each as
+/// [`clipped_plain`] cuts it, no more than [`ISSUES_SAID`] of them and then
+/// how many were left out.
+fn preservation_failed(issues: &[String]) -> ToolError {
+    let mut said: Vec<String> = issues.iter().take(ISSUES_SAID).map(|issue| clipped_plain(issue)).collect();
+    if issues.len() > ISSUES_SAID {
+        said.push(format!("... (+{} more)", issues.len() - ISSUES_SAID));
+    }
+    ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", said)
+}
+
 /// A refused patch, said on one short line however long the text it quotes
-/// (the document's own, the caller's `expect_text`): each reason, and each
-/// issue, as [`clipped_plain`] cuts it. `pill_office` cuts each quote in a
-/// reason first, so what is there and what was expected are both said.
+/// (the document's own, the caller's `expect_text`): each reason as
+/// [`clipped_plain`] cuts it. `pill_office` cuts each quote in a reason first,
+/// so what is there and what was expected are both said.
 fn patch_error(err: PatchError) -> ToolError {
     let refused = |code, patch_index: usize, reason: String| ToolError::new(code, clipped_plain(&format!("patch {patch_index}: {reason}"))).with("patch_index", patch_index);
     match err {
@@ -5684,7 +5727,7 @@ fn patch_error(err: PatchError) -> ToolError {
         PatchError::InvalidPatch { patch_index, reason } => refused("invalid_arguments", patch_index, reason),
         PatchError::KindMismatch { patch_index, expected, found } => ToolError::new("invalid_arguments", format!("patch {patch_index} is for a {} but the deliverable is a {}", kind_word(expected), kind_word(found))).with("patch_index", patch_index),
         PatchError::ProtectedPackage(why) => ToolError::new("protected_package", format!("the package is {}: rewriting it would break it", clipped_plain(&why))),
-        PatchError::PreservationFailed(issues) => ToolError::new("preservation_failed", "the patched package changed more than its patches").with("issues", issues.iter().map(|issue| clipped_plain(issue)).collect::<Vec<_>>()),
+        PatchError::PreservationFailed(issues) => preservation_failed(&issues),
         PatchError::Office(err) => ToolError::new("unreadable_package", clipped_plain(&err.to_string())),
         other => ToolError::new("patch_failed", clipped_plain(&other.to_string())),
     }
@@ -5795,7 +5838,7 @@ async fn referenced(record: &Record, attachment: &pill_proto::AttachmentId) -> b
 /// (`WayIn::named_still_kept`). Never called holding a file's lock
 /// ([`hold_kept`]).
 pub(crate) async fn forget_unreferenced(record: &Record, uploads: std::path::PathBuf, attachment: &pill_proto::AttachmentId) {
-    let alone = KEPT_LOCKS[kept_lock_of(attachment)].write().await;
+    let alone = hold_alone(attachment).await;
     if referenced(record, attachment).await {
         return;
     }
@@ -5817,8 +5860,30 @@ pub(crate) async fn forget_unreferenced(record: &Record, uploads: std::path::Pat
 /// one of those is held.
 static KEPT_LOCKS: [tokio::sync::RwLock<()>; 64] = [const { tokio::sync::RwLock::const_new(()) }; 64];
 
+/// Held by each test that holds a file's lock for a while, or that counts on
+/// none being held ([`try_hold_alone`]): run in one process, one would
+/// otherwise pass over a file whose lock another's shares.
+#[cfg(test)]
+pub(crate) static FILES_HELD_IN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn kept_lock_of(attachment: &pill_proto::AttachmentId) -> usize {
     attachment.as_str().bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(usize::from(byte))) % KEPT_LOCKS.len()
+}
+
+/// Holds the file `attachment` alone ([`KEPT_LOCKS`]), to let go of it: once
+/// every command on its way that names it has landed, and none more until
+/// what is given back is dropped. Never waited for holding a file's lock
+/// ([`hold_kept`], or this for another file), a content's, or the record's
+/// writer.
+pub(crate) async fn hold_alone(attachment: &pill_proto::AttachmentId) -> tokio::sync::RwLockWriteGuard<'static, ()> {
+    KEPT_LOCKS[kept_lock_of(attachment)].write().await
+}
+
+/// [`hold_alone`] where nothing may wait (the record's writer, work off the
+/// runtime): none while a command on its way names the file, or one its
+/// lock is shared with, and the file is then kept for now.
+pub(crate) fn try_hold_alone(attachment: &pill_proto::AttachmentId) -> Option<tokio::sync::RwLockWriteGuard<'static, ()>> {
+    KEPT_LOCKS[kept_lock_of(attachment)].try_write().ok()
 }
 
 /// Holds `attachments` from being let go of ([`KEPT_LOCKS`]) until what is
@@ -6460,6 +6525,32 @@ async fn wake_for_notes(record: &Record, deliverables: &Arc<Deliverables>, event
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_preservation_check_says_a_bounded_list_of_short_issues() {
+        let issues = |count: usize| (0..count).map(|at| format!("word/part{at}.xml changed unexpectedly")).collect::<Vec<_>>();
+        let said = |issues: Vec<String>| {
+            let refused = patch_error(PatchError::PreservationFailed(issues));
+            assert_eq!(refused.code, "preservation_failed");
+            serde_json::from_value::<Vec<String>>(refused.to_json()["issues"].clone()).unwrap()
+        };
+        // All of them, up to the most said; then how many more.
+        for count in [0, 1, ISSUES_SAID] {
+            assert_eq!(said(issues(count)), issues(count));
+        }
+        for more in [1, 10_000] {
+            let all = said(issues(ISSUES_SAID + more));
+            assert_eq!(all[..ISSUES_SAID], issues(ISSUES_SAID));
+            assert_eq!(all[ISSUES_SAID..], [format!("... (+{more} more)")]);
+        }
+        // Each on one line and cut, whatever a part is named.
+        let long = said(vec![format!("a\nb\u{1b}{}", "x".repeat(100_000)); ISSUES_SAID + 1]);
+        assert_eq!(long.len(), ISSUES_SAID + 1);
+        for issue in &long[..ISSUES_SAID] {
+            assert!(issue.starts_with("a\\nb\\u{1b}x") && issue.ends_with('…'), "{issue}");
+            assert_eq!(issue.chars().count(), 257, "256 characters and the `…`");
+        }
+    }
 
     #[test]
     fn a_long_send_keeps_each_part_s_reference_and_instructions() {
@@ -8109,6 +8200,7 @@ mod named_files {
     /// for itself.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_command_naming_a_file_let_go_of_on_its_way_is_refused() {
+        let _one = FILES_HELD_IN_TESTS.lock().await;
         let dir = std::env::temp_dir().join(format!("pill-hub-named-gone-{}-{}", std::process::id(), crate::now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
@@ -8145,7 +8237,7 @@ mod named_files {
             upload_asks.push(row(send("ask.raise", ask(json!({ "id": "file", "kind": "file", "question": "Upload the plan" }))).await.unwrap()));
         }
 
-        for (n, what) in ["registered", "committed", "drafted", "redrafted", "messaged", "noted", "answered"].into_iter().enumerate() {
+        for (n, what) in ["registered", "committed", "drafted", "redrafted", "shown", "shown instead", "messaged", "noted", "answered"].into_iter().enumerate() {
             for gone in [true, false] {
                 let bytes = format!("# Version {n} {gone}\n").into_bytes();
                 let file = keep(&bytes);
@@ -8154,6 +8246,12 @@ mod named_files {
                     "committed" => ("deliverable.commit_revision", json!({ "deliverable": plan, "content_ref": { "kind": "attachment", "attachment": file }, "sha256": pill_proto::sha256_hex(&bytes), "byte_size": bytes.len(), "summary": "Uploaded revised file" })),
                     "drafted" => ("ask.raise", ask(draft(&file))),
                     "redrafted" => ("ask.update", json!({ "ask": open, "reason": "The plan changed", "add_parts": [draft(&file)] })),
+                    "shown" => {
+                        let mut args = ask(json!({ "id": "go", "kind": "choice", "question": "Is this the plan?", "options": [{ "id": "yes", "label": "Yes", "consequence": "It goes ahead." }, { "id": "no", "label": "No", "consequence": "It waits." }] }));
+                        args["blocks"] = json!([{ "kind": "media", "src": format!("pill-att://{file}") }]);
+                        ("ask.raise", args)
+                    }
+                    "shown instead" => ("ask.update", json!({ "ask": open, "reason": "The plan changed", "blocks": [{ "kind": "media", "src": format!("pill-att://{file}") }] })),
                     "messaged" => ("thread.send_attached", json!({ "thread": writer, "text": "The plan", "attachments": [file] })),
                     "noted" => ("deliverable.note_add", json!({ "deliverable": plan, "selector": { "kind": "whole" }, "body": "See this", "files": [file] })),
                     _ => ("ask.answer", json!({ "ask": upload_asks[usize::from(gone)], "part": "file", "value": { "kind": "files", "files": [file] }, "through": "web" })),
@@ -8181,6 +8279,100 @@ mod named_files {
                 }
             }
         }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread registering a deliverable, committing a revision or raising
+    /// an outward draft names only a file it may use, as in a message: one
+    /// never kept, one gone, one of the owner's never carried to it, one
+    /// carried into another project and a contact's are refused in the same
+    /// words. One carried into its project is taken, and a command told again
+    /// is answered as it was once its file is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_thread_names_only_a_file_it_may_use_and_learns_nothing_of_any_other() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-named-own-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let send = |by: &Actor, id: String, name: &'static str, args: Value| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move { Box::pin(way.send(by, Some(id), name, args, Vec::new())).await }
+        };
+        let row = |applied: pill_proto::Applied| match applied.output {
+            Output::Created { row } => row.id,
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let stores = stores_of(&hub.way);
+        let uploads = &stores.uploads;
+        let keep = |what: &str| crate::attachments::keep_upload(&stores, what.as_bytes(), Some("plan.md"), Some("text/markdown"), 1_900_000_000_000).unwrap().id;
+
+        send(&me, "own-harness".into(), "harness.add", json!({ "name": "a-harness", "version": "1" })).await.unwrap();
+        let docs = row(send(&me, "own-docs".into(), "project.create", json!({ "name": "Docs" })).await.unwrap());
+        let shop = row(send(&me, "own-shop".into(), "project.create", json!({ "name": "Shop" })).await.unwrap());
+        let writer = row(send(&me, "own-writer".into(), "thread.create", json!({ "project": docs, "title": "Write the plan" })).await.unwrap());
+        let source = |file: &pill_proto::AttachmentId| json!({ "kind": "artifact", "attachment": file });
+        let planned = keep("the plan");
+        let plan = row(send(&me, "own-plan".into(), "deliverable.register", json!({ "project": docs, "name": "Plan.md", "media_type": "text/markdown", "source": source(&planned) })).await.unwrap());
+        let by = Actor::Thread { thread: writer.parse().unwrap() };
+        let (docs_id, shop_id): (pill_proto::ProjectId, pill_proto::ProjectId) = (docs.parse().unwrap(), shop.parse().unwrap());
+
+        for what in ["registered", "committed", "drafted"] {
+            let command = |file: &pill_proto::AttachmentId| match what {
+                "registered" => ("deliverable.register", json!({ "name": "Copy.md", "media_type": "text/markdown", "source": source(file) })),
+                "committed" => ("deliverable.commit_revision", json!({ "deliverable": plan, "state": "proposed", "content_ref": { "kind": "attachment", "attachment": file }, "sha256": "a".repeat(64), "byte_size": 8, "summary": "Another version" })),
+                _ => (
+                    "ask.raise",
+                    json!({ "title": "Approve before it goes out", "blocking": false, "context": "The plan is ready to go to the supplier; approving sends exactly the version shown here, declining sends nothing at all.",
+                        "parts": [{ "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "The plan", "body": "Hi Alex, the plan is attached.", "attachments": [{ "name": "plan.md", "attachment": file }] }] }),
+                ),
+            };
+            let never: pill_proto::AttachmentId = pill_proto::IdGen::new().id(1_900_000_000_000);
+            let gone = keep(&format!("{what} gone"));
+            crate::attachments::forget(uploads, &gone);
+            let owners = keep(&format!("{what} the owner's"));
+            let elsewhere = keep(&format!("{what} carried elsewhere"));
+            crate::attachments::carry(uploads, &elsewhere, &shop_id);
+            let contacts = keep(&format!("{what} a contact's"));
+            crate::attachments::own(uploads, &contacts, "con_01ARZ3NDEKTSV4RRFFQ69G5FAV");
+            crate::attachments::carry(uploads, &contacts, &docs_id);
+            for (n, file) in [&never, &gone, &owners, &elsewhere, &contacts].into_iter().enumerate() {
+                let (name, args) = command(file);
+                let refused = send(&by, format!("own-{what}-{n}"), name, args).await.expect_err(what);
+                assert_eq!(refused, Rejected::invalid(format!("no file `{file}` is kept on the hub: upload it with `attachment.upload` and name the id it gives")), "{what} {n}");
+            }
+            let mine = keep(&format!("{what} carried here"));
+            crate::attachments::carry(uploads, &mine, &docs_id);
+            let (name, args) = command(&mine);
+            let first = send(&by, format!("own-{what}"), name, args.clone()).await.unwrap_or_else(|why| panic!("{what}: {why:?}"));
+            crate::attachments::forget(uploads, &mine);
+            let again = send(&by, format!("own-{what}"), name, args).await.unwrap_or_else(|why| panic!("{what} told again: {why:?}"));
+            assert!(!first.replayed && again.replayed, "{what}");
+        }
+
+        // The file the member registered the plan as, never carried to the
+        // thread: a revision of the plan, never a deliverable of the
+        // thread's own, nor a revision of another. A deliverable the thread
+        // does not see tells it nothing of its file.
+        let revision = |of: &str, file: &pill_proto::AttachmentId| json!({ "deliverable": of, "state": "proposed", "content_ref": { "kind": "attachment", "attachment": file }, "sha256": "b".repeat(64), "byte_size": 8, "summary": "As it was" });
+        let not_kept = |file: &pill_proto::AttachmentId| Rejected::invalid(format!("no file `{file}` is kept on the hub: upload it with `attachment.upload` and name the id it gives"));
+        let vault = row(send(&me, "own-vault".into(), "project.create", json!({ "name": "Vault" })).await.unwrap());
+        let wall = row(send(&me, "own-wall".into(), "compartment.create", json!({ "name": "Client", "sealed": true })).await.unwrap());
+        send(&me, "own-sealed".into(), "project.set_compartment", json!({ "project": vault, "compartment": wall })).await.unwrap();
+        let sealed_file = keep("the sealed plan");
+        let sealed = row(send(&me, "own-sealed-plan".into(), "deliverable.register", json!({ "project": vault, "name": "Sealed.md", "media_type": "text/markdown", "source": source(&sealed_file) })).await.unwrap());
+        let other = row(send(&me, "own-other".into(), "deliverable.register", json!({ "project": docs, "name": "Other.md", "media_type": "text/markdown", "source": source(&keep("another plan")) })).await.unwrap());
+        send(&by, "own-handed".into(), "deliverable.commit_revision", revision(&plan, &planned)).await.expect("the plan's own file");
+        for (n, (of, file)) in [(&other, &planned), (&sealed, &sealed_file), (&sealed, &planned)].into_iter().enumerate() {
+            let refused = send(&by, format!("own-not-handed-{n}"), "deliverable.commit_revision", revision(of, file)).await.expect_err("not handed to it");
+            assert_eq!(refused, not_kept(file), "{n}");
+        }
+        let refused = send(&by, "own-copied".into(), "deliverable.register", json!({ "name": "Copy.md", "media_type": "text/markdown", "source": source(&planned) })).await.expect_err("not its own to register");
+        assert_eq!(refused, not_kept(&planned));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

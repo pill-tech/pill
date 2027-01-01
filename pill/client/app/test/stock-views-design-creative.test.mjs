@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { runBundle } from "./stock-view-harness.mjs";
+import { SAMPLE_NOW, SampleDate, runBundle } from "./stock-view-harness.mjs";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -233,7 +233,7 @@ async function mount(slug, { live = {}, writes = [], stored = {}, failLists = ()
     ready: () => said.push(["ready"]),
   };
   // Time passes by itself here: a retry is waited for.
-  const clock = { now: () => Date.now(), set: (fn, ms) => setTimeout(fn, ms), clear: clearTimeout };
+  const clock = { now: () => SAMPLE_NOW, set: (fn, ms) => setTimeout(fn, ms), clear: clearTimeout };
   const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "component_states" ? 1000 : 860), clock });
   await settle();
   /** The tabs over the list, each its count and its word: the summary strip that said the same is gone. */
@@ -323,8 +323,8 @@ test("Linked in Pill: the discussion and outcome found by title open by the ids 
   assert.deepEqual(said.find((s) => s[0] === "open"), ["open", "outcome", "outcomes-0"]);
 });
 
-const today = new Date().toISOString().slice(0, 10);
-const shift = (days) => new Date(Date.now() + days * 864e5).toISOString().slice(0, 10);
+const today = new SampleDate().toISOString().slice(0, 10);
+const shift = (days) => new Date(SAMPLE_NOW + days * 864e5).toISOString().slice(0, 10);
 const tableRow = (id, cells, rev = "1") => ({ id, rev, cells });
 
 test("asset_licences live: only the register's rows, the real date, no sample register, history or provenance", async () => {

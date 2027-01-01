@@ -279,11 +279,12 @@ elif args and args[0] == "mcp":
         send({"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "no"}})
     for line in sys.stdin:
         size = len(line.encode())
+        m = json.loads(line)
+        # By tool (else method): the node asks on its own connection meanwhile.
         with open(os.path.join(log, "sizes.log"), "a") as f:
-            f.write("%d\n" % size)
+            f.write("%s %d\n" % ((m.get("params") or {}).get("name") or m.get("method"), size))
         if agent and size > 65536:
             os._exit(1)
-        m = json.loads(line)
         if m.get("id") is None:
             if m.get("method") == "notifications/cancelled":
                 cancelled(m["params"].get("requestId"))
@@ -3393,7 +3394,8 @@ async fn a_call_too_long_for_the_driver_is_refused_and_costs_nothing() {
     let (runtime, recorded) = runtime(&mock).await;
     runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
     let insert = |text: String| call("computer", json!({ "actions": [{ "insert": text }] }));
-    let last = |mock: &Mock| std::fs::read_to_string(mock.dir.join("log/sizes.log")).unwrap().lines().last().unwrap().parse::<usize>().unwrap();
+    // The last `computer` call's, whatever else was asked since.
+    let last = |mock: &Mock| std::fs::read_to_string(mock.dir.join("log/sizes.log")).unwrap().lines().rev().find_map(|line| line.strip_prefix("computer ")).unwrap().parse::<usize>().unwrap();
     runtime.call(&thread(1), insert(String::new())).await;
     let room = super::supervisor::AGENT_LINE_MOST - last(&mock);
     // As long as the driver reads: run, and it stays connected.

@@ -326,9 +326,9 @@ pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
     // Nothing but the policy: ImageMagick reads any configure file it
     // finds in the folder (`delegates.xml`, `type.xml`).
     tried(|| super::uber_guard::remove_strays(&dir, &[FILE], WHAT))?;
-    if !super::uber_guard::kept_as_shipped(&file, POLICY_SOURCE) {
-        return Err(format!("{WHAT} could not be kept as shipped: the run was not started"));
-    }
+    // Looked at again after a pause too: another first run may be renaming
+    // its own copy, the same bytes, over this one as it is read.
+    tried(|| if super::uber_guard::kept_as_shipped(&file, POLICY_SOURCE) { Ok(()) } else { Err(format!("{WHAT} could not be kept as shipped: the run was not started")) })?;
     Ok(dir)
 }
 

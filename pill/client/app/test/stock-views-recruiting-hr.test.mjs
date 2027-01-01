@@ -20,6 +20,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { SAMPLE_NOW } from "./stock-view-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../../crates/hub/stock_views/recruiting_hr");
@@ -234,6 +235,7 @@ const row = (id) => `:is(.u-wrow[data-key="${id}"], .rv-row[data-id="${id}"])`;
 /** A page of `slug` at a size, `frame` "desk" or "phone"; `live` fills slots before the View reads them. */
 async function mount(slug, { width = 1440, height = 900, frame = "desk", mode = "dark", live = null, threads = null, storeInit = null, listFail = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: frame === "phone" });
+  await page.clock.setFixedTime(SAMPLE_NOW); // its dated rows read the same on any day; its timers run as ever
   const { html } = pkg(slug);
   const pre = (live ? `<script>window.__live = ${JSON.stringify(live)};</script>` : "") + (threads ? `<script>window.__threads = ${JSON.stringify(threads)};</script>` : "") + (storeInit ? `<script>window.__storeInit = ${JSON.stringify(storeInit)};</script>` : "") + (listFail ? `<script>window.__listFail = ${JSON.stringify(listFail)};</script>` : "");
   await page.setContent(`<!doctype html><html data-kit="3" data-frame="${frame}" data-mode="${mode}"${frame === "phone" ? ' data-pointer="coarse"' : ""}><head>${harness}${pre}</head><body>${html}</body></html>`);

@@ -339,8 +339,7 @@ impl PrepKey {
 struct HeldEvent {
     event: Event,
     /// The frame it is written down under among the orders kept for nodes
-    /// ([`crate::orders`]), where the turn waits: a hub that stops meanwhile
-    /// still has it.
+    /// ([`crate::orders`]): a hub that stops meanwhile still has it.
     on_disk: Option<String>,
 }
 
@@ -543,6 +542,14 @@ impl DispatchPreps {
         };
         held.push(HeldEvent { event, on_disk: None });
         None
+    }
+
+    /// What is held for `thread`'s turn, being prepared or waiting.
+    fn held(&mut self, thread: &ThreadId) -> Option<&mut Vec<HeldEvent>> {
+        match self.flight.get_mut(thread) {
+            Some(prep) => Some(&mut prep.ask.held),
+            None => self.waiting.get_mut(thread).map(|waiting| &mut waiting.held),
+        }
     }
 
     /// `thread`'s turn ended: the next is not the one that rested.
@@ -2988,7 +2995,11 @@ impl Runner {
         let Some(prep) = self.chunked.preps.done(&thread, generation) else { return };
         let began = std::time::Instant::now();
         match Box::pin(self.hand_prepared(&thread, prep, got)).await {
-            After::Tell(held) => self.tell_held(&thread, held).await,
+            After::Tell(held) => {
+                // What was kept for it came before what was held.
+                self.send_kept_behind_start(&thread).await;
+                self.tell_held(&thread, held).await;
+            }
             After::Stopped(held) => Box::pin(self.tell_stopped(&thread, held)).await,
             After::Keep(waiting) => Box::pin(self.keep_for_waiting(&thread, waiting)).await,
             After::Again => {}
@@ -3179,16 +3190,18 @@ impl Runner {
         }
     }
 
-    /// Writes down each steer kept for `thread`'s turn while it waits, as one
-    /// kept for a node away is: a hub that stops before the turn is sent
-    /// starts again with it. Not one only for the turn, which goes with it.
+    /// Writes down each steer kept for `thread`'s turn while it is prepared or
+    /// waits, as one kept for a node away is: a hub that stops before the turn
+    /// is sent starts again with it, though the steer was written down as
+    /// taken ([`Runner::steer_taken`]). Not one only for the turn, which goes
+    /// with it.
     pub(super) async fn keep_on_disk(&mut self, thread: &ThreadId) {
-        let Some(waiting) = self.chunked.preps.waiting.get(thread) else { return };
-        let steers: Vec<(usize, Event)> = waiting.held.iter().enumerate().filter(|(_, held)| held.on_disk.is_none() && held.event.kind == EventKind::ThreadSteered && !ephemeral_of(&held.event.detail)).map(|(at, held)| (at, held.event.clone())).collect();
+        let Some(held) = self.chunked.preps.held(thread) else { return };
+        let steers: Vec<(usize, Event)> = held.iter().enumerate().filter(|(_, held)| held.on_disk.is_none() && held.event.kind == EventKind::ThreadSteered && !ephemeral_of(&held.event.detail)).map(|(at, held)| (at, held.event.clone())).collect();
         for (at, event) in steers {
             let (turn, order) = Box::pin(self.steer_of(thread, &event)).await;
             self.orders.keep(turn.as_deref(), &order);
-            if let Some(held) = self.chunked.preps.waiting.get_mut(thread).and_then(|waiting| waiting.held.get_mut(at)) {
+            if let Some(held) = self.chunked.preps.held(thread).and_then(|held| held.get_mut(at)) {
                 held.on_disk = Some(crate::orders::frame_id(&order));
             }
         }
@@ -3219,6 +3232,11 @@ impl Runner {
         (!access_held(access, access_now), basis_now.is_some_and(|now| now != basis))
     }
 
+    /// Whether the order `frame` is among those kept for `thread`.
+    fn keeps(&self, thread: &ThreadId, frame: &str) -> bool {
+        self.kept.get(thread).is_some_and(|kept| kept.iter().any(|kept| crate::orders::frame_id(&kept.order) == frame))
+    }
+
     /// Tells what was held for `thread`'s running turn as it was prepared,
     /// in the order it came.
     ///
@@ -3234,11 +3252,13 @@ impl Runner {
             return;
         }
         for HeldEvent { event, on_disk } in held {
-            // Told from here, it is written down again as it is kept or sent.
-            if let Some(frame) = on_disk {
+            Box::pin(self.told_running(thread, &event)).await;
+            // Kept or sent, it stays written down as any order is. Folded or
+            // dropped, it is done with, and only now: a hub that stops before
+            // that starts again with it.
+            if let Some(frame) = on_disk.filter(|frame| !self.keeps(thread, frame)) {
                 self.orders.done(&frame);
             }
-            Box::pin(self.told_running(thread, &event)).await;
         }
     }
 
@@ -3261,10 +3281,9 @@ impl Runner {
         // What another thread answered, queued as any answer is: its being
         // queued, told of later, would read as someone acting.
         let mut answers: Vec<String> = Vec::new();
-        for HeldEvent { event, on_disk } in held {
-            if let Some(frame) = on_disk {
-                self.orders.done(&frame);
-            }
+        for HeldEvent { event, .. } in held {
+            // Written down already or not, it is one order, done with as it
+            // is queued.
             if event.kind == EventKind::ThreadSteered {
                 // Queued as the hub puts a message back: no reason to run it.
                 let (turn, order) = Box::pin(self.steer_of(thread, &event)).await;
@@ -8657,7 +8676,7 @@ impl Runner {
         self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
         self.compacting_let_go.remove(thread);
-        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask });
+        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask, pre_expiry: false });
         // Its start may name the turn it goes ahead of, and come once that is
         // given up and another runs: never said to be of the files sent for
         // that turn before.

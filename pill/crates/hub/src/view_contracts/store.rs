@@ -547,7 +547,7 @@ impl Store {
         }
     }
 
-    /// [`Self::put_intent`], held to `max_open_asks` (m3): with one, in the
+    /// `put_intent`, held to `max_open_asks` (m3): with one, in the
     /// same transaction as the write is kept, a View whose member has that
     /// many writes waiting on an Inbox Ask (unexpired at `now`) on its
     /// other slots already keeps nothing (`CapReached`). The slot's own

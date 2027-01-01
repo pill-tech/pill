@@ -838,11 +838,13 @@ impl Pass {
         if !auto {
             hub::auto_dispatch_off(ctx, &mut item, "held back by `item.batch`")?;
         }
-        ctx.emit(
-            EventKind::ItemHeld,
-            ctx::row_ref(&item),
-            json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff }),
-        );
+        let mut said = json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff });
+        // Held in the ledger alone, until that hold runs out: handed to no
+        // role, nor to the hub to start.
+        if words.is_some() && role.is_none() && !auto {
+            said[LEDGER_HOLD] = json!(true);
+        }
+        ctx.emit(EventKind::ItemHeld, ctx::row_ref(&item), said);
         if same_words {
             self.same_words.push(id.clone());
         }
@@ -918,9 +920,12 @@ fn reclaim_one(ctx: &mut Ctx, project: &Project, caller: Option<&Thread>, item: 
         }
     }
     if let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())? {
-        match thread_active_work(ctx, &thread)? {
+        match claim_kept_by(ctx, &item, &thread)? {
             Some(ActiveWork::Running) => {
                 return Ok(refused(&id, "thread_running", format!("{} is running a turn on it now (or waiting for room): stop it first, or let it finish", thread.id)));
+            }
+            Some(work @ ActiveWork::WakeToCome) => {
+                return Ok(refused(&id, "thread_busy", format!("{} {} now: {WAKE_TO_COME_FIRST}", thread.id, work.words())));
             }
             Some(work) => {
                 return Ok(refused(&id, "thread_busy", format!("{} {} now: let it finish, or stop it first", thread.id, work.words())));
@@ -1026,9 +1031,15 @@ pub(crate) fn reclaim_claim(ctx: &mut Ctx, mut item: Item, why: &str, auto: bool
 
 // -------------------------------------------------------------- idle claims
 
+/// The mark in an `item.held` event's detail of an `item.batch` hold kept in
+/// the check-in's ledger alone, until it runs out there: it hands the item
+/// on to no one (`check_in::handed_on_since_lost`).
+pub(crate) const LEDGER_HOLD: &str = "ledger_hold";
+
 /// What keeps a claim's thread at work while no turn of its own may run:
-/// the one answer the idle sweep, a reclaim, the digest's stalled claims,
-/// `item.hold` and a revocation notice all read ([`thread_active_work`]).
+/// the one answer the idle sweep, a reclaim, the digest's stalled claims
+/// and `item.hold` ([`claim_kept_by`]), and a role's room and a revocation
+/// notice ([`thread_active_work`]) all read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActiveWork {
     /// It runs a turn, or waits for room to run one.
@@ -1041,7 +1052,15 @@ pub(crate) enum ActiveWork {
     ActiveHelper,
     /// It waits on a peer's answer (`thread.waiting_on`).
     WaitingOnPeer,
+    /// At rest, with something set to wake it: a pending wake, a board
+    /// watch or a live board schedule. It keeps its claim, and is no work
+    /// under way: said by [`claim_kept_by`] alone.
+    WakeToCome,
 }
+
+/// What whoever would take a claim kept by [`ActiveWork::WakeToCome`] does
+/// first: there is no turn or job of it to stop.
+pub(crate) const WAKE_TO_COME_FIRST: &str = "let it wake, or tell it to hand the item on (`thread_send`), first";
 
 impl ActiveWork {
     /// What the thread does, as a refusal says it after the thread's id.
@@ -1052,6 +1071,7 @@ impl ActiveWork {
             ActiveWork::LiveJob => "has a job queued or running",
             ActiveWork::ActiveHelper => "has a helper at work (or waits on its helpers)",
             ActiveWork::WaitingOnPeer => "waits on a peer's answer",
+            ActiveWork::WakeToCome => "waits on a wake, a board watch or a board schedule set to wake it",
         }
     }
 
@@ -1064,6 +1084,7 @@ impl ActiveWork {
             ActiveWork::LiveJob => "job running",
             ActiveWork::ActiveHelper => "helpers running",
             ActiveWork::WaitingOnPeer => "waiting on a peer",
+            ActiveWork::WakeToCome => "wake to come",
         }
     }
 }
@@ -1132,13 +1153,73 @@ fn active_work_within(ctx: &Ctx, thread: &Thread, seen: &mut std::collections::H
     Ok(None)
 }
 
-/// Whether a claim's thread does nothing now that keeps it from idling: no
-/// work of its own is under way ([`thread_active_work`]: a turn running or
-/// waiting for room, background work, a live job, a helper at work, a wait
-/// on a peer), it is not blocked on an ask, waits on no open ask of the
-/// member's it raised, and is none of the project's own Hive threads.
-pub(crate) fn idle(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    if thread_active_work(ctx, thread)?.is_some() || hives_own(ctx, thread)? {
+/// A thread's pending wakes, its board watches and its live board
+/// schedules, the thread bound to `?`: each by the index on its column. A
+/// watch or a schedule counts only while its board's project is active: a
+/// paused or stopped one holds its schedules, and nobody works on its board.
+const WAKES_OF_THREAD: [(RowKind, &str); 3] = [
+    (RowKind::Wake, "target_id = ? AND state = 'pending'"),
+    (RowKind::BoardWatch, "thread = ? AND EXISTS (SELECT 1 FROM r_project p WHERE p.id = r_board_watch.project AND p.gone = 0 AND p.state = 'active')"),
+    (RowKind::BoardSchedule, "by = ? AND state = 'live' AND EXISTS (SELECT 1 FROM r_project p WHERE p.id = r_board_schedule.project AND p.gone = 0 AND p.state = 'active')"),
+];
+
+/// Whether a wake is pending on `item` that is told to the thread at work on
+/// it as it fires (`hub::fire_wake_into`): one of its own waits on a time or
+/// an event, a hold until a time, a park, or one set on it by hand. All but
+/// the one for the event it closes on, which comes to close it, never to
+/// wake its worker (as `run::claimed_item_wakes` reads them).
+fn wake_to_come_on(ctx: &Ctx, item: &Item) -> R<bool> {
+    let mut pending = ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(item.id.to_string())])?;
+    if let ClosesOn::Event { pattern } = &item.closes_on {
+        if let Some(at) = pending.iter().position(|wake| wake.due_at.is_none() && wake.event.as_ref() == Some(pattern)) {
+            pending.remove(at);
+        }
+    }
+    Ok(!pending.is_empty())
+}
+
+/// What keeps `thread`'s claim on `item` its own now, if anything: its work
+/// under way ([`thread_active_work`]), or else something set to wake it
+/// ([`ActiveWork::WakeToCome`]), as one that waits on something outside the
+/// hub leaves. The idle sweep, a reclaim, `item.hold` and the digest's
+/// stalled claims go by this; a role's room goes by the work alone, so a
+/// thread asleep until its wake takes no slot.
+///
+/// Never for a thread whose last turn failed ([`failed_turn`]): a dead
+/// claim is no less dead for a wake, as it is none for the member's answer.
+/// Nor for a claim nudged and not renewed since: only its own word on its
+/// item clears a nudge ([`Claim::touched`]), and its clock, frozen as it was
+/// nudged ([`last_active`]), would have it taken back the moment the wake
+/// fires, before the turn that brings.
+/// The claim still ends with its lease, however long the wait.
+pub(crate) fn claim_kept_by(ctx: &Ctx, item: &Item, thread: &Thread) -> R<Option<ActiveWork>> {
+    if let Some(work) = thread_active_work(ctx, thread)? {
+        return Ok(Some(work));
+    }
+    let nudged = item.claim.as_ref().is_some_and(|claim| claim.nudged_at.is_some());
+    if nudged || !matches!(thread.state, ThreadState::Warm | ThreadState::Asleep) || failed_turn(thread).is_some() {
+        return Ok(None);
+    }
+    for (kind, of_thread) in WAKES_OF_THREAD {
+        if ctx.count(kind, of_thread, &[Sql::Text(thread.id.to_string())])? > 0 {
+            return Ok(Some(ActiveWork::WakeToCome));
+        }
+    }
+    // One on the item is told to that thread only if it sees the item.
+    if wake_to_come_on(ctx, item)? && Viewer::thread(ctx, thread)?.sees_item(ctx, item)? {
+        return Ok(Some(ActiveWork::WakeToCome));
+    }
+    Ok(None)
+}
+
+/// Whether `thread` does nothing now that keeps its claim on `item` from
+/// idling: nothing keeps the claim its own ([`claim_kept_by`]: a turn
+/// running or waiting for room, background work, a live job, a helper at
+/// work, a wait on a peer, something set to wake it), it is not blocked on
+/// an ask, waits on no open ask of the member's it raised, and is none of
+/// the project's own Hive threads.
+pub(crate) fn idle(ctx: &Ctx, item: &Item, thread: &Thread) -> R<bool> {
+    if claim_kept_by(ctx, item, thread)?.is_some() || hives_own(ctx, thread)? {
         return Ok(false);
     }
     let asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])?;
@@ -1174,8 +1255,28 @@ pub(crate) fn failed_turn(thread: &Thread) -> Option<&TurnOver> {
     thread.last_turn.as_ref().filter(|turn| turn.how == HowEnded::Failed)
 }
 
+/// The last wake fired on a row (a thread, or an item), the row bound to
+/// `?`: a wake set for it, or one a board watch or schedule made as it woke
+/// its thread. By the index on what a wake is for.
+fn last_fired_sql() -> String {
+    format!("SELECT MAX(json_extract(body, '$.fired_at')) FROM {} WHERE gone = 0 AND target_id = ? AND state = 'fired'", crate::schema::table(RowKind::Wake))
+}
+
+/// When a wake last fired on `thread` or on the `item` it claims, if one
+/// did.
+fn last_woken(ctx: &Ctx, item: &Item, thread: &Thread) -> R<Option<Millis>> {
+    let mut statement = ctx.conn.prepare_cached(&last_fired_sql())?;
+    let mut last = None;
+    for id in [thread.id.as_str(), item.id.as_str()] {
+        last = last.max(statement.query_row([id], |row| row.get::<_, Option<Millis>>(0))?);
+    }
+    Ok(last)
+}
+
 /// When a claim was last active. Not nudged yet: the latest of its claim,
-/// its own word on its item and its thread's last doing. Nudged: the
+/// its own word on its item, its thread's last doing and the last wake that
+/// fired for it ([`last_woken`]: it kept the claim until then, and the turn
+/// it brings starts on a fresh clock, never swept before it). Nudged: the
 /// activity frozen as it was nudged (else its claim's time), whatever its
 /// thread did since, so the nudge's own turn never restarts the clock;
 /// only the claim's own word on its item does ([`Claim::touched`]), or the
@@ -1183,7 +1284,7 @@ pub(crate) fn failed_turn(thread: &Thread) -> Option<&TurnOver> {
 /// (`hub::top_up_unblocked_claims`, `hub::top_up_held_claim`). A thread
 /// whose last turn failed ([`failed_turn`]) did nothing for its claim in
 /// it: neither that turn's end nor its last progress counts.
-pub(crate) fn last_active(ctx: &Ctx, claim: &Claim, thread: &Thread) -> R<Option<Millis>> {
+pub(crate) fn last_active(ctx: &Ctx, item: &Item, claim: &Claim, thread: &Thread) -> R<Option<Millis>> {
     if claim.nudged_at.is_some() {
         return Ok(match claim.active_at {
             Some(at) => Some(at),
@@ -1193,12 +1294,15 @@ pub(crate) fn last_active(ctx: &Ctx, claim: &Claim, thread: &Thread) -> R<Option
     if failed_turn(thread).is_some() {
         return Ok([claimed_at(ctx, claim)?, claim.active_at, thread.running_since].into_iter().flatten().max());
     }
-    Ok([claimed_at(ctx, claim)?, claim.active_at, thread.last_turn.as_ref().map(|turn| turn.at), thread.running_since, thread.last_at].into_iter().flatten().max())
+    Ok([claimed_at(ctx, claim)?, claim.active_at, thread.last_turn.as_ref().map(|turn| turn.at), thread.running_since, thread.last_at, last_woken(ctx, item, thread)?]
+        .into_iter()
+        .flatten()
+        .max())
 }
 
 /// How long a claim has been idle: since it was last active ([`last_active`]).
-fn idle_for(ctx: &Ctx, claim: &Claim, thread: &Thread) -> R<Millis> {
-    Ok(last_active(ctx, claim, thread)?.map_or(0, |at| ctx.now.saturating_sub(at).max(0)))
+fn idle_for(ctx: &Ctx, item: &Item, claim: &Claim, thread: &Thread) -> R<Millis> {
+    Ok(last_active(ctx, item, claim, thread)?.map_or(0, |at| ctx.now.saturating_sub(at).max(0)))
 }
 
 /// Whether an item's claim is out of the idle sweep: one said to be stuck,
@@ -1283,9 +1387,10 @@ fn nudge_line(item: &Item, idle_ms: Millis) -> String {
 /// a stalled one the hub may start is started again, Hive told only when
 /// it is not); else
 /// one idle past `nudge_idle_mins` and not nudged yet has its thread told
-/// once. A claim whose thread is at work ([`thread_active_work`]: it runs
-/// or waits for room, holds background work, has a job queued or running,
-/// a helper at work or helpers it waits on, or waits on a peer's answer)
+/// once. A claim whose thread is at work or to be woken ([`claim_kept_by`]:
+/// it runs or waits for room, holds background work, has a job queued or
+/// running, a helper at work or helpers it waits on, waits on a peer's
+/// answer, or has a wake, a board watch or a board schedule set to wake it)
 /// or waits on an ask is never idle, and one whose item the member's answer
 /// holds ([`waits_on_member`]), whoever asked, is left alone, but for a
 /// dead one: no answer brings its thread back. Each claim is swept in its
@@ -1347,7 +1452,7 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
     if !claim_governed_by_project(ctx, &project.id, &item, &thread)? {
         return Ok(());
     }
-    if !idle(ctx, &thread)? {
+    if !idle(ctx, &item, &thread)? {
         return Ok(());
     }
     let policy = &project.check_in_policy;
@@ -1386,7 +1491,7 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
     // activity on each claim not nudged yet (`auto_settle::holds_work`), so
     // its clock starts again from then. A nudged claim's clock moves only
     // on its own word (`last_active`), work ending or not.
-    let last = last_active(ctx, &claim, &thread)?;
+    let last = last_active(ctx, &item, &claim, &thread)?;
     let idle_ms = last.map_or(0, |at| ctx.now.saturating_sub(at).max(0));
     let by_time = policy.reclaim_mins() > 0 && idle_ms >= minutes(policy.reclaim_mins());
     let by_count = policy.reclaim_check_ins() > 0 && claim.idle_check_ins >= policy.reclaim_check_ins();
@@ -1514,7 +1619,7 @@ pub(crate) fn stalled_to_count(ctx: &Ctx, row: &Project) -> R<Vec<Item>> {
         if !claim_governed_by_project(ctx, &row.id, &item, &thread)? {
             continue;
         }
-        if !idle(ctx, &thread)? || idle_for(ctx, &claim, &thread)? < after || waits_on_member(ctx, &row.id, &item)? {
+        if !idle(ctx, &item, &thread)? || idle_for(ctx, &item, &claim, &thread)? < after || waits_on_member(ctx, &row.id, &item)? {
             continue;
         }
         counted.push(item);
@@ -2037,18 +2142,25 @@ pub(crate) fn ask_raised(ctx: &mut Ctx, event: &Event) -> R<()> {
 mod tests {
     use super::*;
 
-    /// What keeps a claim's thread at work is read through indexes alone:
-    /// its live jobs through the job index on [`crate::schema::JOB_ACTIVE`],
-    /// its helpers through the index on a thread's parent, never by reading
-    /// every job or thread (`thread_active_work` runs on every sweep, reclaim
-    /// and hand-on).
+    /// What keeps a claim's thread at work, or is set to wake it, is read
+    /// through indexes alone: its live jobs through the job index on
+    /// [`crate::schema::JOB_ACTIVE`], its helpers through the index on a
+    /// thread's parent, its wakes, board watches and board schedules through
+    /// those on whose they are, never by reading every row of a kind
+    /// (`claim_kept_by` runs on every sweep, reclaim and hand-on). So is the
+    /// last wake that fired for it.
     #[test]
     fn a_threads_live_work_is_read_through_indexes() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::schema::create(&conn).unwrap();
-        for (kind, cond) in [(RowKind::Job, live_job_of_thread_sql()), (RowKind::Thread, crate::reduce::check_ins::HELPER_LIVE.to_owned())] {
+        let counted = |(kind, cond): (RowKind, String)| {
             let table = crate::schema::table(kind);
-            let sql = format!("SELECT COUNT(*) FROM {table} WHERE gone = 0 AND ({cond})");
+            (table, format!("SELECT COUNT(*) FROM {table} WHERE gone = 0 AND ({cond})"))
+        };
+        let mut reads = vec![counted((RowKind::Job, live_job_of_thread_sql())), counted((RowKind::Thread, crate::reduce::check_ins::HELPER_LIVE.to_owned()))];
+        reads.extend(WAKES_OF_THREAD.map(|(kind, cond)| counted((kind, cond.to_owned()))));
+        reads.push((crate::schema::table(RowKind::Wake), last_fired_sql()));
+        for (table, sql) in reads {
             let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
             let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
             let plan = stmt
@@ -2057,7 +2169,7 @@ mod tests {
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap()
                 .join("; ");
-            assert!(plan.contains(&format!("SEARCH {table}")) && plan.contains("USING INDEX"), "a search, not a scan: {sql}: {plan}");
+            assert!(plan.contains(&format!("SEARCH {table}")) && plan.contains("USING INDEX") && !plan.contains("SCAN r_"), "a search, not a scan: {sql}: {plan}");
         }
     }
 

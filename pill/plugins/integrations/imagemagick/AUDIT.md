@@ -118,3 +118,20 @@ Run in a clean cloud sandbox on a `git archive` of the commit that carries this 
 ## Levels (`runtime.capability_tiers`)
 
 Standard alone. `magick` names its outputs positionally, and `mogrify` edits in place. `magick identify` takes no output option (its own parser refuses `-write`), but under the bundled open `policy.xml` reading can still write or delete: an `msl:` script or `.msl` file runs `<write>`, `ephemeral:` deletes the file it reads, and an SVG or MVG input can name either from inside the file, out of sight of any argv check. So there is no Read-only level until a restrictive policy can be pinned per level.
+
+## File names, drawing commands and scripts read from a file or stdin (2026-12-22)
+
+Package `0.2.1`. Checked in clean cloud sandboxes against portable `7.1.2-37`, and again on 2026-12-31 against the pinned `7.1.2-39` (linux-x64, SHA-256 checked, no policy file but the archive's own): the same on both, except where said. ImageMagick reads far more than the call's words show:
+
+- A word starting with `@` is a file holding more file names (`magick @list.txt out.pdf`), and `@-` reads them from stdin; `-draw @file`, `-fx @file` and `-annotate ... @file` read their text the same way. `magick @- info:` with an image's path on stdin read that image, and `-draw @-` with `image over 0,0 0,0 '<path>'` on stdin drew it in.
+- `mvg:-` and `mvg:fd:0` read drawing commands from stdin (an `image over` primitive drew a host image on 7.1.2-37; 7.1.2-39 refuses it there, `not authorized by the security policy`, though not from `-draw @-`), `msl:-` reads an MSL script (`<read>` and `<write>` read and wrote host files), and `-script -`, `-script fd:0` or `-script <file>` run a script of options (`-read /x`, `-write /y`).
+
+What Pill now refuses, for every caller, before ImageMagick starts:
+
+- **Any standard input** (`runtime.deny_stdin`): the hub refuses a call that pipes any, and the node refuses it again. A call can pipe only text, so no image use is lost, and every stdin reader above is closed at once.
+- **`-script`** (`runtime.blocked_flags`).
+- **A word, or a value after `=`, starting with `@` or `fd:`** (`runtime.blocked_arg_prefixes: ["@", "fd:"]`). One behind a coder (`mvg:fd:0`, `label:@file`) is not matched by this rule: the first reads an empty stdin, and from another machine the strict policy refuses both. Geometry with a trailing `@` (`-resize 10000@`) and text holding one (`a@b`) still run; a file whose name starts with `@` is named `./@name`.
+
+From another machine, the strict `policy.xml` above closes the `@`, `mvg:` and `msl:` readers a second way: it denies `@file` paths and the `MSL`, `MVG`, `MSVG` and `TEXT` coders. A drawing primitive written on the command line (`-draw "image over 0,0 40,40 '/x/y.png'"`) is refused there by the word check, which reads a host path behind a quote under `block_coder_paths` (see "What the policy does not close, and what does"). On the member's own machine both still run, as any other path does.
+
+- Regression tests: `crates/plugin/tests/response_file_expansion.rs`; the stdin refusal in `pill-hub` (`a_cli_that_denies_stdin_takes_none_at_any_level`).

@@ -286,6 +286,20 @@ impl Sight {
         }
     }
 
+    /// Whether a line reaches the caller: an assistant routine on any other
+    /// is held from it ([`Sight::channels`]).
+    fn reaches_line(&self, line: &pill_proto::Channel) -> bool {
+        self.reached(&line.reach)
+    }
+
+    /// Whether the caller reaches a contact, as `open_contact_on` has it: an
+    /// assistant routine of any other is held from it ([`Sight::contacts`]).
+    fn reaches_contact(&self, contact: &pill_proto::Contact) -> bool {
+        contact.tier() == pill_proto::assistant::Tier::Owner
+            || (contact.projects.is_empty() && self.sees_unowned())
+            || (!contact.projects.is_empty() && contact.projects.iter().all(|p| self.sees_project(p)))
+    }
+
     /// Whether the caller is told of a machine: the member of every one, a
     /// thread of those its work reaches.
     fn machine(&self, node: &pill_proto::NodeId) -> bool {
@@ -544,18 +558,42 @@ pub(crate) fn sight_of(store: &SqliteStore, row: Thread) -> Result<Sight, StoreE
 /// that reads the assistant's own rows ([`Sight::reads_assistant`]): the
 /// lines that reach it, and the contacts it reaches (`open_contact_on`).
 fn assistant_reach(store: &SqliteStore, sight: &Sight) -> Result<(HashSet<String>, HashSet<pill_proto::ContactId>), StoreError> {
-    let lines: HashSet<String> = store.all::<pill_proto::Channel>()?.into_iter().filter(|c| sight.reached(&c.reach)).map(|c| c.name).collect();
-    let contacts: HashSet<pill_proto::ContactId> = store
-        .all::<pill_proto::Contact>()?
-        .into_iter()
-        .filter(|c| {
-            c.tier() == pill_proto::assistant::Tier::Owner
-                || (c.projects.is_empty() && sight.sees_unowned())
-                || (!c.projects.is_empty() && c.projects.iter().all(|p| sight.sees_project(p)))
-        })
-        .map(|c| c.id)
-        .collect();
+    let lines = store.all::<pill_proto::Channel>()?.into_iter().filter(|c| sight.reaches_line(c)).map(|c| c.name).collect();
+    let contacts = store.all::<pill_proto::Contact>()?.into_iter().filter(|c| sight.reaches_contact(c)).map(|c| c.id).collect();
     Ok((lines, contacts))
+}
+
+/// [`assistant_reach`], of the one line and the one contact `owner` names,
+/// each read by its key: one not there is in neither, so it is held.
+fn assistant_reach_of(store: &SqliteStore, sight: &Sight, owner: &pill_proto::assistant::RoutineOwner) -> Result<(HashSet<String>, HashSet<pill_proto::ContactId>), StoreError> {
+    let line = match &owner.line {
+        Some(line) => store.find::<pill_proto::Channel>(line.trim())?,
+        None => None,
+    };
+    let contact = match &owner.contact {
+        Some(contact) => store.find::<pill_proto::Contact>(contact.as_str())?,
+        None => None,
+    };
+    Ok((
+        line.into_iter().filter(|c| sight.reaches_line(c)).map(|c| c.name).collect(),
+        contact.into_iter().filter(|c| sight.reaches_contact(c)).map(|c| c.id).collect(),
+    ))
+}
+
+/// What a sight told only for some threads is read for
+/// ([`sight_among_with`]).
+#[derive(Clone, Copy)]
+enum AmongFor<'a> {
+    /// Every field, the lines and contacts too ([`sight_among`]).
+    Whole,
+    /// Every field but the lines and contacts ([`sight_among_bounded`]).
+    Rows,
+    /// Whether this one routine, there in the record, is seen
+    /// ([`routine_seen_by`]): only what [`sees_routine_in`] asks, by key.
+    /// `member`, `granted_threads` and `machines`, which it never asks, are
+    /// left empty unread; `channels` and `contacts` hold at most the
+    /// routine's own line and contact.
+    Routine(&'a pill_proto::Routine),
 }
 
 /// The record read for reach a thread at a time, by its key (each kept
@@ -638,7 +676,7 @@ impl ReachLookup for PointRows<'_> {
 /// [`Seer::see`] and [`Sight::sees_routine`] refuse every routine, notice
 /// and thread row with it, which those lists would let through.
 pub(crate) fn sight_among(store: &SqliteStore, row: &Thread, named: impl IntoIterator<Item = ThreadId>) -> Result<Sight, StoreError> {
-    sight_among_with(store, row, named, true)
+    sight_among_with(store, row, named, AmongFor::Whole)
 }
 
 /// [`sight_among`], less the lines and contacts an assistant routine is held
@@ -650,13 +688,14 @@ pub(crate) fn sight_among(store: &SqliteStore, row: &Thread, named: impl IntoIte
 /// the parity reads' bounded paths see with, on the fast readers
 /// ([`read_bounded`]).
 pub(crate) fn sight_among_bounded(store: &SqliteStore, row: &Thread, named: impl IntoIterator<Item = ThreadId>) -> Result<Sight, StoreError> {
-    sight_among_with(store, row, named, false)
+    sight_among_with(store, row, named, AmongFor::Rows)
 }
 
-/// [`sight_among`], reading the assistant's reach (`assistant_reach`: every
-/// line and contact) only `with_assistant_reach`.
-fn sight_among_with(store: &SqliteStore, row: &Thread, named: impl IntoIterator<Item = ThreadId>, with_assistant_reach: bool) -> Result<Sight, StoreError> {
+/// [`sight_among`], reading only what it is read for (`wanted`).
+fn sight_among_with(store: &SqliteStore, row: &Thread, named: impl IntoIterator<Item = ThreadId>, wanted: AmongFor<'_>) -> Result<Sight, StoreError> {
+    let one_routine = matches!(wanted, AmongFor::Routine(_));
     let member = match &row.turn_by {
+        _ if one_routine => None,
         Some(Actor::Member { member }) => Some(member.clone()),
         _ => store.all::<Member>()?.into_iter().find(|m| m.role == MemberRole::Owner && !m.revoked).map(|m| m.id),
     };
@@ -675,7 +714,7 @@ fn sight_among_with(store: &SqliteStore, row: &Thread, named: impl IntoIterator<
         .filter(|c| sees_thread(&mine, &Reaching::work(ReachCtx { compartment: Some(c.id.clone()), sealed: c.sealed, ..ReachCtx::default() })))
         .map(|c| c.id.clone())
         .collect();
-    let granted = store.assistant_granted_to(&row.id)?;
+    let granted = if one_routine { HashSet::new() } else { store.assistant_granted_to(&row.id)? };
     let mut ids: HashSet<ThreadId> = named.into_iter().collect();
     ids.insert(row.id.clone());
     ids.extend(granted.iter().cloned());
@@ -689,7 +728,18 @@ fn sight_among_with(store: &SqliteStore, row: &Thread, named: impl IntoIterator<
             None => removed.push(id.clone()),
         }
     }
-    let held = store.assistant_held_among(&row.id, &rows, &removed)?;
+    let held = if one_routine {
+        // That a routine still there names a removed one is known: this
+        // one does. So each is weighed by its row as the record keeps it,
+        // with no look through every routine for one that names it.
+        let mut weighed = rows.clone();
+        for id in &removed {
+            weighed.extend(look.thread(id)?);
+        }
+        store.assistant_held_among(&row.id, &weighed, &[])?
+    } else {
+        store.assistant_held_among(&row.id, &rows, &removed)?
+    };
     let (mut threads, mut sealed_from) = (HashSet::new(), HashSet::new());
     for other in &rows {
         let work = reaching_of(other, &look)?;
@@ -718,7 +768,7 @@ fn sight_among_with(store: &SqliteStore, row: &Thread, named: impl IntoIterator<
         reads_assistant,
         unowned,
         reaching: Some(mine),
-        machines: crate::targets::machines_reached(store, row)?,
+        machines: if one_routine { HashSet::new() } else { crate::targets::machines_reached(store, row)? },
         sealed_from,
         member,
         unseen_threads,
@@ -726,8 +776,12 @@ fn sight_among_with(store: &SqliteStore, row: &Thread, named: impl IntoIterator<
         contacts: HashSet::new(),
         partial: true,
     };
-    if with_assistant_reach && sight.reads_assistant {
-        (sight.channels, sight.contacts) = assistant_reach(store, &sight)?;
+    if sight.reads_assistant {
+        (sight.channels, sight.contacts) = match wanted {
+            AmongFor::Whole => assistant_reach(store, &sight)?,
+            AmongFor::Routine(pill_proto::Routine { assistant: Some(owner), .. }) => assistant_reach_of(store, &sight, owner)?,
+            AmongFor::Rows | AmongFor::Routine(_) => (HashSet::new(), HashSet::new()),
+        };
     }
     Ok(sight)
 }
@@ -7720,6 +7774,35 @@ pub(crate) fn sees_routine_in(store: &SqliteStore, sight: &Sight, row: &pill_pro
         Some(item) => task(item),
         None => Ok(true),
     }
+}
+
+/// Whether the thread `told` sees a routine: what [`sees_routine_in`]
+/// decides with its whole sight ([`sight_of`]), for the short readers
+/// (`Record::read_fast`). Read by key: the threads and tasks the routine
+/// names, those threads' parents, and its own line and contact
+/// ([`AmongFor::Routine`]); the projects and compartments (few) whole, as
+/// every bounded sight reads them. Never every thread, contact, line,
+/// member, machine or routine.
+///
+/// A partial sight refuses every routine, for the threads it was not told
+/// of ([`sight_among`]). This one is told of every thread the decision
+/// asks about: where the routine's last run went, where it was proposed,
+/// the one it turns in, and those owing the task its runs go to and the
+/// task its last run filed. For this routine alone it is the whole sight,
+/// and it is dropped here, so it decides nothing else.
+pub(crate) fn routine_seen_by(store: &SqliteStore, told: &Thread, routine: &pill_proto::Routine) -> Result<bool, StoreError> {
+    let mut named: Vec<ThreadId> = [&routine.last_thread, &routine.proposed_in].into_iter().flatten().cloned().collect();
+    named.extend(routine.does.named_thread());
+    let task = match routine.does.target() {
+        Some(pill_proto::RoutineTarget::Task { item }) => Some(item),
+        _ => None,
+    };
+    for item in task.iter().chain(&routine.last_item) {
+        named.extend(store.find::<pill_proto::Item>(item.as_str())?.and_then(|row| row.thread));
+    }
+    let mut sight = sight_among_with(store, told, named, AmongFor::Routine(routine))?;
+    sight.partial = false;
+    sees_routine_in(store, &sight, routine)
 }
 
 /// What every id of one `entities.resolve` is resolved with.
@@ -14998,6 +15081,80 @@ mod sight_among_parity {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Whether a thread sees one routine is read by key alone, as the short
+    /// readers need ([`routine_seen_by`]): with every other contact, line,
+    /// member, place, machine, routine, thread and task made unreadable, so
+    /// a read of all of any kind fails, it is still told. A removed thread
+    /// the routine names is among what it reads.
+    #[test]
+    fn whether_a_thread_sees_a_routine_is_read_by_key_alone() {
+        let dir = std::env::temp_dir().join(format!("pill-routine-by-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        let (mine, _) = assistant(&mut r);
+        let past = r.member("thread.create", json!({ "title": "An old errand of his", "parent": { "thread": mine, "as": "helper" } }));
+        r.member("thread.remove", json!({ "thread": past }));
+        let contact = r.member("contact.add", json!({ "name": "All open", "projects": [open] }));
+        let item = r.owe(&planning, Some(open.as_str()), "Write the press release").unwrap();
+        r.member("item.file", json!({ "project": open, "title": "Another", "auto_dispatch": false }));
+        let line = r.store.find::<pill_proto::Channel>("imessage").unwrap().expect("his line");
+        r.put(&pill_proto::Channel { name: "spare".into(), ..line });
+        r.put::<pill_proto::Node>(&serde_json::from_value(json!({ "id": "nod_01M9A5T4XQ0S44Q5BAK8E00920", "name": "A Mac", "public_key": "", "rev": 1, "created_rev": 1 })).unwrap());
+        let made = r.member("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Errand sweep", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look around" } }));
+        r.change::<pill_proto::Routine>(&made, |row| row.proposed_in = Some(past.parse().unwrap()));
+        let errands = r.store.find::<pill_proto::Routine>(&made).unwrap().unwrap();
+        let theirs = pill_proto::Routine {
+            assistant: Some(pill_proto::assistant::RoutineOwner { contact: Some(contact.parse().unwrap()), line: Some("imessage".into()) }),
+            last_thread: Some(planning.parse().unwrap()),
+            last_item: Some(item.parse().unwrap()),
+            ..errands.clone()
+        };
+
+        {
+            let raw = rusqlite::Connection::open(&r.path).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            let threads = format!("'{planning}', '{home}', '{mine}', '{past}'");
+            for (table, kept) in [
+                ("contact", format!("'{contact}'")),
+                ("channel", "'imessage'".into()),
+                ("member", String::new()),
+                ("place", String::new()),
+                ("node", String::new()),
+                ("routine", String::new()),
+                ("thread", threads),
+                ("item", format!("'{item}'")),
+            ] {
+                let broken = raw.execute(&format!("UPDATE r_{table} SET body = '{{}}' WHERE id NOT IN ({kept})"), []).unwrap();
+                assert!(broken > 0, "the premise: some other {table} there");
+            }
+        }
+        // The premise: a read of every row of any of them fails.
+        fn whole<T: Stored>(r: &Rec) {
+            assert!(r.store.all::<T>().is_err(), "every {} is read", T::KIND.as_str());
+        }
+        whole::<pill_proto::Contact>(&r);
+        whole::<pill_proto::Channel>(&r);
+        whole::<Member>(&r);
+        whole::<pill_proto::Place>(&r);
+        whole::<pill_proto::Node>(&r);
+        whole::<pill_proto::Routine>(&r);
+        whole::<Thread>(&r);
+        whole::<pill_proto::Item>(&r);
+
+        let seen = |told: &str, routine: &pill_proto::Routine| routine_seen_by(&r.store, &r.thread(told), routine).unwrap_or_else(|why| panic!("{told}, {}: {why}", routine.name));
+        assert!(seen(&mine, &theirs) && seen(&mine, &errands), "his assistant sees both");
+        assert!(!seen(&home, &theirs) && !seen(&home, &errands), "held from a thread of work");
+        drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_threads_sight_is_told_alike_by_the_threads_named_and_by_the_whole_record() {
         let dir = std::env::temp_dir().join(format!("pill-sight-among-{}", std::process::id()));
@@ -15430,6 +15587,104 @@ mod sight_among_parity {
         }
         assert!(held_somewhere, "the premise: the assistant holds some thread from some caller");
         assert!(sealed_somewhere, "the premise: some caller is walled from some thread");
+
+        // A routine decided by key for one thread ([`routine_seen_by`]) is
+        // decided as with its whole sight: every routine there is, one
+        // proposed in a conversation of his since removed and one last run
+        // in it, one naming each thread in each place a routine names one,
+        // of each scope and of the assistant's or not, one whose runs go to
+        // each task and one that last filed it, and one of the assistant's
+        // of each contact and line.
+        {
+            let past = r.member("thread.create", json!({ "title": "An old errand of his", "parent": { "thread": mine, "as": "helper" } }));
+            r.apply(owner.clone(), "thread.remove", json!({ "thread": past }));
+            assert!(r.store.find::<Thread>(&past).unwrap().is_none(), "the premise: removed");
+            let past_routine = rtn(12);
+            let mut row = template.clone();
+            (row.id, row.name, row.proposed_in) = (past_routine.clone(), "Proposed in an old errand".into(), Some(past.parse().unwrap()));
+            r.put(&row);
+            let mut ran = template.clone();
+            (ran.id, ran.name, ran.last_thread) = (rtn(13), "Last ran in an old errand".into(), Some(past.parse().unwrap()));
+            r.put(&ran);
+            let mut routines = r.store.all::<pill_proto::Routine>().unwrap();
+            assert!(routines.len() >= 14, "the premise: the template, the eleven and these two");
+            let scopes = [pill_proto::Scope::Workspace, pill_proto::Scope::Project { project: open.parse().unwrap() }, pill_proto::Scope::Project { project: sealed.parse().unwrap() }];
+            let his = &pill_proto::assistant::RoutineOwner { contact: None, line: Some("imessage".into()) };
+            for (thread, scope, assistant) in every_thread.iter().flat_map(|t| scopes.iter().flat_map(move |s| [None, Some(his.clone())].map(|a| (t, s, a)))) {
+                let base = pill_proto::Routine { scope: scope.clone(), assistant, ..template.clone() };
+                let mut turns = base.clone();
+                aim(&mut turns, To::Thread { thread: thread.clone() });
+                let mut wakes = base.clone();
+                wakes.does = serde_json::from_value(json!({ "kind": "script", "script": { "kind": "argv", "program": "true" }, "on_error": { "prompt": "Look into it", "thread": thread } })).unwrap();
+                assert_eq!(wakes.does.named_thread().as_ref(), Some(thread), "the premise: a script's error wakes it");
+                routines.extend([pill_proto::Routine { proposed_in: Some(thread.clone()), ..base.clone() }, pill_proto::Routine { last_thread: Some(thread.clone()), ..base }, turns, wakes]);
+            }
+            // Every task, whoever owes it: a workspace's routine whose runs
+            // go to it, and one whose last run filed it.
+            let to_task = |item: &pill_proto::ItemId| {
+                let mut row = template.clone();
+                aim(&mut row, To::Task { item: item.clone() });
+                row
+            };
+            let filed = |item: &pill_proto::ItemId| pill_proto::Routine { last_item: Some(item.clone()), ..template.clone() };
+            let items = r.store.all::<pill_proto::Item>().unwrap();
+            routines.extend(items.iter().flat_map(|item| [to_task(&item.id), filed(&item.id)]));
+            // Every contact and line, one of each that is not there, and a
+            // line named with space around it.
+            let owned = |contact: Option<&pill_proto::ContactId>, line: Option<&str>| pill_proto::Routine {
+                assistant: Some(pill_proto::assistant::RoutineOwner { contact: contact.cloned(), line: line.map(str::to_owned) }),
+                ..template.clone()
+            };
+            let contacts = r.store.all::<pill_proto::Contact>().unwrap();
+            let never: pill_proto::ContactId = "ctc_01M9A5T4XQ0S44Q5BAK8E00999".parse().unwrap();
+            for contact in contacts.iter().map(|c| Some(&c.id)).chain([Some(&never), None]) {
+                routines.extend([None, Some("imessage"), Some(" imessage "), Some("kestrel"), Some("shared"), Some("nowhere")].map(|line| owned(contact, line)));
+            }
+            for caller in callers {
+                let told = r.thread(caller);
+                let whole = sight_of(&r.store, told.clone()).unwrap();
+                let (mut seen, mut unseen) = (0, 0);
+                for routine in &routines {
+                    let by_key = routine_seen_by(&r.store, &told, routine).unwrap();
+                    assert_eq!(by_key, sees_routine_in(&r.store, &whole, routine).unwrap(), "{} told of {routine:?}", told.title);
+                    if by_key { seen += 1 } else { unseen += 1 }
+                }
+                assert!(unseen > 0, "{}: the premise: some routine is held from it ({seen} seen)", told.title);
+            }
+            let by_key = |caller: &str, routine: &pill_proto::Routine| routine_seen_by(&r.store, &r.thread(caller), routine).unwrap();
+            for (past, what) in [(&row, "proposed"), (&ran, "last run")] {
+                assert!(by_key(&mine, past) && !by_key(&home, past), "one {what} in a removed conversation of his is his still");
+            }
+            // The premise that parity bites for a task: one is seen by the
+            // thread that owes it, which only its item names, and one owed
+            // by a thread held or past the wall is not.
+            let owed_by = |thread: &str| items.iter().find(|item| item.thread.as_ref().is_some_and(|t| t.as_str() == thread)).unwrap_or_else(|| panic!("no task {thread} owes: {refused:#?}"));
+            for (thread, seen) in [(&planning, true), (&mine, false), (&secret, false)] {
+                let item = &owed_by(thread).id;
+                for (routine, what) in [(to_task(item), "runs go to"), (filed(item), "last run filed")] {
+                    assert_eq!(by_key(&planning, &routine), seen, "planning told of one whose {what} a task of {thread}'s");
+                }
+            }
+            // And for a contact and a line: his assistant sees those of an
+            // open one, never of a sealed one or one not there.
+            let buyer = &contacts.iter().find(|c| c.name == "Their buyer").expect("the sealed contact").id;
+            let open_contact: pill_proto::ContactId = kept.parse().unwrap();
+            for (contact, line, seen, what) in [
+                (Some(&open_contact), Some("imessage"), true, "an open contact's"),
+                (Some(buyer), Some("imessage"), false, "a sealed contact's"),
+                (Some(&never), Some("imessage"), false, "one not there's"),
+                (None, Some(" imessage "), true, "his, on his line"),
+                (None, Some("kestrel"), false, "his, on the sealed line"),
+                (None, Some("nowhere"), false, "his, on a line not there"),
+            ] {
+                assert_eq!(by_key(&mine, &owned(contact, line)), seen, "{what}");
+                assert!(!by_key(&planning, &owned(contact, line)), "{what}: never work's");
+            }
+            // Nothing names the removed thread from here on: the sights told
+            // of the live threads alone are whole again below.
+            r.change::<pill_proto::Routine>(past_routine.as_str(), |row| row.proposed_in = None);
+            r.change::<pill_proto::Routine>(ran.id.as_str(), |row| row.last_thread = None);
+        }
 
         // A keeper, a playbook and a place past the wall are not named on
         // a row seen, nor one that is no id; those seen are, and the member

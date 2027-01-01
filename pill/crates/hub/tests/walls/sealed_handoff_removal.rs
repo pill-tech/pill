@@ -27,6 +27,9 @@ async fn a_sealed_helpers_handoff_never_becomes_open_work() {
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
+    // Made before any thread calls: left to the first call, it would be made,
+    // seconds on a machine under load, inside the time a token has to be good.
+    hub.tools.digest();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     member.harness("a-harness");
 

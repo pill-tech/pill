@@ -6300,6 +6300,7 @@ async fn a_machine_revoked_while_its_cli_is_asked_never_counts_as_its_cli_away()
             token: None,
             cli_account: Some(gh),
             profile_ask: None,
+            asked: Default::default(),
             token_note: None,
             no_ai_attribution: false,
             identity: None,
@@ -9770,7 +9771,8 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
     assert_eq!(left(), 0);
 
     let got = git_fetch_with(&flow(&ta, true, 4), &json!({}), false, true).await.unwrap();
-    assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64(), got["bridged_packs"].as_u64()), (Some(tip.as_str()), Some(5), Some(3)), "{got}");
+    // M0, M1 and M2 alone: S1 and S2 came with its first fetch, and are not sent again.
+    assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64(), got["bridged_packs"].as_u64()), (Some(tip.as_str()), Some(3), Some(3)), "{got}");
     assert!(got.get("warning").is_none(), "{got}");
     assert_eq!(sh(&a, &["merge-base", "HEAD", "refs/remotes/origin/main"]), b0);
     let got = fetch_with(&flow(&tb, true, 5), &json!({ "handoff": "gho_late" })).await.unwrap();

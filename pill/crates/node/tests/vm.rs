@@ -655,11 +655,11 @@ async fn the_first_driver_that_can_run_a_vm_is_the_one_used() {
     use pill_node::vm::driver::MicroVmDriver;
     use pill_node::vm::{Chain, NoDriver};
     let not_installed = MockDriver { unavailable: Some(pill_node::vm::linux::NO_RUNTIME.into()), ..MockDriver::new() };
-    let works = MockDriver { can_save: false, ..MockDriver::new() };
+    let works = MockDriver { can_save: false, net: None, net_missing: true, ..MockDriver::new() };
     let chain = Chain::new(vec![Arc::new(not_installed.clone()), Arc::new(works), Arc::new(NoDriver)]);
     let probe = chain.probe().await;
     assert!(probe.available);
-    assert!(!chain.can_save(), "the second driver's answers are the chain's");
+    assert!(!chain.can_save() && chain.net_program().is_none() && chain.net_program_missing(), "the second driver's answers are the chain's");
 
     let no_hardware = MockDriver { unavailable: Some(pill_node::vm::linux::NO_HARDWARE.into()), ..MockDriver::new() };
     let chain = Chain::new(vec![Arc::new(not_installed.clone()), Arc::new(no_hardware), Arc::new(NoDriver)]);
@@ -1815,14 +1815,22 @@ async fn a_run_whose_credential_the_proxy_cannot_carry_does_not_run_at_all() {
 }
 
 /// A harness whose VM has no network is refused before it starts, by its launcher
-/// as the engine starts it, and told which of the two it is: a driver that gives
-/// none, where no setting helps, or a network turned off.
+/// as the engine starts it, and told which it is: a driver that gives none or one
+/// whose network program is missing, where no setting helps, or a network turned
+/// off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_with_no_network_is_told_whether_its_driver_or_a_setting_is_why() {
     let gives_none = || MockDriver { net: None, ..MockDriver::new() };
     let off = Some(pill_proto::vm::VmNetwork::OFF);
-    let (of_driver, of_setting) = ("its VM driver provides no network device", "network is off");
-    for (driver, network, signal, want, never) in [(gives_none(), None, Some("1"), of_driver, "turn the network on"), (MockDriver::new(), off, None, of_setting, of_driver), (gives_none(), off, None, of_setting, of_driver)] {
+    let lacks_program = || MockDriver { net_missing: true, ..gives_none() };
+    let (of_driver, of_program, of_setting) = ("the virtualization runtime it uses offers none", "pill-vm-net, the part of Pill that provides it, is missing", "network is off");
+    for (driver, network, signal, want, never) in [
+        (gives_none(), None, Some("1"), of_driver, ["turn the network on", of_program]),
+        (lacks_program(), None, Some(exec::NET_PROGRAM_MISSING), of_program, ["turn the network on", of_driver]),
+        (MockDriver::new(), off, None, of_setting, [of_driver, of_program]),
+        (gives_none(), off, None, of_setting, [of_driver, of_program]),
+        (lacks_program(), off, None, of_setting, [of_driver, of_program]),
+    ] {
         let w = world(driver, true).await;
         w.vm.run().unwrap();
         let key = "thr_01JD000000000000000000001G";
@@ -1836,7 +1844,7 @@ async fn a_harness_with_no_network_is_told_whether_its_driver_or_a_setting_is_wh
         let said = with_route(machine.offered_to(&mut cmd)).arg("-p").envs(&env).current_dir(&folder).stdin(std::process::Stdio::null()).output().unwrap();
         let why = String::from_utf8_lossy(&said.stderr);
         assert_eq!((said.status.code(), said.stdout.as_slice()), (Some(127), b"".as_slice()), "{want}: {why}");
-        assert!(why.contains(want) && !why.contains(never) && why.contains("never runs on this machine itself"), "{want}: {why}");
+        assert!(why.contains(want) && !never.iter().any(|other| why.contains(other)) && why.contains("never runs on this machine itself"), "{want}: {why}");
         machine.never_ran();
         assert!(w.driver.did().is_empty(), "{want}: {:?}", w.driver.did());
     }

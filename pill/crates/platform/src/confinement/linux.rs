@@ -807,7 +807,9 @@ fn listen_and_send(port: u16, sock: RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
-/// No capability left to gain on exec (a run as root keeps none).
+/// No capability left to gain on exec (a run as root keeps none), as far as this
+/// process may say so: one with no `CAP_SETPCAP`, as root in a container may be, takes
+/// nothing out of its bounding set. What it is refused here [`hold_none`] sees to.
 fn drop_capabilities() {
     // SAFETY: prctl on this process; a capability it cannot drop (not
     // root, none to drop) is left as it is.
@@ -817,6 +819,32 @@ fn drop_capabilities() {
         }
         libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
     }
+}
+
+/// `_LINUX_CAPABILITY_VERSION_3` (linux/capability.h).
+const CAPABILITY_VERSION: u32 = 0x2008_0522;
+
+/// Gives up every capability this thread has: none effective, permitted or
+/// inheritable. It needs none to do so.
+fn give_up_capabilities() -> std::io::Result<()> {
+    // The version and the caller; then the three sets, in two halves.
+    let (head, none) = ([CAPABILITY_VERSION, 0], [0u32; 6]);
+    // SAFETY: capset(2) of this thread alone, reading the two.
+    if unsafe { libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The last of [`drop_capabilities`], once nothing before the program needs one: this
+/// process has no capability, and nor has the program, root's though it be. With
+/// `no_new_privs`, which is set here if it is not yet, an exec gives nothing that the
+/// process did not have, whatever its bounding set still holds. An error where either
+/// is refused, and the program never runs.
+fn hold_none() -> std::io::Result<()> {
+    // SAFETY: prctl(2) on this process.
+    check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+    give_up_capabilities()
 }
 
 /// Applies `plan` to this process between fork and exec: its namespace
@@ -835,6 +863,7 @@ pub fn enter(plan: &ChildPlan) -> std::io::Result<()> {
     drop_capabilities();
     apply(&plan.landlock)?;
     close_inherited()?;
+    hold_none()?;
     seccomp(&plan.filter)
 }
 
@@ -1604,6 +1633,7 @@ pub fn enter_browser(plan: &BrowserPlan) -> std::io::Result<()> {
     check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })?;
     apply(&plan.landlock)?;
     close_inherited()?;
+    hold_none()?;
     seccomp(&plan.filter)
 }
 
@@ -1853,6 +1883,7 @@ pub fn enter_held(held: &Held) -> std::io::Result<()> {
     apply(&held.landlock)?;
     close_inherited()?;
     if let Some(filter) = &held.filter {
+        hold_none()?;
         seccomp(filter)?;
     }
     Ok(())
@@ -1867,17 +1898,9 @@ pub fn enter_held(held: &Held) -> std::io::Result<()> {
 /// each thread's) and ends.
 pub fn read_write_held(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    /// `_LINUX_CAPABILITY_VERSION_3` (linux/capability.h).
-    const VERSION: u32 = 0x2008_0522;
     let path = path.to_owned();
     let asks = move || {
-        // Its version and the caller; then none effective, permitted or
-        // inheritable, in two halves.
-        let (head, none) = ([VERSION, 0], [0u32; 6]);
-        // SAFETY: capset(2) of this thread alone, reading the two.
-        if unsafe { libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        give_up_capabilities()?;
         // Never waiting, should it be a pipe.
         std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path).map(drop)
     };
@@ -2092,6 +2115,51 @@ mod tests {
             eprintln!("SKIPPED in part: another user's file takes root to make");
         }
         let _ = std::fs::remove_file(&at);
+    }
+
+    /// Root in a container that kept `CAP_DAC_OVERRIDE` and not `CAP_SETPCAP` may take
+    /// nothing out of its bounding set: what it starts held has no capability all the
+    /// same, and opens what [`read_write_held`] says it may, and no more.
+    #[test]
+    fn a_held_program_of_roots_has_no_capability_though_none_may_be_dropped() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        use std::os::unix::process::CommandExt;
+        // SAFETY: takes nothing and cannot fail.
+        if abi() < 1 || unsafe { libc::geteuid() } != 0 {
+            eprintln!("SKIPPED: it takes root, and Landlock");
+            return;
+        }
+        const DAC_OVERRIDE: u32 = 1 << 1;
+        let dir = std::env::temp_dir().join(format!("pill-held-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.join("anothers");
+        std::fs::write(&at, "read").unwrap();
+        chown(&at, Some(65534), Some(65534)).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let run = |held: Option<Held>| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg("-c").arg("grep -E '^Cap(Inh|Prm|Eff|Amb)' /proc/self/status; cat \"$1\"").arg("sh").arg(&at);
+            // SAFETY: system calls alone, on data made before the fork.
+            unsafe {
+                command.pre_exec(move || {
+                    let (head, only) = ([CAPABILITY_VERSION, 0], [DAC_OVERRIDE, DAC_OVERRIDE, 0, 0, 0, 0]);
+                    check(libc::syscall(libc::SYS_capset, head.as_ptr(), only.as_ptr()) as libc::c_int)?;
+                    held.as_ref().map_or(Ok(()), enter_held)
+                });
+            }
+            let ran = command.output().unwrap();
+            assert!(!ran.stdout.is_empty(), "it did not run: {ran:?}");
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        let free = run(None);
+        assert!(free.ends_with("read") && !free.contains("CapEff:\t0000000000000000"), "the premise, that root is given its bounding set again: {free}");
+        let system = ["/usr", "/bin", "/lib", "/lib64", "/etc", "/proc"].into_iter().filter(|path| Path::new(path).exists());
+        let grants: Vec<Grant> = system.map(PathBuf::from).chain([dir.clone()]).map(|path| Grant { dir: path.is_dir(), path, access: Access::ReadRun }).collect();
+        // (A VMM starts no process of its own, so the shell could run nothing: a reader.)
+        let held = run(Some(Held { landlock: grants_plan(&grants, (DEVICES, READ_FILE | WRITE_FILE), 0, true, abi()).unwrap(), filter: Some(reader_filter()) }));
+        assert_eq!(held, ["Inh", "Prm", "Eff", "Amb"].map(|set| format!("Cap{set}:\t0000000000000000\n")).concat());
+        assert_eq!(read_write_held(&at).unwrap_err().raw_os_error(), Some(libc::EACCES), "and that is what was said of it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A VMM makes `AF_UNIX` streams and no other socket, by no other way; it

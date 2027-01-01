@@ -733,9 +733,19 @@ fn an_acp_turn_cut_at_its_token_or_request_cap_is_never_run_again() {
 /// crash, 17 times over. Both errors as reported, verbatim, and every other
 /// refusal an Isolated VM makes until its machine is set up otherwise: none is
 /// a crash, a limit to wait out or a passing fault, wherever in the error it
-/// is said.
+/// is said. The two of a VM that gets no network are pill-node's own words,
+/// held to its source.
 #[test]
 fn an_isolated_vm_that_cannot_run_the_harness_is_never_run_again() {
+    const VM_EXEC: &str = include_str!("../../../../node/src/vm/exec.rs");
+    let no_network = [
+        ("NO_NETWORK_DRIVER", "this machine cannot run an Isolated VM with a network: the virtualization runtime it uses offers none, and the agent reaches its models through the network alone (reinstall Pill on this machine, or use a thread that is not isolated)"),
+        ("NO_NETWORK_PROGRAM", "this machine cannot run an Isolated VM with a network: pill-vm-net, the part of Pill that provides it, is missing, and the agent reaches its models through the network alone (reinstall Pill on this machine to restore it)"),
+    ]
+    .map(|(name, why)| {
+        assert!(VM_EXEC.contains(&format!("const {name}: &str = \"{why}\";")), "pill-node's {name} moved: copy its words here");
+        format!("Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: {why}, and an isolated thread's harness never runs on this machine itself")
+    });
     for said in [
         "harness protocol error: initialize: app-server exited before responding; stderr: pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then send your message again",
         "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 126): pill: the Isolated VM: its guest image is older than this harness needs. Update the guest image on this machine, then …",
@@ -743,7 +753,8 @@ fn an_isolated_vm_that_cannot_run_the_harness_is_never_run_again() {
         "Antigravity exited unexpectedly (exit code 126): starting\npill: agy cannot run: its Isolated VM's network is off, and it reaches its models through that alone (turn the network on for this thread, its project or this machine)",
         "Codex exited unexpectedly (exit code 127): codex is not installed in the thread's Isolated VM",
         "Codex exited unexpectedly (exit code 126)\nstderr: this machine cannot run an Isolated VM: no KVM",
-        "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: this machine cannot run an Isolated VM with a network (its VM driver provides no network device), and it reaches its models through that alone (a driver with pill-vm-net networking is required), and an isolated thread's harness never runs on this machine itself",
+        &no_network[0],
+        &no_network[1],
         "harness protocol error: initialize: app-server exited before responding; Antigravity exited unexpectedly (exit code 127): pill: agy does not run: the run holds no model credential the VM's proxy can carry (a sign-in stays on the machine), and an isolated thread's harness never runs on this machine itself. Provide an API key, or run it in a thread that is not isolated",
         "Claude exited unexpectedly (exit code 127)\nstderr: pill: claude does not run: the VM's proxy cannot carry ANTHROPIC_API_KEY (anthropic: the value cannot be a header), and an isolated thread's harness never runs on this machine itself",
     ] {
@@ -6747,7 +6758,7 @@ fn a_held_turn_on_pill_router_waits_for_pill_router_not_the_models_row() {
     let now: Millis = 1_000_000;
     let up = pill_proto::ModelState::Up;
     let bounds = RetryBounds { otherwise, jitter, least, most, nudge_after: Duration::from_secs(30) };
-    let look = |on: bool, pr: &pill_proto::api::PillRouter, state: Option<&pill_proto::ModelState>| held_retry_wait("claude-opus-5-5".into(), on, Some(pr), state, now, bounds);
+    let look = |on: bool, pr: &pill_proto::api::PillRouter, state: Option<&pill_proto::ModelState>| held_retry_wait("claude-opus-5-5".into(), on, Some(pr), state, None, now, bounds);
     let on = retries_on_pill_router(None, Some("claude-code"), false, &routing, &accounts);
     assert!(on, "a harness put on pill-router");
     assert!(retries_on_pill_router(Some("pill-router:anthropic"), None, false, &pill_proto::Routing::default(), &accounts), "bound to one of its views");
@@ -6885,19 +6896,19 @@ fn a_held_turn_asks_pill_router_again_only_once_its_last_look_is_stale() {
     let now: Millis = 1_797_840_000_000;
     let every = Duration::from_secs(30);
     let looked = |checked_at: Millis| pill_proto::api::PillRouterStatus { ok: true, checked_at, ..Default::default() };
-    assert!(pill_router_nudge_due(None, now, every), "never looked at");
-    assert!(pill_router_nudge_due(Some(&looked(now - 30_000)), now, every), "stale: just the period");
-    assert!(pill_router_nudge_due(Some(&looked(now - 600_000)), now, every), "stale");
-    assert!(!pill_router_nudge_due(Some(&looked(now - 29_999)), now, every), "fresh");
-    assert!(!pill_router_nudge_due(Some(&looked(now)), now, every), "just looked");
-    assert!(!pill_router_nudge_due(Some(&looked(now + 5_000)), now, every), "a clock behind");
-    assert!(!pill_router_nudge_due(Some(&looked(0)), now, Duration::MAX), "a floor past any Millis never overflows");
+    assert!(pill_router_nudge_due(None, None, now, every), "never looked at");
+    assert!(pill_router_nudge_due(Some(&looked(now - 30_000)), None, now, every), "stale: just the period");
+    assert!(pill_router_nudge_due(Some(&looked(now - 600_000)), None, now, every), "stale");
+    assert!(!pill_router_nudge_due(Some(&looked(now - 29_999)), None, now, every), "fresh");
+    assert!(!pill_router_nudge_due(Some(&looked(now)), None, now, every), "just looked");
+    assert!(!pill_router_nudge_due(Some(&looked(now + 5_000)), None, now, every), "a clock behind");
+    assert!(!pill_router_nudge_due(Some(&looked(0)), None, now, Duration::MAX), "a floor past any Millis never overflows");
     // Through a held turn's look: gated either way, asking only when stale.
     let bounds = RetryBounds { otherwise: Duration::from_secs(120), jitter: Duration::ZERO, least: Duration::from_secs(1), most: Duration::from_secs(900), nudge_after: every };
     let look = |status: Option<pill_proto::api::PillRouterStatus>| {
         let mut pr = held_router(false);
         pr.status = status;
-        held_retry_wait("claude-opus-5-5".into(), true, Some(&pr), None, now, bounds)
+        held_retry_wait("claude-opus-5-5".into(), true, Some(&pr), None, None, now, bounds)
     };
     let gated = |nudge_pill_router: bool| Some(RetryWait { model: "claude-opus-5-5".into(), wait: Duration::from_secs(120), end: None, nudge_pill_router });
     assert_eq!(look(None), gated(true), "missing: pill-router not answering yet, asked");
@@ -6906,7 +6917,7 @@ fn a_held_turn_asks_pill_router_again_only_once_its_last_look_is_stale() {
     assert_eq!(look(Some(looked(now + 60_000))), gated(false), "a clock behind");
     // Off pill-router: the model's row, never asking pill-router.
     let limited = pill_proto::ModelState::Limited { until: Some(now + 60_000) };
-    let off = held_retry_wait("claude-opus-5-5".into(), false, Some(&held_router(false)), Some(&limited), now, bounds).unwrap();
+    let off = held_retry_wait("claude-opus-5-5".into(), false, Some(&held_router(false)), Some(&limited), None, now, bounds).unwrap();
     assert!(!off.nudge_pill_router);
 }
 
@@ -7227,4 +7238,45 @@ fn a_turn_whose_process_lost_its_session_runs_again_and_is_no_outage() {
         assert!(!session_lost_in_process(permanent), "{permanent}");
         assert!(!transient_resume(permanent), "{permanent}");
     }
+}
+
+/// Review 2 m1: while pill-router stays unreachable for the same cause the
+/// syncer keeps no new look, so `checked_at` stays stale; the runner's own
+/// last ask (`last_nudge`) bounds the asks instead. Asked again only once
+/// `nudge_after` has passed since the later of the two, in every state:
+/// never looked at, unreachable (an old failed look), or reachable.
+#[test]
+fn a_held_turn_asks_pill_router_at_most_once_a_period_while_it_is_unreachable() {
+    let now: Millis = 1_797_840_000_000;
+    let every = Duration::from_secs(30);
+    let down = |checked_at: Millis| pill_proto::api::PillRouterStatus { ok: false, checked_at, ..Default::default() };
+    let up = |checked_at: Millis| pill_proto::api::PillRouterStatus { ok: true, checked_at, ..Default::default() };
+    // Unreachable since long ago: the stale look alone would ask on every try.
+    assert!(pill_router_nudge_due(Some(&down(now - 600_000)), None, now, every), "never asked from here: asked");
+    assert!(!pill_router_nudge_due(Some(&down(now - 600_000)), Some(now - 5_000), now, every), "asked 5s ago: not again");
+    assert!(!pill_router_nudge_due(Some(&down(now - 600_000)), Some(now - 29_999), now, every), "asked just within the period");
+    assert!(pill_router_nudge_due(Some(&down(now - 600_000)), Some(now - 30_000), now, every), "asked a period ago: again");
+    // Never looked at: the runner's ask still bounds it.
+    assert!(!pill_router_nudge_due(None, Some(now - 1_000), now, every), "never looked at, just asked");
+    assert!(pill_router_nudge_due(None, Some(now - 45_000), now, every), "never looked at, asked long ago");
+    // Reachable: the later of the two decides.
+    assert!(!pill_router_nudge_due(Some(&up(now - 1_000)), Some(now - 600_000), now, every), "a fresh look, an old ask");
+    assert!(!pill_router_nudge_due(Some(&up(now - 600_000)), Some(now - 1_000), now, every), "an old look, a fresh ask");
+    assert!(pill_router_nudge_due(Some(&up(now - 600_000)), Some(now - 45_000), now, every), "both stale");
+    assert!(!pill_router_nudge_due(None, Some(now + 5_000), now, every), "an ask said to be later than now (a clock behind)");
+    // Through a held turn's look: many tries in one period ask once.
+    let bounds = RetryBounds { otherwise: Duration::from_secs(10), jitter: Duration::ZERO, least: Duration::from_secs(1), most: Duration::from_secs(900), nudge_after: every };
+    let mut pr = held_router(false);
+    pr.status = Some(down(now - 600_000));
+    let mut last_nudge = None;
+    let mut asked = 0;
+    for tick in 0..12 {
+        let at = now + tick * 10_000;
+        let wait = held_retry_wait("claude-opus-5-5".into(), true, Some(&pr), None, last_nudge, at, bounds).expect("still gated while unreachable");
+        if wait.nudge_pill_router {
+            asked += 1;
+            last_nudge = Some(at);
+        }
+    }
+    assert_eq!(asked, 4, "a try every 10s over 120s, asking at most once every 30s");
 }

@@ -944,18 +944,20 @@ function mergedMessages(first: readonly ThreadMessage[], second: readonly Thread
 /**
  * Earlier messages added to a page: each message once (by its thread and number), in the order they were said. `asked`:
  * the cursors they were read from, where the page may have moved on meanwhile (`withLatest`, another press): a thread
- * whose cursor is no longer the one asked keeps its own, or none where it was read to its start. A thread no longer
- * theirs (`page.threads`) brings nothing back.
+ * whose cursor is no longer the one asked keeps its own, or none where it was read to its start: the page holds all
+ * there is of that one, so what was read of it before then is left out. A thread no longer theirs (`page.threads`)
+ * brings nothing back.
  */
 export function withEarlier(page: ThreadPage, older: ThreadPage, asked?: Readonly<Record<string, number>>): ThreadPage {
   const listed = page.threads ? new Set(page.threads.map((t) => t.id)) : null;
   const theirs = (id: string | undefined) => !id || !listed || listed.has(id);
+  const settled = (id: string | undefined) => !!id && !!asked && id in asked && !(id in (page.cursors ?? {}));
   const moved = asked ? Object.entries(page.cursors ?? {}).filter(([id, seq]) => asked[id] !== seq) : [];
   const read = Object.entries(older.cursors ?? {}).filter(([id]) => theirs(id) && (!asked || !(id in asked) || page.cursors?.[id] === asked[id]));
   const cursors = Object.fromEntries([...read, ...moved]);
   return {
     ...page,
-    messages: mergedMessages(older.messages.filter((m) => theirs(threadOf(m))), page.messages),
+    messages: mergedMessages(older.messages.filter((m) => theirs(threadOf(m)) && !settled(threadOf(m))), page.messages),
     more: older.cursors ? Object.keys(cursors).length > 0 : older.more || moved.length > 0,
     cursors,
   };

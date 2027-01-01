@@ -62,6 +62,11 @@ pub struct Compacting {
     /// ([`Runner::compact_asked`] as it was sent): met once it completes,
     /// that very ask and no other. None where it carries none.
     pub carried_ask: Option<String>,
+    /// Sent ahead of its thread's prompt cache's expiry
+    /// ([`Runner::on_pre_expiry_due`]): one a passing fault fails is run
+    /// once more ([`Runner::pre_expiry_again`]). Not one held again after a
+    /// restart or a lost connection.
+    pub pre_expiry: bool,
 }
 
 /// Whether `mark` is of a compaction handed for `turn`: one handed for a turn
@@ -375,7 +380,7 @@ impl Runner {
         self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
         // Marks after the last end accounted for are the compaction's: the
         // record's turn ran nothing else before it.
-        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn, after_seq: view.told_seq, waiting, carried_ask });
+        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn, after_seq: view.told_seq, waiting, carried_ask, pre_expiry: false });
         self.later(Duration::from_millis(self.config.compact_deadline_ms), Msg::CompactDue { thread: thread.clone(), message });
         if standalone {
             if view.turn_open {
@@ -597,6 +602,9 @@ impl Runner {
                         (_, error) => eprintln!("pill-hub: idle thread {thread}'s compaction ended {outcome:?} ({}); it is left as it is", error.as_deref().unwrap_or("no reason given")),
                     }
                     Box::pin(self.standalone_compaction_over(thread, &compacting, Some(seq))).await;
+                    if compacting.pre_expiry && *outcome == TurnOutcome::Failed {
+                        Box::pin(self.pre_expiry_again(thread, error.as_deref().unwrap_or_default())).await;
+                    }
                     return true;
                 }
                 self.compacted_in.insert(thread.clone(), compacting.turn.clone());
@@ -862,7 +870,7 @@ impl Runner {
         }
         if self.is_user_stopped(thread, row.turn.as_ref()) {
             let waiting = self.again.get(thread).or_else(|| row.queued.first()).map(|message| message.id.clone()).unwrap_or_default();
-            let stopped = Compacting { message: message.to_owned(), node: node.clone(), connection: 0, turn: row.turn.clone(), after_seq: view.started_seq, waiting, carried_ask: None };
+            let stopped = Compacting { message: message.to_owned(), node: node.clone(), connection: 0, turn: row.turn.clone(), after_seq: view.started_seq, waiting, carried_ask: None, pre_expiry: false };
             Box::pin(self.compaction_stopped(thread, &stopped, None)).await;
             return LostCompaction::Alone;
         }
@@ -1034,6 +1042,7 @@ impl Runner {
         self.compact_asked.remove(thread);
         self.compacted_in.remove(thread);
         self.pre_expiry_tried_at.remove(thread);
+        self.pre_expiry_again_at.remove(thread);
         self.wiki_compact_asked.remove(thread);
         self.pre_expiry_due.remove(thread);
         self.standalone_compacted.remove(thread);

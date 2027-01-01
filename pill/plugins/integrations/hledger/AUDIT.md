@@ -155,9 +155,10 @@ runtime takes. The Read-only pin `--no-conf` does not touch them either.
   `pill/crates/proto/src/integrations_exec.rs`). `blocked_subcommands` reads `fixed ++ manifest ++ caller`
   (`blocked_prefix`), and its matcher closes a manifest flag's value list where the caller's words start
   (`matches`), so `--RTS` never swallows the caller's subcommand.
-- The runtime also reads options from a `GHCRTS` environment variable, and that is not fenced: `GHCRTS=-S<file>`
+- The runtime also reads options from a `GHCRTS` environment variable, which `--RTS` does not fence: `GHCRTS=-S<file>`
   still wrote with `--RTS` first. The runner clears the environment before each run, `env_overrides` sets only
-  `NO_COLOR`, and hledger declares no secrets, so no caller can set it.
+  `NO_COLOR`, and hledger declares no secrets, so no caller can set it; `GHCRTS` is also in `DANGEROUS_ENV`, so no
+  manifest override, secret or profile variable may ever name it, and the node refuses it at every run.
 - Maintenance: re-probe on every hledger version bump. If upstream links with `-rtsopts=ignoreAll`, the runtime
   leaves `--RTS` in the argv, where hledger would refuse it as an unknown flag on every call (fail closed).
 - `hledger-ui` and `hledger-web` in the same archive are GHC programs too, but Pill never runs them.

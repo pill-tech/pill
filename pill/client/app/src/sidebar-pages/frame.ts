@@ -858,7 +858,9 @@ export function bootFrame(
     call: (tool: string, args?: Record<string, unknown>) => call("call", [tool, args ?? {}]),
     data: freeze({
       list: (collection: string, opts?: unknown) => call("data.list", [collection, opts ?? {}]),
-      subscribe: (collection: string, query: unknown, cb: unknown) => follow("data", [collection, query ?? {}], cb),
+      // `subscribe(collection, cb)` too: no query is the empty one.
+      subscribe: (collection: string, query: unknown, cb?: unknown) =>
+        typeof query === "function" ? follow("data", [collection, {}], query) : follow("data", [collection, query ?? {}], cb),
     }),
     files: freeze({
       list: (node: string, path: string) => call("files.list", [node, path]),

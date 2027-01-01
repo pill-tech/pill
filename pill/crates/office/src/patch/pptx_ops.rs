@@ -9,7 +9,7 @@ use crate::pptx;
 use crate::xml::{escape_attr, escape_text, Document, Element, Splice};
 
 use super::docx_ops::{font_name, highlight, Highlight};
-use super::util::{self, check_hash, prefix_for, q, rebuild_element, sha256_str, Quoted};
+use super::util::{self, check_hash, prefix_for, q, quoted_pair, rebuild_element, sha256_str};
 use super::{
     check_text, invalid, precondition, unsupported, Alignment, PatchError, Patcher, RunFormat,
     ShapeSelector, ShapeStyle,
@@ -351,12 +351,11 @@ impl Patcher {
         }
         let have: String = text[start..end].iter().collect();
         if have != expect_text {
+            let [have, expect_text] = quoted_pair(&have, expect_text);
             return Err(precondition(
                 i,
                 format!(
-                    "paragraph {paragraph_index} reads {:?} at {start}..{end}, expected {:?}",
-                    Quoted(&have),
-                    Quoted(expect_text)
+                    "paragraph {paragraph_index} reads {have} at {start}..{end}, expected {expect_text}"
                 ),
             ));
         }

@@ -18,7 +18,9 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pill-confine-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    // (A user's own on macOS is too long a path for a socket in it to be named.)
+    let temporary = if cfg!(target_os = "macos") { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    let dir = temporary.join(format!("pill-confine-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     // As pill-node names a folder it shares: resolved, and plainly.
     let real = std::fs::canonicalize(&dir).unwrap();
@@ -181,7 +183,7 @@ fn a_confined_helper_reaches_its_image_instance_and_shares_and_nothing_else() {
 /// makes sockets, and nothing pill-node could be led by: no link, folder or pipe,
 /// and no folder there moved or taken away. In a share, `tmp` in that folder among
 /// them, it does all the guest asks of it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_confined_helper_puts_nothing_in_its_instance_that_leads_elsewhere() {
     let root = scratch();
@@ -201,8 +203,11 @@ fn a_confined_helper_puts_nothing_in_its_instance_that_leads_elsewhere() {
     }
     denied_there.extend(["state", "egress", "tmp"].map(|name| change("move", instance.join(name))));
     denied_there.push(change("rmdir", instance.join("state")));
-    denied_there.push(across("move", instance.join("egress/kept"), instance.join("moved")));
-    denied_there.push(across("link", instance.join("egress/kept"), instance.join("linked")));
+    // (Seatbelt tells no folder in there from another: a plain file may go between them.)
+    if cfg!(target_os = "linux") {
+        denied_there.push(across("move", instance.join("egress/kept"), instance.join("moved")));
+        denied_there.push(across("link", instance.join("egress/kept"), instance.join("linked")));
+    }
     denied_there.push(across("move", instance.join("log"), outside.join("log")));
     let mut done = vec![change("socket", instance.join("exec.sock")), change("remove", instance.join("exec.sock")), change("remove", instance.join("old.log")), change("move", instance.join("log"))];
     for share in [&rw, &tmp] {
@@ -226,13 +231,17 @@ fn a_confined_helper_puts_nothing_in_its_instance_that_leads_elsewhere() {
         eprintln!("skipped: {why}");
         return;
     }
+    #[cfg(target_os = "macos")]
+    let abi = i64::MAX;
     // SAFETY: the version query takes no attribute.
+    #[cfg(target_os = "linux")]
     let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u8>(), 0usize, 1u32) };
     let answers = said["shape"].as_array().unwrap();
     assert_eq!(answers.len(), denied_there.len() + done.len());
     for (asked, answer) in denied_there.iter().zip(answers) {
-        // Landlock's own refusals: EACCES, or EXDEV of one folder to another.
-        assert!(answer.as_str().is_some_and(|said| said.ends_with("(os error 13)") || said.ends_with("(os error 18)")), "{asked} was not refused: {answer}");
+        // Landlock's own refusals: EACCES, or EXDEV of one folder to another. Seatbelt's: EPERM.
+        let refusals: &[&str] = if cfg!(target_os = "linux") { &["(os error 13)", "(os error 18)"] } else { &["(os error 1)"] };
+        assert!(answer.as_str().is_some_and(|said| refusals.iter().any(|refusal| said.ends_with(refusal))), "{asked} was not refused: {answer}");
     }
     for (asked, answer) in done.iter().zip(&answers[denied_there.len()..]) {
         // Before ABI 2 nothing is moved from one folder to another, wherever.

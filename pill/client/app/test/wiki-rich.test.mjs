@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { inTime } from "./in-time.mjs";
+import { TooSlow, inTime } from "./in-time.mjs";
 import { load } from "./ts.mjs";
 
 const L = await load("wiki/wikiLinks");
@@ -220,13 +220,17 @@ test("linkify: URLs, pictures, embeds, tables and nested links are never corrupt
 
 // ------------------------------------------------------------------ hostile pages
 
-/** What is wrong with how long a call takes, or null: under 100 ms, as `inTime` reads it on a busy machine. */
+/**
+ * What is wrong with how long a call takes, or null: under 100 ms, as `inTime` reads it on a busy machine. A call that
+ * throws is no answer about time: thrown on, its own error and stack the cause.
+ */
 function late(run, what) {
   try {
     inTime(100, run, what);
     return null;
   } catch (e) {
-    return e.message;
+    if (e instanceof TooSlow) return e.message;
+    throw new Error(`${what} threw`, { cause: e });
   }
 }
 

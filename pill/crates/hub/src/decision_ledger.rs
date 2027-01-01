@@ -276,8 +276,8 @@ fn capitalized(text: &str) -> String {
 
 /// The explicit decisions a member's message states, at most
 /// [`CAPTURED_MOST`], in the order said: each sentence that opens (after
-/// fillers such as `ok,` or `actually,`) with a decision cue ([`CUES`]),
-/// never a question, a guess or a condition. Its title is what follows the
+/// fillers such as `ok,` or `actually,`) with a decision cue
+/// (`EXPLICIT_CUES`, `SCOPED_CUES`), never a question, a guess or a condition. Its title is what follows the
 /// cue; its statement the sentence as said, tidied.
 pub fn extract(text: &str) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();

@@ -6,7 +6,7 @@
 //! revoked) every thread, a thread what `crate::reads::sight_of` lets it
 //! see (sealed compartments, straddlers and held assistant conversations
 //! kept apart). Those threads, held to `project` and `kind`, are the only
-//! ones the query reads ([`Transcripts::search_threads`]), so matches in
+//! ones the query reads ([`crate::transcripts::Transcripts::search_threads`]), so matches in
 //! threads left out never crowd out the ones asked for. A hidden Hive
 //! check-in is never searched. A thread naming a project it may not see is
 //! refused exactly as one naming no project is.

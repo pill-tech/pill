@@ -18,6 +18,8 @@ final class MainViewController: CAPBridgeViewController {
     private var trackpadPinch: TrackpadPinchBridge?
     /// The same for two fingers on the glass, over an HTML file's sandboxed frame alone.
     private var framePinch: TrackpadPinchBridge?
+    /// Opens the edit menu iOS leaves out over a word pressed only just long enough to select it.
+    private var missedMenu: MissedEditMenu?
 
     /// The page's own plugin, told what is chosen in the edit menu.
     private weak var pillNative: PillNativePlugin?
@@ -84,8 +86,10 @@ final class MainViewController: CAPBridgeViewController {
     /// Main thread only. The menu is made again, so one already built never shows what the last words were offered.
     func offerSelectionActions(_ next: SelectionActions) {
         guard next != selectionActions else { return }
+        let first = selectionActions == .none
         selectionActions = next
         UIMenuSystem.context.setNeedsRebuild()
+        if first { missedMenu?.wordsSelected() } else if next == .none { missedMenu?.wordsLetGo() }
     }
 
     /// Cite beside Copy in the system's edit menu, and Add to vocabulary after it. WebKit's content view passes the menu
@@ -173,6 +177,9 @@ final class MainViewController: CAPBridgeViewController {
             let frame = TrackpadPinchBridge(touches: .direct, within: TrackpadPinchBridge.frameSelector)
             frame.install(on: webView)
             framePinch = frame
+            let missed = MissedEditMenu { [weak self] in self?.selectionActions != SelectionActions.none }
+            missed.install(on: webView)
+            missedMenu = missed
         }
 
         // The keyboard's form bar (`^ v ✓`) only steps between fields the app already moves through itself; without
@@ -463,6 +470,242 @@ final class DocumentScrollLock: NSObject, UIScrollViewDelegate {
     override func forwardingTarget(for aSelector: Selector!) -> Any? {
         if let forward, forward.responds(to: aSelector) { return forward }
         return super.forwardingTarget(for: aSelector)
+    }
+}
+
+/// Opens the system's edit menu over words just selected where iOS opens none. A long press has WebKit select the word in
+/// the page's own process; a finger lifted before that is back (let go right as the word is selected) finds nothing
+/// selected yet, and iOS then never opens its menu, in any web view. With words already selected it does.
+///
+/// So only for words the page offers something for, selected by a finger or a pen since lifted, and only where WebKit has not
+/// opened its own menu for them a moment later. It is made from the responders (`buildMenu`) as WebKit's is, without what WebKit
+/// alone adds (Search Web), and as WebKit's it never stands over words that move. Stands before the web view's UI delegate
+/// (Capacitor's, which the bridge owns) to hear of WebKit's menu, and passes everything else on to it. Main thread only.
+final class MissedEditMenu: NSObject, WKUIDelegate, UIEditMenuInteractionDelegate {
+    /// How long WebKit's own menu is waited for, from the words: mostly it opens within a few milliseconds of them, though 169 ms
+    /// was seen. One that comes later still takes this one's place.
+    static let wait: TimeInterval = 0.15
+    /// The same from the finger being lifted, where it may take longer.
+    static let waitFromLift: TimeInterval = 0.35
+    /// How long after the finger was lifted words are still the ones it selected: a page busy with a long reply still coming
+    /// may be seconds late with them.
+    static let recent: TimeInterval = 3
+    /// Where the page's selected words are, in its client coordinates; nothing with none selected.
+    static let wordsScript = "(function(){var s=getSelection();if(!s||s.isCollapsed||!s.rangeCount)return null;var r=s.getRangeAt(0).getBoundingClientRect();return [r.x,r.y,r.width,r.height];})()"
+
+    private weak var webView: WKWebView?
+    private weak var forward: WKUIDelegate?
+    /// Whether the page offers anything for the words selected now.
+    private let offered: () -> Bool
+    private let touches = TouchWatch(target: nil, action: nil)
+    private lazy var menu = UIEditMenuInteraction(delegate: self)
+    /// When WebKit last opened its own menu. Never whether one is open now: the page it stood over may go, and nothing says it went.
+    private var openedAt: TimeInterval = 0
+    /// The words this menu is open over; nil while it is not.
+    private var over: CGRect?
+    /// The words there were as the finger came down: a press that leaves them selected has selected nothing.
+    private var before: CGRect?
+    /// Which look at the page is the last: an earlier one opens nothing.
+    private var turn = 0
+
+    init(offered: @escaping () -> Bool) {
+        self.offered = offered
+        super.init()
+    }
+
+    func install(on webView: WKWebView) {
+        self.webView = webView
+        forward = webView.uiDelegate
+        webView.uiDelegate = self
+        webView.addInteraction(menu)
+        webView.addGestureRecognizer(touches)
+        touches.onDown = { [weak self] in
+            guard let self else { return }
+            self.before = nil
+            let began = self.touches.beganAt
+            self.readWords { [weak self] words in
+                // Told later than that, they may be the press's own.
+                guard let self, self.touches.beganAt == began, ProcessInfo.processInfo.systemUptime - began < TouchWatch.press else { return }
+                self.before = words
+            }
+        }
+        // The page says what it offers only as that changes: words let go and others selected while it was busy are no
+        // change to it, so a press is looked at in any case.
+        touches.onPress = { [weak self] in self?.look(after: Self.waitFromLift) }
+    }
+
+    /// The page has words selected, where it had none.
+    func wordsSelected() {
+        if touches.lifted(within: Self.recent) { look(after: Self.wait) }
+    }
+
+    func wordsLetGo() {
+        menu.dismissMenu()
+    }
+
+    private func look(after wait: TimeInterval) {
+        turn += 1
+        let mine = turn
+        readWords { [weak self] in self?.look(mine, last: $0, after: wait) }
+    }
+
+    /// Opens the menu once the words are there, offered something and where they were at the last look.
+    private func look(_ mine: Int, last: CGRect?, after wait: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.missing(mine) else { return }
+            self.readWords { [weak self] now in
+                guard let self, self.missing(mine) else { return }
+                if let now, self.offered(), Self.same(now, last) {
+                    guard !Self.same(now, self.before) else { return }
+                    self.over = now
+                    self.menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: now.midX, y: now.midY)))
+                    self.follow()
+                } else {
+                    self.look(mine, last: now, after: Self.wait)
+                }
+            }
+        }
+    }
+
+    /// Closes the menu as soon as its words move or are let go.
+    private func follow() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.wait) { [weak self] in
+            guard let self, self.over != nil else { return }
+            self.readWords { [weak self] now in
+                guard let self, let over = self.over else { return }
+                if Self.same(now, over) { self.follow() } else { self.menu.dismissMenu() }
+            }
+        }
+    }
+
+    private func missing(_ mine: Int) -> Bool {
+        turn == mine && touches.lifted(within: Self.recent) && openedAt < touches.beganAt
+    }
+
+    private static func same(_ a: CGRect?, _ b: CGRect?) -> Bool {
+        guard let a, let b else { return false }
+        return abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1 && abs(a.width - b.width) < 1 && abs(a.height - b.height) < 1
+    }
+
+    /// The selected words' place in the web view, as the page has them now.
+    private func readWords(_ then: @escaping (CGRect?) -> Void) {
+        guard let webView else { return }
+        webView.evaluateJavaScript(Self.wordsScript) { result, _ in
+            guard let at = result as? [Double], at.count == 4 else { return then(nil) }
+            let zoom = webView.scrollView.zoomScale
+            then(webView.convert(CGRect(x: at[0] * zoom, y: at[1] * zoom, width: at[2] * zoom, height: at[3] * zoom), from: webView.scrollView))
+        }
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        over ?? CGRect(origin: configuration.sourcePoint, size: .zero)
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration, animator: any UIEditMenuInteractionAnimating) {
+        over = nil
+    }
+
+    func webView(_ webView: WKWebView, willPresentEditMenuWithAnimator animator: any UIEditMenuInteractionAnimating) {
+        openedAt = ProcessInfo.processInfo.systemUptime
+        // Never two: WebKit's stands, as the handles are dragged.
+        menu.dismissMenu()
+        forward?.webView?(webView, willPresentEditMenuWithAnimator: animator)
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || (forward?.responds(to: aSelector) ?? false)
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let forward, forward.responds(to: aSelector) { return forward }
+        return super.forwardingTarget(for: aSelector)
+    }
+}
+
+/// When a finger or a pen last came down, and was lifted from a touch that selects words: a still press or a double tap, never a
+/// tap or a scroll. A trackpad's or a mouse's press is heard only to forget that lift: the words it selects are its own. Never
+/// recognizes anything, so no touch is held up or taken from the page.
+private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    /// The least a finger is held to select a word: a little under iOS's own half second.
+    static let press: TimeInterval = 0.4
+    /// How far it may move and still be pressing, not scrolling or dragging a handle.
+    static let slop: CGFloat = 10
+
+    var onDown: (() -> Void)?
+    /// One finger was lifted where it came down, after long enough to select a word.
+    var onPress: (() -> Void)?
+    private var held: Set<UITouch> = []
+    /// Where the one finger came down; nil once it moved away or another joined it.
+    private var still: CGPoint?
+    /// When the first finger of the last touch came down.
+    private(set) var beganAt: TimeInterval = 0
+    /// When the last touch was lifted, if it was one that selects words and no pointer was pressed since.
+    private var liftedAt: TimeInterval?
+
+    /// Whether the last touch selects words, and was lifted no longer ago than that.
+    func lifted(within seconds: TimeInterval) -> Bool {
+        guard held.isEmpty, let liftedAt else { return false }
+        return ProcessInfo.processInfo.systemUptime - liftedAt <= seconds
+    }
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        allowedTouchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if held.isEmpty {
+            beganAt = ProcessInfo.processInfo.systemUptime
+            still = touches.count == 1 ? touches.first?.location(in: view) : nil
+            onDown?()
+        } else {
+            still = nil
+        }
+        held.formUnion(touches)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let from = still, let at = touches.first?.location(in: view) else { return }
+        if hypot(at.x - from.x, at.y - from.y) > Self.slop { still = nil }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches) }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches) }
+
+    override func reset() {
+        super.reset()
+        held = []
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    private func lift(_ touches: Set<UITouch>) {
+        held.subtract(touches)
+        guard held.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let pressed = still != nil && now - beganAt >= Self.press
+        let tappedAgain = still != nil && touches.contains { $0.tapCount > 1 }
+        liftedAt = pressed || tappedAgain ? now : nil
+        if pressed { onPress?() }
+        state = .failed
+    }
+
+    /// Asked of each touch as it comes down. A pointer's goes no further than this.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard touch.type == .indirectPointer else { return true }
+        liftedAt = nil
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
 

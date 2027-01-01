@@ -57,7 +57,13 @@ pub const FEW_FILES_READERS: usize = 2;
 /// turn's start (`runner::dispatch`): its line's allowed threads
 /// (`allowed_threads_of`), its tags (`mentions::told`), its channel's note
 /// and its sender's names but for a contact's or a group's message
-/// (`turn_channel_bounded`), the duplicate check (`active_duplicate_block`),
+/// (`turn_channel_bounded`), a routine's name among them, here and in the
+/// tag of a steer, the words joined to a turn and the note of what waits
+/// (`runner::context::sender_names`), only where the told thread sees that
+/// routine (`reads::routine_seen_by`: by key, the threads and tasks the
+/// routine names, those threads' parents and its own line and contact; the
+/// projects and compartments, few, whole; each sender read once for a note
+/// or for the words joined), the duplicate check (`active_duplicate_block`),
 /// its tool list (`Tools::order_for`, one read), its lease's and model's
 /// config (`lease_context`, `antigravity_model_refusal`), a check-in's free
 /// slots (`check_in_free_slots`), a handoff brief's reach

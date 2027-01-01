@@ -226,17 +226,89 @@ impl Line {
     /// node that says nothing of it, taken to hold no live turn, so no
     /// steer kept for a turn is sent to it again).
     async fn restart_saying(self, live: Option<&[ThreadId]>) -> Line {
+        self.stop().await.start_saying(live, &["durable_steer"]).await
+    }
+
+    /// Waits until the hub has taken its node's answer to every order it
+    /// sent: one it stops without is sent again, as it must be.
+    fn answered(&self) {
+        let orders = pill_hub::orders::PendingOrders::open(&self.config.transcripts_path()).unwrap();
+        wait("every order, answered", SOON, || (orders.count() == 0).then_some(()));
+    }
+
+    /// The hub stops (its node's connection with it); its record and
+    /// transcripts stay, to be written as no hub runs.
+    async fn stop(self) -> Stopped {
         let Line { scratch, config, hub, client, node, node_id, owner, home, data, said } = self;
         if let Some(node) = node {
             node.close().await;
         }
         drop(client);
         hub.stop().await;
+        Stopped { scratch, config, node_id, owner, home, data, said }
+    }
+}
+
+/// A [`Line`] whose hub is stopped.
+struct Stopped {
+    scratch: Scratch,
+    config: Config,
+    node_id: String,
+    owner: String,
+    home: ThreadId,
+    data: PathBuf,
+    said: usize,
+}
+
+impl Stopped {
+    /// `command` given to the record as no hub runs: what a hub took into
+    /// its record just before it stopped, before its runner heard of it.
+    fn apply(&mut self, key: &str, command: Command) {
+        use pill_record::RecordStore as _;
+        let mut store = pill_record::SqliteStore::open(self.config.record_path()).unwrap();
+        store.apply(&Envelope::new(key, Actor::Hub, command), now_ms()).unwrap_or_else(|why| panic!("{key} was refused: {why:?}"));
+    }
+
+    /// What the line brings in, taken into the record as no hub runs.
+    fn says(&mut self, from: &str, id: &str, text: &str) {
+        let mut came = ChannelReceived::text(LINE, ChannelAddress { kind: "username".into(), address: from.into() }, text, now_ms());
+        came.id = Some(id.into());
+        self.said += 1;
+        let key = format!("line-{}-{id}", self.said);
+        self.apply(&key, Command::HubChannelReceived(came));
+    }
+
+    /// The message ids of the record's steers, oldest first.
+    fn steered(&self) -> Vec<String> {
+        let store = pill_record::SqliteStore::open(self.config.record_path()).unwrap();
+        store.events_of_kind_after(pill_proto::EventKind::ThreadSteered, 0, 10_000).unwrap().iter().map(|event| event.detail["message"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// The orders the hub keeps for its nodes, on disk.
+    fn orders(&self) -> pill_hub::orders::PendingOrders {
+        pill_hub::orders::PendingOrders::open(&self.config.transcripts_path()).unwrap()
+    }
+
+    /// The hub starts again; nothing connects yet.
+    async fn start_alone(self) -> Line {
+        let Stopped { scratch, config, node_id, owner, home, data, said } = self;
         let hub = Hub::start(config.clone(), Arc::new(SystemClock)).await.unwrap();
         let client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
         running(&data);
-        let node = Some(welcome(&hub, &node_id, live, &["durable_steer"]).await);
-        Line { scratch, config, hub, client, node, node_id, owner, home, data, said }
+        Line { scratch, config, hub, client, node: None, node_id, owner, home, data, said }
+    }
+
+    /// The hub starts again, and the node with `live` turns comes back to
+    /// it, saying it speaks `features`.
+    async fn start(self, live: &[ThreadId], features: &[&str]) -> Line {
+        self.start_saying(Some(live), features).await
+    }
+
+    /// [`Stopped::start`], the node saying what is live or not.
+    async fn start_saying(self, live: Option<&[ThreadId]>, features: &[&str]) -> Line {
+        let mut line = self.start_alone().await;
+        line.node = Some(welcome(&line.hub, &line.node_id, live, features).await);
+        line
     }
 }
 
@@ -1477,7 +1549,7 @@ async fn a_member_steer_lost_with_its_connection_is_sent_again_only_for_a_runnin
     // The turn never reaches the node: no answer, no start.
     line.says("@owner", "m2", "I took the test last night", Vec::new()).await;
     let steer = steer_for(line.node(), &home, "I took the test", "his second message, steered").await;
-    assert_eq!((steer.ephemeral, steer.only_running), (Some(false), false), "sent the first time as any steer");
+    assert_eq!((steer.ephemeral, steer.only_running), (Some(false), true), "a line's message goes only into a turn that runs, the first time too");
     wait("his second message, read", SOON, || (reads_of(&line.data, "m2") == 1).then_some(()));
 
     line.back_with(&[], SENT_AGAIN).await;
@@ -1704,16 +1776,13 @@ async fn node_gone(line: &mut Line) {
     });
 }
 
-/// Review 2 P2: on a node that reads the hub's own durable steers but not
-/// `only_running`, a member's line message kept while it was away (U) stays
-/// unsent behind the hub's own steer sent again (S, an ask's answer). Both
-/// were for a turn handed on a dying connection and never begun; the node
-/// comes back holding none, so S is sent again ahead of that turn handed
-/// again, and the node hands S back. U is folded right behind S, never sent
-/// into that turn ahead of it, and the two run in the order they came.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_follows_it() {
-    let mut line = Line::open("steer-old-node-mixed", |_| {}, &["durable_steer"]).await;
+/// A node that reads the hub's own durable steers but not `only_running`,
+/// back holding no turn: the hub's own steer sent again there (S, an ask's
+/// answer, "Thursday"), not answered yet, a member's line message kept while
+/// it was away (U, "And book the dentist") unsent behind it, and the turn
+/// both were for handed again. The line, S and that turn.
+async fn kept_behind_the_hubs_own(name: &str) -> (Line, Steer, StartTurn) {
+    let mut line = Line::open(name, |_| {}, &["durable_steer"]).await;
     let home = line.home.clone();
     let raised = line.client.done(
         "ask.raise",
@@ -1736,7 +1805,26 @@ async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_fo
     let again = steer_for(line.node(), &home, "Thursday", "the answer, sent again before the turn").await;
     assert_eq!((again.id.as_str(), again.only_running), (answer.id.as_str(), false));
     let handed = turn_for(line.node(), Some(&home), "his first message, handed again").await;
-    line.node().send(&NodeFrame::Applied(Applied { id: again.id.clone(), ok: false, error: Some("the turn it was sent into is not running".into()), stopped: false, rotated: false })).await;
+    (line, again, handed)
+}
+
+/// Its node's word that the turn `steer` was sent into is not running.
+fn missed(steer: &Steer) -> NodeFrame {
+    NodeFrame::Applied(Applied { id: steer.id.clone(), ok: false, error: Some("the turn it was sent into is not running".into()), stopped: false, rotated: false })
+}
+
+/// Review 2 P2: on a node that reads the hub's own durable steers but not
+/// `only_running`, a member's line message kept while it was away (U) stays
+/// unsent behind the hub's own steer sent again (S, an ask's answer). Both
+/// were for a turn handed on a dying connection and never begun; the node
+/// comes back holding none, so S is sent again ahead of that turn handed
+/// again, and the node hands S back. U is folded right behind S, never sent
+/// into that turn ahead of it, and the two run in the order they came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_follows_it() {
+    let (mut line, again, handed) = kept_behind_the_hubs_own("steer-old-node-mixed").await;
+    let home = line.home.clone();
+    line.node().send(&missed(&again)).await;
     no_steer(line.node(), &home, Duration::from_millis(1_500)).await;
     wait("his message, waiting right behind the answer", SOON, || queued_in_order(&mut line.client, &home, "Thursday", "And book the dentist"));
     begun(line.node(), &home, &handed, 1).await;
@@ -1744,6 +1832,26 @@ async fn on_an_older_node_a_member_steer_kept_behind_the_hubs_own_handed_back_fo
     let next = turn_for(line.node(), Some(&home), "the next turn").await;
     let (s, u) = (next.message.text.find("Thursday"), next.message.text.find("And book the dentist"));
     assert!(s.is_some() && (u.is_none() || s < u), "the answer first: {}", next.message.text);
+}
+
+/// A stop never waits behind a steer kept unsent: with one that its node has
+/// yet to answer ahead of both, the stop goes to the turn that runs at once,
+/// and neither steer is lost nor told out of order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_goes_at_once_past_a_steer_kept_behind_one_not_answered() {
+    let (mut line, again, handed) = kept_behind_the_hubs_own("steer-old-node-stop").await;
+    let home = line.home.clone();
+    begun(line.node(), &home, &handed, 1).await;
+    line.client.done("thread.interrupt", json!({ "thread": home }));
+    let stopped = line.node().until("the stop", |frame| match frame {
+        HubFrame::Interrupt(order) if order.thread == home => Some(order.id.clone()),
+        HubFrame::Steer(steer) if steer.thread == home => panic!("a steer overtook the one not answered: {}", steer.message.text),
+        _ => None,
+    });
+    let stopped = tokio::time::timeout(QUICK, stopped).await.expect("the stop, in time");
+    line.node().applied(&stopped).await;
+    line.node().send(&missed(&again)).await;
+    wait("his message, waiting right behind the answer", SOON, || queued_in_order(&mut line.client, &home, "Thursday", "And book the dentist"));
 }
 
 /// One of a group's people writes on the line, the group's own name and
@@ -2374,4 +2482,257 @@ async fn a_file_on_an_earlier_parts_note_is_staged_when_another_answer_finishes_
         assert!(turn.message.text.contains("Spring is here"), "{how}: {}", turn.message.text);
         assert_eq!(staged_ids(&turn), [file], "{how}: the earlier note's file is copied onto the asker's node");
     }
+}
+
+/// Every steer into `thread` that reaches the node within `within`, in
+/// order: its frame.
+async fn steers_within(node: &mut StandIn, thread: &ThreadId, within: Duration) -> Vec<Steer> {
+    let mut seen = Vec::new();
+    let until = tokio::time::Instant::now() + within;
+    loop {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        let next = tokio::time::timeout(
+            left,
+            node.until("a steer", |frame| match frame {
+                HubFrame::Steer(steer) if &steer.thread == thread => Some(steer.clone()),
+                HubFrame::StartTurn(turn) if &turn.thread == thread => panic!("a turn was started: {}", turn.message.text),
+                _ => None,
+            }),
+        )
+        .await;
+        match next {
+            Ok(steer) => seen.push(steer),
+            Err(_) => return seen,
+        }
+    }
+}
+
+/// P2-2: the owner's message on his line that the record took into his
+/// running turn just as the hub stopped (before its runner heard of it) is
+/// not lost: the hub that starts again hands it to the turn's node once it
+/// is back, only for a running turn, read once, never queued as well. An
+/// earlier one that went is never handed again, nor anything on a second
+/// start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_steer_the_record_took_as_the_hub_stopped_is_handed_on_when_it_starts_again() {
+    let mut line = Line::open("steer-replay", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+    line.says("@owner", "m2", "I took the test last night", Vec::new()).await;
+    let earlier = steer_for(line.node(), &home, "I took the test", "his second message, steered").await;
+    line.node().applied(&earlier.id).await;
+    wait("his second message, read", SOON, || (reads_of(&line.data, "m2") == 1).then_some(()));
+    line.answered();
+
+    let mut stopped = line.stop().await;
+    stopped.says("@owner", "m3", "And book the dentist");
+    let mut line = stopped.start(std::slice::from_ref(&home), SENT_AGAIN).await;
+    let seen = steers_within(line.node(), &home, Duration::from_millis(3_000)).await;
+    assert_eq!(seen.len(), 1, "his third message alone, once: {:?}", seen.iter().map(|s| s.message.text.clone()).collect::<Vec<_>>());
+    let steer = &seen[0];
+    assert_eq!(steer.message.text, "And book the dentist");
+    assert!(steer.only_running, "only for a turn that runs on the node now");
+    assert_eq!(steer.message.via.as_deref(), Some(LINE));
+    assert!(steer.message.context.as_deref().is_some_and(|c| c.contains("[id: m3]")), "{:?}", steer.message.context);
+    let id = steer.id.clone();
+    wait("his third message, read", SOON, || (reads_of(&line.data, "m3") == 1).then_some(()));
+    line.node().applied(&id).await;
+    line.answered();
+    assert!(queued(&mut line.client, &home).iter().all(|m| m["text"] != "And book the dentist"), "never queued as well");
+
+    let mut line = line.restart(std::slice::from_ref(&home)).await;
+    no_steer(line.node(), &home, Duration::from_millis(2_000)).await;
+    assert_eq!((reads_of(&line.data, "m2"), reads_of(&line.data, "m3")), (1, 1), "each read once");
+}
+
+/// A steer kept on disk for a node that was away, whose hub stopped before
+/// it wrote down that the steer was taken: the start takes the record's
+/// steers again from before it, and hands it on once, never twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_kept_before_the_hub_stopped_is_handed_on_once() {
+    let mut line = Line::open("steer-replay-kept", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+    line.away().await;
+    node_gone(&mut line).await;
+    line.says("@owner", "m2", "And book the dentist", Vec::new()).await;
+    let transcripts = line.config.transcripts_path();
+    wait("his message, kept on disk", SOON, || (pill_hub::orders::PendingOrders::open(&transcripts).unwrap().count() == 1).then_some(()));
+
+    let stopped = line.stop().await;
+    // As if the hub stopped before it wrote down that it took it.
+    stopped.orders().reset_steers_through(0);
+    let mut line = stopped.start(std::slice::from_ref(&home), SENT_AGAIN).await;
+    let seen = steers_within(line.node(), &home, Duration::from_millis(3_000)).await;
+    assert_eq!(seen.iter().map(|s| s.message.text.as_str()).collect::<Vec<_>>(), ["And book the dentist"], "one frame");
+    wait("read once", SOON, || (reads_of(&line.data, "m2") == 1).then_some(()));
+}
+
+/// Review 1 P2-1: a node welcomed while the start takes again what the hub
+/// before never got to is never sent such a steer before the runner reads
+/// its welcome: it goes once the runner does, as that node reads steers
+/// (only for a running turn), never as any steer ahead of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_welcomed_as_the_hub_starts_gets_a_steer_taken_again_only_as_it_reads_steers() {
+    let mut line = Line::open("steer-replay-welcomed", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+
+    let mut stopped = line.stop().await;
+    stopped.says("@owner", "m2", "And book the dentist");
+    let pause = stopped.data.join(pill_hub::runner::STEERS_AT_START_PAUSE);
+    std::fs::write(&pause, b"").unwrap();
+    let mut line = stopped.start_alone().await;
+    let node = welcome(&line.hub, &line.node_id, Some(std::slice::from_ref(&home)), SENT_AGAIN).await;
+    line.node = Some(node);
+    std::fs::remove_file(&pause).unwrap();
+    let seen = steers_within(line.node(), &home, Duration::from_millis(3_000)).await;
+    assert_eq!(seen.len(), 1, "once: {:?}", seen.iter().map(|s| (s.message.text.clone(), s.only_running)).collect::<Vec<_>>());
+    assert_eq!((seen[0].message.text.as_str(), seen[0].only_running), ("And book the dentist", true), "as the node reads steers");
+}
+
+/// Review 1 P2-2: a steer the hub folded into the thread's queue just as
+/// it stopped (the record took the fold, the hub never wrote down that it
+/// took the steer) is folded again as the hub starts: the record refuses
+/// the same fold under another place in the queue, and the message is in
+/// the queue once, never in the turn's carry-on as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_folded_as_the_hub_stopped_is_never_carried_as_well() {
+    let mut line = Line::open("steer-replay-folded", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+
+    let mut stopped = line.stop().await;
+    stopped.says("@owner", "m2", "And book the dentist");
+    let message = stopped.steered().last().cloned().unwrap();
+    let folded: pill_proto::command::SteerFolded = serde_json::from_value(json!({
+        "thread": home,
+        "text": "And book the dentist",
+        "by": { "kind": "member", "member": stopped.owner },
+        "after": "a-message-no-longer-there",
+        "via": LINE,
+        "via_id": "m2",
+        "via_from": { "kind": "username", "address": "@owner" },
+    }))
+    .unwrap();
+    stopped.apply(&format!("steer-folded:{home}:{message}"), Command::HubSteerFolded(folded));
+    // The node comes back without the turn: it is cut and carried on.
+    let mut line = stopped.start(&[], SENT_AGAIN).await;
+    let carry_on = turn_for(line.node(), Some(&home), "the turn, carried on").await;
+    assert!(!carry_on.message.text.contains("dentist"), "never in the carry-on: {}", carry_on.message.text);
+    begun(line.node(), &home, &carry_on, 2).await;
+    over(line.node(), &home, 3).await;
+    let next = turn_for(line.node(), Some(&home), "his message as his next turn").await;
+    assert_eq!(next.message.text.matches("And book the dentist").count(), 1, "once: {}", next.message.text);
+    begun(line.node(), &home, &next, 4).await;
+    over(line.node(), &home, 5).await;
+    no_turn(line.node(), &home, Duration::from_millis(2_000)).await;
+}
+
+/// Review 1 P2-4: the owner's message on his line lands as his turn ends,
+/// as a real node has it: the turn's end first, then the steer handed back
+/// (the node never begins a turn with it). It runs as his next turn, from
+/// his line with typing shown there, read once. A steer sent in the app is
+/// sent as any steer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_line_steer_whose_turn_ended_as_it_landed_runs_as_his_next_turn_with_typing() {
+    let mut line = Line::open("steer-handed-back-after-end", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+    line.client.done("thread.steer", json!({ "thread": home, "text": "Use March" }));
+    let in_app = steer_for(line.node(), &home, "Use March", "his steer in the app").await;
+    assert!(!in_app.only_running, "sent in the app: as any steer");
+    line.node().applied(&in_app.id).await;
+    line.says("@owner", "m2", "And book the dentist", Vec::new()).await;
+    let steer = steer_for(line.node(), &home, "dentist", "his line message, steered").await;
+    assert!(steer.only_running, "only into a turn that runs");
+    let typing = typing_to(&line.data, "@owner");
+    over(line.node(), &home, 2).await;
+    line.node().send(&NodeFrame::Applied(Applied { id: steer.id.clone(), ok: false, error: Some("the turn it was sent into is not running".into()), stopped: false, rotated: false })).await;
+    let next = turn_for(line.node(), Some(&home), "his line message as his next turn").await;
+    assert_eq!(next.message.text, "And book the dentist");
+    assert_eq!(next.message.via.as_deref(), Some(LINE), "answered on his line");
+    wait("typing, shown on his line", SOON, || (typing_to(&line.data, "@owner") > typing).then_some(()));
+    assert_eq!(reads_of(&line.data, "m2"), 1, "read once");
+}
+
+/// A hub that finds no word of how far steers were taken even as it starts
+/// to take them (its record's last event could not be read as it opened):
+/// it writes down how far before it takes any. One that stops before it
+/// takes the next steer leaves the hub after it that word, so that steer is
+/// taken again, never passed over as history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_that_opened_with_no_word_of_how_far_writes_it_before_it_takes_a_steer() {
+    let mut line = Line::open("steer-replay-unwritten", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+
+    let stopped = line.stop().await;
+    let pause = stopped.data.join(pill_hub::runner::STEERS_AT_START_PAUSE);
+    std::fs::write(&pause, b"").unwrap();
+    let line = stopped.start_alone().await;
+    // As it is where the record could not be read as the hub opened it.
+    let transcripts = line.config.transcripts_path();
+    rusqlite::Connection::open(&transcripts).unwrap().execute("DELETE FROM steer_cursor", []).unwrap();
+    std::fs::remove_file(&pause).unwrap();
+    let through = || pill_hub::orders::PendingOrders::open(&transcripts).unwrap().steers_through().unwrap();
+    wait("how far, written down with no steer taken", SOON, || through().map(|_| ()));
+
+    // It stops before it takes the next one.
+    let mut stopped = line.stop().await;
+    let written = stopped.orders().steers_through().unwrap();
+    assert!(written.is_some(), "left for the next hub");
+    stopped.says("@owner", "m2", "And book the dentist");
+    let mut line = stopped.start(std::slice::from_ref(&home), SENT_AGAIN).await;
+    let seen = steers_within(line.node(), &home, Duration::from_millis(3_000)).await;
+    assert_eq!(seen.iter().map(|s| s.message.text.as_str()).collect::<Vec<_>>(), ["And book the dentist"], "taken again, once");
+}
+
+/// A hub from before kept no word of how far steers were taken: it takes
+/// none of the record's history again, and writes down how far as it opens
+/// its record.
+/// And how far is written down as the history moves on with no steer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_from_before_takes_no_history_again_and_how_far_moves_on_without_steers() {
+    let mut line = Line::open("steer-replay-upgrade", |_| {}, SENT_AGAIN).await;
+    let home = line.home.clone();
+    line.says("@owner", "m1", "Plan my day", Vec::new()).await;
+    let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
+    begun(line.node(), &home, &first, 1).await;
+    line.says("@owner", "m2", "And book the dentist", Vec::new()).await;
+    let steer = steer_for(line.node(), &home, "dentist", "his message, steered").await;
+    line.node().applied(&steer.id).await;
+
+    let stopped = line.stop().await;
+    {
+        let conn = rusqlite::Connection::open(stopped.config.transcripts_path()).unwrap();
+        conn.execute("DELETE FROM steer_cursor", []).unwrap();
+    }
+    assert_eq!(stopped.orders().steers_through().unwrap(), None, "as a hub from before");
+    let mut line = stopped.start(std::slice::from_ref(&home), SENT_AGAIN).await;
+    no_steer(line.node(), &home, Duration::from_millis(2_000)).await;
+    assert_eq!(reads_of(&line.data, "m2"), 1, "read once");
+    let transcripts = line.config.transcripts_path();
+    assert!(pill_hub::orders::PendingOrders::open(&transcripts).unwrap().steers_through().unwrap().is_some(), "written down as it opened");
+
+    // The history moves on with no steer: how far is written down all the
+    // same, now and then.
+    for n in 0..600 {
+        let post = Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: format!("Note {n}"), key: Some(format!("note-{n}")), project: None, thread: None, supersedes: Vec::new() });
+        line.hub.record.apply(Envelope::new(format!("note-{n}").as_str(), Actor::Hub, post)).await.unwrap();
+    }
+    let transcripts = line.config.transcripts_path();
+    wait("how far, written down", SOON, || pill_hub::orders::PendingOrders::open(&transcripts).unwrap().steers_through().unwrap().filter(|seq| *seq >= 512).map(|_| ()));
 }

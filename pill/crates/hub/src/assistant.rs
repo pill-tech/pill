@@ -640,7 +640,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                             .read(move |store| conversation_sends(store, &root, owners.as_ref(), |c| sight.as_ref().is_none_or(|s| s.sees_thread(c))))
                             .await
                             .map_err(|err| err.to_string())?;
-                        let from = sent_window_from(&pieces, more, with.now);
+                        let ahead = with.transcripts.map_or(0, |transcripts| transcripts.ahead(&t.id));
+                        let from = sent_window_from(&pieces, more, with.now, ahead);
                         Some((sent_json(&events, from), from))
                     }
                 };
@@ -748,15 +749,19 @@ const SENT_SKEW_MS: i64 = 60_000;
 /// From when on a page's sends are read: none (every one) with no older
 /// pieces left, else from its oldest piece on. A send is stamped by the hub's
 /// clock and a piece by its node's, so it is `SENT_SKEW_MS` earlier than that
-/// piece, and earlier still by as much as the page's newest piece is ahead of
-/// the hub's now. Never before 0, unless the piece itself is.
-fn sent_window_from(pieces: &[Value], more: bool, hub_now: i64) -> Option<i64> {
+/// piece, and earlier still by as much as the node's clock is ahead: the most
+/// its pieces were seen to be as they came (`noted`, `Transcripts::ahead`),
+/// or the page's newest one is of the hub's now, whichever is more (nothing is
+/// noted of what came before the hub started). Never before 0, unless the
+/// piece itself is.
+fn sent_window_from(pieces: &[Value], more: bool, hub_now: i64, noted: i64) -> Option<i64> {
     if !more {
         return None;
     }
     let oldest = pieces.first().and_then(|p| p["at"].as_i64())?;
     let newest = pieces.last().and_then(|p| p["at"].as_i64()).unwrap_or(oldest);
-    let ahead = if hub_now > 0 { newest.saturating_sub(hub_now).max(0) } else { 0 };
+    let seen = if hub_now > 0 { newest.saturating_sub(hub_now) } else { 0 };
+    let ahead = seen.max(noted).max(0);
     Some(oldest.saturating_sub(ahead).saturating_sub(SENT_SKEW_MS).max(oldest.min(0)))
 }
 
@@ -1569,23 +1574,30 @@ mod tests {
         let at = |times: &[i64]| times.iter().map(|at| json!({ "at": at })).collect::<Vec<_>>();
         let page = at(&[T, T + 5_000, T + 10_000]);
         // Everything of the thread is there: every send, whenever.
-        assert_eq!(sent_window_from(&page, false, T + 10_000), None);
+        assert_eq!(sent_window_from(&page, false, T + 10_000, 0), None);
         // The node's clock at the hub's or behind it: the margin alone, for an earlier page long past too.
         for now in [T + 10_000, T + 12_000, T + 86_400_000] {
-            assert_eq!(sent_window_from(&page, true, now), Some(T - 60_000), "{now}");
+            assert_eq!(sent_window_from(&page, true, now, 0), Some(T - 60_000), "{now}");
         }
         // Three minutes ahead of the hub: that much further.
-        assert_eq!(sent_window_from(&page, true, T + 10_000 - 180_000), Some(T - 180_000 - 60_000));
+        assert_eq!(sent_window_from(&page, true, T + 10_000 - 180_000, 0), Some(T - 180_000 - 60_000));
+        // As its pieces came, though the hub's clock has gone past them since; the most of the two, never less than none.
+        assert_eq!(sent_window_from(&page, true, T + 600_000, 180_000), Some(T - 180_000 - 60_000));
+        assert_eq!(sent_window_from(&page, true, T + 10_000 - 180_000, 5_000), Some(T - 180_000 - 60_000));
+        assert_eq!(sent_window_from(&page, true, T + 10_000 - 5_000, 180_000), Some(T - 180_000 - 60_000));
+        assert_eq!(sent_window_from(&page, true, T + 600_000, -180_000), Some(T - 60_000));
+        assert_eq!(sent_window_from(&page, true, 0, 180_000), Some(T - 180_000 - 60_000));
+        assert_eq!(sent_window_from(&page, true, T, i64::MAX), Some(0));
         // No clock of the hub's to go by, one piece, none, and one that says no time.
-        assert_eq!(sent_window_from(&page, true, 0), Some(T - 60_000));
-        assert_eq!(sent_window_from(&at(&[T]), true, T), Some(T - 60_000));
-        assert_eq!(sent_window_from(&[], true, T), None);
-        assert_eq!(sent_window_from(&[json!({ "seq": 1 })], true, T), None);
-        assert_eq!(sent_window_from(&[json!({ "at": T }), json!({ "seq": 2 })], true, T), Some(T - 60_000));
+        assert_eq!(sent_window_from(&page, true, 0, 0), Some(T - 60_000));
+        assert_eq!(sent_window_from(&at(&[T]), true, T, 0), Some(T - 60_000));
+        assert_eq!(sent_window_from(&[], true, T, 0), None);
+        assert_eq!(sent_window_from(&[json!({ "seq": 1 })], true, T, 0), None);
+        assert_eq!(sent_window_from(&[json!({ "at": T }), json!({ "seq": 2 })], true, T, 0), Some(T - 60_000));
         // Never before the epoch for a piece after it, nor past any number.
-        assert_eq!(sent_window_from(&at(&[1_000]), true, 2_000), Some(0));
-        assert_eq!(sent_window_from(&at(&[-5]), true, 2_000), Some(-5));
-        assert_eq!(sent_window_from(&at(&[i64::MIN, i64::MAX]), true, 1), Some(i64::MIN));
+        assert_eq!(sent_window_from(&at(&[1_000]), true, 2_000, 0), Some(0));
+        assert_eq!(sent_window_from(&at(&[-5]), true, 2_000, 0), Some(-5));
+        assert_eq!(sent_window_from(&at(&[i64::MIN, i64::MAX]), true, 1, 0), Some(i64::MIN));
     }
 
     fn on_line(id: &str, name: &str, address: &str, kind: &str, tier: Tier) -> Contact {

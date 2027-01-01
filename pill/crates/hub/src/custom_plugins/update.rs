@@ -345,6 +345,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
     lines.extend(runtime.blocked_arg_prefixes.iter().map(|text| format!("words starting with {}", line_of([text]))));
     lines.extend(runtime.tier_blocked_arg_prefixes.iter().map(|rule| format!("words starting with {} up to {}", line_of([&rule.prefix]), rule.tier.as_str())));
     lines.extend(runtime.blocked_arg_substrings.iter().map(|text| format!("words holding {}", line_of([text]))));
+    lines.extend(runtime.blocked_unquoted_names.iter().map(|text| format!("words naming {}, quoted or not", line_of([text]))));
     lines.extend(runtime.blocked_flag_value_suffixes.iter().map(|rule| {
         let after = if rule.strip_after.is_empty() { String::new() } else { format!(" before {}", line_of(&rule.strip_after)) };
         format!("{} ending in {}{after}", rule.flag, line_of([&rule.suffix]))
@@ -378,7 +379,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 44] = [
+const SAID: [&str; 45] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -406,6 +407,7 @@ const SAID: [&str; 44] = [
     "runtime.blocked_flag_value_suffixes",
     "runtime.blocked_flags",
     "runtime.blocked_subcommands",
+    "runtime.blocked_unquoted_names",
     "runtime.capability_tiers",
     "runtime.command",
     "runtime.egress_ports",
@@ -509,8 +511,9 @@ mod tests {
     }
 
     /// How a hosted server's key is sent is part of how a profile signs in:
-    /// another scheme is said to the owner, and the profile signs in again.
-    /// `Bearer` written out or left out is the same one.
+    /// another scheme is said to the owner, and an update that changes it is
+    /// refused while a profile is kept (remove the plugin, then add it
+    /// again). `Bearer` written out or left out is the same one.
     #[test]
     fn a_keys_scheme_is_part_of_how_a_profile_signs_in() {
         let keyed = |scheme: Option<&str>| {

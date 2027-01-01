@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PILL = resolve(HERE, "../../..");
@@ -336,7 +337,7 @@ async function run(slug, { width = 1440, slots = {}, lists = {}, writes = [], ch
       timeline: (el, o) => { assert.ok(o.label); el.events = o.events; for (const e of o.events) assert.ok(e.id && e.at && e.title, "an event has its id, time and words"); return { update() {}, destroy() {} }; },
     },
   };
-  const ctx = vm.createContext({ document: doc, pill, innerWidth: width, addEventListener() {}, console, setTimeout, Promise, JSON, Date, Math, crypto: globalThis.crypto, Uint32Array });
+  const ctx = vm.createContext({ document: doc, pill, innerWidth: width, addEventListener() {}, console, setTimeout, Promise, JSON, Date: SampleDate, Math, crypto: globalThis.crypto, Uint32Array });
   vm.runInContext(scriptOf(html), ctx, { filename: `${slug}/index.html` });
   await settle();
   return { body, doc, calls, store, find: (sel) => body.querySelectorAll(sel), byText: (sel, words) => body.querySelectorAll(sel).find((n) => n.textContent.trim() === words), text: (id) => doc.getElementById(id).textContent };

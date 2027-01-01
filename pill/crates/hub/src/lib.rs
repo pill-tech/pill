@@ -598,6 +598,12 @@ impl Hub {
             runner_health.set_seen(seen_rev);
             record.watch_runner(runner_health.clone());
         }
+        // The record's last event as this hub opened it: what a hub that
+        // has no word yet of how far steers were taken (a new workspace, or
+        // one from before) takes as taken, so it takes none of the history
+        // again, yet every steer from here on is taken again if it stops
+        // before taking it ([`orders::PendingOrders::steers_through`]).
+        let opened_seq = record.read(|store| store.last_seq()).await.ok();
         // The transcripts of hidden hub workers the record removed while
         // no hub was there to drop them (it stopped before it heard), or
         // before hubs dropped them at all. Every one is forgotten, held or
@@ -1294,6 +1300,9 @@ impl Hub {
 
         // Steers and stops on their way to a node, kept across a restart.
         let orders = Arc::new(orders::PendingOrders::open(&config.transcripts_path())?);
+        if let (Ok(None), Some(seq)) = (orders.steers_through(), opened_seq) {
+            orders.reset_steers_through(seq);
+        }
         let kept = orders.load()?;
         // Every durable steer sent before the hub stopped and never
         // answered: a late answer that it missed its turn still folds it.
@@ -1494,6 +1503,7 @@ impl Hub {
             compacted_in: Default::default(),
             idle_compact: Default::default(),
             pre_expiry_tried_at: Default::default(),
+            pre_expiry_again_at: Default::default(),
             wiki_compact_asked: Default::default(),
             pre_expiry_due: Default::default(),
             standalone_compacted: Default::default(),
@@ -1554,6 +1564,7 @@ impl Hub {
             decider: decider.clone(),
             deciding: HashMap::new(),
             held_nudges: HashMap::new(),
+            last_pill_router_nudge_at: None,
             judging: Default::default(),
             retrying: HashMap::new(),
             signed_in_again: Default::default(),
@@ -1591,6 +1602,7 @@ impl Hub {
             check_in_turns: Default::default(),
             stale_work: stale_work::ReactiveStaleWork::with_stood_down(way.stood_down.clone()).with_remembered(way.remembered.clone()),
             chunked: Default::default(),
+            steer_cursor: Default::default(),
         };
         if shadow {
             // Nothing is dispatched from a shadow: what the record and the
@@ -2487,6 +2499,9 @@ impl Hub {
         // sweep above, however long the start took since.
         if !shadow {
             jobs.arm_reattach_deadlines();
+            // So is the away wait of a node gone across the restart whose
+            // turns the record holds running.
+            let _ = tx.send(Msg::NodesListening);
         }
         // The same of the noes found above that this hub was carrying out at
         // Stripe Link as it stopped (none but where it runs): each waits a while

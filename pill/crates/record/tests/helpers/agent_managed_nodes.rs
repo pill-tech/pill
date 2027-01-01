@@ -1105,6 +1105,129 @@ fn a_thread_in_a_vm_frees_no_helper_from_its_server_to_wait_for_a_machine() {
     assert_eq!((row_of(&w, &helper).node, row_of(&w, &helper).target), (None, None), "the member's move frees it");
 }
 
+/// A helper freed from its server while no machine reaches it is weighed as it
+/// leaves: once it waits, nothing says where it came from, so a second move
+/// would bring it onto the mover's own machine unasked. Whether its mover is on
+/// that machine or on none, one that only reads frees none so, and approvals
+/// that ask everything ask first; any other does, and the helper waits on its
+/// word. One that waited already is let go of nothing.
+#[test]
+fn a_helper_freed_from_its_server_to_wait_for_a_machine_is_weighed_as_it_leaves() {
+    for on_machine in [false, true] {
+        let mut w = World::new();
+        let (shop, other, third) = (w.project("Shop"), w.project("Other"), w.project("Third"));
+        let ops = w.thread(Some(&shop), "Ops");
+        let id = server(&mut w, &ops);
+        let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(20) })));
+        let reader = w.role("Reader", |r| r.reads_only = true);
+        let working = w.role("Working", |_| ());
+        let writing = w.thread(None, "Writing");
+        let mut reads = new_thread(None, "Reading");
+        reads.role = Some(reader);
+        let reading: ThreadId = made(&w.ok(World::agent(&writing), Command::ThreadCreate(reads)));
+        if on_machine {
+            for thread in [&writing, &reading] {
+                w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(target(&studio)), continue_with: None }));
+                begun(&mut w, thread, &studio);
+                rests(&mut w, thread);
+            }
+        }
+        let hive = w.hive(&shop);
+        let mut parent = new_thread(Some(&shop), "Parent");
+        parent.role = Some(working);
+        let parent: ThreadId = made(&w.ok(World::agent(&hive), Command::ThreadCreate(parent)));
+        let helper = running_on(&mut w, &shop, "Helper", Some(&parent), &id, &[]);
+        rests(&mut w, &helper);
+        // The Studio takes no project's work, so the parent waits all along, and
+        // the helper alone is moved.
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).expect("its place").id;
+        let reach = Reach { projects: ProjectReach::None, threads: ThreadReach::AllOutside, ..Reach::nowhere() };
+        w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Place { place }, reach: Some(reach), force: true }));
+        let held = [&parent, &helper].map(|thread| row_of(&w, thread));
+
+        let refused = w.refused(World::agent(&reading), move_to(&parent, Some(&other)));
+        assert!(refused.to_string().contains("only reads"), "on a machine {on_machine}: {refused}");
+        assert_eq!([&parent, &helper].map(|thread| row_of(&w, thread)), held, "nothing changed");
+
+        w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Everything }));
+        let applied = w.ok(World::agent(&writing), move_to(&parent, Some(&other)));
+        let Output::Raised { ask } = &applied.output else { panic!("on a machine {on_machine}: not asked: {:?}", applied.output) };
+        assert!(ask.title.contains("Helper"), "{ask:?}");
+        assert_eq!([&parent, &helper].map(|thread| row_of(&w, thread)), held, "nothing before his yes");
+
+        w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Nothing }));
+        w.ok(World::agent(&writing), move_to(&parent, Some(&other)));
+        let freed = row_of(&w, &helper);
+        assert_eq!((&freed.node, &freed.target, &freed.placed_by), (&None, &None, &Some(World::agent(&writing))), "it waits on its mover's word");
+
+        // Waiting already, it is let go of nothing.
+        w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Everything }));
+        let applied = w.ok(World::agent(&reading), move_to(&parent, Some(&third)));
+        assert!(matches!(applied.output, Output::Done), "on a machine {on_machine}: {:?}", applied.output);
+        assert_eq!(row_of(&w, &helper), freed, "it waits as it did");
+    }
+}
+
+/// A turn of `thread`'s begun on `node`.
+fn begun(w: &mut World, thread: &ThreadId, node: &NodeId) {
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let turn = row_of(w, thread).turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+}
+
+/// A thread pinned to a machine that ran on its project's server since, was set
+/// to run on another machine and then let go of that server by a move, is on
+/// none: the place it is pinned to says where it once was. Brought back onto
+/// that machine by a thread there, it comes from elsewhere.
+#[test]
+fn a_thread_let_go_of_its_server_is_not_home_by_its_place_alone() {
+    for everything in [false, true] {
+        for named in [true, false] {
+            let mut w = World::new();
+            let (shop, other) = (w.project("Shop"), w.project("Other"));
+            let ops = w.thread(Some(&shop), "Ops");
+            let id = server(&mut w, &ops);
+            let mac: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "MacBook".into(), public_key: digest(20) })));
+            let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(21) })));
+            let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&mac)).expect("its place").id;
+            let set = |thread: &ThreadId, node: Option<&NodeId>| Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: node.map(target), continue_with: None });
+            let by = w.hive(&other);
+            w.ok(w.member(), set(&by, Some(&mac)));
+            begun(&mut w, &by, &mac);
+            rests(&mut w, &by);
+
+            let mut create = new_thread(Some(&shop), "Deploy");
+            create.role = Some(w.role("Working", |_| ()));
+            let hive = w.hive(&shop);
+            let thread: ThreadId = made(&w.ok(World::agent(&hive), Command::ThreadCreate(create)));
+            w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(place.clone()) }));
+            for node in [&mac, &id] {
+                if row_of(&w, &thread).target != Some(target(node)) {
+                    w.ok(w.member(), set(&thread, Some(node)));
+                }
+                begun(&mut w, &thread, node);
+                rests(&mut w, &thread);
+            }
+            w.ok(w.member(), set(&thread, Some(&studio)));
+            w.ok(w.member(), move_to(&thread, Some(&other)));
+            let before = row_of(&w, &thread);
+            assert_eq!((&before.node, before.place.as_ref(), before.target.as_ref()), (&None, Some(&place), Some(&target(&studio))), "the premise");
+
+            let back = set(&thread, named.then_some(&mac));
+            if everything {
+                w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Everything }));
+                let applied = w.ok(World::agent(&by), back);
+                assert!(matches!(applied.output, Output::Raised { .. }), "named {named}: not asked: {:?}", applied.output);
+            } else {
+                w.ok(w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: mac.clone(), enabled: false }));
+                let refused = w.refused(World::agent(&by), back);
+                assert!(refused.to_string().contains("Remote commands are off"), "named {named}: {refused}");
+            }
+            assert_eq!(row_of(&w, &thread), before, "nothing changed");
+        }
+    }
+}
+
 /// The hub's own machine is never one project's server: named as the node
 /// the hub runs beside itself, it is refused and nothing changes; a machine
 /// is taken.

@@ -1657,16 +1657,32 @@ printf "[lfs]\n\turl = file:///dev/null/none\n\tpushurl = file:///dev/null/none\
 if (part) printf "[extensions]\n\tpartialclone = pill-none\n[remote \"pill-none\"]\n\turl = file:///dev/null/none\n\tpromisor = true\n" }' "#;
 
 /// What a pack runs its two long steps with, packing and hashing, in `lp`:
-/// after whatever else wants the machine's processors and its disk, as the
-/// thread's own commands do, on a machine that may have two processors.
+/// after whatever else wants the machine's processors and its disk, on a
+/// machine that may have two processors. Where Linux shares the processors
+/// out by session first (`sched_autogroup_enabled`), `nice` counts only
+/// against what is in the pack's own session, never against a thread's
+/// commands in theirs: for those the node lowers the pack's whole session
+/// (`pill_node::jobs`), told a pack by [`gives_way`].
 /// `nice`, then `ionice` (Linux) within it, each only where it runs a program
 /// and says nothing: where it is not there, or may not (a `nice` that is
 /// refused says so, and runs the program all the same), what it says would be
 /// among what `tar` says ([`TAR_FILE_CHANGED`]). Both run the program in their
 /// own place, so how it exits is how they do. Left unquoted, as `$u` is: with
 /// neither it is nothing, and the program is run as it is.
+///
+/// A node knows a pack by this exact text, as its own build has it: edited, a
+/// node older than the hub no longer lowers a pack's session, nor a newer one
+/// an older hub's, unless [`gives_way`] knows each text ever sent.
 const PACK_LOW_PRIORITY: &str = "lp=; if n=$( { nice -n 10 true; } 2>&1) && [ -z \"$n\" ]; then lp='nice -n 10'; fi; \
 if n=$( { $lp ionice -c 3 true; } 2>&1) && [ -z \"$n\" ]; then lp=\"$lp ionice -c 3\"; fi; ";
+
+/// Whether `command` is a pack's line ([`pack_line`]), which gives way to a
+/// machine's other work: told by what it lowers its own steps with
+/// ([`PACK_LOW_PRIORITY`]), so the pack of any hub that sends that is known.
+/// One not known runs as any other job does.
+pub fn gives_way(command: &str) -> bool {
+    command.contains(PACK_LOW_PRIORITY)
+}
 
 /// How `gi` ([`PACK_GIT_CONFINE`]) ends: the config is put in the folder of
 /// our own, the copy of its excludes file named in it by Git itself, the rest
@@ -6278,6 +6294,30 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
                 }
             }
         }
+    }
+
+    /// A pack is told from every other line a node is given, with a sync or
+    /// without; a command that is only run nicely is none.
+    #[test]
+    fn a_pack_alone_is_told_as_giving_way() {
+        let sync = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), ..Default::default() };
+        for folder in [None, Some("~/work"), Some("/srv/app")] {
+            assert!(gives_way(&pack_line(folder, "thr_1", "a.tgz")), "{folder:?}");
+            assert!(gives_way(&pack_line_with_sync(folder, "thr_1", "a.tgz", Some(&sync))), "{folder:?}");
+        }
+        for other in [pack_clean_line("a.tgz"), pull_clean_line("a.tgz"), pull_piece_line("a.tgz", 0, "eA=="), "nice -n 10 ionice -c 3 cargo build".to_owned(), String::new()] {
+            assert!(!gives_way(&other), "{other}");
+        }
+    }
+
+    /// The text hubs send now, whole. Where this fails, [`PACK_LOW_PRIORITY`]
+    /// was edited: keep this one known to [`gives_way`], and add the new one
+    /// here. Nodes already out know only this one.
+    #[test]
+    fn the_pack_of_a_hub_already_out_is_told_as_giving_way() {
+        let sent = r#"lp=; if n=$( { nice -n 10 true; } 2>&1) && [ -z "$n" ]; then lp='nice -n 10'; fi; if n=$( { $lp ionice -c 3 true; } 2>&1) && [ -z "$n" ]; then lp="$lp ionice -c 3"; fi; "#;
+        assert!(gives_way(sent));
+        assert_eq!(PACK_LOW_PRIORITY, sent, "nodes older than this edit no longer lower a pack's session");
     }
 
     /// And by the machine's own `nice`, what packs runs ten nicer than the pack.

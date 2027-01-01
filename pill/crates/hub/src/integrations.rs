@@ -329,7 +329,7 @@ pub const TOOLS: [&str; 29] = [
 /// What the catalog lists at most in one answer.
 pub const CATALOG_MOST: usize = 40;
 /// The most integrations a query may match and still be told how to use each
-/// ([`usage_hints`]): past it, or with no query, the listing stays compact.
+/// (`usage_hints`): past it, or with no query, the listing stays compact.
 pub const CATALOG_NARROW_MOST: usize = 3;
 /// What a suggestion names at most.
 pub const SUGGEST_MOST: usize = 5;

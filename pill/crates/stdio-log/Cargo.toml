@@ -1,0 +1,15 @@
+[package]
+name = "pill-stdio-log"
+description = "A process's own standard output and error, kept bounded when a service manager points them at a file: moved to .old and .old.2 past a limit, a fresh file put in place under the same descriptors."
+version.workspace = true
+# 2024, as the node it came from (its let chains); the workspace is 2021.
+edition = "2024"
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# fstat, dup2, the path behind a descriptor.
+libc = "0.2"
+
+[dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }

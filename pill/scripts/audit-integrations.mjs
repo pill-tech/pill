@@ -277,6 +277,9 @@ const DANGEROUS_ENV = new Set([
   // Where Shopify CLI's own HTTP agent sends its traffic, and what it exempts.
   // Never a `SHOPIFY_` prefix: a profile's store is `SHOPIFY_FLAG_STORE`.
   'SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY',
+  // A GHC program's runtime options: `GHCRTS=-S<file>` writes a file even
+  // behind a pinned `--RTS` (hledger, pandoc).
+  'GHCRTS',
 ]);
 const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
@@ -3136,8 +3139,9 @@ function remoteKeyProblems(manifest, audit) {
     if (!way.test_mcp_tool) out.push(`${at}.test_mcp_tool is missing: the key is proved by one read-only tool call`);
     else if (key.read_only_enforcement === 'tool_allowlist' && !(key.read_only_tools ?? []).includes(way.test_mcp_tool.name)) out.push(`${at}.test_mcp_tool ${way.test_mcp_tool.name} is not among remote_mcp_api_key.read_only_tools: the key is proved with a read`);
     if (typeof audit === 'string') {
-      const sent = header === 'authorization' ? `Authorization: ${scheme ?? 'Bearer'}` : header;
-      const said = header === 'authorization' ? audit.includes(sent) : audit.toLowerCase().includes(header);
+      // A scheme refused above names no word the audit could say.
+      const sent = header !== 'authorization' ? header : scheme && `Authorization: ${scheme}`;
+      const said = !sent || (header === 'authorization' ? audit.includes(sent) : audit.toLowerCase().includes(header));
       if (!said) out.push(`AUDIT.md does not say how the key is sent (${sent})`);
       for (const tool of key.read_only_tools ?? []) if (!audit.includes(tool)) out.push(`AUDIT.md does not name ${tool}, which a Read-only grant may call`);
     }
@@ -4686,6 +4690,8 @@ async function selfTest() {
   ok(!dangerousEnv('MAGICK_THREAD_LIMIT') && !dangerousEnv('MAGICK_MEMORY_LIMIT'), 'only ImageMagick\'s policy and coder folders are refused');
   for (const name of ['SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY', 'shopify_http_proxy', 'shopify_https_proxy', 'shopify_no_proxy']) ok(dangerousEnv(name), `env ${name} allowed`);
   ok(!envReserved('SHOPIFY_FLAG_STORE') && !envReserved('SHOPIFY_CLI_NO_ANALYTICS'), 'only Shopify CLI\'s proxy variables are refused');
+  for (const name of ['GHCRTS', 'ghcrts', 'GhcRts']) ok(dangerousEnv(name), `env ${name} allowed`);
+  ok(!dangerousEnv('GHCRTS_TOKEN') && !dangerousEnv('HLEDGER_GHCRTS') && !dangerousEnv('GHC_RTS'), 'only GHCRTS itself is refused');
   for (const name of ['HF_HOME', 'STRIPE_NO_AUTO_UPDATE', 'BW_SESSION', 'SENTRY_CONFIG_DIR']) ok(!dangerousEnv(name), `env ${name} refused`);
   // The node's env_reserved: bare EDITOR/VISUAL/PAGER and the rest are
   // refused even emptied; a tool's own pager switch and the baseline pass.
@@ -5295,7 +5301,10 @@ async function selfTest() {
   const elastic = (m) => { m.auth.remote_mcp_api_key.auth_scheme = 'api_key'; };
   ok(keyErrors(elastic, buAudit.replaceAll('Authorization: Bearer', 'Authorization: ApiKey')).length === 0, 'a key sent as ApiKey passes where the audit says so');
   ok(keyErrors(elastic).length > 0, 'an audit that says Bearer of a key sent as ApiKey is refused');
-  for (const word of ['basic', 'ApiKey', 'constructor', '']) ok(keyErrors((m) => { m.auth.remote_mcp_api_key.auth_scheme = word; }).length > 0, `the scheme ${JSON.stringify(word)} is refused`);
+  for (const word of ['basic', 'ApiKey', 'constructor', '']) {
+    const said = keyErrors((m) => { m.auth.remote_mcp_api_key.auth_scheme = word; }, buAudit.replaceAll('Authorization: Bearer', 'Authorization: ApiKey'));
+    ok(said.length === 1 && said[0].includes('.auth_scheme '), `the scheme ${JSON.stringify(word)} is refused once, with no word on AUDIT.md (${said.join('; ')})`);
+  }
   for (const word of ['bearer', 'api_key']) ok(keyErrors((m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; m.auth.remote_mcp_api_key.auth_scheme = word; }, `${buAudit} x-api-key`).length === 1, `a scheme (${word}) in a header that carries the key bare is refused`);
   ok(remoteKeyProblems({ runtime: { mode: 'remote_mcp' }, auth: { flow: 'remote_mcp_oauth' } }, '').length === 0, 'OAuth is not a key');
   // BambooHR and the pinned-subdomain contract.

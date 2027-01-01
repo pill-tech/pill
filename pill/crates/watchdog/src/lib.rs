@@ -3745,6 +3745,11 @@ pub struct Watchdog {
     /// The swap under way, timed from the old hub saying `updating` to the
     /// new one healthy.
     swap_clock: Mutex<Option<SwapClock>>,
+    /// Its standard output and error, which the hub inherits: followed to
+    /// the fresh file once the hub has moved them aside (`.old`), before
+    /// each start ([`pill_stdio_log::Watch::follow`]).
+    #[cfg(unix)]
+    stdio: Mutex<pill_stdio_log::Watch>,
     /// Held while the watchdog runs: one per hub folder.
     _lock: fs::File,
 }
@@ -3806,7 +3811,10 @@ impl Watchdog {
         let address = listener.local_addr().map(|a| a.to_string()).unwrap_or_default();
         #[cfg(windows)]
         let listener = Arc::new(Mutex::new(Some(listener)));
-        let watchdog = Watchdog { options, listener, address, serving: Arc::new(AtomicBool::new(true)), said: Arc::default(), crashes: Arc::default(), reloading: AtomicBool::new(false), reload_killed: AtomicBool::new(false), gateway_replaced: AtomicBool::new(false), last_exit: Mutex::new(None), swap_clock: Mutex::new(None), _lock: lock };
+        let watchdog = Watchdog { options, listener, address, serving: Arc::new(AtomicBool::new(true)), said: Arc::default(), crashes: Arc::default(), reloading: AtomicBool::new(false), reload_killed: AtomicBool::new(false), gateway_replaced: AtomicBool::new(false), last_exit: Mutex::new(None), swap_clock: Mutex::new(None), _lock: lock,
+            #[cfg(unix)]
+            stdio: Mutex::new(pill_stdio_log::Watch::new("pill-watchdog", &[libc::STDOUT_FILENO, libc::STDERR_FILENO])),
+        };
         let info = json!({ "pid": std::process::id(), "clients": watchdog.address(), "parent": watchdog.options.parent, "features": [FEATURE_WARM_SNAPSHOT], "at": now_ms() });
         if let Err(err) = write_json(&watchdog.options.data.join("watchdog.json"), &info) {
             eprintln!("pill-watchdog: watchdog.json: {err}");
@@ -3816,6 +3824,27 @@ impl Watchdog {
 
     pub fn address(&self) -> String {
         self.address.clone()
+    }
+
+    /// The hub keeps the files its output goes to (launchd's
+    /// `pill-hub.out.log`, `pill-hub.err.log`, which it inherits from here)
+    /// bounded: past its limit it moves one to `.old` and opens a fresh one
+    /// for itself. This process is left on `.old`, and a hub started from
+    /// here would be too: on a file no one moves again, which grows with no
+    /// end. So before each start the watchdog follows its own to the fresh
+    /// file, and the hub is handed that.
+    #[cfg(unix)]
+    fn follow_stdio(&self) {
+        let followed = self.stdio.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).follow();
+        // `writeln!`, not `eprintln!`: a full disk or a broken stderr must
+        // not panic the start of the hub.
+        let mut stderr = std::io::stderr();
+        for (path, done) in followed {
+            let _ = match done {
+                Ok(_) => writeln!(stderr, "pill-watchdog: {} was moved aside by the hub; writing to the fresh one", path.display()),
+                Err(err) => writeln!(stderr, "pill-watchdog: {} was moved aside by the hub; the fresh one could not be opened: {err}", path.display()),
+            };
+        }
     }
 
     fn hub_program(&self) -> PathBuf {
@@ -3882,6 +3911,7 @@ impl Watchdog {
     /// Starts the hub once with the socket and a status pipe.
     #[cfg(unix)]
     fn spawn(&self) -> std::io::Result<(Child, StatusPipe)> {
+        self.follow_stdio();
         let wake = std::io::pipe()?;
         let mut fds = [0 as RawFd; 2];
         // SAFETY: a pipe for this process; both ends are closed on exec

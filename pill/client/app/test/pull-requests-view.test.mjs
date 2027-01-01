@@ -300,7 +300,8 @@ test("nothing matches: the detail is empty beside the list, and the first is cho
   await v.painted();
   assert.equal(await v.run(() => document.activeElement.textContent), "Clear filters", "new data with the same words leaves the keyboard on it");
   await v.key("Enter");
-  await v.until(() => document.querySelector("#title").textContent !== "");
+  // The row is marked the frame after the title is written.
+  await v.until(() => document.querySelector("#title").textContent !== "" && document.querySelector('.u-wrow[aria-selected="true"]'));
   assert.deepEqual(await v.run(() => [document.querySelector('.u-wrow[aria-selected="true"]').dataset.key, document.activeElement.id, document.querySelector("#bar2").hidden]), ["acme/web#203", "search", false]);
   // None listed at all: nothing to choose, and it does not say to.
   const none = await open(t, world({ data: { pull_requests: { ...fixture().pull_requests, prs: [] } }, store: {}, items: {} }));
@@ -923,7 +924,9 @@ for (const [name, theme, width, height] of [["desktop", DESK, 1180, 856], ["tabl
 test("the hub's publish check: it starts over an empty workspace's answers, says it is ready, and leaves no error", async (t) => {
   const rs = read("../../../crates/hub/src/sidebar_page_smoke.rs");
   const from = rs.indexOf('const BOOT: &str = r#"') + 'const BOOT: &str = r#"'.length;
-  const boot = rs.slice(from, rs.indexOf('"#;', from)).replace("%HELLO%", "ab".repeat(16)).replace("%KIT%", "3").replace("%ICONS%", String(ICON_NAMES.length));
+  const collections = /export const COLLECTIONS: readonly string\[\] = (\[[^\]]*\]);/.exec(read("../src/views/viewHost.ts"))[1];
+  const boot = rs.slice(from, rs.indexOf('"#;', from)).replace("%HELLO%", "ab".repeat(16)).replace("%KIT%", "3").replace("%ICONS%", String(ICON_NAMES.length)).replace("%COLLECTIONS%", collections);
+  assert.deepEqual(boot.match(/%[A-Z]+%/g), null, "everything the hub writes into the stub is written in here too");
   for (const width of [390, 834, 1440]) {
     const ctx = await browser.newContext({ viewport: { width, height: 900 } });
     t.after(() => ctx.close());

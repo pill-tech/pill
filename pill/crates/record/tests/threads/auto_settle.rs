@@ -1736,6 +1736,165 @@ fn a_new_task_brings_back_a_helper_settled_with_its_parent() {
     assert!(r.settled(&helper));
 }
 
+/// A thread the hub settled under one that is live comes back with no word of
+/// the member's: one handed on by an agent's message, a helper by a new task.
+/// So a thread that moves the one over it, which lets go of its pin, is held to
+/// where it runs then as while it was not settled, and it comes back on that
+/// one's word.
+#[test]
+fn a_move_is_held_to_where_a_settled_thread_under_it_would_come_back() {
+    for helps in [false, true] {
+        let mut r = Rec::on(if helps { "moved-over-helper" } else { "moved-over-handed-on" }, HOUR);
+        let member = r.w.member();
+        let pair = |r: &mut Rec, name: &str, n: u8| -> (NodeId, PlaceId) {
+            let node: NodeId = made(&r.w.ok(member.clone(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", format!("{n:02x}").repeat(32)) })));
+            let place = r.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&node)).expect("its place").id;
+            (node, place)
+        };
+        let (mac, _) = pair(&mut r, "MacBook", 1);
+        let (_, theirs) = pair(&mut r, "Studio", 2);
+        // The Studio takes no project's work.
+        let reach = Reach { projects: ProjectReach::None, threads: ThreadReach::AllOutside, ..Reach::nowhere() };
+        r.w.ok(member.clone(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Place { place: theirs.clone() }, reach: Some(reach), force: true }));
+        let office = r.w.project("Office");
+        let reader = r.w.role("Reader", |role| role.reads_only = true);
+        let writing = r.home("Writing");
+        let mut over = new_thread(None, "Parent");
+        over.role = Some(r.w.role("Working", |_| ()));
+        let parent: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(over)));
+        let mut reads = new_thread(None, "Reading");
+        reads.role = Some(reader);
+        let reading: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(reads)));
+        let mut under = new_thread(None, "Under it");
+        under.parent = Some(ThreadParent { thread: parent.clone(), parent_as: if helps { ParentAs::Helper } else { ParentAs::Handoff } });
+        let under: ThreadId = made(&r.w.ok(World::agent(&parent), Command::ThreadCreate(under)));
+        r.w.ok(member.clone(), Command::ThreadPinPlace(ThreadPinPlace { thread: under.clone(), place: Some(theirs.clone()) }));
+        for kept in [&writing, &reading].into_iter().chain((!helps).then_some(&parent)) {
+            r.w.ok(member.clone(), Command::ThreadSetAutoSettle(ThreadSetAutoSettle { thread: kept.clone(), auto_settle: false }));
+        }
+        r.tick_at(START + 2 * HOUR);
+        if helps {
+            // Back with its helper left settled, as one in a project archived
+            // meanwhile is.
+            r.set_state(&parent, "asleep");
+        }
+        assert!(r.settled(&under) && !r.settled(&parent), "helps {helps}: the premise");
+        let before = [r.row(&parent), r.row(&under)];
+        let moves = Command::ThreadMove(ThreadMove { thread: parent.clone(), project: Some(office.clone()) });
+
+        let refused = r.w.refused(World::agent(&reading), moves.clone());
+        assert!(refused.to_string().contains("only reads"), "helps {helps}: {refused}");
+        let remote = |enabled| Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: mac.clone(), enabled });
+        r.w.ok(member.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Everything }));
+        let applied = r.w.ok(World::agent(&writing), moves.clone());
+        let Output::Raised { ask } = &applied.output else { panic!("helps {helps}: not asked: {:?}", applied.output) };
+        assert!(serde_json::to_string(ask).unwrap().contains("Under it"), "helps {helps}: {ask:?}");
+        r.w.ok(member.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Nothing }));
+        r.w.ok(member.clone(), remote(false));
+        let refused = r.w.refused(World::agent(&writing), moves.clone());
+        assert!(refused.to_string().contains("Remote commands are off"), "helps {helps}: {refused}");
+        assert_eq!([r.row(&parent), r.row(&under)], before, "helps {helps}: nothing changed");
+
+        r.w.ok(member.clone(), remote(true));
+        r.w.ok(World::agent(&writing), moves);
+        let moved = r.row(&under);
+        assert_eq!((moved.state, moved.pinned_place, moved.placed_by), (ThreadState::Archived, None, Some(World::agent(&writing))), "helps {helps}: settled still, on its mover's word");
+        if helps {
+            r.set_state(&parent, "running");
+            let wanted = HelperWanted { id: Some(under.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
+            r.w.hub(Command::HubHelperWanted(wanted)).expect("a later task for it");
+        } else {
+            r.w.ok(member.clone(), a2a_to(&under, "Here is the answer"));
+        }
+        assert_ne!(r.row(&under).state, ThreadState::Archived, "helps {helps}: back");
+        assert_eq!(r.row(&under).placed_by, Some(World::agent(&writing)), "helps {helps}: on its mover's word yet");
+    }
+}
+
+/// The member's own move of the thread over one the hub settled unbinds it from
+/// the place, the account and the integration that no longer reach it, as one not
+/// settled, and leaves whose word it runs on. One archived by hand under the same
+/// thread stays as it was, whoever moves it: nothing but the member brings it
+/// back, and a thread that only reads is held to nothing for it.
+#[test]
+fn a_move_unbinds_a_thread_the_hub_settled_and_none_archived_by_hand() {
+    for by_hand in [false, true] {
+        for by_member in [true, false] {
+            if !by_hand && !by_member {
+                continue;
+            }
+            let mut r = Rec::on(&format!("unbinds-{by_hand}-{by_member}"), HOUR);
+            let member = r.w.member();
+            let node: NodeId = made(&r.w.ok(member.clone(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+            r.w.ok(member.clone(), Command::NodePair(NodePair { id: None, name: "MacBook".into(), public_key: format!("sha256:{}", "01".repeat(32)) }));
+            let place = r.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&node)).expect("its place").id;
+            r.w.account("theirs");
+            let inbox: ConnectionId = made(&r.w.ok(
+                member.clone(),
+                Command::ConnectionMake(ConnectionMake {
+                    id: None,
+                    name: "Work email".into(),
+                    reader: "blob:reader-1".into(),
+                    runs_on: RunsOn::Kind { kind: "any".into() },
+                    declares: Declares { reads: vec![Readable { what: "inbox".into(), options: Vec::new() }], ..Declares::default() },
+                    credential: Some("mail/work".into()),
+                    kind: None,
+                    backend: ConnectionBackend::Reader,
+                    summary: None,
+                    use_when: None,
+                    reach: None,
+                    reader_text: None,
+                }),
+            ));
+            let office = r.w.project("Office");
+            let writing = r.home("Writing");
+            let mut reads = new_thread(None, "Reading");
+            reads.role = Some(r.w.role("Reader", |role| role.reads_only = true));
+            let reading: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(reads)));
+            let mut over = new_thread(None, "Parent");
+            over.role = Some(r.w.role("Working", |_| ()));
+            let parent: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(over)));
+            let mut under = new_thread(None, "Under it");
+            under.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Handoff });
+            let under: ThreadId = made(&r.w.ok(World::agent(&parent), Command::ThreadCreate(under)));
+            r.w.ok(member.clone(), Command::ThreadPinPlace(ThreadPinPlace { thread: under.clone(), place: Some(place.clone()) }));
+            let chosen = Integration::Connection { connection: inbox };
+            r.set_json(&under, "$.account", json!({ "name": "theirs", "since": START }));
+            r.set_json(&under, "$.integration_choices", json!([IntegrationChoice { kind: "email".into(), among: vec![chosen.clone()], ask: None, chosen: Some(chosen.clone()) }]));
+            // Kept to threads outside projects: each reaches it until the move.
+            let outside = Reach { projects: ProjectReach::None, threads: ThreadReach::AllOutside, ..Reach::nowhere() };
+            for target in [ReachTarget::Place { place: place.clone() }, ReachTarget::Account { account: "theirs".into() }, ReachTarget::from(&chosen)] {
+                r.w.ok(member.clone(), Command::ReachSet(ReachSet { inherit: false, target, reach: Some(outside.clone()), force: false }));
+            }
+            for kept in [&writing, &reading, &parent] {
+                r.w.ok(member.clone(), Command::ThreadSetAutoSettle(ThreadSetAutoSettle { thread: kept.clone(), auto_settle: false }));
+            }
+            if by_hand {
+                r.w.ok(member.clone(), Command::ThreadArchive(OnThread { thread: under.clone() }));
+            } else {
+                r.tick_at(START + 2 * HOUR);
+            }
+            let before = r.row(&under);
+            assert!(before.state == ThreadState::Archived && !r.settled(&parent), "by hand {by_hand}: the premise");
+            assert!(before.pinned_place.is_some() && before.account.is_some() && before.integration_choices.len() == 1, "by hand {by_hand}: the premise: {before:?}");
+
+            let by = if by_member { member.clone() } else { World::agent(&reading) };
+            let moved = r.w.ok(by, Command::ThreadMove(ThreadMove { thread: parent.clone(), project: Some(office.clone()) }));
+            assert_eq!(r.row(&parent).project, Some(office), "by hand {by_hand}, by the member {by_member}");
+            let (after, told) = (r.row(&under), events_of(&moved.events, EventKind::ThreadReachMoved));
+            if by_hand {
+                assert_eq!(after, before, "by the member {by_member}: left as it was");
+                assert!(told.iter().all(|event| event.row.id != under.as_str()), "{told:?}");
+                continue;
+            }
+            assert_eq!((after.state, &after.pinned_place, &after.account, after.integration_choices.len()), (ThreadState::Archived, &None, &None, 0), "let go of all three, settled still");
+            assert_eq!(after.placed_by, before.placed_by, "on whose word it was");
+            let said = told.iter().find(|event| event.row.id == under.as_str()).expect("said of it");
+            assert_eq!((&said.detail["account"], &said.detail["place"], &said.detail["integrations"]), (&json!(true), &json!(true), &json!(["email"])));
+        }
+    }
+}
+
 /// Marks a project archived in the record's file, its threads left as they
 /// are (`project.archive` would settle those it holds itself).
 fn archive_project(r: &Rec, project: &ProjectId) {

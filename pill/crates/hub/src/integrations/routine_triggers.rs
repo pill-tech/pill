@@ -312,7 +312,7 @@ pub fn trigger_confined(entry: &Entry) -> bool {
 /// commands that hold it, and passes no flag blocked at read-only alone,
 /// by its exact name or, where the manifest normalizes them, by another
 /// spelling or, where it reads older `argparse` clusters, after `=`, as
-/// [`plan_program`] reads it), held by the caller to its
+/// `plan_program` reads it), held by the caller to its
 /// place's grant.
 pub fn routine_poll_tier(entry: &Entry, own: CapabilityTier, granted: CapabilityTier, said: Option<CapabilityTier>, args: &[String]) -> CapabilityTier {
     if let Some(tier) = said {

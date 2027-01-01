@@ -3350,6 +3350,9 @@ impl Runner {
             if let Some((sub, _)) = blocked_arg_substring(&run.blocked_arg_substrings, argv) {
                 return Err(blocked_arg_substring_reason(sub, "This integration"));
             }
+            if let Some((name, _)) = pill_proto::integrations_exec::blocked_unquoted_name(&run.blocked_unquoted_names, argv) {
+                return Err(pill_proto::integrations_exec::blocked_unquoted_name_reason(name, "This integration"));
+            }
             if let Some(hit) = blocked_flag_value_suffix(&run.blocked_flag_value_suffixes, argv) {
                 return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, "This integration"));
             }
@@ -4115,11 +4118,12 @@ impl Runner {
         {
             return refused(&format!("`stdin` is {} bytes: at most {} KiB", bytes.len(), EXEC_STDIN_MOST / 1024));
         }
-        // A read-only run its manifest lets pipe nothing
-        // (`runtime.allow_read_only_stdin`): any input, an empty one too,
-        // is refused before anything runs, never said back.
+        // A run its manifest lets pipe nothing: at read-only
+        // (`runtime.allow_read_only_stdin` left out) or at every level
+        // (`runtime.deny_stdin`). Any input, an empty one too, is refused
+        // before anything runs, never said back.
         if run.disallow_stdin && stdin.is_some() {
-            return refused(&format!("{} takes no `stdin` at read-only: its manifest lets no read-only call pipe input (`runtime.allow_read_only_stdin`)", run.integration_id));
+            return refused(&format!("{} takes no `stdin` here: its manifest lets this run pipe no input (`runtime.allow_read_only_stdin` at read-only, `runtime.deny_stdin` at every level)", run.integration_id));
         }
         if let Err(why) = remote_browser::check_input(run, stdin).and_then(|()| vault_lease::ephemeral_check(run, leased)) {
             return refused(&why);
@@ -7456,8 +7460,10 @@ fn finished(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[String],
 /// is redacted (`link`, `redact`) is so only as text: valid UTF-8 is
 /// redacted as [`finished`] redacts it, and bytes that are no UTF-8 fail
 /// closed, never written unredacted. `bytes` are given up for it, and each
-/// step's go as the next has its own: two copies at most are held at once,
-/// one where nothing in them is to be scrubbed.
+/// step's go as the next has its own: one copy is held where nothing in them
+/// is to be scrubbed, two at most while secrets and links are, and up to
+/// five for a moment where cards are redacted ([`Redact::apply`]: the text,
+/// and the copy each pass of [`redact_output`] makes of it).
 fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: &[String], link: Option<&regex::Regex>, redact: Option<&Redact>) -> Result<(Vec<u8>, bool), String> {
     let read_short = !eof || total > bytes.len();
     let as_text = link.is_some() || redact.is_some();
@@ -7476,7 +7482,11 @@ fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: 
         let Ok(text) = String::from_utf8(scrubbed) else {
             return Err(RAN_NOT_TEXT.into());
         };
-        let text = if link.is_some_and(|link| link.is_match(&text)) { scrub_links(&text, link) } else { text };
+        // As [`scrub_links`], but never copied where there is no link.
+        let text = match link {
+            Some(link) if link.is_match(&text) => link.replace_all(&text, REDACTED).into_owned(),
+            _ => text,
+        };
         match redact {
             Some(redact) => {
                 trimmed |= read_short && trim_cut_edges(&text, false, true).len() < text.len();
@@ -7687,7 +7697,7 @@ fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> R
 
 /// Why a started program is ended for want of one of its pipes (`which`: its
 /// standard `input`, `output` or `error`), in words that say it had started.
-fn unopened(which: &str) -> String {
+pub(crate) fn unopened(which: &str) -> String {
     started_then(&format!("its standard {which} could not be opened"))
 }
 
@@ -7885,7 +7895,8 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     .await
     .map_err(|_| format!("{} could not start: its start was cut short", prepared.program.display()))?;
     let w0::Started { run, stdin: pipe, stdout, stderr } = match begun {
-        Err(_) if prepared.called_off() => return Err(owner_step::REMOVED_BEFORE.into()),
+        // One that had started before it failed is never said not to have run.
+        Err(why) if prepared.called_off() => return Err(if refused_after_start(&why) { prepared.removed_while() } else { owner_step::REMOVED_BEFORE.into() }),
         begun => begun?,
     };
     // Killed and torn down, off the runtime's threads, on every way out: an
@@ -11144,7 +11155,7 @@ mod tests {
         let fed = |run: &IntegrationRunSpec, stdin: Option<&str>| IntegrationOp::Exec { run: run.clone(), timeout_ms: 10_000, max_output_bytes: 1024, stdin: stdin.map(str::to_owned), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         for stdin in ["SECRETINPUT", ""] {
             match echoing.answer(fed(&held, Some(stdin))).await {
-                IntegrationResult::Refused { reason } => assert!(reason.contains("takes no `stdin` at read-only") && !reason.contains("SECRETINPUT"), "{reason}"),
+                IntegrationResult::Refused { reason } => assert!(reason.contains("takes no `stdin` here") && !reason.contains("SECRETINPUT"), "{reason}"),
                 other => panic!("{stdin:?}: {other:?}"),
             }
         }
@@ -12467,6 +12478,28 @@ esac
         let mut fine = run.clone();
         fine.argv = vec!["customers".into(), "update".into(), "cus_x".into(), "--description".into(), "costs $5".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran customers update cus_x --description costs $5");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `#96164` P1-1: a blocked name (FFmpeg's `data:`) is refused on the
+    /// node past its quotes and backslashes, proxied or not, and never
+    /// echoed with its word; a longer name that ends in it runs.
+    #[tokio::test]
+    async fn a_callers_blocked_unquoted_name_is_refused_on_the_node() {
+        let dir = scratch("unquotedname");
+        let runner = runner(&dir, "ffmpeg", "#!/bin/sh\ntouch \"$TMPDIR/ran\"\necho \"ran $*\"\n");
+        let mut run = spec("ffmpeg", &["-version"]);
+        run.blocked_unquoted_names = vec!["data:".into()];
+        for argv in [&["-i", "data:a/b;b,U0VDUkVU"][..], &["-f", "lavfi", "-i", "amovie=d\\ata\\:a/b\\;b\\,U0VDUkVU"], &["--", "da''ta:,U0VDUkVU"]] {
+            for proxied in [false, true] {
+                let call = IntegrationRunSpec { argv: argv.iter().map(|w| (*w).to_owned()).collect(), proxied, ..run.clone() };
+                let reason = refusal(&runner, call).await;
+                assert!(reason.contains("never takes an argument naming `data:`") && !reason.contains("U0VDUkVU"), "{argv:?} {proxied}: {reason}");
+            }
+        }
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
+        let fine = IntegrationRunSpec { argv: ["-metadata:s:a:0", "language=eng"].map(str::to_owned).to_vec(), ..run };
+        assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran -metadata:s:a:0 language=eng");
         let _ = std::fs::remove_dir_all(dir);
     }
 

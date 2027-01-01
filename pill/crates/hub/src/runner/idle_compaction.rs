@@ -17,8 +17,9 @@
 //! the compaction ([`Runner::compaction_holds`]) and runs on the compacted
 //! session once it ends. A settle or park stops it; a refusal, a lost node,
 //! a deadline or a restart never wedges the thread. A thread is sent one
-//! so at most once for each turn it ran ([`Runner::pre_expiry_tried_at`]):
-//! never a loop.
+//! so at most once for each turn it ran ([`Runner::pre_expiry_tried_at`]),
+//! and once more where a passing fault failed it
+//! ([`Runner::pre_expiry_again`]): never a loop.
 //!
 //! Its cache lifetime, first to last: what its harness is seen writing
 //! ([`ObservedTtls::now`], off its node's usage); its own or
@@ -177,6 +178,21 @@ pub(crate) fn effective_cache_ttl(harness: &str, seen: Option<pill_proto::Prompt
     seen.or(set).unwrap_or(if on_account { Long1h } else { Short5m })
 }
 
+/// How long after a passing fault failed a pre-expiry compaction it is run
+/// once more: past a gateway that is restarting or a connection lost.
+pub(crate) const PRE_EXPIRY_AGAIN_AFTER: Duration = Duration::from_secs(3);
+
+/// Whether a pre-expiry compaction that failed with `error` is run once
+/// more, whatever its thread signs in through: for a limit or an overload
+/// ([`retryable`]), or a passing fault of Pill's own relay or the provider,
+/// which are never that ([`transient_resume_kind`]). Not for a session's
+/// history refused: a second refusal retires the session. A sign-in refused
+/// is judged by [`Runner::pre_expiry_again`], as it passes only through
+/// Pill's gateway.
+pub(crate) fn pre_expiry_runs_again(error: &str) -> bool {
+    retryable(error) || matches!(transient_resume_kind(error), Some(ResumeKind::GatewayRelay | ResumeKind::Provider))
+}
+
 /// What a pre-expiry idle compaction is judged on, as it is due.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PreExpiryCheck {
@@ -204,13 +220,16 @@ pub(crate) struct PreExpiryCheck {
     /// It would be compacted in the harness, on the model and signed in as
     /// its last turn was ([`CacheRun::read_by`]).
     pub cache_readable: bool,
+    /// The one run again after a passing fault: its window may have closed
+    /// while the first ran.
+    pub again: bool,
 }
 
 /// Whether a thread is compacted now, ahead of its cache's expiry: the
 /// workspace asks, it is idle and not settled (warm or asleep, nothing
 /// queued, nothing handed or holding work), it ran a turn not compacted
 /// after yet, it is inside its warm window (idle at the trigger or past,
-/// strictly before expiry), its cache can still be read, its context is
+/// strictly before expiry, but for one run again), its cache can still be read, its context is
 /// worth it, its role compacts `auto`, and `waiting` admits only one waiting
 /// on background work.
 pub(crate) fn pre_expiry_compact_due(check: &PreExpiryCheck) -> bool {
@@ -228,7 +247,7 @@ pub(crate) fn pre_expiry_compact_due(check: &PreExpiryCheck) -> bool {
         && !check.in_flight
         && check.compacted_after != Some(last)
         && check.idle_ms >= check.trigger_ms
-        && check.idle_ms < check.ttl_ms
+        && (check.again || check.idle_ms < check.ttl_ms)
         && check.cache_readable
         && check.used.is_some_and(|used| used >= check.min_tokens)
         && check.compact == pill_proto::Compact::Auto
@@ -331,7 +350,9 @@ impl Runner {
             return;
         }
         let Some(last) = row.last_turn.as_ref().filter(|last| last.how == HowEnded::Completed).map(|last| last.at) else { return };
-        if self.pre_expiry_tried_at.get(&row.id) == Some(&last) {
+        // One to run again has its own look, and no other: long after, it
+        // would read the context cold.
+        if self.pre_expiry_tried_at.get(&row.id) == Some(&last) || self.pre_expiry_again_at.get(&row.id) == Some(&last) {
             return;
         }
         let since = last_active(row).unwrap_or(last);
@@ -487,6 +508,7 @@ impl Runner {
             compact: policy.compact,
             waiting,
             cache_readable,
+            again: self.pre_expiry_again_at.get(thread) == Some(&last),
         };
         if !pre_expiry_compact_due(&check) {
             return;
@@ -497,7 +519,44 @@ impl Runner {
         let asked = self.compact_asked.get(thread).cloned();
         if Box::pin(self.send_standalone_compaction(thread, asked)).await {
             eprintln!("pill-hub: idle thread {thread} is compacted before its prompt cache expires");
+            if let Some(compacting) = self.compacting.get_mut(thread) {
+                compacting.pre_expiry = true;
+            }
         }
+    }
+
+    /// `thread`'s pre-expiry compaction failed with `error`: a passing fault
+    /// ([`pre_expiry_runs_again`]), or a sign-in through Pill's gateway
+    /// refused while it was away ([`gateway_transient_auth_refusal`]), has it
+    /// looked at once more, a little after, and judged as the first was
+    /// ([`Runner::on_pre_expiry_due`]). Once for each turn it ran, and only
+    /// while it is still idle after that turn with nothing to run: a turn
+    /// sent on its way as the compaction ended ([`Runner::dispatch`]) is
+    /// still being prepared here, so its row says so before anything is
+    /// handed.
+    pub(super) async fn pre_expiry_again(&mut self, thread: &ThreadId, error: &str) {
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            return;
+        }
+        let passing = pre_expiry_runs_again(error);
+        if !passing && !gateway_transient_auth_refusal(error) {
+            return;
+        }
+        let Some(last) = self.pre_expiry_tried_at.get(thread).copied() else { return };
+        let Some(row) = self.thread(thread).await else { return };
+        let idle = matches!(row.state, ThreadState::Warm | ThreadState::Asleep) && row.queued.is_empty() && row.last_turn.as_ref().is_some_and(|turn| turn.at == last);
+        if !idle || self.compaction_in_flight(thread) {
+            return;
+        }
+        if !passing && !self.thread_uses_gateway(thread, Some(&row)).await {
+            return;
+        }
+        if self.pre_expiry_again_at.insert(thread.clone(), last) == Some(last) {
+            return;
+        }
+        self.pre_expiry_tried_at.remove(thread);
+        eprintln!("pill-hub: idle thread {thread}'s compaction is run once more in {} s", PRE_EXPIRY_AGAIN_AFTER.as_secs());
+        self.schedule_pre_expiry(thread, last, PRE_EXPIRY_AGAIN_AFTER);
     }
 
     /// Whether a turn of `thread` is handed, open or being compacted on its
@@ -603,7 +662,30 @@ mod tests {
             compact: Compact::Auto,
             waiting: false,
             cache_readable: true,
+            again: false,
         }
+    }
+
+    /// A pre-expiry compaction is run again for a passing fault alone, a
+    /// connection the gateway dropped too, which is no limit to wait out. A
+    /// sign-in refused is none by its words: only its thread's sign-in says.
+    #[test]
+    fn a_pre_expiry_compaction_is_run_again_for_a_passing_fault_alone() {
+        const DROPPED: &str = "Error running remote compact task: unexpected status 502 Bad Gateway: the gateway did not answer: client error (SendRequest): error writing a body to connection: Broken pipe (os error 32), url: http://127.0.0.1:41234/v1/responses";
+        assert!(!retryable(DROPPED), "a dropped connection is no limit");
+        assert_eq!(transient_resume_kind(DROPPED), Some(ResumeKind::Provider), "read by its `502 Bad Gateway`, as a provider's passing fault");
+        for passing in [DROPPED, "Error running remote compact task: unexpected status 503 Service Unavailable: overloaded"] {
+            assert!(pre_expiry_runs_again(passing), "{passing}");
+        }
+        for lasting in [
+            "",
+            "Error running remote compact task: unexpected status 401 Unauthorized: invalid api key",
+            "Error running remote compact task: unexpected status 413 Payload Too Large",
+            "Error running remote compact task: context_length_exceeded",
+        ] {
+            assert!(!pre_expiry_runs_again(lasting), "{lasting}");
+        }
+        assert!(gateway_transient_auth_refusal("Error running remote compact task: unexpected status 401 Unauthorized: invalid api key"), "one that passes through Pill's gateway");
     }
 
     /// A wiki review's discussion is compacted warm only where the next
@@ -854,6 +936,18 @@ mod tests {
         assert!(!pre_expiry_compact_due(&PreExpiryCheck { idle_ms: 269_999, ..check(Mode::Idle) }), "never early");
         assert!(pre_expiry_compact_due(&PreExpiryCheck { idle_ms: 299_999, ..check(Mode::Idle) }));
         assert!(!pre_expiry_compact_due(&PreExpiryCheck { idle_ms: 300_000, ..check(Mode::Idle) }), "never once it expired");
+        let again = PreExpiryCheck { idle_ms: 316_000, again: true, ..check(Mode::Idle) };
+        assert!(pre_expiry_compact_due(&again), "but for one run again");
+        for left in [
+            PreExpiryCheck { mode: Mode::Off, ..again },
+            PreExpiryCheck { state: ThreadState::Archived, ..again },
+            PreExpiryCheck { queued_empty: false, ..again },
+            PreExpiryCheck { in_flight: true, ..again },
+            PreExpiryCheck { compacted_after: Some(1_000), ..again },
+            PreExpiryCheck { cache_readable: false, ..again },
+        ] {
+            assert!(!pre_expiry_compact_due(&left), "{left:?}");
+        }
         assert!(!pre_expiry_compact_due(&PreExpiryCheck { queued_empty: false, ..check(Mode::Idle) }));
         assert!(!pre_expiry_compact_due(&PreExpiryCheck { holds_work: true, ..check(Mode::Idle) }));
         assert!(!pre_expiry_compact_due(&PreExpiryCheck { in_flight: true, ..check(Mode::Idle) }));

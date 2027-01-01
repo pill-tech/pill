@@ -117,7 +117,7 @@ pub fn catalog_entry(entry: &Entry) -> Value {
 pub const IN_APP_LOGIN: &str = "telegram_in_app_login";
 /// The product feature a hub offers sign-in with a pasted code by
 /// (`pill_proto::features`): where it is not said, the app lists nothing that
-/// signs in no other way, and an agent is not told of it ([`told_of`]).
+/// signs in no other way, and an agent is not told of it (`told_of`).
 pub const CODE_SIGN_IN: &str = "integration_code_sign_in";
 /// Why it is refused on a hub that does not offer it ([`IN_APP_LOGIN`]).
 pub const TELEGRAM_LOGIN_NOT_OFFERED: &str = "this Pill does not offer Telegram's sign-in by QR code or phone yet: paste a session string instead";
@@ -1045,7 +1045,7 @@ pub async fn setup_thread_owner(way: &WayIn, thread: &ThreadId) -> Result<Actor,
 /// it names first), the rest a line each marked `setup_omitted`. `total` is
 /// all that matched and could be read, `truncated` said where some of those
 /// are not listed at all, and `note` how to read on, and how many could not be
-/// read ([`listed_rows_of`]). None matching is an empty answer, never an error.
+/// read (`listed_rows_of`). None matching is an empty answer, never an error.
 pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let id = thread.clone();
     let contact = way.record.read(move |store| Ok(store.find::<Thread>(id.as_str())?.is_none_or(|row| row.contact_conversation()))).await.map_err(|err| err.to_string())?;

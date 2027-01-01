@@ -1512,12 +1512,15 @@ fn a_commented_out_ext_lst_does_not_hide_later_formulas() {
     assert!(entry_text(&out.bytes, "xl/workbook.xml").contains(r#"fullCalcOnLoad="1""#));
 }
 
-/// A refusal says what is there and what was expected, each cut to its first
-/// characters, however long both are: never one pushed out by the other.
-#[test]
-fn a_mismatch_quotes_both_texts_and_stays_short() {
-    let (long, wrong) = ("y".repeat(30_000), "x".repeat(100_000));
-    let sum = vec!["1"; 2_000].join("+");
+/// Every operation that says a text it found is not the one expected: the file
+/// it is for, one that puts `long` (or the formula `sum`) there, and it,
+/// expecting `wrong` (or `wrong_sum`).
+fn mismatches(
+    long: &str,
+    wrong: &str,
+    sum: &str,
+    wrong_sum: &str,
+) -> Vec<(Vec<u8>, serde_json::Value, serde_json::Value)> {
     let paragraph = json!({ "op": "docx_insert_paragraph_after", "text": long });
     let cell = json!({ "op": "docx_set_table_cell_text", "block_index": 4, "row": 0, "col": 0, "expect_text": "Q1", "new_text": long });
     let text = json!({ "type": "text", "value": long });
@@ -1526,7 +1529,6 @@ fn a_mismatch_quotes_both_texts_and_stays_short() {
     let shape = json!({ "op": "pptx_replace_text", "slide_index": 0, "shape_index": 1, "expect_text": "Point one\nPoint two", "new_text": long });
     let notes = json!({ "op": "pptx_set_speaker_notes", "slide_index": 0, "new_text": long });
     let (word, table, book, deck) = (blank_docx(), docx(false), xlsx(), pptx());
-    // The text put there, then an operation that expects another.
     let cases = [
         (
             &word,
@@ -1576,7 +1578,7 @@ fn a_mismatch_quotes_both_texts_and_stays_short() {
         (
             &book,
             &formula,
-            json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "H9", "value": { "type": "empty" }, "expect": { "formula": wrong } }),
+            json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "H9", "value": { "type": "empty" }, "expect": { "formula": wrong_sum } }),
         ),
         (
             &deck,
@@ -1594,20 +1596,82 @@ fn a_mismatch_quotes_both_texts_and_stays_short() {
             json!({ "op": "pptx_set_speaker_notes", "slide_index": 0, "expect_text": wrong, "new_text": "z" }),
         ),
     ];
-    for (before, put, op) in cases {
-        let name = op["op"].clone();
-        let batch: Vec<OfficePatch> = serde_json::from_value(json!([put, op])).unwrap();
-        let err = apply_patches(before, &batch).unwrap_err();
-        assert!(
-            matches!(err, PatchError::PreconditionFailed { patch_index: 1, .. }),
-            "{name}: {}",
-            err.to_string().chars().take(500).collect::<String>()
-        );
-        let why = err.to_string();
-        let there = if *put == formula { &sum } else { &long };
+    cases
+        .into_iter()
+        .map(|(before, put, op)| (before.clone(), put.clone(), op))
+        .collect()
+}
+
+/// Why `op` is refused after `put`, in no more than the 256 characters the hub
+/// says of it.
+fn refused(before: &[u8], put: &serde_json::Value, op: &serde_json::Value) -> String {
+    let batch: Vec<OfficePatch> = serde_json::from_value(json!([put, op])).unwrap();
+    let err = apply_patches(before, &batch).unwrap_err();
+    let why = err.to_string();
+    assert!(
+        matches!(err, PatchError::PreconditionFailed { patch_index: 1, .. }),
+        "{}: {}",
+        op["op"],
+        why.chars().take(500).collect::<String>()
+    );
+    assert!(why.chars().count() <= 256, "{}: {why}", op["op"]);
+    why
+}
+
+/// A refusal says what is there and what was expected, each cut to its first
+/// characters, however long both are: never one pushed out by the other.
+#[test]
+fn a_mismatch_quotes_both_texts_and_stays_short() {
+    let (long, wrong) = ("y".repeat(30_000), "x".repeat(100_000));
+    let sum = vec!["1"; 2_000].join("+");
+    for (before, put, op) in mismatches(&long, &wrong, &sum, &wrong) {
+        let why = refused(&before, &put, &op);
+        let there = if put["formula"].is_string() {
+            &sum
+        } else {
+            &long
+        };
         for text in [there, &wrong] {
-            assert!(why.contains(&format!("{}…", &text[..64])), "{name}: {why}");
+            let quote = format!("{}…", &text[..64]);
+            assert!(why.contains(&quote), "{}: {why}", op["op"]);
         }
-        assert!(why.chars().count() <= 256, "{name}: {why}");
     }
+}
+
+/// Two texts that begin alike are both said from just before the place they
+/// differ, not from a start that reads the same in both.
+#[test]
+fn a_mismatch_past_a_long_shared_start_quotes_where_the_texts_differ() {
+    let text = |days: &str| {
+        format!(
+            "{}within {days} days of{}",
+            "s".repeat(9_000),
+            "t".repeat(9_000)
+        )
+    };
+    let sum = |cell: &str| format!("{}+{cell}+2", vec!["1"; 2_000].join("+"));
+    let cases = mismatches(&text("30"), &text("45"), &sum("A1"), &sum("B2"));
+    for (before, put, op) in cases {
+        let why = refused(&before, &put, &op);
+        let quotes = if put["formula"].is_string() {
+            ["A1", "B2"].map(|cell| format!("=…{}{cell}+2", "1+".repeat(12)))
+        } else {
+            ["30", "45"].map(|days| {
+                let shared = "s".repeat(17);
+                format!("\"…{shared}within {days} days of{}…\"", "t".repeat(29))
+            })
+        };
+        for quote in quotes {
+            assert!(why.contains(&quote), "{}: {why}, not {quote}", op["op"]);
+        }
+    }
+    // Short texts are said whole, however late they differ.
+    let [there, expected] = ["30", "45"].map(|days| format!("{}{days}", "s".repeat(60)));
+    let put = json!({ "op": "docx_insert_paragraph_after", "text": there });
+    let op = json!({ "op": "docx_delete_paragraph", "block_index": 0, "expect_text": expected });
+    let why = refused(&blank_docx(), &put, &op);
+    assert!(
+        why.ends_with(&format!("reads \"{there}\", expected \"{expected}\"")),
+        "{why}"
+    );
 }

@@ -645,10 +645,19 @@ async fn attachments_are_checked_at_send_time_and_never_cross_projects() {
     assert!(refused.as_ref().is_err_and(|why| why.contains("archived") || why.contains("may read")), "{refused:?}");
     assert!(!h.used(&gone).await);
 
-    // An uploaded file of the owner's not carried into this project: never;
-    // carried in, it goes with its bytes.
+    // An uploaded file of the owner's not carried into this project is
+    // refused as the ask is raised, in the words of one not kept. Drafted
+    // all the same (straight in the record, as before that was refused), it
+    // never goes; carried in, it goes with its bytes.
     let file = h.kept(b"%PDF-1.7 quote", "quote.pdf");
-    let upload = h.raise(email(json!({ "attachments": [{ "name": "quote.pdf", "attachment": file.id, "size": file.size }] }))).await;
+    let quote = email(json!({ "attachments": [{ "name": "quote.pdf", "attachment": file.id, "size": file.size }] }));
+    let not_kept = format!("no file `{}` is kept on the hub: upload it with `attachment.upload` and name the id it gives", file.id);
+    assert_eq!(h.raise_as(&h.thread, quote.clone()).await.unwrap_err(), Rejected::invalid(not_kept));
+    let raise: Command = serde_json::from_value(json!({ "name": "ask.raise", "args": { "thread": h.thread, "title": "Send the quote?", "context": CONTEXT, "blocking": false, "parts": [quote] } })).unwrap();
+    let upload = match h.hub.record.apply(Envelope::new("raised-before", h.agent(), raise)).await.expect("raised").output {
+        Output::Raised { ask } => ask.id,
+        other => panic!("{other:?}"),
+    };
     h.yes(&upload).await;
     assert!(outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": upload, "part": "p1" }), never).await.unwrap_err().contains("may read"));
     assert!(!h.used(&upload).await);

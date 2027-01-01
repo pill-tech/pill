@@ -69,6 +69,18 @@ def say(**k):
     pipe.write(json.dumps(k) + "\n"); pipe.flush()
 listener = socket.socket(fileno=int(os.environ["PILL_HUB_CLIENTS_FD"]))
 say(phase="booting", part="starting")
+if MODE == "rotate":
+    # As pill-stdio-log does past its limit: the file its output goes to
+    # (named in <data>/stderr-path) moved to .old, a fresh one opened at the
+    # path under its own descriptors. Then a crash, the first time.
+    sys.stderr.write("hub start %d\n" % (n + 1)); sys.stderr.flush()
+    if n == 0:
+        log = read("stderr-path")
+        os.rename(log, log + ".old")
+        fresh = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        os.dup2(fresh, 1); os.dup2(fresh, 2)
+        sys.stderr.write("hub: moved aside\n"); sys.stderr.flush()
+        sys.exit(3)
 if MODE == "crash":
     say(phase="booting", part="clients", detail="opening the clients' feed")
     sys.exit(3)
@@ -512,6 +524,25 @@ fn a_build_put_in_place_in_a_crash_loop_whose_self_check_does_not_answer_is_give
     assert!(log.contains("another pill-hub was put in place with no reload"), "{log}");
     assert!(log.contains("the hub stopped 2 times in a row before it was ever healthy"), "{log}");
     assert_eq!(lane.file("upgrade/healthy.json")["version"], "0.1.0");
+}
+
+/// The hub moves the file their output goes to aside (`.old`) and opens a
+/// fresh one for itself; the watchdog, left on `.old`, follows to the fresh
+/// one before it starts the hub again, so the next hub is handed that and
+/// not `.old`, which no one moves again.
+#[test]
+fn a_hub_started_after_it_moved_its_output_aside_is_handed_the_fresh_file() {
+    let mut lane = Lane::new("follow", "rotate", true);
+    let log = lane.dir.join("watchdog.log");
+    std::fs::write(lane.data.join("stderr-path"), log.to_str().unwrap()).unwrap();
+    lane.spawn(5000, &[]);
+    lane.wait_log("hub start 2", Duration::from_secs(10));
+    let old = std::fs::read_to_string(lane.dir.join("watchdog.log.old")).unwrap();
+    assert!(old.contains("pill-watchdog: holding") && old.contains("hub start 1"), "{old}");
+    assert!(!old.contains("hub start 2"), "the next hub writes to the fresh file, not .old\n{old}");
+    let fresh = lane.log();
+    assert!(fresh.contains("hub: moved aside") && fresh.contains("was moved aside by the hub; writing to the fresh one"), "{fresh}");
+    assert!(lane.running());
 }
 
 /// Runs 0.1.0 once until it is healthy, so `healthy.json` names it and its

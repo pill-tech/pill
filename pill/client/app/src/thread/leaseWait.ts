@@ -2,7 +2,7 @@
 // what its live end and the Desk band say in place of a silent Thinking. Pure: parsed, named and timed here, drawn by
 // LeaseWait.tsx.
 
-import { harnessName } from "../settings/authModel";
+import { harnessName } from "../harnessNames";
 import { routerWords } from "../settings/harnessAuth";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/composer";

@@ -636,13 +636,15 @@ impl Git {
     /// has no `main`, on what [`Git::attribution_base`] takes for it), nor
     /// on origin's `branch` itself, which is already up; with neither, all
     /// of the branch's history. Says which, and how to rewrite them, them
-    /// alone, in one pass (`git rebase -i`, each marked `edit`): from the
-    /// oldest on a straight run, so the push can stay a fast-forward; with a
-    /// merge in it, by `--rebase-merges` from where the branch left its base,
-    /// or a nearer branch of origin's that holds none of them
+    /// alone, in one pass (`git rebase -i --rebase-merges`, each marked
+    /// `edit`): from the oldest on a straight run, so the push can stay a
+    /// fast-forward; with a merge in it, from where the branch left its
+    /// base, or a nearer branch of origin's that holds none of them
     /// ([`Git::rewrite_start`], by its id), or its root; always from a real
-    /// revision in the branch's own history. A branch that shares no history with its base is told so,
-    /// and to replay its own changes onto it instead.
+    /// revision in the branch's own history. Either way the head is kept
+    /// first and the files checked against it after. A branch that shares no
+    /// history with its base is told so, and to replay its own changes onto
+    /// it instead.
     /// Nothing is changed: the caller rewrites and pushes again.
     pub fn no_ai_attribution(&self, cache: &Path, commit: &str, branch: &str) -> Result<(), String> {
         self.no_ai_attribution_with(cache, commit, branch, true)
@@ -731,10 +733,12 @@ impl Git {
         // commit in its own history, never `origin/main` by name (stale or
         // missing in the follower's checkout, as in a sandbox, it would list
         // main's commits or fail); from the root when it left none. Never
-        // from a name that is not a revision. Merges are kept there
+        // from a name that is not a revision. Merges are kept either way
         // (`--rebase-merges`): flattened, a merged-in commit is copied under
         // a new id, which is on origin no more, and one with AI attribution
-        // is then refused as the branch's own.
+        // is then refused as the branch's own. On a straight run too: the
+        // branch may have merged main since, and on one that has not it
+        // comes to the same commits as without.
         let first = self.first_of(cache, commit, &bases, &commits)?;
         let parent = self.resolve(cache, &format!("{oldest}^"));
         let straight = first == [oldest.as_str()] && !self.merges_since(cache, commit, parent.as_deref())?;
@@ -769,12 +773,6 @@ impl Git {
             stop.push_str(", deleting its AI trailer lines (Co-authored-by: <AI tool>, \"Generated with ...\")");
         }
         stop.push_str(", then `git rebase --continue`");
-        let mark = if straight {
-            format!("`git rebase -i {from}` and mark each named commit `edit`, them alone: every other commit keeps its author")
-        } else {
-            format!("`git rebase -i --rebase-merges {from}` and mark each named commit `edit` (for a merge, add a `break` line after its `merge` line), them alone: every other commit keeps its author, and commits merged in from origin stay as they are")
-        };
-        let mut steps = vec!["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned(), mark, stop];
         // Only messages and people change, so the files must not: a merge
         // above a rewritten commit is made again, and what was edited by hand
         // in one that had no conflict is gone with no stop to say so. Checked
@@ -783,10 +781,13 @@ impl Git {
         // undo that. A ref of the worktree's own (`refs/worktree/`), not a
         // shell variable: one lost between two shells leaves `git diff HEAD`,
         // which is empty whatever was lost.
-        if !straight {
-            steps.insert(1, format!("keep the branch's head from before the rebase: `git update-ref {PRE_REBASE} HEAD`"));
-            steps.push(format!("before you publish, check that `git diff {PRE_REBASE} HEAD` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with `git restore --source={PRE_REBASE} --staged --worktree :/` and commit that"));
-        }
+        let steps = [
+            "set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned(),
+            format!("keep the branch's head from before the rebase: `git update-ref {PRE_REBASE} HEAD`"),
+            format!("`git rebase -i --rebase-merges {from}` and mark each named commit `edit` (for a merge, add a `break` line after its `merge` line), them alone: every other commit keeps its author, and commits merged in from origin stay as they are"),
+            stop,
+            format!("before you publish, check that `git diff {PRE_REBASE} HEAD` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with `git restore --source={PRE_REBASE} --staged --worktree :/` and commit that"),
+        ];
         let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("  {}. {step}", n + 1)).collect();
         let then = match going {
             Going::Onto(branch) | Going::Over(branch) => format!("Then publish the branch again and push it. branch_push only fast-forwards unless told to replace: if origin's {branch} already holds a commit you rewrote, pass `force_with_lease` (origin's commit there; never a protected or default branch), or push the rewritten commits to a new wip/<slug> branch instead."),

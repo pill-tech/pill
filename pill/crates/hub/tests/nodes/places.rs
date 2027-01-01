@@ -84,7 +84,9 @@ async fn dial(address: &str, node: &NodeId, says: impl FnOnce(&mut Hello)) -> Re
         os: None,
     };
     says(&mut hello);
-    socket.send(Message::Text(serde_json::to_string(&NodeFrame::Hello(hello)).unwrap())).await.unwrap();
+    // A hub that cuts a hello short may close before all of it is written.
+    let hello = serde_json::to_string(&NodeFrame::Hello(hello)).unwrap();
+    socket.send(Message::Text(hello)).await.map_err(|err| err.to_string())?;
     loop {
         match tokio::time::timeout(QUICK, socket.next()).await.expect("an answer to the hello") {
             Some(Ok(Message::Text(text))) => match serde_json::from_str::<HubFrame>(&text) {

@@ -395,8 +395,8 @@ keeps the defaults.
   is refused there, as on `remote_mcp`.
 - `blocked_arg_prefixes` lists value prefixes no word of a call may start
   with (`["|", "http://", "https://"]`), for a program that reads a file
-  name as a command or an address. One split by a tab or a line break is
-  refused too. See [blocked value prefixes](#security-and-packaging-rules).
+  name as a command or an address. One split by a tab or a line break, or
+  spelled with percent-escapes (`%68ttp://`), is refused too. See [blocked value prefixes](#security-and-packaging-rules).
 - `tier_blocked_arg_prefixes` (a `cli` only) lists more of them that hold
   up to a level: `[{"prefix": "@", "tier": "read_only"}]` refuses an
   `@<file>` word at read-only alone, for a program that puts the file's
@@ -405,8 +405,12 @@ keeps the defaults.
 - `blocked_arg_substrings` (a `cli` only) lists substrings no word of a
   call may hold anywhere (`["${"]`), for a program that expands a value
   mid-word (the Stripe CLI's `x${.env:KEY}`), where no prefix rule sees
-  it. One split by a tab or a line break is refused too. See
-  [blocked substrings](#security-and-packaging-rules).
+  it. One split by a tab or a line break, or spelled with percent-escapes,
+  is refused too. See [blocked substrings](#security-and-packaging-rules).
+- `blocked_unquoted_names` (a `cli` only) lists names no word of a call may
+  hold once the program has taken out its own quoting (`["data:"]`), for a
+  program that unquotes a value itself (FFmpeg's filtergraph reads `d\ata:`
+  as `data:`). See [blocked unquoted names](#security-and-packaging-rules).
 - `blocked_flag_value_suffixes` (a `cli` only) lists flag values no call
   may pass ending in a suffix (`{"flag": "-t", "suffix": "lua",
   "strip_after": ["+", "-"]}`), for a program that picks what to run from
@@ -472,7 +476,11 @@ keeps the defaults.
   spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`,
   `file%3A%2Fx`, `%252Fx`), for a program that decodes a file's name
   before it opens it (Pandoc); `a%2Fb`, `report%201.md`, `%Y/%m/%d` and
-  `frame_%04d.png` pass. Checked like
+  `frame_%04d.png` pass. A `..` or a `concat:` split by quotes or
+  backslashes is read whole (`.\./x`, `movie='.'./x`,
+  `concat\:a.ts|/etc/passwd`), for a program that takes them out before it
+  opens a file (FFmpeg's filtergraph), and a `..` ends at the `,`, `;` or
+  `[` that ends a filter's value too (`fontsdir=..,null`). Checked like
   `block_bare_env_vars`; `12:30:00`, `chr1:100-200`, `-c:a:0` and
   `concat:a.ts|b.ts` still pass. Left off, a search's `path:/src` passes.
   Never on `remote_mcp`, and never with `triggers`: a manifest that sets it
@@ -494,12 +502,16 @@ keeps the defaults.
   start, or what follows any `@` in it, at `/`, `\`, `~`, `file:`, a
   rooted drive or a variable that expands into a path (and a coder path
   under `block_coder_paths`), so `gist create -d --jq /etc/passwd` and
-  `api -F --jq=@/etc/passwd` are refused. A next word starting with `-` is
-  held to the full check (`api -X --jq --input=/etc/passwd`); an attached
-  short value is also read past a leading `=` or `:` (`-q=/etc/passwd` is
-  refused); and from a standalone `--` anywhere on, a flag's value place
-  included (`--jq -- ...`), every word is. Checked on the hub and again on the
-  node; a hub or node from before it holds every word to the full check.
+  `api -F --jq=@/etc/passwd` are refused. Off a Windows host, a jq
+  interpolation `\(` at such a start, or just past `://`, is no `\` path
+  (`"https://\(.full_name)@\(.default_branch)"` passes); on a Windows host,
+  where a leading `\` roots a path, it is refused. A next word starting
+  with `-` is held to the full check (`api -X --jq --input=/etc/passwd`);
+  an attached short value is also read past a leading `=` or `:`
+  (`-q=/etc/passwd` is refused); and from a standalone `--` anywhere on,
+  a flag's value place included (`--jq -- ...`), every word is. Checked on
+  the hub and again on the node; a hub or node from before it holds every
+  word to the full check.
   Never name a flag that reads a file anywhere it is accepted
   (`gh pr create --template` reads a template file: GitHub scopes its
   `--template` to `api` and its read subcommands). Never on `remote_mcp`
@@ -608,8 +620,8 @@ keeps the defaults.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
-  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
-  `output_redaction`, `allow_read_only_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
+  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_unquoted_names`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
+  `output_redaction`, `allow_read_only_stdin`, `deny_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs
@@ -681,6 +693,16 @@ keeps the defaults.
   subcommands read their input as data (Betterleaks' `stdin` and
   `redact` scan or scrub it); `true` needs `capability_tiers` to offer
   `read_only` when it names levels. Never on a `stdio_mcp` or `remote_mcp`.
+- `deny_stdin` (a `cli` only): no call may pipe its own standard input, at
+  any level. The hub refuses a call given any `stdin`, an empty one
+  included, before any machine is asked, and the hosting node refuses it
+  again; the integration's own setup steps are not held to it. Set it for a
+  CLI that reads stdin as more than data, where piped text names files or
+  commands no word of the call shows (ImageMagick's `mvg:-` and
+  `-script -`, Tesseract's image list, Mustang's prompts for a file to
+  write). A CLI that reads arguments from a file or stdin named by a word
+  (`@args.txt`, `@-`) needs `blocked_arg_prefixes` too. Never with
+  `allow_read_only_stdin: true`, nor on a `stdio_mcp` or `remote_mcp`.
 - `run_folder` (a `cli` only, and only an audited built-in Pill ships):
   where an agent's run starts. Left out, it starts in an empty folder made
   for it alone and removed as it ends, so a relative file is not found and
@@ -851,7 +873,7 @@ which certificates it trusts, or where a profile lives:
   `PYTHONHOME`, `PYTHONUSERBASE`, `PERL5OPT`, `PERL5LIB`, `PERLLIB`,
   `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
   `JDK_JAVA_OPTIONS`, `CLASSPATH`, `IBM_JAVA_OPTIONS`,
-  `OPENJ9_JAVA_OPTIONS`, `JAVA_HOME`, `JAVA_LIBRARY_PATH`,
+  `OPENJ9_JAVA_OPTIONS`, `JAVA_HOME`, `JAVA_LIBRARY_PATH`, `GHCRTS`,
   `DOTNET_STARTUP_HOOKS`, `LUA_INIT`, `LUA_INIT_*`,
   `LUA_PATH`, `LUA_PATH_*`, `LUA_CPATH`, `LUA_CPATH_*`,
   `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
@@ -859,7 +881,9 @@ which certificates it trusts, or where a profile lives:
   (`BUN_BE_BUN=1` turns any Bun-compiled standalone CLI into a full `bun`,
   so not even an opt-out value may set it; `BUN_INSPECT` and
   `BUN_INSPECT_*`, `BUN_INSPECT_PRELOAD` among them, open Bun's debugger or
-  load code before the program.)
+  load code before the program. `GHCRTS` feeds a GHC program, hledger or
+  pandoc, runtime options such as `-S<file>`, which write a file even
+  behind a pinned `--RTS`.)
 - **Git:** `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`,
   `GIT_EXEC_PATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
   `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`,
@@ -1709,8 +1733,11 @@ sheet.
   control characters: so `|cmd`, `--region-file=|cmd`, `-l|cmd`, `-jl|cmd`
   and `HTTPS://x` are refused, while `a|b`, `--pattern=a|b` and `regions.txt` run. A prefix
   split by a tab or a line break is refused as well, since a URL parser
-  drops them (`ht<TAB>tp://x` is read as `http://x`). A
-  single-dash word holding a prefix anywhere is refused too, since any of
+  drops them (`ht<TAB>tp://x` is read as `http://x`). So is one spelled
+  with percent-escapes of unreserved characters (letters, digits, `-`, `.`,
+  `_`, `~`) or of `%`, up to four times over, since most HTTP clients send
+  them decoded: `%68ttp://x` is `http://x`, while `%40` and `%2F` stay as
+  written. A single-dash word holding a prefix anywhere is refused too, since any of
   its characters may start an attached value: `-pa|b` is refused, so pass
   `-p a|b` instead. `--` hides nothing. Only the call's own words are
   read; a prefix in the manifest's own `runtime.args` still runs. Not
@@ -1728,11 +1755,28 @@ sheet.
   of the call holding one anywhere, without regard to ASCII case, is
   refused, naming only the substring, never the word. Each word is also
   read with its tabs and line breaks dropped, as a URL parser reads it, so
-  a substring split by one (`/pr<TAB>oc/`) is refused too. `--` hides
+  a substring split by one (`/pr<TAB>oc/`) is refused too, and with its
+  percent-escapes decoded as for a value prefix above, so `%43` counts as
+  `C`. Text that merely looks like an escape is read the same way: where
+  `-/` is blocked, `seg%2d/x.ts` is refused, since `%2d` is `-`. `--` hides
   nothing. Only the call's own words are read: the manifest's own
   `runtime.args`, the profile's flag and the host's setup steps (sign-in,
   pairing) are never refused. The plugin runner, the hub and the hosting
   node each apply the same rule.
+- **Blocked unquoted names.** Some programs take quotes and backslashes out
+  of a value before they read it: FFmpeg's filtergraph opens a `data:`
+  address, whose base64 can hide a file list, for `movie=d\ata\:x` and
+  `movie=da''ta\:x` as it does for `movie=data\:x`. No substring rule sees
+  those; `"blocked_unquoted_names": ["data:"]` does. A name is matched in
+  its exact case, with any `\`, `'`, `"`, tab or line break between its
+  characters passed over, and only where no ASCII letter stands right
+  before it: `-metadata:s:a:0` and `title=Data: Q3` run. Spaces before a
+  name's own `=` are passed over too (`safe=` matches `safe = 0`). For a `cli` alone,
+  each entry is 1 to 64 characters, starting with a letter, with no
+  whitespace, quote or backslash, each once. Percent-escapes are left as
+  written, since such a program reads none in a name. `--` hides nothing,
+  only the call's own words are read, and the refusal names only the name.
+  The plugin runner, the hub and the hosting node each apply the same rule.
 - **Blocked flag value suffixes.** Some programs pick what to run from how
   a flag's value ends, whatever it is named: Pandoc runs a custom Lua
   writer (Lua with `io` and `os`) for any `-t`/`--to` name ending in

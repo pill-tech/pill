@@ -1665,6 +1665,13 @@ pub struct IntegrationRunSpec {
     /// out by an older hub.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_arg_substrings: Vec<String>,
+    /// Names no word of a caller's may hold, its quotes and backslashes
+    /// passed over (`runtime.blocked_unquoted_names`: FFmpeg's `data:`,
+    /// which its filtergraph reads in `d\ata:` too), checked again on the
+    /// node on the caller's own words ([`blocked_unquoted_name`]). Left out
+    /// by an older hub.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_unquoted_names: Vec<String>,
     /// Flag values no caller may pass ending in a suffix
     /// (`runtime.blocked_flag_value_suffixes`: Pandoc's `-t ./wlua`, a
     /// custom Lua writer named without the dot), checked again on the node
@@ -5918,6 +5925,10 @@ pub const DANGEROUS_ENV: &[&str] = &[
     // exempts: the node's to say. Three names, never a `SHOPIFY_` prefix: a
     // profile's store is `SHOPIFY_FLAG_STORE`.
     "SHOPIFY_HTTP_PROXY", "SHOPIFY_HTTPS_PROXY", "SHOPIFY_NO_PROXY",
+    // A GHC program's runtime options (hledger, pandoc, ...): `GHCRTS=-S<file>`
+    // writes a statistics file wherever it points, even behind a pinned
+    // `--RTS`, which fences only the command line.
+    "GHCRTS",
 ];
 
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
@@ -8675,10 +8686,14 @@ fn long_colon_value(arg: &str) -> Option<&str> {
 /// caller's words passes, and that word: a word passes a prefix when it,
 /// or a value inside it ([`value_parts`]: `--list=|cmd`, `-l|cmd`,
 /// `-sl|cmd`), starts with it, any ASCII case, tabs and line breaks inside
-/// it passed over (`ht\ttp://x`: [`starts_with_past_breaks`]). Only the
-/// caller's words are read, `--` or no `--`: the manifest's own
-/// `runtime.args` and the profile's flag are never refused. For a program
-/// that reads a file name as a command (`|cmd`) or an address (`http://`)
+/// it passed over (`ht\ttp://x`: [`starts_with_past_breaks`]). A word is
+/// read as written and with its unreserved percent-escapes decoded
+/// ([`unreserved_decoded`]: `%40` stays, `%43` is `C`), as an HTTP client
+/// sends a value it puts in a URL; an escape split by a tab or a line break
+/// (`%6\t8ttp://x`) is read joined, part by part ([`joined_head`]). Only the caller's words are read, `--`
+/// or no `--`: the manifest's own `runtime.args` and the profile's flag
+/// are never refused. For a program that reads a file name as a command
+/// (`|cmd`), an address (`http://`) or its arguments (`@-`, stdin)
 /// wherever it opens one, which no flag or subcommand names. One rule for
 /// the plugin runner, the hub and the node.
 pub fn blocked_arg_prefix<'a, 'w>(prefixes: &'a [String], caller: &'w [String]) -> Option<(&'a String, &'w String)> {
@@ -8686,13 +8701,52 @@ pub fn blocked_arg_prefix<'a, 'w>(prefixes: &'a [String], caller: &'w [String]) 
         return None;
     }
     caller.iter().find_map(|word| {
-        let parts = value_parts(word);
+        let decoded = unreserved_decoded(word);
+        let mut parts = value_parts(word);
+        if let Some(decoded) = decoded.as_deref() {
+            parts.extend(value_parts(decoded));
+        }
+        // An escape a tab or a line break splits: only a word holding both.
+        let heads: Vec<String> = if word.contains('%') && word.contains(tab_or_break) {
+            let most = prefixes.iter().map(String::len).max().unwrap_or(0) * ESCAPED_BYTES_MOST;
+            value_parts(word).into_iter().filter_map(|part| joined_head(part, most)).filter_map(|head| unreserved_decoded(&head)).collect()
+        } else {
+            Vec::new()
+        };
         prefixes
             .iter()
             .filter(|prefix| !prefix.is_empty())
-            .find(|prefix| parts.iter().any(|part| starts_with_past_breaks(part, prefix)))
+            .find(|prefix| parts.iter().any(|part| starts_with_past_breaks(part, prefix)) || heads.iter().any(|head| starts_with_past_breaks(head, prefix)))
             .map(|prefix| (prefix, word))
     })
+}
+
+/// The most bytes [`unreserved_decoded`] reads as one: `%25252543`, encoded
+/// once for each of its passes.
+const ESCAPED_BYTES_MOST: usize = 2 * UNRESERVED_DECODE_PASSES + 1;
+
+/// The first `most` bytes or so of `part` with its tabs and line breaks
+/// dropped; None when none stands among them, or no `%` does. Each part is
+/// joined alone, never the whole word before it is split, which would read
+/// `---\ntitle: $x` as a long flag. None too for a part that starts with a
+/// break: what follows it is a part of its own, so a run of them is read by
+/// no more parts than `most`, and the word in linear time.
+fn joined_head(part: &str, most: usize) -> Option<String> {
+    if part.starts_with(tab_or_break) {
+        return None;
+    }
+    let (mut head, mut split) = (String::new(), false);
+    for c in part.chars() {
+        if head.len() >= most {
+            break;
+        }
+        if tab_or_break(c) {
+            split = true;
+        } else {
+            head.push(c);
+        }
+    }
+    (split && head.contains('%')).then_some(head)
 }
 
 /// Whether `part` starts with `prefix`, any ASCII case, as written or with
@@ -8726,28 +8780,36 @@ fn starts_with_past_breaks(part: &str, prefix: &str) -> bool {
 /// What a refused value prefix is said as. The word itself is never
 /// echoed: it may be a command line.
 pub fn blocked_arg_prefix_reason(prefix: &str, integration: &str) -> String {
-    format!("{integration} never takes an argument starting with `{prefix}`, alone or as a flag's value, even split by a tab or a line break. Start it another way (`./name` for a file whose name starts with one)")
+    format!("{integration} never takes an argument starting with `{prefix}`, alone or as a flag's value, even split by a tab or a line break or percent-encoded (`%2D` for `-`). Start it another way (`./name` for a file whose name starts with one)")
 }
 
 /// The first of `substrings` (`runtime.blocked_arg_substrings`) one of the
 /// caller's words holds anywhere, and that word, any ASCII case: for a
 /// program that expands a value mid-word (`x${.env:KEY}`), where no prefix
-/// rule sees it. Only the caller's words are read, `--` or no `--`: the
-/// manifest's own `runtime.args` and the profile's flag are never refused.
-/// A word is read as written and as a URL parser hands it on, its tabs and
-/// line breaks dropped ([`without_tabs_and_breaks`]): `/pr\toc/self/environ`
-/// holds `/proc/`. Linear in the word's length for each substring. One rule
-/// for the plugin runner, the hub and the node.
+/// rule sees it, or names a resource type in a URL
+/// (`federatedIdentityCredentials`). Only the caller's words are read, `--`
+/// or no `--`: the manifest's own `runtime.args` and the profile's flag are
+/// never refused. A word is read as written and as a URL parser hands it
+/// on, its tabs and line breaks dropped ([`without_tabs_and_breaks`]):
+/// `/pr\toc/self/environ` holds `/proc/`; and each of the two with its
+/// unreserved percent-escapes decoded ([`unreserved_decoded`]), as an HTTP
+/// client sends it: `federatedIdentity%43redentials`, and `%4\t3` for that
+/// `%43`, hold `federatedIdentityCredentials`. Linear in the word's length
+/// for each substring. One rule for the plugin runner, the hub and the
+/// node.
 pub fn blocked_arg_substring<'a, 'w>(substrings: &'a [String], caller: &'w [String]) -> Option<(&'a String, &'w String)> {
     if substrings.is_empty() {
         return None;
     }
     caller.iter().find_map(|word| {
         let joined = without_tabs_and_breaks(word);
+        let decoded = unreserved_decoded(word);
+        let joined_decoded = joined.as_deref().and_then(unreserved_decoded);
+        let readings = [Some(word.as_str()), joined.as_deref(), decoded.as_deref(), joined_decoded.as_deref()];
         substrings
             .iter()
             .filter(|sub| !sub.is_empty())
-            .find(|sub| contains_ignore_ascii_case(word, sub) || joined.as_deref().is_some_and(|joined| contains_ignore_ascii_case(joined, sub)))
+            .find(|sub| readings.iter().flatten().any(|reading| contains_ignore_ascii_case(reading, sub)))
             .map(|sub| (sub, word))
     })
 }
@@ -8772,6 +8834,60 @@ fn without_tabs_and_breaks(word: &str) -> Option<String> {
     word.contains(tab_or_break).then(|| word.replace(tab_or_break, ""))
 }
 
+/// `word` with each percent-escape of an RFC 3986 unreserved character
+/// (`A-Za-z0-9`, `-`, `.`, `_`, `~`; hex in either case) and of `%`
+/// itself decoded, pass after pass until none is left or
+/// [`UNRESERVED_DECODE_PASSES`] have run (`%2543` is `%43`, then `C`, as a
+/// client and a server that each decode once read it); any other escape
+/// stays as written (`%40` is not `@`, `%2F` not `/`). Python's `requests`
+/// (`unquote_unreserved`) and most HTTP clients and servers read both
+/// spellings as one, so a blocked word spelled with them
+/// (`federatedIdentity%43redentials`) reaches the server as it. `None`
+/// when the word holds none. The passes are bounded, so a word nesting
+/// `%25` thousands deep is still read in linear time. Global: every
+/// manifest's `blocked_arg_prefixes` and `blocked_arg_substrings` read the
+/// decoded word too. It only ever refuses more, so a word whose escapes
+/// merely look like one is refused as well (a printf-style `seg%2d/x`
+/// reads as `seg-/x`, which FFmpeg's `-/` rule refuses).
+pub fn unreserved_decoded(word: &str) -> Option<String> {
+    let mut current: Option<String> = None;
+    for _ in 0..UNRESERVED_DECODE_PASSES {
+        let bytes = current.as_deref().unwrap_or(word).as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while at < bytes.len() {
+            let escaped = (bytes[at] == b'%')
+                .then(|| bytes.get(at + 1..at + 3))
+                .flatten()
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                .filter(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(byte));
+            match escaped {
+                Some(byte) => {
+                    out.push(byte);
+                    at += 3;
+                }
+                None => {
+                    out.push(bytes[at]);
+                    at += 1;
+                }
+            }
+        }
+        if out.len() == bytes.len() {
+            return current;
+        }
+        // An ASCII escape gave one ASCII byte: the rest is copied whole, so
+        // the text stays UTF-8.
+        current = Some(String::from_utf8(out).ok()?);
+    }
+    current
+}
+
+/// The most passes [`unreserved_decoded`] makes over a word: a value
+/// encoded up to four times over (`%25252543`) is read as decoded.
+pub const UNRESERVED_DECODE_PASSES: usize = 4;
+
 /// Whether `haystack` holds `needle`, any ASCII case.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     let (hay, needle) = (haystack.as_bytes(), needle.as_bytes());
@@ -8781,7 +8897,48 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 /// What a refused substring is said as. The word itself is never echoed:
 /// it may hold what the program would expand.
 pub fn blocked_arg_substring_reason(sub: &str, integration: &str) -> String {
-    format!("{integration} never takes an argument holding `{sub}` anywhere in it, even split by a tab or a line break")
+    format!("{integration} never takes an argument holding `{sub}` anywhere in it, even split by a tab or a line break or percent-encoded (`%2D` for `-`)")
+}
+
+/// The first of `names` (`runtime.blocked_unquoted_names`) one of the
+/// caller's words holds once the program has taken out its own quoting, and
+/// that word: the name's characters in order, exact case, with nothing but
+/// `\`, `'`, `"`, tabs and line breaks between them, where no ASCII letter
+/// stands before the first. For a program that unquotes a value itself and
+/// then reads a name in it: FFmpeg's filtergraph opens a `data:` address for
+/// `movie=d\ata\:x` and `movie=da''ta\:x`, which no substring rule sees,
+/// while `-metadata:s:a:0` and `title=Data: Q3` hold none. A name split from
+/// the letter before it by a quote alone (`meta'data:'`) is refused too.
+/// Percent-escapes are left as they are: such a program reads none in a
+/// name. Blanks before a name's own `=` are passed over, as FFmpeg reads an
+/// option (`safe=` finds `safe = 0`). Only the caller's words are read, `--` or no `--`. Linear in the
+/// word's length for each name: a run of quotes is read by no more starts
+/// than the name has bytes. One rule for the plugin runner, the hub and the
+/// node.
+pub fn blocked_unquoted_name<'a, 'w>(names: &'a [String], caller: &'w [String]) -> Option<(&'a String, &'w String)> {
+    caller.iter().find_map(|word| names.iter().filter(|name| !name.is_empty()).find(|name| holds_unquoted(word.as_bytes(), name.as_bytes())).map(|name| (name, word)))
+}
+
+fn holds_unquoted(word: &[u8], name: &[u8]) -> bool {
+    (0..word.len()).filter(|&at| word[at] == name[0] && (at == 0 || !word[at - 1].is_ascii_alphabetic())).any(|at| {
+        let mut matched = 0;
+        for byte in &word[at..] {
+            if *byte == name[matched] {
+                matched += 1;
+                if matched == name.len() {
+                    return true;
+                }
+            } else if !(quoting(*byte) || matches!(byte, b'\t' | b'\r' | b'\n') || (*byte == b' ' && name[matched] == b'=')) {
+                return false;
+            }
+        }
+        false
+    })
+}
+
+/// What a refused name is said as. The word itself is never echoed.
+pub fn blocked_unquoted_name_reason(name: &str, integration: &str) -> String {
+    format!("{integration} never takes an argument naming `{name}`, even split by quotes or backslashes, which it reads past")
 }
 
 /// Which `runtime.blocked_flag_value_suffixes` entry a caller's word broke
@@ -9452,7 +9609,9 @@ pub struct EscapeOptions {
     /// Windows host's (`cfg!(windows)` on the node, the hosting node's OS on
     /// the hub). Off on macOS and Linux, where `X:100-200`, `-c:V:0` and
     /// `%foo%` name no path; a rooted drive (`C:\`, `C:/`) and `%NAME%/` or
-    /// `%NAME%\` are refused either way.
+    /// `%NAME%\` are refused either way. On, it also takes back the jq
+    /// interpolation (`\(`) exemption of [`escapes_non_path_value`]: on a
+    /// Windows host a leading `\` roots a path.
     pub block_drive_relative: bool,
     /// Exactly [`DEV_STDIN`], alone or as a long flag's `=` value, names the
     /// run's own standard input ([`is_dev_stdin_word`]) and passes: AWS CLI
@@ -9541,7 +9700,8 @@ pub fn escapes(arg: &str) -> bool {
 /// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
 /// and `wait... ` are not). Under `block_coder_paths` each of those is read
 /// percent-decoded too ([`percent_decoded`]: `%2Fetc%2Fpasswd`, `%2E%2E/x`,
-/// `--in=%2Fx`, `file%3A%2Fx`). Linear in the word's length.
+/// `--in=%2Fx`, `file%3A%2Fx`), and a `..` split by quotes or backslashes is
+/// one ([`dot_dot`]: `.\./x`, `movie='.'./x`). Linear in the word's length.
 ///
 /// Under `allow_dev_stdin`, the one word that names the run's own standard
 /// input passes, read exactly as written ([`is_dev_stdin_word`]).
@@ -9647,10 +9807,16 @@ fn dot_dot_component(bytes: &[u8], opts: EscapeOptions) -> bool {
 /// `://..`; `s3://bucket/key` and `https://[::1]/` name a host, never a
 /// path.
 fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
+    host_scheme_path_read(arg, opts, false)
+}
+
+/// [`host_scheme_path`], a jq interpolation (`\(`) just past `://` read as
+/// no path when `interpolation` ([`jq_interpolation`]).
+fn host_scheme_path_read(arg: &str, opts: EscapeOptions, interpolation: bool) -> bool {
     let bytes = arg.as_bytes();
     arg.match_indices("://").any(|(at, _)| {
         let rest = &bytes[at + 3..];
-        matches!(rest.first(), Some(b'/' | b'\\' | b'~' | b'$' | b'%'))
+        (matches!(rest.first(), Some(b'/' | b'\\' | b'~' | b'$' | b'%')) && !(interpolation && jq_interpolation(rest)))
             || drive_rooted(rest)
             || (opts.block_drive_relative && drive_relative(rest))
             || file_scheme(rest)
@@ -9666,7 +9832,7 @@ fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
 /// `=`, nor read as a short-option cluster. Still refused, for a program
 /// that reads its flags otherwise than its manifest says: a `..`
 /// component ([`dot_dot_component`]), a scheme's address on the host
-/// ([`host_scheme_path`]), a `file:/` or `fileb:/` anywhere in it, any case
+/// ([`host_scheme_path_read`]), a `file:/` or `fileb:/` anywhere in it, any case
 /// (AWS CLI's paramfiles: a whole value, or one a shorthand `key@=` loads in
 /// the middle of it, `/a,file:///etc/passwd`, `Key=Name,Values@=file://x`,
 /// `Key@=fileb://x`), the value or what follows any `@` in it
@@ -9675,7 +9841,11 @@ fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
 /// `~`, `file:`/`fileb:`, `..`, a rooted drive, a drive-relative path
 /// where the host is Windows, or a variable a program expands into a path;
 /// and, under `block_coder_paths`, a single-colon scheme or coder aimed at
-/// a host path ([`single_colon_scheme_escape`]). Linear in its length.
+/// a host path ([`single_colon_scheme_escape`]). A jq interpolation (`\(`)
+/// where a part or a scheme's path starts is no `\` path but where the host
+/// is Windows (`block_drive_relative`), so `"https://\(.host)"` and
+/// `"\(.name)@\(.sha)"` pass; `\\host\share` and `\x` are still refused.
+/// Linear in its length.
 /// [`escapes_non_path_value_with`] under the plain reading.
 pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
     escapes_non_path_value_with(val, opts, NonPathReading::default())
@@ -9709,7 +9879,8 @@ pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonP
 /// [`escapes_non_path_value_with`] on one spelling of a value.
 fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
     let bytes = val.as_bytes();
-    if dot_dot_component(bytes, opts) || host_scheme_path(val, opts) {
+    let interpolation = !opts.block_drive_relative;
+    if dot_dot_component(bytes, opts) || host_scheme_path_read(val, opts, interpolation) {
         return true;
     }
     if opts.block_coder_paths && single_colon_scheme_escape(val, opts) {
@@ -9738,7 +9909,7 @@ fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReadin
     }
     std::iter::once((val, rooted_key)).chain(val.char_indices().filter(|(_, c)| *c == '@').map(|(at, _)| (&val[at + 1..], false))).map(|(part, rooted)| (without_leading_blanks(part), rooted)).any(|(part, rooted)| {
         let bytes = part.as_bytes();
-        (!rooted && matches!(bytes.first(), Some(b'/' | b'\\' | b'~')))
+        (!rooted && matches!(bytes.first(), Some(b'/' | b'\\' | b'~')) && !(interpolation && jq_interpolation(bytes)))
             || file_scheme(bytes)
             || dot_dot(bytes, opts)
             || drive_rooted(bytes)
@@ -9746,6 +9917,12 @@ fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReadin
             || expands_to_path(bytes, opts)
             || defaulted.as_ref().is_some_and(|starts| starts.at(val.len() - part.len()))
     })
+}
+
+/// Whether `bytes` start with a jq string interpolation, `\(` (`"\(.a)"`):
+/// in a filter it is never a `\` path's root.
+fn jq_interpolation(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\\(")
 }
 
 /// How a proxied call reads an active `runtime.non_path_flags` flag: the
@@ -10018,8 +10195,84 @@ fn defaulted_expansions(arg: &str) -> Option<DefaultedExpansions> {
 /// separator or a `:` (`..:x`), or before a variable a program expands
 /// into a path (`..$HOME/x`, `..${HOME}`, `..%USERPROFILE%\x`). Never
 /// `...`, `..x` or `a..b`.
+///
+/// Under `block_coder_paths` the quotes and backslashes a program takes out of
+/// a value before it opens it are read past, between the dots and after them
+/// (`.\./x`, `.\\./x`, `.''./x`, `'.'./x`, `'..'/x`): FFmpeg's filtergraph
+/// opens `../x` for each. They are passed over in place, never dropped from
+/// the word first: a quote also says where a path starts
+/// ([`single_colon_scheme_escape`]). A backslash after the dots is a separator
+/// as it stands. So is a `..` one where the value ends there though the word
+/// goes on (`fontsdir=..,null`, `fontsdir='..'[v]`, `.. '`:
+/// [`ends_a_filter_value`]). Reads its own two runs of them alone, so a word's
+/// places are read in linear time.
 fn dot_dot(bytes: &[u8], opts: EscapeOptions) -> bool {
-    bytes.starts_with(b"..") && (matches!(bytes.get(2), None | Some(b'/' | b'\\' | b':')) || expands_to_path(&bytes[2..], opts))
+    let ends = |rest: &[u8]| matches!(rest.first(), None | Some(b'/' | b'\\' | b':')) || expands_to_path(rest, opts);
+    if let Some(rest) = bytes.strip_prefix(b"..") {
+        if ends(rest) {
+            return true;
+        }
+    }
+    if !opts.block_coder_paths {
+        return false;
+    }
+    let Some(rest) = bytes.strip_prefix(b".").and_then(|rest| past_quoting(rest).strip_prefix(b".")) else { return false };
+    ends(past_quotes(rest)) || ends_a_filter_value(rest)
+}
+
+/// `bytes` without the quotes and backslashes they start with.
+fn past_quoting(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes.iter().take_while(|byte| quoting(**byte)).count()..]
+}
+
+/// `bytes` without the quotes they start with, a backslash kept.
+fn past_quotes(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes.iter().take_while(|byte| matches!(byte, b'\'' | b'"')).count()..]
+}
+
+/// Whether a filter's value ends where `rest` starts, once the blanks and the
+/// quoting before its end are taken out: at the end of the word, or at the
+/// `:`, `,`, `;` or `[` FFmpeg's filtergraph ends an option, a filter, a chain
+/// or its options at. It unquotes twice and drops the blanks a value ends with
+/// each time, so `.. '` and `.. \ ,null` are `..`.
+fn ends_a_filter_value(rest: &[u8]) -> bool {
+    matches!(rest.iter().find(|byte| !(quoting(**byte) || byte.is_ascii_whitespace())), None | Some(b':' | b',' | b';' | b'['))
+}
+
+/// Whether a program that unquotes a value itself (FFmpeg's `av_get_token`)
+/// takes `byte` out of it: `\`, `'` or `"`.
+fn quoting(byte: u8) -> bool {
+    matches!(byte, b'\\' | b'\'' | b'"')
+}
+
+/// Whether `quoted`, what follows an opening quote, is `..` and then the end of
+/// a value ([`ends_a_filter_value`]): the parent folder itself, or a query's
+/// pattern for any two characters (`narration ~ '..'`, `~ '..';`,
+/// `IN ('..', 'x')`). [`inside_a_value`] says which. Never one with a
+/// separator or a `:` right after it (`'..'/x`, `'..':x`), or left open at the
+/// end of the word (`'..`).
+fn only_quoted_dots(quoted: &[u8]) -> bool {
+    quoted.strip_prefix(b"..").is_some_and(|rest| !rest.is_empty() && !matches!(past_quotes(rest).first(), Some(b'\\' | b':')) && ends_a_filter_value(rest))
+}
+
+/// Whether a quote after `before` opens in the middle of a value, so that
+/// what it holds is never the whole of one: past any blanks, `before` ends in
+/// something other than what a value or a path's component starts after (`=`,
+/// `:`, `|`, `/`, more quoting, or the word's own start). `fontsdir= '..'`
+/// starts one, since FFmpeg drops the blanks, and `./'..'` a component;
+/// `narration ~ '..'` neither. Never reads back past an earlier quote, so a
+/// word's quotes are read in linear time.
+fn inside_a_value(before: &[u8]) -> bool {
+    before.iter().rev().find(|byte| !(byte.is_ascii_whitespace() || byte.is_ascii_control())).is_some_and(|byte| !(quoting(*byte) || matches!(byte, b'=' | b':' | b'|' | b'/')))
+}
+
+/// Whether `before`, what stands ahead of a `:`, ends in the name `concat`,
+/// any case, with quotes and backslashes in or after it read past
+/// (`concat\:`, `conc'at'\:`, `conc\'at:`). Never reads back past an earlier
+/// `:`, so a word's `:`s are read in linear time.
+fn ends_in_concat(before: &[u8]) -> bool {
+    let mut letters = before.iter().rev().filter(|byte| !quoting(**byte));
+    b"concat".iter().rev().all(|letter| letters.next().is_some_and(|byte| byte.eq_ignore_ascii_case(letter)))
 }
 
 /// Whether `bytes`, just past a scheme's or a coder's `:` (or a `concat:`
@@ -10038,76 +10291,47 @@ fn host_path_target(rest: &[u8], opts: EscapeOptions) -> bool {
 /// `ephemeral:text:/etc/passwd`, `--in=text:/etc/passwd`,
 /// `-otext:/etc/passwd`, `{"k":"text:/etc/passwd"}`, and every `|` item of
 /// a `concat:` list to the end of the word
-/// (`concat:local.mp4|/etc/passwd`, `concat:data:,'|/etc/passwd`); and,
+/// (`concat:local.mp4|/etc/passwd`, `concat:data:,'|/etc/passwd`, its name
+/// split by quoting anywhere too: `concat\:a|/x`, `conc\'at:a|/x\'`,
+/// [`ends_in_concat`]); and,
 /// whatever precedes it, any `:` or quote before a host path
 /// (`subfile,|start|0||:/x`, `movie=cache\:/x`, `movie=filename='/x'`,
 /// `subtitles='/x'`, `--/a:/b`). A quoted path is read past the blanks it
 /// starts with ([`without_leading_blanks`]: `USING ' /x.csv'`, `'\x01/x'`),
 /// since a URL parser drops them; what follows a closing quote is held to
 /// the same (`'a' / 'b'` is refused, as `'a'/'b'` is: which quote closes is
-/// the program's grammar to say). Never past those after a `:`, which a URL
-/// parser keeps, so `note: /x` passes. A
-/// scheme is a letter or digit then letters, digits, `+`, `.`, `_`, `,` or
-/// `-`, starting the word, after one `-`, or after whitespace, a control
-/// character, `=`, `@`, a quote, `{`, `[`, `(`, `|`, `;` or another scheme's `:`; a `/` or `\`
-/// before the `:` makes it no scheme (`docker.io/org/img:tag`), though
-/// its target is still read. So `12:30:00`, `chr1:100-200`,
-/// `nginx:1.27`, `[0:v][1:v]overlay=10:10` and `xc:#ff0000` pass. One
-/// pass, no allocation.
+/// the program's grammar to say). A quoted `..` with nothing after it is one
+/// only where a value or a path's component starts ([`inside_a_value`]:
+/// `fontsdir='..'`, `./'..'`, never `narration ~ '..'`). Never past those
+/// after a `:`, which a URL parser keeps, so `note: /x` passes. What stands
+/// before a `:` is never asked to be a scheme's name, so `12:30:00`,
+/// `chr1:100-200`, `nginx:1.27`, `docker.io/org/img:tag`,
+/// `[0:v][1:v]overlay=10:10` and `xc:#ff0000` pass for their targets alone.
+/// One pass, no allocation.
 fn single_colon_scheme_escape(text: &str, opts: EscapeOptions) -> bool {
     let bytes = text.as_bytes();
-    #[derive(Clone, Copy)]
-    enum Prefix {
-        Boundary,
-        SingleDash,
-        Valid(usize),
-        Invalid,
-    }
-    let mut state = Prefix::Boundary;
     let mut in_concat = false;
     for (at, &byte) in bytes.iter().enumerate() {
-        state = match (state, byte) {
-            _ if byte.is_ascii_whitespace() || byte.is_ascii_control() => Prefix::Boundary,
+        match byte {
             // A quoted value (a filter's `filename='/etc/passwd'`) is read
             // as one after `:` is, past the blanks it starts with.
-            (_, b'"' | b'\'') => {
-                if host_path_target(without_leading_blanks(&text[at + 1..]).as_bytes(), opts) {
+            b'"' | b'\'' => {
+                let quoted = without_leading_blanks(&text[at + 1..]).as_bytes();
+                if host_path_target(quoted, opts) && !(only_quoted_dots(quoted) && inside_a_value(&bytes[..at])) {
                     return true;
                 }
-                Prefix::Boundary
             }
-            (_, b'|') => {
-                if in_concat && host_path_target(&bytes[at + 1..], opts) {
-                    return true;
-                }
-                Prefix::Boundary
-            }
-            (_, b'=' | b'@' | b'{' | b'[' | b'(' | b';') => Prefix::Boundary,
-            (Prefix::Boundary, b'-') => Prefix::SingleDash,
-            (Prefix::SingleDash, b'-') => Prefix::Invalid,
-            (Prefix::Valid(start), b':') => {
+            b'|' if in_concat && host_path_target(&bytes[at + 1..], opts) => return true,
+            // Whatever stands before it: a scheme, an option list's
+            // `subfile,|start|…||:/x` or an escaped `cache\:/x`.
+            b':' => {
                 if host_path_target(&bytes[at + 1..], opts) {
                     return true;
                 }
-                let name = &bytes[start..at];
-                if name.len() >= 6 && name[name.len() - 6..].eq_ignore_ascii_case(b"concat") {
-                    in_concat = true;
-                }
-                Prefix::Boundary
+                in_concat |= ends_in_concat(&bytes[..at]);
             }
-            // Any other `:` (an option list's `subfile,|start|…||:/x`, an
-            // escaped `cache\:/x`) is held to the same targets, never a
-            // scheme's start.
-            (_, b':') => {
-                if host_path_target(&bytes[at + 1..], opts) {
-                    return true;
-                }
-                Prefix::Invalid
-            }
-            (Prefix::Boundary | Prefix::SingleDash, first) if first.is_ascii_alphanumeric() => Prefix::Valid(at),
-            (Prefix::Valid(start), next) if next.is_ascii_alphanumeric() || matches!(next, b'+' | b'.' | b'_' | b',' | b'-') => Prefix::Valid(start),
-            _ => Prefix::Invalid,
-        };
+            _ => {}
+        }
     }
     false
 }
@@ -13677,6 +13901,20 @@ mod tests {
         assert!(!is_dangerous_env("MAGICK_THREAD_LIMIT") && !is_dangerous_env("MAGICK_MEMORY_LIMIT"));
     }
 
+    /// #47908 R2: GHC's runtime reads `GHCRTS` whatever the command line
+    /// says (`GHCRTS=-S<file>` wrote behind a pinned `--RTS`), so no
+    /// manifest, secret or profile may name it, whatever its case, and the
+    /// node refuses it at every run.
+    #[test]
+    fn ghc_runtime_options_cannot_be_set() {
+        for name in ["GHCRTS", "ghcrts", "GhcRts"] {
+            assert!(is_dangerous_env(name) && env_reserved(name), "{name}");
+        }
+        for name in ["GHCRTS_TOKEN", "HLEDGER_GHCRTS", "GHC_RTS", "GHC_VERSION"] {
+            assert!(!is_dangerous_env(name), "{name}: only GHCRTS itself is GHC's runtime options");
+        }
+    }
+
     /// Review 1 N2 (#13527): the node's backstop refuses every variable a
     /// manifest may never set, so `env_reserved` never drifts behind
     /// `pill-plugin`'s checks again, and keeps everything it refused before.
@@ -14649,7 +14887,19 @@ mod tests {
         assert!(blocked_arg_prefix(&[], &v(&["|sh"])).is_none());
         assert!(blocked_arg_prefix(&v(&[""]), &v(&["x"])).is_none(), "an empty prefix blocks nothing");
         assert!(blocked_arg_prefix(&v(&["é"]), &v(&["-xé"])).is_some(), "char boundaries are kept");
+        // An unreserved percent-escape is read decoded; a reserved one (`%40`
+        // for `@`) stays, as no CLI reads it as the character.
+        assert!(blocked_arg_prefix(&prefixes, &v(&["%68ttps://example.com"])).is_some());
+        assert!(blocked_arg_prefix(&prefixes, &v(&["--url=%48TTP://example.com"])).is_some());
+        let stdin = v(&["@-"]);
+        for bad in ["@-", "@%2D", "--set=@%2d", "-o@-"] {
+            assert!(blocked_arg_prefix(&stdin, &v(&[bad])).is_some(), "{bad}");
+        }
+        for ok in ["%40-", "@", "--query", "a@b.com", "@x-"] {
+            assert!(blocked_arg_prefix(&stdin, &v(&[ok])).is_none(), "{ok}");
+        }
         let reason = blocked_arg_prefix_reason("|", "SeqKit");
+        assert!(reason.contains("percent-encoded"), "{reason}");
         assert!(reason.contains("`|`") && !reason.contains("touch"), "{reason}");
         assert!(!reason.contains("command") && !reason.contains("address"), "a generic field says nothing of what one program reads: {reason}");
     }
@@ -14682,6 +14932,96 @@ mod tests {
         assert!(blocked_arg_prefix_reason("data:", "ElevenLabs").contains("line break"));
     }
 
+    /// `#96164` P2-1: a break inside a percent-escape hides a prefix no more
+    /// than it hides a substring, wherever the value starts, while text over
+    /// several lines is still read line by line.
+    #[test]
+    fn a_blocked_arg_prefix_with_a_break_inside_an_escape_is_refused() {
+        let prefixes = v(&["http://", "p/", "@-", "$"]);
+        for escaped in ["%68", "%2568", "%252568", "%25252568"] {
+            for at in 1..escaped.len() {
+                for c in ["\t", "\r", "\n", "\r\n\t"] {
+                    let value = format!("{}{c}{}ttp://evil.example", &escaped[..at], &escaped[at..]);
+                    for bad in [value.clone(), format!("--url={value}"), format!("--url= {value}"), format!("--url:{value}"), format!("x@{value}"), format!("-i{value}"), format!("-ji={value}")] {
+                        let call = v(&["cmd", &bad]);
+                        assert_eq!(blocked_arg_prefix(&prefixes, &call).map(|(_, word)| word), Some(&bad), "{bad:?}");
+                    }
+                }
+            }
+        }
+        for bad in ["%6\t8ttp://evil.example", "--url=%4\r\n8TTP://evil.example", "%25\n68ttp://evil.example", "h%7\n4%7\t4p://x", "ht\t%7\n4p://x", "@%2\nD", "-o@%\t2D"] {
+            assert!(blocked_arg_prefix(&prefixes, &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["---\ntitle: $x", "---\ntitle: 5%\nprice: $x\n", "50%\n68 people", "%4\t0-", "%2\nFp/", "a\n%6\n8ttp://x", "100%\n", "%\n"] {
+            assert_eq!(blocked_arg_prefix(&prefixes, &v(&[ok])), None, "{ok:?}");
+        }
+        // Long words end at once: every suffix of a single-dash one is read.
+        for unit in ["%\n25", "\n", "%\n", "%2\n5"] {
+            let long = format!("-{}", unit.repeat(130_000 / unit.len()));
+            let started = std::time::Instant::now();
+            assert!(blocked_arg_prefix(&prefixes, &v(&[&long])).is_none(), "{unit:?}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "{unit:?}: {:?}", started.elapsed());
+        }
+    }
+
+    /// `#96164` P1-1: a name a program reads once it has taken out its own
+    /// quoting is refused however it is quoted, and a longer name that only
+    /// ends in it is not.
+    #[test]
+    fn a_blocked_name_is_refused_past_quotes_and_backslashes() {
+        let names = v(&["data:", "format_opts"]);
+        for bad in [
+            "data:a/b;b,eA",
+            "data:,x",
+            "cache:data:a/b;b,eA",
+            "concat:a|data:a/b;b,eA",
+            "crypto+data:a/b;b,eA",
+            "amovie=data:a/b;b,eA",
+            "amovie='data:a/b;b,eA'",
+            "amovie=data\\:a/b\\;b\\,eA",
+            "amovie=d\\ata\\:a/b",
+            "amovie=d\\\\ata\\\\:a/b",
+            "amovie=da''ta:a/b",
+            "amovie='da'\"ta\":a/b",
+            "amovie=\\d\nata:a/b",
+            "[0:a]anull;amovie=x:f=y,amovie=data:a/b",
+            "amovie=x:format_opts=safe=0",
+            "amovie=x:form\\at_opts=safe=0",
+            "amovie=x:form'at_op'ts=s\\afe=0",
+        ] {
+            let call = v(&["-i", bad]);
+            assert_eq!(blocked_unquoted_name(&names, &call).map(|(_, word)| word.as_str()), Some(bad), "{bad:?}");
+        }
+        for ok in ["-metadata:s:a:0", "title=Data: Q3", "DATA:,x", "metadata=mode=print", "-map_metadata:g", "data", "d ata:", "d%61ta:", "xdata:", "-f", "format_name=concat", "informat_opts", ""] {
+            assert_eq!(blocked_unquoted_name(&names, &v(&[ok])), None, "{ok:?}");
+        }
+        // Blanks before a name's own `=`, as FFmpeg reads an option.
+        for bad in ["x:safe=0", "x:safe = 0", "x:'safe  =0'", "x:s\\afe\\ \\=0", "x:\\\\'safe\t=0\\\\'"] {
+            assert!(blocked_unquoted_name(&v(&["safe="]), &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["safe.mp4", "title=safe", "unsafe=1", "sa fe=0", "safe x=0", "x:safe:=0"] {
+            assert_eq!(blocked_unquoted_name(&v(&["safe="]), &v(&[ok])), None, "{ok:?}");
+        }
+        // FFmpeg's `concatf:`, however it is split.
+        for bad in ["concatf:abs.txt", "amovie=concatf\\\\:abs.txt", "amovie=conc\\'atf:abs.txt\\'", "amovie=conc'atf'\\:abs.txt", "cache:concatf:abs.txt"] {
+            assert!(blocked_unquoted_name(&v(&["concatf:"]), &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["concat:a.ts|b.ts", "-f", "concat", "concatf.txt", "title=Concatf: a list"] {
+            assert_eq!(blocked_unquoted_name(&v(&["concatf:"]), &v(&[ok])), None, "{ok:?}");
+        }
+        assert!(blocked_unquoted_name(&[], &v(&["data:"])).is_none() && blocked_unquoted_name(&v(&[""]), &v(&["x"])).is_none());
+        let long = "d\\".repeat(65_000) + &"\\".repeat(65_000);
+        let started = std::time::Instant::now();
+        assert!(blocked_unquoted_name(&names, &v(&[&long])).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        let reason = blocked_unquoted_name_reason("data:", "FFmpeg");
+        assert!(reason.contains("`data:`") && reason.contains("quotes"), "{reason}");
+        let mut on = IntegrationRunSpec::default();
+        assert!(serde_json::to_value(&on).unwrap().get("blocked_unquoted_names").is_none(), "left out when empty");
+        on.blocked_unquoted_names = names;
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(serde_json::to_value(&on).unwrap()).unwrap(), on);
+    }
+
     /// Text over several lines still passes the shortest prefixes the
     /// built-ins block: a break never makes a one-character prefix refuse
     /// more, and a line is never read as a flag it is not (`---`).
@@ -14707,6 +15047,34 @@ mod tests {
         }
         // The cost: a value whose lines join into a longer prefix.
         assert!(blocked_arg_prefix(&v(&["p/"]), &v(&["p\n/x"])).is_some());
+    }
+
+    #[test]
+    fn unreserved_percent_escapes_are_decoded_until_none_is_left() {
+        for (word, decoded) in [
+            ("%43", "C"),
+            ("%6a%6A", "jj"),
+            ("a%2Db%2ec%5Fd%7E", "a-b.c_d~"),
+            ("%2543", "C"),
+            ("%252543", "C"),
+            ("%25252543", "C"),
+            ("%2525252543", "%43"),
+            ("%%3443", "D3"),
+            ("é%43", "éC"),
+            ("%40%43", "%40C"),
+            ("%25", "%"),
+            ("%25zz", "%zz"),
+        ] {
+            assert_eq!(unreserved_decoded(word).as_deref(), Some(decoded), "{word}");
+        }
+        // Bounded: a word nesting `%25` far deeper still ends at once.
+        let deep = format!("%{}43", "25".repeat(40_000));
+        let started = std::time::Instant::now();
+        assert!(unreserved_decoded(&deep).is_some_and(|out| out.len() < deep.len()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        for word in ["", "plain", "%40", "%2F", "%3A%2F%2F", "%", "%4", "%+4", "%G3", "%é", "100%"] {
+            assert_eq!(unreserved_decoded(word), None, "{word}");
+        }
     }
 
     #[test]
@@ -14785,6 +15153,21 @@ mod tests {
         assert!(blocked_arg_substring(&v(&["TOKEN"]), &v(&["my-token-x"])).is_some(), "any ASCII case");
         assert!(blocked_arg_substring(&[], &v(&["${x}"])).is_none());
         assert!(blocked_arg_substring(&v(&[""]), &v(&["x"])).is_none(), "an empty substring blocks nothing");
+        // Review 2 residual (`#48477`): an unreserved percent-escape, or an
+        // escaped `%` before one, is read decoded as ARM reads it.
+        let fic = v(&["federatedidentitycredentials"]);
+        for bad in ["federatedIdentity%43redentials", "federatedIdentityCredential%73", "%66ederatedIdentityCredentials", "--resource-type=federatedIdentity%63redentials", "federatedIdentity%2543redentials", "a/b/federated%49dentity%43redentials/f"] {
+            let call = v(&["resource", "create", "--resource-type", bad]);
+            let (sub, word) = blocked_arg_substring(&fic, &call).expect(bad);
+            assert_eq!((sub.as_str(), word.as_str()), ("federatedidentitycredentials", bad));
+        }
+        // Both at once: a break inside the escape, or beside it.
+        for bad in ["federatedIdentity%4\t3redentials", "federatedIdentity%\r\n43redentials", "federatedIdentity%25\n43redentials", "federated\tIdentity%43redentials"] {
+            assert!(blocked_arg_substring(&fic, &v(&[bad])).is_some(), "{bad:?}");
+        }
+        for ok in ["federatedIdentity%2Fredentials", "federatedIdentity%4", "federatedIdentity%G3redentials", "userAssignedIdentities"] {
+            assert!(blocked_arg_substring(&fic, &v(&["resource", "show", ok])).is_none(), "{ok}");
+        }
         let reason = blocked_arg_substring_reason("${", "Stripe");
         assert!(reason.contains("`${`") && reason.contains("Stripe") && !reason.contains("STRIPE_API_KEY"), "{reason}");
         let mut on = IntegrationRunSpec::default();
@@ -14833,7 +15216,7 @@ mod tests {
             assert!(blocked_arg_substring(&subs, &v(&[ok])).is_none(), "{ok:?}");
         }
         let reason = blocked_arg_substring_reason("/proc/", "Beancount");
-        assert!(reason.contains("`/proc/`") && reason.contains("line break"), "{reason}");
+        assert!(reason.contains("`/proc/`") && reason.contains("line break") && reason.contains("percent-encoded"), "{reason}");
     }
 
     /// Queries, bodies and values over several lines still pass the
@@ -15788,6 +16171,149 @@ mod tests {
         for ok in ["-c:v:0", "[0:v][1:v]overlay=10:10", "drawtext=text='%{pts\\:hms}'", "identify -format '%w x %h\\n'", "%w x %h\\n", "xc:#ff0000", "pan=stereo|c0=c0|c1=c1", "scale=1280:-1", "-vf", "fps=1/60", "'quoted'", "concat:a.ts|b.ts", "-ss", "00:00:05"] {
             for o in every_option() {
                 assert!(!escapes_with(ok, o), "{ok}: {o:?}");
+            }
+        }
+    }
+
+    /// `itm_01MB6DWZZB9XKX0A8EXA1T39V0`: FFmpeg's filtergraph takes quotes and
+    /// backslashes out of a value before it opens it, so a `..` or a `concat:`
+    /// they split is read whole, exactly where the manifest blocks coder paths.
+    #[test]
+    fn a_parent_folder_split_by_quoting_is_refused_exactly_where_the_manifest_blocks_coder_paths() {
+        let splits = [".\\.", ".\\\\.", ".\\\\\\.", ".''.", ".\"\".", ".'\\'.", "'.'.", "'.''.'", ".'.'", "'.'\\.", "\".\".", ".\\.''", "'..'", "\"..\"", "..''"];
+        for split in splits {
+            for word in [
+                format!("{split}/x.wav"),
+                format!("sub/{split}/{split}/x.wav"),
+                format!("--in={split}/x"),
+                format!("--in:{split}/x"),
+                format!("amovie={split}/x.wav"),
+                format!("amovie=filename={split}/x.wav:s=a"),
+                format!("amovie='{split}/x.wav'"),
+                format!("amovie=cache\\:{split}/x.wav"),
+                format!("[0:a]anull[a];amovie=sub/{split}/x.wav[b]"),
+                format!("concat:a.wav|{split}/x.wav"),
+                format!("text:{split}/x"),
+                format!("image over 0,0 1,1 '{split}/x.png'"),
+                format!("SELECT * FROM '{split}/x.csv'"),
+                format!("{split}\\x"),
+                format!("{split}:x"),
+                format!("{split}$HOME/x"),
+                // Beside what the other readings drop or decode.
+                format!(" {split}/x"),
+                format!("{split} "),
+                split.replacen('.', ".\t", 1) + "/x",
+                split.replacen('.', "%2E", 1) + "/x",
+                split.to_owned() + "%2Fx",
+            ] {
+                for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                    assert!(escapes_with(&word, o), "{word:?}: {o:?}");
+                }
+            }
+        }
+        // Nothing but the switch turns it on: elsewhere a backslash or a quote
+        // is a file name's own.
+        for word in [".\\./x", ".''./x", "a/.\\./x", "in:.\"\"./x", "concat\\:a|/x", "conc'at'\\:a|/x", "con\\cat:a|/x", "CONC\"AT\"\\\\:a|~/x", "amovie=concat\\:a.wav|.\\./x"] {
+            for o in every_option() {
+                assert_eq!(escapes_with(word, o), o.block_coder_paths, "{word:?}: {o:?}");
+                assert_eq!(escapes_non_path_value(word, o), o.block_coder_paths, "{word:?} as a value: {o:?}");
+            }
+        }
+        // A quote anywhere in `concat`, none right before its `:` (`#99457`).
+        for word in [
+            "amovie=conc\\'at:a.wav|/etc/passwd\\'",
+            "amovie=c\\'oncat:a.wav|/etc/passwd\\'",
+            "amovie=conc\\'at:a.wav|../secret.wav\\'",
+            "amovie=conc\\'at:a.wav|.\\./secret.wav\\'",
+            "amovie='conc'at:a.wav|b.wav|/etc/passwd",
+        ] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o) && escapes_non_path_value(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // The parent folder where the value ends and the word goes on: at the
+        // `:`, `,`, `;` or `[` a filtergraph ends one at, past the blanks and
+        // the quoting it drops there; and quoted after a `/`.
+        for folder in ["..", "'..'", ".\\.", "'.'.", "./..", "./'..'", "a/../'..'", ".. ", ".. '", "'..' ", ".. \\ "] {
+            for end in ["", ",null", ";null", "[v]", ":charenc=x", " , null"] {
+                for word in [format!("subtitles=x.srt:fontsdir={folder}{end}"), format!("amovie={folder}{end}"), format!("amovie=concat\\\\:a.wav|{folder}{end}")] {
+                    for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                        assert!(escapes_with(&word, o), "{word:?}: {o:?}");
+                    }
+                }
+            }
+        }
+        for word in ["./'..'", "./\"..\"", "a\\/'..'"] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // Elsewhere a `,`, `;` or `[` after the dots is part of a name.
+        for word in ["..,x", "a=..;x", "a/..[v]", "a=.. ,x"] {
+            for o in every_option() {
+                assert_eq!(escapes_with(word, o), o.block_coder_paths, "{word:?}: {o:?}");
+            }
+        }
+        // The parent folder itself, quoted, where a value starts; a query's
+        // pattern of two dots, in the middle of one, is no folder.
+        for word in ["'..'", "subtitles=x.srt:fontsdir='..'", "subtitles=x.srt:fontsdir= '..'", "subtitles=x.srt:fontsdir=\t\"..\"", "subtitles=x.srt:::'..'", "a=x|'..'", "a=''..''", "a=\\'..\\'", "fontsdir='.'.", "fontsdir='.\\.'"] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        for ok in ["SELECT account WHERE narration ~ '..'", "SELECT account WHERE narration ~ \"..\"", "SELECT account WHERE narration~'..'", "SELECT account WHERE narration ~ '..' AND year = 2026", "text 0,0 '..'",
+            "SELECT account WHERE narration ~ '..';", "SELECT account WHERE narration ~ '..' ;", "SELECT account WHERE narration ~ \"..\", year", "SELECT account WHERE payee IN ('..', 'x')", "SELECT account WHERE payee IN ('x', '..')", "SELECT account WHERE payee IN ('x', '..', 'y');"] {
+            for o in every_option() {
+                assert!(!escapes_with(ok, o), "{ok:?}: {o:?}");
+            }
+        }
+        for word in ["SELECT account WHERE narration ~ '../x'", "SELECT account WHERE narration ~ '..', '../x'", "SELECT account WHERE narration ~ '..':x", "SELECT * FROM '..'/x", "text 0,0 '.'./x"] {
+            for o in every_option().into_iter().filter(|o| o.block_coder_paths) {
+                assert!(escapes_with(word, o), "{word:?}: {o:?}");
+            }
+        }
+        // No parent folder once unquoted, and filters, queries and text that
+        // merely hold dots and quoting.
+        for ok in [
+            "a.\\.b",
+            ".\\.x",
+            ".''.x",
+            ".\\...",
+            "a.''./x",
+            "sub/.\\.git/config",
+            "sub/.'hidden'x",
+            ".\\ ./x",
+            "It said 'wait...' twice",
+            "desc:^a\\.b\\.c$",
+            "x.'.'.y",
+            "drawtext=text='Its 5...'",
+            "drawtext=text='a. . b'",
+            "concat\\:a.wav|b.wav",
+            "concatenate a|/b",
+            "conc\\'at:a.wav|b.wav\\'",
+            "a..,b",
+            "drawtext=text='Loading...',null",
+            "drawtext=text='Wait... , then go'",
+            "[0:v]crop=10:10[a];[a]null[b]",
+            "pan=stereo|c0=c0|c1=c1",
+            "select='gt(scene\\,0.4)'",
+        ] {
+            for o in every_option() {
+                assert!(!escapes_with(ok, o), "{ok:?}: {o:?}");
+            }
+        }
+    }
+
+    /// A word full of dots and quoting is read in time linear in its length.
+    #[test]
+    fn a_long_word_of_split_dots_is_read_in_linear_time() {
+        let coder = opts(false, true, false);
+        for unit in [".", "\\", "'", "\"", ".\\", ".'", "/.", "/.\\", "/.'", "'.", "\\.", ":'", ":\\", "concat\\", "c\\", "'t\\:", "|'.", " '", " '..'", ".. ", "'.. ", "/'..' ", "..\\ ", "conc'at:"] {
+            for (start, end) in [("", ""), ("/.", "x"), ("concat", ":"), ("a=.", ".x"), ("-", "")] {
+                let word = format!("{start}{}{end}", unit.repeat((ARGV_BYTES_MOST - start.len() - end.len()) / unit.len()));
+                let started = std::time::Instant::now();
+                let _ = (escapes_with(&word, coder), escapes_non_path_value(&word, coder));
+                assert!(started.elapsed() < std::time::Duration::from_secs(10), "{unit:?} after {start:?}: {:?}", started.elapsed());
             }
         }
     }
@@ -19192,6 +19718,101 @@ mod tests {
                 assert_eq!(proxied_escaping_word(&v(&["api", "--jq", &ok]), o, &gh), None, "{ok:?}");
             }
         }
+    }
+
+    /// `itm_01MAAB4WEXSDEDH871113QEPA6`: a jq interpolation (`\(`) where a
+    /// value part (after `@`) or a scheme's path (after `://`) starts is no
+    /// `\` path, so a filter that builds a URL or `name@sha` passes; with
+    /// no rule it is still refused (fail closed), a Windows host still reads
+    /// `\` as a path root, and every real path shape beside it is refused.
+    #[test]
+    fn a_jq_interpolation_after_a_scheme_or_an_at_is_no_path() {
+        let rules = gh_non_path_flags();
+        let o = EscapeOptions::default();
+        let windows = EscapeOptions { block_drive_relative: true, ..o };
+        // `gh`'s manifest blocks no coder path; a bare variable blocked or not.
+        let bare = EscapeOptions { block_bare_env_vars: true, ..o };
+        for filter in [
+            r#""https://\(.full_name)@\(.default_branch)""#,
+            r#""\(.name)@\(.sha)""#,
+            r#".commits[] | "\(.sha[0:7])@\(.commit.author.name)\t\(.commit.message | split("\n")[0])""#,
+            r#""https://github.com/\(.owner)/\(.repo)/compare/\(.a)...\(.b)""#,
+            r#""git://\(.host)""#,
+            r#"@text "\(.status) \(.ahead_by)"; .x"#,
+            r#""\(.status)\n\(.ahead_by // 0)""#,
+        ] {
+            for argv in [v(&["api", "repos/o/r/compare/a...b", "--jq", filter]), v(&["api", "repos/o/r", &format!("--jq={filter}")]), v(&["api", "repos/o/r", "-q", filter])] {
+                assert_eq!(proxied_escaping_word(&argv, o, &rules), None, "{argv:?}");
+                assert_eq!(proxied_escaping_word(&argv, bare, &rules), None, "bare variables blocked: {argv:?}");
+            }
+            assert!(!escapes_non_path_value(filter, o), "{filter}");
+        }
+        for filter in [r#""https://\(.a)""#, r#""\(.a)@\(.b)""#] {
+            assert!(escapes_with(filter, o), "{filter}: no rule, the full check");
+            assert_eq!(proxied_escaping_word(&v(&["api", "x", "--jq", filter]), o, &[]), Some(&filter.to_string()), "an older hub's empty rules");
+            assert!(escapes_non_path_value(filter, windows), "{filter}: a Windows host reads `\\` as a path's root");
+        }
+        for bad in [
+            r"https://\etc\passwd",
+            r"git://\\host\share",
+            r"https://\(/../../etc/passwd",
+            "custom://~/y",
+            r"x://\etc\passwd",
+            r"x://\\host\share",
+            r"@\\host\share",
+            r"a@\x",
+            r"\x",
+            r"\\host\share",
+            "x@/etc/passwd",
+            r"x://\(/../../etc/passwd",
+            r"a@\(/../x",
+            "x://~/y",
+            "x@~/y",
+        ] {
+            assert!(escapes_non_path_value(bad, o), "{bad}");
+            assert_eq!(proxied_escaping_word(&v(&["api", "x", "--jq", bad]), o, &rules), Some(&bad.to_string()), "{bad}");
+        }
+        // A whole value, or an attached short one past `=` or `:`, that
+        // starts with `\(` is read as every part is: no path off Windows, a
+        // path root on a Windows host; a `..` after it is refused either way.
+        for word in [r"\(.x)", r"-q=\(.x)", r"-q:\(.x)"] {
+            let argv = if word.starts_with('-') { v(&["api", "x", word]) } else { v(&["api", "x", "--jq", word]) };
+            assert_eq!(proxied_escaping_word(&argv, o, &rules), None, "{argv:?}");
+            assert_eq!(proxied_escaping_word(&argv, windows, &rules), Some(&word.to_string()), "Windows host: {argv:?}");
+        }
+        let bad = r"\(/../x";
+        for opts in [o, windows] {
+            assert!(escapes_non_path_value(bad, opts), "{opts:?}");
+            assert_eq!(proxied_escaping_word(&v(&["api", "x", "--jq", bad]), opts, &rules), Some(&bad.to_string()), "{opts:?}");
+        }
+        // Outside a non-path flag's value, a word is read in full.
+        let word = r#"--field=u=https://\(.a)"#;
+        assert_eq!(proxied_escaping_word(&v(&["api", "x", word]), o, &rules), Some(&word.to_string()));
+    }
+
+    /// The jq interpolation (`\(`) exemption opens nothing in the other
+    /// readings that share it: a `\` a dropped tab or line break puts before
+    /// a `(` is still a path's root, a paramfile past one is refused, a
+    /// rooted key takes no `/\`, and a positional word is read alike.
+    #[test]
+    fn a_jq_interpolation_opens_no_other_reading() {
+        let o = EscapeOptions::default();
+        let windows = EscapeOptions { block_drive_relative: true, ..o };
+        let rooted = NonPathReading { allow_leading_slash: true, multiple: false };
+        for reading in [NonPathReading::default(), rooted] {
+            for bad in ["\\\t(.x)", "a@\\\n(.x)", "https://\\\t(.x)", r"\(.x)file:///etc/passwd", r"\(.x)@/etc/passwd", r"/\(.x)", r"//\(.x)", "\\(.x)@fi\tle:/etc/passwd", r"\(/.. "] {
+                assert!(escapes_non_path_value_with(bad, o, reading), "{bad:?}: {reading:?}");
+            }
+            for ok in [r"\(.x)", r" \(.x)", r"a@\(.x)", r"https://\(.x)"] {
+                assert!(!escapes_non_path_value_with(ok, o, reading), "{ok:?}: {reading:?}");
+                assert!(escapes_non_path_value_with(ok, windows, reading), "Windows host: {ok:?}: {reading:?}");
+            }
+        }
+        let positionals = gh_search_positionals("code");
+        let argv = v(&["search", "code", r"\(foo"]);
+        assert_eq!(proxied_escaping_word_with(&argv, o, &[], &positionals), None);
+        assert_eq!(proxied_escaping_word_with(&argv, windows, &[], &positionals), Some(&argv[2]));
+        assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[]), Some(&argv[2]), "no rule, the full check");
     }
 
     /// Every way past a `non_path_flags` exemption is refused: a path

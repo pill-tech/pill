@@ -2026,7 +2026,7 @@ test("a walk that fails while a view is read says that view was not at rest, and
   assert.match(failedAt(), CLEAN);
 });
 
-test("M3: the update over offline is placed only past SyncChromeHost's 800ms measure, and read where it stays", async () => {
+test("M3: the update over offline is placed only past SyncChromeHost's 800ms measure, and read where it stays", async (t0) => {
   const text = readFileSync(LINT, "utf8");
   assert.match(readFileSync(join(here, "../src/shell/InitialSync.tsx"), "utf8"), /const late = \[setTimeout\(measure, 250\), setTimeout\(measure, 800\)\];/, "SyncChromeHost's last measure is still 800ms in");
   assert.match(text, /const LATE_MEASURE_MS = 1000;/);
@@ -2044,6 +2044,22 @@ test("M3: the update over offline is placed only past SyncChromeHost's 800ms mea
   const t = Date.now();
   assert.equal(await offlinePlaced({ run: async (e) => (e.includes(SETTLE_BOUND) ? true : `["${k++}px"]`) }, Date.now() - 1000), false);
   assert.ok(Date.now() - t >= 2900, "given its 3s");
+  // A loaded box whose frames stall: each settle spends the whole 3s bound (false), so the 3s are gone by the first read.
+  // That read is still compared with another before anything is said to move.
+  const stalled = async (place) => {
+    const reads = [];
+    const clock = t0.mock.method(Date, "now", () => now);
+    let now = 0;
+    try {
+      const placed = await offlinePlaced({ run: async (e) => (e.includes(SETTLE_BOUND) ? ((now += 3000), false) : place(reads.length)) }, -1000, reads);
+      return { placed, reads, now };
+    } finally {
+      clock.mock.restore();
+    }
+  };
+  assert.deepEqual(await stalled(() => '["52px"]'), { placed: true, reads: ['["52px"]'], now: 6000 }, "standing still: placed on its second read");
+  // Moving at every read: said, after four reads and no more, each handed back for the finding.
+  assert.deepEqual(await stalled((n) => `["${n}px"]`), { placed: false, reads: ['["0px"]', '["1px"]', '["2px"]', '["3px"]'], now: 12000 });
   // The after hook's read: taken again when the bar moved under it with no animation (a measure), or something started.
   const state = (n, at) => [{ n, running: false }, `["${at}px"]`];
   const answers = [state(0, 10), ["overlap"], state(0, 12), state(0, 12), [], state(0, 12)];
@@ -2076,7 +2092,7 @@ test("M2-M3: updateOfflineViews says a landing that failed and skips it, and say
   assert.match(body, /if \(!\(await landed\(app, AT\[slug\], view, findings\)\)\) \{\s*dropShots\(shotName\);\s*continue;\s*\}/);
   // offlinePlaced's false is said, never dropped; its clock starts once offline is up.
   assert.match(body, /await sync\(\{ phase: "offline", initial: false \}\);\s*const since = Date\.now\(\);/);
-  assert.match(body, /if \(!\(await offlinePlaced\(app, since\)\)\) findings\.push\(\{ view, rule: "update-covers-offline"/);
+  assert.match(body, /const reads = \[\];\s*if \(!\(await offlinePlaced\(app, since, reads\)\)\) findings\.push\(\{ view, rule: "update-covers-offline"[^\n]*reads\.slice\(-2\)/);
 });
 
 test("every walk clears its mode's earlier shots as the mode starts, so no skip leaves one behind", () => {

@@ -2341,6 +2341,33 @@ fn blocked_arg_substrings_are_checked_and_refuse_a_mid_word_expansion() {
     .is_err(), "a list, never one string");
 }
 
+/// `#96164` P1-1: `runtime.blocked_unquoted_names` is validated (a `cli`
+/// alone, 1 to 64 characters from a letter, no whitespace or quoting, each
+/// once) and refuses a word naming one past its quotes, never echoing it.
+#[test]
+fn blocked_unquoted_names_are_checked_and_refuse_a_quoted_spelling() {
+    let with = |names: Value| {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["runtime", "blocked_unquoted_names"], names);
+        raw
+    };
+    let manifest = parse(with(json!(["data:"])));
+    assert!(manifest.check(None, false).err().unwrap_or_default().iter().all(|w| !w.contains("blocked_unquoted_names")));
+    let err = runner::check_blocked_unquoted_names(&manifest, &strings(&["-i", "movie=d\\ata\\:,SECRET"])).unwrap_err();
+    assert!(matches!(&err, RunnerError::BlockedUnquotedName { name } if name == "data:"), "{err}");
+    assert!(err.to_string().contains("`data:`") && !err.to_string().contains("SECRET"), "{err}");
+    assert!(runner::check_blocked_unquoted_names(&manifest, &strings(&["-metadata:s:a:0", "title=Data: Q3"])).is_ok());
+    assert!(runner::check_blocked_unquoted_names(&parse(cli_manifest()), &strings(&["data:,x"])).is_ok(), "none named, none refused");
+    for bad in [json!([""]), json!(["a b"]), json!([":x"]), json!(["a\\b"]), json!(["a'b"]), json!(["x".repeat(65)])] {
+        says(&parse(with(bad)).check(None, false).unwrap_err(), "runtime.blocked_unquoted_names[0]");
+    }
+    says(&parse(with(json!(["a", "a"]))).check(None, false).unwrap_err(), "runtime.blocked_unquoted_names lists an entry twice");
+    let mut stdio = with(json!(["data:"]));
+    set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+    remove(&mut stdio, &["triggers"]);
+    says(&parse(stdio).check(None, false).unwrap_err(), "runtime.blocked_unquoted_names is for a cli");
+}
+
 /// `itm_01MABZ0QYBR4G024SWNRX0GKG9` (#43535):
 /// `runtime.blocked_flag_value_suffixes` is validated (a `cli` alone, one
 /// flag each, a short suffix and delimiters without whitespace, no
@@ -8188,6 +8215,19 @@ fn ffmpeg_and_imagemagick_block_a_proxied_coder_path_and_a_remote_mcp_never_says
         for protocol in protocols {
             assert!(audit.contains(protocol), "{folder}: its audit names its own `{protocol}`");
         }
+        // `itm_01MB6DWZZB9XKX0A8EXA1T39V0`: a `..` split by quotes or
+        // backslashes, as each run carries its switches, on either host.
+        let run = pill_proto::integrations_exec::IntegrationRunSpec {
+            block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
+            block_coder_paths: manifest.runtime.block_coder_paths(),
+            ..Default::default()
+        };
+        for windows in [false, true] {
+            let opts = pill_proto::integrations_exec::EscapeOptions::of_run_on(&run, windows);
+            for split in [".\\./x", ".\\\\./x", ".''./x", "'.'./x", "sub/.\\./.\\./x", "--in=.\"\"./x", "a:.\\./x"] {
+                assert!(pill_proto::integrations_exec::escapes_with(split, opts), "{folder}: {split:?}");
+            }
+        }
     }
     let mut on: Vec<String> = std::fs::read_dir(&root)
         .unwrap()
@@ -10203,6 +10243,12 @@ fn the_re_audited_clis_refuse_their_credential_printers_and_escapes_and_run_thei
               &["resource", "create", "--namespace", "Microsoft.ManagedIdentity", "--parent", "userAssignedIdentities/i", "--resource-type", "federatedIdentityCredentials", "-n", "f", "--properties", "{}"],
               &["resource", "update", "--namespace", "Microsoft.ManagedIdentity", "--parent", "userAssignedIdentities/i", "--resource-type=federatedIdentityCredentials", "-n", "f", "--set", "properties.subject=s"],
               &["resource", "patch", "--ids", "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/i/federatedIdentityCredentials/f", "--properties", "{}"],
+              // The same type percent-encoded: the SDK sends `--resource-type`
+              // unquoted and `requests` decodes `%43` to `C`, so ARM reads it
+              // as the plain spelling.
+              &["resource", "create", "--namespace", "Microsoft.ManagedIdentity", "--parent", "userAssignedIdentities/i", "--resource-type", "federatedIdentity%43redentials", "-n", "f", "--properties", "{}"],
+              &["resource", "create", "--namespace", "Microsoft.ManagedIdentity", "--parent", "userAssignedIdentities/i", "--resource-type=federatedIdentityCredential%73", "-n", "f", "--properties", "{}"],
+              &["resource", "create", "--namespace", "Microsoft.ManagedIdentity", "--parent", "userAssignedIdentities/i", "--resource-type", "federatedIdentity%2543redentials", "-n", "f", "--properties", "{}"],
               &["ams", "account", "sp", "create", "-g", "rg", "-a", "acct"], &["ams", "account", "sp", "reset-credentials", "-g", "rg", "-a", "acct"],
               // azure-cli-core reads `@-` (alone, or after `=`) from stdin
               // before parsing (`core/commands/__init__.py` lines 77-111), so a

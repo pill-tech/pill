@@ -77,10 +77,17 @@ for (const device of devices) {
       notes.push(`${device}: ${what}: ${String(e.message ?? e).slice(0, 240)}`);
     }
   };
-  /** `shows`: the words of the paging control the picture is there to show, noted when it is not drawn. */
-  const both = async (name, shows) => {
+  /** Whether a control whose words match stands drawn inside `within` (a selector). */
+  const drawn = (words, within) =>
+    app.run(`[...document.querySelectorAll('button, [role=option]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && ${words}.test(e.textContent.trim()) && !!e.closest(${J(within)}); })`);
+  /**
+   * `shows`: the words of the paging control the picture is there to show, noted when it is not drawn `within` (a
+   * selector): its own surface alone, as the column's Load more stands beside most of them.
+   */
+  const both = async (name, shows, within) => {
     for (const mode of ["ink", "paper"]) {
-      await app.run(`(() => { const s = document.querySelector('.scr.app'); if (s) s.dataset.mode = ${J(mode)}; document.documentElement.dataset.mode = ${J(mode)}; })()`);
+      // The ground with the mode, as the app sets both (src/theme.ts): the wordmark is drawn by the ground.
+      await app.run(`(() => { const s = document.querySelector('.scr.app'); if (s) s.dataset.mode = ${J(mode)}; const root = document.documentElement; root.dataset.mode = root.dataset.ground = ${J(mode)}; })()`);
       await wait(350);
       const file = join(out, `s3b-${device}-${name}-${mode}.${webp ? "webp" : "png"}`);
       if (webp) {
@@ -89,7 +96,7 @@ for (const device of devices) {
       } else await app.shot(file);
       const seen = await app.run(factsOf);
       facts.push({ device, name, mode, ...seen });
-      if (shows && !seen.more.some((words) => shows.test(words))) notes.push(`${device}: ${name} (${mode}): no ${shows} drawn`);
+      if (shows && !(await drawn(shows, within))) notes.push(`${device}: ${name} (${mode}): no ${shows} drawn in ${within}`);
     }
   };
   try {
@@ -117,7 +124,7 @@ for (const device of devices) {
         await wait(1500);
         await app.run(`(() => { const f = document.querySelector('.col .tfl[aria-label=Settled]'); if (!f) return false; let s = f.parentElement; while (s && !/(auto|scroll)/.test(getComputedStyle(s).overflowY)) s = s.parentElement; if (s) s.scrollTop = s.scrollHeight; return true; })()`);
         await wait(600);
-        await both("sidebar-settled");
+        await both("sidebar-settled", /^Load more/, ".col .tfl[aria-label=Settled]");
       });
     }
     if (want("inbox")) {
@@ -130,7 +137,7 @@ for (const device of devices) {
         await wait(800);
         await app.run(`(() => { const b = [...document.querySelectorAll('[data-group=notices] button')].find((e) => /^Load more/.test(e.textContent.trim())); if (!b) return false; let p = b.parentElement; while (p && !/(auto|scroll)/.test(getComputedStyle(p).overflowY)) p = p.parentElement; if (p) p.scrollTop = p.scrollHeight; return true; })()`);
         await wait(500);
-        await both("inbox-notices");
+        await both("inbox-notices", /^Load more/, ".main [data-group=notices]");
         if (s.notice) {
           await go(s.cobalt, { kind: "needs", notice: s.notice });
           await wait(1500);
@@ -153,7 +160,7 @@ for (const device of devices) {
         await wait(1500);
         await app.run(`(() => { const b = [...document.querySelectorAll('.main button')].find((e) => /^Load more/.test(e.textContent.trim())); if (!b) return false; b.scrollIntoView({ block: 'center' }); return true; })()`);
         await wait(500);
-        await both("outcome", /^Load more/);
+        await both("outcome", /^Load more/, ".main");
       });
     }
     if (want("project")) {

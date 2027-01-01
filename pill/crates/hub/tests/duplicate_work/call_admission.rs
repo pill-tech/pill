@@ -654,6 +654,122 @@ async fn a_retried_ask_raise_is_the_same_ask_and_skips_the_collision_lookup() {
     w.hub.stop().await;
 }
 
+/// The messages waiting in `thread`'s queue and the questions open to it
+/// that say `text`.
+async fn waiting_there(w: &World, thread: &ThreadId, text: &'static str) -> (usize, usize) {
+    let id = thread.clone();
+    let row = w.hub.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.unwrap().expect("the thread");
+    (row.queued.iter().filter(|m| m.text == text).count(), row.peer_questions.iter().filter(|q| q.text == text).count())
+}
+
+/// Whether `answer` says it gave back what its thread made already, its
+/// `note` beginning with `said`.
+fn said_again(answer: &Value, said: &str) -> bool {
+    answer["replayed"] == json!(true) && answer["note"].as_str().is_some_and(|note| note.starts_with(said))
+}
+
+/// A thread's blind retry of a `thread_send` under another call id, its
+/// message still waiting, is that message: told `replayed: true` with a
+/// `note` naming it, and never queued twice. So too through `tool_run`.
+/// Other words are a message of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_thread_send_is_the_same_message_said_so() {
+    const TEXT: &str = "The kit is through: go ahead.";
+    const SAID: &str = "Matched your identical message";
+    let mut w = start("retry-dedup-send").await;
+    let peer = worker(&mut w, "Prints the kit").await;
+    let thread = worker(&mut w, "Sends and retries").await;
+    let send = |text: &str| json!({ "thread": peer, "text": text });
+    let id = |answer: &Value| answer["output"]["message"].as_str().unwrap_or_else(|| panic!("no message in {answer}")).to_owned();
+
+    let first = call_ok(&mut w, "s1", &thread, "thread_send", send(TEXT)).await;
+    assert!(first.get("replayed").is_none() && first.get("note").is_none(), "a message sent now says nothing more: {first}");
+    let again = call_ok(&mut w, "s2", &thread, "thread_send", send(TEXT)).await;
+    assert!(said_again(&again, SAID) && again["note"].as_str().unwrap().contains(&id(&first)), "{again}");
+    assert_eq!(id(&again), id(&first), "{again}");
+    let run = call_ok(&mut w, "s3", &thread, "tool_run", json!({ "name": "thread_send", "args": send(TEXT) })).await;
+    assert!(said_again(&run, SAID), "{run}");
+    assert_eq!(id(&run), id(&first), "{run}");
+    assert_eq!(waiting_there(&w, &peer, TEXT).await, (1, 0));
+
+    let other = call_ok(&mut w, "s4", &thread, "thread_send", send("Hold the kit.")).await;
+    assert!(other.get("replayed").is_none() && other.get("note").is_none(), "{other}");
+    assert_ne!(id(&other), id(&first), "{other}");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// A thread's blind retry of a `thread_ask_peer` not blocking, under
+/// another call id, is the question it asked, still open: the same `op`,
+/// told `replayed: true` with a `note`, and asked once. A blocking question
+/// asked again not blocking stops the turn's wait: that is no retry, and is
+/// told as `stopped` alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_peer_question_is_the_same_question_said_so_and_a_stopped_wait_is_not() {
+    const TEXT: &str = "Which paper does the kit go on?";
+    const HELD: &str = "Is the press free tonight?";
+    let mut w = start("retry-dedup-peer").await;
+    let peer = worker(&mut w, "Runs the press").await;
+    let thread = worker(&mut w, "Asks and retries").await;
+    let ask = |text: &str, blocking: bool| json!({ "thread": peer, "text": text, "blocking": blocking });
+    let id = |answer: &Value| answer["output"]["question"].as_str().unwrap_or_else(|| panic!("no question in {answer}")).to_owned();
+
+    let first = call_ok(&mut w, "q1", &thread, "thread_ask_peer", ask(TEXT, false)).await;
+    assert!(first.get("replayed").is_none() && first.get("note").is_none(), "a question asked now says nothing more: {first}");
+    assert!(first["op"].is_string(), "{first}");
+    let again = call_ok(&mut w, "q2", &thread, "thread_ask_peer", ask(TEXT, false)).await;
+    assert!(said_again(&again, "Matched your identical open question") && again["note"].as_str().unwrap().contains(&id(&first)), "{again}");
+    assert_eq!((id(&again), &again["op"]), (id(&first), &first["op"]), "{again}");
+    assert_eq!(waiting_there(&w, &peer, TEXT).await.1, 1, "asked once");
+
+    // Waited on by its turn, then asked again not blocking.
+    w.node.send(&frame("q3", &thread, "thread_ask_peer", ask(HELD, true))).await;
+    let asked = Instant::now();
+    while waiting_there(&w, &peer, HELD).await.1 == 0 {
+        assert!(asked.elapsed() < Duration::from_secs(10), "the blocking question was never asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    w.node.send(&frame("q4", &thread, "thread_ask_peer", ask(HELD, false))).await;
+    let stopped = answers(&mut w, &["q4"]).await.remove("q4").unwrap();
+    assert_eq!(stopped.error, None, "{stopped:?}");
+    let stopped: Value = serde_json::from_str(&stopped.content).unwrap();
+    assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
+    assert!(stopped.get("replayed").is_none() && stopped.get("note").is_none(), "its wait stopped: no retry: {stopped}");
+    assert_eq!(waiting_there(&w, &peer, HELD).await.1, 1, "still open, and asked once");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// An `item_file` like another thread's open item is told of it
+/// (`advisories`); its blind retry under another call id is the item it
+/// filed, said so, and looked up against nothing: no `advisories`, of
+/// itself or any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_item_file_is_the_same_item_and_skips_the_collision_lookup() {
+    // A debug build under load never drops the advisory waited for here.
+    std::env::set_var("PILL_HUB_COLLISION_READ_MS", "10000");
+    let mut w = start("retry-dedup-item").await;
+    let other = worker(&mut w, "Filed before").await;
+    let thread = worker(&mut w, "Files and retries").await;
+    let project = w.project.clone();
+    let item = |title: &str| json!({ "title": title, "project": project });
+    let id = |answer: &Value| answer["output"]["item"].as_str().unwrap_or_else(|| panic!("no item in {answer}")).to_owned();
+    let theirs = call_ok(&mut w, "i0", &other, "item_file", item("Rotate the gateway signing key")).await;
+
+    let mine = || item("Gateway signing key rotation");
+    let first = call_ok(&mut w, "i1", &thread, "item_file", mine()).await;
+    assert!(first.get("replayed").is_none() && first.get("note").is_none(), "an item filed now says nothing more: {first}");
+    assert!(first["advisories"].as_array().is_some_and(|found| found.iter().any(|one| one["id"] == json!(id(&theirs)))), "the first filing is told of the item like it: {first}");
+    let again = call_ok(&mut w, "i2", &thread, "item_file", mine()).await;
+    assert!(said_again(&again, "Matched your identical open item") && again["note"].as_str().unwrap().contains(&id(&first)), "{again}");
+    assert_eq!(again["output"], first["output"], "{again}");
+    assert!(again.get("advisories").is_none(), "nothing new collides with an item given back: {again}");
+    let filed = w.hub.record.read(|store| store.all::<pill_proto::Item>()).await.unwrap();
+    assert_eq!(filed.iter().filter(|item| item.title == "Gateway signing key rotation").count(), 1, "filed once");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
 /// A claim that waited in line and claimed on a later try, asked for again
 /// under its key, is that claim given back, never a second one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

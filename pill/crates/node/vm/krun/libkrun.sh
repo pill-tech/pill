@@ -10,6 +10,7 @@
 #   <out>/LICENSE-libkrun, <out>/NOTICE-libkrun
 #
 #   ./libkrun.sh --out <dir> [--cache-dir <dir>]
+#   ./libkrun.sh --test      builds nothing: runs the tests pill's patches add
 #
 # Needs curl, tar, cargo (libkrun builds with stable Rust). libkrun.lock
 # pins the source; libkrunfw is not needed: pill boots its own kernel
@@ -177,6 +178,7 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
 fi
 
 out=""
+run_tests=""
 cache_dir="${PILL_LIBKRUN_CACHE_DIR:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -184,18 +186,22 @@ while [ $# -gt 0 ]; do
     --out=*) out="${1#--out=}"; shift ;;
     --cache-dir) cache_dir="$2"; shift 2 ;;
     --cache-dir=*) cache_dir="${1#--cache-dir=}"; shift ;;
+    --test) run_tests=1; shift ;;
     *) echo "libkrun.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$out" ] || { echo "libkrun.sh: --out <dir> is needed" >&2; exit 2; }
+[ -n "$out$run_tests" ] || { echo "libkrun.sh: --out <dir> is needed" >&2; exit 2; }
+[ -z "$out" ] || [ -z "$run_tests" ] || { echo "libkrun.sh: --test builds nothing into --out" >&2; exit 2; }
 # shellcheck source=libkrun.lock
 . "$lock"
 
-mkdir -p "$out"
-out="$(cd "$out" && pwd)"
+if [ -n "$out" ]; then
+  mkdir -p "$out"
+  out="$(cd "$out" && pwd)"
+fi
 
 key=""
-if [ -n "$cache_dir" ]; then
+if [ -n "$cache_dir" ] && [ -z "$run_tests" ]; then
   if why="$(libkrun_cache_allowed)"; then
     mkdir -p "$cache_dir"
     cache_dir="$(cd "$cache_dir" && pwd)"
@@ -236,6 +242,11 @@ for p in "$patches"/*.patch; do
   [ -e "$p" ] || continue
   patch -p1 -s -d "$work/src" < "$p" || { echo "libkrun.sh: $(basename "$p") does not apply to libkrun $LIBKRUN_VERSION" >&2; exit 1; }
 done
+
+if [ -n "$run_tests" ]; then
+  (cd "$work/src" && CARGO_TARGET_DIR="$work/target" cargo test --locked -p krun-devices --lib --no-default-features --features blk,net -- virtio::vsock::unix)
+  exit 0
+fi
 
 # Built straight with cargo, not its Makefile: the Makefile fetches a Linux
 # sysroot on macOS for the init blob, which pill does not use.

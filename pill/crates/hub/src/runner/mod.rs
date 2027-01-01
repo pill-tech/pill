@@ -156,6 +156,7 @@ pub use steer::{
     Order,
     SentSteer,
     ChannelSteer,
+    STEERS_AT_START_PAUSE,
 };
 pub(crate) use context::{
     reads_only_of,
@@ -413,6 +414,11 @@ pub enum Msg {
     /// The threads the record holds running are looked over for one its
     /// node, connected, shows no turn of (`stale_running`).
     StaleSweep,
+    /// Nodes may dial in now: the hub is ready, its node socket listening
+    /// and its machine's node started. A node or sandbox link gone across a
+    /// restart is set away from here ([`Runner::away_at_start`]), so its
+    /// whole away wait is one it could have come back in.
+    NodesListening,
     /// A stop of `turn` was carried out by its node: if no turn is open
     /// there and none began since `started_seq`, the turn is ended.
     StopCheck { thread: ThreadId, turn: String, started_seq: u64 },
@@ -601,6 +607,7 @@ impl Msg {
             Msg::HandoffBrief { .. } => "msg:handoff_brief",
             Msg::GhostCheck { .. } => "msg:ghost_check",
             Msg::StaleSweep => "msg:stale_sweep",
+            Msg::NodesListening => "msg:nodes_listening",
             Msg::StopCheck { .. } => "msg:stop_check",
             Msg::RefusedTurnCheck { .. } => "msg:refused_turn_check",
             Msg::RewindEnded { .. } => "msg:rewind_ended",
@@ -754,6 +761,13 @@ pub(crate) struct Runner {
     /// Wakes the look at the workspace's pill-router
     /// ([`crate::pill_router::Syncer`]): a sync asked for.
     pub(crate) pill_router_sync: Arc<tokio::sync::Notify>,
+    /// When the runner last woke that look ([`Runner::ask_pill_router`]),
+    /// by its clock; in memory only. A held turn's retry asks again only
+    /// once the watches' period has passed since the later of this and the
+    /// last look kept ([`pill_router_nudge_due`]): while pill-router
+    /// stays unreachable for the same cause no look is kept, so the look's
+    /// own time alone would let every timed retry ask (Review 2 m1).
+    pub(crate) last_pill_router_nudge_at: Option<Millis>,
     /// The files each turn's message named, granted to the node it was
     /// sent to (`crate::attachments::Granted`).
     pub staged_grants: crate::attachments::Granted,
@@ -858,6 +872,10 @@ pub(crate) struct Runner {
     /// The same orders on disk: what a hub that restarts loads into `kept`
     /// (see [`crate::orders`]).
     pub orders: Arc<crate::orders::PendingOrders>,
+    /// How far the record's steers were taken, kept on disk beside the
+    /// orders: what a hub that starts again takes of what the one before
+    /// never got to ([`Runner::steers_at_start`]).
+    pub steer_cursor: SteerCursor,
     /// Steers sent to a node and not yet taken, by the frame's id: one the
     /// node could not take goes into the thread's next message, unless it
     /// was only for its turn.
@@ -977,8 +995,12 @@ pub(crate) struct Runner {
     /// The last turn's end (`last_turn.at`) each thread was sent a
     /// pre-expiry compaction after, however it then went (completed,
     /// refused, failed, past its deadline, its node lost, parked): never
-    /// tried twice for one turn.
+    /// tried twice for one turn, but for one a passing fault failed
+    /// ([`Runner::pre_expiry_again`]).
     pub pre_expiry_tried_at: HashMap<ThreadId, Millis>,
+    /// The last turn's end each thread's pre-expiry compaction is run once
+    /// more after, or was: never a third time for one turn.
+    pub pre_expiry_again_at: HashMap<ThreadId, Millis>,
     /// The last turn's end each wiki review's discussion was asked to be
     /// compacted after ([`Runner::wiki_compact_after_turn`]): once a turn.
     pub wiki_compact_asked: HashMap<ThreadId, Millis>,
@@ -1925,6 +1947,11 @@ impl Runner {
         // taken up: never sent off ahead of its carry-on.
         step.switch("startup:wake_sandboxes");
         Box::pin(self.wake_sandboxes_at_start()).await;
+        // What the record accepted into a running turn that the hub before
+        // never got to (it stopped first): taken now, before anything is
+        // reconciled, as it would have been then.
+        step.switch("startup:steers_at_start");
+        Box::pin(self.steers_at_start()).await;
         step.switch("startup:reconcile");
         self.reconcile_on_heap(None).await;
         step.switch("startup:asks_at_start");
@@ -1971,6 +1998,7 @@ impl Runner {
                 Msg::Reseated { generation, every } => self.reseated(generation, every),
                 Msg::StaleWorkPrepared(prepared) => Box::pin(self.apply_stale_work(*prepared)).await,
                 Msg::Events(events) => {
+                    let last = events.last().map(|event| event.seq);
                     let mut sub = health.enter("msg:events:delegation", None);
                     Box::pin(self.delegation_events(&events)).await;
                     // A release of refusals the batch lifted looks at every
@@ -2013,6 +2041,7 @@ impl Runner {
                         Box::pin(self.wake_setups_held()).await;
                     }
                     drop(sub);
+                    self.events_taken(last);
                     // Taken in: the stale sweep may act on rows up to here.
                     if let Some(rev) = batch_rev {
                         self.seen_rev = self.seen_rev.max(rev);
@@ -2515,6 +2544,11 @@ impl Runner {
                 // Taken a slice at a time; the next is armed once it is done.
                 Msg::StaleSweep => Box::pin(self.start_stale_sweep()).await,
                 Msg::StaleSweepStep { generation } => Box::pin(self.stale_sweep_step(generation)).await,
+                // A node already gone as the hub started, and never back, is
+                // let go as any node that goes is: its turns never hold their
+                // rooms for good. Only once nodes may dial in, never while
+                // the hub's start still kept them out.
+                Msg::NodesListening => Box::pin(self.away_at_start()).await,
                 Msg::ReconcileStep { generation } => Box::pin(self.reconcile_step(generation)).await,
                 Msg::OrphanHandoffsSwept { node, conn, generation, looked, last } => self.on_orphan_handoffs_swept(&node, conn, generation, looked, last),
                 Msg::OrphanSweepDue { node, conn, generation } => self.on_orphan_sweep_due(&node, conn, generation),
@@ -3003,7 +3037,7 @@ impl Runner {
         // member's `pill_router.sync`): the syncer is woken, once however
         // many asked, and keeps what it finds (`hub.pill_router_synced`).
         if events.iter().any(|event| event.kind == pill_proto::EventKind::PillRouterSyncWanted) {
-            self.pill_router_sync.notify_one();
+            self.ask_pill_router();
         }
         // pill-router connected, changed, synced, or a model of it turned on
         // or off: the gateway's views of it, and the format each model it
@@ -3286,6 +3320,12 @@ impl Runner {
                     EventKind::ThreadArchived | EventKind::ThreadParked => Box::pin(self.let_go_of_prep(thread)).await,
                     _ => {}
                 }
+                // A steer the hub took already as it started
+                // ([`Runner::steers_at_start`]) is not taken twice.
+                let steered = (event.kind == EventKind::ThreadSteered).then_some(event.seq);
+                if steered.is_some_and(|seq| seq <= self.steer_cursor.replayed) {
+                    continue;
+                }
                 // What comes for a turn being prepared goes behind it, in
                 // its order: told before, it would find no turn on a node
                 // and wait for the next.
@@ -3293,7 +3333,12 @@ impl Runner {
                     true => match self.chunked.preps.hold(thread, event) {
                         Some(event) => event,
                         None => {
+                            // On disk before it is written down as taken: a
+                            // hub that stops meanwhile still has it.
                             Box::pin(self.keep_on_disk(thread)).await;
+                            if let Some(seq) = steered {
+                                self.steer_taken(seq);
+                            }
                             continue;
                         }
                     },
@@ -3684,7 +3729,13 @@ impl Runner {
                 // wakes; a running turn is told it now. What came back for a
                 // question this thread asked: into the call that waits for
                 // it, into its running turn, or as a message that wakes it.
-                (EventKind::ThreadSteered | EventKind::ThreadPeerAsked | EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered, Some(thread)) => Box::pin(self.told_running(&thread, &event)).await,
+                (EventKind::ThreadSteered | EventKind::ThreadPeerAsked | EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered, Some(thread)) => {
+                    Box::pin(self.told_running(&thread, &event)).await;
+                    // Taken: a hub that starts again never takes it twice.
+                    if event.kind == EventKind::ThreadSteered {
+                        self.steer_taken(event.seq);
+                    }
+                }
                 // A job ended (any way it can): those waiting on it
                 // (`op_wait`, a `job_start` with `wait_ms`) wake.
                 (EventKind::JobEnded, _) => {

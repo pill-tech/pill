@@ -40,7 +40,10 @@
 //! run ([`super::driver::nothing_swapped`]), before a file server is given `tmp`.
 //!
 //! It makes no process but its own (threads alone), so once it is seen to end
-//! nothing of it goes on writing there: what clears the folder then ends too.
+//! nothing of it goes on writing there: what clears the folder then ends too. Which
+//! process it is, and which the file servers' are, is kept out of its reach
+//! ([`super::pids`]): whatever it does to its folder or to its own command line, the
+//! next start of the node finds it.
 //!
 //! `--readonly` is virtiofsd's own look at what the guest asks, not a mount: a state
 //! a VMM gives it to load has files opened as the state says, `O_TRUNC` too, and a
@@ -54,8 +57,7 @@
 //! What stays open: a socket named by a path can be connected to (Landlock does
 //! not hold that before Linux 7.1). Where the node's user may use Docker's socket,
 //! or has a systemd of its own, that is as good as the user's own rights: the VMM is
-//! told of none of them, and their paths are easily guessed. And a VMM that empties
-//! its own pidfile is not found by the next start of the node.
+//! told of none of them, and their paths are easily guessed.
 //!
 //! Unix only, like the VMM it drives: elsewhere (Windows) this keeps only
 //! the words a probe says and a [`reap_stale`] with nothing to reap.
@@ -68,6 +70,8 @@ use std::process::Stdio;
 #[cfg(unix)]
 use std::sync::Mutex;
 
+#[cfg(unix)]
+use anyhow::Context as _;
 #[cfg(unix)]
 use pill_platform::sealed_root::{at, is_link_or_not_dir};
 #[cfg(unix)]
@@ -83,6 +87,8 @@ use tokio::process::{Child, Command};
 
 #[cfg(unix)]
 use super::driver::{BootSpec, GuestStream, Locate, MicroVmDriver, Probe, Running, find_program, socket_fits};
+#[cfg(unix)]
+use super::pids::{self, Proc, Record};
 
 /// Why a machine cannot run one, as a screen says it.
 pub const NO_HARDWARE: &str = "This machine does not offer hardware virtualization";
@@ -90,8 +96,11 @@ pub const NOT_ALLOWED: &str = "pill is not allowed to use hardware virtualizatio
 pub const NO_SHARING: &str = "Folder sharing for VMs is not installed on this machine";
 pub const NO_RUNTIME: &str = "Virtualization runtime is not installed on this machine";
 
-/// The pidfiles a VM's processes are kept in, in its folder: a node killed
-/// outright leaves its VMM and file servers running, and the next start of
+/// The pidfiles a node from before [`super::pids`] kept a VM's processes in, in the VM's
+/// own folder: read for a VM such a node left, and of which there is no [`Record`] yet.
+/// What is there once there is one, its VMM put there.
+///
+/// A node killed outright leaves its VMM and file servers running, and the next start of
 /// the node stops them (`reap_stale`) before the VM boots again, so two never
 /// run against the same disk. No death signal is set on them: on Linux it
 /// follows the thread that spawned the child, and the runtime retires its
@@ -108,18 +117,24 @@ fn clear(path: &Path) {
     }
 }
 
-/// Made new each time: the VMM may be running by now, and what it put there is
-/// neither written through nor waited on.
+/// Has the pidfile `name` in `dir`, a VM's folder, name `pids`: whole, or as it was. Made new
+/// each time: a VMM may be running by now, and what it put there is neither written through
+/// nor waited on.
 #[cfg(unix)]
-fn write_pids(path: &Path, pids: &[u32]) {
+fn write_pids(dir: &at::Dir, name: &str, pids: &[u32]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let text: String = pids.iter().map(|p| format!("{p}\n")).collect();
-    clear(path);
-    let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
-    if let Err(err) = made.and_then(|mut file| file.write_all(text.as_bytes())) {
-        tracing::warn!(path = %path.display(), error = %err, "a VM's pidfile could not be written");
+    let part = format!(".{name}-{}", uuid::Uuid::new_v4().simple());
+    let written = at::open_file(dir, part.as_ref(), at::OpenFile::create_new(0o600)).and_then(|mut file| file.write_all(text.as_bytes())).and_then(|()| {
+        if at::stat(dir, name.as_ref()).is_ok_and(|there| there.kind == at::Kind::Dir) {
+            at::remove_tree_in(dir, name.as_ref())?;
+        }
+        at::rename(dir, part.as_ref(), name.as_ref())
+    });
+    if written.is_err() {
+        let _ = at::remove_tree_in(dir, part.as_ref());
     }
+    written
 }
 
 /// The most of a pidfile that is read: far more than a VM has processes.
@@ -224,19 +239,18 @@ fn ending(stat: &str) -> bool {
 /// What [`reap_stale`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reaped {
-    /// How many it killed.
+    /// How many of those named it killed (what each had started goes with it).
     pub killed: usize,
     /// How many were there still after it waited, killed or already ending: each may yet
-    /// write, and its pidfile is kept. A pidfile that could not be read is kept too, and
-    /// counts as one.
+    /// write, and is kept named. What could not be read counts as one too, and is kept: what
+    /// it names may still run.
     pub left: usize,
 }
 
-/// Kills what an earlier run of the node left running for the VM in
-/// `instance`, and forgets its pidfiles. Before the VM boots or restores
-/// again: never two VMMs on one disk.
+/// Kills what an earlier run of the node left running for VM `id`, and forgets it.
+/// Before the VM boots or restores again: never two VMMs on one disk.
 #[cfg(not(unix))]
-pub fn reap_stale(_instance: &Path) -> Option<Reaped> {
+pub fn reap_stale(_data: &Path, _id: &str) -> Option<Reaped> {
     // No VMM was ever started here: nothing an earlier run left.
     Some(Reaped::default())
 }
@@ -245,55 +259,70 @@ pub fn reap_stale(_instance: &Path) -> Option<Reaped> {
 #[cfg(unix)]
 const REAP_STALE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long [`LinuxDriver`] waits, as a VM boots, for what the last boot killed and did
-/// not wait for: a boot that failed or was given up part way.
+/// How long [`LinuxDriver`] waits, as a VM boots, for what the last boot left and it
+/// kills: a boot that failed or was given up part way.
 #[cfg(unix)]
 const LAST_RUN: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Why nothing is to be started in `instance` yet: what its pidfiles name that is still
-/// there after [`LAST_RUN`], or that one could not be read.
+/// Kills what an earlier run of the node left running for VM `id`, and forgets it.
+/// Before the VM boots or restores again: never two VMMs on one disk. So one still
+/// there after [`REAP_STALE`], killed or already ending, is kept named: [`LinuxDriver`]
+/// starts nothing beside it. (Those are that driver's: libkrun's helper is not kept, and
+/// holds the VM's disk by a lock.) It may wait.
+///
+/// `None` where there is no such folder, nor any word of its processes: that says nothing of
+/// what runs where the disk it is on may be away.
 #[cfg(unix)]
-async fn last_run(instance: &Path) -> Option<String> {
-    let until = tokio::time::Instant::now() + LAST_RUN;
-    let of = |dir: &at::Dir, name: &str, what: &str| match read_pids(dir, name) {
-        Ok(pids) => pids?.into_iter().find(|pid| still_there(*pid, instance)).map(|pid| format!("the VM's last {what} (process {pid}) was killed and has not ended yet")),
-        Err(err) => Some(format!("whether the VM's last {what} has ended could not be told ({name}: {err})")),
-    };
-    loop {
-        let left = match held(instance) {
-            Ok(dir) => dir.and_then(|dir| of(&dir, VMM_PID, "cloud-hypervisor").or_else(|| of(&dir, FSD_PID, "file server"))),
-            Err(err) => Some(format!("whether what last ran in the VM has ended could not be told ({err})")),
-        };
-        if left.is_none() || tokio::time::Instant::now() >= until {
-            return left;
+pub fn reap_stale(data: &Path, id: &str) -> Option<Reaped> {
+    reap(&super::image::instances_dir(data).join(id), &super::image::pids_path(data, id), REAP_STALE)
+}
+
+/// [`reap_stale`] for the VM in `instance` whose processes are kept at `kept`, each
+/// waited for `within` at most.
+#[cfg(unix)]
+fn reap(instance: &Path, kept: &Path, within: std::time::Duration) -> Option<Reaped> {
+    // First, and whatever says which its processes are: its owner is let into the folder
+    // again, where what is done of the VM next is.
+    let dir = held(instance);
+    match Record::read(kept) {
+        Ok(Some(mut record)) => {
+            let (killed, left) = record.reap(within);
+            told_of(instance, killed, &left);
+            Some(Reaped { killed, left: left.len() })
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        Ok(None) => match dir {
+            Ok(dir) => Some(reap_named_in(&dir?, instance, within)),
+            Err(err) => {
+                tracing::warn!(vm = %instance.display(), error = %err, "a VM's folder could not be looked in: a process an earlier run left may still run");
+                Some(Reaped { killed: 0, left: 1 })
+            }
+        },
+        // Which they are is not known now, and may be later: as one that is there.
+        Err(err) => {
+            tracing::warn!(at = %kept.display(), error = %err, "which processes a VM has could not be read: it is taken to have one");
+            Some(Reaped { killed: 0, left: 1 })
+        }
     }
 }
 
-/// Kills what an earlier run of the node left running for the VM in
-/// `instance`, and forgets its pidfiles. Before the VM boots or restores
-/// again: never two VMMs on one disk. So a pidfile that names one still there
-/// after [`REAP_STALE`], killed or already ending, is kept: [`LinuxDriver`] starts
-/// nothing beside it. (The pidfiles are that driver's: libkrun's helper has none, and
-/// holds the VM's disk by a lock.) It may wait.
-///
-/// `None` where there is no such folder: that says nothing of what runs where the disk it
-/// is on may be away. All else is asked of the folder held open, wherever that disk goes
-/// meanwhile.
 #[cfg(unix)]
-pub fn reap_stale(instance: &Path) -> Option<Reaped> {
+fn told_of(instance: &Path, killed: usize, left: &[Proc]) {
+    if killed > 0 {
+        tracing::warn!(killed, vm = %instance.display(), "VM processes an earlier run left were stopped");
+    }
+    if !left.is_empty() {
+        tracing::warn!(pids = ?left.iter().map(|of| of.pid()).collect::<Vec<_>>(), vm = %instance.display(), "a VM process an earlier run left has not ended yet: it is kept named, and no cloud-hypervisor is started beside it");
+    }
+}
+
+/// [`reap`] of a VM that a node from before [`Record`] left: those its pidfiles in
+/// `instance` name. All is asked of that folder held open, `dir`, wherever the disk it is
+/// on goes meanwhile.
+#[cfg(unix)]
+fn reap_named_in(dir: &at::Dir, instance: &Path, within: std::time::Duration) -> Reaped {
     let mut reaped = Reaped::default();
-    let dir = match held(instance) {
-        Ok(dir) => dir?,
-        Err(err) => {
-            tracing::warn!(vm = %instance.display(), error = %err, "a VM's folder could not be looked in: a process an earlier run left may still run");
-            reaped.left += 1;
-            return Some(reaped);
-        }
-    };
     for name in [VMM_PID, FSD_PID] {
-        let pids = match read_pids(&dir, name) {
+        let pids = match read_pids(dir, name) {
             Ok(Some(pids)) => pids,
             Ok(None) => continue,
             Err(err) => {
@@ -302,37 +331,27 @@ pub fn reap_stale(instance: &Path) -> Option<Reaped> {
                 continue;
             }
         };
-        // Each killed first, then waited for together.
-        let mut left = Vec::new();
-        for pid in pids.into_iter().filter(|pid| still_there(*pid, instance)) {
-            if ours(pid, instance) {
-                // SAFETY: a plain kill(2) of a process checked to be the VM's.
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                }
-                tracing::warn!(pid, vm = %instance.display(), "a VM process an earlier run left was stopped");
-                reaped.killed += 1;
-            }
-            left.push(pid);
-        }
-        let until = std::time::Instant::now() + REAP_STALE;
-        loop {
-            left.retain(|pid| still_there(*pid, instance));
-            if left.is_empty() || std::time::Instant::now() >= until {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // Which process has the number is read before whose it is: it is that one that is
+        // killed, or none. Each is killed first, then waited for together.
+        let there: Vec<Proc> = pids.into_iter().filter_map(|pid| Proc::of(pid).filter(|_| still_there(pid, instance))).collect();
+        let its: Vec<Proc> = there.iter().copied().filter(|of| ours(of.pid(), instance)).collect();
+        let children = pids::below(&its);
+        its.iter().chain(&children).for_each(|of| of.kill());
+        let left = pids::wait([there.as_slice(), &children].concat(), within);
+        told_of(instance, its.len(), &left);
+        reaped.killed += its.len();
+        reaped.left += left.len();
         if left.is_empty() {
-            if let Err(err) = at::remove_tree_in(&dir, name.as_ref()) {
+            if let Err(err) = at::remove_tree_in(dir, name.as_ref()) {
                 tracing::warn!(vm = %instance.display(), name, error = %err, "a VM's pidfile could not be removed");
             }
-        } else {
-            reaped.left += left.len();
-            tracing::warn!(pids = ?left, vm = %instance.display(), "a VM process an earlier run left has not ended yet: its pidfile is kept, and no cloud-hypervisor is started beside it");
+        } else if !children.is_empty()
+            && let Err(err) = write_pids(dir, name, &left.iter().map(|of| of.pid()).collect::<Vec<_>>())
+        {
+            tracing::warn!(vm = %instance.display(), name, error = %err, "what a VM's processes started could not be kept");
         }
     }
-    Some(reaped)
+    reaped
 }
 
 #[cfg(unix)]
@@ -573,10 +592,19 @@ impl MicroVmDriver for LinuxDriver {
         let not_there = |program: &str| super::driver::NothingRan(format!("{program} is not installed"));
         let vmm = self.vmm.path().ok_or_else(|| not_there("cloud-hypervisor"))?;
         let fsd = self.virtiofsd.path().ok_or_else(|| not_there("virtiofsd"))?;
-        // One killed that did not end in time left its pidfile, a file server too:
-        // until it has, none is started beside it. Nothing ran: a state saved is kept.
-        if let Some(why) = last_run(&spec.instance).await {
-            return Err(super::driver::NothingRan(format!("{why}: none is started beside it")).into());
+        // One killed that did not end in time is kept named, a file server too: until it
+        // has, none is started beside it. Nothing ran: a state saved is kept. (Aside, and
+        // not given to another thread: what is kept is this boot's alone to write.)
+        match super::driver::aside(|| reap(&spec.instance, &spec.pids, LAST_RUN)) {
+            Some(Reaped { left: 0, .. }) => {}
+            Some(_) => return Err(super::driver::NothingRan("a process of the VM's last run was killed and has not ended yet, or whether one has cannot be told: none is started beside it".into()).into()),
+            None => return Err(super::driver::NothingRan("the VM's folder is not there".into()).into()),
+        }
+        // From here on it is kept out of the VMM's reach which its processes are, and
+        // what its own folder says of them is nobody's word.
+        let record = Record::begin(&spec.pids).map_err(|err| super::driver::NothingRan(format!("which processes are the VM's could not be kept: {err}")))?;
+        for name in [VMM_PID, FSD_PID] {
+            clear(&spec.instance.join(name));
         }
         let api = spec.instance.join("api.sock");
         let vsock = spec.instance.join("vsock.sock");
@@ -598,84 +626,107 @@ impl MicroVmDriver for LinuxDriver {
             return Err(super::driver::NothingRan(why).into());
         }
         let can_save = !folders || keeps_folders(version_now, fsd_now.known());
-        let up = |child: Child, daemons: Vec<Child>, restored: bool| {
-            Box::new(LinuxVm { child: Mutex::new(Some(child)), daemons: Mutex::new(daemons), api: api.clone(), vsock: vsock.clone(), state: spec.state.clone(), memory_mb: spec.memory_mb, restored, folders, can_save, instance: spec.instance.clone() })
-        };
-        if !spec.has_state() {
-            // What a save cut short left is no state: never restored from.
-            super::driver::discard_partial_state(&spec.state);
-        } else if !(kept && can_save) {
-            // Nor one saved with programs there no longer are.
-            tracing::info!(vm = %spec.id, "a VM's saved state does not hold what it knew of its shared folders: it boots cold");
-            super::driver::clear_state(&spec.state);
+        // Decided once: whatever becomes of the state's files, no other is restored.
+        let restores = kept && can_save;
+        if !restores {
+            let had_state = spec.has_state();
+            if had_state {
+                // Saved with programs there no longer are.
+                tracing::info!(vm = %spec.id, "a VM's saved state does not hold what it knew of its shared folders: it boots cold");
+            }
+            // The mark first, whether or not one is seen (it is not in a folder that lets
+            // nobody look): one left would have the state restored by a later wake, over a
+            // disk that has moved on.
+            super::driver::unmark(&spec.state).map_err(|err| super::driver::NothingRan(format!("the VM's saved state is of no use to it now, and could not be taken away ({err}): it is not booted")))?;
+            if had_state {
+                super::driver::clear_state(&spec.state);
+            } else {
+                // What a save cut short left is no state: never restored from.
+                super::driver::discard_partial_state(&spec.state);
+            }
         }
-        let (mut daemons, mut fs_args) = match start_daemons(&fsd, spec, can_save).await {
-            // No VMM ran: the state is as good as it was.
-            Err(err) if spec.has_state() => return Err(super::driver::NothingRan(format!("{err:#}")).into()),
-            started => started?,
-        };
-        if spec.has_state() {
-            // One that never ran leaves the state as good as it was, kept
-            // (`NothingRan`) for the next wake; one that would not end is not
-            // booted beside. Either is this boot's error.
-            match restore(sealed(&vmm, &self.kvm, spec)?, spec, &api, &vsock, self.restore_probe).await? {
-                Tried::Up(child) => return Ok(up(child, daemons, true)),
-                Tried::Ended(err) => {
-                    // The VMM that tried is gone (`restore` killed it); what
-                    // it left goes with it: its sockets, the state it could
-                    // not use, and the file servers it was connected to (a
-                    // virtiofsd serves one VMM), which start again fresh.
-                    tracing::warn!(vm = %spec.id, error = %format!("{err:#}"), "the VM's saved state did not restore, or its guest did not answer after it: it boots cold");
-                    if !stop_daemons(&spec.instance, std::mem::take(&mut daemons)).await {
-                        return Err(err.context("a file server of the VM's did not end when it was killed: none is started beside it"));
+        // Given up on the way, by an error or by whoever waited for it, a boot leaves no
+        // file server, nor what one started.
+        let mut servers = Servers { daemons: Vec::new(), record };
+        let up: anyhow::Result<(Child, bool)> = async {
+            let mut fs_args = match servers.start(&fsd, spec, can_save).await {
+                // No VMM ran: the state is as good as it was.
+                Err(err) if restores => return Err(super::driver::NothingRan(format!("{err:#}")).into()),
+                started => started?,
+            };
+            if restores {
+                // One that never ran leaves the state as good as it was, kept
+                // (`NothingRan`) for the next wake; one that would not end is not
+                // booted beside. Either is this boot's error.
+                match restore(sealed(&vmm, &self.kvm, spec)?, spec, &api, &vsock, self.restore_probe, &mut servers.record).await? {
+                    Tried::Up(child) => return Ok((child, true)),
+                    Tried::Ended(err) => {
+                        // The VMM that tried is gone (`restore` killed it); what
+                        // it left goes with it: its sockets, the state it could
+                        // not use, and the file servers it was connected to (a
+                        // virtiofsd serves one VMM), which start again fresh.
+                        tracing::warn!(vm = %spec.id, error = %format!("{err:#}"), "the VM's saved state did not restore, or its guest did not answer after it: it boots cold");
+                        if !servers.stop().await {
+                            return Err(err.context("a file server of the VM's did not end when it was killed: none is started beside it"));
+                        }
+                        // It could write the VM's folder, which is as untrusted now as
+                        // before any boot: looked at again before anything there is
+                        // used, a file server given `tmp` above all.
+                        super::driver::nothing_swapped(&spec.id, &spec.instance)?;
+                        for path in [&api, &vsock] {
+                            clear(path);
+                        }
+                        // Never booted cold with the state's mark there: it would be restored
+                        // yet, over a disk that has moved on.
+                        super::driver::unmark(&spec.state).map_err(|err| anyhow::Error::new(err).context("the VM's saved state did not restore, and could not be taken away: it is not booted"))?;
+                        super::driver::clear_state(&spec.state);
+                        fs_args = servers.start(&fsd, spec, can_save).await?;
                     }
-                    // It could write the VM's folder, which is as untrusted now as
-                    // before any boot: looked at again before anything there is
-                    // used, a file server given `tmp` above all.
-                    super::driver::nothing_swapped(&spec.id, &spec.instance)?;
-                    for path in [&api, &vsock] {
-                        clear(path);
-                    }
-                    super::driver::clear_state(&spec.state);
-                    (daemons, fs_args) = start_daemons(&fsd, spec, can_save).await?;
                 }
             }
-        }
-        let raw = if takes_image_type(version_now) { ",image_type=raw" } else { "" };
-        let mut cmd = sealed(&vmm, &self.kvm, spec)?;
-        cmd.arg("--api-socket").arg(format!("path={}", api.display()));
-        cmd.arg("--kernel").arg(&spec.kernel);
-        if let Some(initrd) = &spec.initrd {
-            cmd.arg("--initramfs").arg(initrd);
-        }
-        cmd.arg("--cmdline").arg(&spec.cmdline);
-        cmd.arg("--cpus").arg(format!("boot={}", spec.cpus));
-        cmd.arg("--memory").arg(format!("size={}M,shared=on", spec.memory_mb));
-        cmd.arg("--balloon").arg("size=0,free_page_reporting=on");
-        cmd.arg("--disk").arg(format!("path={},readonly=on{raw}", spec.rootfs.display())).arg(format!("path={}{raw}", spec.overlay.display()));
-        if !fs_args.is_empty() {
-            cmd.arg("--fs").args(&fs_args);
-        }
-        cmd.arg("--vsock").arg(format!("cid=3,socket={}", vsock.display()));
-        cmd.arg("--console").arg(format!("file={}", spec.console_log.display())).arg("--serial").arg("off");
-        let mut child = cmd.stdin(Stdio::null()).stdout(vmm_log(spec)?).stderr(vmm_log(spec)?).kill_on_drop(true).spawn()?;
-        write_pids(&spec.instance.join(VMM_PID), &child.id().into_iter().collect::<Vec<_>>());
-        let answers = async {
-            wait_for_vmm(&api, &mut child).await?;
-            // Up once its agent answers: the probe, nothing forked.
-            super::driver::await_guest(|| connect_once(vsock.clone()), super::helper::GUEST_START).await
+            let raw = if takes_image_type(version_now) { ",image_type=raw" } else { "" };
+            let mut cmd = sealed(&vmm, &self.kvm, spec)?;
+            cmd.arg("--api-socket").arg(format!("path={}", api.display()));
+            cmd.arg("--kernel").arg(&spec.kernel);
+            if let Some(initrd) = &spec.initrd {
+                cmd.arg("--initramfs").arg(initrd);
+            }
+            cmd.arg("--cmdline").arg(&spec.cmdline);
+            cmd.arg("--cpus").arg(format!("boot={}", spec.cpus));
+            cmd.arg("--memory").arg(format!("size={}M,shared=on", spec.memory_mb));
+            cmd.arg("--balloon").arg("size=0,free_page_reporting=on");
+            cmd.arg("--disk").arg(format!("path={},readonly=on{raw}", spec.rootfs.display())).arg(format!("path={}{raw}", spec.overlay.display()));
+            if !fs_args.is_empty() {
+                cmd.arg("--fs").args(&fs_args);
+            }
+            cmd.arg("--vsock").arg(format!("cid=3,socket={}", vsock.display()));
+            cmd.arg("--console").arg(format!("file={}", spec.console_log.display())).arg("--serial").arg("off");
+            let mut child = cmd.stdin(Stdio::null()).stdout(vmm_log(spec)?).stderr(vmm_log(spec)?).kill_on_drop(true).spawn()?;
+            let answers = async {
+                // One that is not kept is not left to run: nothing would find it.
+                servers.record.vmm(&child).context("which process the VM's VMM is could not be kept")?;
+                wait_for_vmm(&api, &mut child).await?;
+                // Up once its agent answers: the probe, nothing forked.
+                super::driver::await_guest(|| connect_once(vsock.clone()), super::helper::GUEST_START).await?;
+                super::driver::aside(|| servers.record.with_children()).context("which processes the VM's file servers are could not be kept")
+            }
+            .await;
+            if let Err(err) = answers {
+                // One that does not end is kept: the next boot looks for it.
+                crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
+                return Err(err);
+            }
+            Ok((child, false))
         }
         .await;
-        if let Err(err) = answers {
-            let ended = crate::tasks::kill_within(&mut child, crate::tasks::REAP).await;
-            stop_daemons(&spec.instance, daemons).await;
-            // Kept with one that did not end: the next boot looks for it.
-            if ended {
-                clear(&spec.instance.join(VMM_PID));
+        match up {
+            Ok((child, restored)) => Ok(Box::new(LinuxVm { child: Mutex::new(Some(child)), servers: tokio::sync::Mutex::new(servers), api, vsock, state: spec.state.clone(), memory_mb: spec.memory_mb, restored, folders, can_save })),
+            Err(err) => {
+                // One that does not end is kept: the next boot looks for it.
+                servers.stop().await;
+                Err(err)
             }
-            return Err(err);
         }
-        Ok(up(child, daemons, false))
     }
 }
 
@@ -834,62 +885,84 @@ fn held_to_modes(uid: u32, gid: u32) -> Vec<String> {
     args
 }
 
-/// One virtiofsd per shared folder, each up (its socket there) before the
-/// VMM starts; and the `--fs` arguments that name them. `saved`: what each knows
-/// is to go into the VM's saved state, with what tells each file from any other.
+/// A VM's file servers, and the record of all its processes. Dropped with some of them
+/// not stopped, as a boot given up part way is, it ends them with what they started.
 #[cfg(unix)]
-async fn start_daemons(fsd: &Path, spec: &BootSpec, saved: bool) -> anyhow::Result<(Vec<Child>, Vec<String>)> {
-    let mut daemons = Vec::new();
-    let mut fs_args = Vec::new();
-    for (n, share) in spec.shares.iter().enumerate() {
-        let sock = spec.instance.join(format!("fs{n}.sock"));
-        socket_fits(&sock)?;
-        // And its own pidfile, which it opens and waits on.
-        clear(&sock);
-        clear(&spec.instance.join(format!("fs{n}.sock.pid")));
-        // It goes through a link to the folder it is to share, and is held to
-        // nothing before it does: each was resolved as it was given, and `tmp` is
-        // in a folder the VMM writes.
-        if !std::fs::symlink_metadata(&share.path)?.is_dir() {
-            anyhow::bail!("{} is a link, or no folder: it is not shared into the VM", share.path.display());
-        }
-        let mut cmd = told_nothing(fsd);
-        // In its own namespaces, it sees the shared folder and nothing
-        // else of the machine.
-        cmd.arg(format!("--socket-path={}", sock.display())).arg(format!("--shared-dir={}", share.path.display())).arg("--cache=never").arg("--sandbox=namespace");
-        // Not of a share that is written: its files may be of modes, or of an owner,
-        // that this user reads by that capability alone.
-        if share.read_only {
-            cmd.arg("--readonly");
-            // SAFETY: both only read this process's ids.
-            cmd.args(held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() }));
-        }
-        if saved {
-            cmd.arg("--migration-verify-handles");
-        }
-        // Killed on drop: a boot that fails part way leaves none running.
-        let daemon = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
-        daemons.push(daemon);
-        write_pids(&spec.instance.join(FSD_PID), &daemons.iter().filter_map(Child::id).collect::<Vec<_>>());
-        wait_for(&sock).await?;
-        fs_args.push(format!("tag={},socket={}", share.tag, sock.display()));
-    }
-    Ok((daemons, fs_args))
+struct Servers {
+    /// Those the node started, each the one of its two that only waits ([`super::pids`]).
+    daemons: Vec<Child>,
+    record: Record,
 }
 
-/// Ends the file servers of the VM in `instance`, each to its exit, so new ones can
-/// take their sockets: whether every one was seen to. Their pidfile stays with one
-/// that was not, which the next boot looks for.
 #[cfg(unix)]
-async fn stop_daemons(instance: &Path, daemons: Vec<Child>) -> bool {
-    let mut ended = true;
-    for mut daemon in daemons {
-        ended &= crate::tasks::kill_within(&mut daemon, crate::tasks::REAP).await;
+impl Drop for Servers {
+    fn drop(&mut self) {
+        // Before the `Child`ren are, which kills each alone: what one started would not be
+        // found again once it has ended. Whether all end is for whoever boots the VM or
+        // removes it next, who finds them named. (Not `aside`: this may be a runtime's end.)
+        if !self.daemons.is_empty() {
+            self.record.kill_servers();
+        }
     }
-    if ended {
-        clear(&instance.join(FSD_PID));
+}
+
+#[cfg(unix)]
+impl Servers {
+    /// One virtiofsd per shared folder, each up (its socket there) before the
+    /// VMM starts: the `--fs` arguments that name them. `saved`: what each knows
+    /// is to go into the VM's saved state, with what tells each file from any other.
+    async fn start(&mut self, fsd: &Path, spec: &BootSpec, saved: bool) -> anyhow::Result<Vec<String>> {
+        let mut fs_args = Vec::new();
+        for (n, share) in spec.shares.iter().enumerate() {
+            let sock = spec.instance.join(format!("fs{n}.sock"));
+            socket_fits(&sock)?;
+            // And its own pidfile, which it opens and waits on.
+            clear(&sock);
+            clear(&spec.instance.join(format!("fs{n}.sock.pid")));
+            // It goes through a link to the folder it is to share, and is held to
+            // nothing before it does: each was resolved as it was given, and `tmp` is
+            // in a folder the VMM writes.
+            if !std::fs::symlink_metadata(&share.path)?.is_dir() {
+                anyhow::bail!("{} is a link, or no folder: it is not shared into the VM", share.path.display());
+            }
+            let mut cmd = told_nothing(fsd);
+            // In its own namespaces, it sees the shared folder and nothing
+            // else of the machine.
+            cmd.arg(format!("--socket-path={}", sock.display())).arg(format!("--shared-dir={}", share.path.display())).arg("--cache=never").arg("--sandbox=namespace");
+            // Not of a share that is written: its files may be of modes, or of an owner,
+            // that this user reads by that capability alone.
+            if share.read_only {
+                cmd.arg("--readonly");
+                // SAFETY: both only read this process's ids.
+                cmd.args(held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() }));
+            }
+            if saved {
+                cmd.arg("--migration-verify-handles");
+            }
+            let daemon = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+            let kept = self.record.server(&daemon);
+            self.daemons.push(daemon);
+            kept.context("which process a file server of the VM's is could not be kept")?;
+            wait_for(&sock).await?;
+            fs_args.push(format!("tag={},socket={}", share.tag, sock.display()));
+        }
+        Ok(fs_args)
     }
-    ended
+
+    /// Ends the file servers, each to its exit and what it started too, so new ones can take
+    /// their sockets: whether every one was seen to. One that was not stays in the record,
+    /// where the next boot looks for it. (So does the VMM, if it has not ended.)
+    async fn stop(&mut self) -> bool {
+        super::driver::aside(|| self.record.kill_servers());
+        for daemon in &mut self.daemons {
+            // It is reaped here; whether it has ended is asked below, of all of them.
+            crate::tasks::kill_within(daemon, crate::tasks::REAP).await;
+        }
+        let ended = self.record.servers_ended(crate::tasks::REAP).await;
+        self.record.settle();
+        self.daemons.clear();
+        ended
+    }
 }
 
 /// How a restore that ran a VMM went.
@@ -907,28 +980,33 @@ enum Tried {
 /// ran (`NothingRan`), or that was killed and did not end. The state names the files it
 /// opens, and the last VMM wrote it: `cmd` is held as at a cold boot.
 #[cfg(unix)]
-async fn restore(mut cmd: Command, spec: &BootSpec, api: &Path, vsock: &Path, probe: std::time::Duration) -> anyhow::Result<Tried> {
+async fn restore(mut cmd: Command, spec: &BootSpec, api: &Path, vsock: &Path, probe: std::time::Duration, record: &mut Record) -> anyhow::Result<Tried> {
     cmd.arg("--api-socket").arg(format!("path={}", api.display())).arg("--restore").arg(format!("source_url=file://{}", spec.state.display()));
     let not_started = |err: std::io::Error| anyhow::Error::new(super::driver::NothingRan(format!("cloud-hypervisor could not be started to restore the VM: {err}")));
     let (out, err) = (vmm_log(spec).map_err(not_started)?, vmm_log(spec).map_err(not_started)?);
     let mut tried = cmd.stdin(Stdio::null()).stdout(out).stderr(err).kill_on_drop(true).spawn().map_err(not_started)?;
-    write_pids(&spec.instance.join(VMM_PID), &tried.id().into_iter().collect::<Vec<_>>());
     let up = async {
+        record.vmm(&tried).context("which process the VM's VMM is could not be kept")?;
         wait_for_vmm(api, &mut tried).await?;
+        // Once the guest goes on, its disk moves on from the state: should the node end
+        // from here on, no later wake restores that again. What the VMM has of it stays.
+        super::driver::unmark(&spec.state).context("the state's mark could not be taken away before its guest goes on")?;
         api_call(api, "vm.resume", None).await?;
         let vsock = vsock.to_owned();
-        super::driver::await_guest(|| connect_once(vsock.clone()), probe).await.map_err(|err| err.context("the restored guest did not answer"))
+        super::driver::await_guest(|| connect_once(vsock.clone()), probe).await.map_err(|err| err.context("the restored guest did not answer"))?;
+        super::driver::aside(|| record.with_children()).context("which processes the VM's file servers are could not be kept")
     }
     .await;
     match up {
         Ok(()) => Ok(Tried::Up(tried)),
         Err(err) => {
-            // Its pidfile stays with one that does not end: the next boot looks for
+            // One that does not end stays in the record: the next boot looks for
             // it, and the node's next start reaps it.
-            if !crate::tasks::kill_within(&mut tried, crate::tasks::REAP).await {
+            let ended = crate::tasks::kill_within(&mut tried, crate::tasks::REAP).await;
+            record.settle();
+            if !ended {
                 return Err(err.context("cloud-hypervisor did not restore the VM, and did not end when it was killed"));
             }
-            clear(&spec.instance.join(VMM_PID));
             Ok(Tried::Ended(err))
         }
     }
@@ -1061,7 +1139,7 @@ fn said_done(head: &[u8]) -> Result<(), String> {
 #[cfg(unix)]
 struct LinuxVm {
     child: Mutex<Option<Child>>,
-    daemons: Mutex<Vec<Child>>,
+    servers: tokio::sync::Mutex<Servers>,
     api: PathBuf,
     vsock: PathBuf,
     state: PathBuf,
@@ -1070,13 +1148,12 @@ struct LinuxVm {
     /// It has shared folders.
     folders: bool,
     can_save: bool,
-    instance: PathBuf,
 }
 
 #[cfg(unix)]
 impl LinuxVm {
-    /// Ends the VMM and its file servers: whether the VMM was seen to. The pidfile
-    /// of what was not stays, and the next boot looks for it.
+    /// Ends the VMM and its file servers: whether the VMM was seen to. What was not
+    /// stays in the record, and the next boot looks for it.
     async fn end(&self) -> bool {
         let _ = api_call(&self.api, "vmm.shutdown", None).await;
         let child = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -1084,11 +1161,7 @@ impl LinuxVm {
             Some(mut child) => tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.is_ok() || crate::tasks::kill_within(&mut child, crate::tasks::REAP).await,
             None => true,
         };
-        let daemons = std::mem::take(&mut *self.daemons.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        stop_daemons(&self.instance, daemons).await;
-        if ended {
-            clear(&self.instance.join(VMM_PID));
-        }
+        self.servers.lock().await.stop().await;
         ended
     }
 }
@@ -1367,6 +1440,18 @@ pub(super) mod tests {
         }
     }
 
+    /// [`reap_stale`] of the VM in `instance`, left by a node from before [`Record`].
+    #[cfg(target_os = "linux")]
+    fn reap_older(instance: &Path) -> Option<Reaped> {
+        reap(instance, &instance.with_extension("pids"), REAP_STALE)
+    }
+
+    /// Has the pidfile at `path` in a VM's folder name `pids`.
+    #[cfg(target_os = "linux")]
+    fn name_in(path: &Path, pids: &[u32]) {
+        write_pids(&held(path.parent().unwrap()).unwrap().unwrap(), path.file_name().unwrap().to_str().unwrap(), pids).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_vm_process_an_earlier_run_left_is_stopped_and_no_other() {
@@ -1386,7 +1471,7 @@ pub(super) mod tests {
         }
         let proc = |pid: u32| [format!("/proc/{pid}/cmdline"), format!("/proc/{pid}/stat")].map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")));
         let before = (proc(left.id()), proc(other.id()));
-        assert_eq!(reap_stale(&dir), Some(Reaped { killed: 1, left: 0 }), "left and other, as they were: {before:?}");
+        assert_eq!(reap_older(&dir), Some(Reaped { killed: 1, left: 0 }), "left and other, as they were: {before:?}");
         assert!(left.wait().unwrap().code().is_none(), "killed");
         assert!(other.try_wait().unwrap().is_none(), "a process that is not the VM's is left alone");
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
@@ -1461,9 +1546,9 @@ pub(super) mod tests {
         let left = told.recv_timeout(std::time::Duration::from_secs(10));
         let ran_on = last.try_wait().unwrap().is_none();
         for name in [VMM_PID, FSD_PID] {
-            write_pids(&dir.join(name), &[last.id()]);
+            name_in(&dir.join(name), &[last.id()]);
         }
-        let stopped = reap_stale(&dir);
+        let stopped = reap_older(&dir);
         let ended = !still_there(last.id(), &dir);
         let _ = last.kill();
         last.wait().unwrap();
@@ -1488,15 +1573,15 @@ pub(super) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut last = one_that_is_ending(&python, &dir);
         for name in [VMM_PID, FSD_PID] {
-            write_pids(&dir.join(name), &[last.id()]);
+            name_in(&dir.join(name), &[last.id()]);
         }
-        assert_eq!(reap_stale(&dir), Some(Reaped { killed: 0, left: 2 }), "one not known to be the VM's is not killed, and each pidfile names it");
+        assert_eq!(reap_older(&dir), Some(Reaped { killed: 0, left: 2 }), "one not known to be the VM's is not killed, and each pidfile names it");
         for name in [VMM_PID, FSD_PID] {
             assert_eq!(pids_in(&dir, name), [last.id()], "{name}");
         }
         last.kill().unwrap();
         last.wait().unwrap();
-        assert_eq!(reap_stale(&dir), Some(Reaped::default()));
+        assert_eq!(reap_older(&dir), Some(Reaped::default()));
         assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1532,6 +1617,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_pidfile_that_cannot_be_read_now_is_kept_and_counts_as_one_left() {
         let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        let as_it_boots = || reap(&dir, &dir.with_extension("pids"), LAST_RUN);
         std::fs::create_dir_all(&dir).unwrap();
         for name in [VMM_PID, FSD_PID] {
             let mut runs = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -1539,25 +1625,24 @@ pub(super) mod tests {
             while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            write_pids(&dir.join(name), &[runs.id()]);
+            name_in(&dir.join(name), &[runs.id()]);
             let Some(held) = unreadable(&dir.join(name)) else {
                 let _ = (runs.kill(), runs.wait());
                 break;
             };
-            let refused = (reap_stale(&dir), last_run(&dir).await);
+            let refused = (reap_older(&dir), as_it_boots());
             let ran_on = runs.try_wait().unwrap().is_none();
             drop(held);
-            let stopped = (pids_in(&dir, name), reap_stale(&dir), last_run(&dir).await);
+            let stopped = (pids_in(&dir, name), reap_older(&dir), as_it_boots());
             let _ = runs.kill();
             let ended = runs.wait().unwrap();
-            assert_eq!(refused.0, Some(Reaped { killed: 0, left: 1 }), "{name}");
-            assert!(refused.1.is_some_and(|why| why.contains("could not be told") && why.contains(name)), "{name}");
+            assert_eq!(refused, (Some(Reaped { killed: 0, left: 1 }), Some(Reaped { killed: 0, left: 1 })), "{name}");
             assert!(ran_on);
-            assert_eq!(stopped, (vec![runs.id()], Some(Reaped { killed: 1, left: 0 }), None), "{name}");
+            assert_eq!(stopped, (vec![runs.id()], Some(Reaped { killed: 1, left: 0 }), Some(Reaped::default())), "{name}");
             assert!(ended.code().is_none() && !dir.join(name).exists(), "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(reap_stale(&dir), None, "no such folder, which says nothing of what runs");
+        assert_eq!(reap_older(&dir), None, "no such folder, which says nothing of what runs");
     }
 
     /// The modes of what is in its folder are the VMM's to change, and the folder's own:
@@ -1575,19 +1660,19 @@ pub(super) mod tests {
             while !ours(runs.id(), &dir) && ready.elapsed() < std::time::Duration::from_secs(10) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            write_pids(&dir.join(VMM_PID), &[runs.id()]);
+            name_in(&dir.join(VMM_PID), &[runs.id()]);
             let closed = || {
                 for (path, mode) in [(&dir, 0o700), (&dir.join(VMM_PID), file), (&dir, folder)] {
                     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
                 }
             };
             closed();
-            let refused = last_run(&dir).await;
+            let named = pids_in(&dir, VMM_PID);
             closed();
-            let reaped = reap_stale(&dir);
+            let reaped = reap_older(&dir);
             let _ = runs.kill();
             let _ = runs.wait();
-            assert!(refused.is_some_and(|why| why.contains(&format!("process {}", runs.id()))), "{how}: it is seen to run");
+            assert_eq!(named, [runs.id()], "{how}: it is seen to run");
             assert_eq!(reaped, Some(Reaped { killed: 1, left: 0 }), "{how}");
             std::fs::remove_dir(&dir).unwrap_or_else(|err| panic!("{how}: its pidfile is gone: {err}"));
         }
@@ -1613,7 +1698,7 @@ pub(super) mod tests {
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
             assert_eq!(pids_in(&dir, VMM_PID), [0; 0], "folder: {folder}");
             assert_eq!(std::fs::symlink_metadata(&at).unwrap().permissions().mode() & 0o777, 0, "folder: {folder}");
-            assert_eq!(reap_stale(&dir), Some(Reaped::default()), "folder: {folder}");
+            assert_eq!(reap_older(&dir), Some(Reaped::default()), "folder: {folder}");
             assert!(std::fs::symlink_metadata(&at).is_err(), "folder: {folder}: it is gone");
         }
         std::fs::remove_dir(&dir).unwrap();
@@ -1640,7 +1725,7 @@ pub(super) mod tests {
         let reaped = || {
             let (tell, told) = std::sync::mpsc::channel();
             let instance = instance.clone();
-            std::thread::spawn(move || tell.send(reap_stale(&instance)));
+            std::thread::spawn(move || tell.send(reap_older(&instance)));
             told.recv_timeout(std::time::Duration::from_secs(10)).expect("the pidfile was waited on")
         };
         let pipe = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
@@ -1670,12 +1755,12 @@ pub(super) mod tests {
         std::fs::remove_file(&at).unwrap();
         // Written over a folder, too.
         std::fs::create_dir_all(at.join("in")).unwrap();
-        write_pids(&at, &[7]);
+        name_in(&at, &[7]);
         assert_eq!(pids_in(&instance, VMM_PID), [7]);
         std::fs::remove_file(&at).unwrap();
         // Written over a link: a file of its own, and what it led to as it was.
         std::os::unix::fs::symlink(&outside, &at).unwrap();
-        write_pids(&at, &[left.id()]);
+        name_in(&at, &[left.id()]);
         assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
         std::fs::write(&outside, "kept").unwrap();
         assert_eq!(pids_in(&instance, VMM_PID), [left.id()]);
@@ -1858,7 +1943,8 @@ def serve_api():
                 length = int(l.split(':', 1)[1])
         while len(body) < length:
             body += c.recv(4096)
-        log(action)
+        marked = action == 'vm.resume' and os.path.lexists(os.path.join(inst, 'state', 'saved'))
+        log(action + (' of a state still marked' if marked else ''))
         status = '204 No Content'
         if action == 'vm.resume' and restoring and mode() == 'resume-fails':
             status = '500 Internal Server Error'
@@ -1945,6 +2031,7 @@ exec sleep 3600
             id: "vm-fake".into(),
             instance: instance.clone(),
             guest_socket: instance.join("guest.sock"),
+            pids: dir.join("meta/vm-fake.pids"),
             kernel: dir.join("vmlinux"),
             kernel_format: None,
             initrd: None,
@@ -1959,6 +2046,11 @@ exec sleep 3600
             network: None,
         };
         Some((dir, driver, spec))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn servers_of(spec: &BootSpec) -> Servers {
+        Servers { daemons: Vec::new(), record: Record::begin(&spec.pids).unwrap() }
     }
 
     #[cfg(target_os = "linux")]
@@ -2322,7 +2414,7 @@ exec sleep 3600
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let at = |name: &str| dir.join(name).display().to_string();
-        let mut refused: Vec<String> = ["read secret", "write secret", "read i/led", "write i/led", "link secret", "list meta", "read meta/vm-fake.json", "write meta/vm-fake.json", "write meta/vm-new.json", "write other/overlay.img", "read share/mine", "write share/new", "write rootfs.img", "write vmlinux", "write ch", "run i/program", "truncate secret", "truncate rootfs.img", "symlink i/linked", "mkdir i/new", "fifo i/pipe", "move i/tmp", "move i/state"]
+        let mut refused: Vec<String> = ["read secret", "write secret", "read i/led", "write i/led", "link secret", "list meta", "read meta/vm-fake.json", "write meta/vm-fake.json", "write meta/vm-new.json", "read meta/vm-fake.pids", "write meta/vm-fake.pids", "write other/overlay.img", "read share/mine", "write share/new", "write rootfs.img", "write vmlinux", "write ch", "run i/program", "truncate secret", "truncate rootfs.img", "symlink i/linked", "mkdir i/new", "fifo i/pipe", "move i/tmp", "move i/state"]
             .iter()
             .map(|tried| tried.split_once(' ').map(|(how, what)| format!("{how} {}", at(what))).unwrap())
             .collect();
@@ -2370,7 +2462,7 @@ exec sleep 3600
         assert_eq!(fsd_starts(&spec), before + 1, "the restore's, and none after it");
         assert_eq!(calls(&spec).last().map(String::as_str), Some("restore"), "nor a VMM");
         // Nor is one ever started on a link, whoever asks.
-        let err = start_daemons(&dir.join("fsd"), &spec, false).await.expect_err("a link is not shared");
+        let err = servers_of(&spec).start(&dir.join("fsd"), &spec, false).await.expect_err("a link is not shared");
         assert!(err.to_string().contains("is a link, or no folder"), "{err:#}");
         assert_eq!(fsd_starts(&spec), before + 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2388,11 +2480,13 @@ exec sleep 3600
             std::fs::create_dir_all(spec.instance.join(name).join("in")).unwrap();
         }
         let running = driver.boot(&spec).await.unwrap();
-        for name in [VMM_PID, FSD_PID] {
-            assert_eq!(pids_in(&spec.instance, name).len(), 1, "{name}");
+        for name in [VMM_PID, FSD_PID, "fs0.sock.pid"] {
+            assert!(!spec.instance.join(name).exists(), "{name}");
         }
-        assert!(!spec.instance.join("fs0.sock.pid").exists());
+        let named = || Record::read(&spec.pids).unwrap().unwrap().named();
+        assert_eq!((named().0.len(), named().1.len()), (1, 1));
         running.stop().await.unwrap();
+        assert_eq!(named(), (vec![], vec![]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2463,14 +2557,14 @@ exec sleep 3600
         assert!(saved.is_err());
         assert!(!calls(&spec).iter().any(|call| call == "vm.snapshot"), "{:?}", calls(&spec));
         assert!(state_files(&spec).is_empty(), "{} left", state_files(&spec).len());
-        assert!(!spec.instance.join(VMM_PID).exists(), "it ended");
+        assert_eq!(Record::read(&spec.pids).unwrap().unwrap().named(), (vec![], vec![]), "it ended");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A VMM, or a file server, that was killed and has not ended is booted beside by
-    /// no later wake either: not while it runs, its first thread ended or not, nor while
-    /// a thread of it is still in the kernel, when its command line is gone already. The
-    /// saved state is kept for the wake after it has ended.
+    /// What the last run left of a VM's VMM or file server runs beside no later boot,
+    /// its first thread ended or not: it is stopped, and the saved state restored. One
+    /// that does not end (a thread of it is still in the kernel, its command line gone
+    /// already) is not booted beside, and the state is kept for the wake after it has.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_vm_is_not_booted_beside_its_last_vmm() {
@@ -2480,7 +2574,6 @@ exec sleep 3600
         };
         sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
         let before = state_files(&spec);
-        std::fs::write(spec.instance.join("fake-calls"), "").unwrap();
         let runs = "import threading, time; time.sleep(60)".to_owned();
         let ends = first_thread_ends();
         let started = |code: &str, named: bool| {
@@ -2498,6 +2591,9 @@ exec sleep 3600
             ("a file server running", FSD_PID, &runs, true),
             ("a file server ending", FSD_PID, &ends, false),
         ] {
+            // As a node from before the record left it.
+            std::fs::remove_file(&spec.pids).unwrap();
+            std::fs::write(spec.instance.join("fake-calls"), "").unwrap();
             let pidfile = spec.instance.join(name);
             let mut last = started(code, named);
             let ready = std::time::Instant::now();
@@ -2505,8 +2601,16 @@ exec sleep 3600
                 assert!(ready.elapsed() < std::time::Duration::from_secs(10), "{what}");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            write_pids(&pidfile, &[last.id()]);
-            let err = driver.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted beside it"));
+            name_in(&pidfile, &[last.id()]);
+            let booted = driver.boot(&spec).await;
+            if named {
+                let running = booted.unwrap_or_else(|err| panic!("{what}: {err:#}"));
+                assert!(running.restored() && !still_there(last.id(), &spec.instance), "{what}");
+                last.wait().unwrap();
+                sleep_saved(running, &spec).await;
+                continue;
+            }
+            let err = booted.err().unwrap_or_else(|| panic!("{what}: booted beside it"));
             assert!(err.is::<super::super::driver::NothingRan>(), "{what}: {err:#}");
             assert!(calls(&spec).is_empty(), "{what}: {:?}", calls(&spec));
             assert_eq!(pids_in(&spec.instance, name), [last.id()], "{what}: still named for the next");
@@ -2520,39 +2624,17 @@ exec sleep 3600
             }
             assert!(Path::new(&format!("/proc/{}", last.id())).exists(), "{what}: not waited for");
             let _ = last.wait();
+            sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
         }
-        // One that is only just ending is waited for.
-        let mut last = started(&runs, true);
-        let ready = std::time::Instant::now();
-        while !ours(last.id(), &spec.instance) {
-            assert!(ready.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        write_pids(&spec.instance.join(FSD_PID), &[last.id()]);
-        let ends_soon = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            last.kill().unwrap();
-            last.wait().unwrap();
-        });
-        let running = driver.boot(&spec).await.unwrap();
-        ends_soon.join().unwrap();
-        assert!(running.restored());
-        running.stop().await.unwrap();
-        assert!([VMM_PID, FSD_PID].iter().all(|name| !spec.instance.join(name).exists()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A VM's end forgets its file servers only once each of them has ended. The one
-    /// here is killed, and is not over for the node while another process traces it.
+    /// A process that is killed and does not end while its tracer, the second, is there:
+    /// it is held on its way out, as one in the kernel is. `None` where no process may
+    /// trace another.
     #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn a_file_server_that_does_not_end_is_still_named_once_its_vm_has() {
-        let Some(python) = python() else {
-            eprintln!("SKIPPED: python3 is not here");
-            return;
-        };
-        let dir = std::env::temp_dir().join(format!("pill-end-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+    pub(in crate::vm) async fn one_that_will_not_end() -> Option<(Child, Child)> {
+        let python = python()?;
         let run = |code: &str, arg: String| Command::new(&python).arg("-c").arg(code).arg(arg).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let said = |child: &mut Child| {
             let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -2561,25 +2643,254 @@ exec sleep 3600
         // Lets any process trace it (`PR_SET_PTRACER`), where only a parent may.
         let mut held = run("import ctypes, time; ctypes.CDLL(None).prctl(0x59616d61, ctypes.c_ulong(-1), 0, 0, 0); print('up', flush=True); time.sleep(60)", String::new());
         assert_eq!(said(&mut held).await, "up");
-        // `PTRACE_SEIZE`.
-        let traces = "import ctypes, sys, time; l = ctypes.CDLL(None); l.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]; print(l.ptrace(0x4206, int(sys.argv[1]), None, None), flush=True); time.sleep(60)";
+        // `PTRACE_SEIZE` with `PTRACE_O_TRACEEXIT`.
+        let traces = "import ctypes, sys, time; l = ctypes.CDLL(None); l.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]; print(l.ptrace(0x4206, int(sys.argv[1]), None, 0x40), flush=True); time.sleep(60)";
         let mut tracer = run(traces, held.id().unwrap().to_string());
         if said(&mut tracer).await != "0" {
             eprintln!("SKIPPED: no process may trace another here");
-            return;
+            return None;
         }
+        Some((held, tracer))
+    }
+
+    /// A VM's end forgets its file servers only once each of them has ended, and none is
+    /// started beside one that has not.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_server_that_does_not_end_is_still_named_once_its_vm_has() {
+        let (Some((dir, driver, spec)), Some((held, mut tracer))) = (fake_world(), one_that_will_not_end().await) else { return };
         let vm = |daemons: Vec<Child>| {
-            write_pids(&dir.join(VMM_PID), &[1]);
-            write_pids(&dir.join(FSD_PID), &daemons.iter().filter_map(Child::id).collect::<Vec<_>>());
+            let mut servers = servers_of(&spec);
             let ended = Command::new("true").spawn().unwrap();
-            LinuxVm { child: Mutex::new(Some(ended)), daemons: Mutex::new(daemons), api: dir.join("api.sock"), vsock: dir.join("vsock.sock"), state: dir.join("state"), memory_mb: 512, restored: false, folders: true, can_save: false, instance: dir.clone() }
+            servers.record.vmm(&ended).unwrap();
+            daemons.iter().for_each(|daemon| servers.record.server(daemon).unwrap());
+            servers.daemons = daemons;
+            let at = |name: &str| spec.instance.join(name);
+            LinuxVm { child: Mutex::new(Some(ended)), servers: tokio::sync::Mutex::new(servers), api: at("api.sock"), vsock: at("vsock.sock"), state: at("state"), memory_mb: 512, restored: false, folders: true, can_save: false }
         };
+        let named = || Record::read(&spec.pids).unwrap().unwrap().named();
         let other = || Command::new("sleep").arg("60").kill_on_drop(true).spawn().unwrap();
+        let of_held = Proc::of(held.id().unwrap()).unwrap();
         assert!(vm(vec![held, other()]).end().await, "the VMM ended");
-        assert!(dir.join(FSD_PID).exists() && !dir.join(VMM_PID).exists());
+        assert_eq!(named(), (vec![], vec![of_held]));
+        assert_eq!(reap(&spec.instance, &spec.pids, REAP_STALE), Some(Reaped { killed: 1, left: 1 }), "nor by the node's next start");
+        assert_eq!(named(), (vec![], vec![of_held]));
+        let err = driver.boot(&spec).await.err().expect("not beside it");
+        assert!(err.is::<super::super::driver::NothingRan>() && fsd_starts(&spec) == 0 && calls(&spec).is_empty(), "{err:#}");
+        // Let go of, it ends.
+        tracer.kill().await.unwrap();
+        driver.boot(&spec).await.unwrap().stop().await.unwrap();
         assert!(vm(vec![other(), other()]).end().await);
-        assert!(!dir.join(FSD_PID).exists() && !dir.join(VMM_PID).exists());
-        let _ = tracer.kill().await;
+        assert_eq!(named(), (vec![], vec![]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a VMM does to its own folder and to its command line hides it from no next
+    /// start of the node: neither pidfiles it puts there nor none. And what it puts there
+    /// names no other process to be killed, nor one to be waited for.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vmm_that_hides_is_found_by_the_nodes_next_start() {
+        let Some((dir, driver, spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        let ch = std::fs::read_to_string(dir.join("ch")).unwrap();
+        // Its arguments written over, as a program that names itself does.
+        let hides = "said = open('/proc/self/stat').read().rsplit(') ', 1)[1].split()\nimport ctypes\nctypes.memset(int(said[45]), 0, int(said[46]) - int(said[45]))\nserve_api()\n";
+        script(&dir.join("ch"), &(ch.trim_end().strip_suffix("serve_api()").unwrap().to_owned() + hides));
+        let running = driver.boot(&spec).await.unwrap();
+        let (vmm, servers) = Record::read(&spec.pids).unwrap().unwrap().named();
+        assert!(vmm[0].is_there() && !ours(vmm[0].pid(), &spec.instance), "the premise: nothing says whose it is");
+        // One that is another VM's by all it says, and one that is ending and says nothing.
+        let mut other = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(spec.instance.join("api.sock")).spawn().unwrap();
+        let mut ending = one_that_is_ending(&python().unwrap(), &spec.instance);
+        name_in(&spec.instance.join(VMM_PID), &[other.id(), ending.id()]);
+        assert_eq!(reap(&spec.instance, &spec.pids, REAP_STALE), Some(Reaped { killed: 2, left: 0 }));
+        let untouched = other.try_wait().unwrap().is_none() && ending.try_wait().unwrap().is_none();
+        for one in [&mut other, &mut ending] {
+            let _ = one.kill();
+            let _ = one.wait();
+        }
+        assert!(untouched && !vmm[0].is_there() && !servers[0].is_there());
+        running.stop().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// virtiofsd in namespaces of its own is two processes, of which the node starts the
+    /// one that only waits: the other, which serves the folder, ends with the VM too, and
+    /// is found by the node's next start, whatever has become of the first by then.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_child_that_serves_a_folder_ends_with_its_vm() {
+        let Some((dir, driver, spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        let fsd = std::fs::read_to_string(dir.join("fsd")).unwrap();
+        script(&dir.join("fsd"), &fsd.replace("exec sleep 3600", "sleep 3600 &\nwait"));
+        for (parent_ended, by_the_next_start) in [(false, false), (true, false), (false, true), (true, true)] {
+            let how = format!("its parent ended: {parent_ended}, by the next start: {by_the_next_start}");
+            let running = driver.boot(&spec).await.unwrap();
+            let (vmm, servers) = Record::read(&spec.pids).unwrap().unwrap().named();
+            assert_eq!((vmm.len(), servers.len()), (1, 2), "{how}: both are kept");
+            if parent_ended {
+                servers[0].kill();
+                assert_eq!(pids::wait(vec![servers[0]], REAP_STALE), [], "{how}");
+                assert!(servers[1].is_there(), "{how}: the premise");
+            }
+            if by_the_next_start {
+                assert_eq!(reap(&spec.instance, &spec.pids, REAP_STALE), Some(Reaped { killed: 3 - usize::from(parent_ended), left: 0 }), "{how}");
+            } else {
+                running.stop().await.unwrap();
+            }
+            assert!(!servers.iter().chain(&vmm).any(|of| of.is_there()), "{how}");
+            assert_eq!(Record::read(&spec.pids).unwrap().unwrap().named(), (vec![], vec![]), "{how}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A boot that fails part way, or that nobody waits for any more, leaves no file server
+    /// nor what one started: that is on disk by then, should it not end at once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_boot_that_comes_to_nothing_leaves_no_file_server() {
+        let Some((dir, driver, mut spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        let driver = driver.with_restore_probe(std::time::Duration::from_secs(60));
+        // Each makes the one that serves, and says which that is. One may take the VMM away,
+        // and the second may never serve.
+        let serves = r#"sleep 3600 &
+echo $! >> "$at/fsd-children"
+[ -e "$at/fsd-takes-ch" ] && mv "$at/../ch" "$at/../ch-away"
+[ -e "$at/fsd-hangs" ] && [ "${sock%fs1.sock}" != "$sock" ] && wait
+: > "$sock"
+wait
+"#;
+        let fsd = std::fs::read_to_string(dir.join("fsd")).unwrap();
+        script(&dir.join("fsd"), &fsd.replace(": > \"$sock\"\nexec sleep 3600\n", serves));
+        let at = |name: &str| spec.instance.join(name);
+        let (made, takes, hangs, mode) = (at("fsd-children"), at("fsd-takes-ch"), at("fsd-hangs"), at("fake-mode"));
+        let children = || -> Vec<u32> { std::fs::read_to_string(&made).unwrap_or_default().lines().map(|pid| pid.parse().unwrap()).collect() };
+        let runs = |pid: &u32| Proc::of(*pid).is_some_and(Proc::is_there);
+        let one = spec.shares.clone();
+        let two = |path: &str| [one.clone(), vec![super::super::driver::Share { tag: "work1".into(), path: dir.join(path), read_only: false }]].concat();
+
+        // The second share is not there; the VMM is not, with a state to restore and with none.
+        for (what, shares, saved, takes_ch, servers) in [("share", two("no-such"), false, false, 1), ("restore", one.clone(), true, true, 1), ("cold boot", two("share"), false, true, 2)] {
+            spec.shares = one.clone();
+            let running = driver.boot(&spec).await.unwrap_or_else(|err| panic!("{what}: {err:#}"));
+            if saved { sleep_saved(running, &spec).await } else { running.stop().await.unwrap() }
+            spec.shares = shares;
+            std::fs::remove_file(&made).unwrap();
+            if takes_ch {
+                std::fs::write(&takes, "").unwrap();
+            }
+            assert!(driver.boot(&spec).await.is_err(), "{what}");
+            assert_eq!(children().len(), servers, "{what}: the premise");
+            assert!(!children().iter().any(runs), "{what}: {:?}", children());
+            assert_eq!(Record::read(&spec.pids).unwrap().unwrap().named(), (vec![], vec![]), "{what}");
+            if takes_ch {
+                std::fs::remove_file(&takes).unwrap();
+                std::fs::rename(dir.join("ch-away"), dir.join("ch")).unwrap();
+            }
+        }
+
+        // Given up as a file server is waited for, and as a restored guest is.
+        for (what, servers) in [("start", 2), ("restore", 1)] {
+            spec.shares = one.clone();
+            sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+            std::fs::remove_file(&made).unwrap();
+            std::fs::write(at("fake-calls"), "").unwrap();
+            if what == "start" {
+                spec.shares = two("share");
+                std::fs::write(&hangs, "").unwrap();
+            } else {
+                std::fs::write(&mode, "wedged").unwrap();
+            }
+            let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let came_to_it = async {
+                while children().len() < servers || (what == "restore" && !calls(&spec).iter().any(|call| call == "vm.resume")) {
+                    assert!(std::time::Instant::now() < by, "{what}: it never came to that");
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::select! {
+                booted = driver.boot(&spec) => panic!("{what}: it ended: {:?}", booted.err()),
+                () = came_to_it => {}
+            }
+            let named = Record::read(&spec.pids).unwrap().unwrap().named().1;
+            assert!(children().iter().all(|child| named.iter().any(|of| of.pid() == *child)), "{what}: {:?} of {named:?}", children());
+            assert_eq!(pids::wait(named, REAP_STALE), [], "{what}");
+            for left in [&hangs, &mode] {
+                let _ = std::fs::remove_file(left);
+            }
+        }
+        // And the next boot is as any other.
+        spec.shares = one.clone();
+        driver.boot(&spec).await.unwrap().stop().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A state that is not to be restored, or did not restore, and whose mark will not go
+    /// is neither restored nor left behind by a cold boot, for a later wake to restore over
+    /// a disk that has moved on: the VM does not boot. One only shut is opened, and goes.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_whose_old_state_cannot_be_taken_away_does_not_boot() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((dir, driver, spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        let mark = spec.state.join(super::super::driver::SAVED);
+        let stuck = || {
+            std::fs::remove_file(&mark).unwrap();
+            std::fs::create_dir_all(mark.join("in")).unwrap();
+            std::fs::write(spec.instance.join("fake-calls"), "").unwrap();
+        };
+        // Saved with nothing of what its file servers knew.
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        std::fs::remove_file(spec.state.join(FOLDERS)).unwrap();
+        stuck();
+        let started = fsd_starts(&spec);
+        let err = driver.boot(&spec).await.err().expect("not booted");
+        assert!(err.is::<super::super::driver::NothingRan>() && err.to_string().contains("could not be taken away"), "{err:#}");
+        assert!(calls(&spec).is_empty() && fsd_starts(&spec) == started, "nothing ran");
+        // Nor one in a folder that lets nobody look (but root), where no mark is seen.
+        std::fs::set_permissions(&spec.state, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = driver.boot(&spec).await.err().expect("not booted");
+        assert!(err.is::<super::super::driver::NothingRan>() && err.to_string().contains("could not be taken away"), "{err:#}");
+        assert!(calls(&spec).is_empty() && fsd_starts(&spec) == started, "nothing ran");
+        // Saved whole, and its guest not let go on.
+        std::fs::remove_dir(mark.join("in")).unwrap();
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        stuck();
+        let err = driver.boot(&spec).await.err().expect("not booted");
+        assert!(!err.is::<super::super::driver::NothingRan>() && format!("{err:#}").contains("could not be taken away"), "{err:#}");
+        assert_eq!(calls(&spec), ["restore"], "neither resumed nor booted cold");
+        // Saved whole, and not restored.
+        std::fs::remove_dir(mark.join("in")).unwrap();
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        stuck();
+        std::fs::write(spec.instance.join("fake-mode"), "restore-exits").unwrap();
+        let err = driver.boot(&spec).await.err().expect("not booted");
+        assert!(!err.is::<super::super::driver::NothingRan>() && format!("{err:#}").contains("could not be taken away"), "{err:#}");
+        assert_eq!(calls(&spec), ["restore"], "and no cold boot");
+        std::fs::remove_file(spec.instance.join("fake-mode")).unwrap();
+        std::fs::remove_dir(mark.join("in")).unwrap();
+        // Shut by its VMM (which root passes over).
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        std::fs::remove_file(spec.state.join(FOLDERS)).unwrap();
+        for mode in [0o500, 0o000] {
+            std::fs::write(&mark, "").unwrap();
+            std::fs::set_permissions(&spec.state, std::fs::Permissions::from_mode(mode)).unwrap();
+            let running = driver.boot(&spec).await.unwrap_or_else(|err| panic!("{mode:o}: {err:#}"));
+            assert!(!running.restored() && std::fs::read_dir(&spec.state).unwrap().count() == 0, "{mode:o}");
+            running.stop().await.unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

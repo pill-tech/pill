@@ -33,7 +33,11 @@
 // worse; its end is told once. A finding whose check could not run is kept as it was: not seen is not recovered.
 // A check skipped on three runs in a row is itself a P2, `<check>:skipped`, over once the check runs, whatever it finds. Not
 // so a skip marked `expected`: another check tells of its cause, or what it needs was not asked for.
-// --deadline-ms bounds the whole run, under the 30 s a gate has by default.
+// --deadline-ms bounds the whole run, under the 30 s a gate has by default. --timeout-ms is the most one try waits.
+//
+// Each host's checks run one behind another on a connection they share, the hosts side by side: a burst of handshakes from
+// one machine can itself time out, which is no outage. A slow host's checks stop taking turns while there is still time for
+// two whole tries.
 //
 // The probe id is a well-formed hub id nobody has, and is only ever asked for by HEAD: the relay counts no pairing visit for
 // a HEAD, and no route asked for it wakes a Durable Object. The probe token makes a well-formed download link of it.
@@ -56,6 +60,8 @@ export const ORIGINS = {
 };
 const WORKER = "pill-link";
 const RETRY_AFTER_MS = 500;
+/** How long `fetch` is given to take an answered connection back: asked again at once, it opens another. */
+const SETTLE_MS = 5;
 const BODY_MOST = 4 * 1024 * 1024;
 const HSTS_LEAST = 31_536_000;
 const DAY_MS = 86_400_000;
@@ -122,6 +128,8 @@ class Check {
   }
 }
 
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
 const why = (e) => {
   if (e?.name === "TimeoutError" || e?.name === "AbortError") return "timed out";
   const cause = e?.cause ?? e;
@@ -151,14 +159,31 @@ async function ask(ctx, url, init = {}) {
       ctx.tries.push({ host, error: null });
       const text = init.method === "HEAD" ? "" : await readBody(res);
       answer = { status: res.status, headers: res.headers, text, ms: Math.round(performance.now() - started) };
+      await pause(SETTLE_MS);
       if (res.status < 500) return answer;
     } catch (e) {
       answer = { error: why(e), ms: Math.round(performance.now() - started) };
       ctx.tries.push({ host, error: answer.error });
     }
     if (last || ctx.deadline.aborted) return answer;
-    await new Promise((done) => setTimeout(done, RETRY_AFTER_MS));
+    await pause(RETRY_AFTER_MS);
   }
+}
+
+/**
+ * Runs one host's checks one behind another, so that they share a connection. Once the time left is only what one check may
+ * take with both its tries, every check left is started, the one before it answered or not: none is called down for having
+ * waited its turn.
+ */
+async function oneByOne(ctx, checks) {
+  const longest = 2 * ctx.timeoutMs + RETRY_AFTER_MS;
+  const over = new Promise((done) => setTimeout(done, Math.max(0, ctx.endsAt - performance.now() - longest)).unref());
+  const started = [];
+  for (const check of checks) {
+    started.push(check());
+    await Promise.race([started.at(-1), over]);
+  }
+  return Promise.all(started);
 }
 
 /**
@@ -250,11 +275,13 @@ function csp(check, answer, wanted) {
 }
 
 // -------------------------------------------------------------- surfaces
+//
+// Each surface's checks, for `oneByOne`. HEADs come last, as `fetch` closes the connection after one.
 
 const LOCKED = { "default-src": NONE, "base-uri": NONE, "form-action": NONE, "frame-ancestors": NONE };
 
 function relayChecks(ctx) {
-  const at = (...args) => probe(ctx, "relay", ...args);
+  const at = (...args) => () => probe(ctx, "relay", ...args);
   return [
     at("healthz", "/healthz", {}, (c, a) => {
       const body = json(c, a, "P0");
@@ -271,6 +298,8 @@ function relayChecks(ctx) {
       const named = (link) => !!link?.target?.package_name && Array.isArray(link.target.sha256_cert_fingerprints) && link.target.sha256_cert_fingerprints.length > 0;
       if (body !== undefined && !(Array.isArray(body) && body.length && body.every(named))) c.fail("P1", "body", "no target with a package_name and sha256_cert_fingerprints");
     }),
+    // Refused for its id before an upgrade is looked for: the route is there and no Durable Object is.
+    at("hub-connect", "/v1/hub/connect/invalid-id", { status: 400 }),
     at("pair-redirect", `/pair/${PROBE_ID}`, { method: "HEAD", status: 303 }, (c, a) => {
       location(c, a, `${ORIGINS.app}?relay=${encodeURIComponent(ORIGINS.relay)}&hub=${PROBE_ID}`);
       csp(c, a, LOCKED);
@@ -286,8 +315,6 @@ function relayChecks(ctx) {
       const got = a.headers.get("location");
       if (got !== null) c.fail("P0", "location", `Location is ${got}`);
     }),
-    // Refused for its id before an upgrade is looked for: the route is there and no Durable Object is.
-    at("hub-connect", "/v1/hub/connect/invalid-id", { status: 400 }),
   ];
 }
 
@@ -297,15 +324,15 @@ function location(check, answer, start) {
 }
 
 function downloadsChecks(ctx) {
-  const at = (...args) => probe(ctx, "downloads", ...args);
+  const at = (...args) => () => probe(ctx, "downloads", ...args);
   return [
     at("healthz", "/healthz", {}, (c, a) => {
       const body = json(c, a, "P0");
       if (body !== undefined && body?.ok !== true) c.fail("P0", "body", "not ok:true");
       headers(c, a, "P2", { ...HEADERS, "x-frame-options": is("deny") });
     }),
-    at("isolation-pair", `/pair/${PROBE_ID}`, { method: "HEAD", status: 404 }),
     at("isolation-root", "/", { status: 404 }),
+    at("isolation-pair", `/pair/${PROBE_ID}`, { method: "HEAD", status: 404 }),
   ];
 }
 
@@ -320,64 +347,74 @@ export function entryScript(html, page) {
   return null;
 }
 
-/** A Pages site's `/`, then the script its page starts, whose absence is a deploy that went out in part. */
-async function pageChecks(ctx, surface, verify, asset) {
+/**
+ * A Pages site's `/`, and the script its page starts, whose absence is a deploy that went out in part. The script waits for
+ * the page whenever it is started, so the page is to be asked for first.
+ */
+function pageChecks(ctx, surface, verify, asset) {
   let script = null;
-  const root = await probe(ctx, surface, "root", "/", {}, (c, a) => {
-    headers(c, a, "P0", { "content-type": has("text/html") });
-    verify(c, a);
-    script = entryScript(a.text, `${ctx.origins[surface]}/`);
-    if (!script) c.fail("P0", "entry-script", "the page names no hashed module script in assets/");
-  });
-  if (!script) return [root, new Check(surface, "entry-script").skip("the page named no script to ask for", { expected: true })];
-  const entry = await probe(ctx, surface, "entry-script", script.pathname, { method: "HEAD" }, (c, a) => {
-    // Pages answers a path it does not have with the page itself, 200.
-    headers(c, a, "P0", { "content-type": has("javascript") });
-    headers(c, a, "P2", asset);
-  });
-  return [root, entry];
+  let page;
+  const root = () =>
+    (page = probe(ctx, surface, "root", "/", {}, (c, a) => {
+      headers(c, a, "P0", { "content-type": has("text/html") });
+      verify(c, a);
+      script = entryScript(a.text, `${ctx.origins[surface]}/`);
+      if (!script) c.fail("P0", "entry-script", "the page names no hashed module script in assets/");
+    }));
+  const entry = async () => {
+    await page;
+    if (!script) return new Check(surface, "entry-script").skip("the page named no script to ask for", { expected: true });
+    return probe(ctx, surface, "entry-script", script.pathname, { method: "HEAD" }, (c, a) => {
+      // Pages answers a path it does not have with the page itself, 200.
+      headers(c, a, "P0", { "content-type": has("javascript") });
+      headers(c, a, "P2", asset);
+    });
+  };
+  return { root, entry };
 }
 
 function appChecks(ctx) {
-  const script = (name) =>
+  const script = (name) => () =>
     probe(ctx, "app", name, `/${name}`, { severity: "P1" }, (c, a) => {
       headers(c, a, "P1", { "content-type": has("javascript"), ...NO_STORE });
     });
-  return [
-    pageChecks(
-      ctx,
-      "app",
-      (c, a) => {
-        headers(c, a, "P0", { ...TRANSPORT, "permissions-policy": (got) => got.trim() !== "" });
-        headers(c, a, "P1", NO_STORE);
-        csp(c, a, { "default-src": SELF, "script-src": exactly("'self'", "'wasm-unsafe-eval'"), "object-src": NONE, "base-uri": NONE });
-      },
-      { "cache-control": has("immutable") },
-    ),
-    probe(ctx, "app", "oauth-callback", "/oauth/callback", {}, (c, a) => {
-      headers(c, a, "P0", { "connection-allowlist": is("()") });
+  const { root, entry } = pageChecks(
+    ctx,
+    "app",
+    (c, a) => {
+      headers(c, a, "P0", { ...TRANSPORT, "permissions-policy": (got) => got.trim() !== "" });
       headers(c, a, "P1", NO_STORE);
-      csp(c, a, { "default-src": NONE, "script-src": hashes, "frame-ancestors": NONE });
-    }),
+      csp(c, a, { "default-src": SELF, "script-src": exactly("'self'", "'wasm-unsafe-eval'"), "object-src": NONE, "base-uri": NONE });
+    },
+    { "cache-control": has("immutable") },
+  );
+  return [
+    root,
+    () =>
+      probe(ctx, "app", "oauth-callback", "/oauth/callback", {}, (c, a) => {
+        headers(c, a, "P0", { "connection-allowlist": is("()") });
+        headers(c, a, "P1", NO_STORE);
+        csp(c, a, { "default-src": NONE, "script-src": hashes, "frame-ancestors": NONE });
+      }),
     script("boot-guard.js"),
     script("pill-stream-sw.js"),
+    entry,
   ];
 }
 
 function secretsChecks(ctx) {
-  return [
-    pageChecks(
-      ctx,
-      "secrets",
-      (c, a) => {
-        headers(c, a, "P0", { ...TRANSPORT, "x-frame-options": is("deny"), "cross-origin-opener-policy": is("same-origin") });
-        headers(c, a, "P1", NO_STORE);
-        headers(c, a, "P2", { "x-robots-tag": has("noindex") });
-        csp(c, a, { ...LOCKED, "script-src": SELF, "worker-src": NONE });
-      },
-      {},
-    ),
-  ];
+  const { root, entry } = pageChecks(
+    ctx,
+    "secrets",
+    (c, a) => {
+      headers(c, a, "P0", { ...TRANSPORT, "x-frame-options": is("deny"), "cross-origin-opener-policy": is("same-origin") });
+      headers(c, a, "P1", NO_STORE);
+      headers(c, a, "P2", { "x-robots-tag": has("noindex") });
+      csp(c, a, { ...LOCKED, "script-src": SELF, "worker-src": NONE });
+    },
+    {},
+  );
+  return [root, entry];
 }
 
 // --------------------------------------------------- release, Cloudflare
@@ -764,6 +801,7 @@ export async function run({ origins = {}, timeoutMs = 10_000, deadlineMs = 25_00
     origins: { ...ORIGINS, ...origins },
     timeoutMs,
     deadline: AbortSignal.timeout(deadlineMs),
+    endsAt: performance.now() + deadlineMs,
     cfProfile,
     runCf: cli,
     token: env.CLOUDFLARE_API_TOKEN,
@@ -774,15 +812,12 @@ export async function run({ origins = {}, timeoutMs = 10_000, deadlineMs = 25_00
   const stable = release ? releaseCheck(ctx) : Promise.resolve({ check: null, release: null });
   const checks = (
     await Promise.all([
-      ...relayChecks(ctx),
-      ...downloadsChecks(ctx),
-      ...appChecks(ctx),
-      ...secretsChecks(ctx),
+      ...[relayChecks, downloadsChecks, appChecks, secretsChecks].map((surface) => oneByOne(ctx, surface(ctx))),
       stable.then((s) => s.check),
       cf ? cloudflareChecks(ctx, stable.then((s) => s.release)) : [],
     ])
   )
-    .flat()
+    .flat(2)
     .filter(Boolean);
   return report([...checks, hostNetwork(ctx, checks)], now);
 }

@@ -1047,6 +1047,16 @@ const BEFORE_VIEWPORT: &[&str] = &["desktop", "tablet", "phone", "mobile", "ipad
 /// `844 desktop installs` state an amount.
 const AFTER_VIEWPORT: &[&str] = &["viewport", "wide", "dark", "light", "portrait", "landscape", "coarse"];
 
+/// Words that make the `px` right after them a length, never a viewport's,
+/// where one ends a phrase ([`pixel_sizes`]): what is measured, a part of a
+/// layout with a width of its own, a verb that states it (`Max width
+/// 1440px`, `Sidebar 320px`, `Sheet stays 360px`), the end of a class name
+/// (`max-w-[1440px]`). Beside the [`STOPWORDS`] (`Sidebar is 320px`, `down
+/// to 390px`).
+const BEFORE_LENGTH: &[&str] = &[
+    "width", "height", "size", "min", "max", "minimum", "maximum", "breakpoint", "padding", "margin", "gap", "radius", "spacing", "sidebar", "panel", "column", "container", "drawer", "rail", "stay", "remain", "become", "equal", "measure", "w", "h",
+];
+
 /// A width or height without its `px`.
 fn without_px(side: &str) -> &str {
     side.strip_suffix("px").unwrap_or(side)
@@ -1057,9 +1067,20 @@ fn is_viewport_side(number: &str) -> bool {
     VIEWPORTS.iter().any(|(w, h)| number == *w || number == *h)
 }
 
+/// Whether a number is a width of the [`VIEWPORTS`], as they are listed:
+/// 640, 720, 800 and 900 are only heights.
+fn is_viewport_width(number: &str) -> bool {
+    VIEWPORTS.iter().any(|(w, _)| number == *w)
+}
+
 /// Whether two numbers are one of the [`VIEWPORTS`], in either order.
 fn is_viewport(a: &str, b: &str) -> bool {
     VIEWPORTS.iter().any(|(w, h)| (a, b) == (*w, *h) || (a, b) == (*h, *w))
+}
+
+/// The first word of a joined chunk (`dark` in `dark-1`).
+fn first_word(chunk: &str) -> Option<&str> {
+    chunk.split(|c: char| !c.is_alphanumeric()).next()
 }
 
 /// The [`VIEWPORTS`] number at `chunks[at]`, if one is there: how many
@@ -1074,32 +1095,54 @@ fn viewport_side(chunks: &[&str], at: usize) -> Option<(usize, bool)> {
 }
 
 /// Which of a phrase's `chunks` are sizes in pixels, never a value two
-/// texts share: both sides of `1440 x 900` (three digits or more, so
-/// `2 x 1440 workers` is a count), both of a common viewport said side by
-/// side (`1440/900`), and a common viewport's width or height beside a word
-/// that says it is one (`Desktop 1440`, `390/834 dark`). In `px`, also
-/// after `at` (`at 1440px`) or alone in its phrase (`1440px, 390px`). The
-/// same number anywhere else (a port, a count, a `320px` sidebar) stays a
-/// value.
+/// texts share: both sides of `1440 x 900` or `1440 px x 900 px` (three
+/// digits or more, so `2 x 1440 workers` is a count), both of a common
+/// viewport said side by side (`1440/900`), and a common viewport's width
+/// or height beside a word that says it is one (`Desktop 1440`,
+/// `390/834 dark`). In `px`, also after `at` (`at 1440px`), and a width
+/// alone in its phrase (`1440px, 390px`) or at its end (`Sheet polish
+/// 1440px`), unless the word before says it is a length
+/// ([`BEFORE_LENGTH`]). The same number anywhere else (a port, a count, a
+/// `320px` sidebar, a `640px` dialog) stays a value.
 fn pixel_sizes(chunks: &[&str]) -> Vec<bool> {
     let mut sizes = vec![false; chunks.len()];
-    for (i, sides) in chunks.windows(3).enumerate() {
-        let (w, h) = (without_px(sides[0]), without_px(sides[2]));
-        if sides[1] == "x" && w.len() >= 3 && h.len() >= 3 && is_dimensions(&format!("{w}x{h}")) {
-            (sizes[i], sizes[i + 2]) = (true, true);
+    for i in 0..chunks.len() {
+        // The `px` of the width may stand apart (`1440 px x 900 px`).
+        let x = i + 1 + usize::from(chunks.get(i + 1) == Some(&"px"));
+        let (Some(&"x"), Some(h)) = (chunks.get(x), chunks.get(x + 1)) else { continue };
+        let (w, h) = (without_px(chunks[i]), without_px(h));
+        if w.len() >= 3 && h.len() >= 3 && is_dimensions(&format!("{w}x{h}")) {
+            (sizes[i], sizes[x + 1]) = (true, true);
         }
     }
     let says = |words: &[&str], word: Option<&str>| word.is_some_and(|word| words.contains(&stem(word).as_str()));
+    // Whether the viewport numbers from `at` on end the phrase, or a word
+    // that says they are a viewport's follows them. Read once for all of
+    // them: where they end, and the answer.
+    let mut stretch = (0, false);
+    let mut ends_as_viewport = |at: usize| {
+        if at >= stretch.0 {
+            let mut end = at;
+            while let Some((len, _)) = viewport_side(chunks, end) {
+                end += len;
+            }
+            stretch = (end, end == chunks.len() || says(AFTER_VIEWPORT, first_word(chunks[end])));
+        }
+        stretch.1
+    };
     let mut start = 0;
     while start < chunks.len() {
         // A run of viewport numbers is read as one: `Desktop 1440/900`,
-        // `at 1440px and 390px`.
+        // `at 1440px and 390px`. After one in `px`, a bare number is in it
+        // only as the other side of a viewport (`1440px/900`) or where the
+        // phrase goes on to say no count (`390px/834 dark`), else it is one
+        // (`at 768px (900 rows)`).
         let (mut end, mut in_px, mut sides) = (start, false, Vec::new());
         loop {
             let joined = in_px && matches!(chunks.get(end), Some(&("and" | "or")));
             let at = end + usize::from(joined);
             match viewport_side(chunks, at) {
-                Some((len, px)) if px || !joined => {
+                Some((len, px)) if px || !in_px || (!joined && sides.last().is_some_and(|last: &usize| is_viewport(without_px(chunks[*last]), chunks[at]))) || ends_as_viewport(at) => {
                     sides.push(at);
                     end = at + len;
                     in_px |= px;
@@ -1112,10 +1155,15 @@ fn pixel_sizes(chunks: &[&str]) -> Vec<bool> {
             continue;
         }
         let before = chunks[..start].iter().rev().find(|chunk| **chunk != "at").and_then(|chunk| chunk.rsplit(|c: char| !c.is_alphanumeric()).next());
-        let after = chunks.get(end).and_then(|chunk| chunk.split(|c: char| !c.is_alphanumeric()).next());
-        let said_in_px = in_px && (chunks[..start].last() == Some(&"at") || end - start == chunks.len());
-        if said_in_px || says(BEFORE_VIEWPORT, before) || says(AFTER_VIEWPORT, after) {
+        let after = chunks.get(end).and_then(|chunk| first_word(chunk));
+        let is_length = || before.is_some_and(|word| is_stopword(word) || BEFORE_LENGTH.contains(&stem(word).as_str()));
+        let follows_at = in_px && chunks[..start].last() == Some(&"at");
+        if follows_at || says(BEFORE_VIEWPORT, before) || says(AFTER_VIEWPORT, after) {
             sizes[start..end].fill(true);
+        } else if in_px && end == chunks.len() && !is_length() {
+            for &side in sides.iter().filter(|side| is_viewport_width(without_px(chunks[**side]))) {
+                sizes[side] = true;
+            }
         }
         for pair in sides.windows(2) {
             if is_viewport(without_px(chunks[pair[0]]), without_px(chunks[pair[1]])) {
@@ -1397,6 +1445,11 @@ fn read_chunk(chunk: &str, topic: bool, terms: &mut Terms) {
         if word.chars().count() < 3 || word.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
+        // A viewport's side in a joined chunk (`desktop-1440px.png`) is no
+        // value, as its bare number is none (`desktop-1440.png`).
+        if topic && word.strip_suffix("px").is_some_and(is_viewport_side) {
+            continue;
+        }
         if let Some(value) = value_of(word) {
             terms.values.insert(value);
             continue;
@@ -1413,11 +1466,12 @@ fn read_chunk(chunk: &str, topic: bool, terms: &mut Terms) {
 
 /// The phrases a candidate's own words fall into: its title, each clause
 /// of its description, each recent term. A value contradicts a change only
-/// when a shared word sits in the same phrase.
+/// when a shared word sits in the same phrase. A viewport in brackets is
+/// joined first ([`bracketed_sizes`]), so its comma never cuts it in two.
 fn clauses(target: &StaleCandidateThread) -> Vec<String> {
     let mut out = Vec::new();
     for text in [target.title.as_str(), target.short_desc.as_str()].into_iter().chain(target.recent_terms.iter().map(String::as_str)) {
-        let mut text = text.to_owned();
+        let mut text = bracketed_sizes(&text.to_lowercase());
         for cut in [", ", ". ", ": ", "; ", " — ", " – ", " - ", " / ", " | "] {
             text = text.replace(cut, "\n");
         }

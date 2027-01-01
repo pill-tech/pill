@@ -885,6 +885,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pill-stdio-log"
+version = "1.0.2"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "pill-sync"
 version = "1.0.2"
 dependencies = [
@@ -927,6 +934,7 @@ version = "1.0.2"
 dependencies = [
  "libc",
  "pill-platform",
+ "pill-stdio-log",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

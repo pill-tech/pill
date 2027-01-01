@@ -9,7 +9,8 @@
 //   node pill/scripts/green-main-watch.mjs [--once] [--interval 300] [--dry-run] [--json]
 //        [--repo DIR] [--remote origin] [--main main] [--holder thr_...]
 //        [--state-seq N | --state-file FILE] [--last-green SHA]
-//        [--suite scripts,rust-pill,rust-node,windows-msvc,app,e2e] [--step 'name=cmd']... [--verify-cmd CMD]
+//        [--suite scripts,rust-pill,rust-node,windows-msvc,app,app-unit,app-browser,e2e] [--browser-shard K/N]
+//        [--step 'name=cmd']... [--verify-cmd CMD] [--hosted-repo OWNER/NAME]
 //        [--revert off|queue|main] [--incident-channel ops/deploys] [--log-dir DIR] [--log-keep 200]
 //        [--break-stale-lock MIN] [--reclaim-own]
 //   node pill/scripts/green-main-watch.mjs --init-state      (posts the state post, prints its seq)
@@ -34,7 +35,9 @@
 //      asked every tick, before the head is looked at, and never holds
 //      `last_green` back. An answer GitHub refuses (its limit for callers with
 //      no login is per address, and sandboxes share theirs) is a note, neither
-//      red nor green. Then, at `last_green` already: idle.
+//      red nor green. The repository is --remote's; for a remote not on GitHub
+//      (a local clone pinned to one commit) --hosted-repo names it, and its
+//      `main` is read whatever --main is. Then, at `last_green` already: idle.
 //   3. Run the full suite on main's head in a throwaway worktree: every step,
 //      one red step hiding none after it (a step whose `needs` failed is
 //      skipped). A step killed by a timeout or signal runs once more, in one
@@ -113,12 +116,23 @@
 // (Chrome tests included) and its swipe-back browser tests again in a full
 // Chrome (`npm run test:full-chrome`: chrome.sh's headless shell has no
 // overscroll Back of its own to catch; always chrome.sh --full's, whatever
-// CHROME names), all three on the build, `e2e` pill-e2e --fast. --suite
-// picks some, --step adds one, --verify-cmd replaces them all (and step 2's
+// CHROME names), all three on the build, `e2e` pill-e2e --fast. `app` takes
+// hours, its browser files running one at a time, so it comes in parts too, for
+// several boxes at once: `app-unit` (the boot gate, the unit tests and the full
+// Chrome's) and `app-browser` (the browser tests; --browser-shard K/N runs the
+// K-th of N parts, a step of its own name). Neither is in the default, and
+// `app` beside them is the whole. Give each box a state of its own, as a run
+// resolves the incidents of steps it does not have, and --hosted-repo to one
+// box alone. Each such box runs `e2e: build` itself and knows only its own
+// state, so one broken build files a P0 from every box (nine, for `app-unit`
+// and eight browser shards), each after a bisect of its own: give --revert
+// queue or main to one box at most, and leave the others at off.
+// --suite picks some, --step adds one, --verify-cmd replaces them all (and step 2's
 // look at the hosted workflows, which --suite leaves on). Also as CI: the
-// hub's gateway end-to-end test with the real pill-gateway and the User-Agent
-// a hub stamped as a release sends (rust-pill), and pill-node's doc tests and
-// vault_fill tests in Chrome (rust-node). A custom step whose name is not its
+// hub's gateway end-to-end test with the real pill-gateway, its tests with the
+// real pill-node and the User-Agent a hub stamped as a release sends
+// (rust-pill), and pill-node's doc tests and vault_fill tests in Chrome
+// (rust-node). A custom step whose name is not its
 // own label slug gets a short hash in it, so two never share an incident.
 // Loop mode keeps the newest --log-keep verify logs (a week at most). Steps run with
 // the merge train's buildVerifyEnv (toolchain variables only, never the board
@@ -142,7 +156,7 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AI_GUARD_STEP, LOCKS, acquireLock, aiAttribution, aiSummary, backoffMs, buildVerifyEnv, commitTree, failureTail, isAncestor, makeGit, makeWorktree, messagesOf, newRunId, prepareNodeModules, releaseLock, revParse, run, runnerAiIdentity } from "./pill-merge-train.mjs";
+import { AI_GUARD_STEP, LOCKS, acquireLock, aiAttribution, aiSummary, askGit, backoffMs, buildVerifyEnv, commitTree, failureTail, isAncestor, makeGit, makeWorktree, messagesOf, newRunId, prepareNodeModules, releaseLock, revParse, run, runnerAiIdentity } from "./pill-merge-train.mjs";
 
 export const INCIDENT_CHANNEL = "ops/deploys";
 export const MERGES_CHANNEL = "waves/merges";
@@ -154,7 +168,8 @@ const LOG_TAIL_LINES = 60;
 const USAGE = `usage: node pill/scripts/green-main-watch.mjs [--once] [--interval SECS] [--dry-run] [--json]
        [--repo DIR] [--remote origin] [--main main] [--holder ID]
        [--state-seq N | --state-file FILE] [--last-green SHA]
-       [--suite scripts,rust-pill,rust-node,windows-msvc,app,e2e] [--step NAME=CMD]... [--verify-cmd CMD] [--step-timeout SECS]
+       [--suite scripts,rust-pill,rust-node,windows-msvc,app,app-unit,app-browser,e2e] [--browser-shard K/N]
+       [--step NAME=CMD]... [--verify-cmd CMD] [--step-timeout SECS] [--hosted-repo OWNER/NAME]
        [--revert off|queue|main] [--incident-channel CHANNEL] [--break-stale-lock MIN] [--reclaim-own] [--log-dir DIR] [--log-keep N]
        node pill/scripts/green-main-watch.mjs --init-state | --self-test | --help
 A live run needs a stable holder (--holder, PILL_GREEN_MAIN_HOLDER or PILL_THREAD) and a state (--state-seq or --state-file).
@@ -187,6 +202,8 @@ export function parseArgs(argv, env = process.env) {
     stateFile: null,
     lastGreen: null,
     suite: null,
+    browserShard: null,
+    hostedRepo: null,
     steps: [],
     verifyCmd: env.PILL_GREEN_MAIN_VERIFY_CMD || null,
     stepTimeoutMs: 90 * 60_000,
@@ -213,6 +230,8 @@ export function parseArgs(argv, env = process.env) {
     "--state-file": (v) => (opts.stateFile = v),
     "--last-green": (v) => (opts.lastGreen = v),
     "--suite": (v) => (opts.suite = v.split(",").map((s) => s.trim()).filter(Boolean)),
+    "--browser-shard": (v) => (opts.browserShard = v),
+    "--hosted-repo": (v) => (opts.hostedRepo = v),
     "--step": (v) => opts.steps.push(parseStep(v)),
     "--verify-cmd": (v) => (opts.verifyCmd = v),
     "--step-timeout": (v) => (opts.stepTimeoutMs = int(v, "--step-timeout") * 1000),
@@ -253,6 +272,15 @@ export function parseArgs(argv, env = process.env) {
   if (!REVERT_MODES.includes(opts.revert)) throw new UsageError(`--revert is one of ${REVERT_MODES.join(", ")}`);
   if (opts.stateSeq !== null && opts.stateFile) throw new UsageError("--state-seq and --state-file: one state, not two");
   if (opts.suite) for (const s of opts.suite) if (!SUITES.includes(s)) throw new UsageError(`--suite: unknown ${s} (${SUITES.join(", ")})`);
+  if (opts.browserShard !== null) {
+    const [, k, n] = /^([1-9]\d{0,3})\/([1-9]\d{0,3})$/.exec(opts.browserShard)?.map(Number) ?? [];
+    if (!k || k > n) throw new UsageError("--browser-shard is K/N, whole numbers with 1 <= K <= N");
+    if (!opts.suite?.includes("app-browser") || opts.suite.includes("app")) throw new UsageError("--browser-shard is for --suite app-browser (app runs every browser test)");
+  }
+  if (opts.hostedRepo !== null) {
+    if (!/^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(opts.hostedRepo)) throw new UsageError("--hosted-repo is OWNER/NAME on GitHub");
+    if (opts.verifyCmd) throw new UsageError("--hosted-repo and --verify-cmd: a verify command looks at no hosted workflow");
+  }
   if (opts.lastGreen !== null && !/^[0-9a-f]{7,64}$/i.test(opts.lastGreen)) throw new UsageError("--last-green is a commit sha");
   if (opts.breakStaleLockMin < 1) throw new UsageError("--break-stale-lock is at least 1 minute");
   if (opts.interval <= 0) throw new UsageError("--interval is at least 1 second");
@@ -282,12 +310,14 @@ export function parseStep(text) {
 // ---------------------------------------------------------------------------
 // The suite
 
-export const SUITES = Object.freeze(["scripts", "rust-pill", "rust-node", "windows-msvc", "app", "e2e"]);
+export const SUITES = Object.freeze(["scripts", "rust-pill", "rust-node", "windows-msvc", "app", "app-unit", "app-browser", "e2e"]);
 /** The workflows only GitHub's own runners can run (a real Windows), required by nothing: a red one on main is seen here or nowhere. */
 export const HOSTED_WORKFLOWS = Object.freeze(["windows-smoke.yml", "windows-gateway-smoke.yml"]);
 const hostedStep = (file) => `github: ${file}`;
 /** Run from the root. The files are found in the tree checked out, so a new one runs unasked; none is a failure, not a pass. */
 const SCRIPTS_NODE_TESTS = 'set -- pill/scripts/tests/*.test.mjs && { [ -f "$1" ] || { echo "no pill/scripts/tests/*.test.mjs to run" >&2; exit 1; }; } && node --test "$@"';
+/** The hub's tests with the real pill-node, as CI's rust-workspace runs them: it builds the node and finds the tests. */
+const REAL_NODE_TESTS = "pill/scripts/ci/real-node-tests.sh";
 const RUST_SETUP = "bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && export PATH=\"$HOME/.local/bin:$PATH\"";
 /**
  * CI's own env (.github/workflows/ci.yml `env:`), so a step runs as it does there: no hub asks releases.pill.dev, one
@@ -338,9 +368,12 @@ export function suiteEnv(baseEnv = process.env, { tip = "", lastGreen = "" } = {
  * builds the release pill-hub and the clients the app's browser tests and
  * pill-e2e drive, so it runs before both and each `needs` it.
  */
-export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {}) {
+export function fullSuite(fs, { suite = null, browserShard = null, extra = [], verifyCmd = null } = {}) {
   if (verifyCmd) return [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: verifyCmd }];
   const want = (s) => !suite || suite.includes(s);
+  // A part of `app`, for who names it; `app` itself runs everything in both.
+  const part = (s) => !want("app") && want(s);
+  const appOrUnit = want("app") ? "app" : want("app-unit") ? "app-unit" : null;
   const steps = [];
   // The merge train runs these only for a change to pill/scripts/*.mjs (and two of the drift guards for some others),
   // yet the guards hold its tables to the whole tree. By the train itself, not the tests' folder: that gone is red.
@@ -358,6 +391,10 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     // CI's rust-workspace job: the hub starts the real pill-gateway (crates/hub/tests/gateway.rs, ignored under nextest).
     if (fs.exists("pill/crates/hub/tests/gateway.rs")) {
       steps.push({ name: "rust: hub gateway end-to-end", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo build --locked -p pill-gateway && cargo test --locked -p pill-hub --test gateway -- --include-ignored --test-threads=1` });
+    }
+    // Likewise the real pill-node: the hub's tests ignored for want of PILL_NODE_BIN, which the script builds and names.
+    if (fs.exists(REAL_NODE_TESTS)) {
+      steps.push({ name: "rust: hub with the real pill-node", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && bash scripts/ci/real-node-tests.sh` });
     }
     // CI's hub-stamped job, which the next push to main often cancels. Last here: the stamp builds pill-hub again, and
     // every step before it would build it back.
@@ -379,12 +416,12 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
   if (want("windows-msvc") && fs.exists("pill/scripts/ci/check-windows-msvc.sh")) {
     steps.push({ name: "rust: Windows check and clippy (MSVC)", suite: "windows-msvc", cwd: ".", cmd: "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 bash pill/scripts/ci/check-windows-msvc.sh --clippy" });
   }
-  const e2eBuild = (want("app") || want("e2e")) && fs.exists("pill/e2e/scripts/offbox-verify.sh");
+  const e2eBuild = (appOrUnit || want("app-browser") || want("e2e")) && fs.exists("pill/e2e/scripts/offbox-verify.sh");
   if (e2eBuild) steps.push({ name: "e2e: build", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh build" });
   // The release's boot gate, kept honest on main: its negative controls (a TDZ, the init listener, the reload counter,
   // the watchdog) still fail what they should, and the app the build just made still boots.
-  if (want("app") && e2eBuild && fs.exists("pill/scripts/tests/app-boot-gate.sh")) {
-    steps.push({ name: "client/app: boot gate (Chrome)", suite: "app", cwd: ".", cmd: APP_BOOT_GATE, needs: ["e2e: build"] });
+  if (appOrUnit && e2eBuild && fs.exists("pill/scripts/tests/app-boot-gate.sh")) {
+    steps.push({ name: "client/app: boot gate (Chrome)", suite: appOrUnit, cwd: ".", cmd: APP_BOOT_GATE, needs: ["e2e: build"] });
   }
   if (want("app") && fs.exists("pill/client/app/package.json")) {
     // With the build, its `npm ci` is the install, and its dist is what is tested (`test:built` builds again only when
@@ -393,10 +430,22 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     const built = e2eBuild && fs.exists("pill/client/app/tools/run-tests.mjs");
     const app = { name: "client/app: npm test (Chrome)", suite: "app", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${built ? "npm run test:built" : "npm test"}` };
     steps.push(e2eBuild ? { ...app, needs: ["e2e: build"] } : { ...app, pkg: "pill/client/app" });
-    // By the runner itself: a commit from before it has a chrome.sh that knows no --full.
-    if (e2eBuild && fs.exists("pill/client/app/tools/full-chrome-tests.mjs")) {
-      steps.push({ name: "client/app: swipe-back (full Chrome)", suite: "app", cwd: "pill/client/app", cmd: "npm run test:full-chrome", needs: ["e2e: build"] });
+  }
+  // A part of `npm test`, by the runner itself: a commit from before it has none. built-dist.mjs first, as `test:built`:
+  // the dist/ tested is the build's, or one made now.
+  if ((part("app-unit") || part("app-browser")) && fs.exists("pill/client/app/tools/run-tests.mjs")) {
+    const after = e2eBuild ? { needs: ["e2e: build"] } : { pkg: "pill/client/app" };
+    const runPart = (args) => `node tools/built-dist.mjs && node tools/run-tests.mjs ${args}`;
+    if (part("app-unit")) steps.push({ name: "client/app: test:unit", suite: "app-unit", cwd: "pill/client/app", cmd: runPart("unit"), ...after });
+    if (part("app-browser")) {
+      // A bisect may reach a commit from before shards: every browser test runs there, slow but no false green.
+      const shard = browserShard && fs.exists("pill/client/app/tools/test-shard.mjs") ? ` --shard ${browserShard}` : "";
+      steps.push({ name: `client/app: test:browser${browserShard ? ` ${browserShard}` : ""} (Chrome)`, suite: "app-browser", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${runPart(`browser${shard}`)}`, ...after });
     }
+  }
+  // By the runner itself: a commit from before it has a chrome.sh that knows no --full.
+  if (appOrUnit && e2eBuild && fs.exists("pill/client/app/package.json") && fs.exists("pill/client/app/tools/full-chrome-tests.mjs")) {
+    steps.push({ name: "client/app: swipe-back (full Chrome)", suite: appOrUnit, cwd: "pill/client/app", cmd: "npm run test:full-chrome", needs: ["e2e: build"] });
   }
   if (want("e2e") && e2eBuild) {
     steps.push({ name: "e2e: pill-e2e --fast (Chrome)", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh fast", needs: ["e2e: build"] });
@@ -427,7 +476,7 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
     const alive = () => beat && beat();
     alive();
     const dir = worktree.checkout(tip);
-    let steps = fullSuite(fsOf(dir), { suite: opts.suite, extra: opts.steps || [], verifyCmd: opts.verifyCmd });
+    let steps = fullSuite(fsOf(dir), { suite: opts.suite, browserShard: opts.browserShard, extra: opts.steps || [], verifyCmd: opts.verifyCmd });
     if (onlyStep) steps = stepsFor(steps, onlyStep);
     else if (onlySteps) steps = stepsFor(steps, onlySteps);
     const name = `verify-${String(++n).padStart(2, "0")}-${tip.slice(0, 10)}${onlyStep ? "-only" : onlySteps ? "-retry" : ""}`;
@@ -591,6 +640,15 @@ export function githubRepo(url) {
   return /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(String(url).trim())?.[1] || null;
 }
 
+/** The branch whose hosted runs are read: --main, a branch of --remote; for --hosted-repo, its `main`. */
+const hostedMain = (opts) => (opts.hostedRepo ? "main" : opts.main);
+
+/** Whose hosted workflows are watched, { repo, main }: --hosted-repo's, else the remote's; null for a remote not on GitHub. */
+export function hostedTarget(opts, remoteUrl) {
+  const repo = opts.hostedRepo || githubRepo(remoteUrl);
+  return repo ? { repo, main: hostedMain(opts) } : null;
+}
+
 const HOSTED_RED = Object.freeze(["failure", "timed_out", "startup_failure"]);
 
 /**
@@ -659,6 +717,7 @@ function curlJson(url) {
 /** Step 2's look at the hosted workflows: files, follows and resolves their incidents in `incidents` (and the state). */
 function watchHosted(opts, { board, state, incidents, summary, hostedRuns }) {
   summary.hosted = [];
+  const main = hostedMain(opts);
   for (const file of HOSTED_WORKFLOWS) {
     const step = hostedStep(file);
     const slug = slugOf(step);
@@ -666,7 +725,7 @@ function watchHosted(opts, { board, state, incidents, summary, hostedRuns }) {
     const { runs, error } = hostedRuns(file);
     const verdict = runs ? hostedVerdict(runs) : null;
     if (!verdict) {
-      summary.notes.push(`${file}: ${error ? `its runs on ${opts.main} could not be read (${error})` : `no run on ${opts.main} passed or failed lately`}: neither red nor green this tick`);
+      summary.notes.push(`${file}: ${error ? `its runs on ${main} could not be read (${error})` : `no run on ${main} passed or failed lately`}: neither red nor green this tick`);
       continue;
     }
     const { red, run: last, first, green } = verdict;
@@ -682,7 +741,7 @@ function watchHosted(opts, { board, state, incidents, summary, hostedRuns }) {
     } else if (red && !open) {
       const seq = fileIncident(opts, board, summary, {
         severity: "p1",
-        title: `\`${file}\` is red on ${opts.main} at ${at}`,
+        title: `\`${file}\` is red on ${main} at ${at}`,
         labels: { culprit: "unknown", red_head: last.head_sha, step, ...(green ? { last_green: green.head_sha } : {}) },
         lines: [
           `${green ? `It passed at \`${short(green.head_sha)}\` and first failed at` : "None of its latest runs passed; the oldest of them failed at"} \`${short(first.head_sha)}\` (${first.html_url}).${cancelled && ` ${cancelled}`}`,
@@ -705,12 +764,13 @@ function watchHosted(opts, { board, state, incidents, summary, hostedRuns }) {
 /**
  * A revert of `culprit` on `onto` with plumbing only: the three-way merge of
  * `onto` and the culprit's first parent over the culprit (`git revert -m 1`
- * for a merge). Returns { ok, commit, files } or { ok: false, conflicts }.
+ * for a merge). Returns { ok, commit, files } or { ok: false, conflicts };
+ * throws when git fails or never answered: that is no conflict.
  */
 export function makeRevert(git, culprit, onto, { why = "" } = {}) {
   const parent = revParse(git, `${culprit}^1`);
   if (!parent) return { ok: false, conflicts: [], reason: "the culprit has no parent" };
-  const res = git.try(["merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base", culprit, onto, parent]);
+  const res = askGit(git, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base", culprit, onto, parent]);
   if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-tree (revert ${culprit.slice(0, 10)}) failed: ${res.stderr.trim()}`);
   const lines = res.stdout.split("\n");
   const tree = lines[0].trim();
@@ -761,19 +821,22 @@ export const INCIDENT_PREFIX = "inc.";
 /**
  * At most this many open step incidents are kept. The state post's other
  * labels take 14 of the hub's 32 (6 lock labels: kind, lock, holder, run,
- * claimed_at, head; and the 8 STATE_KEYS), so 17 `inc.*` keys, one for each of
- * BUILTIN_STEPS but verify-cmd (which runs alone), leave 1 spare. One past it
- * is not kept, and would be filed again at every look.
+ * claimed_at, head; and the 8 STATE_KEYS), so 18 `inc.*` keys, one for each of
+ * BUILTIN_STEPS but verify-cmd (which runs alone), leave none spare: another
+ * step needs a label freed first (`app`'s two parts take npm test's one, so a
+ * run of both with every other suite would want one more). One past it is not
+ * kept, and would be filed again at every look.
  */
-export const MAX_STEP_INCIDENTS = 17;
+export const MAX_STEP_INCIDENTS = 18;
 
-/** The built-in suite's step names: their slugs are plain (and on live state posts already), and never collide with each other. */
+/** The default suite's step names (the parts of `app` are not in it, and end in a hash as a custom step does): their slugs are plain (and on live state posts already), and never collide with each other. */
 export const BUILTIN_STEPS = Object.freeze([
   "pill/scripts: node tests",
   "rust: pill workspace nextest",
   "rust: pill-hub nextest",
   "rust: pill workspace doc tests",
   "rust: hub gateway end-to-end",
+  "rust: hub with the real pill-node",
   "rust: stamped hub's User-Agent",
   "rust: pill-node workspace nextest",
   "rust: pill-node workspace doc tests",
@@ -1624,7 +1687,15 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
     }
     return found.length ? `${dry}${aiSummary(found)} on the revert ${short(commit)} (${found.map((f) => f.text).join("; ")}): not pushed; ${AI_GUARD_STEP}` : null;
   };
-  const made = makeRevert(git, culprit, head, { why });
+  // The incident is filed by now: a git that fails is said on it too, never thrown out of the tick (the next would file it again).
+  const revertOnto = (onto) => {
+    try {
+      return makeRevert(git, culprit, onto, { why });
+    } catch (err) {
+      return { ok: false, conflicts: [], reason: `the revert could not be made (${err.message}): not pushed` };
+    }
+  };
+  const made = revertOnto(head);
   if (!made.ok) return { reason: `${made.reason}${made.conflicts?.length ? ` (${made.conflicts.join(", ")})` : ""}` };
   const out = (fields) => ({ step, ...fields });
   const red = checked(made.commit);
@@ -1666,13 +1737,21 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
       return out({ commit: tip, pushed: "main", onto, attempts: attempt + 1 });
     }
     git.try(["fetch", "--no-tags", "--quiet", opts.remote, `+refs/heads/${opts.main}:refs/remotes/${opts.remote}/${opts.main}`], { timeoutMs: opts.gitTimeoutMs });
-    const moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
-    // Let main-push go before anything slow: the other lanes push while the revert is checked again.
-    letGo(lock, null);
-    if (!moved || moved === onto || !isAncestor(git, onto, moved)) return out({ commit: tip, reason: `push onto ${opts.main} refused: ${pushed.stderr.trim()}` });
+    let moved;
+    let ahead; // main went on from `onto`: the revert can be made again there
+    try {
+      moved = revParse(git, `refs/remotes/${opts.remote}/${opts.main}`);
+      ahead = !!moved && moved !== onto && isAncestor(git, onto, moved);
+    } catch (err) {
+      return out({ commit: tip, reason: `push onto ${opts.main} refused, and where it is now could not be read (${err.message}): not pushed` });
+    } finally {
+      // Let main-push go before anything slow: the other lanes push while the revert is checked again.
+      letGo(lock, null);
+    }
+    if (!ahead) return out({ commit: tip, reason: `push onto ${opts.main} refused: ${pushed.stderr.trim()}` });
     // The last attempt: a revert made and checked again now could never be pushed.
     if (attempt === ATTEMPTS - 1) break;
-    const again = makeRevert(git, culprit, moved, { why });
+    const again = revertOnto(moved);
     if (!again.ok) return out({ commit: tip, reason: `main moved to ${short(moved)} and ${again.reason}${again.conflicts?.length ? ` (${again.conflicts.join(", ")})` : ""}` });
     log(`main moved to ${short(moved)}; revert made again as ${short(again.commit)} and checked again`);
     summary.notes.push(`main moved to ${short(moved)} under the revert; made again as ${short(again.commit)}`);
@@ -1836,9 +1915,9 @@ function main(argv) {
   const verify = makeSuiteVerifier({ git, worktree, opts, log, fsOf: treeFs });
   let hostedRuns = null;
   if (!opts.verifyCmd) {
-    const repo = githubRepo(git.try(["remote", "get-url", opts.remote]).stdout);
-    if (repo) hostedRuns = makeHostedRuns({ repo, main: opts.main, sleep: sleepSync });
-    else log(`${opts.remote} is not on GitHub: its hosted workflows are not watched`);
+    const target = hostedTarget(opts, git.try(["remote", "get-url", opts.remote]).stdout);
+    if (target) hostedRuns = makeHostedRuns({ ...target, sleep: sleepSync });
+    else log(`${opts.remote} is not on GitHub: its hosted workflows are not watched (--hosted-repo names their repository)`);
   }
   let streak = 0;
   let last = null;

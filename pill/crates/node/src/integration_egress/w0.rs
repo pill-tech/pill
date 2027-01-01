@@ -56,6 +56,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use super::w1::{self, Route};
 use crate::integrations::Confine;
+#[cfg(windows)]
+use crate::integrations::unopened;
 
 /// The folder under `<data>/integrations` a run's ledger is kept in.
 pub(crate) const LEDGERS: &str = "appcontainer";
@@ -634,7 +636,9 @@ pub(crate) fn start(install: &Path, confine: &Confine, program: &Path, args: &[S
     let mut confined = appcontainer::spawn_in(&profile, &launch, job).map_err(|err| format!("{} could not start in its AppContainer: {err}", program.display()))?;
     let (stdin, stdout, stderr) = (confined.stdin.take(), confined.stdout.take(), confined.stderr.take());
     run.confined = Some(confined);
-    let (Some(stdout), Some(stderr)) = (stdout, stderr) else { return Err("the confined run has no output to read".into()) };
+    // Both piped above, so both are there; were one not, the run had started.
+    let stdout = stdout.ok_or_else(|| unopened("output"))?;
+    let stderr = stderr.ok_or_else(|| unopened("error"))?;
     Ok(Started { run, stdin, stdout, stderr })
 }
 

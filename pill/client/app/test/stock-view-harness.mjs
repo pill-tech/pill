@@ -282,8 +282,26 @@ function parseInto(doc, parent, html) {
   }
 }
 
+/** Noon UTC on the day most samples are read against (`as_of`): what a View run in a test takes for now, so its dated
+ * rows read the same on any day the suite runs. Never the real clock. */
+export const SAMPLE_NOW = Date.UTC(2026, 11, 21, 12, 0);
+
+/** A `Date` whose now is `now()`, for a View's script; a date it is given is read as ever. */
+export const dateAt = (now) =>
+  class extends Date {
+    constructor(...a) {
+      super(...(a.length ? a : [now()]));
+    }
+    static now() {
+      return now();
+    }
+  };
+
+/** The `Date` held at `SAMPLE_NOW`. */
+export const SampleDate = dateAt(() => SAMPLE_NOW);
+
 /** A clock the test moves: `setTimeout` waits on it, `advance(ms)` runs what came due, in order. */
-export function handClock(start = Date.UTC(2026, 11, 21, 12, 0)) {
+export function handClock(start = SAMPLE_NOW) {
   let now = start;
   let seq = 0;
   const due = new Map();
@@ -500,14 +518,7 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
     CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") },
     TextEncoder,
     crypto: { getRandomValues: (b) => (b.fill(7), b) },
-    Date: class extends Date {
-      constructor(...a) {
-        super(...(a.length ? a : [clock.now()]));
-      }
-      static now() {
-        return clock.now();
-      }
-    },
+    Date: dateAt(() => clock.now()),
     Promise,
     JSON,
     Math,

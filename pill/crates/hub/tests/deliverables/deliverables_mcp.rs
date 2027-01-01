@@ -452,13 +452,17 @@ fn letter(text: &str) -> Vec<u8> {
 
 /// What a paragraph holds, what a patch expected of it, and how a refusal
 /// quotes each: whole where short, else its first 64 characters (an escape
-/// as long as it is written, never split) and a `…`.
-fn mismatched() -> [(String, String, String, String); 4] {
+/// as long as it is written, never split) and a `…`; or, where both begin
+/// alike for longer than that, as many from just before they differ.
+fn mismatched() -> [(String, String, String, String); 5] {
     let (x, y) = ("x".repeat(64), "y".repeat(64));
     let pay = "Pay within 30 days.".to_owned();
     // 17 characters each time, written out: three, and 9 of the fourth's.
     let odd = format!("{}…", r"`\n\u{1b}\u{2028}".repeat(3) + r"`\n\u{1b}");
+    let late = |days: &str| format!("{}Pay within {days} days.{}", "é".repeat(1_000), "z".repeat(1_000));
+    let differs = |days: &str| format!("…{}Pay within {days} days.{}…", "é".repeat(13), "z".repeat(31));
     [
+        (late("30"), late("45"), differs("30"), differs("45")),
         (pay.clone(), "x".repeat(100_000), pay.clone(), format!("{x}…")),
         (pay.clone(), "`\n\u{1b}\u{2028}".repeat(1_000), pay.clone(), odd),
         ("y".repeat(100_000), pay.clone(), format!("{y}…"), pay),

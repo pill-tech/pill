@@ -161,10 +161,22 @@ export async function browser(chrome, finger) {
     await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: dpr, mobile: f.finger });
     if (f.finger) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   };
+  /**
+   * Sends the page to `url`, `said` begun again. Its garbage is collected first: until then the renderer can keep the
+   * shared memory the last page's modules came through, about 1 GB a load of a lab. A few loads in a row fill /dev/shm,
+   * and Chrome then hangs or refuses the next one's modules (ERR_INSUFFICIENT_RESOURCES). A page that has not done it in
+   * 5 s, or cannot, is left all the same.
+   */
+  const goto = async (url) => {
+    let timer;
+    await Promise.race([send("HeapProfiler.collectGarbage").catch(() => {}), new Promise((r) => (timer = setTimeout(r, 5_000)))]);
+    clearTimeout(timer);
+    said.length = 0;
+    await send("Page.navigate", { url });
+  };
   /** Opens the lab at `at` and waits until it says it drew. */
   const open = async (base, at) => {
-    said.length = 0;
-    await send("Page.navigate", { url: `${base}?${new URLSearchParams(at)}` });
+    await goto(`${base}?${new URLSearchParams(at)}`);
     const t0 = Date.now();
     while (!(await run("!!window.__rlLab").catch(() => false))) {
       if (Date.now() - t0 > 30_000) throw new Error(`${J(at)}: the lab did not draw (${said.join(" | ").slice(0, 2000)})`);
@@ -174,7 +186,7 @@ export async function browser(chrome, finger) {
     await sleep(200);
     return run("window.__rlLab");
   };
-  return { send, run, said, frame, open, close: () => proc.kill() };
+  return { send, run, said, frame, goto, open, close: () => proc.kill() };
 }
 
 /** The lab served for a browser: its page's address and a way to stop it. */

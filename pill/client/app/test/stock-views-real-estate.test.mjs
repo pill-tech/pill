@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
 const { ICON_NAMES } = await load("sidebar-pages/icons");
@@ -408,7 +409,7 @@ async function runView(vm, script, made) {
   // Real timers, every one kept so the run can clear what a View left waiting (retries, the read timeout).
   const timer = (f, ms) => { const t = setTimeout(() => { TIMERS.delete(t); f(); }, ms); TIMERS.add(t); return t; };
   const clear = (t) => { TIMERS.delete(t); clearTimeout(t); };
-  const ctx = { document, pill: made.pill, innerWidth: 1440, addEventListener() {}, CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") }, setTimeout: timer, clearTimeout: clear, console, Intl, Date, Math, JSON, Promise, crypto: globalThis.crypto, Uint32Array };
+  const ctx = { document, pill: made.pill, innerWidth: 1440, addEventListener() {}, CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") }, setTimeout: timer, clearTimeout: clear, console, Intl, Date: SampleDate, Math, JSON, Promise, crypto: globalThis.crypto, Uint32Array };
   vm.createContext(ctx);
   vm.runInContext(script, ctx);
   await settle();

@@ -3283,6 +3283,15 @@ impl McpPosted {
         }
         self.answers.iter().find_map(|answer| answer.pointer("/error/code").and_then(Value::as_i64))
     }
+
+    /// An answer that turned the message away, in the words of a failure
+    /// ([`failure`]): its status, and the JSON-RPC code it said, alone.
+    pub fn refusal(&self) -> String {
+        match self.refused_code().and_then(|code| i32::try_from(code).ok()) {
+            Some(code) => failure::refused("", self.status, code, None),
+            None => failure::answered("", self.status),
+        }
+    }
 }
 
 // ---------------------------------------------------- 2026-07-28, stateless
@@ -3734,10 +3743,12 @@ impl<'a> McpAuth<'a> {
     /// An API key in `header`, held to [`pill_plugin::integration::REMOTE_MCP_API_KEY_HEADERS`]: a
     /// header off the list is never sent, and the key goes as
     /// `Authorization: Bearer` instead. `scheme` is the word before the key
-    /// in `authorization`, and says nothing of any other header.
+    /// in `authorization`; any other header carries the key bare, so it is
+    /// kept as `Bearer` there and two that send the same are equal.
     pub fn api_key(header: &str, scheme: ApiKeyAuthScheme, key: &'a str) -> McpAuth<'a> {
         match remote_mcp_api_key_header(header) {
-            Some(header) => McpAuth { header, scheme, secret: key },
+            Some(header @ "authorization") => McpAuth { header, scheme, secret: key },
+            Some(header) => McpAuth { header, scheme: ApiKeyAuthScheme::Bearer, secret: key },
             None => McpAuth::bearer(key),
         }
     }
@@ -4140,6 +4151,21 @@ pub mod failure {
     pub fn logged(why: &str) -> String {
         let kind = super::PostFailure::of(why).kind();
         code(why).map_or_else(|| kind.to_owned(), |code| format!("{kind} code={code}"))
+    }
+
+    /// [`logged`], as an outward action's summary says it to a person.
+    pub fn told(why: &str) -> String {
+        let kind = super::PostFailure::of(why).kind();
+        code(why).map_or_else(|| kind.to_owned(), |code| format!("{kind}, JSON-RPC error {code}"))
+    }
+
+    /// Whether a server surely refused a request before any of it ran: a
+    /// `400` that says why in a JSON-RPC code for the message itself (what
+    /// its sender can do, its version, its headers, its shape). Any other
+    /// failure may have come once it had begun.
+    pub fn never_ran(why: &str) -> bool {
+        let of_the_message = [super::MISSING_CAPABILITY, super::UNSUPPORTED_VERSION, super::HEADER_MISMATCH, crate::mcp_proxy::MCP_INVALID_REQUEST, crate::mcp_proxy::MCP_INVALID_PARAMS];
+        super::PostFailure::of(why) == super::PostFailure::Status(400) && code(why).is_some_and(|code| of_the_message.contains(&i64::from(code)))
     }
 
     pub fn tls_failed(at: &str) -> String {
@@ -6210,6 +6236,32 @@ mod tests {
             assert_eq!(refused(400, body), failure::answered(AT, 400), "{body}");
         }
         assert_eq!(refused(500, &json!({ "error": { "code": -32022 } }).to_string()), failure::answered(AT, 500), "a `400`'s alone");
+    }
+
+    /// Only a `400` with a code for the message itself says that none of a
+    /// request ran; what is told of any failure is its category and code.
+    #[test]
+    fn a_failure_is_told_by_its_kind_and_a_refused_message_never_ran() {
+        for code in [-32020, -32021, -32022, -32600, -32602] {
+            let why = failure::refused(AT, 400, code, None);
+            assert!(failure::never_ran(&why), "{why}");
+            assert_eq!(failure::told(&why), format!("http_4xx, JSON-RPC error {code}"));
+        }
+        for (why, told) in [
+            (failure::refused(AT, 400, -32000, None), "http_4xx, JSON-RPC error -32000"),
+            (failure::refused(AT, 404, -32602, None), "http_4xx, JSON-RPC error -32602"),
+            (failure::answered(AT, 400), "http_4xx"),
+            (failure::answered(AT, 503), "http_5xx"),
+            (failure::unreached(AT), "connect"),
+            (failure::broke_off(AT), "transport"),
+            (failure::unfinished(AT), "timeout"),
+        ] {
+            assert!(!failure::never_ran(&why), "{why}");
+            assert_eq!(failure::told(&why), told);
+        }
+        let turned = |status: u16, answers: Vec<Value>| McpPosted { status, answers, ..McpPosted::default() }.refusal();
+        assert_eq!(failure::logged(&turned(404, vec![])), "http_4xx");
+        assert_eq!(failure::logged(&turned(400, vec![json!({ "id": 1, "error": { "code": -32022, "message": "token at-secret-0123" } })])), "http_4xx code=-32022");
     }
 
     /// A 2026-07-28 message goes in no session, its headers what its own
@@ -8570,6 +8622,11 @@ mod tests {
         assert_eq!((bare.header("x-api-key"), bare.header("authorization")), (Some(KEY), None));
         let off = mcp_post_request(AT, Some(McpAuth::api_key("cookie", ApiKeyAuthScheme::ApiKey, KEY)), &xsrf, None, None, &message).unwrap();
         assert_eq!((off.header("cookie"), off.header("authorization")), (None, Some(format!("Bearer {KEY}").as_str())));
+        // Two that send the same header are equal, whatever scheme was asked for.
+        for header in ["x-api-key", "cookie"] {
+            assert_eq!(McpAuth::api_key(header, ApiKeyAuthScheme::ApiKey, KEY), McpAuth::api_key(header, ApiKeyAuthScheme::Bearer, KEY), "{header}");
+        }
+        assert_ne!(auth, McpAuth::api_key("authorization", ApiKeyAuthScheme::Bearer, KEY));
         assert!(!format!("{auth:?} {posted:?}").contains(KEY));
         assert_eq!(scrub_text(&format!("unable to authenticate with ApiKey {KEY}"), &[KEY.to_owned()]), "unable to authenticate with ApiKey [redacted]");
     }

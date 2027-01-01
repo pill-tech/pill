@@ -1463,8 +1463,8 @@ pub(crate) struct SenderNames {
     /// That thread's role's name, on the same terms as its title.
     pub thread_role: Option<String>,
     /// A routine's name, only where the routine is the told thread's own
-    /// scope's: its project's, or the workspace's for a thread outside
-    /// projects.
+    /// scope's (its project's, or the workspace's for a thread outside
+    /// projects) and that thread sees it.
     pub routine: Option<String>,
     /// Where the sending thread is a contact's conversation (a peer's
     /// question, Assistant Hive Mind S2): whose, as
@@ -1527,8 +1527,8 @@ pub(crate) fn needs_sender_names(by: &Actor, target: &ThreadId, text: &str, via:
 
 /// The names [`sender_message_context`] says `by` by, read from the record
 /// as `target` may see them. A sender `target` may not see (a thread across
-/// a sealed compartment, a routine of another scope) is left unnamed: only
-/// its id, or nothing, is said of it.
+/// a sealed compartment, a routine of another scope or one held from it) is
+/// left unnamed: only its id, or nothing, is said of it.
 pub(crate) fn sender_names(store: &SqliteStore, by: &Actor, target: &ThreadId) -> Result<SenderNames, StoreError> {
     let mut names = SenderNames::default();
     match by {
@@ -1554,7 +1554,11 @@ pub(crate) fn sender_names(store: &SqliteStore, by: &Actor, target: &ThreadId) -
             let (Some(row), Some(told)) = (store.find::<pill_proto::Routine>(routine.as_str())?, store.find::<Thread>(target.as_str())?) else {
                 return Ok(names);
             };
-            if routine_named_to(&row.scope, &told) {
+            // Its scope alone does not say it is seen: one proposed in a
+            // conversation held from the told thread (the owner's with his
+            // assistant), or in one walled off from it since, still sends to
+            // a thread of its scope. As `record.rows` decides its row.
+            if routine_named_to(&row.scope, &told) && crate::reads::routine_seen_by(store, &told, &row)? {
                 names.routine = Some(row.name);
             }
         }
@@ -1563,9 +1567,19 @@ pub(crate) fn sender_names(store: &SqliteStore, by: &Actor, target: &ThreadId) -
     Ok(names)
 }
 
-/// Whether a routine of `scope` is named to the thread `told`: a
+/// `read`, asked once of each sender: several messages of one's, or one
+/// message shown in several tries at a note, are told by the one answer
+/// ([`sender_names`] reads the record's rows each time it is asked).
+pub(super) fn once_each<T: Clone>(read: impl Fn(&Actor) -> T) -> impl Fn(&Actor) -> T {
+    let told = std::cell::RefCell::new(HashMap::<Actor, T>::new());
+    move |by| told.borrow_mut().entry(by.clone()).or_insert_with(|| read(by)).clone()
+}
+
+/// Whether a routine of `scope` may be named to the thread `told`: a
 /// project's to that project's threads; the workspace's to the owner's
-/// threads outside projects, never to a contact's conversation.
+/// threads outside projects, never to a contact's conversation. By scope
+/// alone: whether `told` sees the routine is weighed beside it
+/// ([`sender_names`]).
 pub(super) fn routine_named_to(scope: &Scope, told: &Thread) -> bool {
     match scope {
         Scope::Project { project } => told.project.as_ref() == Some(project),
@@ -1799,11 +1813,12 @@ impl QueueReader {
 /// wait. Several threads' messages a turn took together, put back, are said
 /// as several's, by their number. `label` names another thread or a
 /// routine, as the told thread may know it, and says whether its words may
-/// be shown.
+/// be shown; it is asked once of each, and only of those shown.
 pub(super) fn pending_queue_note(row: &Thread, taking: Option<&str>, reader: QueueReader, label: impl Fn(&Actor) -> (String, bool)) -> Option<String> {
     if row.contact_conversation() {
         return None;
     }
+    let label = once_each(label);
     let waiting: Vec<&QueuedMessage> = row.queued.iter().filter(|m| taking != Some(m.id.as_str())).collect();
     let (first, last) = (waiting.iter().map(|m| m.at).min()?, waiting.iter().map(|m| m.at).max()?);
     let n = waiting.len();

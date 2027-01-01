@@ -1,7 +1,7 @@
 //! The hub's skills, given to each turn and served to the runtime it runs
 //! on (`architecture/centralized-skills-and-mcp`, Slice 2).
 //!
-//! - **Given per turn.** As a turn is sent ([`for_turn`]), every live skill
+//! - **Given per turn.** As a turn is sent ([`resolve`]), every live skill
 //!   that is on is held to its [`pill_proto::AccessPolicy`] for the thread
 //!   and where the turn runs ([`turn_runtime`]: a node, a cloud sandbox's
 //!   link, or an Isolated VM on a node, held to `vms` alone and never to its

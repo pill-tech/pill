@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::*;
-use pill_proto::wire::{HubFrame, HUB_SKILLS_FEATURE};
+use pill_proto::wire::{AskBefore, CreateThread, HubFrame, HUB_SKILLS_FEATURE};
 use pill_proto::{skill_bundle_hash, DetectLocalSkills, ResolvedSkill, SkillFileEntry};
 
 const STAND_IN: &str = "mock";
@@ -102,6 +102,63 @@ async fn a_turns_skills_are_fetched_once_and_laid_out_for_it_alone() {
     turn_with(&hub, &thread, "Bare", &[]).await;
     hub.turns_ended(&thread, 5, SOON).await;
     assert!(!own.join(".agents/skills/notes").exists());
+    node.stop();
+}
+
+#[cfg(unix)]
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(["-c", "user.name=Someone", "-c", "user.email=someone@forge.invalid", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().expect("git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A thread in a worktree the node made for it has its turn's skills named
+/// in the `info/exclude` of the repository it was made from, so `git status`
+/// shows none of them: the node finds that repository by its own store.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktrees_skills_are_kept_out_of_git_in_the_repository_it_was_made_from() {
+    let scratch = Scratch::new("hub-skills-worktree");
+    let repo = scratch.dir.join("work/app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("page.ts"), "export const title = 'old';\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    let exclude = repo.join(".git/info/exclude");
+    let named = || std::fs::read_to_string(&exclude).unwrap_or_default().lines().any(|line| line == "/.agents/skills/notes");
+    assert!(!named());
+
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.new_thread_id();
+    let create = HubFrame::CreateThread(CreateThread {
+        id: "create-worktree".into(),
+        thread: thread.clone(),
+        title: "Edit the page".into(),
+        harness: STAND_IN.into(),
+        model: None,
+        folder: Some(repo.to_string_lossy().into_owned()),
+        ask_before: AskBefore::Nothing,
+        worktree: true,
+        reads_only: false,
+        moved: false,
+        base: 0,
+        folder_threads: Vec::new(),
+    });
+    let made = hub.order("create-worktree", &create).await;
+    assert!(made.ok, "{:?}", made.error);
+    let tree = node.data.join("threads").join(thread.as_str()).join("tree");
+    assert!(tree.join("page.ts").is_file(), "a worktree of its own");
+
+    let notes = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F01", "notes", &[("SKILL.md", b"# Notes\n", false)]);
+    turn_with(&hub, &thread, "Start", std::slice::from_ref(&notes)).await;
+    hub.turns_ended(&thread, 1, SOON).await;
+    assert!(tree.join(".agents/skills/notes/SKILL.md").is_file(), "laid out in the worktree");
+    assert!(named(), "named in the repository's exclude file: {:?}", std::fs::read_to_string(&exclude));
+    assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "", "the worktree stays clean");
+    assert_eq!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]), "", "and the checkout");
     node.stop();
 }
 

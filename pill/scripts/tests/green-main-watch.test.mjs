@@ -30,6 +30,7 @@ import {
   firstParentRange,
   fullSuite,
   githubRepo,
+  hostedTarget,
   hostedVerdict,
   laneOf,
   legacyOf,
@@ -332,6 +333,78 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   assert.ok(existsSync(join(root, fullRunner)));
 });
 
+test("--suite app-unit, app-browser: app in parts, for several boxes; a browser shard is a step of its own", () => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const app = "pill/client/app";
+  const before = [`${app}/package.json`, "pill/e2e/scripts/offbox-verify.sh", "pill/scripts/tests/app-boot-gate.sh", `${app}/tools/run-tests.mjs`, `${app}/tools/full-chrome-tests.mjs`];
+  const tree = has([...before, `${app}/tools/test-shard.mjs`]);
+  const names = (suite, over = {}) => fullSuite(tree, { suite, ...over }).map((s) => s.name);
+  const gate = "client/app: boot gate (Chrome)";
+  const swipe = "client/app: swipe-back (full Chrome)";
+  const whole = ["e2e: build", gate, "client/app: npm test (Chrome)", swipe];
+
+  assert.deepEqual(names(["app-unit"]), ["e2e: build", gate, "client/app: test:unit", swipe]);
+  assert.deepEqual(names(["app-browser"]), ["e2e: build", "client/app: test:browser (Chrome)"]);
+  assert.deepEqual(names(["app-unit", "app-browser"]), ["e2e: build", gate, "client/app: test:unit", "client/app: test:browser (Chrome)", swipe]);
+  assert.deepEqual(names(["app"]), whole);
+  assert.deepEqual(names(["app", "app-unit", "app-browser"]), whole, "app is the whole: nothing twice");
+  assert.deepEqual(names(null), [...whole, "e2e: pill-e2e --fast (Chrome)"], "neither is in the default");
+
+  const stepOf = (suite, name, fs = tree, browserShard = null) => fullSuite(fs, { suite, browserShard }).find((s) => s.name === name);
+  const unit = stepOf(["app-unit"], "client/app: test:unit");
+  assert.deepEqual([unit.cwd, unit.needs, unit.cmd], [app, ["e2e: build"], "node tools/built-dist.mjs && node tools/run-tests.mjs unit"]);
+  const all = stepOf(["app-browser"], "client/app: test:browser (Chrome)");
+  assert.deepEqual([all.cwd, all.needs], [app, ["e2e: build"]]);
+  assert.match(all.cmd, /PILL_CHROME_BIN="\$CHROME".* && node tools\/built-dist\.mjs && node tools\/run-tests\.mjs browser$/);
+
+  const third = "client/app: test:browser 3/8 (Chrome)";
+  assert.deepEqual(names(["app-browser"], { browserShard: "3/8" }), ["e2e: build", third]);
+  assert.match(stepOf(["app-browser"], third, tree, "3/8").cmd, / && node tools\/run-tests\.mjs browser --shard 3\/8$/);
+  assert.match(stepOf(["app-browser"], third, has(before), "3/8").cmd, / && node tools\/run-tests\.mjs browser$/, "a commit from before shards: all of them, under the same name");
+  assert.deepEqual(fullSuite(has([`${app}/package.json`]), { suite: ["app-unit", "app-browser"] }), [], "a commit from before the runner has no parts");
+  assert.deepEqual(fullSuite(has([`${app}/package.json`, `${app}/tools/run-tests.mjs`]), { suite: ["app-unit", "app-browser"] }).map((s) => [s.name, s.pkg, s.needs]), [["client/app: test:unit", app, undefined], ["client/app: test:browser (Chrome)", app, undefined]], "no e2e script: the verifier installs");
+
+  const slugs = ["client/app: npm test (Chrome)", "client/app: test:unit", "client/app: test:browser (Chrome)", ...["1/12", "11/2", "1/2", "2/2", "3/8"].map((s) => `client/app: test:browser ${s} (Chrome)`)].map(slugOf);
+  assert.equal(new Set(slugs).size, slugs.length, "no two share an incident");
+  for (const s of slugs) assert.match(`inc.${s}`, /^[a-z][a-z0-9_.-]{0,63}$/);
+
+  // The runner takes what the steps give it: told here, where it runs nothing, by a shard it refuses as one.
+  const root = resolve(dirname(SCRIPT), "../..");
+  for (const f of ["run-tests", "test-shard", "built-dist"]) assert.ok(existsSync(join(root, app, `tools/${f}.mjs`)), f);
+  const r = spawnSync(process.execPath, ["tools/run-tests.mjs", "browser", "--shard", "9/8"], { cwd: join(root, app), encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--shard is K\/N/);
+});
+
+test("parseArgs: --browser-shard goes with app-browser alone; --hosted-repo is a repository's name", () => {
+  const parse = (...args) => parseArgs(["--dry-run", ...args], {});
+  const o = parse("--suite", "app-unit,app-browser", "--browser-shard", "3/8", "--hosted-repo=pill-tech/pill");
+  assert.deepEqual([o.suite, o.browserShard, o.hostedRepo], [["app-unit", "app-browser"], "3/8", "pill-tech/pill"]);
+  assert.deepEqual([parse().browserShard, parse().hostedRepo], [null, null]);
+  for (const bad of ["", "3", "0/8", "9/8", "01/8", "1/8;id", "a/b"]) assert.throws(() => parse("--suite", "app-browser", `--browser-shard=${bad}`), (e) => e instanceof UsageError && /K\/N/.test(e.message), bad);
+  for (const suite of [[], ["--suite", "app"], ["--suite", "app,app-browser"], ["--suite", "app-unit"]]) assert.throws(() => parse(...suite, "--browser-shard", "1/8"), /for --suite app-browser/, suite.join(" "));
+  for (const bad of ["", "pill", "https://github.com/pill-tech/pill", "a/b/c", "../x", "a/b?c"]) assert.throws(() => parse(`--hosted-repo=${bad}`), /OWNER\/NAME/, bad);
+  assert.throws(() => parse("--hosted-repo", "o/r", "--verify-cmd", "true"), /--verify-cmd/);
+});
+
+test("the verifier runs the shard it was given, and a bisect probe of it builds first", (t) => {
+  const fx = fixture(t);
+  const app = "pill/client/app";
+  fx.land({ "pill/e2e/scripts/offbox-verify.sh": "", [`${app}/package.json`]: "{}", [`${app}/tools/run-tests.mjs`]: "", [`${app}/tools/test-shard.mjs`]: "" });
+  const git = makeGit(fx.runner);
+  sh(fx.runner, "fetch", "--quiet", "origin");
+  const o = opts(fx, { suite: ["app-browser"], browserShard: "2/4", steps: [], stepTimeoutMs: 60_000 });
+  const worktree = makeWorktree(git, o.logDir);
+  t.after(() => worktree.dispose());
+  const ran = [];
+  const verify = makeSuiteVerifier({ git, worktree, opts: o, fsOf: treeFs, runStep: (step) => (ran.push(step), { code: 0, stdout: "", stderr: "" }) });
+  const step = "client/app: test:browser 2/4 (Chrome)";
+  assert.equal(verify({ tip: fx.originMain() }).ok, true);
+  assert.equal(verify({ tip: fx.originMain(), onlyStep: step }).ok, true);
+  assert.deepEqual(ran.map((s) => s.name), ["e2e: build", step, "e2e: build", step]);
+  assert.match(ran[1].cmd, /browser --shard 2\/4$/);
+});
+
 test("laneOf: the wiki's lanes, heaviest wins", () => {
   assert.equal(laneOf(["pill/client/app/src/x.ts", "pill/scripts/a.mjs", "docs/x.md"]), "A");
   assert.equal(laneOf(["pill/client/app/src/x.ts", "pill/crates/node/src/lib.rs"]), "B");
@@ -527,6 +600,22 @@ test("infra: a check killed twice stops the tick as infra-error: no incident, lo
   assert.equal(tick(mockVerifier(fx)).status, "green", "not mistaken for an already-red head");
 });
 
+test("last green: a git merge-base that does not start stops the tick (no P0, last green kept, lock free); the next one finds the culprit", (t) => {
+  const { fx, board, state, git, tick } = setup(t);
+  tick(mockVerifier(fx));
+  const green = fx.originMain();
+  const bad = fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+  const unstarted = Object.assign((args, o) => git(args, o), git, { try: (args, o = {}) => git.try(args, args.includes("--is-ancestor") ? { ...o, cwd: join(fx.root, "gone") } : o) });
+  const v = mockVerifier(fx);
+  assert.throws(() => runTick(opts(fx), { git: unstarted, board, state, verify: v, log: () => {}, sleep: () => {} }), /git merge-base --is-ancestor .* failed: .*ENOENT/);
+  assert.equal(v.calls.length, 0);
+  assert.equal(board.posts("ops/deploys", "incident").length, 0);
+  assert.equal(board.labels(board.state).last_green, green);
+  assert.equal(board.labels(board.state).lock, "free");
+  const s = tick(mockVerifier(fx));
+  assert.deepEqual([s.status, s.culprit], ["red", bad.sha]);
+});
+
 test("no baseline: a red head with nothing known green files a P0 with no culprit; --last-green seeds a bisect instead", (t) => {
   const { fx, board, tick } = setup(t);
   const green = fx.originMain();
@@ -605,6 +694,10 @@ test("makeRevert: a merge reverted with plumbing (first parent), later changes k
   const c = makeRevert(git, bad.sha, sh(fx.runner, "rev-parse", "origin/main"));
   assert.equal(c.ok, false);
   assert.deepEqual(c.conflicts, ["shared.txt"]);
+
+  // A merge-tree that does not start is code 1 as well, and no conflict.
+  const unstarted = Object.assign((args, o) => git(args, o), git, { try: (args, o = {}) => git.try(args, args[0] === "merge-tree" ? { ...o, cwd: join(fx.root, "gone") } : o) });
+  assert.throws(() => makeRevert(unstarted, bad.sha, head), /git merge-tree .* failed: .*ENOENT/);
 });
 
 test("--revert main: the culprit is reverted on main under main-push, fast-forward; incident and state say so", (t) => {
@@ -787,6 +880,55 @@ test("revert AI guard: a scan that cannot run holds the revert, said on the inci
   tick(mockVerifier(fx), { revert: "main" });
   assert.equal(board.posts("ops/deploys", "incident").length, 1);
   assert.equal(fx.originMain(), before);
+});
+
+test("--revert main: a git that does not start holds the revert, said on the incident, main-push free (no duplicate P0)", (t) => {
+  // `when`: which call fails to start: the culprit's parent or the merge-tree (making the revert), or main's tip or whether
+  // it went on from the one reverted on (after a refused push).
+  for (const [when, reason] of [
+    ["parent", /^the revert could not be made \(git rev-parse .* failed: .*ENOENT.*\): not pushed$/],
+    ["merge-tree", /^the revert could not be made \(git merge-tree .* failed: .*ENOENT.*\): not pushed$/],
+    ["ancestor", /^push onto main refused, and where it is now could not be read \(git merge-base --is-ancestor .* failed: .*ENOENT.*\): not pushed$/],
+    ["moved", /^push onto main refused, and where it is now could not be read \(git rev-parse .* failed: .*ENOENT.*\): not pushed$/],
+  ]) {
+    const { fx, board, state } = setup(t);
+    const base = makeGit(fx.runner);
+    let refused = false;
+    const git = Object.assign((args, o) => base(args, o), base, {
+      try: (args, o = {}) => {
+        const ref = args[0] === "rev-parse" ? args.at(-1) : "";
+        const fails = {
+          parent: ref.endsWith("^1^{commit}"),
+          "merge-tree": args[0] === "merge-tree",
+          ancestor: refused && args.includes("--is-ancestor"),
+          moved: refused && ref === "refs/remotes/origin/main^{commit}",
+        }[when];
+        const res = base.try(args, fails ? { ...o, cwd: join(fx.root, "gone") } : o);
+        if (args[0] === "push" && res.code !== 0) refused = true;
+        return res;
+      },
+    });
+    const tick = (verify, o = {}) => runTick(opts(fx, o), { git, board, state, verify, log: () => {}, sleep: () => {} });
+    tick(mockVerifier(fx));
+    fx.merge("feat/bad", { "BROKEN.txt": "x\n" });
+    let landed = null;
+    const v = mockVerifier(fx, {
+      onCall: ({ tip }) => {
+        // Main moves while the revert is checked, so its push is refused.
+        if (["moved", "ancestor"].includes(when) && !landed && spawnSync("git", ["merge-base", "--is-ancestor", tip, "main"], { cwd: fx.origin }).status !== 0) landed = fx.land({ "other-lane.txt": "o\n" });
+      },
+    });
+    const s = tick(v, { revert: "main" });
+    assert.equal(s.status, "red", when);
+    assert.equal(s.revert.pushed, undefined, when);
+    assert.match(s.revert.reason, reason);
+    assert.equal(board.labels(LOCKS["main-push"]).lock, "free", `${when}: main-push is not left held`);
+    const [inc] = board.posts("ops/deploys", "incident");
+    assert.match(inc.replies.at(-1), /No revert: .*ENOENT/);
+    refused = false;
+    tick(mockVerifier(fx), { revert: "main" });
+    assert.equal(board.posts("ops/deploys", "incident").length, 1, `${when}: filed once`);
+  }
 });
 
 test("revert AI guard: a dry run says what a live run would hold (the runner's identity, or the revert commit)", (t) => {
@@ -1941,6 +2083,22 @@ test("rust-pill: a gateway broken in a merge is that merge's, though each probe 
   assert.ok(limits["rust: pill-hub nextest"] < breakStaleLockMin * 60_000);
 });
 
+test("CI parity: the hub's tests with the real pill-node run by the script CI runs", () => {
+  const script = "pill/scripts/ci/real-node-tests.sh";
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has(["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs", script]));
+  assert.deepEqual(steps.map((s) => s.name), ["rust: pill workspace nextest", "rust: pill workspace doc tests", "rust: hub gateway end-to-end", "rust: hub with the real pill-node"]);
+  const step = steps[3];
+  assert.equal(step.cwd, "pill");
+  assert.equal(step.needs, undefined, "another step's red does not hide it");
+  assert.match(step.cmd, /boat-rust-env\.sh .*&& bash scripts\/ci\/real-node-tests\.sh$/);
+  assert.equal(slugOf(step.name), "rust-hub-with-the-real-pill-node", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has(["pill/Cargo.toml"])).map((s) => s.name), ["rust: pill workspace nextest", "rust: pill workspace doc tests"], "a commit from before the script: nothing to run");
+  const root = resolve(dirname(SCRIPT), "../..");
+  assert.ok(existsSync(join(root, script)));
+  assert.ok(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8").includes("        run: bash scripts/ci/real-node-tests.sh\n"));
+});
+
 test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {
   const script = "pill/scripts/ci/check-windows-msvc.sh";
   const name = "rust: Windows check and clippy (MSVC)";
@@ -2059,6 +2217,27 @@ test("hosted: a GitHub remote's repository; refusals asked again, then an error,
   assert.equal(urls[0], "https://api.github.com/repos/o/r/actions/workflows/windows-smoke.yml/runs?branch=main&event=push&per_page=20");
   urls.length = 0;
   assert.deepEqual(ask(1), { error: "curl: (22) The requested URL returned error: 403" });
+});
+
+test("hosted: --hosted-repo is watched on its own main when the remote is a local clone pinned to one commit", (t) => {
+  const pinned = { remote: "pinned", main: "pinned-main" };
+  assert.equal(hostedTarget(pinned, "/tmp/pinned.git"), null);
+  assert.deepEqual(hostedTarget({ ...pinned, hostedRepo: "pill-tech/pill" }, "/tmp/pinned.git"), { repo: "pill-tech/pill", main: "main" });
+  assert.deepEqual(hostedTarget({ remote: "origin", main: "trunk" }, "https://github.com/o/r.git"), { repo: "o/r", main: "trunk" }, "the remote's own, as ever");
+  assert.deepEqual(hostedTarget({ remote: "origin", main: "main", hostedRepo: "a/b" }, "https://github.com/o/r.git"), { repo: "a/b", main: "main" }, "asked for by name");
+
+  const { fx, board, git, state } = setup(t);
+  sh(fx.origin, "branch", "pinned-main", "main");
+  sh(fx.runner, "remote", "add", "pinned", fx.origin);
+  const o = opts(fx, { ...pinned, hostedRepo: "pill-tech/pill" });
+  const urls = [];
+  const hostedRuns = makeHostedRuns({ ...hostedTarget(o, fx.origin), fetchJson: (url) => (urls.push(url), { json: { workflow_runs: [hostedRun(2, "failure"), hostedRun(1, "success")] } }) });
+  const s = runTick(o, { git, board, state, verify: mockVerifier(fx), hostedRuns, log: () => {}, sleep: () => {} });
+  assert.equal(s.status, "seeded");
+  assert.deepEqual(urls, HOSTED_WORKFLOWS.map((f) => `https://api.github.com/repos/pill-tech/pill/actions/workflows/${f}/runs?branch=main&event=push&per_page=20`));
+  const filed = board.posts("ops/deploys", "incident");
+  assert.equal(filed.length, HOSTED_WORKFLOWS.length);
+  for (const i of filed) assert.match(i.body, /is red on main at /, "the branch GitHub ran, not the pinned one");
 });
 
 test("hosted: a red run on main files one P1, blames and reverts nobody, follows each later red run and is resolved by one that passes, at an idle head too", (t) => {

@@ -18,6 +18,9 @@ function yardstick() {
   return n;
 }
 
+/** What `inTime` throws for a `run` past its limit; anything else it throws is `run`'s own. */
+export class TooSlow extends Error {}
+
 const timed = (run, clock) => {
   const from = clock();
   run();
@@ -38,5 +41,5 @@ export function inTime(limit, run, what = "it", { clock = () => performance.now(
     if (ms < limit * slow) return void say(`inTime: ${what} took ${Math.round(ms)} ms, past its ${limit} ms limit: passed, the machine being ${slow.toFixed(1)}x slow`);
     said.push(`${Math.round(ms)} ms (the machine ${slow.toFixed(1)}x slow)`);
   }
-  throw new Error(`${what} took ${said.join(", ")}; the limit is ${limit} ms`);
+  throw new TooSlow(`${what} took ${said.join(", ")}; the limit is ${limit} ms`);
 }

@@ -19,7 +19,10 @@
 //!   room moments after its node is back;
 //! - and a turn the hub cut when its node came back without it, whose
 //!   carry-on a restart lost before it was handed, is ended after a short
-//!   grace rather than holding its place's room for good.
+//!   grace rather than holding its place's room for good;
+//! - and a node already gone when the hub restarts, and never back, has its
+//!   running turn let go once it has been away as long as it may, its
+//!   place's room freed; one back in time keeps its turn.
 //!
 //! Run with `cargo test -p pill-hub --test restarts stuck_turns::`.
 
@@ -537,6 +540,85 @@ async fn an_overdue_watch_cut_short_by_a_restart_frees_its_room_at_once() {
     assert_eq!(next.message.text, "Count the folders");
     run(&mut node, &sid, &next, 1).await;
     assert_eq!(not_running(&mut client, &second)["last_turn"]["how"], "completed");
+}
+
+/// A node already gone when the hub restarts, and never back, has its
+/// running turn let go once it has been away as long as it may, as a node
+/// that goes while the hub runs has: none of the ghost watches looks at a
+/// turn whose node is not connected, so it used to hold its place's one
+/// room for good. The thread that waited for that room is let in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_gone_across_a_restart_and_never_back_frees_its_room() {
+    let scratch = Scratch::new("stuck-away-restart");
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GHOST_TURN_MS", "600000"), ("PILL_HUB_GATHER_MS", "50"), ("PILL_HUB_NO_NODE_MS", "600000"), ("PILL_HUB_NODE_AWAY_MS", "3000")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    client.done("place.add", json!({ "name": "the laptop", "where": "away", "at_once": 1, "when_full": { "then": "queue" } }));
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let first = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
+    let second = client.created("thread.create", json!({ "title": "Count the folders", "harness": "a-harness" }));
+    let fid = thread_id(&first);
+    client.done("thread.send", json!({ "thread": first, "text": "Count the files" }));
+    let turn = turn_for(&mut node, &fid).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&fid, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &fid, 1)).await;
+    // The second waits for the place's one room.
+    client.done("thread.send", json!({ "thread": second, "text": "Count the folders" }));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_ne!(client.thread(&second).0["state"], "running", "the place runs one turn at a time");
+
+    // The hub restarts; the node is gone, and never comes back.
+    hub.kill();
+    node.close().await;
+    hub.start_again();
+    let restarted = std::time::Instant::now();
+    let mut client = hub.client();
+    assert_eq!(client.thread(&first).0["state"], "running", "a node only just found gone has ended nothing");
+    let (row, _) = ended_within(&mut client, &first, WITHIN);
+    assert!(restarted.elapsed() >= Duration::from_millis(1_500), "let go once away as long as it may, not at once: {:?}", restarted.elapsed());
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("could not be reached")), "{row}");
+
+    // Its room is free: the second thread is let in, to wait for a node.
+    wait("the second thread, let in", WITHIN, || (client.thread(&second).0["state"] == "running").then_some(()));
+}
+
+/// A node gone across a restart that is back within its away wait, its
+/// turn still live, keeps that turn: the check set as the hub started finds
+/// it back and does nothing, the turn runs on past the wait, and it ends as
+/// its node says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_back_in_time_after_a_restart_keeps_its_running_turn() {
+    let away = Duration::from_millis(3_000);
+    let scratch = Scratch::new("stuck-away-restart-back");
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GHOST_TURN_MS", "600000"), ("PILL_HUB_GATHER_MS", "50"), ("PILL_HUB_NO_NODE_MS", "600000"), ("PILL_HUB_NODE_AWAY_MS", "3000")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
+    let turn = turn_for(&mut node, &tid).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &tid, 1)).await;
+
+    // The hub restarts; the node is back at once, its turn live there.
+    hub.kill();
+    node.close().await;
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &key, std::slice::from_ref(&tid)).await;
+    tokio::time::sleep(away + Duration::from_millis(1_500)).await;
+    still_running(&mut client, &thread);
+
+    // Its own end, as the node says it.
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 2, ended(TurnOutcome::Completed)))).await;
+    let row = not_running(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
 }
 
 /// A turn the hub cut when its node came back without it keeps the thread

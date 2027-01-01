@@ -366,8 +366,9 @@ test("several at once: a check takes one, the one over them all of them; their g
   assert.equal(await words(".vt-bulk-n"), `${all} selected`, "all of them, drawn or not");
   await click(".vt-h .vt-ck");
   assert.ok(await gone(".vt-bulk"));
-  // The cards stand last: looked at to the end, the list draws itself on.
-  assert.ok(await until(`(() => { const p = document.querySelector(".vt-root"); p.scrollTop = p.scrollHeight; return !!document.querySelector('[data-secret="TRAVEL_CARD"]'); })()`));
+  // The cards stand last: looked at to the end, the list draws itself on, 60 rows at a time to over 500 (2.5 s on a fast
+  // machine, over 5 on a slow one).
+  assert.ok(await until(`(() => { const p = document.querySelector(".vt-root"); p.scrollTop = p.scrollHeight; return !!document.querySelector('[data-secret="TRAVEL_CARD"]'); })()`, 30_000), `drawn to its end: ${await run(`document.querySelectorAll(".vt-r").length`)} rows`);
   await click('[data-secret="TRAVEL_CARD"] .vt-ck');
   await click('[data-secret="GITHUB_LOGIN"] .vt-ck');
   assert.equal(await words(".vt-bulk-n"), "2 selected");

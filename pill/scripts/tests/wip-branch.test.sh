@@ -173,10 +173,10 @@ Co-authored-by: Codex <codex@openai.com>"
 exits "push with an AI trailer and an AI author is refused" 2 p
 says "  ... names the trailer" "$tmp/err" "Co-authored-by: Codex <codex@openai.com>"
 says "  ... and the author, in the same run" "$tmp/err" "author: Claude Code <x@example.com>"
-says "  ... one pass, from where the branch left main, for both" "$tmp/err" "\`git rebase -i $(git -C "$a" merge-base origin/main HEAD | cut -c1-12)\` and mark each named commit \`edit\`, them alone"
+says "  ... one pass, from where the branch left main, for both" "$tmp/err" "\`git rebase -i --rebase-merges $(git -C "$a" merge-base origin/main HEAD | cut -c1-12)\` and mark each named commit \`edit\` (for a merge, add a \`break\` line after its \`merge\` line), them alone"
 says "  ... amended once, the author reset with the trailer dropped" "$tmp/err" "run \`git commit --amend --reset-author\`, deleting its AI trailer lines, then"
 says_not "  ... never every commit of the branch" "$tmp/err" "--exec"
-says_not "  ... no merge in it, so no check for one" "$tmp/err" "git diff"
+says "  ... the files checked after, with no merge in it yet too" "$tmp/err" "5. before you push, check that \`git diff refs/worktree/pre-rebase HEAD\` is empty"
 says "  ... a first push needs no lease" "$tmp/err" "fix them, then push again"
 says_not "  ... nor is told of one" "$tmp/err" "--force-with-lease"
 git -C "$a" commit -q --amend --reset-author -m "feat: change"
@@ -525,9 +525,9 @@ done
 advised() {
   local r="$1" keep cmd stop at msg
   keep="$(sed -n 's/^  2\. keep .*: `\(git update-ref [^`]*\)`$/\1/p' "$tmp/said")"
-  cmd="$(sed -n 's/^  [23]\. `\(git rebase [^`]*\)`.*/\1/p' "$tmp/said")"
-  stop="$(sed -n 's/^  [34]\. at each stop run `\([^`]*\)`.*/\1/p' "$tmp/said")"
-  [ -n "$cmd" ] && [ -n "$stop" ] || return 1
+  cmd="$(sed -n 's/^  3\. `\(git rebase [^`]*\)`.*/\1/p' "$tmp/said")"
+  stop="$(sed -n 's/^  4\. at each stop run `\([^`]*\)`.*/\1/p' "$tmp/said")"
+  [ -n "$keep" ] && [ -n "$cmd" ] && [ -n "$stop" ] || return 1
   sed -n 's/^  \([0-9a-f]\{12\}\) .*/\1/p' "$tmp/said" | sort -u >"$tmp/named"
   # What each stop is for, by subject: a commit has a new id once replayed.
   : >"$tmp/authored"
@@ -542,7 +542,7 @@ awk -v named="$NAMED" 'BEGIN { n = split(named, at, " ") }
     print
     if (hit && $1 == "merge") print "break" }' "$1" >"$1.new" && mv "$1.new" "$1"
 TODO
-  [ -z "$keep" ] || git -C "$r" ${keep#git } || return 1
+  git -C "$r" ${keep#git } || return 1
   stops=0
   NAMED="$(tr '\n' ' ' <"$tmp/named")" GIT_SEQUENCE_EDITOR="sh '$tmp/todo.sh'" git -C "$r" ${cmd#git } || return 1
   while [ -d "$r/.git/rebase-merge" ]; do
@@ -601,6 +601,38 @@ exits "  ... it is put back as told" 0 git -C "$r" restore "--source=$pre" --sta
 git -C "$r" commit -qm "keep the merge's edit"
 same "  ... and the check is empty" "$(git -C "$r" diff "$old" HEAD)" ""
 exits "  ... and the push goes through" 0 bash -c "cd '$r' && bash '$push'"
+# Refused with no merge in it, then main merged in (edited by hand) before
+# the advice is followed: main's commit stays itself, and the edit is found.
+git -C "$r" switch -q -c wip/since origin/main
+echo since >"$r/since.txt" && git -C "$r" add since.txt
+GIT_AUTHOR_NAME="Claude Opus 5.5" GIT_AUTHOR_EMAIL=noreply@anthropic.com git -C "$r" commit -qm "feat: since"
+echo top >"$r/top.txt" && git -C "$r" add top.txt && by_other git -C "$r" commit -qm "feat: top"
+exits "an AI author on a branch with no merge in it is refused" 2 bash -c "cd '$r' && bash '$push'"
+cp "$tmp/err" "$tmp/said"
+# With no merge since either, it comes to what a plain rebase makes of it.
+straight="$(git -C "$r" rev-parse HEAD)"
+export GIT_COMMITTER_DATE="2026-01-02T03:04:05Z" GIT_AUTHOR_DATE="2026-01-02T03:04:05Z"
+exits "  ... the advice, followed on it as it is, runs" 0 advised "$r"
+kept="$(git -C "$r" rev-parse HEAD)"
+git -C "$r" reset -q --hard "$straight"
+sed 's/ --rebase-merges / /' "$tmp/said" >"$tmp/plain" && cp "$tmp/said" "$tmp/whole" && cp "$tmp/plain" "$tmp/said"
+exits "  ... and without --rebase-merges" 0 advised "$r"
+same "  ... to the same commits" "$(git -C "$r" rev-parse HEAD)" "$kept"
+unset GIT_COMMITTER_DATE GIT_AUTHOR_DATE
+cp "$tmp/whole" "$tmp/said"
+git -C "$r" reset -q --hard "$straight"
+echo more >"$other/more.txt" && git -C "$other" add more.txt
+by_other git -C "$other" commit -qm "main: more of theirs"
+git -C "$other" push -q origin HEAD:main
+git -C "$r" fetch -q origin
+main2="$(git -C "$r" rev-parse origin/main)"
+git -C "$r" merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+echo "by hand" >"$r/hand2.txt" && git -C "$r" add hand2.txt && git -C "$r" commit -qm "merge main"
+exits "  ... and with main merged in since" 0 advised "$r"
+same "  ... one stop, at the named commit" "$stops" 1
+exits "  ... main's own commit is still in it" 0 git -C "$r" merge-base --is-ancestor "$main2" HEAD
+same "  ... with no copy of it" "$(git -C "$r" log --no-merges --topo-order --format='%s|%an' "$main2..HEAD" | tr '\n' ' ')" "feat: top|Other Person feat: since|Tester "
+same "  ... and the check finds the merge's edit lost" "$(git -C "$r" diff --name-status "$pre" HEAD)" "$(printf 'D\thand2.txt')"
 # On a history main never had, nothing is to be rewritten where it is.
 git -C "$r" switch -q --orphan wip/afresh
 echo afresh >"$r/afresh.txt" && git -C "$r" add afresh.txt

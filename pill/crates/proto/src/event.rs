@@ -916,6 +916,9 @@ event_kinds! {
     /// The sandbox providers were put in a new order: the order heavy jobs
     /// try them in.
     SandboxProviderReordered => "sandbox_provider.reordered",
+    /// The hub read another number of sandboxes active at a provider:
+    /// `{provider, count}`.
+    SandboxProviderCounted => "sandbox_provider.counted",
     SandboxStopped => "sandbox.stopped",
     /// A member woke a sleeping sandbox.
     SandboxWoken => "sandbox.woken",

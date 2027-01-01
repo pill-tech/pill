@@ -8,7 +8,7 @@ use crate::docx;
 use crate::xml::{escape_attr, Document, Element, Splice};
 
 use super::docx_track_ops::Tracking;
-use super::util::{self, check_hash, rebuild_children, sha256_str, Quoted};
+use super::util::{self, check_hash, quoted_pair, rebuild_children, sha256_str, Quoted};
 use super::{
     check_text, invalid, precondition, t_element, unsupported, Alignment, ListNumbering,
     PatchError, Patcher, RunFormat,
@@ -635,13 +635,10 @@ impl Patcher {
                 .take(e - s)
                 .collect();
             if have != want {
+                let [have, want] = quoted_pair(&have, want);
                 return Err(precondition(
                     i,
-                    format!(
-                        "block {k} reads {:?} at {s}..{e}, expected {:?}",
-                        Quoted(&have),
-                        Quoted(want)
-                    ),
+                    format!("block {k} reads {have} at {s}..{e}, expected {want}"),
                 ));
             }
         }
@@ -956,13 +953,10 @@ impl Patcher {
         if let Some(want) = expect_text {
             let have = docx::paragraph_text(p);
             if have != want {
+                let [have, want] = quoted_pair(&have, want);
                 return Err(precondition(
                     i,
-                    format!(
-                        "block {k} reads {:?}, expected {:?}",
-                        Quoted(&have),
-                        Quoted(want)
-                    ),
+                    format!("block {k} reads {have}, expected {want}"),
                 ));
             }
         }
@@ -1045,13 +1039,10 @@ impl Patcher {
             .join("\n");
         if let Some(want) = expect_text {
             if current != want {
+                let [current, want] = quoted_pair(&current, want);
                 return Err(precondition(
                     i,
-                    format!(
-                        "cell {row}/{col} reads {:?}, expected {:?}",
-                        Quoted(&current),
-                        Quoted(want)
-                    ),
+                    format!("cell {row}/{col} reads {current}, expected {want}"),
                 ));
             }
         }
@@ -1372,13 +1363,10 @@ pub(super) fn check_range(
         .take(end - start)
         .collect();
     if have != expect_text {
+        let [have, expect_text] = quoted_pair(&have, expect_text);
         return Err(precondition(
             i,
-            format!(
-                "{what} reads {:?} at {start}..{end}, expected {:?}",
-                Quoted(&have),
-                Quoted(expect_text)
-            ),
+            format!("{what} reads {have} at {start}..{end}, expected {expect_text}"),
         ));
     }
     Ok(total)
@@ -1972,13 +1960,10 @@ impl Patcher {
             .take(end - start)
             .collect();
         if have != expect_text {
+            let [have, expect_text] = quoted_pair(&have, expect_text);
             return Err(precondition(
                 i,
-                format!(
-                    "block {k} reads {:?} at {start}..{end}, expected {:?}",
-                    Quoted(&have),
-                    Quoted(expect_text)
-                ),
+                format!("block {k} reads {have} at {start}..{end}, expected {expect_text}"),
             ));
         }
         let (a, b) = affected_range(&ps, start, end)
@@ -2087,13 +2072,10 @@ impl Patcher {
                 .take(end - start)
                 .collect();
             if have != want {
+                let [have, want] = quoted_pair(&have, want);
                 return Err(precondition(
                     i,
-                    format!(
-                        "block {k} reads {:?} at {start}..{end}, expected {:?}",
-                        Quoted(&have),
-                        Quoted(want)
-                    ),
+                    format!("block {k} reads {have} at {start}..{end}, expected {want}"),
                 ));
             }
         }

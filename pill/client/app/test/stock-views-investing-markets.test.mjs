@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
+import { SAMPLE_NOW, dateAt } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
 const { ICON_NAMES } = await load("sidebar-pages/icons");
@@ -332,11 +333,10 @@ const mount = async (slug, { width = 1200, source = null, threads = [], outcomes
     },
   };
   const code = scripts(html)[0];
-  /* A fixed clock when asked (the View's "today" once live), and timers that run at once but say how long they asked for. */
-  const RealDate = Date;
-  const FixedDate = now === null ? Date : class extends RealDate { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return new RealDate(now).getTime(); } };
+  /* A fixed clock (the View's "today" once live), the samples' day unless asked for another, and timers that run at once but say how long they asked for. */
+  const today = now === null ? SAMPLE_NOW : Date.parse(now);
   const timer = (f, ms) => { h.delays.push(ms); return setTimeout(f, 0); };
-  const ctx = vm.createContext({ document, pill, innerWidth: width, addEventListener() {}, setTimeout: timer, clearTimeout, console, Date: FixedDate, CSS: { escape: (s) => String(s).replace(/"/g, '\\"') }, crypto: globalThis.crypto, TextEncoder });
+  const ctx = vm.createContext({ document, pill, innerWidth: width, addEventListener() {}, setTimeout: timer, clearTimeout, console, Date: dateAt(() => today), CSS: { escape: (s) => String(s).replace(/"/g, '\\"') }, crypto: globalThis.crypto, TextEncoder });
   vm.runInContext(code, ctx);
   await settle();
   h.$ = (id) => document.getElementById(id);

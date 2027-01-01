@@ -23,7 +23,7 @@
 //! A broad question about what went on lately that finds little live work
 //! by its words is given the most recent work besides
 //! ([`recent_activity`]); and live evidence keeps most of an answer's
-//! places, so imported past sessions never drown it out ([`evidence_of`]).
+//! places, so imported past sessions never drown it out (`evidence_of`).
 //!
 //! Transcripts are ranked twice, by relevance and by how new they are, so
 //! a correction made seconds ago in another chat is never buried under

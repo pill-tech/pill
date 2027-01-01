@@ -5124,6 +5124,7 @@ mod real_git {
         // In no repository, there is none to be told of.
         let held = hold_within(Path::new("git"), &dir.0, &dir.0, &["status"]).unwrap();
         assert_eq!(held.told("fatal: not a git repository: '/dev/null/none'", &dir.0), None);
+        assert!(!held.in_repository());
     }
 
     /// A `.git` this user may not enter is none to git, which looks further up.

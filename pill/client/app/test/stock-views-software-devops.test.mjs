@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
 import { FakeEvent } from "./sidebar-pages-dom.mjs";
-import { HEvent, runBundle } from "./stock-view-harness.mjs";
+import { HEvent, SAMPLE_NOW, runBundle } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
 const { ICON_NAMES } = await load("sidebar-pages/icons");
@@ -275,7 +275,7 @@ const ENVELOPE = {
 
 /** A bundle run on the shared harness (its own markup), read through a few names. */
 async function openView(slug, pill, seen, narrow) {
-  const clock = { now: () => Date.now(), set: (f, ms) => seen.timers.push({ f, ms }), clear() {} };
+  const clock = { now: () => SAMPLE_NOW, set: (f, ms) => seen.timers.push({ f, ms }), clear() {} };
   const { doc, win, ui } = await runBundle(read(slug, "index.html"), { ...pill, ui: { timeline: makeUi().timeline } }, { narrow, clock, width: narrow ? 390 : 1440 });
   win.crypto = globalThis.crypto;
   const $ = (id) => doc.getElementById(id);

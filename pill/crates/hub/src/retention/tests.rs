@@ -2402,3 +2402,46 @@ async fn a_first_pass_tried_before_keeps_what_it_found_away() {
         purging.two.stop().await;
     }
 }
+
+/// A purge lets go of an ask's file only once no command on its way names
+/// it, and asks the record again then: one an ask came to show meanwhile
+/// stays, and one none shows goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_asks_file_a_command_names_meanwhile_is_kept() {
+    let _one = crate::deliverables::FILES_HELD_IN_TESTS.lock().await;
+    let dir = std::env::temp_dir().join(format!("pill-hub-retention-held-{}-{}", std::process::id(), crate::now_ms()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let config = crate::Config::at(&dir);
+    let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = crate::Hub::start(config, clock).await.unwrap();
+    let me = pill_proto::Actor::Member { member: owner };
+    let way = hub.way.clone();
+    // Straight into the record: no account runs here, and nothing of the
+    // thread is the way in's to do.
+    let made = way.record.apply(pill_proto::Envelope::new("retention-held-thread", me.clone(), command("thread.create", json!({ "title": "Compare the plans" })))).await.unwrap();
+    let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+    let stores = crate::deliverables::stores_of(&way);
+    for named in [true, false] {
+        let file = crate::attachments::keep_upload(&stores, format!("chart {named}").as_bytes(), Some("chart.txt"), None, 1).unwrap().id;
+        let held = crate::deliverables::hold_kept(std::slice::from_ref(&file)).await;
+        let letting_go = tokio::spawn({
+            let (way, id) = (way.clone(), file.to_string());
+            async move { let_go_of_ask_files(&way, vec![id]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!letting_go.is_finished(), "it waits for the command");
+        if named {
+            // As the command that holds it lands.
+            let args = json!({ "thread": row.id, "title": "Which one?", "blocking": false, "context": "Both plans cover the same weeks; the chart shows what each would cost us by the end of the quarter.",
+                "blocks": [{ "kind": "media", "src": format!("pill-att://{file}") }], "parts": [{ "id": "go", "kind": "choice", "question": "Take the first?", "options": [{ "id": "yes", "label": "Yes", "consequence": "It goes ahead." }, { "id": "no", "label": "No", "consequence": "It waits." }] }] });
+            let command = command("ask.raise", args);
+            way.record.apply(pill_proto::Envelope::new("retention-held-ask", me.clone(), command)).await.unwrap();
+        }
+        drop(held);
+        assert!(letting_go.await.unwrap().is_empty(), "nothing owed");
+        assert_eq!(crate::attachments::recall(&stores.uploads, &file).is_some(), named, "kept only where an ask shows it");
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

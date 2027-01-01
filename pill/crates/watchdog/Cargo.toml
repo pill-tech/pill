@@ -20,6 +20,9 @@ serde_json.workspace = true
 [target.'cfg(unix)'.dependencies]
 # Pipes, descriptors kept across exec, and signals to the hub.
 libc = "0.2"
+# Its standard output and error followed back to their path once the hub
+# moved them aside, so the next hub it starts is handed the fresh file.
+pill-stdio-log = { path = "../stdio-log" }
 
 [target.'cfg(windows)'.dependencies]
 # Owner-only access lists on the snapshots' folders and files (src/private.rs).

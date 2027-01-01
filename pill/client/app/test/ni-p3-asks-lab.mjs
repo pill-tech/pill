@@ -148,6 +148,9 @@ export async function labServer({ port = 0 } = {}) {
     root: APP,
     logLevel: "error",
     appType: "spa",
+    // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
+    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    optimizeDeps: { entries: ["test/fixtures/ni-p3-asks-lab/main.tsx"] },
     server: { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     resolve: { alias: SYNC_ALIAS },
     plugins: [labStubs(), solid()],
@@ -333,6 +336,11 @@ async function whyNotDrawn(page, url, ms) {
 export async function openLab(page, url, { what = url, ms = 30_000, askMs = 5_000, lookMs = 2_000, enough = () => false } = {}) {
   const t0 = performance.now();
   const left = () => ms - (performance.now() - t0);
+  // Nothing of the last load is told of as this one's, from the call on; then again of what it said as its memory went.
+  page.watch.reset();
+  // The last page's shared memory let go of first, some 1 GB a load: a few loads in a row fill /dev/shm, and Chrome then
+  // refuses the next one's modules (ERR_INSUFFICIENT_RESOURCES). A page that cannot is told of by what follows.
+  await page.send("HeapProfiler.collectGarbage", {}, { timeoutMs: Math.min(askMs, ms) }).catch(() => {});
   page.watch.reset();
   // Why the navigation failed, and why the last look at the page did: refused, or never answered, as each says.
   let refused = "";

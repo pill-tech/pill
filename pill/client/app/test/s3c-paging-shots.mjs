@@ -127,15 +127,22 @@ for (const device of devices) {
       notes.push(`${device}: ${what}: ${String(e.message ?? e).slice(0, 240)}`);
     }
   };
-  /** `shows`: the words of the paging control the picture is there to show, noted when it is not drawn. */
-  const both = async (name, shows) => {
+  /** Whether a control whose words match stands drawn inside `within` (a selector). */
+  const drawn = (words, within) =>
+    app.run(`[...document.querySelectorAll('button, [role=option]')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && ${words}.test(e.textContent.trim()) && !!e.closest(${J(within)}); })`);
+  /**
+   * `shows`: the words of the paging control the picture is there to show, noted when it is not drawn `within` (a
+   * selector): its own surface alone, as the column's Load more stands beside most of them.
+   */
+  const both = async (name, shows, within) => {
     for (const mode of ["ink", "paper"]) {
-      await app.run(`(() => { const s = document.querySelector('.scr.app'); if (s) s.dataset.mode = ${J(mode)}; document.documentElement.dataset.mode = ${J(mode)}; })()`);
+      // The ground with the mode, as the app sets both (src/theme.ts): the wordmark is drawn by the ground.
+      await app.run(`(() => { const s = document.querySelector('.scr.app'); if (s) s.dataset.mode = ${J(mode)}; const root = document.documentElement; root.dataset.mode = root.dataset.ground = ${J(mode)}; })()`);
       await wait(350);
       await app.shot(join(out, `s3c-${device}-${name}-${mode}.png`));
       const seen = await app.run(factsOf);
       facts.push({ device, name, mode, ...seen });
-      if (shows && !seen.pagers.some(([words]) => shows.test(words))) notes.push(`${device}: ${name} (${mode}): no ${shows} drawn`);
+      if (shows && !(await drawn(shows, within))) notes.push(`${device}: ${name} (${mode}): no ${shows} drawn in ${within}`);
     }
   };
   /** Scrolls the nearest scroller of the first control whose words match to its end, so the control is in the picture. */
@@ -175,7 +182,7 @@ for (const device of devices) {
         }
         await toControl(/^(Load more|Show more)/);
         await wait(400);
-        await both("search-load-more");
+        await both("search-load-more", /^Load more/, ".srw");
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await wait(500);
       });
@@ -190,7 +197,7 @@ for (const device of devices) {
         await wait(2500);
         await toControl(/^Load more/);
         await wait(400);
-        await both("access-channel-threads");
+        await both("access-channel-threads", /^Load more/, ".pgm");
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await wait(500);
       });
@@ -207,7 +214,7 @@ for (const device of devices) {
         await wait(2500);
         await toControl(/^Load more/);
         await wait(400);
-        await both("access-place-threads");
+        await both("access-place-threads", /^Load more/, ".pgm");
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await wait(500);
       });
@@ -238,7 +245,7 @@ for (const device of devices) {
     }
     if (want("runs")) {
       await step("runs", async () => {
-        for (const [name, r] of [["runs-few", s.quietRoutine], ["runs-past-a-page", s.busyRoutine]]) {
+        for (const [name, r, ...shows] of [["runs-few", s.quietRoutine], ["runs-past-a-page", s.busyRoutine, /^Show more/, ".main"]]) {
           if (!r) {
             notes.push(`${device}: runs: no routine for ${name}`);
             continue;
@@ -247,7 +254,7 @@ for (const device of devices) {
           await wait(2500);
           await toControl(/^Show more/);
           await wait(400);
-          await both(name);
+          await both(name, ...shows);
         }
       });
     }
@@ -265,7 +272,7 @@ for (const device of devices) {
         }
         await toControl(/^Load more/, "(document.querySelector('.tkci') ?? document)");
         await wait(400);
-        await both("checkins");
+        await both("checkins", /^Load more/, ".tkci");
       });
     }
     if (want("thread")) {
@@ -288,7 +295,7 @@ for (const device of devices) {
         await wait(1500);
         await app.run(`(() => { const b = [...document.querySelectorAll('.col .row.mo')].find((e) => /^(Load more|Loading)/.test(e.textContent.trim())); if (!b) return false; let s = b.parentElement; while (s && !/(auto|scroll)/.test(getComputedStyle(s).overflowY)) s = s.parentElement; if (s) s.scrollTop = s.scrollHeight; return true; })()`);
         await wait(600);
-        await both("sidebar-discussions", /^Load more/);
+        await both("sidebar-discussions", /^Load more/, ".col");
       });
     }
   } finally {

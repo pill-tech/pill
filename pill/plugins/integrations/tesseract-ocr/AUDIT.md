@@ -84,3 +84,9 @@ variables such as `debug_file` choose where Tesseract writes its own logs.
 ## Working folder (`runtime.run_folder`: `thread`)
 
 A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `tesseract r.png out` opened `r.png` and `out.txt`, nothing else there.
+
+## Image lists read from stdin (2026-12-22)
+
+Package `0.1.1`. Tesseract reads its input from stdin for `-` or `stdin`, and when what it reads is not an image it reads it as a list of image paths (`ProcessPagesFileList`). A call can pipe only text, so its stdin input was in practice such a list, naming any image the hosting machine's sandbox lets the run read (on Linux any file outside Pill's own data; on macOS the person's private folders stay closed). Probed with Tesseract 5.3.4 (Ubuntu's; the pinned 5.5.5 has the same reader): `tesseract - stdout` with an image's path on stdin printed the image's text.
+
+Closed: `runtime.deny_stdin` refuses any standard input at every level, on the hub and again on the node. `-` is also an ordinary stdin image name, so no word rule could refuse this; a call names its image as an argument instead. Regression test in `pill-hub` (`a_cli_that_denies_stdin_takes_none_at_any_level`).

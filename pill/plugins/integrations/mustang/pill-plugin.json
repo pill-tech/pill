@@ -10,7 +10,7 @@
     "EN 16931",
     "Mustangproject"
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -77,11 +77,51 @@
       "linux"
     ],
     "execution_locality": "any_node",
+    "deny_stdin": true,
     "capability_tiers": [
       "read_only",
       "standard"
     ],
     "blocked_flags": [
+      {
+        "flag": "-l"
+      },
+      {
+        "flag": "--li"
+      },
+      {
+        "flag": "--lis"
+      },
+      {
+        "flag": "--list"
+      },
+      {
+        "flag": "--listf"
+      },
+      {
+        "flag": "--listfr"
+      },
+      {
+        "flag": "--listfro"
+      },
+      {
+        "flag": "--listfrom"
+      },
+      {
+        "flag": "--listfroms"
+      },
+      {
+        "flag": "--listfromst"
+      },
+      {
+        "flag": "--listfromstd"
+      },
+      {
+        "flag": "--listfromstdi"
+      },
+      {
+        "flag": "--listfromstdin"
+      },
       {
         "flag": "-a",
         "tier": "read_only"
@@ -191,7 +231,7 @@
     ],
     "safety_notes": [
       "Read-only always validates: Pill pins --action=validate, so pass only --source and validation flags. --action is never yours to pass; on Standard name the action with -a (-a extract, -a ubl, -a visualize).",
-      "Name every file and folder by absolute path (--source, --out, -d), on the machine that keeps it: relative paths resolve from the run's working folder, which is a fresh, empty folder deleted when the call ends. Always pass --source, and on Standard --out where an action writes: a missing one makes Mustang ask for it on stdin, and an answer there would name a file to write.",
+      "Name every file and folder by absolute path (--source, --out, -d), on the machine that keeps it: relative paths resolve from the run's working folder, which is a fresh, empty folder deleted when the call ends. Always pass --source, and on Standard --out where an action writes: a missing one makes Mustang ask for it on stdin, where a call can pipe nothing, so the run fails (a NullPointerException, exit 255) and writes nothing.",
       "The validation report is XML on standard output: read the summary status of the whole file and of its pdf and xml parts, since a PDF/A error can leave the overall status valid.",
       "If a run says Mustang-CLI-2.27.0.jar is not installed right after it was installed, Java 11 or newer is missing from PATH: say so and stop, never reinstall in a loop.",
       "Validation runs offline: nothing about the invoice leaves the machine."

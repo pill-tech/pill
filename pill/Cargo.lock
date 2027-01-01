@@ -2529,6 +2529,7 @@ dependencies = [
  "pill-proto",
  "pill-record",
  "pill-release",
+ "pill-stdio-log",
  "pill-sync",
  "pill-trigger-engine",
  "pill-vault-sync",
@@ -2958,6 +2959,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pill-stdio-log"
+version = "1.0.2"
+dependencies = [
+ "libc",
+ "pill-workspace-hack",
+]
+
+[[package]]
 name = "pill-sync"
 version = "1.0.2"
 dependencies = [
@@ -3031,6 +3040,7 @@ version = "1.0.2"
 dependencies = [
  "libc",
  "pill-platform",
+ "pill-stdio-log",
  "pill-workspace-hack",
  "serde",
  "serde_json",

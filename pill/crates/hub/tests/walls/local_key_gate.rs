@@ -156,7 +156,11 @@ fn an_ask(client: &mut Client, thread: &str, title: &str) -> (String, String, St
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn once_a_device_is_paired_the_local_key_alone_is_not_enough() {
     let scratch = Scratch::new("local-key-gate");
-    let hub = HubProcess::start(&scratch.dir, HUB);
+    // The thread is told of its ask answered below, and a turn of its own
+    // takes that up once it has gathered (3 s by default). No machine is there
+    // to run one, so from then on `thread.compact`, refused while a turn waits,
+    // never was done. Gathers for longer than any test runs: none begins.
+    let hub = HubProcess::start(&scratch.dir, &[HUB, &[("PILL_HUB_GATHER_MS", "3600000")]].concat());
     let mut client = hub.client();
     client.harness("a-harness");
     let project = client.created("project.create", json!({ "name": "A project" }));
@@ -2311,7 +2315,8 @@ async fn the_command_line_keeps_secrets_only_while_no_device_is_paired() {
         [
             hub.cli_with(&["secret", "a-key"], "synthetic-key-0123"),
             hub.cli_with(&["vault-import", "an-import", "--kind", "api_key", "--replace"], "synthetic-import-0123"),
-            hub.cli_with(&["secret", "a-key", "--drop"], ""),
+            // It reads no standard input, and may be over before any is written.
+            hub.cli(&["secret", "a-key", "--drop"]),
         ]
     };
     for done in keeps(&hub) {
@@ -2322,7 +2327,7 @@ async fn the_command_line_keeps_secrets_only_while_no_device_is_paired() {
     assert!(kept.to_string().contains("kept-key") && !kept.to_string().contains("a-key"), "{kept}");
 
     assert_eq!(hub.cli(&["device", "A lost phone"])["ok"], true);
-    let drop = hub.cli_with(&["secret", "kept-key", "--drop"], "");
+    let drop = hub.cli(&["secret", "kept-key", "--drop"]);
     for refused in keeps(&hub).into_iter().chain([drop]) {
         assert!(refused["ok"] == false && refused["error"].as_str().unwrap().contains(PAIRED), "{refused}");
     }

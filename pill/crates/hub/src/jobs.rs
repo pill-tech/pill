@@ -13104,8 +13104,9 @@ esac
         assert_eq!(ledger.all().iter().map(|l| (l.sandbox.clone(), l.kept)).collect::<Vec<_>>(), [(kept.clone(), true)]);
         noted_running(&w, &jobs, &job, "up").await;
         // One the hub made and noted, then stopped before the record heard
-        // of it: the record never names it.
-        ledger.add(crate::sandboxes::Leased { provider, sandbox: "sbx-unsaid".into(), job: job.to_string(), doomed: false, kept: true });
+        // of it: the record never names it. Through the hub's own ledger, as
+        // its job still runs.
+        jobs.sandboxes.get().unwrap().ledger.add(crate::sandboxes::Leased { provider, sandbox: "sbx-unsaid".into(), job: job.to_string(), doomed: false, kept: true });
         assert_eq!(w.row(&job).await.sandbox_id.as_deref(), Some(kept.as_str()));
         // The hub stops, and starts again.
         jobs.crash();
@@ -16017,7 +16018,8 @@ esac
         for at_restart in [false, true] {
             let mut w = World::new(if at_restart { "sandbox-doomed-restart" } else { "sandbox-doomed-prestart" }).await;
             let (jobs, plugin, _) = w.sandboxed().await;
-            let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+            // The hub's own: two ledgers of one file share no lock.
+            let ledger = &jobs.sandboxes.get().unwrap().ledger;
             let (keeper, kept) = if at_restart {
                 // Kept, its end recorded; then still noted as its job's
                 // when the hub starts again, and its destroy fails there.
@@ -16092,7 +16094,10 @@ esac
         let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
         pace.placement.followup_at_once = 1;
         let (jobs, plugin, _) = w.sandboxed_at(pace, false).await;
-        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        // The hub's own, as its jobs run while this notes and dooms: two
+        // ledgers of one file share no lock, and one's write can undo the
+        // other's.
+        let ledger = &jobs.sandboxes.get().unwrap().ledger;
         let keeper = w.sandbox_job("true", json!({ "upload": false, "keep": true })).await;
         jobs.start(keeper.clone()).await;
         let row = w.ended(&keeper).await;
@@ -28521,7 +28526,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap();
         assert_eq!(args["node"], json!(mac.node));
         let mut args = named("Nothing here");
-        let why = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
+        let (why, _) = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
         assert!(why.contains("No machine is named `Nothing here`") && why.contains("MacBook Pro"), "{why}");
         let other = IdGen::new().id::<NodeId>(3);
         let mut args = named(other.as_str());
@@ -28533,7 +28538,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         // Two machines of one name.
         let _twin = w.remote("MacBook Pro", false).await;
         let mut args = named("MacBook Pro");
-        let why = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
+        let (why, _) = crate::tools::job_node_named(&w.record, &mac.thread, &mut args).await.unwrap_err();
         assert!(why.starts_with("Several machines are named `MacBook Pro`"), "{why}");
     }
 

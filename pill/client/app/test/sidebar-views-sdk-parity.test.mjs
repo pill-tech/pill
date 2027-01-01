@@ -31,6 +31,7 @@ const SMOKE_RS = read(resolve(HUB, "sidebar_page_smoke.rs"));
 const PAGES_RS = read(resolve(HUB, "sidebar_pages.rs"));
 const PROTO_RS = read(resolve(HUB, "../../proto/src/sidebar_page.rs"));
 const LINT_RS = read(resolve(HUB, "sidebar_page_lint.rs"));
+const VIEW_HOST_TS = read(resolve(APP, "../views/viewHost.ts"));
 
 const { frameScript } = await load("sidebar-pages/frame");
 const { Bridge } = await load("sidebar-pages/bridge");
@@ -49,8 +50,20 @@ function between(src, open, close, what) {
   return src.slice(from, to);
 }
 
+/** The collections `pill.data` reads (`viewHost.ts` `COLLECTIONS`; the hub's `ALLOWED_RECORD_COLLECTIONS`, held to it). */
+const COLLECTIONS = JSON.parse(between(VIEW_HOST_TS, "export const COLLECTIONS: readonly string[] = ", ";", "viewHost.ts COLLECTIONS"));
+/** The code the app host refuses a query with (`viewHost.ts` `QueryRefused`), read from it: never said again here. */
+const REFUSED = between(VIEW_HOST_TS, 'class QueryRefused extends Error {\n  readonly code = "', '"', "viewHost.ts QueryRefused");
+/** The app host's refusal of any other (`viewHost.ts` `rows`), or null. */
+const unread = (collection) => (COLLECTIONS.includes(collection) ? null : Object.assign(new Error(`pill.data reads ${COLLECTIONS.join(", ")}`), { code: REFUSED }));
+
 /** The smoke stub's source, as the hub writes it into a check's frame for a page that needs `kit` (`boot`). */
-const bootOf = (kit) => between(SMOKE_RS, 'const BOOT: &str = r#"', '"#;', "the smoke stub").replace("%HELLO%", "ab".repeat(16)).replace("%KIT%", String(kit)).replace("%ICONS%", String(ICON_NAMES.length));
+const bootOf = (kit) =>
+  between(SMOKE_RS, 'const BOOT: &str = r#"', '"#;', "the smoke stub")
+    .replace("%HELLO%", "ab".repeat(16))
+    .replace("%KIT%", String(kit))
+    .replace("%ICONS%", String(ICON_NAMES.length))
+    .replace("%COLLECTIONS%", JSON.stringify(COLLECTIONS));
 
 /** A frame's world: its window (the global), its document, its parent (the app) that records what it is told. */
 function world() {
@@ -119,7 +132,20 @@ function appPill(extraHost = {}) {
   };
   const host = {
     call: answer(null),
-    data: { list: answer([]), subscribe: follow("data") },
+    // As `viewHost.ts` reads them: its collections alone. A feed of another ends as its first read is refused.
+    data: {
+      list: (c) => {
+        const no = unread(c);
+        if (no) throw no;
+        return [];
+      },
+      subscribe: (c, q, emit, fail) => {
+        const no = unread(c);
+        if (!no) return follow("data")(c, q, emit, fail);
+        const first = setTimeout(() => fail(no), 0);
+        return () => clearTimeout(first);
+      },
+    },
     files: { list: answer([]), read: answer(null), pick: answer([]) },
     actions: { cached: (name) => ({ name, state: "never-ran" }), run: (name) => ({ name, state: "never-ran" }), subscribe: follow("actions") },
     store: { get: (key) => ({ key, value: null, entry_rev: 0 }), set: (key) => ({ key, entry_rev: 1 }), delete: answer(null), subscribe: follow("store") },
@@ -149,7 +175,8 @@ function smokePill(kit = 3) {
   const w = world();
   vm.runInContext(bootOf(kit), w.ctx);
   assert.equal(w.posts.length, 1, "the stub says one hello");
-  return { pill: vm.runInContext("window.pill", w.ctx) };
+  // `said`: what it told the check of errors, as the driver hears them.
+  return { pill: vm.runInContext("window.pill", w.ctx), said: () => w.posts[0].transfer[0].other.sent.filter((m) => m.t === "error") };
 }
 
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -342,7 +369,10 @@ const CASES = [
   ["store.subscribe", ["", cb], "throw"],
   ["store.subscribe", [{ scope: "member" }], "throw"],
   ["data.subscribe", ["items", {}, cb], "ok"],
+  ["data.subscribe", ["items", cb], "ok"],
+  ["data.subscribe", ["items", null, cb], "ok"],
   ["data.subscribe", ["items", {}], "throw"],
+  ["data.subscribe", ["items"], "throw"],
   ["actions.subscribe", ["prices", cb], "ok"],
   ["actions.subscribe", ["prices"], "throw"],
   ["route.subscribe", [cb], "ok"],
@@ -368,6 +398,8 @@ const CASES = [
   ["data.list", ["items", { fields: Array.from({ length: 64 }, (_, i) => `k${i}`) }], "ok"],
   ["data.list", ["items", { fields: Array.from({ length: 65 }, (_, i) => `k${i}`) }], "reject"],
   ["data.list", ["", {}], "reject"],
+  ["data.list", ["tasks", {}], "reject"],
+  ["data.list", ["channels"], "reject"],
   ["files.list", ["node_1", "/srv"], "ok"],
   ["files.list", ["node_1"], "reject"],
   ["files.read", ["node_1", "/srv/a"], "ok"],
@@ -504,6 +536,18 @@ const CASES = [
   ["toast", ["Saved", { label: "Undo", run() {} }], "reject"],
   ["call", ["thread.list", { project: Symbol("p") }], "reject"],
   ["contract.call", ["tasks", "list", { filter: () => true }], "ok"],
+  // Only what the frame forwards is looked at (Review 2): a trailing callback it drops is never cloned.
+  ["menu", [[{ id: "a", label: "Archive" }], cb], "ok"],
+  ["confirm", [{ title: "Delete row?" }, cb], "ok"],
+  ["call", ["thread.list", {}, cb], "ok"],
+  ["store.get", ["k", { scope: "member" }, cb], "ok"],
+  ["store.set", ["k", 1, {}, cb], "ok"],
+  ["clipboard.write", ["https://example.invalid/a", cb], "ok"],
+  ["toast", ["Saved", { label: "Undo" }, cb], "ok"],
+  // A feed's arguments the port cannot clone throw at once, as `frame.ts`'s `send` does (Review 2).
+  ["data.subscribe", ["items", { filter: (r) => r.open }, cb], "throw"],
+  ["store.subscribe", ["links_v1", cb, { scope: () => "member" }], "throw"],
+  ["auth.subscribe", ["github", { scope: () => "page" }, cb], "throw"],
 ];
 
 test("parity: the smoke stub accepts and refuses exactly what the app's frame and bridge do", async () => {
@@ -578,6 +622,46 @@ test("parity: a menu's anchor may be an element, whose box is sent for it; from 
     if (own) El.prototype.getBoundingClientRect = own;
     else delete El.prototype.getBoundingClientRect;
   }
+});
+
+test("parity: a data feed the app refuses is told to its callback the same way by the smoke stub, and a stopped one is not", async () => {
+  const app = appPill();
+  const smoke = smokePill();
+  const FEED_CASES = [
+    [["tasks", {}], [{ error: { code: "bad_args", message: `pill.data reads ${COLLECTIONS.join(", ")}` } }]],
+    [["channels", (r) => r], null],
+    [["items", { limit: 0 }], [{ error: { code: "bad_args", message: "pill.data.subscribe: expected `limit` from 1 to 10000" } }]],
+    [["", {}], [{ error: { code: "bad_args", message: "pill.data.subscribe: expected a collection name" } }]],
+    [["items", {}], []],
+    [["items"], []],
+  ];
+  for (const [args, want] of FEED_CASES) {
+    const heard = { app: [], smoke: [] };
+    for (const [side, pill] of [["app", app.pill], ["smoke", smoke.pill]]) {
+      const push = (v) => heard[side].push(JSON.parse(JSON.stringify(v)));
+      // `subscribe(collection, cb)` when the second is a callback.
+      if (typeof args[1] === "function") pill.data.subscribe(args[0], push);
+      else pill.data.subscribe(args[0], args[1], push);
+    }
+    await settle(60);
+    const said = `data.subscribe(${JSON.stringify(args)})`;
+    assert.deepEqual(heard.smoke, heard.app, said);
+    if (want) assert.deepEqual(heard.app, want, said);
+    else assert.equal(heard.app.length, 1, said);
+  }
+  // A malformed query is wrong in every app, so the check is told of it too (and the publish refused); a collection the
+  // host does not read is refused by the same code, and is not.
+  assert.deepEqual(smoke.said().map((m) => [m.kind, m.message]), [
+    ["rejection", "Error: pill.data.subscribe: expected `limit` from 1 to 10000"],
+    ["rejection", "Error: pill.data.subscribe: expected a collection name"],
+  ]);
+  // Stopped before the refusal arrives: never heard, on either.
+  const late = { app: 0, smoke: 0 };
+  for (const [side, pill] of [["app", app.pill], ["smoke", smoke.pill]]) pill.data.subscribe("tasks", {}, () => late[side]++)();
+  await settle(60);
+  assert.deepEqual(late, { app: 0, smoke: 0 });
+  // A list of another collection rejects with the host's words, on both.
+  for (const pill of [app.pill, smoke.pill]) await assert.rejects(pill.data.list("tasks"), { message: `pill.data reads ${COLLECTIONS.join(", ")}`, code: "bad_args" });
 });
 
 test("parity: store.subscribe(key, cb) hears that key's changes and a refusal, never another key's", async () => {

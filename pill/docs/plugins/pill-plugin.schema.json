@@ -735,7 +735,7 @@
         {
           "not": {
             "type": "string",
-            "pattern": "^(PATH|PATHEXT|COMSPEC|PSMODULEPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
+            "pattern": "^(PATH|PATHEXT|COMSPEC|PSMODULEPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|GHCRTS|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
           }
         }
       ]
@@ -1846,6 +1846,7 @@
           "blocked_arg_prefixes",
           "tier_blocked_arg_prefixes",
           "blocked_arg_substrings",
+          "blocked_unquoted_names",
           "blocked_flag_value_suffixes",
           "blocked_flag_value_substrings",
           "flag_value_hosts",
@@ -1871,6 +1872,7 @@
           "allow_input_files",
           "blocked_input_files",
           "tier_tools",
+          "deny_stdin",
           "tier_runtime",
           "proxy_max_tier",
           "output_redaction"
@@ -2041,7 +2043,7 @@
             "$ref": "#/$defs/safe_env_name"
           },
           "patternProperties": {
-            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|PSMODULEPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
+            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|PSMODULEPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|GHCRTS|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
             "(PAGER|EDITOR|VISUAL)$": {
               "const": ""
             },
@@ -2110,7 +2112,7 @@
         },
         "blocked_arg_prefixes": {
           "type": "array",
-          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. One split by a tab or a line break is refused too, since a URL parser drops them. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
+          "description": "Value prefixes no word of a call may start with, alone or as a value inside it: `[\"|\", \"http://\", \"https://\"]` for a program that runs a file name starting with `|` as a command, or fetches one naming an address, wherever it opens a file (SeqKit's `xopen`). A word is refused when it, what follows any `=` or `@` in it, or (a single-dash word) what follows any of its characters starts with one, any ASCII case: `|cmd`, `--list=|cmd`, `-l|cmd`, `-jl|cmd`, `HTTPS://x`. One split by a tab or a line break is refused too, since a URL parser drops them. A word is read with its percent-escapes of unreserved characters (letters, digits, `-`, `.`, `_`, `~`) and of `%` decoded too, as most HTTP clients send it: `%43` counts as `C`, while `%40` and `%2F` stay as written. Only the call's own words are read. A file name the program reads out of a file (a list of inputs) is not seen: block that flag with `blocked_flags`.",
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -2147,13 +2149,23 @@
         },
         "blocked_arg_substrings": {
           "type": "array",
-          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
+          "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. A word is read with its percent-escapes of unreserved characters (letters, digits, `-`, `.`, `_`, `~`) and of `%` decoded too, as most HTTP clients send it: `%43` counts as `C`, while `%40` and `%2F` stay as written. So a printf-style `seg%2d/x` reads as `seg-/x` and is refused where `-/` is blocked. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
           "uniqueItems": true,
           "items": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
             "pattern": "^\\S+$"
+          }
+        },
+        "blocked_unquoted_names": {
+          "type": "array",
+          "description": "For `mode: cli` alone: names no word of a call may hold once the program has taken out its own quoting, exact case: `[\"data:\", \"format_opts\"]` for FFmpeg, whose filtergraph opens a `data:` address for `movie=d\\ata\\:x` and `movie=da''ta\\:x`, which no substring rule sees. A name is matched with any `\\`, `'`, `\"`, tab or line break between its characters passed over, and only where no ASCII letter stands right before it: `-metadata:s:a:0` and `title=Data: Q3` hold no `data:`. Spaces before a name's own `=` are passed over too (`safe=` matches `safe = 0`). Percent-escapes are left as written. Only the call's own words are read, and `--` hides nothing; the refusal names the name alone, never the word.",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z][^\\s\\\\'\"]*$"
           }
         },
         "blocked_flag_value_suffixes": {
@@ -2341,11 +2353,11 @@
         "block_coder_paths": {
           "type": "boolean",
           "default": false,
-          "description": "For a call from another machine or a sandbox alone: refuse a single-colon scheme or coder aimed at a host path (`text:/etc/passwd`, `text://etc/passwd`, `8BIM:/etc/passwd`, `concat:a.ts|/etc/passwd`, `subfile,,start,0,:/etc/passwd`, nested `ephemeral:text:/x`, or one after a long flag's `:`), and so any `scheme://` address: for a program that opens one itself (FFmpeg's protocols, ImageMagick's coders) and reaches no host. Whatever precedes it, any `:` or quote (`'`, `\"`) before a host path is refused too (`subfile,|start|0||:/x`, `movie=cache\\:/x`, `filename='/x'`, `--/a:/b`), and so is a host path spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`: Pandoc decodes a file's name before it opens it). Checked on the hub before the call is sent and again on the node; `12:30:00`, `chr1:100-200`, `-c:a:0`, `concat:a.ts|b.ts`, `a%2Fb` and `frame_%04d.png` still pass, and a run on the caller's own machine is never held to it. Left off, a search's `path:/src` passes. Never for `remote_mcp`, and never with `triggers` (a trigger runs its program unattended on words a service sends back)."
+          "description": "For a call from another machine or a sandbox alone: refuse a single-colon scheme or coder aimed at a host path (`text:/etc/passwd`, `text://etc/passwd`, `8BIM:/etc/passwd`, `concat:a.ts|/etc/passwd`, `subfile,,start,0,:/etc/passwd`, nested `ephemeral:text:/x`, or one after a long flag's `:`), and so any `scheme://` address: for a program that opens one itself (FFmpeg's protocols, ImageMagick's coders) and reaches no host. Whatever precedes it, any `:` or quote (`'`, `\"`) before a host path is refused too (`subfile,|start|0||:/x`, `movie=cache\\:/x`, `filename='/x'`, `--/a:/b`), and so is a host path spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`: Pandoc decodes a file's name before it opens it) and a `..` or a `concat:` split by quotes or backslashes (`.\\./x`, `movie='.'./x`, `concat\\:a.ts|/x`: FFmpeg's filtergraph takes them out first). Checked on the hub before the call is sent and again on the node; `12:30:00`, `chr1:100-200`, `-c:a:0`, `concat:a.ts|b.ts`, `a%2Fb` and `frame_%04d.png` still pass, and a run on the caller's own machine is never held to it. Left off, a search's `path:/src` passes. Never for `remote_mcp`, and never with `triggers` (a trigger runs its program unattended on words a service sends back)."
         },
         "non_path_flags": {
           "type": "array",
-          "description": "For `mode: cli` alone: flags whose value is never a path, an in-memory filter or template (`gh`'s `--jq`/`-q`, and its `--template`/`-t` on `api` and its read subcommands): `{\"flag\": \"--jq\"}` on every call, or `{\"subcommand\": [\"api\"], \"flag\": \"--template\"}` only when the call's words start with exactly those words, no flag before them. For a call from another machine or a sandbox alone, such a value (the next word, `--jq=<v>`, `-q<v>` or `-q=<v>`; never a cluster's `-Fq=<v>`) passes the heuristics that would read a filter as a host path (`\"total=\\($t)\"` is not split at `=`, `-q.a//\"-\"` is not read as a cluster), and is still refused a `..` component, a `scheme://` address on the host, or a start, or what follows any `@` in it, at `/`, `\\`, `~`, `file:`, a rooted drive or a variable that expands to a path (and a coder path under `block_coder_paths`). A next word starting with `-` is held to the full check, an attached short value is also read past a leading `=` or `:` (`-q=/etc/passwd` is refused), and from a standalone `--` anywhere on, a flag's value place included (`--jq -- ...`), every word is. Checked on the hub and again on the node; an older hub or node sends or reads none, and holds every word to the full check. Never name a flag that reads a file anywhere it is accepted (`gh pr create --template`). A rule under a `subcommand` may also allow its value one leading `/` (`allow_leading_slash`: a remote resource's key, AWS's `/app/dev/db-url`) and take several values (`multiple`); neither is ever read on a rule without one, and an older hub or node reads neither and holds such a value to the stricter check. Never for `remote_mcp` or `stdio_mcp`.",
+          "description": "For `mode: cli` alone: flags whose value is never a path, an in-memory filter or template (`gh`'s `--jq`/`-q`, and its `--template`/`-t` on `api` and its read subcommands): `{\"flag\": \"--jq\"}` on every call, or `{\"subcommand\": [\"api\"], \"flag\": \"--template\"}` only when the call's words start with exactly those words, no flag before them. For a call from another machine or a sandbox alone, such a value (the next word, `--jq=<v>`, `-q<v>` or `-q=<v>`; never a cluster's `-Fq=<v>`) passes the heuristics that would read a filter as a host path (`\"total=\\($t)\"` is not split at `=`, `-q.a//\"-\"` is not read as a cluster), and is still refused a `..` component, a `scheme://` address on the host, or a start, or what follows any `@` in it, at `/`, `\\`, `~`, `file:`, a rooted drive or a variable that expands to a path (and a coder path under `block_coder_paths`). Off a Windows host, a jq interpolation `\\(` at such a start, or just past `://`, is no `\\` path (`\"https://\\(.full_name)@\\(.default_branch)\"` passes); on a Windows host, where a leading `\\` roots a path, it is refused. A next word starting with `-` is held to the full check, an attached short value is also read past a leading `=` or `:` (`-q=/etc/passwd` is refused), and from a standalone `--` anywhere on, a flag's value place included (`--jq -- ...`), every word is. Checked on the hub and again on the node; an older hub or node sends or reads none, and holds every word to the full check. Never name a flag that reads a file anywhere it is accepted (`gh pr create --template`). A rule under a `subcommand` may also allow its value one leading `/` (`allow_leading_slash`: a remote resource's key, AWS's `/app/dev/db-url`) and take several values (`multiple`); neither is ever read on a rule without one, and an older hub or node reads neither and holds such a value to the stricter check. Never for `remote_mcp` or `stdio_mcp`.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -2661,6 +2673,11 @@
             }
           }
         },
+        "deny_stdin": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone: no call may pipe its own standard input (`integration_exec`'s `stdin`), at any level. The hub refuses a call given any `stdin`, an empty one included, and the hosting node refuses it again, before anything runs. For a CLI that reads stdin as more than data, where piped text names files or commands no word of the call shows (ImageMagick's `mvg:-` and `-script -`, Tesseract's image list, Mustang's prompts for a file to write). Never with `allow_read_only_stdin: true`. Never on an MCP server."
+        },
         "tier_runtime": {
           "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli`, or a `stdio_mcp` server, which the hub then hosts once more for each level that pins something (`{ \"read_only\": { \"args\": [\"--read-only\"] } }`, Microsoft 365); its Read-only calls are still held to tools it lists as read-only. With `capability_tiers`.",
           "type": "object",
@@ -2856,6 +2873,7 @@
                   "blocked_arg_prefixes": false,
                   "tier_blocked_arg_prefixes": false,
                   "blocked_arg_substrings": false,
+                  "blocked_unquoted_names": false,
                   "blocked_flag_value_suffixes": false,
                   "blocked_flag_value_substrings": false,
                   "flag_value_hosts": false,
@@ -2873,7 +2891,8 @@
                   "run_folder": false,
                   "remote_browser": false,
                   "allow_input_files": false,
-                  "blocked_input_files": false
+                  "blocked_input_files": false,
+                  "deny_stdin": false
                 }
               }
             ]
@@ -2962,6 +2981,7 @@
               "output_redaction": false,
               "tier_blocked_arg_prefixes": false,
               "blocked_arg_substrings": false,
+              "blocked_unquoted_names": false,
               "blocked_flag_value_suffixes": false,
               "blocked_flag_value_substrings": false,
               "flag_value_hosts": false,
@@ -2971,7 +2991,8 @@
               "run_folder": false,
               "remote_browser": false,
               "allow_input_files": false,
-              "blocked_input_files": false
+              "blocked_input_files": false,
+              "deny_stdin": false
             }
           }
         },
@@ -3047,6 +3068,27 @@
                     "admin"
                   ]
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "deny_stdin": {
+                "const": true
+              }
+            },
+            "required": [
+              "deny_stdin"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "allow_read_only_stdin": {
+                "const": false
               }
             }
           }

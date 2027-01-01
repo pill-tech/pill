@@ -43,6 +43,9 @@ pub struct BootSpec {
     pub id: String,
     /// The VM's own folder: `<node data>/vm/instances/<id>/`.
     pub instance: PathBuf,
+    /// Where it is kept which processes the VM's are ([`super::image::pids_path`]): out of
+    /// the VMM's reach.
+    pub pids: PathBuf,
     /// Where a helper (`pill-vm-krun`, `pill-vm-darwin`) listens for the guest
     /// agent. On Windows the confined VMM may write all of its folder.
     pub guest_socket: PathBuf,
@@ -153,17 +156,39 @@ fn discarded(state: &Path, emptied: std::io::Result<()>) {
 }
 
 /// Takes the [`SAVED`] mark off a VM's state, which is then no state: never through
-/// a link, whatever a VMM has put in the folder's place. One with none is fine.
+/// a link, whatever a VMM has put in the folder's place. One with none is fine. On disk
+/// before its guest goes on, as far as the system lets it: a loss of power would bring the
+/// mark back, over a disk that has moved on.
 pub fn unmark(state: &Path) -> std::io::Result<()> {
     use pill_platform::sealed_root::at;
     let (Some(instance), Some(name)) = (state.parent(), state.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is no folder of a VM's"));
     };
-    match at::open_path(instance).and_then(|instance| at::open_dir(&instance, name)) {
-        Ok(held) => remove_once(&held, SAVED.as_ref()),
+    match at::open_path(instance).and_then(|instance| open_state(&instance, name)) {
+        Ok(held) => {
+            let marked = at::stat(&held, SAVED.as_ref()).is_ok();
+            remove_once(&held, SAVED.as_ref())?;
+            if marked {
+                aside(|| sync_dir(state));
+            }
+            Ok(())
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
+}
+
+/// The state folder `name` of the VM whose folder is `instance`, held open and the
+/// node's to change. A VMM may set the modes of what is its user's (Landlock holds none
+/// of that), and one shut would keep its mark: it is opened again first.
+fn open_state(instance: &pill_platform::sealed_root::at::Dir, name: &std::ffi::OsStr) -> std::io::Result<pill_platform::sealed_root::at::Dir> {
+    use pill_platform::sealed_root::at;
+    #[cfg(unix)]
+    if at::stat(instance, name)?.kind == at::Kind::Dir {
+        // Never through a link. Where it cannot be, what is done next says so.
+        let _ = at::chmod_in(instance, name, 0o700);
+    }
+    at::open_dir(instance, name)
 }
 
 fn empty(state: &Path, running: bool) -> std::io::Result<()> {
@@ -182,7 +207,7 @@ fn empty_here(state: &Path, running: bool) -> std::io::Result<()> {
         opened => opened?,
     };
     let remove = if running { remove_once } else { at::remove_tree_in };
-    match at::open_dir(&instance, name) {
+    match open_state(&instance, name) {
         Ok(held) => {
             let unmarked = remove(&held, SAVED.as_ref());
             let emptied = if running { empty_once(&held) } else { at::empty_in(&held) };
@@ -233,15 +258,18 @@ impl std::error::Error for NothingRan {}
 /// no state: it is removed, so the VM boots cold on a clean folder. Whether
 /// anything was. Before the VM boots, and as the node starts.
 ///
-/// No VMM of it is to run by then, but one that would not end, or that hid from
-/// `reap_stale`, may: so no more goes than a save leaves ([`discard_state`]), and
+/// No VMM of it is to run by then, but one that would not end may: so no more goes than a save leaves ([`discard_state`]), and
 /// neither is held up by one that goes on making files. What stays is no state either;
 /// the next save, which fails on it, has it removed once its own VMM has ended.
 pub fn discard_partial_state(state: &Path) -> bool {
     if state.join(SAVED).exists() {
         return false;
     }
-    let left = std::fs::read_dir(state).map(|mut entries| entries.next().is_some()).unwrap_or(false);
+    let left = match std::fs::read_dir(state) {
+        Ok(mut entries) => entries.next().is_some(),
+        // One that lets nobody look says nothing of a mark either: it goes too.
+        Err(err) => err.kind() == std::io::ErrorKind::PermissionDenied,
+    };
     if left {
         tracing::warn!(state = %state.display(), "a VM's state was left half-saved: it is removed and the VM boots cold");
         discard_state(state);
@@ -290,8 +318,8 @@ pub fn mark_saved(state: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What the node, or a helper outside the VMM's confinement, writes in a VM's
-/// folder: a plain file, or nothing.
+/// What the node (one from before `pids` too, its pidfiles), or a helper outside the
+/// VMM's confinement, writes in a VM's folder: a plain file, or nothing.
 const WRITTEN: [&str; 7] = ["helper.log", "vmm.log", "net.log", "console.log", super::MODE_FILE, super::linux::VMM_PID, super::linux::FSD_PID];
 
 /// Looks at VM `id`'s folder `instance` while no VMM of it runs: before the VM
@@ -601,6 +629,11 @@ pub trait MicroVmDriver: Send + Sync {
     /// driver gives VMs one at all. None: its VMs have loopback only.
     fn net_program(&self) -> Option<PathBuf> {
         None
+    }
+    /// Whether that process is all its VMs lack for a network: this driver gives
+    /// them one through it, and it is not installed here.
+    fn net_program_missing(&self) -> bool {
+        false
     }
     /// Takes back what VMs that ended left on the machine, if anything is
     /// owed: asked every second, VMs on or off, and never waited for.

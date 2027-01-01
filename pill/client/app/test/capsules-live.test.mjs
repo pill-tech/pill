@@ -18,6 +18,9 @@
 //      card's as its name is typed, and a setup discussion's head as its project is given another; neither is drawn
 //      again for anything else written there. And as this Chrome itself draws them, however long that takes it, the ring
 //      is soon still.
+//   7. The App lock, on the iPad and the phone it is for: an outcome's Shipped card is taken down as it engages, with the
+//      one waiting after it; one that ships behind it is never drawn, focused or read aloud; none of them comes as it
+//      opens, and the next to ship does.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -215,6 +218,69 @@ test("on a phone the first sync's capsule comes under its words", { timeout: 120
     await app.until(`document.documentElement.dataset.launch === undefined && !document.querySelector(".isg, .cft-launch, .cft-flight")`, 20_000);
   } finally {
     await app.close();
+  }
+});
+
+/** The iOS app as the page sees it: Capacitor's global, and a Face ID that says yes once `__owner` is set. */
+const IOS = `(() => {
+  const plugin = { biometricsAvailable: async () => ({ kind: "face", secure: true }), biometricsAuthenticate: async () => ({ ok: globalThis.__owner === true }), pushPermission: async () => ({ state: "denied" }), qrScan: async () => ({ text: null }), keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }), quickAnswersTake: async () => ({ answers: [] }), getPendingShare: async () => ({ share: null }), addListener: () => ({ remove() {} }) };
+  globalThis.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
+})()`;
+
+test("behind the App lock no outcome shipped is shown, focused or read aloud, nor said as it opens", { timeout: 240_000 }, async (t) => {
+  for (const [device, width, height] of [["iPad", 834, 1194], ["phone", 390, 844]]) {
+    await t.test(device, async (t) => {
+      const app = await opened(t, { width, height, also: IOS });
+      try {
+        const project = rows(app.hub, "project")[0].id;
+        const done = `(__pill.the().list({ kind: "outcome", where: { state: "done" } }) ?? null)`;
+        await app.until(`${done} !== null`, 20_000);
+        await sleep(500);
+        /** An outcome finishes, and the page has heard: the list it hears by has it. */
+        const ship = async (title) => {
+          const id = madeId(cmd(app.hub, "outcome.create", { project, title }));
+          assert.ok(id, `${title} made`);
+          cmd(app.hub, "outcome.close", { outcome: id });
+          await app.until(`${done}?.includes(${J(id)})`, 20_000);
+          await sleep(300);
+        };
+        /** What there is of a card: its words, whether it takes the focus, and as what a reader finds its title. */
+        const card = async (title) => {
+          const seen = await app.run(`(() => { const top = document.querySelector(".cft-top"); const b = top.querySelector(".cft-pass > button"); b?.focus(); return { up: !!b, says: !!b?.textContent.includes(${J(title)}), focused: !!b && document.activeElement === b, inert: top.inert, hidden: top.getAttribute("aria-hidden") }; })()`);
+          const { nodes } = await app.send("Accessibility.getFullAXTree");
+          return { ...seen, read: nodes.some((n) => !n.ignored && n.role?.value === "button" && String(n.name?.value ?? "").includes(title)) };
+        };
+        const UP = { up: true, says: true, focused: true, inert: false, hidden: null, read: true };
+        const NONE = { up: false, says: false, focused: false, inert: true, hidden: "true", read: false };
+
+        // The clock a card goes home by is stopped, so it is up for as long as this takes; the next waits its turn.
+        await app.run(`(globalThis.__raf = requestAnimationFrame, globalThis.requestAnimationFrame = () => 0, true)`);
+        await ship("Tide tables");
+        await app.until(`!!document.querySelector(".cft-pass > button")`, 10_000);
+        await ship("Harbour lights");
+        assert.deepEqual(await card("Tide tables"), UP, "unlocked, it is shown");
+
+        // Put away as the lock hears it, then in front again with the owner not yet known.
+        await app.run(`(() => { localStorage.setItem("pill.appLock", "1"); Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); document.dispatchEvent(new Event("visibilitychange")); delete document.visibilityState; return true; })()`);
+        await app.until(`!!document.querySelector(".alk")`, 5_000);
+        assert.deepEqual(await card("Tide tables"), NONE, "taken down as the lock engages");
+        assert.equal(await app.run(`document.visibilityState`), "visible");
+        await ship("Night ferry");
+        assert.deepEqual(await card("Night ferry"), NONE, "shipped behind the lock");
+
+        await app.run(`(globalThis.requestAnimationFrame = globalThis.__raf, globalThis.__owner = true, document.querySelector(".alk .alk-go").click(), true)`);
+        await app.until(`!document.querySelector(".alk")`, 5_000);
+        await sleep(1_500);
+        assert.deepEqual(await app.run(`[...document.querySelectorAll(".cft-pass")].map((e) => e.textContent)`), [], "none of them comes as it opens");
+
+        await app.run(`(globalThis.requestAnimationFrame = () => 0, true)`);
+        await ship("Winter timetable");
+        await app.until(`!!document.querySelector(".cft-pass > button")`, 10_000);
+        assert.deepEqual(await card("Winter timetable"), UP, "the next to ship is shown");
+      } finally {
+        await app.close();
+      }
+    });
   }
 });
 

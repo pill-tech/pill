@@ -145,10 +145,10 @@ async fn a_clean_page_passes_at_both_widths_in_standards_mode() {
 <script>
   if (document.compatMode !== "CSS1Compat") throw new Error("quirks mode: " + document.compatMode);
   if (typeof window.pill !== "object" || Object.isFrozen(window.pill) !== true) throw new Error("no pill");
-  pill.data.list("rows", {}).then((rows) => { for (const r of rows) document.getElementById("rows").append(String(r)); });
+  pill.data.list("items", {}).then((rows) => { for (const r of rows) document.getElementById("rows").append(String(r)); });
   pill.store.get("k").then((e) => e.value === null || boom());
   pill.route.get().then((r) => Object.keys(r));
-  pill.data.subscribe("rows", {}, () => {})();
+  pill.data.subscribe("items", {}, () => {})();
   pill.ready();
 </script></body></html>"#;
     let Some((views, took)) = run(page).await else { return };
@@ -225,6 +225,13 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         // What the frame's port cannot clone (Review 1 P2-2).
         (r#"pill.menu([{ id: "a", label: "Archive", onSelect() {} }]);"#, "pill: menu takes plain data (DataCloneError"),
         (r#"pill.store.set("state", { open: true, onChange: () => {} });"#, "pill: store.set takes plain data (DataCloneError"),
+        // A feed's options the port cannot clone throw at once, as `frame.ts`'s `send` does.
+        (r#"pill.data.subscribe("items", { filter: (r) => r.open }, () => {});"#, "DataCloneError"),
+        (r#"pill.store.subscribe("links_v1", () => {}, { scope: () => "member" });"#, "DataCloneError"),
+        // `pill.data` reads the app host's collections alone: a list rejects,
+        // and a feed's callback is told (a page that reads it as rows throws).
+        (r#"pill.data.list("tasks");"#, "pill.data reads projects, outcomes, items"),
+        (r#"pill.data.subscribe("tasks", (rows) => rows.forEach(() => {}));"#, "forEach"),
     ] {
         // The call in a script of its own: a throw ends that script alone, and the page still says it is ready.
         let page = format!("<!doctype html><html><head></head><body><main>x</main><script>\n  {call}\n</script><script>pill.ready();</script></body></html>");
@@ -244,7 +251,13 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
   pill.contract.subscribe("tasks", () => {})();
   pill.data.subscribe("items", { fields: ["id", "body"], filter: { state: "open" }, limit: 5 }, () => {})();
   pill.data.subscribe("items", null, () => {})();
+  pill.data.subscribe("items", () => {})();
+  const told = [];
+  pill.data.subscribe("tasks", {}, (v) => told.push(v));
   Promise.all([
+    // A trailing callback `frame.ts` never forwards is never looked at.
+    pill.menu([{ id: "a", label: "Archive" }], () => {}),
+    pill.data.list("items", { limit: 5 }, () => {}),
     pill.menu({ items: [{ id: "a", label: "Archive" }], anchor: { x: 1, y: 2 } }),
     pill.menu([{ id: "a", label: "Archive", danger: true }]),
     pill.confirm({ title: "Delete?", confirmLabel: "Delete", danger: true }),
@@ -259,7 +272,8 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
     pill.toast("Saved", { label: "Undo" }),
     pill.contract.call("tasks", "list", { filter: () => true }),
     pill.data.list("items", { fields: ["id", "body"], limit: 5 }),
-  ]).then(([m, , ok, , , copied, entry, , auth, read, bad, , unclonable]) => {
+  ]).then((all) => new Promise((ok) => setTimeout(() => ok(all), 50))).then(([, rows, m, , ok, , , copied, entry, , auth, read, bad, , unclonable]) => {
+    if (!Array.isArray(rows) || told.length !== 1 || !/^pill\.data reads /.test(told[0].error.message)) boom("data " + JSON.stringify([rows, told]));
     if (unclonable.ok !== false || unclonable.code !== "invalid") boom("contract unclonable " + JSON.stringify(unclonable));
     if (m !== null || ok !== false || copied !== true) boom("answers " + JSON.stringify([m, ok, copied]));
     if (entry.value !== null || entry.entry_rev !== 0) boom("store " + JSON.stringify(entry));

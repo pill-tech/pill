@@ -233,12 +233,13 @@ fn folder(data: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// Removes the outputs past their time, and says how many are left and how
-/// many bytes they hold. Only plain files, never what a link names.
+/// many bytes they hold: one another caller removed first is not left. Only
+/// plain files, never what a link names.
 fn prune(dir: &Path) -> (usize, u64) {
     let (mut files, mut held) = (0usize, 0u64);
     for path in entries(dir) {
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() || (expired(&meta) && std::fs::remove_file(&path).is_ok()) {
+        if !meta.is_file() || (expired(&meta) && forget(&path).is_ok()) {
             continue;
         }
         files += 1;
@@ -301,5 +302,33 @@ mod tests {
             let why = room(files, held, free, most).unwrap_err();
             assert!(why.starts_with("nothing was run: ") && why.contains(said) && why.contains("`output_kb` 8192"), "{why}");
         }
+    }
+
+    /// Callers that look at once race to remove the same outputs past their
+    /// time: one that another removed first is not counted as kept.
+    #[test]
+    fn outputs_removed_by_another_at_once_are_not_counted() {
+        let dir = std::env::temp_dir().join(format!("pill-int-prune-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - OUTPUT_SPOOL_TTL - Duration::from_secs(5);
+        std::fs::write(dir.join("kept"), b"new").unwrap();
+        for _ in 0..50 {
+            for n in 0..OUTPUT_SPOOLS_MOST {
+                let file = std::fs::File::create(dir.join(format!("old-{n}"))).unwrap();
+                file.set_len(8).unwrap();
+                file.set_modified(old).unwrap();
+            }
+            let together = std::sync::Barrier::new(8);
+            let look = || {
+                together.wait();
+                prune(&dir)
+            };
+            let seen: Vec<(usize, u64)> = std::thread::scope(|scope| {
+                let looking: Vec<_> = (0..8).map(|_| scope.spawn(look)).collect();
+                looking.into_iter().map(|one| one.join().unwrap()).collect()
+            });
+            assert!(seen.iter().all(|left| *left == (1, 3)), "{seen:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

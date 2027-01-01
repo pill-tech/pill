@@ -120,15 +120,16 @@ wip_ai_trailers() {
 # pill/crates/git-handoff/src/wip.rs): one `edit` pass, one stop for each
 # named commit, whatever is at fault on it, and no other commit re-authored.
 # From where the branch left <base>, a commit in its own history: the ones
-# below the first at fault stay as they are. With a merge in it, by
-# --rebase-merges (flattened, a merged main's commits are replayed as the
-# branch's own), and the files are checked after: a merge above a rewritten
-# commit is made again, without what was edited by hand in it. Checked against
-# the head the rebase starts from, kept in a ref of the worktree's own, not
-# <head>: the branch may have gone on since <head> was refused, and putting
-# <head>'s files back would undo that.
+# below the first at fault stay as they are. Always by --rebase-merges
+# (flattened, a merged main's commits are replayed as the branch's own), and
+# the files are checked after: a merge above a rewritten commit is made again,
+# without what was edited by hand in it. With no merge in <head> too: the
+# branch may have merged main since, and on one that has not it comes to the
+# same commits as without. Checked against the head the rebase starts from,
+# kept in a ref of the worktree's own, not <head>: the branch may have gone on
+# since <head> was refused, and putting <head>'s files back would undo that.
 wip_rewrite_advice() {
-  local base="$1" name="$2" head="$3" trailers="$4" identities="$5" from pre=refs/worktree/pre-rebase merges named authored amend stop n=2
+  local base="$1" name="$2" head="$3" trailers="$4" identities="$5" from pre=refs/worktree/pre-rebase named authored amend stop
   # 1 is no commit shared; anything over is a git that failed.
   from="$(git merge-base "$base" "$head")" || [ "$?" = 1 ] || return 3
   if [ -z "$from" ]; then
@@ -136,31 +137,23 @@ wip_rewrite_advice() {
     return 0
   fi
   from="$(git rev-parse "$from" | cut -c1-12)"
-  merges="$(git rev-list --merges --max-count=1 "$from..$head")" || return 3
   named="$(printf '%s\n%s\n' "$trailers" "$identities" | awk 'NF { print $1 }' | sort -u)"
   authored="$(printf '%s\n' "$identities" | awk '$2 == "author:" { print $1 }' | sort -u)"
   echo "1. set your own (a person's) identity (git config user.name / user.email), not an AI tool's"
-  if [ -z "$merges" ]; then
-    echo "2. \`git rebase -i $from\` and mark each named commit \`edit\`, them alone: every other commit keeps its author"
-  else
-    n=3
-    echo "2. keep the branch's head from before the rebase: \`git update-ref $pre HEAD\`"
-    echo "3. \`git rebase -i --rebase-merges $from\` and mark each named commit \`edit\` (for a merge, add a \`break\` line after its \`merge\` line), them alone: every other commit keeps its author"
-  fi
+  echo "2. keep the branch's head from before the rebase: \`git update-ref $pre HEAD\`"
+  echo "3. \`git rebase -i --rebase-merges $from\` and mark each named commit \`edit\` (for a merge, add a \`break\` line after its \`merge\` line), them alone: every other commit keeps its author"
   # An amend alone makes the committer the caller; --reset-author is for an
   # AI's authorship and no one else's.
   amend="git commit --amend"
   [ -n "$trailers" ] || amend="$amend --no-edit"
   [ "$authored" != "$named" ] || amend="$amend --reset-author"
-  stop="$((n + 1)). at each stop run \`$amend\`"
+  stop="4. at each stop run \`$amend\`"
   if [ -n "$authored" ] && [ "$authored" != "$named" ]; then
     stop="$stop (adding \`--reset-author\` where an AI author is named)"
   fi
   [ -z "$trailers" ] || stop="$stop, deleting its AI trailer lines"
   echo "$stop, then \`git rebase --continue\`"
-  if [ -n "$merges" ]; then
-    echo "5. before you push, check that \`git diff $pre HEAD\` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with \`git restore --source=$pre --staged --worktree :/\` and commit that"
-  fi
+  echo "5. before you push, check that \`git diff $pre HEAD\` is empty: the rebase makes the merges above a rewritten commit again, dropping without a stop any edit made by hand in one. If it is not, put the files back with \`git restore --source=$pre --staged --worktree :/\` and commit that"
 }
 
 # An AI author or committer, matched on the lowercased `name <email>`: a

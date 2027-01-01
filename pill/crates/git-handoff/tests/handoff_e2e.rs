@@ -3726,6 +3726,429 @@ fn a_cancel_ends_what_git_runs_and_starts_nothing_more() {
     assert!(flaky.git().with_cancel(Arc::default()).ls_remote(&cache, &remote, true, false).is_ok());
 }
 
+// ----------------------- what a deepened shallow checkout holds already
+
+/// An origin whose `main` went on past a sandbox cut one deep.
+struct Deepened {
+    bare: PathBuf,
+    /// The sandbox's checkout.
+    repo: PathBuf,
+    /// Its one boundary commit.
+    boundary: String,
+    /// `origin/main` as it fetched it last, ten commits above.
+    fetched: String,
+    /// origin's `main` now, two commits above that.
+    tip: String,
+}
+
+/// A sandbox cloned one deep at B0 that fetched `main` ten commits on: its
+/// boundary stayed at B0, and origin's `main` went on by two more.
+fn deepened(tmp: &Dir) -> Deepened {
+    let (bare, _, boundary) = origin(tmp);
+    let repo = sandbox(tmp, "deepened", &bare);
+    let fetched = grow_main(&bare, 10);
+    sh(&repo, &["fetch", "-q", "origin"]);
+    assert_eq!(shallow_of(&repo), std::slice::from_ref(&boundary), "a fetch never moves the boundary");
+    let tip = grow_main(&bare, 2);
+    Deepened { bare, repo, boundary, fetched, tip }
+}
+
+/// A handoff of one commit on origin's `main`, whose `main` is its base.
+fn handoff_on_main(git: &Git, tmp: &Dir, bare: &Path, branch: &str) -> (pill_proto::wire::GitExportInfo, PathBuf) {
+    let publisher = full_clone(tmp, &format!("pub-{branch}"), bare);
+    sh(&publisher, &["checkout", "-q", "-b", branch]);
+    commit_file(&publisher, &format!("{branch}.txt"), "theirs\n", "H1");
+    let bundle = tmp.at(&format!("{branch}.bundle"));
+    (export(git, &publisher, Some(branch), &bundle), bundle)
+}
+
+/// Cuts a bridge to `targets` for `receiver` in one pack: its plan, and
+/// where the pack is.
+fn cut(git: &Git, tmp: &Dir, cache: &Path, targets: &[String], base: Option<&str>, receiver: &BaseCheck, most: usize) -> Result<(BridgePlan, PathBuf), String> {
+    let pack = tmp.at(&unique_name("cut-"));
+    git.build_bridge_for(cache, targets, base, receiver, most, GIT_HANDOFF_BRIDGE_MOST, &pack).map(|plan| (plan, pack))
+}
+
+/// Installs a handoff over the bridge `plan` cut.
+fn apply_over(git: &Git, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, plan: &BridgePlan, pack: &Path) -> Result<pill_git_handoff::Applied, String> {
+    let bridge = BridgeFiles { pack, sha256: &plan.sha256, extra_packs: &[], new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots };
+    git.apply(&ApplyRequest { folder: repo, branch: &info.branch, bundle, bundle_sha256: &info.bundle_sha256, bridge: Some(bridge), target_ref: &format!("refs/pill/handoffs/{}", info.branch), expected_commit: &info.commit, checkout: false, reads_only: true })
+}
+
+/// A shallow checkout is bridged from what it holds above its boundary, not
+/// from the boundary: with its HEAD a commit of its own the hub never saw,
+/// from the `origin/main` it fetched.
+#[test]
+fn a_deepened_shallow_checkout_is_bridged_from_the_origin_main_it_holds() {
+    let tmp = Dir::new("deepened-known");
+    let git = Git::default();
+    let d = deepened(&tmp);
+    sh(&d.repo, &["checkout", "-q", "-b", "work", "origin/main"]);
+    let own = commit_file(&d.repo, "mine.txt", "mine\n", "never pushed");
+    let (info, bundle) = handoff_on_main(&git, &tmp, &d.bare, "theirs");
+    assert_eq!(info.base_commit, d.tip);
+
+    let checked = check(&git, &d.repo, &d.tip);
+    assert!(checked.is_shallow && !checked.has_base, "{checked:?}");
+    assert_eq!((checked.head_commit.as_deref(), &checked.known_commits[0]), (Some(own.as_str()), &d.fetched), "where HEAD meets origin, first: {checked:?}");
+
+    // Twelve commits above its boundary, two past what it holds.
+    let cache = tmp.at("cache.git");
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &d.repo, &info, &bundle, 5).unwrap();
+    let plan = plan.expect("bridged");
+    assert!(got.bridged && !plan.ancestor, "{plan:?}");
+    assert_eq!(plan.commits, 2, "{plan:?}");
+    assert!(plan.new_shallow_roots.is_empty() && plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    assert_eq!(shallow_of(&d.repo), std::slice::from_ref(&d.boundary), "its boundary is as it was");
+    assert!(whole(&d.repo) && fsck_full(&d.repo));
+    assert_eq!(sh(&d.repo, &["merge-base", &own, &info.commit]), d.fetched, "joined to its own work");
+
+    // The pack carries the two and nothing the checkout holds: neither a
+    // commit nor a file of `origin/main`.
+    let (_, pack) = cut(&git, &tmp, &cache, std::slice::from_ref(&d.tip), Some(&d.tip), &checked, 5).unwrap();
+    assert!(pack_holds(&tmp, &pack, &d.tip));
+    let readme = sh(&d.repo, &["rev-parse", &format!("{}:README.md", d.fetched)]);
+    let grown = sh(&d.repo, &["rev-parse", &format!("{}:grown.txt", d.fetched)]);
+    for held in [&d.fetched, &readme, &grown] {
+        assert!(!pack_holds(&tmp, &pack, held), "{held}");
+    }
+
+    // A node from before, that says no such commit: nothing it holds is
+    // known but its boundary, twelve commits back.
+    let before = BaseCheck { known_commits: Vec::new(), ..checked };
+    assert_eq!(cut(&git, &tmp, &cache, std::slice::from_ref(&d.tip), Some(&d.tip), &before, BRIDGE_COMMITS_MOST).unwrap().0.commits, 12);
+}
+
+/// A linked worktree shares its main checkout's boundary: one at a newer
+/// commit is bridged from its own HEAD, told by a node from before that
+/// says no known commits too.
+#[test]
+fn a_linked_worktree_past_an_old_boundary_is_bridged_from_its_head() {
+    for legacy in [true, false] {
+        let tmp = Dir::new("deepened-worktree");
+        let git = Git::default();
+        let d = deepened(&tmp);
+        let tree = tmp.at("tree");
+        sh(&d.repo, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), &d.fetched]);
+        let (info, bundle) = handoff_on_main(&git, &tmp, &d.bare, "theirs");
+        let mut checked = check(&git, &tree, &d.tip);
+        assert_eq!((checked.head_commit.as_deref(), checked.shallow_roots.as_slice()), (Some(d.fetched.as_str()), std::slice::from_ref(&d.boundary)));
+        if legacy {
+            checked.known_commits.clear();
+        }
+        let cache = tmp.at("cache.git");
+        git.sync_cache(&cache, &local(&d.bare)).unwrap();
+        let (plan, pack) = cut(&git, &tmp, &cache, std::slice::from_ref(&d.tip), Some(&d.tip), &checked, 5).unwrap();
+        assert_eq!((plan.commits, plan.new_shallow_roots.len(), plan.drop_shallow_roots.len()), (2, 0, 0), "legacy {legacy}: {plan:?}");
+        assert!(apply_over(&git, &tree, &info, &bundle, &plan, &pack).unwrap().bridged);
+        assert_eq!(shallow_of(&d.repo), std::slice::from_ref(&d.boundary));
+        assert!(whole(&d.repo));
+        assert_eq!(sh(&tree, &["merge-base", "HEAD", &info.commit]), d.fetched);
+        // The main checkout, still at the boundary, reaches as far by its
+        // own `origin/main`.
+        let main = check(&git, &d.repo, &d.tip);
+        assert_eq!(main.head_commit.as_deref(), Some(d.boundary.as_str()));
+        assert!(main.known_commits.contains(&d.fetched), "{main:?}");
+    }
+}
+
+/// What lies below the boundary is never taken as held, though what the
+/// checkout holds reaches it in the hub's cache: a merge of an old commit
+/// there has that commit brought alone and stays joined to the checkout's
+/// history, or, with no room for it, is cut off itself. Either lands.
+#[test]
+fn a_merge_parent_below_the_boundary_is_brought_and_never_read_as_held() {
+    let tmp = Dir::new("deepened-below");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    // `old`, three commits beside main: a sandbox holds its tip alone.
+    sh(&dev, &["checkout", "-q", "-b", "old"]);
+    commit_file(&dev, "old.txt", "o0\n", "O0");
+    let below = commit_file(&dev, "old.txt", "o1\n", "O1");
+    let old_tip = commit_file(&dev, "old.txt", "o1\no2\n", "O2");
+    sh(&dev, &["push", "-q", "origin", "old"]);
+    sh(&dev, &["checkout", "-q", "main"]);
+    let sandboxes: Vec<PathBuf> = ["roomy", "tight"].iter().map(|name| sandbox(&tmp, name, &bare)).collect();
+    let m1 = commit_file(&dev, "main.txt", "m1\n", "M1");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    for repo in &sandboxes {
+        sh(repo, &["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);
+        sh(repo, &["fetch", "-q", "--depth=1", "origin", "old:refs/remotes/origin/old"]);
+        sh(repo, &["checkout", "-q", "-b", "work", "origin/main"]);
+        assert_eq!(shallow_of(repo), sorted(vec![b0.clone(), old_tip.clone()]));
+        assert!(!sh_ok(repo, &["cat-file", "-e", &below]), "it lacks what lies below its boundary");
+    }
+    // main merges O1, below the boundary at O2, and goes on.
+    sh(&dev, &["merge", "-q", "--no-ff", "-m", "M", &below]);
+    let merge = sh(&dev, &["rev-parse", "HEAD"]);
+    let tip = commit_file(&dev, "main.txt", "m1\nm2\n", "M2");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let (info, bundle) = handoff_on_main(&git, &tmp, &bare, "theirs");
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    for (repo, most) in sandboxes.iter().zip([3, 2]) {
+        let checked = check(&git, repo, &tip);
+        assert!(checked.known_commits.contains(&old_tip) && checked.known_commits.contains(&m1), "{checked:?}");
+        assert!(git.is_ancestor(&cache, &below, &old_tip), "what it holds reaches O1 in the cache");
+        let (_, plan) = fetch_within(&git, &tmp, &cache, &bare, repo, &info, &bundle, most).unwrap();
+        let plan = plan.unwrap();
+        let (cut_at, joined) = if most == 3 { (&below, true) } else { (&merge, false) };
+        assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (most, std::slice::from_ref(cut_at)), "{plan:?}");
+        assert!(plan.drop_shallow_roots.is_empty(), "{plan:?}");
+        assert!(whole(repo) && fsck_full(repo));
+        assert_eq!(sh(repo, &["show", &format!("{tip}:old.txt")]), "o1");
+        assert_eq!(sh_ok(repo, &["merge-base", "HEAD", &info.commit]), joined);
+    }
+}
+
+/// A branch forked below the boundary and merged past it is carried down to
+/// its fork alone, never all the history under that.
+#[test]
+fn a_merged_branch_forked_below_the_boundary_is_carried_to_its_fork_alone() {
+    let tmp = Dir::new("deepened-fork");
+    let git = Git::default();
+    let (bare, dev, fork) = origin(&tmp);
+    sh(&dev, &["checkout", "-q", "-b", "feat"]);
+    let f1 = commit_file(&dev, "feat.txt", "f1\n", "F1");
+    commit_file(&dev, "feat.txt", "f1\nf2\n", "F2");
+    let boundary = grow_main(&bare, 10);
+    let repo = sandbox(&tmp, "repo", &bare);
+    let fetched = grow_main(&bare, 10);
+    sh(&repo, &["fetch", "-q", "origin"]);
+    sh(&repo, &["checkout", "-q", "-b", "work", "origin/main"]);
+    sh(&dev, &["checkout", "-q", "main"]);
+    sh(&dev, &["pull", "-q", "--ff-only", "origin", "main"]);
+    sh(&dev, &["merge", "-q", "--no-ff", "-m", "M", "feat"]);
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let (info, bundle) = handoff_on_main(&git, &tmp, &bare, "theirs");
+    // The merge, F1 and F2: the twelve below the fork and boundary are not
+    // counted.
+    let (_, plan) = fetch_within(&git, &tmp, &tmp.at("cache.git"), &bare, &repo, &info, &bundle, 3).unwrap();
+    let plan = plan.unwrap();
+    assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (3, std::slice::from_ref(&f1)), "{plan:?}");
+    assert_eq!(shallow_of(&repo), sorted(vec![boundary, f1]));
+    assert!(!sh_ok(&repo, &["cat-file", "-e", &fork]));
+    assert!(whole(&repo) && fsck_full(&repo));
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &info.commit]), fetched);
+}
+
+/// What a checkout says it holds is counted on only while its account holds
+/// together: with as many boundary commits as it may name (more may be left
+/// unsaid), or a known commit that reaches the very one it lacks, it is
+/// bridged from its boundary as before.
+#[test]
+fn known_commits_are_not_counted_on_with_a_capped_boundary_or_against_what_is_lacked() {
+    let tmp = Dir::new("deepened-doubt");
+    let git = Git::default();
+    let d = deepened(&tmp);
+    let (info, bundle) = handoff_on_main(&git, &tmp, &d.bare, "theirs");
+    let checked = check(&git, &d.repo, &d.tip);
+    let past = grow_main(&d.bare, 1);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&d.bare)).unwrap();
+    let most = pill_proto::wire::GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+    let with_roots = |n: usize| BaseCheck { shallow_roots: checked.shallow_roots.iter().cloned().chain((0..).map(|i| format!("{i:040x}"))).take(n).collect(), ..checked.clone() };
+    let knows = |known: &[&String]| BaseCheck { known_commits: known.iter().map(|sha| (*sha).clone()).collect(), ..checked.clone() };
+    let targets = std::slice::from_ref(&d.tip);
+    for (receiver, commits, why) in [
+        (with_roots(most - 1), 2, "roots the hub never saw bound nothing it knows"),
+        (with_roots(most), 12, "more may be unsaid"),
+        (knows(&[&d.fetched, &d.tip]), 2, "the commit it lacks is no anchor, the other still is"),
+        (knows(&[&d.fetched, &past]), 12, "one above the commit it lacks says its history is damaged"),
+    ] {
+        let (plan, _) = cut(&git, &tmp, &cache, targets, Some(&d.tip), &receiver, BRIDGE_COMMITS_MOST).unwrap();
+        assert_eq!((plan.commits, plan.new_shallow_roots.len(), plan.drop_shallow_roots.len()), (commits, 0, 0), "{why}: {plan:?}");
+    }
+    // Cut from the boundary, it lands over what the checkout holds.
+    let (plan, pack) = cut(&git, &tmp, &cache, targets, Some(&d.tip), &with_roots(most), BRIDGE_COMMITS_MOST).unwrap();
+    assert!(apply_over(&git, &d.repo, &info, &bundle, &plan, &pack).unwrap().bridged);
+    assert_eq!(shallow_of(&d.repo), std::slice::from_ref(&d.boundary));
+    assert!(whole(&d.repo));
+}
+
+/// `main` in `bare` gone on by a merge of each of `others` in turn, whose
+/// tree is the one `main` had: its tip.
+fn merge_each(tmp: &Dir, bare: &Path, others: &[String]) -> String {
+    let mut tip = sh(bare, &["rev-parse", "refs/heads/main"]);
+    let tree = sh(bare, &["rev-parse", "refs/heads/main^{tree}"]);
+    let mut at: u64 = sh(bare, &["log", "-1", "--format=%ct", "refs/heads/main"]).parse().unwrap();
+    let body = tmp.at("merge");
+    for other in others {
+        at += 1;
+        std::fs::write(&body, format!("tree {tree}\nparent {tip}\nparent {other}\nauthor T <t@pill.invalid> {at} +0000\ncommitter T <t@pill.invalid> {at} +0000\n\nmerge\n")).unwrap();
+        tip = sh(bare, &["hash-object", "-t", "commit", "-w", body.to_str().unwrap()]);
+    }
+    sh(bare, &["update-ref", "refs/heads/main", &tip]);
+    tip
+}
+
+/// However many merges reach below the boundary, and however far apart, the
+/// walks a bridge takes through the receiver's view of its history (each as
+/// long as that history, with no commit-graph) do not grow with them; and a
+/// bridge past the most is refused after the first.
+#[cfg(unix)]
+#[test]
+fn a_bridge_over_many_merges_below_the_boundary_takes_a_few_walks_alone() {
+    let tmp = Dir::new("deepened-walks");
+    let git = Git::default();
+    let (bare, _, _) = origin(&tmp);
+    let boundary = grow_main(&bare, 60);
+    let repo = sandbox(&tmp, "repo", &bare);
+    // Six commits below the boundary, ten apart: further than any bridge
+    // below carries.
+    let old: Vec<String> = (0..6).map(|i| sh(&bare, &["rev-parse", &format!("{boundary}~{}", 5 + 10 * i)])).collect();
+    let tip = merge_each(&tmp, &bare, &old);
+    let (info, bundle) = handoff_on_main(&git, &tmp, &bare, "theirs");
+    assert_eq!(info.base_commit, tip);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    let checked = check(&git, &repo, &tip);
+    let (counted, log) = logging_git(&tmp);
+    let walks = |most: usize| {
+        let _ = std::fs::remove_file(&log);
+        let made = cut(&counted, &tmp, &cache, std::slice::from_ref(&tip), Some(&tip), &checked, most);
+        let walks = std::fs::read_to_string(&log).unwrap().lines().filter(|line| line.contains("--shallow-file ") && line.contains(" rev-list ")).count();
+        (made, walks)
+    };
+    // What it lacks, the merges' other parents, and those parents' own.
+    let (made, took) = walks(12);
+    let (plan, pack) = made.unwrap();
+    assert_eq!((plan.commits, sorted(plan.new_shallow_roots.clone())), (12, sorted(old.clone())), "{plan:?}");
+    assert!(took <= 3, "{took} walks");
+    // Room for some of those parents, and for none: each merge is cut off.
+    for most in [8, 6] {
+        let (made, took) = walks(most);
+        let plan = made.unwrap().0;
+        assert_eq!((plan.commits, plan.new_shallow_roots.len()), (6, 6), "{plan:?}");
+        assert!(took <= 2, "{took} walks within {most}");
+    }
+    let (made, took) = walks(5);
+    assert!(made.unwrap_err().contains("6 commits"));
+    assert_eq!(took, 1, "nothing is judged for a bridge refused");
+
+    assert!(apply_over(&git, &repo, &info, &bundle, &plan, &pack).unwrap().bridged);
+    assert!(whole(&repo) && fsck_full(&repo));
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &info.commit]), boundary);
+}
+
+/// A shallow checkout that fetched nothing since is refused past the most,
+/// by what it truly lacks, and told how to go on.
+#[test]
+fn a_stale_shallow_checkout_past_the_most_is_told_to_unshallow() {
+    let tmp = Dir::new("deepened-stale");
+    let git = Git::default();
+    let (bare, _, _) = origin(&tmp);
+    let stale = sandbox(&tmp, "stale", &bare);
+    let tip = grow_main(&bare, 12);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    let why = cut(&git, &tmp, &cache, std::slice::from_ref(&tip), Some(&tip), &check(&git, &stale, &tip), 5).unwrap_err();
+    assert!(why.contains("12 commits") && why.contains("unshallow: true"), "{why}");
+}
+
+/// A shallow checkout says no commit it cannot walk: a remote-tracking ref
+/// left on one whose tree is gone is passed over, the others said.
+#[test]
+fn a_shallow_checkout_never_says_a_damaged_ref_is_known() {
+    let tmp = Dir::new("deepened-damaged");
+    let git = Git::default();
+    let d = deepened(&tmp);
+    let body = tmp.at("commit");
+    std::fs::write(&body, format!("tree {}\nparent {}\nauthor T <t@pill.invalid> 1 +0000\ncommitter T <t@pill.invalid> 1 +0000\n\nno tree\n", "f".repeat(40), d.fetched)).unwrap();
+    let damaged = sh(&d.repo, &["hash-object", "-t", "commit", "-w", body.to_str().unwrap()]);
+    std::fs::write(d.repo.join(".git/refs/remotes/origin/damaged"), format!("{damaged}\n")).unwrap();
+    assert!(sh(&d.repo, &["for-each-ref", "refs/remotes/origin/"]).contains(&damaged));
+    let known = check(&git, &d.repo, &d.tip).known_commits;
+    assert!(known.contains(&d.fetched) && !known.contains(&damaged), "{known:?}");
+}
+
+/// What a node from before did not say is judged missing by the hub: a
+/// commit a known one reaches above the boundary is held, one below it
+/// never, and nothing by a known commit when the boundary may be unsaid.
+/// And the hub's cache knows all of a shallow receiver only with its known
+/// commits.
+#[test]
+fn a_shallow_receivers_known_commits_are_judged_above_its_boundary_alone() {
+    let tmp = Dir::new("deepened-infer");
+    let git = Git::default();
+    let d = deepened(&tmp);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&d.bare)).unwrap();
+    let above = sh(&cache, &["rev-parse", &format!("{}~3", d.fetched)]);
+    let below = sh(&cache, &["rev-parse", &format!("{}~1", d.boundary)]);
+    let needs = vec![d.tip.clone(), above.clone(), below.clone()];
+    let mut receiver = shallow_check(None, &[&d.boundary]);
+    let missing = |receiver: &BaseCheck| git.infer_missing_prerequisites(&cache, &needs, &d.tip, false, receiver).unwrap();
+    assert_eq!(missing(&receiver), needs, "nothing anchors it");
+    receiver.known_commits = vec![d.fetched.clone()];
+    assert_eq!(missing(&receiver), vec![d.tip.clone(), below.clone()]);
+    assert!(git.cache_knows_all_of(&cache, &receiver));
+    receiver.shallow_roots.extend((1..pill_proto::wire::GIT_HANDOFF_SHALLOW_ROOTS_MOST).map(|i| format!("{i:040x}")));
+    assert_eq!(missing(&receiver), needs, "more of its boundary may be unsaid");
+    let ahead = BaseCheck { known_commits: vec![d.fetched.clone(), "a".repeat(40)], ..shallow_check(None, &[&d.boundary]) };
+    assert!(git.cache_knows_receiver(&cache, &ahead) && !git.cache_knows_all_of(&cache, &ahead), "a sync may bring what it holds");
+}
+
+/// Unshallowing past the most, what a known commit reaches is left out only
+/// while the account holds together: the base it says it lacks, asked for
+/// or not, is no commit a known one may reach above the boundary.
+#[test]
+fn an_unshallow_window_counts_on_no_commit_that_reaches_the_base_it_lacks() {
+    let tmp = Dir::new("deepened-unshallow");
+    let git = Git::default();
+    let d = deepened(&tmp);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&d.bare)).unwrap();
+    let under = sh(&cache, &["rev-parse", &format!("{}~3", d.fetched)]);
+    let receiver = BaseCheck { known_commits: vec![d.fetched.clone()], ..shallow_check(None, &[&d.boundary]) };
+    let unseen = "a".repeat(40);
+    for (base, commits, why) in [
+        (None, 3, "the two past what it fetched, and the one below its boundary"),
+        (Some(unseen.as_str()), 3, "a base the hub never saw says nothing of what it knows"),
+        (Some(under.as_str()), 5, "a base it lacks, under what it says it holds: the most, from the tip down"),
+    ] {
+        let plan = git.build_unshallow_bridge_from(&cache, std::slice::from_ref(&d.tip), &receiver, base, 5, GIT_HANDOFF_BRIDGE_MOST, &tmp.at("window.pack")).unwrap();
+        assert_eq!(plan.commits, commits, "{why}: {plan:?}");
+    }
+}
+
+/// Nor is anything judged held by its HEAD, by the base it holds or by a
+/// known commit while its boundary may be unsaid: with none of it said, or
+/// with as much as may be, a commit any of them reaches in the hub's whole
+/// history may lie below a boundary commit left out.
+#[test]
+fn nothing_is_judged_held_past_a_boundary_that_may_be_unsaid() {
+    let tmp = Dir::new("deepened-unsaid");
+    let git = Git::default();
+    let d = deepened(&tmp);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&d.bare)).unwrap();
+    let at = |back: usize| sh(&cache, &["rev-parse", &format!("{}~{back}", d.fetched)]);
+    let most = pill_proto::wire::GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+    // `said` boundary commits in all, the first its own, the others none
+    // the hub knows.
+    let said = |said: usize| -> Vec<String> { std::iter::once(d.boundary.clone()).chain((1..).map(|i| format!("{i:040x}"))).take(said).collect() };
+    let base = at(1);
+    let anchored = [
+        ("its HEAD", false, BaseCheck { head_commit: Some(d.fetched.clone()), ..shallow_check(None, &[]) }),
+        ("its base", true, BaseCheck { has_base: true, ..shallow_check(None, &[]) }),
+        ("a known commit", false, BaseCheck { known_commits: vec![d.fetched.clone()], ..shallow_check(None, &[]) }),
+    ];
+    for (by, has_base, receiver) in anchored {
+        // The base is the tip it lacks, or the one it holds.
+        let base = if has_base { &base } else { &d.tip };
+        // Above the boundary commit it did say, and below it.
+        let (above, below) = (at(7), at(11));
+        let needs = vec![above.clone(), below.clone()];
+        let missing = |shallow_roots: Vec<String>| git.infer_missing_prerequisites(&cache, &needs, base, has_base, &BaseCheck { shallow_roots, ..receiver.clone() }).unwrap();
+        assert_eq!(missing(said(1)), std::slice::from_ref(&below), "held by {by}, its boundary said");
+        assert_eq!(missing(said(most - 1)), std::slice::from_ref(&below), "held by {by}, fewer said than may be");
+        assert_eq!(missing(said(most)), needs, "by {by}: more may be unsaid, one between the two");
+        assert_eq!(missing(Vec::new()), needs, "by {by}: none said");
+        assert_eq!(missing(vec!["1".repeat(40)]), needs, "by {by}: none the hub knows");
+    }
+}
+
 // ------------------------------------------- what the hub's cache holds
 
 fn shallow_check(head: Option<&str>, roots: &[&str]) -> BaseCheck {
@@ -6498,7 +6921,7 @@ fn a_check_of_the_all_zero_commit_says_only_which_repository_it_is() {
         assert!(only.origin_url.is_some());
         assert_eq!((&only.origin_url, &only.root_dir, only.is_shallow), (&full.origin_url, &full.root_dir, is_shallow));
         assert!(!only.has_base && only.head_commit.is_none() && only.shallow_roots.is_empty() && only.known_commits.is_empty(), "{only:?}");
-        assert!(full.has_base && full.shallow_roots.is_empty() != is_shallow && full.known_commits.is_empty() == is_shallow, "{full:?}");
+        assert!(full.has_base && full.shallow_roots.is_empty() != is_shallow && !full.known_commits.is_empty(), "{full:?}");
         let asked = git.check_prerequisites(repo, ZERO_OID, std::slice::from_ref(&head)).unwrap();
         assert!(!asked.has_base && asked.missing_prerequisites.is_empty() && asked.head_commit.as_deref() == Some(head.as_str()), "{asked:?}");
     }

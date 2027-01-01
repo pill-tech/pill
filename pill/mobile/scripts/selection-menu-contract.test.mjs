@@ -79,6 +79,41 @@ test("iOS: the context menu alone, Cite first in the standard edit menu, by publ
   assert.doesNotMatch(swiftCode(CONTROLLER_RAW), /NSSelectorFromString|Selector\(\s*\(?"|UIMenuController/);
 });
 
+test("iOS: a menu iOS leaves out is opened, for a finger lifted before the words came, and never beside WebKit's own", () => {
+  // A word pressed just long enough to select is selected after the finger is up, and WebKit then opens no menu.
+  const offer = bodyOf(CONTROLLER, /func offerSelectionActions\(_ next: SelectionActions\) \{/);
+  assert.match(offer, /let first = selectionActions == \.none\s*selectionActions = next/);
+  assert.match(offer, /if first \{ missedMenu\?\.wordsSelected\(\) \} else if next == \.none \{ missedMenu\?\.wordsLetGo\(\) \}/);
+  assert.match(CONTROLLER, /let missed = MissedEditMenu \{ \[weak self\] in self\?\.selectionActions != SelectionActions\.none \}\s*missed\.install\(on: webView\)\s*missedMenu = missed/);
+  const missed = bodyOf(CONTROLLER, /final class MissedEditMenu: NSObject, WKUIDelegate, UIEditMenuInteractionDelegate \{/);
+  assert.match(bodyOf(missed, /func wordsSelected\(\) \{/), /if touches\.lifted\(within: Self\.recent\) \{ look\(after: Self\.wait\) \}/);
+  assert.match(missed, /touches\.onPress = \{ \[weak self\] in self\?\.look\(after: Self\.waitFromLift\) \}/);
+  // A menu WebKit opened for this press, never one still taken for open: the page under it may go with no word of it.
+  assert.match(missed, /turn == mine && touches\.lifted\(within: Self\.recent\) && openedAt < touches\.beganAt/);
+  assert.match(bodyOf(missed, /willPresentEditMenuWithAnimator animator: any UIEditMenuInteractionAnimating\) \{/), /openedAt = ProcessInfo\.processInfo\.systemUptime\s*menu\.dismissMenu\(\)/);
+  // Looked at after the wait, and again once the page has said where the words are: offered something, holding still, and new.
+  const look = bodyOf(missed, /private func look\(_ mine: Int, last: CGRect\?, after wait: TimeInterval\) \{/);
+  assert.equal(look.match(/self\.missing\(mine\)/g)?.length, 2);
+  assert.match(look, /if let now, self\.offered\(\), Self\.same\(now, last\) \{\s*guard !Self\.same\(now, self\.before\) else \{ return \}/);
+  // Closed as its words move or go.
+  assert.match(bodyOf(missed, /private func follow\(\) \{/), /if Self\.same\(now, over\) \{ self\.follow\(\) \} else \{ self\.menu\.dismissMenu\(\) \}/);
+  assert.match(bodyOf(missed, /func wordsLetGo\(\) \{/), /menu\.dismissMenu\(\)/);
+  // Capacitor's UI delegate (its alerts, camera and new windows) still hears everything.
+  assert.match(missed, /forward = webView\.uiDelegate\s*webView\.uiDelegate = self/);
+  assert.match(bodyOf(missed, /override func responds\(to aSelector: Selector!\) -> Bool \{/), /forward\?\.responds\(to: aSelector\)/);
+  assert.match(bodyOf(missed, /override func forwardingTarget\(for aSelector: Selector!\) -> Any\? \{/), /return forward \}/);
+  // A finger's or a pen's alone: a trackpad selects words with no menu, as anywhere in iPadOS.
+  const watch = bodyOf(CONTROLLER, /private final class TouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate \{/);
+  assert.match(watch, /allowedTouchTypes = \[UITouch\.TouchType\.direct, \.pencil, \.indirectPointer\]/);
+  // A pointer's press is heard only to forget the finger's lift before it.
+  assert.match(bodyOf(watch, /shouldReceive touch: UITouch\) -> Bool \{/), /guard touch\.type == \.indirectPointer else \{ return true \}\s*liftedAt = nil\s*return false/);
+  // Only a touch that selects words counts as lifted: a still press or a double tap, never a tap or a scroll.
+  const lift = bodyOf(watch, /private func lift\(_ touches: Set<UITouch>\) \{/);
+  assert.match(lift, /let pressed = still != nil && now - beganAt >= Self\.press\s*let tappedAgain = still != nil && touches\.contains \{ \$0\.tapCount > 1 \}\s*liftedAt = pressed \|\| tappedAgain \? now : nil\s*if pressed \{ onPress\?\(\) \}/);
+  assert.equal(watch.match(/liftedAt = (?!nil)/g)?.length, 1);
+  for (const off of ["cancelsTouchesInView", "delaysTouchesBegan", "delaysTouchesEnded"]) assert.match(watch, new RegExp(`${off} = false`));
+});
+
 test("both forget what was offered as the page goes, and iOS as the app leaves the front", () => {
   assert.match(PLUGIN_SWIFT, /MainFrameNavigationWatch\(before: webView\.navigationDelegate\) \{ \[weak self\] in\s*self\?\.signInPageLeft\(\)\s*self\?\.offerSelectionActions\(\.none\)/);
   assert.match(PLUGIN_SWIFT, /#selector\(resigningActive\(_:\)\), name: UIApplication\.willResignActiveNotification/);

@@ -187,6 +187,18 @@ fn meta_name(id: &str) -> String {
     format!("{id}.json")
 }
 
+/// Where it is kept which processes VM `id`'s are (`pids`): beside what it is.
+pub fn pids_path(data: &Path, id: &str) -> PathBuf {
+    meta_dir(data).join(pids_name(id))
+}
+
+fn pids_name(id: &str) -> String {
+    format!("{id}{PIDS}")
+}
+
+/// How the name of what [`pids_path`] says ends.
+const PIDS: &str = ".pids";
+
 /// [`meta_dir`] held open, never through a link in its place: `None` where there
 /// is none, and [`InvalidData`](std::io::ErrorKind::InvalidData) where it is a link
 /// or no folder. (`<data>/vm` may be a link: a person may keep it on another disk. While
@@ -267,7 +279,7 @@ const PART: &str = ".part";
 fn remove_meta(data: &Path, id: &str) -> std::io::Result<()> {
     only_a_name(id)?;
     match open_meta_dir(data)? {
-        Some(dir) => at::remove_tree_in(&dir, meta_name(id).as_ref()),
+        Some(dir) => at::remove_tree_in(&dir, meta_name(id).as_ref()).and(at::remove_tree_in(&dir, pids_name(id).as_ref())),
         None => Ok(()),
     }
 }
@@ -301,10 +313,14 @@ pub(super) fn sweep_meta(data: &Path) {
         Ok(None) => return,
         Err(err) => return tracing::warn!(error = %err, "what is kept of the VMs could not be looked through"),
     };
+    // One that cannot be looked at may well be there.
+    let has_none = |id: &str| std::fs::symlink_metadata(instances_dir(data).join(id)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
     for name in names.iter().filter_map(|name| name.to_str()) {
         let goes = if let Some(id) = name.strip_suffix(".json").filter(|id| only_a_name(id).is_ok()) {
-            // One that cannot be looked at may well be there.
-            std::fs::symlink_metadata(instances_dir(data).join(id)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            has_none(id)
+        } else if let Some(id) = name.strip_suffix(PIDS).filter(|id| only_a_name(id).is_ok()) {
+            // Whoever took its folder away need not have ended what ran there.
+            has_none(id) && super::linux::reap_stale(data, id).is_some_and(|reaped| reaped.left == 0)
         } else {
             name.strip_prefix('.').and_then(|name| name.strip_suffix(PART)).is_some_and(|name| only_a_name(name).is_ok())
         };
@@ -995,8 +1011,9 @@ mod tests {
             assert_eq!(mode(), 0o700);
         }
         write_meta(&data, "vm-1", b"{}").unwrap();
+        std::fs::write(pids_path(&data, "vm-1"), "{}").unwrap();
         remove_instance(&data, "vm-1").unwrap();
-        assert!(!dir.exists() && !meta_path(&data, "vm-1").exists());
+        assert!(!dir.exists() && !meta_path(&data, "vm-1").exists() && !pids_path(&data, "vm-1").exists());
         remove_instance(&data, "vm-1").unwrap();
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -1056,6 +1073,28 @@ mod tests {
         sweep_meta(&data);
         assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Which processes a VM's are is forgotten once it has no folder, and not before what
+    /// still runs of it was ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vm_with_no_folder_has_no_process_left() {
+        use super::super::pids::{Proc, Record};
+        let data = scratch("pids-sweep");
+        std::fs::create_dir_all(instances_dir(&data).join("vm-here")).unwrap();
+        let mut left = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let mut runs = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        for (id, of) in [("vm-gone", &left), ("vm-here", &runs)] {
+            Record::naming(&pids_path(&data, id), &[Proc::of(of.id()).unwrap()], &[]);
+        }
+        sweep_meta(&data);
+        let untouched = runs.try_wait().unwrap().is_none();
+        let _ = runs.kill();
+        let _ = runs.wait();
+        assert!(left.wait().unwrap().code().is_none(), "killed");
+        assert!(untouched && !pids_path(&data, "vm-gone").exists() && pids_path(&data, "vm-here").exists());
         let _ = std::fs::remove_dir_all(&data);
     }
 }

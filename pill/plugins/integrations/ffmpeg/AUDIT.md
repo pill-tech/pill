@@ -40,10 +40,16 @@ Strategy `brew_fallback`: FFmpeg publishes source code only (no official binarie
 
 FFmpeg opens a protocol named before a single `:` as well as after `://`: `file:/etc/passwd`, `cache:/etc/passwd`, `async:/etc/passwd`, `crypto:/etc/passwd`, `concat:a.ts|/etc/passwd` (every `|` item), `subfile,,start,0,end,100,:/etc/passwd` (and its option lists with other separators), nested `cache:crypto:/x`, the same with `//` paths (`cache://etc/passwd`), and a filter's quoted or escaped path (`movie=filename='/etc/passwd'`, `movie=cache\:/etc/passwd`). A call from another machine or a sandbox is already refused any word naming a host path (`/x`, `../x`, `~/x`, `$HOME/x`, `C:\x`); the manifest also sets `"block_coder_paths": true`, so such a call is refused any single-colon scheme or coder aimed at one, and with it any `scheme://` address (the manifest names no network host, so a URL input never worked from there), on the hub before it is sent and on the node again. Stream specifiers (`-c:v`, `-c:a:0`, `-map 0:v:0`), timestamps (`00:00:05`) and `concat:a.ts|b.ts` pass. A run on the member's own machine is not held to it.
 
+A filtergraph takes quotes and backslashes out of a value before it opens it, twice over, so the check reads past them (2026-12-31, each opened a file above the run's folder on 9.1 built from the pinned source): a `..` they split (`amovie=.\./x`, `.\\./x`, `.''./x`, `'.'./x`, `'..'/x`, `sub/.\./.\./x`), and a `concat` they split before a list naming a host path (`amovie=concat\\:a.wav|/etc/passwd`, `conc'at'\\:a.wav|/etc/passwd`, `conc\'at:a.wav|/etc/passwd\'`). `-i` takes out neither, so `-i .\./x` names a file of that name and is refused all the same. The parent folder itself is refused where a value or a path's last part is `..`, quoted or not, up to the end of the word or to the `:`, `,`, `;` or `[` that ends the value, any blanks and quoting before that end passed over (`fontsdir='..'`, `./'..'`, `fontsdir=..,null`, `'..'[v]`, `.. '`).
+
+What this costs, each refused although it names no folder: the caption `drawtext=text='..'`, and text with escaped dots before a slash, a backslash or the end of a value (`drawtext=text='Loading\.\.\.'`, a pattern such as `s/\.\./-/`). Unescaped, `Loading...` passes; `textfile=` takes any text.
+
+**Still open** (2026-12-31): a blank after the `:` before an option given by place. FFmpeg drops the blank, and the check does not, since for the other programs it holds `note: /x` is plain text. So `metadata=print:k:hello:same_str:1: ../x` and `signature=off:1: ../x` wrote above the run's folder on 9.1, `curves=` opened a file there by its seventh option, and `subtitles=x.srt:100x100: ..` names the parent folder. Until then the sandbox a call from elsewhere runs in is what holds these.
+
 ## Telemetry, self-updates and listeners
 
 - FFmpeg has no telemetry and no update check.
-- **Listeners are not closed by this manifest.** `listen` is a protocol option on http, rtmp, rtsp, sctp, tcp and unix, for inputs as well as outputs. It can be given as a flag (`-listen 1`) or inside a URL (`tcp://0.0.0.0:9000?listen=1`). `runtime.blocked_flags` now refuses the flag forms (`-listen`, and `-rtmp_listen`, which sets the same field), but listeners opened without those flags are still not caught: a URL's `?listen=1`, RTSP `-rtsp_flags listen`, SRT `-mode listener`, RTMP `-timeout N` and UDP/RTP inputs. `safety_notes` tells agents never to use it; a real fix needs a protocol allowlist (`-protocol_whitelist file,pipe`) once fixed args may carry it for every call.
+- **Listeners are not closed by this manifest.** `listen` is a protocol option on http, rtmp, rtsp, sctp, tcp and unix, for inputs as well as outputs. It can be given as a flag (`-listen 1`) or inside a URL (`tcp://0.0.0.0:9000?listen=1`). `runtime.blocked_flags` now refuses the flag forms (`-listen`, and `-rtmp_listen`, which sets the same field), but listeners opened without those flags are still not caught: a URL's `?listen=1`, RTSP `-rtsp_flags listen`, SRT `-mode listener`, RTMP `-timeout N` and UDP/RTP inputs. `safety_notes` tells agents never to use it; fixed args cannot close it: `-protocol_whitelist file,pipe` there holds the first input alone (checked on 9.1).
 - FFmpeg 9.1 verifies TLS certificates by default, and the bottle has no libzmq (both checked during this audit).
 - Scope: the pinned upstream source tarball was checksum-verified in the sandbox; the Homebrew build was not run there. The telemetry findings rest on the upstream source and documentation for this release.
 - No TLS-weakening variable (`NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONHTTPSVERIFY`, `*_INSECURE`, `*_CA_BUNDLE`, proxies) is set anywhere in the manifest.
@@ -65,7 +71,7 @@ Run in a clean cloud sandbox on a `git archive` of the commit that carries this 
 ## Known gaps and follow-ups
 
 - `brew_fallback` has no Pill-side checksum. Pill checks that the keg `ffmpeg` runs from is `9.1` or later (a rebuilt bottle, revision `9.1_1`, counts as `9.1`), so the check holds the version to a floor, not the bytes. The bottle sums above are recorded for comparison. If a pinned static build from an audited source is approved later, switch to `github_release`.
-- `listen` (see Telemetry) stays open until a protocol allowlist can be fixed in `runtime.args`.
+- `listen` (see Telemetry) stays open: FFmpeg has no allowlist that one fixed argument sets for every input, output and filter.
 
 ## Blocked flags (`runtime.blocked_flags`)
 
@@ -73,8 +79,12 @@ The runner refuses these flags when a caller passes them, before anything starts
 
 - `-listen` (global)
 - `-rtmp_listen` (global)
+- `-filter_script` (global)
+- `-filter_complex_script` (global)
+- `-safe` (global)
+- `-graph_file` (global)
 
-`-rtmp_listen` sets the same field as `-listen` (`libavformat/rtmpproto.c`), so both are blocked. Residual, not flags this list can name: a URL's `?listen=1`, RTSP `-rtsp_flags listen` (`rtsp.c`), SRT `-mode listener` (`libsrt.c`), RTMP `-timeout N`, which implies listen (`rtmpproto.c`), and UDP/RTP inputs, which bind by design. `safety_notes` still covers listeners.
+`-rtmp_listen` sets the same field as `-listen` (`libavformat/rtmpproto.c`), so both are blocked. Residual, not flags this list can name: a URL's `?listen=1`, RTSP `-rtsp_flags listen` (`rtsp.c`), SRT `-mode listener` (`libsrt.c`), RTMP `-timeout N`, which implies listen (`rtmpproto.c`), and UDP/RTP inputs, which bind by design. `safety_notes` still covers listeners. `-filter_script`, `-filter_complex_script`, `-safe` and `-graph_file` are blocked for what they read from a file, stdin or a `data:` URI (see "Option values, graphs and inputs read from a file, stdin or a `data:` URI" below).
 
 ## Levels (`runtime.capability_tiers`)
 
@@ -83,3 +93,27 @@ Standard alone. FFmpeg names its outputs positionally (every non-option word aft
 ## Working folder (`runtime.run_folder`: `thread`)
 
 A call on the thread's own machine starts in the thread's folder, so relative names in the examples work and what the tool writes is kept. It is not confined there, as before: it could always be given any full path. What is new is what it finds where it starts. Traced on 2026-12-26 (`strace -f -e trace=%file`, Linux x86_64, in a folder of its own): `ffmpeg -i in.mp4 -c:v libx264 -c:a aac out.mp4` opened `in.mp4` and `out.mp4`, nothing else there.
+
+## Option values, graphs and inputs read from a file, stdin or a `data:` URI (2026-12-22)
+
+Package `0.2.1`. The words a call passes are checked before FFmpeg starts, but FFmpeg can read more of a call from elsewhere, where no check sees it. Checked on a static FFmpeg 7.0.2 and on the pinned release line (9.1) in clean cloud sandboxes:
+
+- **Any standard input** is refused (`runtime.deny_stdin`): on the hub and again on the node. A call can pipe only text, which FFmpeg reads only as a list, a playlist or a graph, never as media, so nothing is lost; `-nostdin` already stops it reading keys.
+- **`-/option file`** (FFmpeg 7.0 and newer) reads the option's value from a file, `pipe:0` being stdin; `-/filter_complex pipe:0` with `amovie=/etc/hostname` on stdin made FFmpeg open that file. Every word holding `-/` is refused (`runtime.blocked_arg_substrings`; a value prefix may not start with `-`). The value goes on the command line instead (`-af volume=2`).
+- **`-graph_file`** (the lavfi input device) reads a filtergraph from a file, from stdin, or from a `data:` URI, whose base64 hides any path from the call's words: `-graph_file pipe:0` with `amovie=/x` on stdin copied a host file out on 9.1. Blocked as a flag, and any word holding `graph_file` is refused, so the `movie` filter's nested `format_opts=graph_file=` form is caught too.
+- **`-filter_script` and `-filter_complex_script`** read a filtergraph from a file the same way on older builds (`-filter_complex_script pipe:0` ran on 7.0.2). The pinned 9.1 no longer lists them (`-h full`); they stay blocked for builds that still take them.
+- **`-safe 0`** lets the concat demuxer's list name absolute and `..` paths; without it a list naming an absolute path failed with `Operation not permitted`. `-safe` is blocked.
+- **`data:` inputs** carry their content in the URI: an HLS playlist given as `-i "data:application/vnd.apple.mpegurl;base64,..."` whose segment is `file:/x` read that host file on 9.1, from the call's words alone. Every `data:` URI is refused, whatever its media type and options (`runtime.blocked_unquoted_names`): a word holding `data:` where no letter stands before it, its quotes and backslashes passed over, in exact case (FFmpeg's scheme match is). So `-metadata:s:a:0` and `-metadata "title=Data: Q3"` run, and lower-case text such as `title=raw data: Q3` is refused: write `Data:`.
+  - Matching `;base64,` alone is not enough. FFmpeg's `data_open` (`libavformat/data_uri.c`) compares each option to `base64` over the option's own length, so `;b,`, an empty `;;,` and `;base64;x,` decode base64 too. All three decoded on 9.1, built from the pinned source (2026-12-31); `data:;b,` did not (`Invalid content-type`), and is refused all the same.
+  - A filtergraph takes out its own quoting before it opens a name: `amovie=d\ata\:...` and `amovie=da''ta\:...` opened the same URI on 9.1.
+  - The older rules stay beside it: `;base64,`, `data:,`, `data\:`, `'data:` and `"data:`. They match in any ASCII case, so a filter text with an escaped colon right after the word (`drawtext=text='Data\: 5'`) is still refused, as before: put the text in a file and use `textfile=`.
+- **`format_opts`** (the `movie` and `amovie` filters) hands options to the file they open, so `amovie=<list>:format_name=concat:format_opts=safe=0` turned off the check `-safe` is blocked for. Refused by the same rule, quoted or not (`form\at_opts` worked on 9.1), as is a quoted `graph_file`. The cost: the `fifo` muxer's `-format_opts` is refused too.
+- **`format_opts` by place** (package `0.2.2`, 2026-12-31). The `movie` filters also take their options unnamed, in order, and `format_opts` is the ninth: `amovie=<list>:concat:-1:0:a:1:0:0:safe\\=0` turned the same check off on 9.1 with the word nowhere in it. So `safe=` is refused too, its quotes, its backslashes and any blanks before the `=` passed over (`safe \\= 0` worked on 9.1). The cost: lower-case text holding `safe=` is refused. Residual: any other option of the opened file can still be passed by place, and some reach a path no rule here reads. `graph_file` is refused by name and `data:` by its own rule; these are open:
+  - `pattern_type=glob` of the image reader: `movie=.?/secret.bmp:image2:-1:0:v:1:0:0:pattern_type\\=glob` opened a file above the run's folder on 9.1, since `.?` matches `..`.
+  - The HLS reader's `allowed_extensions=ALL`, `allowed_segment_extensions=ALL` and `extension_picky=0` widen which files a local playlist may open: with all three as flags, one opened a host file named `.dat` on 9.1, refused without them. `extension_picky=0` is taken by place too.
+  - `listen`, as said under Telemetry.
+- **`concatf:`** (package `0.2.2`, 2026-12-31) opens every line of a list file as an address, with no `safe` check at all: `-i concatf:abs.txt` and `amovie=concatf\\:abs.txt` opened the host file the list named on 9.1. Refused by the same rule, split by quoting or not (`conc\'atf:abs.txt\'`). `concat:a.ts|b.ts`, whose items stand in the call's own words, still runs.
+- **Paths inside a file are held by the sandbox alone.** A local `.m3u8` playlist naming an absolute path opened it on 9.1. No rule on a call's words can see that, so for a call from another machine the boundary is the OS sandbox the run is held in.
+- **A protocol allowlist does not replace these rules.** `-protocol_whitelist file,pipe` in `runtime.args` is an input option: on 9.1 it held the first input alone, and a second `-i data:...` and an `amovie=` source were still opened.
+- HLS read from stdin was never a way in, since FFmpeg's pipe input only lets a playlist open `crypto` and `data` segments (`Error when loading first segment`), and no call can pipe one now.
+- Regression tests: `crates/plugin/tests/response_file_expansion.rs`; the stdin refusal in `pill-hub` (`a_cli_that_denies_stdin_takes_none_at_any_level`).

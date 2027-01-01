@@ -31,7 +31,14 @@ const KIT_CSS = read("crates/hub/src/cards/kit/kit.css");
 const KIT = `<style>${KIT_CSS}</style><script>${read("crates/hub/src/cards/kit/kit.js")}</script>`;
 // And what the app puts in every page it hands to a frame (client/app/src/chat/frameScheme.ts).
 const ONE = /const ONE = `(<script>[^`\\]*<\/script>)`;/.exec(read("client/app/src/chat/frameScheme.ts"))[1];
-const handed = (own, kit = KIT) => `<!doctype html>${said("PAGE_POLICY")}${ONE}${said("BRIDGE")}${kit}${own}`;
+// A page of the kit's is given the app's typeface too (client/app/src/views/fonts.ts `sansFont`): without it every width
+// here is that of whatever font the machine has. WIDE is the same one drawn as wide as DejaVu Sans (its figures are 1.14
+// times as wide), which some Linux machines draw a page in that is given none: one at its public link.
+const [, FAMILY, FILE, WEIGHT] = /const FACES\b[^=]*= \[\s*\{ family: "([^"]+)", file: "([^"]+)", weight: "([^"]+)" \}/.exec(read("client/app/src/views/fonts.ts"));
+const face = (more = "") => `<style>@font-face{font-family:"${FAMILY}";src:url(data:font/woff2;base64,${readFileSync(join(PILL, "client/app/public", FILE)).toString("base64")}) format("woff2");font-weight:${WEIGHT};font-style:normal;font-display:block${more}}</style>`;
+const FACE = face();
+const WIDE = face(";size-adjust:115%");
+const handed = (own, kit = KIT, font = FACE) => `<!doctype html>${said("PAGE_POLICY")}${ONE}${kit && font}${said("BRIDGE")}${kit}${own}`;
 // The kit as the app hands it on (client/app/src/chat/kitTheme.ts): the ground's tone and its colours said over the kit's.
 const [, IN_DARK, IN_LIGHT] = /^:root\{([^{}]*)\}@media \(prefers-color-scheme: ?light\)\{:root\{([^{}]*)\}\}/.exec(KIT_CSS);
 const dressed = (tone) => `${KIT}<style>:root{${IN_DARK};${tone === "light" ? IN_LIGHT : ""};color-scheme:${tone}}</style>`;
@@ -64,11 +71,17 @@ const wear = (page, mode, named = mode) =>
     },
     [mode, named, CARD[mode].join(",")],
   );
+/** `wait`, or after ten seconds an error that says what never came, and of which page: a check that hangs says nothing. */
+function soon(wait, what, own) {
+  let late;
+  const over = new Promise((_, no) => (late = setTimeout(() => no(new Error(`${what} within 10 s: ${own.replace(/\s+/g, " ").slice(0, 200)}`)), 10_000)));
+  return Promise.race([wait, over]).finally(() => clearTimeout(late));
+}
 /** Draws `own` on a card `width` wide on a ground of tone `mode`, `down` the page, and answers its frame. */
-async function put(page, own, { mode = "dark", named = mode, kit = KIT, width = 354, down = 0 } = {}) {
+async function put(page, own, { mode = "dark", named = mode, kit = KIT, font = FACE, width = 354, down = 0 } = {}) {
   await page.goto(`${origin}/`);
   await wear(page, mode, named);
-  await page.evaluate(
+  const up = page.evaluate(
     ([width, down]) =>
       new Promise((ready) => {
         const box = document.createElement("div");
@@ -83,19 +96,21 @@ async function put(page, own, { mode = "dark", named = mode, kit = KIT, width = 
       }),
     [width, down],
   );
+  await soon(up, "the frame never said it was ready", own);
   const frame = await (await page.$(".iac-frame iframe")).contentFrame();
   await frame.waitForURL("**/sandbox/frame.html#*");
   // Firefox may load a frame before it gives it its size: a page written then is 0 wide as its scripts run, and has
   // nothing to scroll. By a timer, as a frame out of view may be drawn no frames.
-  await frame.evaluate(() => new Promise((done) => { const look = () => (innerWidth > 0 ? done() : setTimeout(look, 5)); look(); }));
-  await page.evaluate(
+  await soon(frame.evaluate(() => new Promise((done) => { const look = () => (innerWidth > 0 ? done() : setTimeout(look, 5)); look(); })), "the frame had no width", own);
+  const told = page.evaluate(
     (html) =>
       new Promise((done) => {
         window.addEventListener("message", (e) => e.data?.pillCard === "size" && setTimeout(done, 700));
         document.querySelector(".iac-frame iframe").contentWindow.postMessage({ type: "pill-frame-doc", channel: "0123456789abcdef01234567", html }, "*");
       }),
-    handed(own, kit),
+    handed(own, kit, font),
   );
+  await soon(told, "the page never said its size", own);
   return frame;
 }
 /** The colour drawn at a point of the page. */
@@ -211,6 +226,7 @@ const padded = `<div style="padding:12px;border-radius:16px;background:var(--rai
 const beside = (what) => `<div style="padding:8px"><div style="display:flex;gap:4px;align-items:center">${what}${A}</div></div>`;
 const words = (at) => full(`<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:${at}">${padded}${`<span class="soft">Due</span>`.repeat(3)}</div>${LONG}`);
 const styled = (style) => padded.replace('style="', `style="box-sizing:border-box;${style}`);
+const [WORD, PICTURE] = ["a word", "a picture"].map((what) => `four columns of ${what} and a number in an app's main part`);
 const NARROW = {
   "four padded tiles in an app's main part, more in it than it shows": full(even(4, padded) + LONG),
   "four padded tiles in an app's main part, not yet full": full(even(4, padded)),
@@ -223,9 +239,12 @@ const NARROW = {
   "four padded tiles in a row laid out from its end, in an app's main part": full(`<div style="display:flex;flex-direction:row-reverse;gap:12px">${styled("flex:1;min-width:0;").repeat(4)}</div>${LONG}`),
   "a padded tile beside short words at its top, in an app's main part": words("start"),
   "a padded tile beside short words at its foot, in an app's main part": words("end"),
-  "four columns of a word and a number in an app's main part": full(even(4, beside(`<span class="soft">Due</span>`)) + LONG),
-  "four columns of a picture and a number in an app's main part": full(even(4, beside(`<svg viewBox="0 0 20 20" width="20" height="20" style="flex:none"><circle cx="10" cy="10" r="9" fill="var(--blue)"></circle></svg>`)) + LONG),
+  [WORD]: full(even(4, beside(`<span class="soft">Due</span>`)) + LONG),
+  [PICTURE]: full(even(4, beside(`<svg viewBox="0 0 20 20" width="20" height="20" style="flex:none"><circle cx="10" cy="10" r="9" fill="var(--blue)"></circle></svg>`)) + LONG),
 };
+// Those of them too narrow even for figures at their least (11px, under which none can be read): left at that, over what is
+// beside them by no more than this many px, as making room is their page's to do. By the font they are drawn in.
+const FONTS = [["", FACE, { [PICTURE]: 2 }], [", in a font as wide as DejaVu Sans", WIDE, { [WORD]: 4, [PICTURE]: 12 }]];
 // What a reader has scrolled, beside a pair whose sizes are found again as one of them changes: `s` is what is scrolled.
 // The browser is told not to keep a page's place by itself (`overflow-anchor`): WebKit to 26 does not, and one that does
 // hides a page drawn back.
@@ -285,9 +304,11 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
   const errors = [];
   // The device's own mode. Playwright's `colorScheme` is forced on every frame in Chromium, over the scheme a frame has
   // from its element, which no device does: there the browser is started in that mode instead, and nothing is forced.
+  // Nor are its letters fitted to whole pixels, as headless Chromium fits them on Linux by its own default (full hinting),
+  // whatever the machine's font settings say: the same typeface is then wider at 11px than it is in the other two browsers.
   const started = async (device) => {
     const own = name === "chromium";
-    const browser = await type.launch(own ? { args: [`--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
+    const browser = await type.launch(own ? { args: ["--font-render-hinting=none", `--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
     const page = await (await browser.newContext({ viewport: { width: 390, height: 600 }, colorScheme: own ? null : device })).newPage();
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -379,6 +400,8 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
     }
 
     let frame = await put(page, PLAN);
+    const faces = await frame.evaluate(() => [...document.fonts].map((f) => `${f.family.replaceAll('"', "")} ${f.status}`));
+    check(faces.join() === `${FAMILY} loaded`, `its words and figures are in the app's own typeface, not the machine's (${faces})`);
     const plot = await frame.locator("pill-chart").boundingBox();
     const svg = await frame.locator("pill-chart svg").boundingBox();
     const ends = () => frame.evaluate(() => [...document.querySelectorAll("pill-chart .ends > span")].map((e) => e.textContent));
@@ -406,29 +429,39 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
     got = await own();
     check(got.button === "rgb(200, 0, 0)", `and its button keeps its colour under a mouse (${got.button})`);
 
-    for (const [what, html] of Object.entries(PAIRS)) {
-      frame = await put(page, html, { width: 390 });
-      const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
-      const [x, y] = at.figures;
-      check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
-      if (what === "columns") await shot("two-figures");
+    for (const [as, font] of FONTS) {
+      for (const [what, html] of Object.entries(PAIRS)) {
+        frame = await put(page, html, { width: 390, font });
+        const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
+        const [x, y] = at.figures;
+        check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px${as}: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
+        if (what === "columns" && font === FACE) await shot("two-figures");
+      }
     }
     for (const [what, [size, html]] of Object.entries(KEPT)) {
       frame = await put(page, html, { width: 390 });
       const sizes = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
       check(sizes.length > 0 && sizes.every((s) => s === size), `${what}: ${size}px, as alone (${sizes})`);
     }
-    frame = await put(page, wrapped(tile(A).repeat(3)).replace("overflow-x", "overflow"), { width: 390 });
-    const three = await frame.evaluate(() => { const s = document.querySelector("body > div"); return [s.scrollWidth - s.clientWidth, ...[...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize))]; });
-    check(three[0] === 0 && three.slice(1).every((s) => s > 15 && s < 46), `three large tiles in a row, in a box that scrolls either way: fitted, and nothing left to scroll (${three})`);
-    for (const [what, html] of Object.entries(NARROW)) {
-      frame = await put(page, html, { width: 390 });
-      const at = await frame.evaluate(() => {
-        const drawn = [...document.querySelectorAll("pill-figure, span.soft, svg")].filter((e) => !e.parentElement.closest("pill-figure, svg")).map((e) => { const held = e.localName === "pill-figure"; return { l: (held ? e.firstElementChild : e).getBoundingClientRect().left, r: (held ? e.lastElementChild : e).getBoundingClientRect().right }; }).sort((a, b) => a.l - b.l);
-        return { laps: drawn.slice(1).map((s, i) => Math.max(0, +(drawn[i].r - s.l).toFixed(1))), sizes: [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)) };
-      });
-      check(at.laps.length > 1 && at.laps.every((l) => l <= 0.5) && new Set(at.sizes).size === 1, `${what}: none drawn over another (${at.laps}), at ${at.sizes}px`);
+    const tiled = [];
+    for (const [as, font, over] of FONTS) {
+      frame = await put(page, wrapped(tile(A).repeat(3)).replace("overflow-x", "overflow"), { width: 390, font });
+      const three = await frame.evaluate(() => { const s = document.querySelector("body > div"); return [s.scrollWidth - s.clientWidth, ...[...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize))]; });
+      check(three[0] === 0 && three.slice(1).every((s) => s > (font === WIDE ? 11 : 15) && s < 46), `three large tiles in a row, in a box that scrolls either way${as}: fitted, and nothing left to scroll (${three})`);
+      tiled.push(three.slice(1));
+      for (const [what, html] of Object.entries(NARROW)) {
+        frame = await put(page, html, { width: 390, font });
+        const at = await frame.evaluate(() => {
+          const drawn = [...document.querySelectorAll("pill-figure, span.soft, svg")].filter((e) => !e.parentElement.closest("pill-figure, svg")).map((e) => { const held = e.localName === "pill-figure"; return { l: (held ? e.firstElementChild : e).getBoundingClientRect().left, r: (held ? e.lastElementChild : e).getBoundingClientRect().right }; }).sort((a, b) => a.l - b.l);
+          return { laps: drawn.slice(1).map((s, i) => Math.max(0, +(drawn[i].r - s.l).toFixed(1))), sizes: [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)) };
+        });
+        const most = over[what];
+        check(at.laps.length > 1 && at.laps.every((l) => l <= (most ?? 0.5)) && new Set(at.sizes).size === 1 && (!most || at.sizes[0] === 11), `${what}${as}: ${most ? `at their least, none over another by more than ${most}px` : "none drawn over another"} (${at.laps}), at ${at.sizes}px`);
+      }
     }
+    // Else all that is checked in the wide font is checked in the app's own twice.
+    const [usual, wide] = tiled;
+    check(wide.length === 3 && wide.every((s, i) => s < usual[i]), `the wide font is drawn wider than the app's typeface: the three tiles are smaller in it (${wide}; ${usual})`);
     for (const [what, html] of Object.entries(STAYS)) {
       frame = await put(page, `<style>*{overflow-anchor:none}</style>${html}`, { width: 390 });
       const at = () => frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft, s.scrollTop, document.getElementById("r").getBoundingClientRect().top].map(Math.round); });

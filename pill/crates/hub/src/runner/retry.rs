@@ -1123,16 +1123,19 @@ pub(super) struct RetryWait {
     /// The end of its model's limit, where the record knows one.
     pub(super) end: Option<Millis>,
     /// Whether pill-router is asked again what it serves: a turn on it,
-    /// waiting on what pill-router last said, where that was said at least
-    /// [`RetryBounds::nudge_after`] ago ([`pill_router_nudge_due`]).
+    /// waiting on what pill-router last said, where neither its last kept
+    /// look nor the runner's last ask of it is within
+    /// [`RetryBounds::nudge_after`] ([`pill_router_nudge_due`]).
     pub(super) nudge_pill_router: bool,
 }
 
 /// How long a held turn due now may wait on ([`held_retry_wait`]): its own
 /// wait (`otherwise`), the thread's spread past a limit's end (`jitter`),
-/// never less than `least` nor more than `most`; and how stale what
-/// pill-router last said must be before it is asked again (`nudge_after`:
-/// the watches' period, so held turns never ask more often than they do).
+/// never less than `least` nor more than `most`; and how long since
+/// pill-router was last looked at or asked before it is asked again
+/// (`nudge_after`: the watches' period). The runner's own last ask counts
+/// as well as the last look kept, so asks stay bounded even while
+/// pill-router is unreachable and no look is kept ([`pill_router_nudge_due`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RetryBounds {
     pub(super) otherwise: Duration,
@@ -1143,25 +1146,33 @@ pub(super) struct RetryBounds {
 }
 
 /// Whether pill-router is asked again what it serves for a turn waiting on
-/// it: never asked yet (no `status`), or last asked `nudge_after` or more
-/// ago. A look said to be later than `now` (a clock behind) is fresh: never
-/// one ask per held turn per try, however many wait (Review 1 P2-1).
-pub(super) fn pill_router_nudge_due(status: Option<&pill_proto::api::PillRouterStatus>, now: Millis, nudge_after: Duration) -> bool {
+/// it: only where `nudge_after` or more has passed since the later of its
+/// last kept look (`status.checked_at`) and the runner's own last ask of
+/// it (`last_nudge`); neither known, it is asked. The runner's ask counts
+/// because a look that finds pill-router unreachable for the same cause as
+/// before keeps nothing (the syncer writes no new status), so `checked_at`
+/// alone stays stale and every timed retry would ask again, cutting short
+/// the syncer's own backoff (Review 2 m1). A time said to be later than
+/// `now` (a clock behind) is fresh. Never more than one ask per
+/// `nudge_after`, however many turns wait, reachable or not.
+pub(super) fn pill_router_nudge_due(status: Option<&pill_proto::api::PillRouterStatus>, last_nudge: Option<Millis>, now: Millis, nudge_after: Duration) -> bool {
     let nudge_after_ms = nudge_after.as_millis().min(i64::MAX as u128) as Millis;
-    status.is_none_or(|status| now.saturating_sub(status.checked_at) >= nudge_after_ms)
+    let last = status.map(|status| status.checked_at).max(last_nudge);
+    last.is_none_or(|last| now.saturating_sub(last) >= nudge_after_ms)
 }
 
 /// Whether a held turn due now on `model` waits on, and how: on
 /// pill-router (`on_pill_router`), by what pill-router says alone
 /// ([`pill_router_retry_gate`]), never the model's row in the record, which
 /// says nothing of pill-router's capacity (B133), asking it again only
-/// where what it said is stale ([`pill_router_nudge_due`]); else by the
-/// model's state in the record ([`retry_gate`]), none where it has no row.
-pub(super) fn held_retry_wait(model: String, on_pill_router: bool, pill_router: Option<&pill_proto::api::PillRouter>, state: Option<&pill_proto::ModelState>, now: Millis, bounds: RetryBounds) -> Option<RetryWait> {
+/// where neither its last look nor the runner's last ask (`last_nudge`) is
+/// within `nudge_after` ([`pill_router_nudge_due`]); else by the model's
+/// state in the record ([`retry_gate`]), none where it has no row.
+pub(super) fn held_retry_wait(model: String, on_pill_router: bool, pill_router: Option<&pill_proto::api::PillRouter>, state: Option<&pill_proto::ModelState>, last_nudge: Option<Millis>, now: Millis, bounds: RetryBounds) -> Option<RetryWait> {
     let RetryBounds { otherwise, jitter, least, most, nudge_after } = bounds;
     if on_pill_router {
         let wait = pill_router_retry_gate(pill_router, &model, otherwise, least, most)?;
-        let nudge_pill_router = pill_router_nudge_due(pill_router.and_then(|pr| pr.status.as_ref()), now, nudge_after);
+        let nudge_pill_router = pill_router_nudge_due(pill_router.and_then(|pr| pr.status.as_ref()), last_nudge, now, nudge_after);
         return Some(RetryWait { model, wait, end: None, nudge_pill_router });
     }
     let (wait, end) = retry_gate(state?, now, otherwise, jitter, least, most)?;
@@ -3429,9 +3440,12 @@ impl Runner {
     /// change, with its wait still on its way), or pill-router serves its
     /// model again ([`pill_router_gated_models_to_wake`]). A turn waiting on
     /// pill-router asks it again what it serves when its wait is up (never
-    /// when `woken`, which a sync would wake again), and only where what it
-    /// last said is stale ([`pill_router_nudge_due`]), so however many turns
-    /// wait, pill-router is asked no more often than the watches ask.
+    /// when `woken`, which a sync would wake again), and only where neither
+    /// its last kept look nor the runner's last ask of it
+    /// (`last_pill_router_nudge_at`) is within the watches' period
+    /// ([`pill_router_nudge_due`]): however many turns wait, and whether
+    /// pill-router answers or not, it is asked at most once a period from
+    /// here, leaving the syncer's own backoff alone while it is unreachable.
     ///
     /// Held past its time (the hub's longest for a limit whose end is known, else
     /// [`Runner::untimed_budget_ms`]), or at a limit that ends past what is
@@ -3490,7 +3504,7 @@ impl Runner {
                 // woken once it serves its model ([`pill_router_gated_models_to_wake`]).
                 // Never on a wake: the sync it asked for would wake it again.
                 if nudge_pill_router {
-                    self.pill_router_sync.notify_one();
+                    self.ask_pill_router();
                 }
                 if let Some(mut kept) = self.transcripts.view(&thread).and_then(|view| view.retry).filter(|kept| kept.seq == seq) {
                     kept.until = now.saturating_add(wait.as_millis().min(i64::MAX as u128) as Millis);
@@ -3704,8 +3718,9 @@ impl Runner {
     /// The model a held turn due now waits on, and for how long
     /// ([`held_retry_wait`]): on the workspace's pill-router (not on a
     /// lease), what pill-router last said of it ([`pill_router_retry_gate`]),
-    /// with pill-router asked again only where that is older than the
-    /// watches' period ([`RetryBounds::nudge_after`]); else its model's
+    /// with pill-router asked again only where that look and the runner's
+    /// last ask of it are both older than the watches' period
+    /// ([`RetryBounds::nudge_after`]); else its model's
     /// state in the record ([`retry_gate`]). None for one the grant broker
     /// moves to another account, or with no model, or whose model is served
     /// (not limited).
@@ -3731,7 +3746,18 @@ impl Runner {
         let jitter = self.wake_spread(&row.id, held.attempts);
         let pill_router = workspace.as_ref().and_then(|ws| ws.pill_router.as_ref());
         let bounds = RetryBounds { otherwise, jitter, least, most, nudge_after: self.limit_watch_every() };
-        held_retry_wait(model, on_pill_router, pill_router, state.as_ref(), self.clock.now(), bounds)
+        held_retry_wait(model, on_pill_router, pill_router, state.as_ref(), self.last_pill_router_nudge_at, self.clock.now(), bounds)
+    }
+
+    /// Wakes the look at the workspace's pill-router
+    /// ([`crate::pill_router::Syncer`]) and notes when (in memory only,
+    /// nothing written), so a held turn's retry asks again no sooner than
+    /// the watches' period after any ask of the runner's, even while
+    /// pill-router is unreachable and no look is kept
+    /// ([`pill_router_nudge_due`]).
+    pub(super) fn ask_pill_router(&mut self) {
+        self.last_pill_router_nudge_at = Some(self.clock.now());
+        self.pill_router_sync.notify_one();
     }
 
     /// How long a turn held with no wait named may be held: the hub's tries

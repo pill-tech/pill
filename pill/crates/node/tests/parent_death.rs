@@ -13,6 +13,7 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -27,6 +28,12 @@ const NODE_LOG: &str = "PILL_TEST_NODE_LOG";
 /// A file whose appearing tells the stand-in hub to let go of the lifeline
 /// while it lives on.
 const LET_GO: &str = "PILL_TEST_LET_GO";
+/// The program the stand-in hub starts, where it is not this build's own.
+const NODE_PROGRAM: &str = "PILL_TEST_NODE_PROGRAM";
+/// Has the stand-in hub answer to macOS for itself first, as what launchd
+/// starts does, whatever this test was run from.
+#[cfg(target_os = "macos")]
+const RESPONSIBLE: &str = "PILL_TEST_RESPONSIBLE";
 const SOON: Duration = Duration::from_secs(60);
 /// How long a node whose hub is gone has to stop.
 const PROMPTLY: Duration = Duration::from_secs(20);
@@ -37,9 +44,18 @@ const PROMPTLY: Duration = Duration::from_secs(20);
 fn stand_in_parent() {
     use std::os::unix::process::CommandExt;
     let Ok(role) = std::env::var(ROLE) else { return };
+    #[cfg(target_os = "macos")]
+    if std::env::var_os(RESPONSIBLE).is_some() {
+        // SAFETY: this copy of the binary runs this one test, and nothing
+        // else in it reads or changes the environment.
+        unsafe { std::env::remove_var(RESPONSIBLE) };
+        // SAFETY: as above.
+        let err = unsafe { pill_node::responsible::start_again_disclaimed(&std::env::current_exe().unwrap()) };
+        panic!("{err}");
+    }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var(NODE_LOG).unwrap()).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pill-node"));
-    command.arg("run").env_remove(ROLE).env_remove(NODE_LOG).env_remove(LET_GO).stdout(log.try_clone().unwrap()).stderr(log).process_group(0);
+    let mut command = Command::new(std::env::var_os(NODE_PROGRAM).unwrap_or_else(|| env!("CARGO_BIN_EXE_pill-node").into()));
+    command.arg("run").env_remove(ROLE).env_remove(NODE_LOG).env_remove(LET_GO).env_remove(NODE_PROGRAM).stdout(log.try_clone().unwrap()).stderr(log).process_group(0);
     match role.as_str() {
         // As `pill-hub` starts it now.
         "managed" => command.arg("--exit-with-parent").stdin(Stdio::piped()),
@@ -71,6 +87,10 @@ struct Parent {
 
 impl Parent {
     fn start(role: &str, dir: &Path, hub: &str, let_go: Option<&Path>) -> Parent {
+        Parent::start_with(role, dir, hub, let_go, &[])
+    }
+
+    fn start_with(role: &str, dir: &Path, hub: &str, let_go: Option<&Path>, more: &[(&str, &OsStr)]) -> Parent {
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let log = dir.join("node.log");
@@ -96,6 +116,7 @@ impl Parent {
         if let Some(let_go) = let_go {
             command.env(LET_GO, let_go);
         }
+        command.envs(more.iter().copied());
         let mut child = command.spawn().expect("the stand-in hub starts");
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let node = loop {
@@ -347,4 +368,50 @@ fn a_lifeline_that_is_not_a_pipe_is_refused_before_the_folder_is_held() {
     assert_eq!(status.code(), Some(1), "{said}");
     assert!(said.contains("standard input is not a pipe"), "{said}");
     assert!(!data.exists(), "the folder was made before the lifeline was refused");
+}
+
+/// Who macOS asks the person about for what `pid` does: the process it
+/// holds responsible for it.
+#[cfg(target_os = "macos")]
+fn responsible_for(pid: u32) -> u32 {
+    // SAFETY: looks a name up among the libraries already loaded.
+    let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_get_pid_responsible_for_pid".as_ptr()) };
+    assert!(!found.is_null(), "this macOS does not say who is responsible");
+    // SAFETY: that name's function, as the system's own callers declare it.
+    let ask = unsafe { std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn(libc::pid_t) -> libc::pid_t>(found) };
+    // SAFETY: a plain question about a process.
+    unsafe { ask(pid as libc::pid_t) as u32 }
+}
+
+/// A node its hub starts as `PillNode.app`'s program answers to macOS for
+/// itself, in the process the hub started and with its lifeline whole: what
+/// it asks for is asked in Pill Node's name, not in that of whatever began
+/// the chain. A bare one, in no app, is charged to what started it, as both
+/// were before.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_managed_node_in_its_app_is_its_own_responsible_process() {
+    let scratch = Scratch::new("pdeath-responsible");
+    let contents = scratch.dir.join("PillNode.app/Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+    std::fs::write(contents.join("Info.plist"), include_str!("../../../packaging/macos-node/Info.plist")).unwrap();
+    let in_app = contents.join("MacOS/pill-node");
+    std::fs::copy(env!("CARGO_BIN_EXE_pill-node"), &in_app).unwrap();
+    for (name, program, own) in [("bare", Path::new(env!("CARGO_BIN_EXE_pill-node")), false), ("app", in_app.as_path(), true)] {
+        let hub = Hub::start().await;
+        let dir = scratch.dir.join(name);
+        let let_go = dir.join("let-go");
+        let more = [(NODE_PROGRAM, program.as_os_str()), (RESPONSIBLE, OsStr::new("1"))];
+        let parent = Parent::start_with("managed", &dir, &hub.address(), Some(&let_go), &more);
+        hub.hellos(1, SOON).await;
+        // The pid the hub started is the node's still.
+        assert!(alive(parent.node), "{name}: {}", parent.log());
+        let stand_in = parent.child.id();
+        assert_eq!(responsible_for(stand_in), stand_in, "{name}: the stand-in hub answers for itself");
+        let expected = if own { parent.node } else { stand_in };
+        assert_eq!(responsible_for(parent.node), expected, "{name}: node {}, hub {stand_in}: {}", parent.node, parent.log());
+        // And its lifeline came through: its end stops the node.
+        std::fs::write(&let_go, "").unwrap();
+        assert!(gone(parent.node, PROMPTLY).is_some(), "{name}: its lifeline ended and the node runs on: {}", parent.log());
+    }
 }

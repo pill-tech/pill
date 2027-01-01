@@ -4321,11 +4321,7 @@ impl Store {
     /// answered the same way ([`Inbox::Done`]).
     pub fn finish_with(&self, id: &str, ok: bool, error: Option<&str>, rotated: bool) -> anyhow::Result<()> {
         self.db().execute(
-            // The frame is read again only while it is not done: once it is,
-            // its id alone says it was. Kept by its id from when it was done
-            // ([`Store::prune_done_inbox`]): an order taken long ago and done
-            // only now (the node was away between) is not let go at once.
-            "UPDATE inbox SET done = 1, ok = ?2, error = ?3, rotated = ?5, frame = '', at = MAX(at, ?4) WHERE id = ?1",
+            FINISH_FRAME,
             params![id, ok as i64, error, crate::node::now_ms(), (ok && rotated) as i64],
         )?;
         Ok(())
@@ -4713,10 +4709,7 @@ impl Store {
     /// The engine has shown the message in the thread's transcript. A
     /// steer's prompt is not read again; a turn's is, until it is over.
     pub fn message_arrived(&self, thread: &ThreadId, id: &str) -> anyhow::Result<()> {
-        self.db().execute(
-            "UPDATE messages SET arrived = 1, prompt = CASE WHEN steer = 1 THEN '' ELSE prompt END WHERE thread = ?1 AND id = ?2",
-            params![thread.as_str(), id],
-        )?;
+        self.db().execute(MESSAGE_ARRIVED, params![thread.as_str(), id])?;
         Ok(())
     }
 
@@ -4829,7 +4822,7 @@ impl Store {
     /// A steer [`Store::note_untaken`] kept is untaken no longer: the agent
     /// took it, it was given again, or it was dropped.
     pub fn forget_untaken(&self, thread: &ThreadId, id: &str) -> anyhow::Result<()> {
-        self.db().execute("DELETE FROM untaken_steers WHERE thread = ?1 AND id = ?2", params![thread.as_str(), id])?;
+        self.db().execute(FORGET_UNTAKEN, params![thread.as_str(), id])?;
         Ok(())
     }
 
@@ -4837,6 +4830,22 @@ impl Store {
     /// no longer: the version of the thread they were given was replaced.
     pub fn forget_all_untaken(&self, thread: &ThreadId) -> anyhow::Result<()> {
         self.db().execute("DELETE FROM untaken_steers WHERE thread = ?1", [thread.as_str()])?;
+        Ok(())
+    }
+
+    /// A steer that missed its turn goes back to the hub: its frame `frame`
+    /// is answered not done, with `why`, and the message is put back no
+    /// more ([`Store::steers_to_put_back`]). All of it or none: a node
+    /// that stops here either hands it back again at its next start, or has
+    /// this answer to give the hub, never a message noted as arrived whose
+    /// frame still waits, which would be answered done.
+    pub fn hand_back_steer(&self, thread: &ThreadId, id: &str, frame: &str, why: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(MESSAGE_ARRIVED, params![thread.as_str(), id])?;
+        tx.execute(FORGET_UNTAKEN, params![thread.as_str(), id])?;
+        tx.execute(FINISH_FRAME, params![frame, 0_i64, why, crate::node::now_ms(), 0_i64])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4862,6 +4871,18 @@ impl Store {
 /// A list of tools kept under its hash; one kept already under it is
 /// replaced only by a list that reads otherwise (a field it lacked).
 const UPSERT_CATALOG: &str = "INSERT INTO tool_catalogs (hash, tools) VALUES (?1, ?2) ON CONFLICT (hash) DO UPDATE SET tools = excluded.tools WHERE tools != excluded.tools";
+
+/// [`Store::finish_with`]. The frame is read again only while it is not
+/// done: once it is, its id alone says it was. Kept by its id from when it
+/// was done ([`Store::prune_done_inbox`]): an order taken long ago and done
+/// only now (the node was away between) is not let go at once.
+const FINISH_FRAME: &str = "UPDATE inbox SET done = 1, ok = ?2, error = ?3, rotated = ?5, frame = '', at = MAX(at, ?4) WHERE id = ?1";
+
+/// [`Store::message_arrived`].
+const MESSAGE_ARRIVED: &str = "UPDATE messages SET arrived = 1, prompt = CASE WHEN steer = 1 THEN '' ELSE prompt END WHERE thread = ?1 AND id = ?2";
+
+/// [`Store::forget_untaken`].
+const FORGET_UNTAKEN: &str = "DELETE FROM untaken_steers WHERE thread = ?1 AND id = ?2";
 
 /// Inbox rows looked at in one write when the done frames are blanked.
 const BLANK_BATCH: i64 = 512;
@@ -5019,8 +5040,25 @@ pub(crate) fn free_bytes(dir: &Path) -> std::io::Result<u128> {
     Ok(u128::from(stat.f_bavail as u64) * u128::from(stat.f_frsize as u64))
 }
 
+#[cfg(windows)]
+pub(crate) fn free_bytes(dir: &Path) -> std::io::Result<u128> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0u64;
+    // SAFETY: a NUL-ended path that outlives the call and a number of our
+    // own to fill; the two left out may be null.
+    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u128::from(available))
+}
+
 /// Elsewhere the room is not read: as good as enough.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn free_bytes(_dir: &Path) -> std::io::Result<u128> {
     Ok(u128::MAX)
 }
@@ -5353,6 +5391,16 @@ mod tests {
     fn store() -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
         (Store::open(&dir.join("node.sqlite3")).unwrap(), dir)
+    }
+
+    /// The room on a folder's disk is read, and one that is not there is an
+    /// error, never as good as enough.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn free_bytes_reads_the_disk_a_folder_is_on() {
+        let dir = std::env::temp_dir();
+        assert!((1..u128::from(u64::MAX)).contains(&free_bytes(&dir).unwrap()));
+        assert!(free_bytes(&dir.join(format!("pill-node-gone-{}", uuid::Uuid::new_v4()))).is_err());
     }
 
     /// The background work a stop cut is kept across the restart and read
