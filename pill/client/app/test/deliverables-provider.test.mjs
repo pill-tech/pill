@@ -704,7 +704,9 @@ describe("a provider's copy held on this device goes with it", () => {
     const view = asEnglish(readFileSync(resolve(SRC, "DeliverableView.tsx"), "utf8"), { tr: "" });
     assert.match(view, /tagLocalFile\(a\.url, \{ deliverableId: r\.id, provider: r\.source\.provider \}\)/);
     // Unmount: this view's own addresses alone, never a sweep of every view's.
-    const cleanup = /onCleanup\(\(\) => \{([\s\S]*?)\}\);/.exec(view)?.[1] ?? "";
+    // Read from the view itself: the bar standing in, above it in the file, has a cleanup of its own.
+    const own = view.slice(view.indexOf("export function DeliverableView("));
+    const cleanup = /onCleanup\(\(\) => \{([\s\S]*?)\}\);/.exec(own)?.[1] ?? "";
     assert.match(cleanup, /for \(const u of held\.splice\(0\)\) dropLocalFile\(u\);/);
     assert.doesNotMatch(cleanup, /sweepLocalFiles/);
     // Purged: swept by deliverable; a sign-in that ran out sweeps nothing, the whole provider never on `not_connected`.
