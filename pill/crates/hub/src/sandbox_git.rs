@@ -2024,7 +2024,8 @@ impl Landed {
 #[derive(Default)]
 struct KeySlot {
     running: std::sync::Mutex<Option<tokio::sync::watch::Receiver<Step>>>,
-    /// What the last refresh came to, for as long as anyone holds it.
+    /// What the last refresh that asked the forge came to, for as long as
+    /// anyone holds it.
     last: std::sync::Mutex<Option<Last>>,
     /// Held while its tarball is put in the cache ([`CacheEntry::publish_tar`]).
     publishing: std::sync::Mutex<()>,
@@ -2035,7 +2036,8 @@ impl KeySlot {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Notes what a refresh came to, in place of the one before it.
+    /// Notes what a refresh that asked the forge ([`Refresh::AskForge`]) came
+    /// to, in place of the one before it.
     fn landed(&self, landed: &Landed) {
         let read = match landed.outcome {
             Some(SlotOutcome::Verified { probe_started }) => Some(probe_started),
@@ -2043,19 +2045,21 @@ impl KeySlot {
             // Cloned just now, and not cached: an empty repository, say.
             None => Some(landed.started),
         };
-        let last = landed.got.as_ref().ok().zip(read).map(|(cloned, probe_started)| Last { cloned: std::sync::Arc::downgrade(cloned), probe_started });
+        let last = landed.got.as_ref().ok().zip(read).map(|(cloned, probe_started)| Last { cloned: std::sync::Arc::downgrade(cloned), probe_started, outcome: landed.outcome });
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = last;
     }
 
-    /// The clone of the last refresh, where one still holds it, it is whole,
-    /// and it read the forge late enough for a seeding that came at `came`
+    /// The clone of the last refresh that asked the forge, and what it found
+    /// of it ([`Landed::outcome`]), where one still holds it, it is whole, and
+    /// it read the forge late enough for a seeding that came at `came`
     /// ([`Landed::answers`]). Whole as far as it was itself read: whether its
     /// mirror was found broken by another copy is for the caller to ask
     /// ([`CacheEntry::is_broken`]).
-    fn last_for(&self, came: tokio::time::Instant, retry: Retry) -> Option<std::sync::Arc<Cloned>> {
+    fn last_for(&self, came: tokio::time::Instant, retry: Retry) -> Option<(std::sync::Arc<Cloned>, Option<SlotOutcome>)> {
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         let last = last.as_ref().filter(|last| came.saturating_duration_since(last.probe_started) <= retry.verified_window)?;
-        last.cloned.upgrade().filter(|cloned| !cloned.broken.load(std::sync::atomic::Ordering::Relaxed))
+        let cloned = last.cloned.upgrade().filter(|cloned| !cloned.broken.load(std::sync::atomic::Ordering::Relaxed))?;
+        Some((cloned, last.outcome))
     }
 }
 
@@ -2064,6 +2068,7 @@ impl KeySlot {
 struct Last {
     cloned: std::sync::Weak<Cloned>,
     probe_started: tokio::time::Instant,
+    outcome: Option<SlotOutcome>,
 }
 
 /// A running refresh's hold on its slot: let go however it ends (a panic
@@ -3025,6 +3030,12 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
         (Asked::Refused(_), Some(whose)) => whose.forget(),
         _ => {}
     }
+    // Another's refresh, with the same key: this one's too.
+    let keep = |outcome| {
+        if let (Asked::Given(_), Some(_), Some(whose)) = (&seed.asked, &seed.token, &whose) {
+            whose.keep(outcome, &cache);
+        }
+    };
     let slot = cache_slot(&cache.dir, &cache.key);
     // Twice at most, but for one that joins those with no key for now: the
     // refresh running as this came may have read the forge too long before;
@@ -3035,17 +3046,15 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
         }
         // Never where the mirror was found broken since, by whoever holds a
         // copy of it: another copy may be of the same packs. A refresh makes it anew.
-        if let Some(cloned) = slot.last_for(came, retry).filter(|_| !cache.is_broken()) {
+        if let Some((cloned, outcome)) = slot.last_for(came, retry).filter(|_| !cache.is_broken()) {
+            keep(outcome);
             return Ok(cloned);
         }
         let mut step = join_refresh(&slot, seed, limits, &cache, retry, Refresh::AskForge);
         let waited = tokio::time::timeout_at(deadline, step.wait_for(|step| matches!(step, Step::Done(_)))).await.map(|done| done.map(|step| step.clone()));
         match waited {
             Ok(Ok(Step::Done(landed))) if landed.answers(came, retry) => {
-                // Another's refresh, with the same key: this one's too.
-                if let (Asked::Given(_), Some(_), Some(whose)) = (&seed.asked, &seed.token, &whose) {
-                    whose.keep(landed.outcome, &cache);
-                }
+                keep(landed.outcome);
                 return landed.got.map_err(|fail| said_for(seed, &fail));
             }
             Ok(Ok(_)) => {}
@@ -7393,6 +7402,67 @@ exit $rc
 
         std::fs::remove_file(f.work()).unwrap();
         assert!(f.fetch(&away).await.is_ok(), "kept");
+    }
+
+    /// What is sent while a key's machine is away is never what a seeding
+    /// that asks the forge is given: it is not noted as the last refresh's
+    /// ([`KeySlot::landed`]), nor does it take the place of one that is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_is_sent_while_a_machine_is_away_never_answers_one_that_asks_the_forge() {
+        // Any read of the forge noted would do, however old.
+        const LONG: Retry = Retry { verified_window: Duration::from_secs(3600), ..FAST };
+        let f = Remote::new("away-apart");
+        let who = cli_principal('V');
+        let given = Seed { asked: Asked::Given(who.clone()), ..seed_of(Some("ghp_tokenAlpha123")) };
+        let away = Seed { asked: Asked::Away(who), token_note: Some("gh on the laptop is offline".into()), ..seed_of(None) };
+        drop(f.fetch(&given).await.unwrap());
+        let entry = f.entry(&given);
+        let slot = cache_slot(&entry.dir, &entry.key);
+        assert!(slot.last.lock().unwrap().is_none(), "a slot of its own, nothing noted");
+        f.commit("again\n");
+        f.calls();
+
+        // Sent, and held all along: never noted.
+        let stale = clone_on_hub_with(&away, &f.limits, PLENTY, LONG).await.unwrap();
+        assert!(f.calls().is_empty(), "nothing asked of the forge");
+        assert!(slot.last.lock().unwrap().is_none() && slot.last_for(tokio::time::Instant::now(), LONG).is_none());
+        // So the forge is asked, and what it has now is what is sent.
+        let fresh = clone_on_hub_with(&given, &f.limits, PLENTY, LONG).await.unwrap();
+        assert_eq!(f.calls(), ["ls-remote", "fetch"]);
+        assert!(!std::sync::Arc::ptr_eq(&stale, &fresh));
+        assert_eq!((f.unpack(&stale).await.0, f.unpack(&fresh).await.0), ("hello\n".to_owned(), "again\n".to_owned()));
+
+        // Nor is what asking the forge found put out by one sent since.
+        let after = clone_on_hub_with(&away, &f.limits, PLENTY, LONG).await.unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&after, &fresh));
+        let (last, outcome) = slot.last_for(tokio::time::Instant::now(), LONG).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&last, &fresh) && matches!(outcome, Some(SlotOutcome::Verified { .. })), "{outcome:?}");
+        assert!(std::sync::Arc::ptr_eq(&clone_on_hub_with(&given, &f.limits, PLENTY, LONG).await.unwrap(), &fresh));
+        assert!(f.calls().is_empty());
+    }
+
+    /// One given the clone another's refresh just made with the same key
+    /// finds it too while its own machine is away; one never given it does
+    /// not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_given_the_last_refreshs_clone_finds_it_while_its_machine_is_away() {
+        const LONG: Retry = Retry { verified_window: Duration::from_secs(3600), ..FAST };
+        let f = Remote::new("away-shared");
+        let given = |who: Principal| Seed { asked: Asked::Given(who), ..seed_of(Some("ghp_tokenAlpha123")) };
+        let away = |who: Principal| Seed { asked: Asked::Away(who), token_note: Some("gh on the laptop is offline".into()), ..seed_of(None) };
+        let ahead = fetch_ahead(&[given(cli_principal('V'))], &f.limits).await;
+        let sent = clone_on_hub_with(&given(profile_principal('V')), &f.limits, PLENTY, LONG).await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&sent, &ahead._held[0].1));
+        assert_eq!(f.calls(), ["clone"]);
+        f.fail("clone", "user", None);
+        for who in [cli_principal('V'), profile_principal('V')] {
+            assert!(f.fetch(&away(who)).await.is_ok());
+            assert!(f.calls().is_empty());
+        }
+        for who in [cli_principal('W'), profile_principal('W')] {
+            assert!(f.fetch(&away(who)).await.is_err());
+            assert_eq!(f.calls(), ["clone"]);
+        }
     }
 
     /// The forge refusing a key drops what was cloned with it, and what its
