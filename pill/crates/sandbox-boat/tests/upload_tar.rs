@@ -24,7 +24,8 @@ const LARGE: usize = 3 * 1024 * 1024;
 struct World {
     addresses: Vec<Reply>,
     puts: Vec<Reply>,
-    /// How much of a file put to it is kept, if not all.
+    /// How much of a file put to it, or of a command's stdin, arrives, if not
+    /// all.
     keeps: Option<usize>,
 }
 
@@ -67,7 +68,9 @@ fn answer(home: &str, world: &Mutex<World>, req: &Seen) -> Reply {
         ("POST", "/sandboxes/sbx_1/commands") => {
             let line = req.body["command"].as_str().unwrap().replace("/home/user", home);
             let mut child = Command::new("sh").args(["-c", &line]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-            let _ = child.stdin.take().unwrap().write_all(req.body["stdin"].as_str().unwrap_or("").as_bytes());
+            let stdin = req.body["stdin"].as_str().unwrap_or("").as_bytes();
+            let arrives = world.lock().unwrap().keeps.unwrap_or(stdin.len()).min(stdin.len());
+            let _ = child.stdin.take().unwrap().write_all(&stdin[..arrives]);
             let out = child.wait_with_output().unwrap();
             Reply::json(200, json!({ "exitCode": out.status.code(), "stdout": String::from_utf8_lossy(&out.stdout), "stderr": String::from_utf8_lossy(&out.stderr) }))
         }
@@ -337,10 +340,11 @@ fn an_archive_put_that_cannot_be_read_is_sent_in_pieces() {
     assert_eq!(lab.asked()[..3], ["POST upload-url", "PUT ", "POST commands"]);
     assert_eq!(lab.asked().iter().filter(|asked| *asked == "PUT ").count(), 1);
     assert!(lab.untouched() && lab.clean());
-    // With its command, it is asked again as it was.
-    std::fs::remove_dir_all(&lab.home).unwrap();
+    // Cut short on its way with its command, it is sent again as it was.
+    lab.world.lock().unwrap().keeps = Some(100);
     let out = lab.upload(&archive(10, |_| {}), &[]);
     assert_eq!((out.code, out.error_code()), (1, Some("network")), "{}", out.stdout);
+    assert!(lab.untouched() && lab.clean());
 }
 
 #[test]
