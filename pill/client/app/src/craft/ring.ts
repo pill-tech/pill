@@ -51,13 +51,21 @@ export class Ring {
     if (start) this.drift = 0;
     this.rise.to = 1;
   }
-  /** Brings one in, the short way round. */
-  pick(id: string): void {
+  /**
+   * Brings one in, the short way round; the one in front already stays there, and a ring going round by itself stops on
+   * it. Whether that changed anything: nothing does while it is in the hand.
+   */
+  pick(id: string): boolean {
     const i = RING.findIndex((f) => f.id === id);
-    if (i < 0 || i === this.front || this.held) return;
-    this.drift = 0;
+    if (i < 0 || this.held) return false;
+    if (i === this.front) {
+      const turning = this.drift > 0;
+      if (turning) this.stop();
+      return turning;
+    }
     const by = ((((i - this.front) % N) + N + N / 2) % N) - N / 2;
     this.step(by);
+    return true;
   }
   get front(): number {
     return ((Math.round(-this.angle.to / GAP) % N) + N) % N;
