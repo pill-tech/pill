@@ -2888,10 +2888,18 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
 /// conversation, a place on no paired machine or one that takes no thread,
 /// nor once a target is named for it after (`thread.set_target`) or at
 /// its start (`thread.create`). Unpinned, it stays set to run there until
-/// its target is changed.
+/// its target is changed. Nothing is done to unpin one that is not pinned;
+/// one that goes on where it was without its pin (`remote::stays_unpinned`)
+/// is there on the word it was before (`Thread::placed_by`), not on that of
+/// the one that unpinned it.
 pub(crate) fn thread_pin_place(ctx: &mut Ctx, a: &ThreadPinPlace) -> R<Output> {
     let mut row: Thread = ctx.need(a.thread.as_str())?;
     own_or_member(ctx, &row, "thread.pin_place")?;
+    if a.place.is_none() && row.pinned_place.is_none() {
+        return Ok(Output::Skipped {
+            reason: "it is not pinned to a place".into(),
+        });
+    }
     let was = row.clone();
     let held = super::direct::held(ctx, &row)?;
     if let Some(place) = &a.place {
@@ -2904,7 +2912,9 @@ pub(crate) fn thread_pin_place(ctx: &mut Ctx, a: &ThreadPinPlace) -> R<Output> {
         super::targets::follow_pin(ctx, &mut row, place)?;
     }
     row.pinned_place = a.place.clone();
-    placed_by_caller(ctx, &mut row);
+    if a.place.is_some() || !super::remote::stays_unpinned(ctx, &was, &row)? {
+        placed_by_caller(ctx, &mut row);
+    }
     // Onto another machine: held to the gate every such move meets.
     super::remote::check_move(ctx, Some(&was), &row)?;
     super::direct::moved(ctx, held, &mut row)?;

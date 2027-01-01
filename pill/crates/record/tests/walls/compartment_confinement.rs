@@ -697,18 +697,18 @@ fn everything_a_thread_unpinned_from_a_machine_is_asked_first() {
 }
 
 /// Where the machine a thread lives on, or its target, says where it runs, its
-/// pin says nothing more: unpinned it stays, and nothing is asked. Nor is it of
-/// one with no pin. Let in at a place alone, a thread is kept there by its pin:
-/// without it the hub may run it at another while that place's machine is away,
-/// so the member is asked.
+/// pin says nothing more: unpinned it stays, on the word it was there by, and
+/// nothing is asked. Nothing is done to one with no pin. Let in at a place
+/// alone, or pinned to one on no machine, a thread is kept there by its pin:
+/// without it the hub may run it at another, so the member is asked.
 #[test]
 fn everything_a_thread_unpinned_where_it_stays_is_not_asked_about() {
-    for held in ["lives there", "set to it", "let in at its place", "nothing"] {
+    for held in ["lives there", "set to it", "let in at its place", "at a place on no machine", "nothing"] {
         for pinned in [true, false] {
             let what = format!("{held}, pinned {pinned}");
             let mut b = Beside::new();
             let (here, studio) = (b.here.clone(), b.studio.clone());
-            let theirs = place_of(&b.w, &studio);
+            let theirs = if held == "at a place on no machine" { no_machines(&mut b.w) } else { place_of(&b.w, &studio) };
             let notes: ThreadId = made(&b.w.ok(World::agent(&here), create("Notes", None)));
             match held {
                 "lives there" => {
@@ -737,14 +737,105 @@ fn everything_a_thread_unpinned_where_it_stays_is_not_asked_about() {
             let before = asks(&b.w);
             let done = b.w.ok(World::agent(&here), unpin);
             if pinned && !matches!(held, "lives there" | "set to it") {
-                raised(&done);
+                let ask = raised(&done);
+                assert_eq!((ask.title.as_str(), change_of(&ask).1.as_str()), ("Move Notes to one of your machines", "On one of your machines, directly"), "{what}");
                 assert_eq!(row(&b.w, &notes), stood, "{what}: nothing before his yes");
                 continue;
             }
-            assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
             assert_eq!(asks(&b.w), before, "{what}: nothing asked");
             let after = row(&b.w, &notes);
+            if !pinned {
+                assert!(matches!(done.output, Output::Skipped { .. }), "{what}: {:?}", done.output);
+                assert_eq!(after, stood, "{what}: nothing done");
+                continue;
+            }
+            assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
+            assert_eq!(after.placed_by, stood.placed_by, "{what}: on the word it was there by");
             assert_eq!((after.node, after.target, after.place, after.pinned_place), (stood.node, stood.target, stood.place, None), "{what}");
+        }
+    }
+}
+
+/// A place away on no machine of the record's.
+fn no_machines(w: &mut World) -> PlaceId {
+    made(&w.ok(
+        w.member(),
+        Command::PlaceAdd(PlaceAdd { region: None, reach: None, kind: PlaceKind::Node, id: None, keeps_idle: None, updates: None, provider: "elsewhere".into(), name: "Elsewhere".into(), location: Where::Away, at_once: 1, when_full: WhenFull::Queue }),
+    ))
+}
+
+/// A thread kept on its caller's own machine by its pin alone is asked about as
+/// one on another is: without it the hub may run it on any machine. The ask says
+/// so, and names no move to the machine it is on. Where that machine alone may
+/// take it, it goes nowhere else, and nothing is asked.
+#[test]
+fn everything_a_thread_unpinned_from_its_callers_own_machine_is_asked_first() {
+    for alone in [false, true] {
+        let mut b = Beside::new();
+        let (here, mac, studio) = (b.here.clone(), b.mac.clone(), b.studio.clone());
+        let (ours, theirs) = (place_of(&b.w, &mac), place_of(&b.w, &studio));
+        if alone {
+            reaches(&mut b.w, &theirs, ProjectReach::None, false);
+        }
+        let notes: ThreadId = made(&b.w.ok(World::agent(&here), create("Notes", None)));
+        b.w.ok(b.w.member(), pin(&notes, &ours));
+        wanted(&mut b.w, &notes);
+        let stood = row(&b.w, &notes);
+        assert_eq!((stood.node.as_ref(), stood.target.as_ref(), stood.place.as_ref(), stood.pinned_place.as_ref()), (None, None, Some(&ours), Some(&ours)), "alone {alone}: the premise");
+        asks_first(&mut b.w, AsksFirst::Everything);
+        let before = asks(&b.w);
+        let done = b.w.ok(World::agent(&here), Command::ThreadPinPlace(ThreadPinPlace { thread: notes.clone(), place: None }));
+        if alone {
+            assert!(matches!(done.output, Output::Done), "{:?}", done.output);
+            assert_eq!(asks(&b.w), before, "nothing asked");
+        } else {
+            let ask = raised(&done);
+            assert_eq!((ask.title.as_str(), change_of(&ask).1.as_str()), ("Move Notes to one of your machines", "On one of your machines, directly"));
+            assert_eq!(row(&b.w, &notes), stood, "nothing before his yes");
+            b.w.ok(b.w.member(), answer(&ask, AnswerValue::Yes));
+        }
+        let unpinned = row(&b.w, &notes);
+        assert_eq!((unpinned.pinned_place, unpinned.placed_by), (None, Some(World::agent(&here))), "alone {alone}");
+    }
+}
+
+/// An unpin that moves no thread leaves it on the word it was there by: else a
+/// thread on a machine turned off would make one that another put where it is
+/// its own, and the hub, which keeps a thread off such a machine unless one that
+/// runs there placed it (`pill_hub::targets::exec_withheld`), would send it
+/// there. Neither where it has no pin, nor where its machine says where it runs
+/// without it.
+#[test]
+fn an_unpin_that_moves_no_thread_leaves_whose_word_it_is_there_by() {
+    for pinned in [false, true] {
+        let mut b = Beside::new();
+        let (here, mac, studio) = (b.here.clone(), b.mac.clone(), b.studio.clone());
+        let ours = place_of(&b.w, &mac);
+        let (over, _) = b.under_one_on_the_studio();
+        let notes: ThreadId = made(&b.w.ok(World::agent(&over), create("Notes", None)));
+        let unpin = Command::ThreadPinPlace(ThreadPinPlace { thread: notes.clone(), place: None });
+        if pinned {
+            ran_on(&mut b.w, &notes, &mac, false, true);
+            b.w.ok(World::agent(&here), pin(&notes, &ours));
+        } else {
+            b.w.ok(World::agent(&here), pin(&notes, &ours));
+            wanted(&mut b.w, &notes);
+            b.w.ok(World::agent(&here), unpin.clone());
+        }
+        turned(&mut b.w, &studio, false);
+        asks_first(&mut b.w, AsksFirst::Everything);
+        let (stood, before) = (row(&b.w, &notes), asks(&b.w));
+        assert_eq!((stood.place.as_ref(), stood.pinned_place.is_some(), stood.placed_by.as_ref()), (Some(&ours), pinned, Some(&World::agent(&here))), "pinned {pinned}: the premise");
+        let done = b.w.ok(World::agent(&over), unpin);
+        assert_eq!(asks(&b.w), before, "pinned {pinned}: nothing asked");
+        let after = row(&b.w, &notes);
+        assert_eq!(after.placed_by, stood.placed_by, "pinned {pinned}: on the word it was there by");
+        if pinned {
+            assert!(matches!(done.output, Output::Done), "{:?}", done.output);
+            assert_eq!((after.node, after.pinned_place), (Some(mac), None));
+        } else {
+            assert!(matches!(done.output, Output::Skipped { .. }), "{:?}", done.output);
+            assert_eq!(after, stood, "nothing done");
         }
     }
 }

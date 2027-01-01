@@ -704,9 +704,11 @@ pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
 /// it was: it had no pin, or the machine it lives on, or its target, says where
 /// it runs all the same ([`stays`]). Not one that only the place it was let in
 /// at is left to say it for: with that place's machine away, the hub runs an
-/// unpinned one at another (`fallback::fallbacks`).
+/// unpinned one at another (`fallback::fallbacks`). Nor one pinned to a place
+/// on no machine of the record's: its pin alone kept it there, though it lands
+/// on none that could be named before or after.
 pub(crate) fn stays_unpinned(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
-    Ok(before.pinned_place.is_none() || stays(ctx, before, &Thread { place: None, ..after.clone() })?)
+    Ok(before.pinned_place.is_none() || (lands(ctx, before)? != Lands::Pool && stays(ctx, before, &Thread { place: None, ..after.clone() })?))
 }
 
 /// Holds a thread the calling thread moves into another project, where that

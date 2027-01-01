@@ -5357,10 +5357,14 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         (Output::Created { row }, None) => ctx.get::<Thread>(&row.id)?,
         _ => None,
     };
+    let unpins = matches!(command, Command::ThreadPinPlace(a) if a.place.is_none());
     let onto = match (&before, &after) {
         // Moved between projects, or unpinned, and going on where it was.
         (Some(before), Some(after)) if matches!(command, Command::ThreadMove(_)) && super::remote::stays(ctx, before, after)? => None,
-        (Some(before), Some(after)) if matches!(command, Command::ThreadPinPlace(a) if a.place.is_none()) && super::remote::stays_unpinned(ctx, before, after)? => None,
+        (Some(before), Some(after)) if unpins && super::remote::stays_unpinned(ctx, before, after)? => None,
+        // Else unpinned: the place it was let in at holds it there no more, so
+        // it is weighed as one that goes wherever the hub sends it.
+        (Some(before), Some(after)) if unpins => super::remote::crossing(ctx, &row, Some(before), &Thread { place: None, ..after.clone() })?,
         (before, Some(after)) => super::remote::crossing(ctx, &row, before.as_ref(), after)?,
         (_, None) => None,
     };

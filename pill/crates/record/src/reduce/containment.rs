@@ -1297,8 +1297,10 @@ fn beside_parent(ctx: &Ctx, row: &Thread) -> R<Beside> {
 /// the helper was asked for in (`Thread::helper_of_turn`, where it names one):
 /// the run goes on though its parent's next turn is placed elsewhere. Fails
 /// closed: off where that is another turn, or a parent is not there. So a run
-/// that outlasts its parent's turn is read as off any machine, even one that
-/// parent never left: the record keeps no machine of a turn before the last.
+/// that outlasts its parent's turn is read as beside it still while that turn
+/// is its last, and as off any machine once its next one is placed, even on
+/// one that parent never left: the record keeps no machine of a turn before
+/// the last.
 pub(crate) fn beside_parent_off(ctx: &Ctx, row: &Thread, machine: &NodeId) -> R<bool> {
     let mut at = row.clone();
     for _ in 0..HELPER_WALK_LIMIT {
