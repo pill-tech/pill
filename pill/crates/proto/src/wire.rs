@@ -308,7 +308,8 @@ pub const GIT_BUNDLE_TTL: std::time::Duration = std::time::Duration::from_secs(3
 /// node without it keeps such a message for the hub's next turn, as before;
 /// a hub without it is never handed one, nor sent the frame.
 /// `asker_check`: the node asks whether a thread is still its to ask for,
-/// before a run in one whose token it holds ([`ASKER_CHECK_FEATURE`]).
+/// before a run in one whose token it holds, or an answer to or stop of one
+/// ([`ASKER_CHECK_FEATURE`]).
 /// `integration_sandbox` and `integration_egress_confinement` are not
 /// among them: a node says them only where it can hold a call from
 /// elsewhere in the OS's own sandbox, its network included
@@ -436,8 +437,10 @@ pub const HELPER_IN_VM_FEATURE: &str = "helper_in_vm";
 /// `asker_check`: a node that holds the token of the thread a run is asked for
 /// in, so has no leave to ask for ([`HelperFrame`]), asks the hub all the same
 /// whether the thread that asks still runs on it ([`AskerCheck`]), and starts
-/// nothing unless the hub says so ([`AskerChecked`]). A node asks it only of a
-/// hub whose welcome names this; with one from before, the token is enough.
+/// nothing unless the hub says so ([`AskerChecked`]). It asks the same before
+/// one thread's agent answers what another asks, or stops its turn. A node asks
+/// it only of a hub whose welcome names this; with one from before, the token is
+/// enough for a run, and an answer or a stop is refused.
 pub const ASKER_CHECK_FEATURE: &str = "asker_check";
 
 /// `node_diagnostics`: the node sends its own look at its disk, logs and
@@ -1088,7 +1091,7 @@ pub enum NodeFrame {
     /// question the hub answers.
     Helper(HelperFrame),
     /// Whether a thread may still ask, from this node, for a run in one whose
-    /// token the node holds: a question the hub answers. Sent only to a hub
+    /// token the node holds, or answer or stop one: a question the hub answers. Sent only to a hub
     /// whose welcome names [`ASKER_CHECK_FEATURE`].
     AskerCheck(AskerCheck),
     /// A turn that has stopped making progress.
@@ -2233,7 +2236,9 @@ pub struct HelperFrame {
 /// So the node asks first whether `parent` is still its to ask for: a thread
 /// that moved to another machine leaves work behind that asks for nothing in
 /// its name. It waits for [`AskerChecked`], asks again after every reconnect,
-/// and starts nothing with no answer in the time the settings give.
+/// and starts nothing with no answer in the time the settings give. `parent`'s
+/// answer to what `thread` asks, and its stop of `thread`'s turn, wait the same
+/// way; for a stop, `thread` may hold no token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AskerCheck {
     /// The node's own name for the question. Several may stand for one thread.
@@ -2252,7 +2257,7 @@ pub struct AskerCheck {
 pub struct AskerChecked {
     /// The question's.
     pub id: String,
-    /// The run may go ahead. Left out, it may not.
+    /// What was asked about may go ahead. Left out, it may not.
     #[serde(default)]
     pub ok: bool,
     /// Why it may not, for the thread that asked.

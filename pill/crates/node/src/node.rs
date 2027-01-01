@@ -2097,10 +2097,11 @@ impl Shared {
         Ok(isolated_among_with(threads, &direct))
     }
 
-    /// Why no run that `asker`'s agent starts in another thread may start, if
-    /// so: `asker` runs in an Isolated VM or under a thread that does, or
-    /// `target` (a thread the node knows already) would run on this machine
-    /// under one. A VM takes one run at a time, so a helper is never run in
+    /// Why no run that `asker`'s agent starts in another thread may start, nor
+    /// its answer to or stop of one go ahead ([`crate::engine::Act`]), if so:
+    /// `asker` runs in an Isolated VM or under a thread that does, or `target`
+    /// (a thread the node knows already) would run on this machine under one.
+    /// A VM takes one run at a time, so a helper is never run in
     /// its parent's; and never on the machine in its place.
     pub(crate) fn start_refusal(&self, asker: &pill_proto::ThreadId, target: Option<&pill_proto::ThreadId>) -> Option<String> {
         self.start_refusal_as(&self.isolated_or_under_isolated(asker), target)
@@ -2112,7 +2113,7 @@ impl Shared {
     pub(crate) fn start_refusal_as(&self, asker_isolated: &Result<bool, String>, target: Option<&pill_proto::ThreadId>) -> Option<String> {
         match asker_isolated {
             Ok(false) => {}
-            Ok(true) => return Some("the thread that asked runs in an Isolated VM, or under one that does: it starts no run on this machine".to_owned()),
+            Ok(true) => return Some("the thread that asked runs in an Isolated VM, or under one that does: it does nothing in another thread on this machine".to_owned()),
             Err(why) => return Some(why.clone()),
         }
         let target = target.filter(|target| !self.is_vm_isolated(target))?;

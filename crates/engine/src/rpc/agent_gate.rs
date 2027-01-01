@@ -27,6 +27,9 @@
 //!   approve, through a chat it made, what it would itself have to ask the
 //!   person for, and a read-only one approve a file change its own harness
 //!   could never make.
+//! - What it shows (a visual, an image) goes in its own chat's turn, and is
+//!   stored under that chat; what it waits on is its own chat's too. Another
+//!   chat its params name is passed over, and an agent with no chat is refused.
 //! - Its params name their fields: Serde also reads a struct from an array,
 //!   by position, where the checks here would see no field at all. The same
 //!   goes for whatever is checked inside them (a command, its request, its
@@ -126,10 +129,15 @@ impl EngineRpc {
         if !params.is_null() {
             named(method, "params", &params)?;
         }
-        // What an agent waits on is its own chat's to say, whatever it sends.
-        if method == methods::AWAIT_BACKGROUND {
+        // What an agent waits on, and what it shows in a turn, is its own
+        // chat's, whatever it sends.
+        if matches!(method, methods::AWAIT_BACKGROUND | methods::PUBLISH_VISUAL | methods::PUBLISH_IMAGE) {
             let Some(chat) = chat else {
-                return Err(refused("Only an agent running in a Pill thread waits on its work"));
+                return Err(refused(if method == methods::AWAIT_BACKGROUND {
+                    "Only an agent running in a Pill thread waits on its work"
+                } else {
+                    "Only an agent running in a Pill thread shows something in it"
+                }));
             };
             params["chatId"] = json!(chat);
             return Ok(params);
@@ -845,6 +853,40 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        core.sessions.shutdown().await;
+    }
+
+    /// What an agent shows goes in its OWN chat's turn, and is stored under
+    /// that chat: whatever chat it names, or none, it is pinned to the one its
+    /// MCP server runs in. One that runs in none shows nothing. Every other
+    /// caller's chat is read as it was.
+    #[tokio::test]
+    async fn an_agent_shows_a_visual_or_an_image_only_in_its_own_chat() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for (method, rest) in [
+            (methods::PUBLISH_VISUAL, json!({"title":"Latency", "script":"return 1", "assets":{}})),
+            (methods::PUBLISH_IMAGE, json!({"name":"a.png", "data":"c2t5"})),
+        ] {
+            for named in [Some("someone-elses"), Some("mine"), None] {
+                let mut sent = rest.clone();
+                if let Some(named) = named {
+                    sent["chatId"] = json!(named);
+                }
+                let mut pinned = rest.clone();
+                pinned["chatId"] = json!("mine");
+                let gated = with_caller(agent("mine"), async { rpc.agent_gate(method, sent.clone()) }).await.unwrap();
+                assert_eq!(gated, pinned, "{method}: {named:?}");
+
+                // Refused by the gate, before the handler looks for a turn.
+                let refused = with_caller(Caller::Agent { chat: None }, rpc.handle(method, sent.clone())).await;
+                match refused {
+                    Err(RpcError::Failed(why)) => assert!(why.contains("Only an agent running in a Pill thread"), "{method}: {why}"),
+                    other => panic!("{method}: {named:?}: {:?}", other.err()),
+                }
+                assert_eq!(rpc.agent_gate(method, sent.clone()).unwrap(), sent, "{method}: not an agent's");
+            }
+        }
         core.sessions.shutdown().await;
     }
 }

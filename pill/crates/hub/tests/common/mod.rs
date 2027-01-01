@@ -1826,6 +1826,25 @@ impl Asker {
         let run = self.run(chat, prompt);
         self.bridge.call_within("QueueCommand", run, within).await
     }
+
+    /// The engine's id of the question `chat` waits on, if any does.
+    pub async fn pending(&mut self, chat: &str) -> Option<String> {
+        let list = self.bridge.call("WatchDocMessages", json!({ "chatId": chat, "window": { "limit": 1 } })).await.expect("the engine's list of the thread");
+        list["window"]["pendingInput"]["requestId"].as_str().map(str::to_owned)
+    }
+
+    /// Answers the question `request` of a thread: each of its questions' ids,
+    /// with what is chosen.
+    pub async fn answer(&mut self, chat: &str, request: &str, answers: &[(&str, &[&str])], within: Duration) -> Result<Value, String> {
+        let answers: Vec<Value> = answers.iter().map(|(question, labels)| json!({ "questionId": question, "labels": labels })).collect();
+        let command = json!({ "kind": "respondInput", "requestId": request, "answers": answers });
+        self.bridge.call_within("QueueCommand", json!({ "chatId": chat, "command": command }), within).await
+    }
+
+    /// Stops a thread's turn.
+    pub async fn stop(&mut self, chat: &str, within: Duration) -> Result<Value, String> {
+        self.bridge.call_within("QueueCommand", json!({ "chatId": chat, "command": { "kind": "interrupt" } }), within).await
+    }
 }
 
 // --- a harness's side of the tool protocol ---------------------------------

@@ -30,8 +30,17 @@
 //! the hub is asked that alone ([`AskerCheck`]), and nothing starts without
 //! its word: with no line to the hub the run waits for one, as above. Only a
 //! hub whose last welcome did not say it answers this
-//! ([`crate::link::Link::hub_checks_askers`]) is not asked, and the token is
-//! enough.
+//! ([`crate::link::Link::hub_checks_askers`]) is not asked, and for a run the
+//! token is enough.
+//!
+//! What a thread's agent does to another's turn without starting one, an
+//! answer to what it asks or a stop ([`Act`]), waits for that same word and no
+//! more. With a hub that does not give it, it is refused: no token says who may
+//! answer or stop another. It is for a thread there is already, and never makes
+//! or takes away one. A stop is asked about whether or not the thread holds its
+//! token. An answer to one that holds none is refused: no turn of it waits, and
+//! the engine would begin one with the answer to a question left open, with no
+//! leave.
 //!
 //! A question waits in memory only. If the node stops while one is open,
 //! the agent that asked is gone with it, and a late answer from the hub is
@@ -47,7 +56,7 @@ use pill_proto::transcript::Progress;
 use pill_proto::wire::{AskerCheck, AskerChecked, HelperFrame, HelperGrant, HelperQueued, HelperRefusal, HelperWithdrawn, NodeFrame};
 use tokio::sync::oneshot;
 
-use crate::engine::{NotStarted, StartAsk};
+use crate::engine::{Act, NotStarted, StartAsk};
 use crate::grants::RunAuth;
 use crate::node::{Node, now_ms};
 use crate::store::ThreadRow;
@@ -91,8 +100,8 @@ impl Waiting {
     }
 }
 
-/// A run in a thread that holds its token, held until the hub says whether the
-/// thread that asked still runs here.
+/// A run in a thread that holds its token, or an answer to or stop of one,
+/// held until the hub says whether the thread that asked still runs here.
 struct Checking {
     frame: AskerCheck,
     ask: StartAsk,
@@ -102,9 +111,12 @@ struct Checking {
 impl Checking {
     /// Tell the run that waits that it may not start, and the list of the
     /// thread that asked what its call is told. The thread it was for is one
-    /// there is already, and stays.
+    /// there is already, and stays. Of an answer or a stop the list is told
+    /// nothing: it would show it on a call that starts a thread.
     fn not_started(self, node: &Arc<Node>, reason: String) {
-        threads::note(node, &self.frame.parent, Note::NotStarted { text: crate::engine::not_started_text(&reason) });
+        if self.ask.act == Act::Run {
+            threads::note(node, &self.frame.parent, Note::NotStarted { text: crate::engine::not_started_text(&reason) });
+        }
         let _ = self.reply.send(Err(NotStarted { reason, leave_nothing: false }));
     }
 }
@@ -235,7 +247,22 @@ pub fn run(node: &Arc<Node>) {
 /// Why a run is refused where who asks for it is no thread the node knows.
 pub(crate) const ASKER_UNKNOWN: &str = "the thread that asked is not one the hub knows";
 
-/// Ask the hub whether a run may start.
+/// Why an answer is refused where the thread it is for holds no token.
+const NOT_WAITING: &str = "no turn of that thread runs now, so none waits for an answer: send it a message instead";
+/// Why an answer or a stop is refused where its chat is no thread's here.
+const NO_THREAD: &str = "it is not a thread of this machine's node";
+/// Why an answer or a stop is refused where the hub is one from before
+/// [`AskerCheck`].
+const HUB_FROM_BEFORE: &str = "this machine's hub is too old to say whether the thread that asked still runs here: it can be done once the hub is updated";
+
+/// Why `act`, no run, is refused where its thread has nothing for it: no turn
+/// that waits for an answer, or for a stop no row.
+fn nothing_there(act: Act) -> &'static str {
+    if act == Act::Stop { NO_THREAD } else { NOT_WAITING }
+}
+
+/// Ask the hub whether a run may start, or what else one thread's agent does
+/// in another may go ahead.
 fn asked(node: &Arc<Node>, question: Question) {
     let Question { ask, reply } = question;
     let known = match node.store().thread_id_of_chat(&ask.chat) {
@@ -248,7 +275,8 @@ fn asked(node: &Arc<Node>, question: Question) {
         }
     };
     // Looks at the questions held: never called with them locked.
-    let refuse = |reason: &str| NotStarted { reason: reason.to_owned(), leave_nothing: known.is_none() && unwanted(node, &ask.chat, None) };
+    let act = ask.act;
+    let refuse = |reason: &str| NotStarted { reason: reason.to_owned(), leave_nothing: act == Act::Run && known.is_none() && unwanted(node, &ask.chat, None) };
     let Ok(Some(parent)) = node.store().thread_id_of_chat(&ask.asking) else {
         let _ = reply.send(Err(refuse(ASKER_UNKNOWN)));
         return;
@@ -262,14 +290,21 @@ fn asked(node: &Arc<Node>, question: Question) {
     }
     if let Some(thread) = &known {
         match node.store().thread(thread) {
-            Ok(Some(row)) if row.token.is_some() => return check(node, ask, thread.clone(), parent, isolated.ok(), reply),
-            Ok(_) => {}
+            Ok(Some(row)) if row.token.is_some() || act == Act::Stop => return check(node, ask, thread.clone(), parent, isolated.ok(), reply),
+            Ok(_) if act == Act::Run => {}
+            Ok(_) => {
+                let _ = reply.send(Err(refuse(nothing_there(act))));
+                return;
+            }
             Err(err) => {
                 tracing::warn!(%thread, error = %format!("{err:#}"), "a run one thread starts in another is refused: whether that one holds its token could not be read");
                 let _ = reply.send(Err(refuse(&format!("this machine's node could not read the thread asked for ({err:#})"))));
                 return;
             }
         }
+    } else if act != Act::Run {
+        let _ = reply.send(Err(refuse(NO_THREAD)));
+        return;
     }
     let proposed: ThreadId = known.clone().unwrap_or_else(|| node.new_id());
     let frame = HelperFrame {
@@ -310,7 +345,8 @@ fn asked(node: &Arc<Node>, question: Question) {
 }
 
 /// Ask the hub whether `parent` still runs here, before the run it asks for in
-/// `thread`, which holds its token. Not asked of a hub that does not answer it.
+/// `thread`, which holds its token, or its answer to or stop of it. Not asked
+/// of a hub that does not answer it ([`hub_welcomed`]).
 fn check(node: &Arc<Node>, ask: StartAsk, thread: ThreadId, parent: ThreadId, isolated: Option<bool>, reply: oneshot::Sender<Result<(), NotStarted>>) {
     let at = now_ms();
     let id = format!("asker:{at}:{}", node.helpers.asked.fetch_add(1, Ordering::AcqRel) + 1);
@@ -318,8 +354,9 @@ fn check(node: &Arc<Node>, ask: StartAsk, thread: ThreadId, parent: ThreadId, is
     hold(node, Checking { frame, ask, reply }, || node.link.hub_checks_askers());
 }
 
-/// Hold a run for the hub's word of who asks, and ask for it. `answers` looks
-/// at whether the hub gives any ([`crate::link::Link::hub_checks_askers`]).
+/// Hold what is asked for until the hub's word of who asks, and ask for that
+/// word. `answers` looks at whether the hub gives any
+/// ([`crate::link::Link::hub_checks_askers`]).
 fn hold(node: &Arc<Node>, checking: Checking, answers: impl FnOnce() -> Option<bool>) {
     let frame = checking.frame.clone();
     node.helpers.open().checking.insert(frame.id.clone(), checking);
@@ -348,7 +385,8 @@ fn no_word_in_time(node: &Arc<Node>, id: String) {
         let late = node.helpers.open().checking.remove(&id);
         if let Some(checking) = late {
             tracing::warn!(thread = %checking.frame.thread, asked_by = %checking.frame.parent, "the hub did not say in time whether the thread that asked still runs here");
-            checking.not_started(&node, format!("the hub did not say within {} seconds whether it may start", wait.as_secs().max(1)));
+            let may = if checking.ask.act == Act::Run { "it may start" } else { "the thread that asked still runs on this machine" };
+            checking.not_started(&node, format!("the hub did not say within {} seconds whether {may}", wait.as_secs().max(1)));
         }
     });
 }
@@ -363,26 +401,34 @@ pub fn checked(node: &Arc<Node>, said: AskerChecked) {
         return go_on(node, checking);
     }
     let reason = said.reason.trim();
-    tracing::info!(thread = %checking.frame.thread, asked_by = %checking.frame.parent, %reason, "the hub does not allow a run in a thread that holds its token");
+    tracing::info!(thread = %checking.frame.thread, asked_by = %checking.frame.parent, %reason, act = ?checking.ask.act, "the hub does not allow what one thread asks for in another");
     checking.not_started(node, if reason.is_empty() { "the hub did not allow it".to_owned() } else { reason.to_owned() });
 }
 
 /// A hub has welcomed the node. One that does not answer who may ask is asked
-/// nothing: what waited for its word goes on, as with any hub from before.
+/// nothing: a run that waited for its word goes on by the token its thread
+/// holds, as with any hub from before. An answer or a stop is refused: nothing
+/// else says that the thread that asks has not moved.
 pub fn hub_welcomed(node: &Arc<Node>) {
     if node.link.hub_checks_askers() != Some(false) {
         return;
     }
     let held: Vec<Checking> = node.helpers.open().checking.drain().map(|(_, checking)| checking).collect();
     for checking in held {
-        go_on(node, checking);
+        if checking.ask.act == Act::Run {
+            go_on(node, checking);
+        } else {
+            tracing::info!(thread = %checking.frame.thread, asked_by = %checking.frame.parent, act = ?checking.ask.act, "refused: the hub does not say who may ask for it");
+            checking.not_started(node, HUB_FROM_BEFORE.to_owned());
+        }
     }
 }
 
 /// Let a run go on in a thread that held its token when it was asked for, as
 /// things are now: that thread, or the one that asks, may be kept off this
 /// machine by an Isolated VM since, and the token may be gone, its turn over
-/// while the hub was asked. Then the run needs leave like any other.
+/// while the hub was asked. Then the run needs leave like any other, and an
+/// answer comes too late. A stop needs no token.
 fn go_on(node: &Arc<Node>, checking: Checking) {
     let (thread, parent) = (checking.frame.thread.clone(), checking.frame.parent.clone());
     // First: a run refused here keeps the token no longer than it was.
@@ -390,12 +436,14 @@ fn go_on(node: &Arc<Node>, checking: Checking) {
         return checking.not_started(node, why);
     }
     // Before the token is looked at: from here it is kept a while, so the run
-    // finds it.
-    let _kept = node.threads.giving(&thread);
+    // finds it, or the turn an answer begins. A stop begins none.
+    let act = checking.ask.act;
+    let _kept = (act != Act::Stop).then(|| node.threads.giving(&thread));
     match node.store().thread(&thread) {
-        Ok(Some(row)) if row.token.is_some() && row.chat == checking.ask.chat => {
+        Ok(Some(row)) if (row.token.is_some() || act == Act::Stop) && row.chat == checking.ask.chat => {
             let _ = checking.reply.send(Ok(()));
         }
+        Ok(_) if act != Act::Run => checking.not_started(node, nothing_there(act).to_owned()),
         Ok(_) => asked(node, Question { ask: checking.ask, reply: checking.reply }),
         Err(err) => checking.not_started(node, format!("this machine's node could not read the thread asked for ({err:#})")),
     }
@@ -730,6 +778,7 @@ mod tests {
 
     fn ask() -> StartAsk {
         StartAsk {
+            act: Act::Run,
             chat: "helper-chat".into(),
             asking: "parent-chat".into(),
             title: "Helps".into(),
@@ -862,8 +911,13 @@ mod tests {
     /// A question of the engine's door for `chat`, asked by `asking`, given
     /// to the node; and where its answer comes.
     fn put(node: &Arc<Node>, asking: &str, chat: &str) -> oneshot::Receiver<Result<(), NotStarted>> {
+        put_act(node, Act::Run, asking, chat)
+    }
+
+    /// The same, of whatever `act` is.
+    fn put_act(node: &Arc<Node>, act: Act, asking: &str, chat: &str) -> oneshot::Receiver<Result<(), NotStarted>> {
         let (reply, answer) = oneshot::channel();
-        asked(node, Question { ask: StartAsk { chat: chat.into(), asking: asking.into(), ..ask() }, reply });
+        asked(node, Question { ask: StartAsk { act, chat: chat.into(), asking: asking.into(), ..ask() }, reply });
         answer
     }
 
@@ -931,6 +985,137 @@ mod tests {
         checked(&node, said(&asked.id, true, ""));
         stands.await.unwrap().expect("asked by a thread whose turn goes on");
         node.engine.shutdown().await;
+    }
+
+    /// An answer to what another thread asks, and a stop of its turn, wait for
+    /// the same word as a run in one that holds its token, and nothing else of
+    /// a run's: no leave is asked for, no thread made or taken away, and the
+    /// list of the thread that asked shows no thread that was not started.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_and_a_stop_wait_for_the_hubs_word_on_who_asks() {
+        let place = crate::node::test_node::Place::new("asker-check-acts");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+        let rested = place.thread(node.store(), "rested", Some(&asker));
+        node.store().clear_token(&rested.thread).unwrap();
+        let clears = || node.threads.clear_token_unless_giving(&helper.thread, || Ok(())).unwrap();
+        node.link.set_hub_checks_askers(true);
+        for act in [Act::Stop, Act::Answer] {
+            let (mut no, mut yes) = (put_act(&node, act, &asker.chat, &helper.chat), put_act(&node, act, &asker.chat, &helper.chat));
+            let asked = checks(&node);
+            assert_eq!(asked.iter().map(|asked| (&asked.thread, &asked.parent, asked.in_vm)).collect::<Vec<_>>(), [(&helper.thread, &asker.thread, Some(false)); 2], "{act:?}");
+            let order: Vec<String> = asked.into_iter().map(|asked| asked.id).collect();
+            assert!(no.try_recv().is_err() && yes.try_recv().is_err(), "{act:?}: it went ahead unasked");
+            checked(&node, said(&order[0], false, "it moved"));
+            checked(&node, said(&order[1], true, ""));
+            // Both may be asked in one moment, so either may be the first held.
+            let mut told = [no.await.unwrap(), yes.await.unwrap()];
+            told.sort_by_key(|told| told.is_ok());
+            let [Err(refused), Ok(())] = told else { panic!("{act:?}: one refused and one let go: {told:?}") };
+            assert_eq!((refused.reason.as_str(), refused.leave_nothing), ("it moved", false), "{act:?}");
+
+            // Of an answer let go, the turn it may begin finds the token; a
+            // stop keeps none.
+            assert_eq!(clears(), act == Act::Stop, "{act:?}");
+            assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET token = 'a-token' WHERE thread = ?1", [helper.thread.as_str()]).unwrap(), 1);
+
+            // No word in time is a no, and says of what.
+            node.shared.set_settings(pill_proto::wire::Settings { helper_wait_ms: Some(20), ..node.shared.raw_settings() });
+            let late = tokio::time::timeout(Duration::from_secs(20), put_act(&node, act, &asker.chat, &helper.chat)).await.expect("it was never told");
+            let why = late.unwrap().expect_err("nothing was said").reason;
+            assert!(why.contains("did not say within") && why.contains("still runs on this machine"), "{act:?}: {why}");
+            node.shared.set_settings(pill_proto::wire::Settings { helper_wait_ms: None, ..node.shared.raw_settings() });
+
+            // The end of the turn that asked is a no.
+            let ended = put_act(&node, act, &asker.chat, &helper.chat);
+            turn_ended(&node, &asker.thread);
+            assert_eq!(ended.await.unwrap().expect_err("its turn ended").reason, ASKER_ENDED, "{act:?}");
+
+            // From an Isolated VM, for no thread there is, or from none the
+            // node knows, it is refused with nothing asked.
+            node.shared.vm.keep_in(asker.thread.as_str()).unwrap();
+            let refused = put_act(&node, act, &asker.chat, &helper.chat).await.unwrap().expect_err("it asks from a VM");
+            assert!(refused.reason.contains("Isolated VM") && !refused.leave_nothing, "{act:?}: {refused:?}");
+            assert!(!refused.reason.contains("run on this machine"), "{act:?}: it asked for no run: {}", refused.reason);
+            node.shared.vm.let_out(asker.thread.as_str()).unwrap();
+            for (asking, chat, why) in [(asker.chat.as_str(), "chat-of-no-thread", NO_THREAD), ("chat-of-no-thread", helper.chat.as_str(), ASKER_UNKNOWN)] {
+                let refused = put_act(&node, act, asking, chat).await.unwrap().expect_err("one of the two is no thread");
+                assert_eq!((refused.reason.as_str(), refused.leave_nothing), (why, false), "{act:?}");
+            }
+            assert!(checks(&node).is_empty(), "{act:?}");
+        }
+
+        // A thread that holds no token has no turn that waits for an answer,
+        // and one would begin it a turn with no leave. Stopping it is asked
+        // about all the same: messages may wait in it.
+        let refused = put_act(&node, Act::Answer, &asker.chat, &rested.chat).await.unwrap().expect_err("nothing waits");
+        assert_eq!((refused.reason.as_str(), refused.leave_nothing), (NOT_WAITING, false));
+        assert!(checks(&node).is_empty(), "the hub was asked");
+        let stop = put_act(&node, Act::Stop, &asker.chat, &rested.chat);
+        let [asked] = checks(&node).try_into().expect("one question");
+        checked(&node, said(&asked.id, true, ""));
+        stop.await.unwrap().expect("the hub said yes");
+
+        // So too where the token went while the hub was asked.
+        let (late, stop) = (put_act(&node, Act::Answer, &asker.chat, &helper.chat), put_act(&node, Act::Stop, &asker.chat, &helper.chat));
+        node.store().clear_token(&helper.thread).unwrap();
+        for asked in checks(&node) {
+            checked(&node, said(&asked.id, true, ""));
+        }
+        assert_eq!(late.await.unwrap().expect_err("its turn is over").reason, NOT_WAITING);
+        stop.await.unwrap().expect("a stop needs no token");
+        assert!(node.helpers.waiting().is_empty(), "no leave is asked for, for any of them");
+        node.engine.shutdown().await;
+    }
+
+    /// With a hub that does not say who may ask, an answer and a stop are
+    /// refused, asked for with it there or its line down (what it last said
+    /// stands), and so is one held as such a hub takes over from one that
+    /// answers. Nothing is asked of it. A run goes on by its thread's token.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_and_a_stop_are_refused_with_a_hub_that_does_not_say_who_asks() {
+        let place = crate::node::test_node::Place::new("asker-check-before");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+        let told = |answer: oneshot::Receiver<Result<(), NotStarted>>| async move { tokio::time::timeout(Duration::from_secs(20), answer).await.expect("it was never told").unwrap() };
+        let refused = |act: Act, told: Result<(), NotStarted>| {
+            let refused = told.expect_err("it went ahead with no word of who asks");
+            assert_eq!((refused.reason.as_str(), refused.leave_nothing), (HUB_FROM_BEFORE, false), "{act:?}");
+        };
+        // Held before any hub was heard from, and from one that answers.
+        for before in [None, Some(true)] {
+            if let Some(on) = before {
+                node.link.set_hub_checks_askers(on);
+            }
+            let held = [Act::Answer, Act::Stop, Act::Run].map(|act| (act, put_act(&node, act, &asker.chat, &helper.chat)));
+            assert_eq!(checks(&node).len(), 3, "{before:?}");
+            node.link.set_hub_checks_askers(false);
+            hub_welcomed(&node);
+            for (act, answer) in held {
+                match act {
+                    Act::Run => told(answer).await.expect("the token is enough for a run"),
+                    _ => refused(act, told(answer).await),
+                }
+            }
+            assert!(checks(&node).is_empty(), "{before:?}");
+        }
+        while node.link.next_loose(&node.shared.tools).is_some() {}
+        for act in [Act::Answer, Act::Stop] {
+            refused(act, told(put_act(&node, act, &asker.chat, &helper.chat)).await);
+        }
+        told(put(&node, &asker.chat, &helper.chat)).await.expect("the token is enough for a run");
+        assert!(checks(&node).is_empty() && node.link.next_loose(&node.shared.tools).is_none(), "the hub was asked");
+        assert_eq!(node.store().thread(&helper.thread).unwrap().unwrap().token.as_deref(), Some("a-token"), "its token stays");
+        node.engine.shutdown().await;
+    }
+
+    /// A stop of a thread whose row is gone is told so, not that no turn of it
+    /// waits for an answer; both where it is asked and where it is let go.
+    #[test]
+    fn a_stop_is_never_told_that_nothing_waits_for_an_answer() {
+        assert_eq!((nothing_there(Act::Stop), nothing_there(Act::Answer)), (NO_THREAD, NOT_WAITING));
     }
 
     /// What the hub said yes to is looked at again as it is let go: a thread

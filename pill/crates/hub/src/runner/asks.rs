@@ -190,7 +190,9 @@ impl Runner {
     /// there ([`Self::may_hold`], with [`Self::link_may_start`] on a sandbox's
     /// link). No more than that: the run goes on in the turn the thread has, or
     /// in one its node begins by itself, so no room is taken for it, nothing is
-    /// queued, and no run of it is written. As with leave, an Agent-Managed
+    /// queued, and no run of it is written. The node asks the same, in the same
+    /// words, before the one answers what the other asks or stops its turn: a
+    /// stop, whether or not its token is held. As with leave, an Agent-Managed
     /// server that refuses the work of either thread is let go of, and that
     /// thread's token with it ([`Self::leave_refusing_server`]).
     pub(super) async fn on_asker_check(&mut self, node: NodeId, frame: wire::AskerCheck) {
@@ -215,7 +217,7 @@ impl Runner {
             },
         };
         if let Some(reason) = &refused {
-            eprintln!("pill-hub: {} asked for a run in {}, whose token its machine holds, and may not: {reason}", frame.parent, frame.thread);
+            eprintln!("pill-hub: {} asked for a run in {}, or to answer or stop it, with no leave, and may not: {reason}", frame.parent, frame.thread);
         }
         let answer = wire::AskerChecked { id: frame.id, ok: refused.is_none(), reason: refused.unwrap_or_default() };
         self.transcripts.send_after(&node, &HubFrame::AskerChecked(answer));

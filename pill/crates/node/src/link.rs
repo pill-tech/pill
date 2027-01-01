@@ -2684,7 +2684,8 @@ where
     // Where the thread that asks for a run is, only to a hub that reads it.
     node.link.set_hub_reads_helper_in_vm(welcome.features.iter().any(|feature| feature == pill_proto::wire::HELPER_IN_VM_FEATURE));
     // Whether a thread may still ask for runs from here, only of a hub that
-    // answers it; what waits for the word of one that does not goes on.
+    // answers it; with one that does not, a run that waits for its word goes
+    // on, and an answer or a stop is refused.
     node.link.set_hub_checks_askers(welcome.features.iter().any(|feature| feature == pill_proto::wire::ASKER_CHECK_FEATURE));
     crate::helpers::hub_welcomed(node);
     crate::spotlight::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
@@ -4670,7 +4671,7 @@ mod tests {
         let mut asked = 0;
         let mut ask = || {
             asked += 1;
-            let ask = StartAsk { chat: format!("helper-{asked}"), asking: asker.chat.clone(), title: format!("Helps {asked}"), harness: "mock".into(), model: None, folder: place.work().to_string_lossy().into_owned(), ask_before: Default::default() };
+            let ask = StartAsk { act: Default::default(), chat: format!("helper-{asked}"), asking: asker.chat.clone(), title: format!("Helps {asked}"), harness: "mock".into(), model: None, folder: place.work().to_string_lossy().into_owned(), ask_before: Default::default() };
             let gate = node.shared.clone();
             tokio::spawn(async move { gate.may_start(ask).await })
         };
@@ -4736,7 +4737,7 @@ mod tests {
         let asker = place.thread(node.store(), "asker", None);
         let helper = place.thread(node.store(), "helper", Some(&asker));
         let ask = || {
-            let ask = StartAsk { chat: helper.chat.clone(), asking: asker.chat.clone(), title: "Helps".into(), harness: "mock".into(), model: None, folder: place.work().to_string_lossy().into_owned(), ask_before: Default::default() };
+            let ask = StartAsk { act: Default::default(), chat: helper.chat.clone(), asking: asker.chat.clone(), title: "Helps".into(), harness: "mock".into(), model: None, folder: place.work().to_string_lossy().into_owned(), ask_before: Default::default() };
             let gate = node.shared.clone();
             tokio::spawn(async move { gate.may_start(ask).await })
         };
@@ -4815,6 +4816,100 @@ mod tests {
             }
             // The line is down: one more, for the next.
             held = ask();
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// An answer to what another thread asks, and a stop of its turn, never go
+    /// ahead with a hub that does not say who may ask: not one that waits as it
+    /// welcomes the node, asked for before any hub or after one that answers,
+    /// not on its line, and not with that line down. A run asked for beside
+    /// them goes on by its thread's token each time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_and_a_stop_are_refused_by_a_hub_from_before_and_once_its_line_is_down() {
+        use crate::engine::{Act, StartAsk, StartGate};
+        use pill_proto::wire::ASKER_CHECK_FEATURE;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        const WITHIN: Duration = Duration::from_secs(10);
+        let place = crate::node::test_node::Place::new("link-asker-before");
+        let node = place.node().await;
+        crate::helpers::run(&node);
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+        let ask = || {
+            [Act::Answer, Act::Stop, Act::Run].map(|act| {
+                let ask = StartAsk { act, chat: helper.chat.clone(), asking: asker.chat.clone(), title: "Helps".into(), harness: "mock".into(), model: None, folder: place.work().to_string_lossy().into_owned(), ask_before: Default::default() };
+                let gate = node.shared.clone();
+                (act, tokio::spawn(async move { gate.may_start(ask).await }))
+            })
+        };
+        let checks = || node.helpers.ask_again().iter().filter(|frame| matches!(frame, NodeFrame::AskerCheck(_))).count();
+        // Every one of `asked` is told: the run to go on, the others not to.
+        async fn told(when: &str, asked: [(Act, tokio::task::JoinHandle<Result<(), crate::engine::NotStarted>>); 3]) {
+            for (act, asked) in asked {
+                let told = tokio::time::timeout(WITHIN, asked).await.unwrap_or_else(|_| panic!("{when}: {act:?} was never told")).unwrap();
+                match act {
+                    Act::Run => told.unwrap_or_else(|no| panic!("{when}: the token is enough for a run: {}", no.reason)),
+                    _ => {
+                        let no = told.expect_err("it went ahead with no word of who asks");
+                        assert!(no.reason.contains("too old to say") && !no.leave_nothing, "{when}: {act:?}: {no:?}");
+                    }
+                }
+            }
+        }
+        // Before any hub, and on and after one that answers, they wait.
+        let mut held = Some(ask());
+        for answers in [false, true, false] {
+            if held.is_some() {
+                tokio::time::timeout(WITHIN, async {
+                    while checks() != 3 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("all three are held");
+            }
+            let (node_end, hub_end) = tokio::io::duplex(1 << 20);
+            let (node_end, progress) = Tracked::new(node_end);
+            let node_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(node_end, Role::Client, None).await;
+            let mut hub_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(hub_end, Role::Server, None).await;
+            let (stop, stop_rx) = watch::channel(false);
+            let session = {
+                let node = node.clone();
+                tokio::spawn(async move { serve_ws(&node, node_ws, progress, stop_rx).await })
+            };
+            tokio::time::timeout(WITHIN, hub_ws.next()).await.expect("the node says hello").unwrap().unwrap();
+            let features = if answers { vec![ASKER_CHECK_FEATURE.to_owned()] } else { Vec::new() };
+            hub_ws.send(Message::Text(serde_json::to_string(&HubFrame::Welcome(Welcome { wire: WIRE_VERSION, features, ..Welcome::default() })).unwrap())).await.unwrap();
+            tokio::time::timeout(WITHIN, async {
+                while node.link.hub_checks_askers() != Some(answers) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the node reads the welcome");
+            let reading = tokio::spawn(async move {
+                let mut asked = 0;
+                while let Some(Ok(message)) = hub_ws.next().await {
+                    asked += usize::from(message.to_text().is_ok_and(|text| text.contains("asker_check")));
+                }
+                asked
+            });
+            if answers {
+                // Asked of this hub, which says nothing before its line is down.
+                held = Some(ask());
+            } else {
+                told("as it welcomes the node", held.take().expect("they waited for a hub")).await;
+                told("on its line", ask()).await;
+            }
+            stop.send(true).unwrap();
+            let _ = tokio::time::timeout(WITHIN, session).await.expect("the session ends when asked").unwrap();
+            let asked = tokio::time::timeout(WITHIN, reading).await.expect("the line ends").unwrap();
+            if !answers {
+                assert_eq!(asked, 0, "a hub from before was asked");
+                told("with its line down", ask()).await;
+                assert_eq!(checks(), 0, "one is still held");
+            }
         }
         node.engine.shutdown().await;
     }

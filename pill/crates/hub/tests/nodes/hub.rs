@@ -1194,6 +1194,99 @@ fn a_machine_its_thread_left_gives_no_task_to_a_helper_whose_token_it_holds() {
     w.node.stop();
 }
 
+/// A thread moves to another machine while a helper of its waits on a
+/// question. What it left behind on the first neither answers the question nor
+/// stops the helper: both calls are refused, the turn waits on, and the ask is
+/// still the person's, whose answer it takes. A thread that still runs on the
+/// first answers and stops a helper of its own there all the while.
+#[test]
+#[ignore = "needs the node's program: set PILL_NODE_BIN"]
+fn a_machine_its_thread_left_neither_answers_nor_stops_a_helper() {
+    let mut w = world("warm-answer", &[], &[("ZERON_MOCK_QUESTION", "1")]);
+    let rt = runtime();
+    let dir = w._scratch.dir.clone();
+    let (studio, key) = w.hub.pair("the studio");
+    let mut on_studio = rt.block_on(StandIn::welcomed(&w.hub.address(), &studio, &key)).0;
+    connected(&mut w.client, &studio, 1);
+
+    // Two threads on the first machine, each with a helper that waits on a
+    // question. One moves, one stays. The helper of the one that moves ends
+    // no turn before the move: its end would wake its parent where it was.
+    const ASKS: &str = "The one that asks";
+    const STAYS: &str = "The one that stays";
+    let chat = "0b0d6c1e-7a54-4a53-9d0a-5f1f3c2a9e77";
+    let near = "c1627384-9fa0-4b12-93c4-5f6071829304";
+    let mut begun = Vec::new();
+    for (title, chat, of) in [(ASKS, chat, "Looks one thing up"), (STAYS, near, "Looks another up")] {
+        let parent = new_thread(&mut w.client, title, json!({ "target": format!("node:{}", w.node.id) }));
+        send(&mut w.client, &parent, "Plan the rewrite");
+        w.client.open_ask(&parent, &[]);
+        let mut asker = rt.block_on(Asker::of(&w.node, &dir, title));
+        rt.block_on(asker.start(chat, of, "Find the answer", SOON)).expect("the hub allowed it");
+        let helper = threads_titled(&mut w.client, of)[0]["id"].as_str().unwrap().to_owned();
+        let ask = w.client.open_ask(&helper, &[])["id"].as_str().unwrap().to_owned();
+        // The engine's list may show the question after the hub has the ask.
+        let request = wait("the helper's question, in the engine", SOON, || rt.block_on(asker.pending(chat)));
+        w.client.done("thread.interrupt", json!({ "thread": parent }));
+        w.client.at_rest(&parent, 0, SOON);
+        begun.push((parent, asker, helper, ask, request));
+    }
+    let (_, mut stays, near_helper, near_ask, near_request) = begun.pop().unwrap();
+    let (parent, mut asker, helper, ask, request) = begun.pop().unwrap();
+
+    w.client.done("thread.set_target", json!({ "thread": parent, "target": format!("node:{studio}") }));
+    send(&mut w.client, &parent, "Go on over there");
+    let moved = thread_id(&parent);
+    rt.block_on(async {
+        let turn = on_studio.until("its turn", |frame| if let pill_proto::wire::HubFrame::StartTurn(turn) = frame { (turn.thread == moved).then(|| turn.id.clone()) } else { None }).await;
+        on_studio.applied(&turn).await;
+    });
+    wait("the thread, on the studio", SOON, || (w.client.thread(&parent).1["node"] == studio.as_str()).then_some(()));
+
+    // The one that stays: its answer is taken, and so is its stop.
+    const POLL: &str = "Poll the doc host every 120ms";
+    rt.block_on(stays.answer(near, &near_request, &[("q-sync", &[POLL]), ("q-gates", &["Unit tests"])], SOON)).expect("the thread that asks runs here");
+    let rested = w.client.at_rest(&near_helper, 0, SOON)["ended_seq"].as_u64().expect("its turn's end");
+    let said = texts(&w.client.list(&near_helper));
+    assert!(said.contains(&format!("Locked in: **{POLL}**, **Unit tests**.")), "{said}");
+    rt.block_on(stays.again(near, "And one more thing", SOON)).expect("the thread that asks runs here");
+    w.client.open_ask(&near_helper, std::slice::from_ref(&near_ask));
+    rt.block_on(stays.stop(near, SOON)).expect("the thread that asks runs here");
+    w.client.at_rest(&near_helper, rested, SOON);
+
+    let waits_on = |w: &mut World, asker: &mut Asker| {
+        w.client.get("settle", json!({}));
+        assert_eq!(rt.block_on(asker.pending(chat)).as_ref(), Some(&request), "its question was answered or dropped");
+        assert_eq!(w.client.thread(&helper).0["state"], "running", "its turn was cut");
+        assert_eq!(w.client.ask_row(&ask)["state"], "open", "the ask is a person's to answer");
+        assert!(kept_token(&w.node, &helper).is_some(), "its token is held");
+    };
+    waits_on(&mut w, &mut asker);
+    let refused = |answer: Result<Value, String>, not_done: &str| {
+        let why = answer.expect_err("the thread that asks has moved");
+        assert!(why.contains(not_done) && why.contains("the thread that asked does not run on this machine now"), "{why}");
+    };
+    refused(rt.block_on(asker.answer(chat, &request, &[("q-sync", &[POLL]), ("q-gates", &["Unit tests"])], SOON)), "question was not answered");
+    waits_on(&mut w, &mut asker);
+    // One that chooses nothing would close the question.
+    refused(rt.block_on(asker.answer(chat, &request, &[], SOON)), "question was not answered");
+    waits_on(&mut w, &mut asker);
+    refused(rt.block_on(asker.stop(chat, SOON)), "was not stopped");
+    waits_on(&mut w, &mut asker);
+
+    // The person's answer is taken, and is the one the helper goes on with.
+    let fold = "Event-driven fold with coalesced commits";
+    for (part, options) in [("q1", vec![fold]), ("q2", vec!["Golden screenshots"])] {
+        w.client.done("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "chosen", "options": options } }));
+    }
+    w.client.at_rest(&helper, 0, SOON);
+    let said = texts(&w.client.list(&helper));
+    assert!(said.contains(&format!("Locked in: **{fold}**, **Golden screenshots**.")), "{said}");
+    assert_eq!(said.matches("Locked in").count(), 1, "{said}");
+    assert_eq!(w.client.ask_row(&ask)["state"], "answered");
+    w.node.stop();
+}
+
 #[test]
 #[ignore = "needs the node's program: set PILL_NODE_BIN"]
 fn a_helper_a_harness_starts_runs_by_the_hubs_leave_or_is_refused_for_want_of_room() {
