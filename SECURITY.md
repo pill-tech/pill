@@ -304,6 +304,20 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   Pill keeps no copy of is used. KeePassXC is a file on your machine: nothing is sent for it.
   Opening the setup looks for these programs on the hub and your machines before anything is
   connected; of them only `op` is run, for its version and, on a machine, the accounts it has.
+  A source set to **Live fetch** keeps no password, one-time code key or note in `keys.db`: each is
+  read from the manager when it is used. Changing a source to Live fetch removes the values already
+  kept of it, from the file's free pages and journal too; one already on Live fetch when the hub is
+  updated has any left behind removed within minutes. The limits:
+  - A change you made in Pill that the manager does not have yet stays until it is sent or you settle
+    it. Where the source is pull only it is never sent, so you are asked to settle it.
+  - A sync still reads the values for a moment. Of these programs only `op` lists usernames and web
+    addresses without them; the others give the whole item or nothing. Pill wipes the values from
+    memory as soon as the program has answered, and does not store them.
+  - For every manager but 1Password the hub keeps a keyed fingerprint (HMAC-SHA256) of each whole
+    item, its password included, to tell whether it changed before writing to it. Its key is sealed
+    under the master key.
+  - The copies the hub's updates made before the change, in `<data>/backups`, are not cleaned. They
+    hold the old values until later updates replace them. So do backups of your own.
 - **The ACP agent registry.** Browsing the registry, or adding or updating an agent from it, reads
   its index and icons from `cdn.agentclientprotocol.com` and the agent's download from where the
   index points. The Antigravity agent's entry comes from `raw.githubusercontent.com` and its server

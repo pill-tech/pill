@@ -34,6 +34,10 @@ pub(crate) const PROVENANCE_COLUMNS: [(&str, &str); 12] = [
 /// before its id ([`Keys::note_disposition`]).
 const DISPOSITION: &str = "vault_source_let_go:";
 
+/// What `meta` notes a source under, before its id, once no value is kept of
+/// it here but those owed or in conflict ([`Keys::note_holds_no_value`]).
+const HOLDS_NO_VALUE: &str = "vault_source_holds_no_value:";
+
 /// What becomes of a source's items as the owner disconnects it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -299,6 +303,9 @@ impl Keys {
             tx.execute("INSERT INTO secret_meta (name, owner) VALUES (?1, 'workspace') ON CONFLICT(name) DO UPDATE SET owner = excluded.owner", [name]).map_err(|err| err.to_string())?;
         }
         note_provenance(&tx, name, prov)?;
+        if !crate::vault::is_jit(value) {
+            tx.execute("DELETE FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{}", prov.source_id)]).map_err(|err| err.to_string())?;
+        }
         tx.commit().map_err(|err| err.to_string())?;
         drop(conn);
         self.secret_changed(name);
@@ -485,6 +492,23 @@ impl Keys {
     pub(crate) fn disposition(&self, id: &str) -> Result<Option<Disposition>, String> {
         let noted: Option<String> = self.conn().query_row("SELECT value FROM meta WHERE name = ?1", [format!("{DISPOSITION}{id}")], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
         noted.map(|noted| serde_json::from_str(&noted).map_err(|err| format!("keys.db: what becomes of the items of `{id}`: {err}"))).transpose()
+    }
+
+    /// Notes whether every item of source `id`, which is fetched live, is known
+    /// to be kept with no value, but for those owed or in conflict. One the
+    /// Vault password locks does not say what it is: so noted, it is sealed
+    /// over once, not at each look. A value kept of the source
+    /// ([`Keys::put_synced_secret`]) ends it in the same write.
+    pub(crate) fn note_holds_no_value(&self, id: &str, none: bool) -> Result<(), String> {
+        let name = format!("{HOLDS_NO_VALUE}{id}");
+        let conn = self.conn_to_write()?;
+        let done = if none { conn.execute("INSERT INTO meta (name, value) VALUES (?1, 1) ON CONFLICT(name) DO NOTHING", [name]) } else { conn.execute("DELETE FROM meta WHERE name = ?1", [name]) };
+        done.map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Whether that is noted of source `id`; not where it could not be read.
+    pub(crate) fn holds_no_value(&self, id: &str) -> bool {
+        self.conn().query_row("SELECT 1 FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{id}")], |_| Ok(())).optional().is_ok_and(|noted| noted.is_some())
     }
 
     /// [`Keys::try_synced_name_of`], for tests.
