@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runBundle } from "./stock-view-harness.mjs";
+import { SAMPLE_NOW, runBundle } from "./stock-view-harness.mjs";
 import { load } from "./ts.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
@@ -255,7 +255,7 @@ async function mount(slug, { width = 1440, slots = {}, writes = [], records = {}
     open: () => Promise.resolve(), export: { csv: () => Promise.resolve() }, clipboard: { write: () => Promise.resolve(true) },
   };
   // Long waits (the View's retries) are the test's to end; the rest pass by themselves.
-  const clock = { now: () => Date.now(), set: (fn, ms) => (ms >= 1000 ? (h.timers.push({ fn, ms }), 0) : setTimeout(fn, ms)), clear: clearTimeout };
+  const clock = { now: () => SAMPLE_NOW, set: (fn, ms) => (ms >= 1000 ? (h.timers.push({ fn, ms }), 0) : setTimeout(fn, ms)), clear: clearTimeout };
   const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "review_grid" ? 1060 : 860), clock });
   Object.assign(h, { doc, ui });
   /** Redline Decisions is a grouped list the kit draws; the other two draw their own rows and cells. */

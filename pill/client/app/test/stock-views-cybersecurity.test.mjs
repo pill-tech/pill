@@ -12,7 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { HEvent, runBundle } from "./stock-view-harness.mjs";
+import { HEvent, SAMPLE_NOW, runBundle } from "./stock-view-harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const NICHE = resolve(here, "../../../crates/hub/stock_views/cybersecurity");
@@ -333,7 +333,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(
 const openView = async (slug, pill, width) => {
   const Elem = Object.getPrototypeOf((await runBundle("", {})).doc.body);
   if (!("clientWidth" in Elem)) Object.defineProperty(Elem, "clientWidth", { get() { return this.ownerDocument.defaultView.innerWidth < 600 ? 358 : 900; } });
-  const clock = { now: () => Date.now(), set: (f, ms) => setTimeout(f, ms), clear: clearTimeout };
+  const clock = { now: () => SAMPLE_NOW, set: (f, ms) => setTimeout(f, ms), clear: clearTimeout };
   const got = await runBundle(read(slug, "index.html"), pill, { width, narrow: width < 900, clock });
   got.win.crypto = globalThis.crypto;
   return got;

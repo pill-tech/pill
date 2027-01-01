@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
 const { ICON_NAMES } = await load("sidebar-pages/icons");
@@ -282,7 +283,7 @@ function mount(slug, { slots = {}, write = () => ({ ok: true, data: null, rev: "
     open() {}, clipboard: { write: (t) => (said.copied.push(t), true) }, export: { csv() {} },
     ui: { filterBar: (el, o) => ((filter = o), el.append(Object.assign(new El("div"), { className: "u-filterbar-tabs" })), handle()), splitPane: (el) => (narrow && el.setAttribute("data-stack", ""), handle()), timeline: (el, o) => { for (const e of o.events) { assert.ok(e.id && e.at && e.title, `timeline event ${JSON.stringify(e)}`); assert.doesNotMatch(String(e.at), /Just now/); el.append(`${e.at} ${e.title}. `); } return handle(); }, kanban: handle, diffViewer: handle },
   };
-  const ctx = { Intl, clearTimeout, setTimeout: (f, ms) => { const h = setTimeout(f, ms); h.unref?.(); return h; }, document: doc, pill, innerWidth: narrow ? 390 : 1440, addEventListener: (t, f) => { if (t === "resize") sized.push(f); }, CSS: { escape: (v) => String(v) }, crypto: globalThis.crypto, Uint8Array, Promise, JSON, Math, Date, Object, Array, String, Number, console };
+  const ctx = { Intl, clearTimeout, setTimeout: (f, ms) => { const h = setTimeout(f, ms); h.unref?.(); return h; }, document: doc, pill, innerWidth: narrow ? 390 : 1440, addEventListener: (t, f) => { if (t === "resize") sized.push(f); }, CSS: { escape: (v) => String(v) }, crypto: globalThis.crypto, Uint8Array, Promise, JSON, Math, Date: SampleDate, Object, Array, String, Number, console };
   new Script(scripts(html)[0], { filename: `${slug}/index.html` }).runInNewContext(ctx);
   const btn = (label, root = body) => root.querySelectorAll("button").find((b) => b.textContent.trim() === label) ?? null;
   return { body, said, btn, filter: () => filter, insp: () => doc.getElementById("sv-insp"), rows: () => body.querySelectorAll(".sv-row, .pl-card"), key: (key) => keys.forEach((f) => f({ key, target: body, preventDefault() {} })), widen: () => (doc.getElementById("sv-split").removeAttribute("data-stack"), sized.forEach((f) => f())) };

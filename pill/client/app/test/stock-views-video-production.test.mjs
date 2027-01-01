@@ -21,6 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
 const { ICON_NAMES } = await load("sidebar-pages/icons");
@@ -235,7 +236,7 @@ async function run(html, o = {}) {
   };
   // The View's timers (backoff retries) never hold the test process open.
   const later = (f, ms) => { const t = setTimeout(f, ms); if (t && t.unref) t.unref(); return t; };
-  const ctx = { document: doc, pill, innerWidth: o.narrow ? 390 : 1440, addEventListener() {}, removeEventListener() {}, scrollTo() {}, setTimeout: later, clearTimeout, console, crypto: globalThis.crypto, TextEncoder };
+  const ctx = { document: doc, pill, innerWidth: o.narrow ? 390 : 1440, addEventListener() {}, removeEventListener() {}, scrollTo() {}, setTimeout: later, clearTimeout, console, crypto: globalThis.crypto, TextEncoder, Date: SampleDate };
   ctx.window = ctx;
   vm.createContext(ctx);
   new vm.Script(script, { filename: "index.html" }).runInContext(ctx);

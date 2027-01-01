@@ -11,6 +11,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
 const { ICON_NAMES } = await load("sidebar-pages/icons");
@@ -291,7 +292,7 @@ async function mount(slug, { contract = null, select = null, store = {}, records
       subscribe: (slot, cb) => { (seen.subs[slot] = seen.subs[slot] || []).push(cb); return () => {}; },
     },
   };
-  const ctx = { document: doc, pill, innerWidth: 1440, addEventListener() {}, setTimeout, clearTimeout, console, Intl, Date, Math, JSON, Promise, Array, Object, String, Number, isFinite, parseFloat, parseInt, RegExp, Error };
+  const ctx = { document: doc, pill, innerWidth: 1440, addEventListener() {}, setTimeout, clearTimeout, console, Intl, Date: SampleDate, Math, JSON, Promise, Array, Object, String, Number, isFinite, parseFloat, parseInt, RegExp, Error };
   vm.runInNewContext(script, ctx, { filename: `${slug}/index.html` });
   const settle = async (ms = 40) => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, ms / 8)); };
   await settle();

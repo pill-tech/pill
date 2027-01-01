@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/stock_views/marketing");
 const SLUGS = ["publishing_calendar", "creative_matrix", "search_map"];
@@ -282,7 +283,7 @@ async function mount(slug, width = 1440, source = {}, opts = {}) {
   // Its retry timers never hold the test run open.
   const scale = opts.scale ?? 1;
   const timer = (f, ms) => { const t = setTimeout(f, Math.round((ms || 0) * scale)); if (t && t.unref) t.unref(); return t; };
-  new Function("document", "pill", "innerWidth", "addEventListener", "setTimeout", js)(doc, pill, width, () => {}, timer);
+  new Function("document", "pill", "innerWidth", "addEventListener", "setTimeout", "Date", js)(doc, pill, width, () => {}, timer, SampleDate);
   const tick = () => new Promise((r) => setTimeout(r, 5));
   for (let i = 0; i < 4; i++) await tick();
   const text = (sel) => doc.querySelectorAll(sel).map((e) => e.textContent);

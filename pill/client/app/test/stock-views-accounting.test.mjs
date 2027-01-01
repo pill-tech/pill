@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
-import { HEvent, runBundle } from "./stock-view-harness.mjs";
+import { HEvent, SAMPLE_NOW, runBundle } from "./stock-view-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../../crates/hub/stock_views/accounting");
@@ -256,7 +256,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) 
  */
 async function openView(slug, pill, narrow, timers) {
   let bar = null;
-  const { doc, win, ui } = await runBundle(P[slug].html, pill, { narrow, width: narrow ? 390 : 1440, clock: { now: () => Date.now(), set: (f, ms) => timers.push(ms), clear() {} } });
+  const { doc, win, ui } = await runBundle(P[slug].html, pill, { narrow, width: narrow ? 390 : 1440, clock: { now: () => SAMPLE_NOW, set: (f, ms) => timers.push(ms), clear() {} } });
   win.crypto = globalThis.crypto;
   const $ = (sel) => doc.querySelectorAll(sel);
   // Words a space apart: each stands on a line, or in a cell, of its own.

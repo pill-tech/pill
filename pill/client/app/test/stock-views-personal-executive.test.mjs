@@ -17,6 +17,7 @@ import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
+import { SampleDate } from "./stock-view-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "../../..");
@@ -247,8 +248,8 @@ const ui = {
   timeline: (el, o) => { assert.ok(o.label && Array.isArray(o.events)); el.setAttribute("data-events", String(o.events.length)); el.events = o.events; },
 };
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
-/** The local day `n` days from now, as a cell keeps it. */
-const isoIn = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+/** The local day `n` days from the Views' now, as a cell keeps it. */
+const isoIn = (n) => { const d = new SampleDate(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const plain = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 /**
  * Runs a bundle's script with a stand-in bridge. `slots`: what each slot's `list` answers (left out: nothing connected,
@@ -282,7 +283,7 @@ async function run(slug, { slots = null, threads = [], answer = null, pick = nul
     menu: async () => null, select: async (o) => (pick ? pick(o) : null), confirm: async () => false,
     export: { csv: async () => true }, clipboard: { write: async () => true }, open: async (t) => { said.opened = t; return null; },
   };
-  const ctx = vm.createContext({ pill, document: doc, innerWidth: 1440, addEventListener() {}, setTimeout, clearTimeout, Node: N, console });
+  const ctx = vm.createContext({ pill, document: doc, innerWidth: 1440, addEventListener() {}, setTimeout, clearTimeout, Node: N, console, Date: SampleDate });
   vm.runInContext(scriptOf(html(slug)), ctx, { filename: `${slug}/index.html` });
   await Promise.race([readyNow, new Promise((_, no) => setTimeout(() => no(new Error(`${slug}: never said ready`)), 4000))]);
   await tick();

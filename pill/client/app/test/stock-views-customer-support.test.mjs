@@ -14,7 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { HEvent, runBundle } from "./stock-view-harness.mjs";
+import { HEvent, SAMPLE_NOW, runBundle } from "./stock-view-harness.mjs";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -253,7 +253,7 @@ async function run(html, width, slot = () => ({ ok: true, data: { items: [], nex
     },
   };
   // Timers are held, never fired on their own: a test fires one (`said.timers`, each `[fn, ms]`) when it means to.
-  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < 860, clock: { now: () => Date.now(), set: (fn, ms) => said.timers.push([fn, ms]), clear() {} } });
+  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < 860, clock: { now: () => SAMPLE_NOW, set: (fn, ms) => said.timers.push([fn, ms]), clear() {} } });
   UI.set(doc, ui);
   await new Promise((r) => setTimeout(r, 10));
   return { doc, said };
