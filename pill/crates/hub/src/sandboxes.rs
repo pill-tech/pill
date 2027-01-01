@@ -1407,6 +1407,10 @@ pub fn described(out: &Value) -> Result<Described, String> {
         screen_stream: flag("screen_stream")? && screen,
         screen_vnc: flag("screen_vnc")? && screen,
     };
+    // v1.7: the port is the one its `endpoint` would open.
+    if !capabilities.endpoint && create.iter().any(|o| o == "endpoint_port") {
+        return Err("`endpoint_port` in `create` needs `capabilities.endpoint`".into());
+    }
     let binds_all = flag("bind_all_interfaces")?;
     let renews = flag("renew")?;
     let (daemon, upload_tar) = (flag("daemon")?, flag("upload_tar")?);
@@ -21030,12 +21034,24 @@ esac
         let with = |capabilities: Value| described(&json!({ "api": 1, "name": "Lab", "fields": {}, "create": ["endpoint_port", "colour"], "capabilities": capabilities }));
         let d = with(json!({ "endpoint": true, "daemon": true, "upload_tar": true })).unwrap();
         assert!(d.daemon && d.upload_tar && d.create == ["endpoint_port"]);
-        for before in [Value::Null, json!({}), json!({ "endpoint": true, "renew": true }), json!({ "daemon": null, "upload_tar": false })] {
+        for before in [json!({ "endpoint": true }), json!({ "endpoint": true, "renew": true }), json!({ "endpoint": true, "daemon": null, "upload_tar": false })] {
             let d = with(before.clone()).unwrap();
             assert!(!d.daemon && !d.upload_tar, "{before}");
         }
         for (name, wrong) in [("daemon", json!("yes")), ("upload_tar", json!(1)), ("daemon", json!({})), ("upload_tar", json!(["gzip"]))] {
-            assert_eq!(with(json!({ name: wrong })).unwrap_err(), format!("`capabilities.{name}` is true or false"));
+            assert_eq!(with(json!({ "endpoint": true, name: wrong })).unwrap_err(), format!("`capabilities.{name}` is true or false"));
+        }
+    }
+
+    /// v1.7: the port `create` takes is one `endpoint` opens, so a plugin
+    /// that names it without `endpoint` is refused.
+    #[test]
+    fn a_describe_answer_takes_an_endpoint_port_only_with_an_endpoint() {
+        let of = |create: Value, capabilities: Value| described(&json!({ "api": 1, "name": "Lab", "fields": {}, "create": create, "capabilities": capabilities }));
+        assert_eq!(of(json!(["ttl", "endpoint_port"]), json!({ "endpoint": true })).unwrap().create, ["ttl", "endpoint_port"]);
+        for without in [Value::Null, json!({}), json!({ "endpoint": false }), json!({ "endpoint": null, "resume": true, "daemon": true })] {
+            assert_eq!(of(json!(["ttl", "endpoint_port"]), without.clone()).unwrap_err(), "`endpoint_port` in `create` needs `capabilities.endpoint`", "{without}");
+            assert_eq!(of(json!(["ttl"]), without).unwrap().create, ["ttl"]);
         }
     }
 

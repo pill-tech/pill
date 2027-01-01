@@ -17,6 +17,8 @@ export const id = 1;
 const FIELDS = ["active_count", "live_sandboxes", "owning_thread", "image", "age", "resources", "stop_action", "warm_bases"];
 // The hub's own list (`CREATE_OPTIONS`, crates/hub/src/sandboxes.rs).
 export const CREATE_OPTIONS = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral", "endpoint_port"];
+// Every `capabilities` flag the hub reads as true or false (`described`, same file).
+export const CAPABILITY_FLAGS = ["endpoint", "resume", "endpoint_revoke", "screen", "screen_stream", "screen_vnc", "bind_all_interfaces", "renew", "daemon", "upload_tar"];
 
 export async function run(ctx, cat) {
   const p = ctx.plugin;
@@ -36,11 +38,7 @@ export async function run(ctx, cat) {
     if (d.secrets !== undefined && (!Array.isArray(d.secrets) || d.secrets.some((s) => !/^[A-Za-z0-9_]+$/.test(s)))) throw new Error("`secrets` names environment variables");
     if (d.create !== undefined && !Array.isArray(d.create)) throw new Error("`create` is a list");
     const caps = d.capabilities ?? {};
-    for (const k of ["endpoint", "resume"]) if (caps[k] !== undefined && typeof caps[k] !== "boolean") throw new Error(`capabilities.${k} is true or false`);
-    if (caps.closed_inbound !== undefined) {
-      if (typeof caps.closed_inbound !== "string" || !/^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$/.test(caps.closed_inbound)) throw new Error("capabilities.closed_inbound is 1-64 of [A-Za-z0-9_.:-], not starting with -");
-      if (!(d.create ?? []).includes("inbound")) throw new Error("capabilities.closed_inbound needs `inbound` in create");
-    }
+    checkCapabilities(caps, d.create ?? []);
     if (d.resources !== undefined) checkResources(d.resources);
     if (d.setup_url !== undefined) checkSetupUrl(d.setup_url);
     if (d.tier !== undefined) checkTier(d.tier);
@@ -213,6 +211,17 @@ function checkSetupUrl(url) {
   if (u.protocol !== "https:") throw new Error("setup_url is not https://");
   if (u.username || u.password) throw new Error("setup_url names a user");
   if (!(u.hostname === "localhost" || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(u.hostname))) throw new Error("setup_url has no real host");
+}
+
+/** `capabilities`, and the `create` options that need one, as the hub refuses them (`described`). */
+export function checkCapabilities(caps, create) {
+  if (!caps || typeof caps !== "object" || Array.isArray(caps)) throw new Error("`capabilities` is an object");
+  for (const k of CAPABILITY_FLAGS) if (caps[k] !== undefined && typeof caps[k] !== "boolean") throw new Error(`capabilities.${k} is true or false`);
+  if (caps.closed_inbound !== undefined) {
+    if (typeof caps.closed_inbound !== "string" || !/^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$/.test(caps.closed_inbound)) throw new Error("capabilities.closed_inbound is 1-64 of [A-Za-z0-9_.:-], not starting with -");
+    if (!create.includes("inbound")) throw new Error("capabilities.closed_inbound needs `inbound` in create");
+  }
+  if (create.includes("endpoint_port") && !caps.endpoint) throw new Error("`endpoint_port` in create needs capabilities.endpoint");
 }
 
 /** The PluginTier shape (docs/plugins/channel.md, "Plans"). */

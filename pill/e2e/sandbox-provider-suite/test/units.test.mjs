@@ -10,7 +10,7 @@ import { parseArgs, parseScenarios } from "../lib/args.mjs";
 import { assertLoopbackHub, assertSafeDataDir } from "../lib/guard.mjs";
 import { createScorecard, markdown, skip } from "../lib/scorecard.mjs";
 import { createSecretBox, readCredential } from "../lib/secrets.mjs";
-import { CREATE_OPTIONS } from "../categories/cat1-conformance.mjs";
+import { CAPABILITY_FLAGS, checkCapabilities, CREATE_OPTIONS } from "../categories/cat1-conformance.mjs";
 import { passesOn } from "../categories/cat7-chaos.mjs";
 import { shQuote, startLine, lookLine } from "../lib/jobproto.mjs";
 
@@ -132,6 +132,24 @@ test("the create options conformance knows are the hub's own", () => {
   const list = /^pub const CREATE_OPTIONS: \[&str; \d+\] = \[([^\]]*)\];/m.exec(src);
   assert.ok(list, "CREATE_OPTIONS is in crates/hub/src/sandboxes.rs");
   assert.deepEqual([...CREATE_OPTIONS].sort(), [...list[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort());
+});
+
+test("the capability flags conformance checks are the hub's own", () => {
+  const src = readFile(new URL("../../../crates/hub/src/sandboxes.rs", import.meta.url), "utf8");
+  const body = /^pub fn described\([\s\S]*?^}/m.exec(src);
+  assert.ok(body, "described is in crates/hub/src/sandboxes.rs");
+  assert.deepEqual([...CAPABILITY_FLAGS].sort(), [...body[0].matchAll(/\bflag\("([^"]+)"\)/g)].map((m) => m[1]).sort());
+});
+
+test("conformance refuses the capabilities a hub refuses", () => {
+  checkCapabilities({}, ["ttl"]);
+  checkCapabilities({ teleport: "yes" }, []);
+  checkCapabilities(Object.fromEntries(CAPABILITY_FLAGS.map((k) => [k, true])), ["endpoint_port"]);
+  for (const k of CAPABILITY_FLAGS) for (const wrong of ["yes", 1, {}, []]) assert.throws(() => checkCapabilities({ endpoint: true, [k]: wrong }, []), { message: `capabilities.${k} is true or false` }, k);
+  for (const wrong of ["endpoint", ["endpoint"], true]) assert.throws(() => checkCapabilities(wrong, []), /`capabilities` is an object/);
+  for (const caps of [{}, { endpoint: false }, { resume: true, daemon: true }]) assert.throws(() => checkCapabilities(caps, ["ttl", "endpoint_port"]), /`endpoint_port` in create needs capabilities\.endpoint/);
+  assert.throws(() => checkCapabilities({ closed_inbound: "closed" }, []), /needs `inbound` in create/);
+  checkCapabilities({ closed_inbound: "closed" }, ["inbound"]);
 });
 
 test("the hub's job lines, ported: quoting and shape", () => {

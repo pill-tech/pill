@@ -1128,7 +1128,8 @@ none of it exactly what a v1.6 hub does.
 
 `capabilities.daemon` and `capabilities.upload_tar` are true or false, and
 left out when false. Name `endpoint_port` in `create` only with
-`capabilities.endpoint`. The types are in `pill-sandbox-sdk`'s `protocol`.
+`capabilities.endpoint`: a `describe` that names it without is refused. The
+types are in `pill-sandbox-sdk`'s `protocol`.
 
 ### `create --endpoint-port <p>`
 
