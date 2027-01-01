@@ -5361,14 +5361,16 @@ mod tests {
         }
 
         /// The ask of request `id`, raised by the first thread and denied by the
-        /// member: Link was not reached for it. With no payment there.
+        /// member: Link was not reached for it, and the ask says so. With no payment
+        /// there.
         async fn denied(&self, id: &str) -> AskId {
             let told = self.brings(&self.threads[0], &self.personal, id, "pending_approval").await;
             let ask: AskId = told["pill_ask_id"].as_str().unwrap_or_else(|| panic!("{told:?}")).parse().unwrap();
             self.sent(&self.me, "ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" })).await;
             for _ in 0..200 {
                 let payment = self.payment(id).await.expect("the first's own");
-                if payment.summary.contains("not confirmed as cancelled") {
+                // Its ask is told only after its payment is.
+                if payment.summary.contains("not confirmed as cancelled") && says_unconfirmed(&self.read(&ask).await) {
                     assert_eq!(self.db().execute("UPDATE r_outward_action SET gone = 1 WHERE id = ?1", [payment.id.as_str()]).unwrap(), 1);
                     assert!(!self.over(&ask).await, "{id}: the premise");
                     return ask;
@@ -5650,13 +5652,6 @@ mod tests {
         /// that stopped before anything came of that: it says `status` and `step`.
         async fn left(&self, id: &str, account: &str, status: &str, step: Option<Value>) -> AskId {
             let ask = self.denied(id).await;
-            for _ in 0..200 {
-                if says_unconfirmed(&self.read(&ask).await) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            assert!(says_unconfirmed(&self.read(&ask).await), "{id}: the premise");
             self.says(&ask, account, status, step.as_ref());
             assert!(undone(&self.read(&ask).await), "{id}: the premise");
             ask
