@@ -3,7 +3,8 @@
 //! `pill-sandbox-boat` speaks the Pill Sandbox Plugin API, v1 with the
 //! v1.1 additions (`endpoint`, `resume`, warm bases, `create --from` and
 //! `--inbound`), v1.2's resource catalog (`describe.resources`,
-//! `create --size`) and v1.7's `daemon` and `create --endpoint-port`
+//! `create --size`) and v1.7's `daemon`, `upload-tar` ([`upload`]) and
+//! `create --endpoint-port`
 //! (`docs/pill-sandbox-plugin-spec.md`): one command per call (or many at
 //! once, asked of its [`daemon`]), one JSON object on stdout, and `{"error": {"code", "message"}}`
 //! with a non-zero exit for anything that did not work. Its key comes from
@@ -15,6 +16,7 @@
 //! this crate always had are re-exported from it.
 
 pub mod api;
+pub mod upload;
 pub use pill_sandbox_sdk::untar;
 
 use api::{segment, Api, ApiError, Method};
@@ -364,7 +366,7 @@ pub fn describe() -> Value {
         fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: true },
         // v1.1: outside `fields`, which a v1 hub checks against the fields
         // it knows, refusing the rest.
-        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true, daemon: true, ..Capabilities::default() }),
+        capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false, renew: true, daemon: true, upload_tar: true, ..Capabilities::default() }),
         // v1.2: outside `fields` too, ignored by a hub that does not read it.
         resources: Some(describe_resources()),
         tier: None,
@@ -375,7 +377,7 @@ pub fn describe() -> Value {
 /// Runs one command. `stdin` is read by `exec` alone.
 pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<Vec<u8>>, Fail>) -> Result<Done, Fail> {
     let Some(command) = args.first() else {
-        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, sync, stop, kill, destroy, endpoint, resume, warm or daemon"));
+        return Err(Fail::usage("name a command: describe, count, list, create, status, exec, upload-tar, sync, stop, kill, destroy, endpoint, resume, warm or daemon"));
     };
     let rest = &args[1..];
     match command.as_str() {
@@ -457,8 +459,16 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
             no_more(more, "destroy")?;
             destroy(&env.api()?, env, id).map(Done::Json)
         }
-        // v1.4's and v1.7's, which it does not declare.
-        "endpoint-revoke" | "upload-tar" => Err(Fail::unsupported(format!("boat.dev has no `{command}` for pill (it is not declared)"))),
+        "upload-tar" => {
+            // Its options may come before `--` or after the id.
+            let (before, id, more) = after_dashes(rest, "upload-tar")?;
+            let opts: Vec<String> = before.iter().chain(more).cloned().collect();
+            let given = options(&opts, &["--dest", "--compression", "--file", "--sha256"])?;
+            let asked = upload::Asked::read(option(&given, "--dest"), option(&given, "--compression"), option(&given, "--sha256"))?;
+            upload::upload_tar(&env.api()?, env, id, &asked, option(&given, "--file").map(Path::new)).map(Done::Json)
+        }
+        // v1.4's, which it does not declare.
+        "endpoint-revoke" => Err(Fail::unsupported(format!("boat.dev has no `{command}` for pill (it is not declared)"))),
         "daemon" => Err(Fail::usage("`daemon` is run alone, with nothing after it")),
         other => Err(Fail::unknown_command(other)),
     }
@@ -2318,7 +2328,7 @@ mod tests {
         assert_eq!(d["api"], 1);
         assert_eq!(d["create"], json!(["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral", "endpoint_port"]));
         assert_eq!(d["fields"]["warm_bases"], true);
-        assert_eq!(d["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true, "daemon": true }));
+        assert_eq!(d["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true, "daemon": true, "upload_tar": true }));
         // A v1 hub refuses a `fields` key it does not know.
         const V1_FIELDS: [&str; 8] = ["active_count", "live_sandboxes", "warm_bases", "owning_thread", "age", "stop_action", "image", "resources"];
         assert!(d["fields"].as_object().unwrap().keys().all(|k| V1_FIELDS.contains(&k.as_str())));

@@ -751,7 +751,7 @@ fn describe_answers_at_once_without_a_key_or_the_network() {
     );
     // v1.1: what a thread's sandbox needs, outside `fields` (a v1 hub
     // refuses a field it does not know), and `create`'s new options.
-    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true, "daemon": true }));
+    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true, "daemon": true, "upload_tar": true }));
     assert_eq!(out.json["create"], json!(["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral", "endpoint_port"]));
 }
 

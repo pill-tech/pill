@@ -4,7 +4,11 @@
 //! link whose target leaves the folder is not made, and nothing is ever
 //! written through a link: each folder on the way must be a real folder.
 //! Hard links and devices are left out.
+//!
+//! [`survey`] only looks: whether an archive another `tar` is to unpack (in
+//! a sandbox, for `upload-tar`) has nothing that lands or leads outside.
 
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -345,6 +349,180 @@ pub fn unpack_with_limits(from: impl Read, root: &Path, max_bytes: u64, max_entr
     Ok(done)
 }
 
+/// What an archive [`survey`] found nothing wrong with writes through.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Surveyed {
+    pub entries: u64,
+    /// Every name that must be no link as it is unpacked: the folders its
+    /// entries are in, and what its hard links lead to.
+    passes: HashSet<PathBuf>,
+}
+
+impl Surveyed {
+    /// Whether unpacking it would go through a link that is at `at` already
+    /// (relative to the folder it is unpacked in).
+    pub fn goes_through(&self, at: &Path) -> bool {
+        self.passes.contains(at)
+    }
+}
+
+/// Reads a tar archive (not compressed) through, writing nothing: whether
+/// any `tar` may unpack it under one folder, all of it and nothing outside.
+/// Refused ([`UntarError::Unsafe`]) is what v1.7's `upload-tar` must refuse:
+/// a name from `/` or with `..`, a link that leads outside, an entry written
+/// through a link, a device or a FIFO. So is whatever two readers of one
+/// archive may read differently, as another unpacks it than the one that
+/// looked: an entry of a kind not known here, a sparse file, a size said
+/// twice and not alike, data on an entry that has none, or anything after its
+/// end.
+pub fn survey(mut from: impl Read, max_entries: u64) -> Result<Surveyed, UntarError> {
+    let odd = |why: String| Err(UntarError::Unsafe(why));
+    let mut done = Surveyed::default();
+    let mut links: HashSet<PathBuf> = HashSet::new();
+    // What the headers before an entry say of it: every name and every link
+    // they give, as readers may differ in which one holds, and its size.
+    let (mut names, mut targets, mut said_size): (Vec<String>, Vec<String>, Option<u64>) = (Vec::new(), Vec::new(), None);
+    let mut block = [0u8; 512];
+    while read_block(&mut from, &mut block)? {
+        if block.iter().all(|b| *b == 0) {
+            // Its end: nothing but padding is left.
+            let mut rest = [0u8; 16 * 1024];
+            loop {
+                match from.read(&mut rest) {
+                    Ok(0) => break,
+                    Ok(n) if rest[..n].iter().all(|b| *b == 0) => {}
+                    Ok(_) => return odd("it goes on after its end".into()),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => return Err(UntarError::Broken(err.to_string())),
+                }
+            }
+            break;
+        }
+        done.entries += 1;
+        if done.entries > max_entries {
+            return Err(UntarError::TooLarge(format!("it holds more than {max_entries} entries")));
+        }
+        let sum = octal(&block[148..156])?;
+        let counted: u64 = block.iter().enumerate().map(|(i, b)| if (148..156).contains(&i) { 32 } else { u64::from(*b) }).sum();
+        if sum != counted {
+            return Err(UntarError::Broken("a header's checksum does not match".into()));
+        }
+        let kind = block[156];
+        let size = octal(&block[124..136])?;
+        match kind {
+            b'L' => {
+                names.push(text(&read_exact(&mut from, size, 1 << 20)?));
+                continue;
+            }
+            b'K' => {
+                targets.push(text(&read_exact(&mut from, size, 1 << 20)?));
+                continue;
+            }
+            b'x' | b'g' => {
+                for (key, value) in whole_pax(&read_exact(&mut from, size, 1 << 20)?)? {
+                    match key.as_str() {
+                        // For one entry alone: for all that follow, each
+                        // reader has its own way.
+                        "path" if kind == b'x' => names.push(value),
+                        "linkpath" if kind == b'x' => targets.push(value),
+                        "size" if kind == b'x' => said_size = Some(value.parse().map_err(|_| UntarError::Broken(format!("a pax size `{value}`")))?),
+                        "path" | "linkpath" | "size" => return odd(format!("a `{key}` for every entry after it")),
+                        // A sparse file's own name and size, among others.
+                        other if other.starts_with("GNU.") => return odd(format!("an entry with `{other}`")),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        // Its own, where no header before it gave one: else one cut short.
+        let own = match &block[257..263] == b"ustar\0" && block[345] != 0 {
+            true => format!("{}/{}", text(&block[345..500]), text(&block[0..100])),
+            false => text(&block[0..100]),
+        };
+        if names.is_empty() {
+            names.push(own);
+        } else {
+            safe_relative(&own)?;
+        }
+        if targets.is_empty() {
+            targets.push(text(&block[157..257]));
+        }
+        let (names, targets) = (std::mem::take(&mut names), std::mem::take(&mut targets));
+        if said_size.take().is_some_and(|said| said != size) {
+            return odd(format!("`{}` has two sizes", names[0]));
+        }
+        if !matches!(kind, b'0' | 0 | b'7' | b'1' | b'2' | b'5') {
+            return odd(format!("`{}` is a device, a FIFO or of a kind not known (`{}`)", names[0], char::from(kind).escape_default()));
+        }
+        if size != 0 && matches!(kind, b'1' | b'2' | b'5') {
+            return odd(format!("`{}` has data, which its kind has none of", names[0]));
+        }
+        for name in &names {
+            let Some(rel) = safe_relative(name)? else {
+                // The folder itself (`./`), and nothing else, has no name.
+                if kind == b'5' {
+                    continue;
+                }
+                return odd("an entry with no name".into());
+            };
+            for folder in rel.ancestors().skip(1).filter(|at| !at.as_os_str().is_empty()) {
+                // Those above one that is in are in too.
+                if !done.passes.insert(folder.to_path_buf()) {
+                    break;
+                }
+            }
+            for target in &targets {
+                match kind {
+                    b'2' if !link_stays(&rel, target) => return odd(format!("`{name}` is a link to `{target}`, which leaves the folder")),
+                    b'1' => {
+                        let Some(to) = safe_relative(target)? else { return odd(format!("`{name}` is a hard link to the folder itself")) };
+                        // A hard link to a link is that link in another place,
+                        // from where it may lead elsewhere.
+                        done.passes.extend(to.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf));
+                    }
+                    _ => {}
+                }
+            }
+            if kind == b'2' {
+                links.insert(rel);
+            }
+        }
+        skip(&mut from, padded(size)?)?;
+    }
+    if !names.is_empty() || !targets.is_empty() || said_size.is_some() {
+        return odd("it ends on a header that names no entry".into());
+    }
+    if done.entries == 0 {
+        return Err(UntarError::Broken("it holds nothing".into()));
+    }
+    // Whichever of the two comes first in it.
+    if let Some(link) = links.iter().find(|link| done.goes_through(link)) {
+        return odd(format!("an entry goes through the link `{}`", link.display()));
+    }
+    Ok(done)
+}
+
+/// [`pax`], refused where a record is not as it should be: another reader
+/// might go on where this one stopped.
+fn whole_pax(data: &[u8]) -> Result<Vec<(String, String)>, UntarError> {
+    let records = pax(data);
+    let mut at = 0;
+    for _ in &records {
+        let len: usize = data[at..].split(|b| *b == b' ').next().and_then(|n| std::str::from_utf8(n).ok()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        at += len;
+        if at == 0 || at > data.len() || data[at - 1] != b'\n' {
+            return Err(UntarError::Unsafe("a pax header is not well made".into()));
+        }
+    }
+    // NULs, as some pad it with, are no record.
+    if data[at..].iter().any(|b| *b != 0) {
+        return Err(UntarError::Unsafe("a pax header is not well made".into()));
+    }
+    Ok(records)
+}
+
 #[cfg(unix)]
 fn set_dir_mode(at: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
@@ -490,6 +668,146 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pill-untar-{name}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn entry(tar: &mut Vec<u8>, name: &str, kind: u8, target: &str) {
+        let mut h = header(name, kind, &size_field(0), USTAR, b"");
+        h[157..157 + target.len()].copy_from_slice(target.as_bytes());
+        push(tar, summed(h), b"");
+    }
+
+    /// `h` with the checksum it should have.
+    fn summed(mut h: [u8; 512]) -> [u8; 512] {
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        h
+    }
+
+    /// Headers that say `data` of what follows them.
+    fn says(tar: &mut Vec<u8>, kind: u8, data: &[u8]) {
+        push(tar, header("././@LongLink", kind, &size_field(data.len()), GNU, b""), data);
+    }
+
+    fn surveyed(make: impl FnOnce(&mut Vec<u8>)) -> Result<Surveyed, UntarError> {
+        let mut tar = Vec::new();
+        make(&mut tar);
+        survey(&end(tar)[..], 100)
+    }
+
+    #[test]
+    fn a_survey_lets_what_stays_inside_by() {
+        let long = format!("deep/{}/file", "x".repeat(150));
+        let seen = surveyed(|tar| {
+            entry(tar, "./", b'5', "");
+            entry(tar, "node_modules/", b'5', "");
+            file(tar, "node_modules/typescript/bin/tsc", b"#!");
+            entry(tar, "node_modules/.bin/tsc", b'2', "../typescript/bin/tsc");
+            entry(tar, "again", b'1', "node_modules/typescript/bin/tsc");
+            says(tar, b'L', format!("{long}\0").as_bytes());
+            file(tar, "deep/cut", b"data");
+            says(tar, b'g', b"20 comment=whatever\n");
+            says(tar, b'x', b"14 path=pax/n\n12 mtime=12\n");
+            file(tar, "cut", b"");
+            push(tar, header("name", b'0', &size_field(1), USTAR, b"prefix"), b"1");
+        })
+        .unwrap();
+        assert_eq!(seen.entries, 11);
+        for through in ["node_modules", "node_modules/typescript", "node_modules/typescript/bin/tsc", "deep", "pax", "prefix"] {
+            assert!(seen.goes_through(Path::new(through)), "{through}");
+        }
+        for not in ["again", "node_modules/.bin/tsc", "pax/n", "cut", "name", "elsewhere"] {
+            assert!(!seen.goes_through(Path::new(not)), "{not}");
+        }
+        // With no blocks at its end, as some leave them out.
+        let mut bare = Vec::new();
+        file(&mut bare, "a", b"1");
+        assert_eq!(survey(&bare[..], 1).unwrap().entries, 1);
+    }
+
+    #[test]
+    fn a_survey_refuses_what_leads_outside_or_may_be_read_two_ways() {
+        type Make = fn(&mut Vec<u8>);
+        let unsafe_ones: &[(&str, Make)] = &[
+            ("absolute", |tar| file(tar, "/etc/passwd", b"x")),
+            ("climbs", |tar| file(tar, "a/../../x", b"x")),
+            ("climbs by its prefix", |tar| push(tar, header("x", b'0', &size_field(0), USTAR, b"a/.."), b"")),
+            ("climbs by a long name", |tar| {
+                says(tar, b'L', b"../x\0");
+                file(tar, "x", b"");
+            }),
+            ("climbs by a pax name", |tar| {
+                says(tar, b'x', b"13 path=../x\n");
+                file(tar, "x", b"");
+            }),
+            ("climbs by its own, under a long name", |tar| {
+                says(tar, b'L', b"x\0");
+                file(tar, "../x", b"");
+            }),
+            ("link to a full path", |tar| entry(tar, "a", b'2', "/etc")),
+            ("link that leaves", |tar| entry(tar, "a/b", b'2', "../../x")),
+            ("link that leaves by a long link", |tar| {
+                says(tar, b'K', b"../x\0");
+                entry(tar, "a", b'2', "b");
+            }),
+            ("link to nothing", |tar| entry(tar, "a", b'2', "")),
+            ("hard link to a full path", |tar| entry(tar, "a", b'1', "/etc/shadow")),
+            ("hard link that leaves", |tar| entry(tar, "a", b'1', "../x")),
+            ("hard link to a link", |tar| {
+                entry(tar, "a/b/c", b'2', "../../x");
+                entry(tar, "d", b'1', "a/b/c");
+            }),
+            ("written through a link", |tar| {
+                entry(tar, "a", b'2', "b");
+                file(tar, "a/x", b"x");
+            }),
+            ("written through a link named after it", |tar| {
+                file(tar, "a/./x", b"x");
+                entry(tar, "./a", b'2', "b");
+            }),
+            ("device", |tar| entry(tar, "null", b'3', "")),
+            ("FIFO", |tar| entry(tar, "pipe", b'6', "")),
+            ("old sparse file", |tar| file_of_kind(tar, b'S')),
+            ("volume", |tar| file_of_kind(tar, b'V')),
+            ("pax sparse file", |tar| {
+                says(tar, b'x', b"24 GNU.sparse.name=../x\n");
+                file(tar, "x", b"");
+            }),
+            ("a name for all", |tar| {
+                says(tar, b'g', b"10 path=x\n");
+                file(tar, "x", b"");
+            }),
+            ("two sizes", |tar| {
+                says(tar, b'x', b"12 size=512\n");
+                file(tar, "x", b"");
+            }),
+            ("a pax record cut short", |tar| {
+                says(tar, b'x', b"99 path=x\n");
+                file(tar, "x", b"");
+            }),
+            ("a folder with data", |tar| push(tar, header("d/", b'5', &size_field(512), USTAR, b""), &[0; 512])),
+            ("a header for no entry", |tar| says(tar, b'L', b"x\0")),
+            ("more after its end", |tar| {
+                file(tar, "a", b"");
+                tar.resize(tar.len() + 1024, 0);
+                file(tar, "../x", b"");
+            }),
+        ];
+        for (what, make) in unsafe_ones {
+            assert!(matches!(surveyed(make), Err(UntarError::Unsafe(_))), "{what}: {:?}", surveyed(make));
+        }
+        for (what, tar) in [("no archive", b"not a tar archive at all".repeat(50)), ("nothing", Vec::new()), ("only an end", vec![0; 1024])] {
+            assert!(matches!(survey(&tar[..], 10), Err(UntarError::Broken(_))), "{what}");
+        }
+        let mut cut = Vec::new();
+        file(&mut cut, "a", &[b'x'; 2000]);
+        assert!(matches!(survey(&cut[..1024], 10), Err(UntarError::Broken(_))));
+        let many = surveyed(|tar| (0..101).for_each(|n| file(tar, &n.to_string(), b"")));
+        assert!(matches!(many, Err(UntarError::TooLarge(_))));
+    }
+
+    fn file_of_kind(tar: &mut Vec<u8>, kind: u8) {
+        push(tar, header("x", kind, &size_field(0), GNU, b""), b"");
     }
 
     #[test]

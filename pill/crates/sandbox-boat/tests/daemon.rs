@@ -165,10 +165,11 @@ fn a_daemon_does_what_its_commands_do() {
             (&["warm", "delete", "--name", "base"], None, "warm_delete", json!({ "name": "base" })),
             // Declared by none of its `describe`.
             (&["endpoint-revoke", "--", "sbx_1", "--port", "80"], None, "endpoint_revoke", with(json!({ "port": 80 }))),
-            (&["upload-tar", "--", "sbx_1", "--dest", "/w"], Some(b""), "upload_tar", with(json!({ "dest": "/w", "compression": "none", "source_path": "/t" }))),
+            (&["upload-tar", "--", "sbx_1", "--dest", "/w", "--file", "/no/such/archive"], None, "upload_tar", with(json!({ "dest": "/w", "source_path": "/no/such/archive" }))),
+            (&["upload-tar", "--", "sbx_1", "--dest", "w", "--file", "/t"], None, "upload_tar", with(json!({ "dest": "w", "source_path": "/t" }))),
+            (&["upload-tar", "--", "sbx_1", "--dest", "/w", "--file", "/t", "--compression", "zstd"], None, "upload_tar", with(json!({ "dest": "/w", "compression": "zstd", "source_path": "/t" }))),
         ],
     );
-    assert_eq!(plugin.run(&["upload-tar", "--", "sbx_1", "--dest", "/w"]).code, 3);
     let _ = std::fs::remove_dir_all(to);
 }
 

@@ -21,9 +21,9 @@ pill-sandbox-sdk = { path = "../sandbox-sdk" }
 serde_json.workspace = true
 # `sync`: the sandbox's work arrives as a base64 gzipped tar.
 base64 = "0.22"
+# `upload-tar`: a gzipped archive is looked through before it is unpacked.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 pill-workspace-hack = { path = "../workspace-hack" }
-# tests/plugin.rs packs the stand-in's work trees as gzipped tars.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

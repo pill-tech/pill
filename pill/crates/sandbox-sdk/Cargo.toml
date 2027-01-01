@@ -31,6 +31,8 @@ rustls-native-certs = "0.8"
 webpki-roots = "1"
 # A sandbox's work arrives as a gzipped tar (src/untar.rs).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# An archive sent is checked against the hash pill gave it (src/http.rs).
+sha2.workspace = true
 
 [dev-dependencies]
 # The hub's rule for a sandbox's id, which `args::sandbox_id` is held to.

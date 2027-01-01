@@ -6,15 +6,19 @@
 //! pool of connections, kept open from one request to the next.
 
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Bytes;
+use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::{Request, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::future::Future;
-use std::sync::Arc;
-use std::task::Poll;
-use std::time::Duration;
+use std::io::{self, Read};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use crate::fail::{codes, Fail};
 use crate::ticket::Ticket;
@@ -31,6 +35,15 @@ const IDLE_MOST: Duration = Duration::from_secs(50);
 /// The most a daemon's first look at its key may take: it is to say it is
 /// ready within 5 seconds, whatever the network does.
 const KEY_LOOK: Duration = Duration::from_secs(2);
+
+/// How much of a file [`Api::put_file`] reads at a time.
+const FILE_PIECE: usize = 256 * 1024;
+/// How long it has to reach the address it sends the file to.
+const FILE_CONNECT: Duration = Duration::from_secs(10);
+/// The shortest part of that address that is hidden by itself.
+const ADDRESS_KEY_LEAST: usize = 10;
+/// How often it looks whether to go on, and whether the file still moves.
+const FILE_LOOK: Duration = Duration::from_millis(200);
 
 /// Who a client calls, as its errors say it, and how its refusals map to
 /// the spec's codes (`From<ApiError> for Fail`).
@@ -399,6 +412,147 @@ impl Api {
             })
             .await
         })
+    }
+}
+
+/// A file on its way ([`Api::put_file`]).
+pub struct FileSent<'a> {
+    /// Opened to read, at its start.
+    pub file: File,
+    /// Its size: a file that turns out shorter is not sent whole, and fails.
+    pub bytes: u64,
+    /// The longest nothing of it may move, its answer once it is all sent
+    /// included, before its address is said not to answer.
+    pub stall: Duration,
+    /// Looked at as it is sent: once false, it is let go of.
+    pub go_on: &'a dyn Fn() -> bool,
+}
+
+/// A file's bytes as a request's body.
+struct FileBody {
+    file: File,
+    left: u64,
+    moved: Arc<Mutex<Moved>>,
+}
+
+/// What of a file was sent, and when last.
+struct Moved {
+    hash: Sha256,
+    at: Instant,
+}
+
+impl Body for FileBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    /// Read as it is asked for, on the thread that waits for the answer and
+    /// does nothing else meanwhile.
+    fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        if self.left == 0 {
+            return Poll::Ready(None);
+        }
+        let mut piece = vec![0; FILE_PIECE.min(usize::try_from(self.left).unwrap_or(FILE_PIECE))];
+        let read = loop {
+            match self.file.read(&mut piece) {
+                Ok(0) => break Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file is shorter than it was")),
+                Ok(n) => break Ok(n),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => break Err(err),
+            }
+        };
+        Poll::Ready(Some(read.map(|n| {
+            piece.truncate(n);
+            self.left -= n as u64;
+            let mut moved = self.moved.lock().unwrap_or_else(PoisonError::into_inner);
+            moved.hash.update(&piece);
+            moved.at = Instant::now();
+            Frame::data(Bytes::from(piece))
+        })))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.left)
+    }
+}
+
+impl Api {
+    /// Sends a file to `url`, an address the API gave for it alone: a `PUT`
+    /// with no key of this client's, the file read as it goes. Answers the
+    /// SHA-256 of what was sent, in lowercase hex. The address is a secret,
+    /// hidden in every error. Never followed elsewhere (a redirect is a
+    /// refusal), and `https://` but for a loopback address, as
+    /// [`check_base`] has it.
+    ///
+    /// On a runtime and a connection of its own: a slow disk here holds up
+    /// none of a daemon's other requests.
+    pub fn put_file(&self, url: &str, sent: FileSent<'_>, within: Duration) -> Result<String, ApiError> {
+        let provider = self.provider;
+        let refused = |why: String| ApiError::Refused { provider, why };
+        self.go_on()?;
+        check_base(url).map_err(|_| refused("the address given for the file is not an https:// one".into()))?;
+        let uri: Uri = url.parse().map_err(|_| refused("the address given for the file cannot be read".into()))?;
+        let within = self.ticket.answer_left().map_or(within, |left| within.min(left));
+        let moved = Arc::new(Mutex::new(Moved { hash: Sha256::new(), at: Instant::now() }));
+        let path = uri.path_and_query().map(|p| p.as_str().to_owned()).unwrap_or_default();
+        let req = Request::builder()
+            .method(Method::PUT)
+            .uri(uri)
+            .header("Accept", "application/json")
+            .header("User-Agent", self.user_agent.as_str())
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Length", sent.bytes)
+            .body(FileBody { file: sent.file, left: sent.bytes, moved: moved.clone() })
+            .map_err(|_| refused("the request for the file could not be made".into()))?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|err| refused(format!("could not start: {err}")))?;
+        let mut tcp = hyper_util::client::legacy::connect::HttpConnector::new();
+        tcp.enforce_http(false);
+        tcp.set_connect_timeout(Some(FILE_CONNECT));
+        let connector: Connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls().map_err(refused)?).https_or_http().enable_http1().wrap_connector(tcp);
+        let mut secrets = self.secrets();
+        secrets.extend([url, path.as_str()]);
+        // Whichever part of it is its key, should it be said alone: any long
+        // enough to be one, as a short one is a word errors may say.
+        secrets.extend(path.split(['/', '?', '&', '=']).filter(|part| part.len() >= ADDRESS_KEY_LEAST));
+        let network = |why: String| ApiError::Network { provider, why: crate::redact_secrets(&why, &secrets) };
+        let (status, body) = runtime.block_on(async {
+            let client: Client<Connector, FileBody> = Client::builder(TokioExecutor::new()).pool_max_idle_per_host(0).build(connector);
+            let asked = async {
+                let res = client.request(req).await.map_err(|err| network(describe_error(&err)))?;
+                let status = res.status().as_u16();
+                let body = Limited::new(res.into_body(), 1024 * 1024).collect().await.map_err(|err| network(format!("the answer could not be read: {err}")))?;
+                Ok::<_, ApiError>((status, body.to_bytes()))
+            };
+            let mut asked = std::pin::pin!(tokio::time::timeout(within, asked));
+            let mut look = std::pin::pin!(tokio::time::sleep(FILE_LOOK));
+            std::future::poll_fn(|cx| {
+                if self.ticket.cancelled_or_wakes(cx.waker()) {
+                    return Poll::Ready(Err(ApiError::Cancelled { provider }));
+                }
+                if let Poll::Ready(came) = asked.as_mut().poll(cx) {
+                    return Poll::Ready(came.unwrap_or_else(|_| Err(network(format!("no answer within {} s", within.as_secs())))));
+                }
+                while look.as_mut().poll(cx).is_ready() {
+                    if !(sent.go_on)() {
+                        return Poll::Ready(Err(refused("the file was let go of".into())));
+                    }
+                    if moved.lock().unwrap_or_else(PoisonError::into_inner).at.elapsed() >= sent.stall {
+                        return Poll::Ready(Err(network(format!("nothing of the file moved for {} s", sent.stall.as_secs()))));
+                    }
+                    look.as_mut().reset(tokio::time::Instant::now() + FILE_LOOK);
+                }
+                Poll::Pending
+            })
+            .await
+        })?;
+        if !(200..300).contains(&status) {
+            return answer_hiding(provider, status, &body, &secrets).and(Err(network(format!("it answered {status}"))));
+        }
+        let hash = std::mem::take(&mut moved.lock().unwrap_or_else(PoisonError::into_inner).hash);
+        Ok(crate::util::hex(&hash.finalize()))
     }
 }
 
@@ -844,5 +998,88 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         assert!(api.call(Method::GET, "/x", None, &[], Duration::from_secs(25)).unwrap_err().to_string().contains("no time was left"));
         assert_eq!(mock.seen().len(), 1);
+    }
+
+    /// A file of `bytes` bytes, each its place's, gone once it is dropped.
+    struct Scratch(std::path::PathBuf, Vec<u8>);
+
+    impl Scratch {
+        fn new(name: &str, bytes: usize) -> Scratch {
+            let at = std::env::temp_dir().join(crate::util::idempotency_key(&format!("pill-put-{name}-")));
+            let data: Vec<u8> = (0..bytes).map(|n| (n % 251) as u8).collect();
+            std::fs::write(&at, &data).unwrap();
+            Scratch(at, data)
+        }
+
+        fn sent<'a>(&self, go_on: &'a dyn Fn() -> bool) -> FileSent<'a> {
+            FileSent { file: File::open(&self.0).unwrap(), bytes: self.1.len() as u64, stall: Duration::from_secs(20), go_on }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    const SOON: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn a_file_is_put_whole_with_no_key() {
+        let mock = MockApi::start(|_| Reply::raw(200, "stored"));
+        let url = format!("{}/up?sig=sig_0123456789", mock.url);
+        for bytes in [0, 1, FILE_PIECE, 3 * FILE_PIECE + 7] {
+            let file = Scratch::new("whole", bytes);
+            let hash = client(&mock).put_file(&url, file.sent(&|| true), SOON).unwrap();
+            assert_eq!(hash, crate::util::sha256_hex(&file.1));
+            let seen = mock.seen().pop().unwrap();
+            assert_eq!((seen.method.as_str(), seen.target.as_str(), seen.header("content-length")), ("PUT", "/up?sig=sig_0123456789", Some(bytes.to_string().as_str())));
+            assert!(seen.raw_body == file.1 && seen.header("authorization").is_none(), "{:?}", seen.headers);
+        }
+    }
+
+    #[test]
+    fn a_file_s_address_is_never_shown_nor_left() {
+        let mock = MockApi::start(|req| Reply::error(403, "denied", &format!("no {} for {KEY}, signed {}", req.target, req.query().split('=').nth(1).unwrap_or(""))));
+        let file = Scratch::new("address", 10);
+        let api = client(&mock);
+        let put = |url: &str| api.put_file(url, file.sent(&|| true), SOON).unwrap_err();
+        let err = put(&format!("{}/up?sig=sig_0123456789", mock.url));
+        assert_eq!((err.status(), err.code()), (Some(403), "denied"));
+        assert!(!err.to_string().contains("sig_0123456789") && !err.to_string().contains(KEY), "{err}");
+        for bad in ["http://boat.example/up?sig=sig_0123456789", "ftp://x/?sig=sig_0123456789", "sig_0123456789", ""] {
+            let err = put(bad);
+            assert!(matches!(err, ApiError::Refused { .. }) && !err.to_string().contains("sig_0123456789"), "{err}");
+        }
+        // Elsewhere is a refusal: nothing is sent there.
+        mock.always(Reply::raw(307, ""));
+        mock.forget();
+        assert_eq!(put(&format!("{}/up", mock.url)).status(), Some(307));
+        assert_eq!(mock.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_file_that_does_not_move_is_let_go_of() {
+        let mock = MockApi::start(|_| Reply::fault(Fault::Stall(Duration::from_secs(40))));
+        let file = Scratch::new("stalls", 10);
+        let url = format!("{}/up", mock.url);
+        let started = Instant::now();
+        let err = client(&mock).put_file(&url, FileSent { stall: Duration::from_millis(500), ..file.sent(&|| true) }, Duration::from_secs(40)).unwrap_err();
+        assert!(err.is_network() && err.to_string().contains("nothing of the file moved"), "{err}");
+        assert!(matches!(client(&mock).put_file(&url, file.sent(&|| false), Duration::from_secs(40)), Err(ApiError::Refused { .. })));
+        let err = client(&mock).put_file(&url, file.sent(&|| true), Duration::from_millis(300)).unwrap_err();
+        assert!(err.is_network() && err.to_string().contains("no answer within"), "{err}");
+        let ticket = Ticket::default();
+        let waits = ticket.clone();
+        let cancels = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            waits.cancel();
+        });
+        assert!(client(&mock).with_ticket(ticket).put_file(&url, file.sent(&|| true), Duration::from_secs(40)).unwrap_err().is_cancelled());
+        cancels.join().unwrap();
+        // One cut short since it was measured is never said sent.
+        let short = FileSent { bytes: 11, ..file.sent(&|| true) };
+        assert!(client(&mock).put_file(&url, short, SOON).unwrap_err().is_network());
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     }
 }
