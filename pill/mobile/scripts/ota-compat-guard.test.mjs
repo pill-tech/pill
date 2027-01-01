@@ -283,13 +283,13 @@ test("nothing new is said to be in an app that is out", (t) => {
   const entry = (more) => ({ platforms: ["ios", "android"], introduced_in: NEXT, fallback_safe: false, required_args: [], ...more });
   const added = (more) => newer(false, { [CONTRACT]: json((c) => (c.methods.newThing = entry(more))) });
   // In both apps, in the contract and called: only the version is made up, and every check of the bridge passes on it.
-  for (const since of ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5"]) {
+  for (const since of ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"]) {
     for (const [COMPAT_, edit] of [[COMPAT, json((c) => (c.current_native_version = NEXT))], [COMPAT, null]]) {
       const edits = added({ introduced_in: since });
       if (edit) edits[COMPAT_] = edit;
       else delete edits[COMPAT_];
       const found = problems(t, edits).join("\n");
-      for (const platform of ["ios", "android"]) assert.match(found, new RegExp(`methods\\.newThing says introduced_in ${since.replaceAll(".", "\\.")} on ${platform}, but the ${platform} app 1\\.0\\.[02345] went out without it .*it is new in a version above 1\\.0\\.5`));
+      for (const platform of ["ios", "android"]) assert.match(found, new RegExp(`methods\\.newThing says introduced_in ${since.replaceAll(".", "\\.")} on ${platform}, but the ${platform} app 1\\.0\\.[023456] went out without it .*it is new in a version above 1\\.0\\.6`));
     }
   }
   assert.match(problems(t, { [SWIFT]: (s) => s.replace("    @objc func vaultGet(", '    func tell() { notifyListeners("newEvent", data: [:]) }\n\n    @objc func vaultGet('), [CONTRACT]: json((c) => (c.events.newEvent = { platforms: ["ios"], introduced_in: "1.0.0", fallback_safe: true })) }).join("\n"), /events\.newEvent says introduced_in 1\.0\.0 on ios/);

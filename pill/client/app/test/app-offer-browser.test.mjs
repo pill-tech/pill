@@ -11,8 +11,8 @@ import { J, wait } from "./tailnet-gate.mjs";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.1 Mobile/15E148 Safari/604.1";
 const ANDROID = "Mozilla/5.0 (Linux; Android 17; Pixel 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
-const STORE = "https://apps.apple.com/app/id6851017535";
-const PLAY = "https://play.google.com/store/apps/details?id=dev.pill.app";
+const STORE = "https://apps.apple.com/app/apple-store/id6851017535?pt=130057360&ct=app_pill_link_offer&mt=8";
+const PLAY = "https://play.google.com/store/apps/details?id=dev.pill.app&referrer=utm_source%3Dapp_pill_link%26utm_medium%3Dweb_offer%26utm_campaign%3Dapp_pill_link_offer";
 const KEPT = "pill.app-offer";
 const PHONE = [390, 844];
 const LANDSCAPE = [844, 390];
@@ -79,7 +79,7 @@ test("a pill.link pairing link: the app is offered, and no line is opened until 
   const { q, hash } = hub.link("pd_offered");
   await open(OFFER, { q, hash });
   assert.deepEqual(await app.run(SAYS), ["Get Pill for iPhone", "Install it, then scan the code or open the link again", "Open App Store", CONTINUE]);
-  assert.deepEqual(await app.run(LINK_TO), [STORE, ""], "in this tab, with nothing said of who sent it");
+  assert.deepEqual(await app.run(LINK_TO), [STORE, ""], "in this tab, with the offer named and nothing of the person");
   await clean("offered");
   // As long as a person may look at it: nothing is sent, and neither page is there.
   await wait(1500);
@@ -107,7 +107,7 @@ test("an Android phone: Google Play's Pill, before a pairing link and on a direc
   try {
     await open(offers(PLAY), hub.link("pd_android"));
     assert.deepEqual(await app.run(SAYS), ["Get Pill for Android", "Install it, then scan the code or open the link again", "Open Google Play", CONTINUE]);
-    assert.deepEqual(await app.run(LINK_TO), [PLAY, ""], "in this tab, with nothing said of who sent it");
+    assert.deepEqual(await app.run(LINK_TO), [PLAY, ""], "in this tab, with the offer named and nothing of the person");
     await clean("offered");
     await wait(1500);
     assert.deepEqual(await app.run(`({ lines: ${lines}, signIn: ${SIGN_IN}, pairing: !!document.querySelector('.gpw'), kept: ${kept} })`), { lines: [], signIn: false, pairing: false, kept: null });

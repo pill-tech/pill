@@ -8,6 +8,7 @@ import Capacitor
 import LocalAuthentication
 import PillCore
 import SafariServices
+import StoreKit
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
@@ -67,6 +68,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "otaApplyStaged", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "otaConfirmBoot", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "otaRollbackToBundled", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "requestReview", returnType: CAPPluginReturnPromise),
     ]
 
     private let store = AppGroupKeychain.shared
@@ -1544,6 +1546,23 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let was = PillOtaEngine.manager.rollbackToBundled()
         call.resolve(["rolledBack": was])
         if was { DispatchQueue.main.async { PillOta.shared.load(nil) } }
+    }
+
+    // MARK: - Store rating
+
+    /// The App Store's own rating sheet over the app: `requested` is false with no scene in front to put it on. iOS
+    /// decides whether it is drawn (at most three times a year), and never says so, nor what was said in it.
+    @objc func requestReview(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let own = self.bridge?.viewController?.viewIfLoaded?.window?.windowScene
+            let scenes = [own].compactMap { $0 } + UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) else {
+                call.resolve(["requested": false])
+                return
+            }
+            AppStore.requestReview(in: scene)
+            call.resolve(["requested": true])
+        }
     }
 
     // MARK: - Widgets

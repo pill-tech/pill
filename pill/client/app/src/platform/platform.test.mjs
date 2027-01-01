@@ -2249,6 +2249,21 @@ test("the device's clipboard by the app: a sensitive write said so; a read's wor
   }
 });
 
+test("the store's rating sheet by the app: asked for with nothing, and only the store's own yes is one", async () => {
+  for (const kind of ["ios", "android"]) {
+    const { plugin, calls } = mockPlugin({ requestReview: { requested: true } });
+    assert.equal(await native.createNativeBridge(kind, plugin).review.request(), true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], "requestReview");
+    assert.deepEqual(calls[0][1] ?? {}, {}, "nothing about the member goes with it");
+    // foss, no scene in front, an older app, and answers that are none.
+    for (const said of [{ requested: false }, {}, { requested: "true" }, new Error("no"), Object.assign(new Error("not implemented"), { code: "UNIMPLEMENTED" })])
+      assert.equal(await native.createNativeBridge(kind, mockPlugin({ requestReview: said }).plugin).review.request(), false, String(said?.message ?? JSON.stringify(said)));
+    assert.equal(native.createNativeBridge(kind, null).review, undefined);
+    assert.equal(native.createNativeBridge(kind, mockPlugin({}).plugin).review, undefined);
+  }
+});
+
 test("a sign-in that comes back by the app's own link: offered where the phone's app can take it, each answer checked", async () => {
   const PAGE = "https://auth.example.com/authorize?state=s";
   let answer;

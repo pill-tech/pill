@@ -1874,8 +1874,13 @@ section names.
   `com.google.firebase:firebase-measurement-connector` are Google's, not open
   source, under the
   [Android Software Development Kit License](https://developer.android.com/studio/terms.html).
+- Google Play's in-app review library, for Google Play's own rating sheet:
+  `com.google.android.play:review` 2.0.2, pinned in
+  `pill/mobile/android/variables.gradle`, and `com.google.android.play:core-common`
+  2.0.4, which it brings in. They are Google's, not open source, under the
+  [Play Core Software Development Kit Terms of Service](https://developer.android.com/guide/playcore/license).
 
-The libraries of that second group name the open source in them in a
+The libraries of those last two groups name the open source in them in a
 `third_party_licenses.txt` of their own, inside each library as
 [Google's Maven repository](https://maven.google.com/) has it. Most of it is
 under the Apache License, Version 2.0. Protocol Buffers is under the BSD

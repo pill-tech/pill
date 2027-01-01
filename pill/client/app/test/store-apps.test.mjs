@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
-const { OFFER_DECLINED_KEY, STORE_APPS, declineOffer, isOfferDeclined, storeAppFor } = await load("home/storeApps");
+const { APPLE_CAMPAIGN_PROVIDER_TOKEN, OFFER_DECLINED_KEY, STORE_APPS, appleCampaignUrl, declineOffer, isOfferDeclined, storeAppFor } = await load("home/storeApps");
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.1 Mobile/15E148 Safari/604.1";
 const ANDROID = "Mozilla/5.0 (Linux; Android 17; Pixel 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
@@ -23,7 +23,7 @@ const AT = { kind: "web", origin: "https://app.pill.link", ua: IPHONE, standalon
 test("an iPhone's browser at app.pill.link is offered the App Store's Pill", () => {
   const app = storeAppFor(AT);
   assert.equal(app, STORE_APPS.ios);
-  assert.deepEqual([app.device, app.store, app.href], ["iPhone", "App Store", "https://apps.apple.com/app/id6851017535"]);
+  assert.deepEqual([app.device, app.store, app.href], ["iPhone", "App Store", "https://apps.apple.com/app/apple-store/id6851017535?pt=130057360&ct=app_pill_link_offer&mt=8"]);
   // Another browser on an iPhone is on an iPhone.
   assert.equal(storeAppFor({ ...AT, ua: IPHONE.replace("Version/27.1", "CriOS/159.0.0.0") }), STORE_APPS.ios);
 });
@@ -31,7 +31,7 @@ test("an iPhone's browser at app.pill.link is offered the App Store's Pill", () 
 test("an Android phone's is offered Google Play's", () => {
   const app = storeAppFor({ ...AT, ua: ANDROID });
   assert.equal(app, STORE_APPS.android);
-  assert.deepEqual([app.device, app.store, app.href], ["Android", "Google Play", "https://play.google.com/store/apps/details?id=dev.pill.app"]);
+  assert.deepEqual([app.device, app.store, app.href], ["Android", "Google Play", "https://play.google.com/store/apps/details?id=dev.pill.app&referrer=utm_source%3Dapp_pill_link%26utm_medium%3Dweb_offer%26utm_campaign%3Dapp_pill_link_offer"]);
   assert.equal(storeAppFor({ ...AT, ua: ANDROID_FIREFOX }), STORE_APPS.android);
 });
 
@@ -85,9 +85,28 @@ test("a listing that is not up is not offered", () => {
   }
 });
 
-test("a store's address is its listing alone: nothing in it says who sent the person", () => {
-  assert.equal(new URL(STORE_APPS.ios.href).search, "");
-  assert.equal(new URL(STORE_APPS.android.href).search, "?id=dev.pill.app");
+test("a store's address says which offer sent the person, the same for everyone, and nothing of who they are", () => {
+  const ios = new URL(STORE_APPS.ios.href);
+  assert.equal(ios.pathname, "/app/apple-store/id6851017535");
+  assert.deepEqual([...ios.searchParams], [["pt", "130057360"], ["ct", "app_pill_link_offer"], ["mt", "8"]]);
+  const android = new URL(STORE_APPS.android.href);
+  assert.deepEqual([...android.searchParams.keys()], ["id", "referrer"]);
+  assert.equal(android.searchParams.get("id"), "dev.pill.app");
+  // One value to the store, whole: its own `&` and `=` do not end it.
+  assert.deepEqual([...new URLSearchParams(android.searchParams.get("referrer"))], [["utm_source", "app_pill_link"], ["utm_medium", "web_offer"], ["utm_campaign", "app_pill_link_offer"]]);
+});
+
+test("an App Store address becomes Apple's campaign link, and with no provider token is left as it is", () => {
+  const listing = "https://apps.apple.com/app/id6851017535";
+  assert.equal(APPLE_CAMPAIGN_PROVIDER_TOKEN, "130057360");
+  assert.equal(appleCampaignUrl(listing, "pill_dev_hero"), "https://apps.apple.com/app/apple-store/id6851017535?pt=130057360&ct=pill_dev_hero&mt=8");
+  assert.equal(appleCampaignUrl(listing, "pill_dev_hero", "42"), "https://apps.apple.com/app/apple-store/id6851017535?pt=42&ct=pill_dev_hero&mt=8");
+  for (const none of [null, ""]) assert.equal(appleCampaignUrl(listing, "pill_dev_hero", none), listing);
+  // A name that is not a plain one stays one value.
+  const odd = new URL(appleCampaignUrl(listing, "a&pt=1#b c", "4 2"));
+  assert.deepEqual([...odd.searchParams, odd.hash], [["pt", "4 2"], ["ct", "a&pt=1#b c"], ["mt", "8"], ""]);
+  // Told twice, it is told once.
+  assert.equal(appleCampaignUrl(appleCampaignUrl(listing, "one"), "two"), "https://apps.apple.com/app/apple-store/id6851017535?pt=130057360&ct=two&mt=8");
 });
 
 test("going on without it is kept, and a browser that keeps nothing is no error", () => {

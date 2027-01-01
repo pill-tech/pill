@@ -29,6 +29,8 @@ ext {
     kotlinxCoroutinesVersion = '1.11.0'
     // The play flavor's in-app UI updates (`OtaHttpFetcher`).
     okhttpVersion = '5.5.1'
+    // The play flavor's rating sheet, Google Play's own (`FlavorReview`).
+    playReviewVersion = '2.0.2'
     orgJsonVersion = '20261213'
     // Home screen widgets (Wave N7b): Jetpack Glance, pinned exactly.
     glanceVersion = '1.2.0'

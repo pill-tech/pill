@@ -227,6 +227,8 @@ dependencies {
     "playImplementation"("com.google.firebase:firebase-messaging")
     // In-app UI updates, in the play flavor alone: an HTTP client that shares no cookies with the web view.
     "playImplementation"("com.squareup.okhttp3:okhttp:${libVersion("okhttpVersion")}")
+    // Google Play's own rating sheet, in the play flavor alone (`FlavorReview`).
+    "playImplementation"("com.google.android.play:review:${libVersion("playReviewVersion")}")
     // X25519 for pill.push.v1, Ed25519 for a release's signature; the rest is javax.crypto.
     implementation("com.google.crypto.tink:tink-android:${libVersion("tinkAndroidVersion")}")
     implementation("androidx.biometric:biometric:${libVersion("androidxBiometricVersion")}")

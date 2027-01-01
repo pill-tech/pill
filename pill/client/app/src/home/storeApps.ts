@@ -25,9 +25,31 @@ const FRANCE = ["Europe/Paris", "Europe/Monaco", "America/Martinique", "America/
 /** Mainland China: Pill is not in its App Store, and it has no Google Play. */
 const CHINA = ["Asia/Shanghai", "Asia/Urumqi"];
 
+/** Pill's provider token in App Store Connect, which its campaign links carry (App Analytics, Campaigns). Not a secret: it is in every such link. */
+export const APPLE_CAMPAIGN_PROVIDER_TOKEN: string | null = "130057360";
+
+/**
+ * An App Store listing's address as Apple's campaign link, so App Analytics counts who came by it: `ct` is the campaign,
+ * a snake_case name of at most 40 characters. With no provider token it is the listing's own address, unchanged.
+ */
+export function appleCampaignUrl(baseHref: string, ct: string, pt: string | null = APPLE_CAMPAIGN_PROVIDER_TOKEN): string {
+  if (!pt) return baseHref;
+  const url = new URL(baseHref);
+  url.pathname = url.pathname.replace(/\/app\/(id\d+)$/, "/app/apple-store/$1");
+  url.searchParams.set("pt", pt);
+  url.searchParams.set("ct", ct);
+  url.searchParams.set("mt", "8");
+  return url.href;
+}
+
+/**
+ * Each store counts the people this offer sends it by a name for the offer itself, the same for everyone: Apple's campaign
+ * link, and Google Play's `referrer`, which Play Console reads. Nothing about the person is in either, and the apps read
+ * neither back (there is no install referrer library in them).
+ */
 export const STORE_APPS: { readonly ios: StoreApp; readonly android: StoreApp } = {
-  ios: { device: "iPhone", store: "App Store", href: "https://apps.apple.com/app/id6851017535", live: true, offIn: [...FRANCE, ...CHINA] },
-  android: { device: "Android", store: "Google Play", href: "https://play.google.com/store/apps/details?id=dev.pill.app", live: true, offIn: CHINA },
+  ios: { device: "iPhone", store: "App Store", href: appleCampaignUrl("https://apps.apple.com/app/id6851017535", "app_pill_link_offer"), live: true, offIn: [...FRANCE, ...CHINA] },
+  android: { device: "Android", store: "Google Play", href: "https://play.google.com/store/apps/details?id=dev.pill.app&referrer=utm_source%3Dapp_pill_link%26utm_medium%3Dweb_offer%26utm_campaign%3Dapp_pill_link_offer", live: true, offIn: CHINA },
 };
 
 /** The page and the device it is on, as the browser says them. */

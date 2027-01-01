@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
   "min_native_version": "1.0.0",
-  "current_native_version": "1.0.5",
+  "current_native_version": "1.0.6",
   "notes": "Raise min_native_version when the web UI needs a native capability it cannot do without, or the bridge changes in a way older apps break on. 1.0.0 covers the dogfood builds that take updates (45cb3623), which say 1.0 and have the same native code as v1.0.2."
 }

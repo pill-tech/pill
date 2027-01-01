@@ -163,6 +163,7 @@ import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, screensComeWithApp, shouldProbeOwnOrigin } from "./platform";
 import { startForeground } from "./platform/foreground";
+import { reviewOn } from "./platform/reviewPrompt";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
 import { ComposerSyncLater } from "./composerSyncLater";
@@ -203,6 +204,8 @@ if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { 
 // iOS and Android apps never (`sync.ts` tells the engine, and Settings' Connections offers those ways).
 readPageSecureWith(refusesPlain);
 hardenWhere(() => keepsInBrowser(getPlatform().connectOnly));
+// And the phone's store, whose rating sheet may follow a few answers that went through (`platform/reviewPrompt.ts`).
+reviewOn(getPlatform);
 // A page brought back to the front takes a hub update it missed while away, when nothing would be lost (`Update.tsx`).
 watchResume();
 

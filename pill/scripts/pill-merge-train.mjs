@@ -2824,6 +2824,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
   ]],
   ["ota-contract", ["pill/client/app/src/shell/mobileOta.ts", "pill/client/sync/src/client.ts", "pill/crates/release/keys/", "pill/scripts/tests/pack-web-ui.sh"]],
   ["quick-reply-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/quickReply.ts", "pill/desktop/src/notify.rs", "pill/desktop/src/notify/macos.rs"]],
+  ["review-contract", ["pill/client/app/src/platform/native.ts"]],
   // The sandbox host page, and the policy the Android app serves it under, word for word.
   ["sandboxed-frames", ["pill/client/app/public/sandbox/frame.html", "pill/crates/hub/src/front.rs"]],
   ["selection-menu-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/types.ts"]],
