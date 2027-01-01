@@ -1014,6 +1014,24 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         // A function called in another sets only its own.
         ("h() { g=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g", &["/a.md"]),
         ("h() { local f=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g", &["/a.md"]),
+        // A comment begins no `${…}`, no quoted space and no line that goes on.
+        ("line=\"a # note\"; f=/a.md\nname=$(echo ${line%% #*})\nf=/b.md\ncase \"$name\" in\n  a) echo hi ;;\nesac\necho x > \"$f\"", &["/b.md"]),
+        ("n=1; f=/a.md\nt=$(echo fix${n:+ #$n})\nf=/b.md\ncase \"$t\" in\n  a) echo hi ;;\nesac\necho x > \"$f\"", &["/b.md"]),
+        ("f=/a.md\nt=$(echo \\ #a)\nf=/b.md\ncase \"$t\" in\n  a) echo hi ;;\nesac\necho x > \"$f\"", &["/b.md"]),
+        ("name=$(echo ${line%% #*}); echo \"$name\" > /a.md", &["/a.md"]),
+        ("x=$(echo a\\\n#b); echo x > /a.md", &["/a.md"]),
+        ("x=\"$(echo \"${y%'\"'*}\" \"c d\")\"; echo x > /a.md", &["/a.md"]),
+        ("x=\"$(echo \"${y:-it's}\" \"c d\")\"; echo x > /a.md", &["/a.md"]),
+        // A here-document in a `$(…)` ends where bash ends it, by all of its
+        // delimiter, and waits for a new line of its own `$(…)`.
+        ("f=/a.md; x=$(cat <<EOF\nfoo\nEOF)\nf=/b.md; echo x > \"$f\"", &["/b.md"]),
+        ("x=$(cat <<\"E F\"\nit's (\nE F\n); echo x > /a.md", &["/a.md"]),
+        ("x=$(cat <<\"\"\nit's (\n\necho b); echo x > /a.md", &["/a.md"]),
+        ("x=$(cat <<E; echo $(echo a\necho b)\nit's (\nE\n); echo x > /a.md", &["/a.md"]),
+        // A `<(…)` is a word, and what follows it the same command's.
+        ("f=/a.md; f=/b.md < <(cmd) cat; echo x > \"$f\"", &["/a.md"]),
+        ("sed -i s/a/b/ < <(cmd) /a.md", &["/a.md"]),
+        ("diff <(a) <(b) > /a.md", &["/a.md"]),
     ];
     for (command, want) in cases {
         assert_eq!(exec_written_paths(command), want.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>(), "{command}");
@@ -1108,12 +1126,37 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "h() { f=/b.md; }; g() { local f=/a.md; h; echo x > \"$f\"; }; g",
         "h() { eval \"$1\"; }; g() { f=/a.md; h f=/b.md; echo x > \"$f\"; }; g",
         "h() { f=/b.md; }; g() { k() { f=/a.md; h; echo x > \"$f\"; }; k; }; g",
+        // Nor one made by a function with a variable of its own by that name.
+        "g() { local f=/a.md; h() { f=/b.md; }; echo x > \"$f\"; }; f=/x.md; g; h; echo y > \"$f\"",
+        "g() { local f=/a.md; declare -gl f; }; f=/A.md; g; echo x > \"$f\"",
+        "g() { local f=/a.md; declare -g f=/b.md; echo x > \"$f\"; }; f=/x.md; g; echo y > \"$f\"",
+        // Nor one a pipe's last command makes, which zsh runs in this shell.
+        "echo hi | { h() { f=/b.md; }; }; f=/a.md; h; echo x > \"$f\"",
+        "echo hi | { declare -l f; }; f=/A.md; echo x > \"$f\"",
+        // What follows a `<(…)` is the same command's, and it names no file.
+        "f=/a.md; while < <(cmd) read -r f; do :; done; echo x > \"$f\"",
+        "f=/a.md; read -r n < <(cmd) f; echo x > \"$f\"",
+        "f=/a.md; unset < <(cmd) f; echo x > \"$f\"",
+        "f=/a.md; f=<(cmd); echo x > \"$f\"",
+        // Subshells in others leave a later `$(…)` read; so do `$'…'` and
+        // `${…}` within one.
+        "out=/a.md; (((((echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa); echo 2); echo 3); echo 4); echo 5); out=\"$(date \"+%Y b\")\"; echo x > \"$out\"",
+        "out=/a.md; out=\"$(printf $'\\'' \"a b\")\"; echo x > \"$out\"",
+        "out=/a.md; out=\"$(echo ${x:- #} \"a b\")\"; echo x > \"$out\"",
+        "out=/a.md; out=\"$(echo ${x:-)} \"a b\")\"; echo x > \"$out\"",
         "node -e \"const fs = require('fs'); const s = fs.readFileSync('src/a.ts', 'utf8'); fs.writeFileSync(process.argv[1], s)\" out.ts",
         "python3 - <<'EOF'\nimport json, os\nbase = 'out'\ncfg = json.load(open(\"config/settings.json\"))\nwith open(os.path.join(base, \"report.json\"), \"w\") as f:\n    json.dump(cfg, f)\nEOF",
         "python3 -c \"from pathlib import Path; t = Path('/docs/in.md').read_text(); print(t); open(os.environ['OUT'], 'w').write(t)\"",
         "",
     ] {
         assert!(exec_written_paths(read).is_empty(), "{read}: {:?}", exec_written_paths(read));
+    }
+    // With as many variables as are kept, one more that cannot be told
+    // leaves none that can.
+    let vars = (0..64).map(|n| format!("v{n}=1; ")).collect::<String>();
+    for read in ["h() { f=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g", "declare -l f; g() { f=/A.md; echo x > \"$f\"; }; g"] {
+        let read = format!("{vars}{read}");
+        assert!(exec_written_paths(&read).is_empty(), "{read}: {:?}", exec_written_paths(&read));
     }
 }
 
@@ -1264,6 +1307,20 @@ fn a_pathological_command_is_read_quickly() {
         fill(&never, "g() { ", ""),
         fill(&never, "(", ""),
         fill(&never, "(a=1);", ""),
+        fill("", "${", ""),
+        fill("", "\"${x:-", ""),
+        fill("", "$(${x:-", ""),
+        fill("", "\"$($'\\''", ""),
+        fill("", "$(c <<\"E F\" ", ""),
+        fill("", "$(c <<\"", ""),
+        format!("{}\n{}", "$(c <<E ".repeat(3_700), "E)\n".repeat(10_000)),
+        fill("", "<(a) ", ""),
+        fill("", "<(", ""),
+        format!("{}a{}", "(".repeat(32_000), ")".repeat(32_000)),
+        fill("", "((a);b);", ""),
+        fill(&never, "a | { declare -l b; }; ", ""),
+        fill(&never, "g() { local a; h() { a=1; }; }; ", ""),
+        fill(&format!("{never}g() {{ local a; "), "declare -g a=1; ", ""),
     ] {
         assert!(command.len() <= EXEC_COMMAND_MOST, "{}", command.len());
         assert!(read_beside(&command, "ls", |_| READ_MOST).is_empty(), "{}", &command[command.len() - 40..]);
