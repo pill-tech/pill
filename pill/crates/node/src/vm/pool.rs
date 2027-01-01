@@ -9,8 +9,13 @@
 //! VMs at once)`) are kept ready: cloned copy-on-write (APFS `clonefile` on
 //! macOS, the `FICLONE` ioctl on Linux), or copied sparse where the disk
 //! cannot clone. A new VM takes one for its `overlay.img`, so the guest's
-//! init finds a filesystem and skips `mkfs.ext4` on its first boot. With no
-//! formatter, or none ready, a VM gets a blank sparse overlay as before.
+//! init finds a filesystem and skips `mkfs.ext4` on its first boot.
+//!
+//! With no formatter (Windows has none, nor a Mac without e2fsprogs), or none
+//! ready, the overlay is written from the one the guest image carries
+//! ([`write_packed`]): an empty filesystem is a few dozen blocks, so none is
+//! made ahead. An image that carries none leaves a VM a blank sparse overlay,
+//! which its guest formats.
 //!
 //! Every file is made beside its final name (`.part`), never through a
 //! link, owner-only, and renamed into place whole.
@@ -419,6 +424,73 @@ fn usable_template(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The blocks a packed overlay is made of.
+const PACKED_BLOCK: usize = 4096;
+/// The most a packed overlay may unpack to (one is about 200 KB).
+const PACKED_MOST: u64 = 16 << 20;
+const S_BLOCKS_COUNT_LO: usize = 0x04;
+const S_LOG_BLOCK_SIZE: usize = 0x18;
+
+/// The blocks of `packed`, an image's formatted and never-booted overlay, each
+/// with where it goes. As `build.sh` packs it: base64 of zlib of every 4 KiB
+/// block that is not all zeros, in order, each after its number (a
+/// little-endian `u32`). Refused unless it is whole, and a filesystem of this
+/// node's overlay size that the guest's kernel mounts read and write: a guest
+/// given any other would not format it, and would not start.
+fn unpack_overlay(packed: &str) -> Result<Vec<(u64, Vec<u8>)>, String> {
+    use base64::Engine;
+    use std::io::Read;
+    let zlib = base64::engine::general_purpose::STANDARD.decode(packed).map_err(|err| err.to_string())?;
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(&zlib[..]).take(PACKED_MOST + 1).read_to_end(&mut raw).map_err(|err| err.to_string())?;
+    if raw.len() as u64 > PACKED_MOST {
+        return Err(format!("it unpacks to more than {} MB", PACKED_MOST >> 20));
+    }
+    let (records, rest) = raw.as_chunks::<{ 4 + PACKED_BLOCK }>();
+    if !rest.is_empty() {
+        return Err("it is cut short".into());
+    }
+    let mut blocks: Vec<(u64, Vec<u8>)> = Vec::with_capacity(records.len());
+    for record in records {
+        let (number, block) = record.split_at(4);
+        let at = u64::from(u32::from_le_bytes([number[0], number[1], number[2], number[3]])) * PACKED_BLOCK as u64;
+        if at >= OVERLAY_BYTES || blocks.last().is_some_and(|(before, _)| *before >= at) {
+            return Err("its blocks are out of order, or past the overlay's end".into());
+        }
+        blocks.push((at, block.to_vec()));
+    }
+    let Some((0, first)) = blocks.first() else { return Err("it has no superblock".into()) };
+    let superblock = &first[SUPERBLOCK_AT as usize..][..1024];
+    ext4_mountable(superblock)?;
+    let u32_at = |at: usize| u32::from_le_bytes([superblock[at], superblock[at + 1], superblock[at + 2], superblock[at + 3]]);
+    let bytes = 1024u64.checked_shl(u32_at(S_LOG_BLOCK_SIZE)).and_then(|size| size.checked_mul(u64::from(u32_at(S_BLOCKS_COUNT_LO))));
+    if bytes != Some(OVERLAY_BYTES) {
+        return Err(format!("its filesystem is not {} GB", OVERLAY_BYTES >> 30));
+    }
+    Ok(blocks)
+}
+
+/// Writes the overlay `packed` in a guest image ([`unpack_overlay`]) to `dest`,
+/// which must not exist yet: made beside it and renamed into place whole, and
+/// as sparse as a blank one but for its few blocks.
+pub fn write_packed(packed: &str, dest: &Path) -> Result<(), String> {
+    let blocks = unpack_overlay(packed)?;
+    let part = dest.with_extension("part");
+    // What a node stopped part way left.
+    let _ = std::fs::remove_file(&part);
+    let written = new_sparse_file(&part).and_then(|file| {
+        file.set_len(OVERLAY_BYTES)?;
+        for (at, block) in &blocks {
+            offset_io::write_all(&file, block, *at)?;
+        }
+        file.sync_all()
+    });
+    written.and_then(|()| std::fs::rename(&part, dest)).map_err(|err| {
+        let _ = std::fs::remove_file(&part);
+        err.to_string()
+    })
+}
+
 /// Copies `template` to `part` (a new file): copy-on-write where the disk
 /// can, else only its written extents.
 pub fn copy_overlay(template: &Path, part: &Path) -> std::io::Result<Copied> {
@@ -577,6 +649,12 @@ mod offset_io {
         }
         Ok(())
     }
+}
+
+/// The smallest packed overlay a node takes.
+#[cfg(test)]
+pub(super) fn packed_for_tests() -> String {
+    tests::packed(&[(0, tests::first_block(tests::WHOLE))])
 }
 
 #[cfg(test)]
@@ -739,6 +817,118 @@ mod tests {
         let mut head = [0u8; 5];
         offset_io::read_exact(&std::fs::File::open(&part).unwrap(), &mut head, 0).unwrap();
         assert_eq!(&head, b"start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `blocks` packed as `build.sh` packs them.
+    pub(super) fn packed(blocks: &[(u32, Vec<u8>)]) -> String {
+        use base64::Engine;
+        use std::io::Write;
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        for (number, block) in blocks {
+            zlib.write_all(&number.to_le_bytes()).unwrap();
+            zlib.write_all(block).unwrap();
+        }
+        base64::engine::general_purpose::STANDARD.encode(zlib.finish().unwrap())
+    }
+
+    /// The first block of a filesystem of `blocks` 4 KiB blocks.
+    pub(super) fn first_block(blocks: u32) -> Vec<u8> {
+        let mut block = vec![0u8; PACKED_BLOCK];
+        block[1024..2048].copy_from_slice(&superblock(EXT4_MAGIC, 0x0002 | 0x0040, 0x0001));
+        block[1024 + S_BLOCKS_COUNT_LO..][..4].copy_from_slice(&blocks.to_le_bytes());
+        block[1024 + S_LOG_BLOCK_SIZE..][..4].copy_from_slice(&2u32.to_le_bytes());
+        block
+    }
+
+    pub(super) const WHOLE: u32 = (OVERLAY_BYTES / PACKED_BLOCK as u64) as u32;
+
+    #[test]
+    fn a_packed_overlay_is_written_whole_and_sparse() {
+        let dir = scratch();
+        let dest = dir.join("overlay.img");
+        // What a node stopped part way left is no hindrance.
+        std::fs::write(dir.join("overlay.part"), b"half").unwrap();
+        write_packed(&packed(&[(0, first_block(WHOLE)), (WHOLE - 1, vec![7; PACKED_BLOCK])]), &dest).unwrap();
+        let file = std::fs::File::open(&dest).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), OVERLAY_BYTES);
+        let mut block = vec![0u8; PACKED_BLOCK];
+        offset_io::read_exact(&file, &mut block, 0).unwrap();
+        assert_eq!(block, first_block(WHOLE));
+        offset_io::read_exact(&file, &mut block, OVERLAY_BYTES - PACKED_BLOCK as u64).unwrap();
+        assert_eq!(block, vec![7; PACKED_BLOCK]);
+        let taken = pill_platform::storage::allocated_bytes(&file).unwrap();
+        assert!(taken < 1 << 20, "{taken} bytes on disk");
+        drop(file);
+        {
+            use pill_platform::storage::{OsStorage, PrivateStorage};
+            OsStorage.check_private(&dest).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing beside it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A guest formats a blank overlay and no other: one it could not mount
+    /// must never be written.
+    #[test]
+    fn a_packed_overlay_the_guest_could_not_use_is_refused() {
+        let dir = scratch();
+        let whole = first_block(WHOLE);
+        let mut unknown = whole.clone();
+        unknown[1024 + S_FEATURE_INCOMPAT + 3] = 0x80;
+        let short = {
+            use base64::Engine;
+            use std::io::Write;
+            let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            zlib.write_all(&0u32.to_le_bytes()).and_then(|()| zlib.write_all(&whole[..4000])).unwrap();
+            base64::engine::general_purpose::STANDARD.encode(zlib.finish().unwrap())
+        };
+        let many: Vec<_> = std::iter::once((0, whole.clone())).chain((1..5000).map(|n| (n, vec![0; PACKED_BLOCK]))).collect();
+        for (what, packed, why) in [
+            ("no base64", "not base64!".to_owned(), "nvalid"),
+            ("nothing", packed(&[]), "no superblock"),
+            ("no first block", packed(&[(1, whole.clone())]), "no superblock"),
+            ("a block cut short", short, "cut short"),
+            ("a block twice", packed(&[(0, whole.clone()), (0, whole.clone())]), "out of order"),
+            ("a block past its end", packed(&[(0, whole.clone()), (WHOLE, whole.clone())]), "past the overlay's end"),
+            ("no ext4", packed(&[(0, vec![1; PACKED_BLOCK])]), "not ext4"),
+            ("a feature the kernel lacks", packed(&[(0, unknown)]), "incompatible"),
+            ("a filesystem larger than the disk", packed(&[(0, first_block(WHOLE * 2))]), "not 16 GB"),
+            ("a smaller one", packed(&[(0, first_block(WHOLE / 2))]), "not 16 GB"),
+            ("far too much", packed(&many), "more than 16 MB"),
+        ] {
+            let said = write_packed(&packed, &dir.join("overlay.img")).unwrap_err();
+            assert!(said.contains(why), "{what}: {said}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `build.sh`'s own block, run here: what it packs is a clean filesystem
+    /// this node takes, the same each time. Skipped, by name, with no e2fsprogs
+    /// new enough.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_overlay_an_image_is_built_with_unpacks_to_a_clean_filesystem() {
+        let script = include_str!("../../vm/image/build.sh");
+        let block = script.split_once("# --- overlay_template: begin").and_then(|(_, rest)| rest.split_once("# --- overlay_template: end")).expect("build.sh has the block").0;
+        let block = block.split_once('\n').unwrap().1;
+        let dir = scratch();
+        let build = || {
+            let out = std::process::Command::new("bash").args(["-euo", "pipefail", "-c", &format!("{block}\nprintf %s \"$overlay_template\"")]).env("work", &dir).env("SOURCE_DATE_EPOCH", "1700000000").output().unwrap();
+            out.status.success().then(|| String::from_utf8(out.stdout).unwrap()).ok_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let packed = match build() {
+            Ok(packed) => packed,
+            Err(why) if find_formatter().is_none() || why.contains("assume_storage_prezeroed") => return eprintln!("skipped: no mkfs.ext4 1.47 or later here: {why}"),
+            Err(why) => panic!("{why}"),
+        };
+        assert_eq!(build().unwrap(), packed, "the same bytes every time");
+        assert!(packed.len() < 32 << 10, "it is in a manifest read often: {} bytes", packed.len());
+        let dest = dir.join("overlay.img");
+        write_packed(&packed, &dest).unwrap();
+        let checked = std::process::Command::new("e2fsck").args(["-f", "-n"]).arg(&dest).output().unwrap();
+        assert!(checked.status.success(), "{}{}", String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

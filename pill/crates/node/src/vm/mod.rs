@@ -258,7 +258,8 @@ pub struct VmMetrics {
     pub restore_fallbacks: u64,
     /// Commands that found their VM pre-warmed: no wake at all.
     pub pool_hits: u64,
-    /// VMs made with an overlay formatted ahead in the pool.
+    /// VMs made with an overlay formatted already: ahead in the pool, or from
+    /// the guest image.
     pub overlay_pool_hits: u64,
     /// VMs booted or restored ahead of their next command.
     pub prewarms: u64,

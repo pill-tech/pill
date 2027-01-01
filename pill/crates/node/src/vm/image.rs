@@ -7,8 +7,8 @@
 //! shared by every VM. `<node data>/vm/images/current` names the version in
 //! use, and `.pinned` one that a release's newer image never replaces by itself
 //! ([`Image::pinned`]). Each VM has `<node data>/vm/instances/<id>/` with its sparse
-//! copy-on-write `overlay.img` (blank, or formatted ahead in the warm pool,
-//! `pool.rs`), its saved `state/` and its console log.
+//! copy-on-write `overlay.img` (formatted ahead in the warm pool or from the
+//! image, `pool.rs`, else blank), its saved `state/` and its console log.
 //!
 //! What a VM is (whose, which folder it is given, its network) is not in there:
 //! its VMM, confined as it is by whichever driver runs it, may write that folder. It is in `<node data>/vm/meta/<id>.json`,
@@ -70,6 +70,12 @@ pub struct Kernels {
     /// Unnamed by an image built before manifests said it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_protocol: Option<u32>,
+    /// A VM's overlay, formatted and never booted, packed
+    /// ([`super::pool::write_packed`]): for a machine that cannot format one
+    /// itself. In the manifest rather than a file beside it, as a node from
+    /// before it refuses an image with a file it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_template: Option<String>,
 }
 
 /// The guest agent this node's harnesses need, as `build.sh` names the one it
@@ -112,6 +118,10 @@ impl Image {
     /// What its guest agent speaks ([`REQUIRED_AGENT_PROTOCOL`]).
     pub fn agent_protocol(&self) -> u32 {
         read_kernels(&self.dir).ok().and_then(|kernels| kernels.agent_protocol).unwrap_or(UNNAMED_AGENT_PROTOCOL)
+    }
+    /// The formatted overlay it carries ([`Kernels::overlay_template`]).
+    pub fn overlay_template(&self) -> Option<String> {
+        read_kernels(&self.dir).ok()?.overlay_template
     }
     /// Whether a release's newer image is worth asking for, on a node of
     /// release `node` (None: a build of no release, which is newer than
@@ -654,9 +664,10 @@ pub fn prepare_instance(data: &Path, id: &str) -> std::io::Result<PathBuf> {
     prepare_instance_from(data, id, None).map(|(dir, _)| dir)
 }
 
-/// As [`prepare_instance`]; a new overlay is taken from `pool` (formatted
-/// already, so the guest skips formatting it) when one is ready there, else
-/// made blank and sparse. Whether it came from the pool.
+/// As [`prepare_instance`]; a new overlay is taken from `pool` when one is
+/// ready there, else written from the one the image in use carries (formatted
+/// already either way, so the guest skips formatting it), else made blank and
+/// sparse. Whether it is formatted.
 ///
 /// The folder is this user's alone: what a run is given is in its `tmp`, whose
 /// own files the guest's user must read, whoever that is there.
@@ -674,6 +685,12 @@ pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::O
     }
     if pool.is_some_and(|pool| pool.take_into(&overlay)) {
         return Ok((dir, true));
+    }
+    if let Some(packed) = find(data).ok().and_then(|image| image.overlay_template()) {
+        match super::pool::write_packed(&packed, &overlay) {
+            Ok(()) => return Ok((dir, true)),
+            Err(why) => tracing::info!(why, "the guest image's formatted overlay could not be used: the VM formats its own"),
+        }
     }
     let file = new_sparse_file(&overlay)?;
     if let Err(err) = file.set_len(OVERLAY_BYTES) {
@@ -988,6 +1005,47 @@ mod tests {
     fn the_image_built_names_the_guest_agent_this_node_needs() {
         let script = include_str!("../../vm/image/build.sh");
         assert!(script.contains(&format!("\n  \"agent_protocol\": {REQUIRED_AGENT_PROTOCOL},\n")), "build.sh's manifest names another");
+    }
+
+    /// The formatted overlay an image carries is kept as it is installed and
+    /// given to each new VM; one that cannot be used, or none, leaves it blank.
+    #[test]
+    fn a_new_vm_is_given_the_formatted_overlay_its_image_carries() {
+        let scratch = scratch("template");
+        let (data, from) = (scratch.join("data"), scratch.join("built"));
+        let install_with = |overlay: Option<String>| {
+            let manifest = built(&from, "1");
+            let kernels = Kernels { overlay_template: overlay, ..Kernels::default() };
+            std::fs::write(from.join("manifest.json"), serde_json::to_vec(&Written { manifest: &manifest, kernels: &kernels }).unwrap()).unwrap();
+            install_for(&data, &from, false, false).unwrap()
+        };
+        let starts_with = |id: &str, most: usize| {
+            let mut head = vec![0u8; most];
+            std::fs::File::open(instances_dir(&data).join(id).join("overlay.img")).unwrap().read_exact(&mut head).unwrap();
+            head
+        };
+        assert_eq!(install_with(None).overlay_template(), None);
+        assert!(!prepare_instance_from(&data, "vm-none", None).unwrap().1);
+        let packed = super::super::pool::packed_for_tests();
+        assert_eq!(install_with(Some(packed.clone())).overlay_template(), Some(packed));
+        assert!(prepare_instance_from(&data, "vm-formatted", None).unwrap().1);
+        assert_eq!(starts_with("vm-formatted", 2048)[1024 + 0x38..][..2], [0x53, 0xEF]);
+        // A VM that has its overlay keeps it.
+        assert!(!prepare_instance_from(&data, "vm-none", None).unwrap().1);
+        assert_eq!(starts_with("vm-none", 2048), vec![0; 2048]);
+        install_with(Some("not one".into()));
+        assert!(!prepare_instance_from(&data, "vm-blank", None).unwrap().1);
+        assert_eq!(starts_with("vm-blank", 2048), vec![0; 2048]);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// `build.sh` formats an overlay as large as this node makes one: any other
+    /// would be refused, and every VM format its own.
+    #[test]
+    fn the_image_built_carries_an_overlay_of_this_nodes_size() {
+        let script = include_str!("../../vm/image/build.sh");
+        assert!(script.contains(&format!("\noverlay_gb={}\n", OVERLAY_BYTES >> 30)), "build.sh formats another size");
+        assert!(script.contains("\n  \"overlay_template\": \"$overlay_template\",\n"), "build.sh's manifest does not carry it");
     }
 
     #[test]

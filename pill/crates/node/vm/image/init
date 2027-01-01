@@ -17,7 +17,8 @@ mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
 ip link set lo up
 
-# The overlay: blank on the first boot, made then.
+# The overlay: formatted already (src/vm/pool.rs), or blank on the first boot
+# and formatted then.
 if ! blkid /dev/vdb >/dev/null 2>&1; then
     mkfs.ext4 -q -F -L pill-overlay /dev/vdb
 fi

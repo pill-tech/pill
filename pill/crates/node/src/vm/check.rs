@@ -32,8 +32,8 @@
 //! whether or not it still printed.
 //!
 //! Where the machine has `mkfs.ext4`, the VM's overlay comes formatted from
-//! the warm pool (`overlay_pooled`), so the guest must mount what this
-//! machine formatted.
+//! the warm pool, else from the guest image if it carries one
+//! (`overlay_pooled`), so the guest must mount what it did not format.
 //!
 //! With `--switch` it also puts the VM to sleep and wakes it as it is first,
 //! timing the wake (`restore_ms`) and saying whether it restored; the
@@ -92,8 +92,9 @@ pub struct Report {
     /// the last wake's time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<super::VmMetrics>,
-    /// Whether the VM's overlay came formatted from the warm pool (None:
-    /// this machine has no formatter, so the pool kept none ready).
+    /// Whether the VM's overlay came formatted, from the warm pool or from the
+    /// guest image (None: this machine has no formatter, and the image carries
+    /// no formatted overlay).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay_pooled: Option<bool>,
     /// The VM's overlay, with the guest's work written to it.
@@ -632,7 +633,7 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
         if pool_ready && !pooled {
             report.problems.push("an overlay was ready in the pool, but the VM was not given it".into());
         }
-        report.overlay_pooled = pool_ready.then_some(pooled);
+        report.overlay_pooled = (pool_ready || pooled).then_some(pooled);
     }
     if let Ok(report) = &mut found
         && report.net.is_some()

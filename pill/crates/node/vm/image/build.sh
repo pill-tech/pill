@@ -384,6 +384,44 @@ format=raw; [ "$arch" = x86_64 ] && format=elf
     echo "}"
 } > "$out/rootfs-source.json"
 
+# --- overlay_template: begin (src/vm/pool.rs's tests run this)
+# A VM's overlay, formatted here once: a machine with no mkfs.ext4 (Windows, a
+# Mac) writes it for each new VM, which then need not format its own. As long
+# as the node makes one (OVERLAY_BYTES in src/vm/image.rs; the two move
+# together), and written nowhere but where it is not zeros, as the disk under
+# it is: the guest's kernel has no inode table left to clear either. It never
+# grows, so it has no resize_inode, whose blocks would be most of it.
+# Packed as src/vm/pool.rs (unpack_overlay) reads it: every 4 KiB block that
+# is not all zeros after its number, zlib, base64.
+overlay_gb=16
+overlay_uuid=5b0c1f0e-7a53-4d5e-8a63-70696c6c6f76
+truncate -s "${overlay_gb}G" "$work/overlay.img"
+env E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mkfs.ext4 -q -F -b 4096 -L pill-overlay -U "$overlay_uuid" -O ^resize_inode \
+    -E "hash_seed=$overlay_uuid,assume_storage_prezeroed=1,nodiscard,root_owner=0:0" "$work/overlay.img"
+overlay_template="$(python3 -I -B - "$work/overlay.img" <<'PACK'
+import base64, os, struct, sys, zlib
+
+BLOCK = 4096
+disk = os.open(sys.argv[1], os.O_RDONLY)
+size = os.fstat(disk).st_size
+packed = []
+at = 0
+while at < size:
+    try:
+        data = os.lseek(disk, at, os.SEEK_DATA)
+    except OSError:  # no data past here
+        break
+    at = os.lseek(disk, data, os.SEEK_HOLE)
+    for start in range(data - data % BLOCK, at, BLOCK):
+        block = os.pread(disk, BLOCK, start)
+        if block.count(0) != BLOCK:
+            packed.append(struct.pack("<I", start // BLOCK) + block)
+print(base64.b64encode(zlib.compress(b"".join(packed), 9)).decode())
+PACK
+)"
+rm -f "$work/overlay.img"
+# --- overlay_template: end
+
 # agent_protocol: what the pill-vm-guest packed above speaks
 # (REQUIRED_AGENT_PROTOCOL in src/vm/image.rs; the two move together).
 cat > "$out/manifest.json" <<JSON
@@ -394,6 +432,7 @@ cat > "$out/manifest.json" <<JSON
   "arch": "$arch",
   "agent_protocol": 2,
   "kernel_format": "$format",
+  "overlay_template": "$overlay_template",
   "cmdline": "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=-1 lockdown=confidentiality"
 }
 JSON
