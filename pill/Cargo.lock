@@ -2925,6 +2925,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "webpki-roots 1.0.12",
 ]

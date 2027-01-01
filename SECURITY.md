@@ -198,9 +198,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   as it is not an update check. `releases.pill.dev` counts these manifest and archive downloads the
   same way as software updates above (the release track, version and platform, the country, and
   the three keyed hashes of your IP address; never the address itself). The program reaches the
-  sandbox only through the provider's own `exec`. Set `PILL_HUB_SANDBOX_NODE_BIN` to a `pill-node`
-  of your own and nothing is downloaded: sandboxes then always get that program, whatever release
-  your machines run. A Linux `pill-node` beside the hub avoids the download only while sandboxes
+  sandbox only through its provider's plugin (**Archives for cloud sandboxes** below). Set
+  `PILL_HUB_SANDBOX_NODE_BIN` to a `pill-node` of your own and nothing is downloaded: sandboxes then
+  always get that program, whatever release your machines run. A Linux `pill-node` beside the hub avoids the download only while sandboxes
   take the hub's own release.
 - **Remote relay (`pill.link`).** Off until you turn it on: in the app, or in the terminal. There,
   setting up for the first time with `Start Pill` turns it on, which that screen says before you press
@@ -565,6 +565,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   (`tea api`, `tea pulls merge`, from `Standard`, its highest level), with that forge's own branch
   protection. GitLab's manifest holds calls from another machine or a sandbox to `Read-only`, so its
   writes run only from the machine that keeps it.
+- **Archives for cloud sandboxes.** Only with a sandbox provider you set up. What the hub puts into
+  a sandbox (a job's folder, a repository's clone, `pill-node`) goes through the provider's plugin
+  alone: over the provider's own `exec`, or whole where the plugin takes archives (`upload-tar`).
+  For boat.dev, one larger than 1 MiB goes to an `https://` address boat.dev signs for that one file,
+  which the sandbox itself serves: your boat.dev key is not sent there, redirects are not followed,
+  and the address is never shown.
 - **Sandbox repository seeding.** When a project's thread gets a fresh cloud sandbox, the hub
   clones each of the project's repositories from its forge, over `https` alone with redirects off,
   shallow and bare, into a folder of its own under `<data>/seeding/` that only the hub's user reads

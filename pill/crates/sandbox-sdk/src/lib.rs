@@ -12,7 +12,8 @@
 //!   and given once, flags, and values checked before anything is asked.
 //! - [`mod@redact`]: keys, header values and `_token=` URLs never printed.
 //! - [`deadline`]: `PILL_SANDBOX_TIMEOUT_S` budgets and per-call deadlines.
-//! - [`untar`]: a work tree unpacked under one folder and nowhere else.
+//! - [`untar`]: a work tree unpacked under one folder and nowhere else, and
+//!   an archive looked through before a sandbox unpacks it.
 //! - [`http`]: a provider's REST API over rustls (`ring`) and hyper.
 //! - [`protocol`]: `describe`'s, `endpoint`'s and the screens' answers as
 //!   types, v1.2 resources and header-authenticated endpoints included, and
