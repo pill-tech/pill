@@ -58,7 +58,13 @@ mod logins;
 /// (`((((((((((user:`, `-#&+|/<>*-OK====`); and the next label kept where
 /// digits are in it (`…,DB2Password: …`) or code sets a field by it; and one
 /// that starts as JSON's numbers do, its label in no quotes (`0,'A':!a00a`).
-pub(crate) const RULES_VERSION: u32 = 6;
+/// Version 7: what a label gives that follows a secret with no space between
+/// (`Password: …</td><td>Token: …`, `token: cfg.secret = …`); all of what a
+/// field in a chain is set to (`password = self.password="two words"`); a
+/// password that ends in a closing tag cut short (`…</p></abc`) or in labels
+/// joined by more marks than one (`ok/#&+|no=`); and a tag with attributes
+/// kept after one, whatever its name (`…</p><my-row id="x">`).
+pub(crate) const RULES_VERSION: u32 = 7;
 
 /// What the rules are now, for whoever keeps redacted text and redacts it
 /// again once they change: [`RULES_VERSION`] and [`fingerprint`]. Memory's
@@ -643,6 +649,9 @@ fn prose(value: &str) -> bool {
 
 /// The most bytes of a quoted value read to its closing quote.
 const QUOTED_MOST: usize = 256;
+/// What every mark left for a secret starts with ([`VALUE`], [`TOKEN`],
+/// [`PRIVATE_KEY`]).
+const REDACTED: &str = "[redacted";
 
 fn assignments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -679,6 +688,18 @@ fn assignments(text: &str) -> String {
         while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
             p += 1;
         }
+        // Within a value redacted already: only what is given past it is left.
+        if p < last {
+            at = end;
+            continue;
+        }
+        // Redacted already: read on right after the mark, since the next
+        // label may follow it with no space (`[redacted]</td><td>Token: …`,
+        // `[redacted].password = …`).
+        if text[p..].starts_with(REDACTED) {
+            at = p + REDACTED.len();
+            continue;
+        }
         // A quoted value: to its closing quote on the same line.
         if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
             let quote = bytes[p];
@@ -686,7 +707,7 @@ fn assignments(text: &str) -> String {
             let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
             let limit = line_end.min(from + QUOTED_MOST);
             if let Some(close) = bytes[from..limit].iter().position(|b| *b == quote).map(|n| from + n) {
-                if close > from && !text[from..close].starts_with("[redacted") {
+                if close > from && !text[from..close].starts_with(REDACTED) {
                     out.push_str(&text[last..from]);
                     out.push_str(VALUE);
                     last = close;
@@ -708,12 +729,15 @@ fn assignments(text: &str) -> String {
         let words = !long && colon && spaced && prose(value);
         // Nor what closes around the name: `**_Password:_** …`.
         let closes = !spaced && bytes.get(p).is_some_and(u8::is_ascii_whitespace) && logins::closes_label(value);
-        if value.chars().count() >= 3 && !value.starts_with("[redacted") && !words && !closes && !variable(value) {
+        if value.chars().count() >= 3 && !words && !closes && !variable(value) {
             out.push_str(&text[last..value_start]);
             out.push_str(VALUE);
             last = value_start + value.len();
         }
-        at = p.max(end);
+        // The value may end in the next label (`Token: …</td><td>Secret: …`,
+        // `token: cfg.secret = …`): what that one gives is read as well. Never
+        // where a plain word is all of it: a type's name (`key: Key = …`).
+        at = if words && p > end && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
     }
     out.push_str(&text[last..]);
     out
@@ -865,7 +889,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (6, "77dfbb0ed252a644070e45e7cf212d856b0448e507cfd45c10313214bf80a032");
+        const MADE_AT: (u32, &str) = (7, "dfc8e83880b5b365c1930a0fae44322f0a11310c8cff01dec15123c810c442a0");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1339,6 +1363,75 @@ mod tests {
         assert_eq!(secrets("_Password:_ *#&+|-~OK:___))) ok"), format!("_Password:_ *{VALUE}))) ok"));
         for label in ["dbPassword", "DbPassword", "DBPassword", "Db2Password", "DB2Password", "EC2Password", "OAUTH2_Token", "DB12Password", "RootPassword", "ApiKey"] {
             assert_eq!(secrets(&format!("Password: Kestrel77!;{label}: Heron88!")), format!("Password: {VALUE};{label}: {VALUE}"));
+        }
+    }
+
+    /// A secret whose label follows another one's value with no space goes
+    /// too, in a page's cells and in code, and so does one after a mark left
+    /// before.
+    #[test]
+    fn a_secret_right_after_another_goes_too() {
+        for name in ["Token", "Secret", "Session", "Cookie", "ApiKey", "db_password", "Password"] {
+            for (between, what) in [("</td><td>", "cells"), ("</b></td><td><b>", "nested"), ("</li><li>", "a list"), ("</p><my-row id=\"x\">", "attributes")] {
+                for first in ["Kestrel77!", VALUE] {
+                    let text = format!("<td>Password: {first}{between}{name}: Heron-4417x");
+                    assert_eq!(secrets(&text), format!("<td>Password: {VALUE}{between}{name}: {VALUE}"), "{what}");
+                }
+            }
+            // After one that is no password, what is between the two goes as well.
+            for first in ["Token: Kestrel77!", "Secret: Kestrel77!", "password: ${DB_PASS}", "Password: Kestrel77!<br>"] {
+                let out = secrets(&format!("<td>{first}</td><td>{name}: Heron-4417x</td>")).into_owned();
+                assert!(!out.contains("Heron") && !out.contains("Kestrel77"), "{first} {name}: {out}");
+            }
+        }
+        // A name of a tag that ends as a label does.
+        assert!(!secrets("Password: Kestrel77!;</td><A_B/Secret: Heron-4417x").contains("Heron"));
+        // What is redacted once stays as it is.
+        let once = secrets("<td>Password: Kestrel77!</td><td>Token: Heron-4417x").into_owned();
+        assert_eq!(secrets(&once), once);
+    }
+
+    /// So does what a chain of fields is set to, short or a placeholder in
+    /// quotes: `[redacted].password = …` is a label as well.
+    #[test]
+    fn what_a_chain_of_fields_is_set_to_goes() {
+        for value in ["x", "xy", "<secret>", "$DB_PASS", "{{foo}}", "$(cmd)", "Heron-4417x"] {
+            for field in ["password", "db_password", "passphrase"] {
+                for (label, owner) in [("password = ", "self"), ("self.password = ", "self"), ("password: ", "cfg")] {
+                    let text = format!("{label}{owner}.{field} = \"{value}\"");
+                    assert_eq!(secrets(&text), format!("{label}{VALUE}.{field} = \"{VALUE}\""));
+                }
+            }
+            for text in ["self.password = self.token = ", "password: cfg.secret = ", "token: cfg.secret = ", "self.api_key = self.session = ", "password = self.password = self.token = "] {
+                let out = secrets(&format!("{text}\"{value}\"")).into_owned();
+                assert!(out.ends_with(&format!("= \"{VALUE}\"")), "{text}{value}: {out}");
+            }
+        }
+        // Of more words than one, and with no space before the quote.
+        for value in ["correct horse battery", " lead77", "x y"] {
+            for text in ["password = self.password=", "password=self.token=", "token=self.token=", "token = self.password=", "password = cfg[\"password\"]=", "a.password=b.password=c.password=", "pass: self.db_password="] {
+                let out = secrets(&format!("{text}\"{value}\" # kept")).into_owned();
+                assert!(out.ends_with("\" # kept") && !out.contains(value.rsplit(' ').next().unwrap()), "{text}{value}: {out}");
+            }
+        }
+        // A type's name is no label: what it is set to stays.
+        for text in ["let key: Key = (thread(), server.clone());", "let session: Session = serde_json::from_str(&kept);"] {
+            assert_eq!(secrets(text), text);
+        }
+    }
+
+    /// Labels' words in marks no label has, and a closing tag cut short, are
+    /// a password's own.
+    #[test]
+    fn a_password_of_labels_words_or_a_cut_tag_goes_whole() {
+        for password in ["ok/#&+|no=", "--------OK====", "Kestrel77!</p></abc"] {
+            for label in ["password: ", "user: root - pass: "] {
+                assert_eq!(secrets(&format!("{label}{password} ok")), format!("{label}{VALUE} ok"), "{password}");
+            }
+        }
+        // The next label stays one.
+        for text in ["Password: </b><b>User/Login: root", "password: ________user: root"] {
+            assert!(secrets(text).ends_with(" root"), "{text}: {}", secrets(text));
         }
     }
 
@@ -2196,9 +2289,10 @@ mod tests {
 
     /// The word scanners as they were before they stopped allocating for
     /// every word (each start of a hub scans every curated document), kept
-    /// here to hold the ones above to the very same words.
+    /// here to hold the ones above to the very same words: what version 7
+    /// reads on after is changed in both.
     mod as_it_was {
-        use super::super::{gitlab_body, name_char, prose, random_body, token_char, LONG_NAMES, QUOTED_MOST, SHORT_NAMES, TOKEN, TOKEN_PREFIXES, VALUE};
+        use super::super::{gitlab_body, name_char, prose, random_body, token_char, LONG_NAMES, QUOTED_MOST, REDACTED, SHORT_NAMES, TOKEN, TOKEN_PREFIXES, VALUE};
 
         fn is_token(run: &str) -> bool {
             for (prefix, least) in TOKEN_PREFIXES {
@@ -2323,6 +2417,14 @@ mod tests {
                 while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
                     p += 1;
                 }
+                if p < last {
+                    at = end;
+                    continue;
+                }
+                if text[p..].starts_with(REDACTED) {
+                    at = p + REDACTED.len();
+                    continue;
+                }
                 // A quoted value: to its closing quote on the same line.
                 if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
                     let quote = bytes[p];
@@ -2350,12 +2452,12 @@ mod tests {
                 // Prose only after a short name (`Token: the budget`), never after
                 // a password's or a key's (`password: changeme`).
                 let words = !long && colon && spaced && prose(value);
-                if value.chars().count() >= 3 && !value.starts_with("[redacted") && !words {
+                if value.chars().count() >= 3 && !words {
                     out.push_str(&text[last..value_start]);
                     out.push_str(VALUE);
                     last = value_start + value.len();
                 }
-                at = p.max(end);
+                at = if words && p > end && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
             }
             out.push_str(&text[last..]);
             out
@@ -2402,7 +2504,7 @@ mod tests {
     #[test]
     fn a_password_before_a_closing_tag_goes_whole() {
         for tag in CLOSING_TAGS {
-            for after in [" - set up a VM", "</td></tr>", "<br/>", "<td>web01</td>", "<a href='x'>", "<h2 id='x'>", "<my-row>", "<svg:rect>", "<o:p>", "</w:p>", "<Foo.Bar>", "<Foo.Bar/>", "<my_tag>", "<!-- x -->", "."] {
+            for after in [" - set up a VM", "</td></tr>", "<br/>", "<td>web01</td>", "<a href='x'>", "<h2 id='x'>", "<my-row>", "<svg:rect>", "<o:p>", "</w:p>", "<Foo.Bar>", "<Foo.Bar/>", "<my_tag>", "<my-row id=\"x\">", "<svg:rect x='1'>", "<!-- x -->", "."] {
                 assert_eq!(secrets(&format!("user: root@pam - pass: a00aA!Aa!A0!{tag}{after}")), format!("user: root@pam - pass: {VALUE}{tag}{after}"));
             }
         }
@@ -2428,6 +2530,21 @@ mod tests {
         fn the_scanners_redact_what_they_always_did(text in secretish()) {
             prop_assert_eq!(tokens(&text), as_it_was::tokens(&text));
             prop_assert_eq!(assignments(&text), as_it_was::assignments(&text));
+        }
+
+        /// A secret goes whatever is right before its label: another one, what
+        /// is left of one, or what stands for one, and what joins the two.
+        #[test]
+        fn a_secret_goes_whatever_its_label_follows(
+            first in prop::sample::select(vec!["Password: ", "Token: ", "secret=", "api_key = ", "pass: ", "pwd: ", "password: cfg."]),
+            value in prop_oneof!["[A-Za-z0-9!.]{1,14}", prop::sample::select(vec!["[redacted]", "[redacted token]", "\"[redacted]\"", "${DB_PASS}", "<secret>"]).prop_map(str::to_owned)],
+            between in prop::sample::select(vec!["</td><td>", "</p></td><td><b>", "</b><my-row>", "<br>", "|", "/", ";", ",", ")(", "->", ".", "•"]),
+            label in prop::sample::select(vec!["Password: ", "Token: ", "token = ", "Secret=", "Session: ", "cookie=", "ApiKey: ", "db_password = "]),
+            quote in prop::sample::select(vec!["", "\"", "'"]),
+        ) {
+            let text = format!("<td>{first}{value}{between}{label}{quote}Heron-4417x{quote}");
+            let out = secrets(&text);
+            prop_assert!(!out.contains("Heron-4417x"), "{} -> {}", text, out);
         }
 
         /// A password on its own line goes, whatever is written around it.

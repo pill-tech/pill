@@ -841,7 +841,7 @@ impl<'a> Scan<'a> {
         let cut = to == self.within(from, TOKEN_MOST) && to < self.text.len();
         let mut token = &self.text[from..to];
         // An HTML tag after it.
-        if let Some(tag) = token.match_indices('<').map(|(n, _)| n).find(|&n| closes_tag(&token[n..])) {
+        if let Some(tag) = token.match_indices('<').map(|(n, _)| n).find(|&n| closes_tag(&token[n..], &self.text[to..])) {
             token = &token[..tag];
         }
         if let Some(open) = token.rfind("[redacted").filter(|&open| open > 0 && !token[open..].contains(']')) {
@@ -850,8 +850,30 @@ impl<'a> Scan<'a> {
             let to = from + open + mark.find(']').map_or(token.len() - open, |n| n + 1);
             return Some(Value { from, to, quoted: false, cut });
         }
+        // `self.password="correct horse"`: all that the field is set to.
+        if let Some(close) = self.field_set(from, from + token.len()) {
+            return Some(Value { from, to: close, quoted: false, cut: false });
+        }
         let token = trimmed(token);
         (!token.is_empty()).then_some(Value { from, to: from + token.len(), quoted: false, cut })
+    }
+
+    /// Where the quote closes that a secret's field (`self.password="`), the
+    /// word from `from` to `to`, is set to, where it goes on past that word.
+    fn field_set(&self, from: usize, to: usize) -> Option<usize> {
+        let quoted = |at: usize| self.text[at..].chars().next().filter(|c| matches!(c, '"' | '\'' | '`'));
+        let open = self.text[from..to].match_indices('=').map(|(n, _)| from + n + 1).find(|&at| quoted(at).is_some())?;
+        let quote = quoted(open)?;
+        let field = &self.lower[from..open - 1];
+        // Set in a chain as well (`a.password=b.password="…"`).
+        if !field.chars().all(|c| super::name_char(c) || matches!(c, '.' | '[' | ']' | '"' | '\'' | '=')) {
+            return None;
+        }
+        let name = field.trim_end_matches(['"', '\'', ']']);
+        super::names_secret(&name[name.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + 1)..])?;
+        let line = &self.text[open + 1..self.within(open + 1, QUOTED_MOST)];
+        let close = open + 1 + line[..line.find('\n').unwrap_or(line.len())].find(quote)?;
+        (close >= to).then_some(close)
     }
 
     /// The value of a password's label from `at` to `end`: always where a
@@ -950,10 +972,13 @@ impl<'a> Scan<'a> {
         let around = self.text[from..end].chars().all(|c| !c.is_ascii_punctuation() || "*_~`[(<>/&+|-#\"'".contains(c));
         // A `_` or `-` is the word's, or a blank's to fill in (`________user:`).
         let marks = self.text[from..value.to].chars().filter(|&c| c.is_ascii_punctuation() && !super::name_char(c)).count();
-        // One kind of mark joins it to what is before (`/user:`, `||user:`).
-        let before = self.text[from..end].split(|c: char| c.is_ascii_alphanumeric()).next().unwrap_or_default();
-        let joins = ['/', '&', '+', '|', '#'].into_iter().filter(|&c| before.contains(c)).count();
-        if !around || marks > AROUND_MOST || joins > 1 {
+        // One kind of mark joins it to what is before (`/user:`, `||user:`),
+        // and each of its words to the next (`ok/#&+|no=` is a password).
+        let joins = |between: &str| ['/', '&', '+', '|', '#'].into_iter().filter(|&c| between.contains(c)).count();
+        let joined = self.text[from..end].split(|c: char| c.is_ascii_alphanumeric()).all(|between| joins(between) <= 1);
+        // Nor does a label have a row of `=` after it (`--------OK====`).
+        let barred = self.text[end..value.to].contains("===");
+        if !around || marks > AROUND_MOST || !joined || barred {
             return false;
         }
         let bracket = self.text[value.from..end].rfind(['[', '(']).and_then(|n| self.bracket(value.from + n + 1));
@@ -1469,21 +1494,35 @@ pub(super) fn closes_label(value: &str) -> bool {
 
 /// Whether `text`, the end of a word, starts with an HTML tag that closes
 /// what is before it, and another tag follows, marks alone or nothing.
-fn closes_tag(text: &str) -> bool {
-    END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| starts_tag(rest) || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
+/// `after` is the text after that word.
+fn closes_tag(text: &str, after: &str) -> bool {
+    END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| starts_tag(rest, after) || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
 }
 
 /// Whether `text` starts with a tag of any name, XML's too, or a comment:
-/// `<td>`, `</tr>`, `<br/>`, `<o:p>`, `<Foo.Bar>`, `<!--`, and `<a` or `<h2`
-/// where the word ends before its attributes. Never with a `<` and letters
-/// alone (`<a!a0`, `<x7`): those may be a password's.
-fn starts_tag(text: &str) -> bool {
+/// `<td>`, `</tr>`, `<br/>`, `<o:p>`, `<Foo.Bar>`, `<!--`; or with an opening
+/// one where the word ends before its attributes: `<a` and `<h2`, and any
+/// other (`<my-row`, `<svg:rect`) only where one is surely what `after`, the
+/// text after the word, starts with. Never with a `<` and letters alone
+/// (`<a!a0`, `<x7`), nor a closing one cut short (`</abc`): those may be a
+/// password's.
+fn starts_tag(text: &str, after: &str) -> bool {
     let Some(inside) = text.strip_prefix('<') else { return false };
+    let opening = !inside.starts_with('/');
     let inside = inside.strip_prefix('/').unwrap_or(inside);
     let name = &inside[..inside.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':' | '_' | '.')).unwrap_or(inside.len())];
     let rest = &inside[name.len()..];
     let plain = name.bytes().all(|b| b.is_ascii_alphabetic()) || matches!(name.as_bytes(), [b'h' | b'H', b'1'..=b'6']);
-    text.starts_with("<!--") || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && (rest.starts_with('>') || rest.starts_with("/>") || (rest.is_empty() && plain)))
+    let ends = rest.starts_with('>') || (opening && (rest.starts_with("/>") || (rest.is_empty() && (plain || attribute(after)))));
+    text.starts_with("<!--") || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && ends)
+}
+
+/// Whether `text` starts with a tag's attribute, white space before it:
+/// ` id="x"`.
+fn attribute(text: &str) -> bool {
+    let inside = text.trim_start_matches(blank);
+    let name = inside.bytes().take(PAREN_MOST).take_while(|&b| super::name_char(b as char) || matches!(b, b':' | b'.' | b'@')).count();
+    name > 0 && inside.len() < text.len() && (inside[name..].starts_with("=\"") || inside[name..].starts_with("='"))
 }
 
 /// A run without the closing HTML tags at its end, and the marks after them
