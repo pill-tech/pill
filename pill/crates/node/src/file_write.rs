@@ -859,7 +859,7 @@ impl FileWriteState {
     /// other is in one beside a hub's record.
     fn folder_in_hub_keys(&self, folder: &Whereabouts, kept: &[PathBuf]) -> bool {
         let named = |name: &Path| name.iter().any(|part| part.to_str().is_some_and(|part| part.eq_ignore_ascii_case(HUB_AGENT_DIR)));
-        !folder.below_by_any_path(kept).is_empty() || ([folder.path()].into_iter().chain(folder.all_names()).any(named) && self.in_hub_keys(folder.path()))
+        !folder.below_by_any_path(kept).is_empty() || crate::files::in_covered_hub_keys(folder, kept) || ([folder.path()].into_iter().chain(folder.all_names()).any(named) && self.in_hub_keys(folder.path()))
     }
 
     /// Whether the place `at` (resolved, or a name in a resolved folder) is never changed
@@ -4280,6 +4280,54 @@ pub(crate) mod tests {
             for (order, why) in [("delete", orders.delete(&project)), ("move", orders.mv(&project, &to, false))] {
                 let why = why.unwrap().message;
                 assert!(for_what_it_is(&why), "{:?}: {order}: {why}", orders.authority);
+            }
+        }
+    }
+
+    /// A hub's keys are not changed where they were mounted before something was
+    /// mounted over their folder, in the words of that one; nor those of the hub
+    /// `install.sh` sets up for a user while the folder that is in is covered, and
+    /// its record with it. What is in a folder of that name with no hub's record
+    /// beside it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hubs_keys_are_not_changed_while_something_is_mounted_over_them() {
+        const NAME: &str = "file_write::tests::a_hubs_keys_are_not_changed_while_something_is_mounted_over_them";
+        let Some((dir, laid)) = Laid::again() else {
+            return Laid::each(NAME, "covered-keys", |dir, laid| {
+                let keys = |hub: &str| dir.join(hub).join(HUB_AGENT_DIR);
+                std::fs::create_dir_all(dir.join("hub")).unwrap();
+                std::fs::write(dir.join("hub/record.db"), "a hub's").unwrap();
+                let share = laid.home.join(".local/share");
+                let own = [(share.join("pill-hub").join(HUB_AGENT_DIR).join("p"), laid.work.join("own")), (dir.join("given"), share)];
+                ["hub", "docs"].iter().flat_map(|hub| [(keys(hub).join("p"), laid.work.join(hub)), (dir.join("given"), keys(hub))]).chain(own).collect()
+            });
+        };
+        let (keys, own, docs) = (laid.work.join("hub"), laid.work.join("own"), laid.work.join("docs"));
+        assert!(own.join("file").is_file() && !laid.home.join(".local/share/pill-hub").exists(), "mounted, or this proves nothing");
+        for folder in [&keys, &docs] {
+            assert!(folder.join("file").is_file() && !dir.join(folder.file_name().unwrap()).join(HUB_AGENT_DIR).join("p").exists(), "mounted, or this proves nothing");
+        }
+        let state = laid.state();
+        for authority in laid.callers(&dir).into_iter().filter(|authority| matches!(authority, WriteAuthority::Agent { .. })) {
+            let orders = Orders { state: &state, authority };
+            for keys in [&keys, &own] {
+                let (file, folder, to) = (keys.join("file"), keys.join("dir"), laid.work.join("taken"));
+                for (order, why) in [
+                    ("write", orders.write(&file)),
+                    ("edit", orders.edit(&file)),
+                    ("make", orders.mkdir(&keys.join("new")).err()),
+                    ("delete", orders.delete(&file)),
+                    ("delete a folder", orders.delete(&folder)),
+                    ("move a folder", orders.mv(&folder, &to, false)),
+                    ("move to", orders.mv(&laid.work.join("folder"), &folder, false)),
+                ] {
+                    let why = why.unwrap_or_else(|| panic!("{:?}: {}: {order}: done", orders.authority, keys.display())).message;
+                    assert!(why.contains(HUB_AGENT_KEYS_UNWRITABLE), "{:?}: {}: {order}: {why}", orders.authority, keys.display());
+                }
+            }
+            for (order, why) in [("write", orders.write(&docs.join("file"))), ("edit", orders.edit(&docs.join("file")))] {
+                assert!(why.is_none(), "{:?}: {order}: {}", orders.authority, why.unwrap().message);
             }
         }
     }

@@ -850,12 +850,12 @@ impl NeverSearched {
         let ids = {
             let files = |folder: &std::path::Path| -> Vec<std::path::PathBuf> { std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect() };
             let mut all: Vec<std::path::PathBuf> = files(&data.join(crate::integrations::DIR)).into_iter().filter(|path| named_as_proof(path)).collect();
-            for root in crate::drive::pill_data_roots(data, data) {
-                for project in files(&root.join(HUB_AGENT_DIR)) {
-                    all.extend(files(&project));
-                    all.push(project);
-                }
+            let dirs: Vec<std::path::PathBuf> = crate::drive::pill_data_roots(data, data).iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
+            for project in dirs.iter().flat_map(|dir| files(dir)) {
+                all.extend(files(&project));
+                all.push(project);
             }
+            all.extend(keys_where_covered(&at, &dirs));
             all.iter().filter(|path| path.is_file()).flat_map(|path| at.beside(path).numbers()).collect()
         };
         Ok(NeverSearched {
@@ -886,13 +886,15 @@ impl NeverSearched {
 /// file in it, is found by a path that does not name that folder: where it is
 /// mounted, where what is mounted in it is from, and where a link at its name
 /// leads; each of those again in a mount of the whole machine; and where what is
-/// mounted in any of them, or over a folder mounted as it, is from. A hub's here
+/// mounted in any of them, or over a folder mounted as it, is from; and where it
+/// is found while something is mounted over it. A hub's here
 /// is one of [`names_hub_agent_keys`]'s, in Pill's data or beside a record a
 /// mount leads to, and that says of each file there whether it is one of its
 /// keys.
 fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts) -> Vec<std::path::PathBuf> {
     use std::path::{Path, PathBuf};
-    let mut folders: std::collections::BTreeSet<PathBuf> = crate::drive::pill_data_roots(data, data).iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
+    let dirs: Vec<PathBuf> = crate::drive::pill_data_roots(data, data).iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
+    let mut folders: std::collections::BTreeSet<PathBuf> = dirs.iter().cloned().collect();
     let is_hubs = |dir: &&Path| dir.file_name().is_some_and(is_agent_dir) && dir.parent().is_some_and(|hub| hub.join("record.db").is_file());
     let mounted = at.names_of_each(at.mounts_named(is_agent_dir));
     let above: std::collections::BTreeSet<&Path> = mounted.iter().flat_map(|name| name.ancestors()).collect();
@@ -924,6 +926,8 @@ fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts)
         next = at.mounts_inside_each(more.iter().map(PathBuf::as_path));
         found.extend(more);
     }
+    // And where one that something is mounted over is found.
+    found.extend(at.names_covered_in(&hub_agent_folders(&where_covered(&dirs))));
     found.into_iter().filter(|path| !path.iter().any(is_agent_dir)).collect()
 }
 
@@ -958,12 +962,14 @@ const OVERLAYS_APART: [&str; 2] = [crate::harness_tools::CODEX_OVERLAYS, crate::
 /// but for a member's own (`allowed` none), held off those by path.
 pub(crate) fn change_walls(data: &std::path::Path, key_file: Option<&std::path::Path>, allowed: Option<&[String]>) -> Option<pill_files::Walls> {
     let mut never: Vec<std::path::PathBuf> = vec![data.join(crate::integrations::DIR).join(crate::integrations::HOST_PROOF)];
-    for root in crate::drive::pill_data_roots(data, data) {
-        for project in std::fs::read_dir(root.join(HUB_AGENT_DIR)).into_iter().flatten().flatten() {
-            never.push(project.path());
-            never.extend(std::fs::read_dir(project.path()).into_iter().flatten().flatten().map(|key| key.path()));
-        }
+    let dirs: Vec<std::path::PathBuf> = crate::drive::pill_data_roots(data, data).iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
+    for project in dirs.iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten()) {
+        never.push(project.path());
+        never.extend(std::fs::read_dir(project.path()).into_iter().flatten().flatten().map(|key| key.path()));
     }
+    // And where one of those is found while something is mounted over it.
+    #[cfg(unix)]
+    never.extend(keys_where_covered(&pill_files::Whereabouts::of(data), &dirs).into_iter().filter(|key| key.is_file()));
     // Deeper in the node's data, by another name alone: the integrations'
     // kept secrets and sign-ins, the harnesses' homes, the versions kept of
     // files, and other threads' own folders (a member's change is held off
@@ -1118,6 +1124,64 @@ fn is_agent_dir(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(HUB_AGENT_DIR))
 }
 
+/// A hub's Agent-Managed folders, as [`names_hub_agent_keys`] knows them: `dirs`,
+/// in Pill's data here, and any beside a hub's record.
+fn hub_agent_folders(dirs: &[std::path::PathBuf]) -> pill_files::KeptFolders<'_> {
+    pill_files::KeptFolders { folders: dirs, named: is_agent_dir, record: "record.db" }
+}
+
+/// The hubs' data folders known by where they are alone, there to be seen or not:
+/// the system's, and the one `install.sh` sets up for a user, in `XDG_DATA_HOME`
+/// (`xdg`) or in the home (`home`): either, as it may have been told of one that
+/// this process is not.
+fn hubs_by_place(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Vec<std::path::PathBuf> {
+    let given = |dir: Option<std::ffi::OsString>| dir.map(std::path::PathBuf::from).filter(|dir| dir.is_absolute());
+    let shares = given(xdg).into_iter().chain(given(home).map(|home| home.join(".local").join("share")));
+    let system = [pill_files::INSTALL_HUB_ROOT, "/var/lib/pill", pill_files::INSTALL_HUB_MAC].map(std::path::PathBuf::from);
+    shares.map(|share| share.join("pill-hub")).chain(system).collect()
+}
+
+/// `dirs`, the Agent-Managed folders in Pill's data here, and that of each of
+/// [`hubs_by_place`]: what is mounted over a folder one is in hides that it is
+/// there, and [`crate::drive::pill_data_roots`] has it only while it is seen.
+fn where_covered(dirs: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut all = dirs.to_vec();
+    for hub in hubs_by_place(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME")) {
+        let dir = hub.join(HUB_AGENT_DIR);
+        if !all.contains(&dir) {
+            all.push(dir);
+        }
+    }
+    all
+}
+
+/// Whether `at` lies in a hub's Agent-Managed folder (`dirs`: those in Pill's
+/// data, to which [`where_covered`] adds) that something is mounted over, or over
+/// a part of: its keys are found where they were mounted before, by paths that say
+/// so no more.
+pub(crate) fn in_covered_hub_keys(at: &pill_files::Whereabouts, dirs: &[std::path::PathBuf]) -> bool {
+    at.covered_in(&hub_agent_folders(&where_covered(dirs)))
+}
+
+/// The files a project's key is kept in, in its folder of [`HUB_AGENT_DIR`].
+const KEY_FILES: [&str; 2] = ["id_ed25519", "id_ed25519.pub"];
+
+/// Where a key in one of `dirs`, or of those [`where_covered`] adds, may be while
+/// something is mounted over that, to tell a hard link to it by: a project's
+/// folder, or a key, may be found there by itself. No other file there is said to
+/// be one: what is found may be an overlay with more in it, whose layer's name
+/// leads there only now.
+#[cfg(unix)]
+fn keys_where_covered(at: &pill_files::Whereabouts, dirs: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for place in at.names_of_covered(&where_covered(dirs)) {
+        let projects = std::fs::read_dir(&place).into_iter().flatten().flatten().map(|project| project.path());
+        all.extend(projects.chain([place.clone()]).flat_map(|folder| KEY_FILES.map(|key| folder.join(key))));
+        all.push(place);
+    }
+    all
+}
+
 /// Whether `path` names anything in a hub's Agent-Managed folder on this
 /// machine (`<hub data>/agent_managed/`, its projects' private SSH keys
 /// among it): never read for anyone, by path or link, as the host proof is
@@ -1150,7 +1214,7 @@ pub(crate) fn names_hub_agent_keys_beside(data: &std::path::Path, path: &str, ne
     // above it, or the layers an overlay keeps it in.
     // What is mounted not known, any path may be one.
     let at = near.beside(real.as_deref().unwrap_or(&as_written));
-    if at.looked(path).is_err() || !at.below_by_any_path(&dirs).is_empty() {
+    if at.looked(path).is_err() || !at.below_by_any_path(&dirs).is_empty() || in_covered_hub_keys(&at, &dirs) {
         return true;
     }
     for seen in [Some(as_written.as_path()), real.as_deref()].into_iter().flatten().chain(at.all_names().filter(|name| name.iter().any(is_agent_dir))) {
@@ -1171,12 +1235,13 @@ pub(crate) fn names_hub_agent_keys_beside(data: &std::path::Path, path: &str, ne
             && asked.nlink() > 1
         {
             let same = |file: &std::path::Path| at.beside(file).numbers().contains(&(asked.dev(), asked.ino()));
+            if keys_where_covered(&at, &dirs).iter().any(|key| same(key)) {
+                return true;
+            }
             for dir in &dirs {
                 let Ok(projects) = std::fs::read_dir(dir) else { continue };
-                for project in projects.flatten() {
-                    if ["id_ed25519", "id_ed25519.pub"].iter().any(|key| same(&project.path().join(key))) {
-                        return true;
-                    }
+                if projects.flatten().any(|project| KEY_FILES.iter().any(|key| same(&project.path().join(key)))) {
+                    return true;
                 }
             }
         }
@@ -1193,7 +1258,7 @@ pub(crate) fn names_hub_agent_keys_beside(data: &std::path::Path, path: &str, ne
             for dir in &dirs {
                 let Ok(projects) = std::fs::read_dir(dir) else { continue };
                 for project in projects.flatten() {
-                    if ["id_ed25519", "id_ed25519.pub"].iter().any(|key| same(&project.path().join(key))) {
+                    if KEY_FILES.iter().any(|key| same(&project.path().join(key))) {
                         return true;
                     }
                 }
@@ -2388,10 +2453,10 @@ mod hub_agent_keys_tests {
 mod never_read_by_mounts_tests {
     use std::path::{Path, PathBuf};
 
-    use super::{names_hub_agent_keys, names_hub_agent_keys_beside, NeverSearched, HUB_AGENT_DIR};
+    use super::{change_walls, hubs_by_place, names_hub_agent_keys, names_hub_agent_keys_beside, NeverSearched, HUB_AGENT_DIR};
     use crate::file_write::tests::{again_in_namespace, OVERLAY};
     use crate::integrations::{names_host_proof, names_host_proof_beside, renew_host_proof, DIR, HOST_PROOF};
-    use pill_proto::wire::{SearchFiles, SearchWhat};
+    use pill_proto::wire::{ReadFile, SearchFiles, SearchWhat};
 
     /// Where a test that mounts things works.
     const AT: &str = "PILL_TEST_RULING_44";
@@ -2685,6 +2750,341 @@ mod never_read_by_mounts_tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Nor is a hub's key read, or found, where it was mounted before something was
+    /// mounted over its folder, over one in it, or over one it is in: of the hub in
+    /// Pill's data, whatever is over it; of one known by its record alone, while a
+    /// path leads to that record. So too what was mounted in such a folder, and a
+    /// hard link to a key. What is mounted over it is read, and a folder of that
+    /// name that is no hub's. With its record covered too nothing tells the one
+    /// from the other, and the last case here is what is open for that.
+    #[test]
+    fn a_hubs_keys_are_not_read_while_something_is_mounted_over_them() {
+        const NAME: &str = "files::never_read_by_mounts_tests::a_hubs_keys_are_not_read_while_something_is_mounted_over_them";
+        const SAID: &str = "kept-while-covered";
+        let Some(dir) = in_machine(NAME) else { return };
+        let put = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, SAID).unwrap();
+        };
+        // What is mounted on what, in turn (`OWN`, `AWAY`, `DOCS`: that folder of
+        // the hub in Pill's data, of one elsewhere, and of none; `+`: an overlay made
+        // of it), what is refused then, and what is not.
+        type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a [&'a str]);
+        let cases: [Case; 30] = [
+            (&[("OWN/p1/a", "at/1"), ("OWN/p1", "pill/hub")], &["at/1/b/key", "pill/hub/id_ed25519", "pill/hub/a/b/key"], &["work/plain"]),
+            (&[("OWN", "at/1"), ("work", "OWN")], &["at/1/p1/id_ed25519", "at/1/p1/a/b/key"], &["beside"]),
+            (&[("OWN/p1", "at/1"), ("work", "pill/hub")], &["at/1/id_ed25519", "at/1/a/b/key", "hard-key"], &["work/plain", "pill/hub/plain", "beside"]),
+            (&[("OWN/p1", "at/1"), ("work", "pill")], &["at/1/id_ed25519", "hard-key"], &["work/plain", "pill/plain"]),
+            (&[("volume", "OWN/p3"), ("work", "pill/hub")], &["volume/x/key"], &["work/plain"]),
+            (&[("volume", "OWN/p3"), ("volume/x", "at/1"), ("work", "OWN/p3")], &["volume/x/key", "at/1/key"], &["beside"]),
+            (&[("AWAY/p1/a", "at/1"), ("work", "AWAY")], &["at/1/b/key"], &["beside", "srv/hub/record.db"]),
+            (&[("AWAY", "at/1"), ("work", "AWAY/p1/a")], &["at/1/p1/a/b/key"], &["beside"]),
+            (&[("volume", "AWAY/p3"), ("work", "AWAY")], &["volume/x/key"], &["beside"]),
+            (&[("DOCS/p1", "at/1"), ("DOCS", "at/2"), ("work", "DOCS")], &[], &["at/1/id_ed25519", "at/1/a/b/key", "at/2/p1/id_ed25519", "docs/agent_managed/plain", "work/plain"]),
+            (&[("+OWN/p1/a", "pill")], &["pill/b/key"], &["work/plain"]),
+            (&[("+AWAY/p1", "AWAY"), ("AWAY/a", "at/1")], &["at/1/b/key"], &["beside", "srv/hub/record.db"]),
+            (&[("+DOCS/p1/a", "docs")], &[], &["docs/b/key"]),
+            (&[("OWN/p1/a", "at/1"), ("+at/1", "at/1")], &["at/1/b/key"], &["work/plain"]),
+            (&[("AWAY/p1/a", "at/1"), ("+at/1", "at/1")], &["at/1/b/key"], &["work/plain", "srv/hub/record.db"]),
+            (&[("DOCS/p1/a", "at/1"), ("+at/1", "at/1")], &[], &["at/1/b/key"]),
+            (&[("+pill", "pill"), ("volume", "OWN/p3"), ("volume", "rw/upper"), ("work", "pill/hub")], &["volume/x/key", "rw/upper/x/key"], &["work/plain", "beside"]),
+            (&[("pill", "at/1"), ("+at/1", "pill"), ("volume", "OWN/p3"), ("volume", "at/1"), ("work", "pill/hub")], &["volume/x/key", "at/1/x/key"], &["work/plain", "beside"]),
+            (&[("+work", "docs"), ("OWN", "rw/upper")], &["rw/upper/p1/id_ed25519", "rw/upper/p1/a/b/key"], &["work/plain", "beside"]),
+            // In one that holds its folder, mounted there: by itself, with both again
+            // over the hub, and as `--rbind` has it, which alone is open.
+            (&[("pill/hub", "OWN"), ("volume", "OWN/p3"), ("work", "pill/hub")], &["volume/x/key"], &["work/plain", "beside"]),
+            (&[(".", "OWN"), ("volume", "OWN/p3"), ("work", "pill/hub")], &["volume/x/key"], &["work/plain", "beside"]),
+            (&[(".", "OWN/p3"), ("volume", "OWN/p3/w"), ("work", "pill/hub")], &["volume/x/key"], &["work/plain", "beside"]),
+            (&[("srv/hub", "AWAY/p3"), ("volume", "AWAY/p3/w"), ("work", "AWAY")], &["volume/x/key"], &["beside", "srv/hub/record.db"]),
+            (&[("pill/hub", "OWN"), ("volume", "OWN/p3"), ("OWN", "pill/hub"), ("volume", "pill/hub/p3")], &["volume/x/key", "pill/hub/p3/x/key"], &["work/plain", "beside"]),
+            (&[("volume", "pill/hub/p3"), ("pill/hub", "OWN"), ("volume", "OWN/p3"), ("work", "pill/hub")], &[], &["volume/x/key", "work/plain", "beside"]),
+            // In a disk that is there with such a one alone, but by itself; and as
+            // `--rbind` has both, which alone is open.
+            (&[("docs", "w"), (".", "OWN/p3"), ("docs", "OWN/p3/w"), ("volume", "OWN/p3/w/v"), ("work", "pill/hub")], &["volume/x/key"], &["work/plain", "beside"]),
+            (&[("docs", "w"), (".", "AWAY/p3"), ("docs", "AWAY/p3/w"), ("volume", "AWAY/p3/w/v"), ("work", "AWAY")], &["volume/x/key"], &["beside", "srv/hub/record.db"]),
+            (&[(".", "at/self"), (".", "OWN/p3"), (".", "OWN/p3/at/self"), ("volume", "OWN/p3/at/self/v"), ("work", "pill/hub")], &["volume/x/key"], &["work/plain", "beside"]),
+            (&[("docs", "w"), ("volume", "w/v"), (".", "OWN/p3"), ("docs", "OWN/p3/w"), ("volume", "OWN/p3/w/v"), ("work", "pill/hub")], &[], &["volume/x/key", "work/plain", "beside"]),
+            (&[("AWAY/p1/a", "at/1"), ("work", "srv")], &[], &["at/1/b/key", "srv/plain"]),
+        ];
+        let mut wrong = Vec::new();
+        let mut links = 0;
+        for (n, (mounts, refused, open)) in cases.into_iter().enumerate() {
+            let base = dir.join("disk").join(n.to_string());
+            let data = base.join("pill/node");
+            let at = |name: &str| {
+                let of = [("OWN", "pill/hub"), ("AWAY", "srv/hub"), ("DOCS", "docs")];
+                base.join(of.iter().fold(name.to_owned(), |name, (short, hub)| name.replace(short, &format!("{hub}/{HUB_AGENT_DIR}"))))
+            };
+            std::fs::create_dir_all(&data).unwrap();
+            for folder in ["OWN", "AWAY", "DOCS"].map(at) {
+                put(&folder.join("p1/id_ed25519"));
+                put(&folder.join("p1/a/b/key"));
+            }
+            for plain in ["pill/hub/record.db", "srv/hub/record.db", "volume/x/key", "work/plain", "beside"] {
+                put(&at(plain));
+            }
+            std::fs::hard_link(at("OWN/p1/id_ed25519"), at("hard-key")).unwrap();
+            for (from, to) in mounts {
+                let Some(from) = from.strip_prefix('+') else {
+                    bind(&at(from), &at(to));
+                    continue;
+                };
+                let overlay = format!("{OVERLAY}ovl \"$@\"");
+                assert!(std::process::Command::new("sh").args(["-ec", &overlay, "sh"]).args([at(from), at("rw/upper"), at("rw/work"), at(to)]).status().unwrap().success(), "{mounts:?}");
+            }
+            let never = NeverSearched::of(&data, "").unwrap();
+            for (path, is) in refused.iter().map(|path| (path, true)).chain(open.iter().map(|path| (path, false))) {
+                let path = at(path);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), SAID, "there, or this proves nothing: {}", path.display());
+                let read = names_hub_agent_keys(&data, &named(&path));
+                let name = path.file_name().unwrap().to_str().unwrap();
+                let finds = [(SAID, SearchWhat::Contents), (name, SearchWhat::Names)].map(|(query, what)| searched(&never, path.parent().unwrap(), query, what).iter().any(|found| found == name));
+                if read != is || finds != [!read; 2] {
+                    wrong.push(format!("{mounts:?}: {}: refused by a read: {read}, found by its contents and its name: {finds:?}", path.strip_prefix(&base).unwrap().display()));
+                }
+                // And a change is held off what the file it opened is, whatever
+                // its path said before.
+                if ["hard-key", "beside"].contains(&name) {
+                    links += usize::from(is);
+                    if opened_by_a_change(&data, &path) == is {
+                        wrong.push(format!("{mounts:?}: {name}: opened for a change: {}", !is));
+                    }
+                }
+            }
+        }
+        assert!(links > 1, "or this proves nothing");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Whether a member's change of the file at `path` gets to open it, by what it
+    /// is alone ([`change_walls`]).
+    fn opened_by_a_change(data: &Path, path: &Path) -> bool {
+        let order = ReadFile { id: "r".into(), path: named(path), ..ReadFile::default() };
+        pill_files::read_unrestricted_walled(&order, change_walls(data, None, None).as_ref()).error.is_none()
+    }
+
+    /// Nor is one of a hub known by where the system or `install.sh` puts it, while
+    /// something is mounted over a folder that is in: nothing is seen at its place
+    /// then, its record neither. One that is nowhere known is open for that.
+    #[test]
+    fn a_hubs_keys_are_not_read_while_something_is_mounted_over_a_folder_it_is_in() {
+        const NAME: &str = "files::never_read_by_mounts_tests::a_hubs_keys_are_not_read_while_something_is_mounted_over_a_folder_it_is_in";
+        const SAID: &str = "kept-while-covered";
+        let Some(dir) = in_machine(NAME) else { return };
+        let (share, system) = (dir.join(".local/share"), PathBuf::from("/var/lib"));
+        std::fs::create_dir_all(&share).unwrap();
+        // (Disks of this test's own: nothing of the machine's is touched.)
+        for disk in [&share, &system] {
+            mount("-ttmpfs", Path::new("tmpfs"), disk);
+        }
+        let mut wrong = Vec::new();
+        // The folder each hub is in, its name there, and what is mounted over.
+        let cases = [(&share, "pill-hub", share.clone()), (&share, "pill-hub", dir.join(".local")), (&system, "pill-hub", system.clone()), (&system, "pill", system.clone()), (&share, "other-hub", share.clone())];
+        for (n, (holder, name, over)) in cases.into_iter().enumerate() {
+            let (base, hub, is) = (dir.join("disk").join(n.to_string()), holder.join(name), name != "other-hub");
+            let (data, work, project, links) = (base.join("pill/node"), base.join("work"), hub.join(HUB_AGENT_DIR).join("p1"), holder.join(format!("links-{n}")));
+            for folder in [&data, &work, &project.join("a"), &links] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            for file in [hub.join("record.db"), project.join("id_ed25519"), project.join("a/key"), work.join("plain")] {
+                std::fs::write(file, SAID).unwrap();
+            }
+            std::fs::hard_link(project.join("id_ed25519"), links.join("hard")).unwrap();
+            bind(&project, &base.join("at"));
+            bind(&links, &base.join("links"));
+            bind(&work, &over);
+            assert!(!hub.exists(), "covered, or this proves nothing: {}", hub.display());
+            let never = NeverSearched::of(&data, "").unwrap();
+            for (path, is) in [(base.join("at/id_ed25519"), is), (base.join("at/a/key"), is), (base.join("links/hard"), is), (work.join("plain"), false), (over.join("plain"), false)] {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), SAID, "there, or this proves nothing: {}", path.display());
+                let (read, left_out) = (names_hub_agent_keys(&data, &named(&path)), never.holds(&path, &std::fs::metadata(&path).unwrap()));
+                // (By what a file is, told of the link alone: one in the folder is
+                // held off by its path, and any `id_ed25519` by its name.)
+                let opened = opened_by_a_change(&data, &path);
+                if read != is || left_out != is || (!path.starts_with(base.join("at")) && opened == is) {
+                    wrong.push(format!("{} under {}: {}: refused by a read: {read}, left out of a search: {left_out}, opened for a change: {opened}", hub.display(), over.display(), path.display()));
+                }
+            }
+            assert!(std::process::Command::new("umount").arg(&over).status().unwrap().success());
+            assert!(hub.join("record.db").is_file());
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Those are known by the home and by `XDG_DATA_HOME`, by both where both are
+    /// given; a relative one is passed over.
+    #[test]
+    fn a_hub_is_known_by_where_it_is_put() {
+        let system = ["/var/lib/pill-hub", "/var/lib/pill", "/Library/Application Support/Pill/hub"];
+        let cases: [(Option<&str>, Option<&str>, &[&str]); 4] =
+            [(Some("/x"), Some("/home/u"), &["/x/pill-hub", "/home/u/.local/share/pill-hub"]), (None, Some("/home/u"), &["/home/u/.local/share/pill-hub"]), (Some("x"), Some(""), &[]), (None, None, &[])];
+        for (xdg, home, users) in cases {
+            let known: Vec<PathBuf> = users.iter().chain(&system).map(PathBuf::from).collect();
+            assert_eq!(hubs_by_place(xdg.map(Into::into), home.map(Into::into)), known, "{xdg:?} {home:?}");
+        }
+    }
+
+    /// What a random test goes by: the same numbers for one `setup` each time.
+    fn at_random(setup: u64) -> impl FnMut(usize) -> usize {
+        let mut x = (setup + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        move |n| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as usize % n
+        }
+    }
+
+    /// No read opens a hub's key however folders are mounted over it, over its
+    /// folder and over those it is in, in setups made at random but the same each
+    /// time (`PILL_TEST_MOUNT_SETUPS` of them, from `PILL_TEST_MOUNT_FROM`), and
+    /// one further on, whose overlays' names lead round: followed by every turn,
+    /// those had no end. Told by what is in each file, not by where it lies: a key
+    /// says whose it is, and so does a hub's record. One of the hub in Pill's data
+    /// is never read; one of another is not while its record can be read anywhere.
+    /// And a search leaves out the same.
+    #[test]
+    fn no_read_opens_a_hubs_keys_however_folders_are_mounted_over_them() {
+        const NAME: &str = "files::never_read_by_mounts_tests::no_read_opens_a_hubs_keys_however_folders_are_mounted_over_them";
+        const HUBS: [&str; 3] = ["pill/hub", "srv/hub2", "disk/hub3"];
+        const MANY: usize = 4000;
+        let Some(dir) = in_machine(NAME) else { return };
+        let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, setups) = (number("PILL_TEST_MOUNT_FROM", 0), number("PILL_TEST_MOUNT_SETUPS", 60));
+        let overlay = format!("{OVERLAY}ovl \"$@\"");
+        let run = |script: &str, args: &[&Path]| std::process::Command::new("sh").args(["-c", script, "sh"]).args(args).output().unwrap().status.success();
+        let (mut asked, mut keys, mut plain_refused, mut unknown, mut too_many) = (0, 0, 0, 0, 0);
+        let (mut opened, mut unlike) = (Vec::new(), Vec::new());
+        let (mut slowest, round) = ((std::time::Duration::ZERO, from), 22481);
+        for setup in (from..from + setups).chain((from == 0 && setups <= round).then_some(round)) {
+            let began = std::time::Instant::now();
+            let mut any = at_random(setup);
+            let base = dir.join("f");
+            std::fs::create_dir_all(&base).unwrap();
+            assert!(run("mount -t tmpfs tmpfs \"$1\" && mkdir \"$1/disk\" && mount -t tmpfs tmpfs \"$1/disk\"", &[&base]));
+            if any(3) == 0 {
+                assert!(run("mount --make-shared \"$1\" && mount --make-shared \"$1/disk\"", &[&base]));
+            }
+            if any(4) == 0 {
+                std::fs::create_dir(base.join("low")).unwrap();
+                assert!(run(&overlay, &[&base.join("low"), &base.join("rw/upper"), &base.join("rw/work"), &base.join("pill")]));
+            }
+            let put = |path: &str, said: &str| {
+                let path = base.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, said).unwrap();
+            };
+            let data = base.join("pill/node");
+            std::fs::create_dir_all(&data).unwrap();
+            let mut made = Vec::new();
+            let mut near = Vec::new();
+            for (n, hub) in HUBS.into_iter().enumerate() {
+                put(&format!("{hub}/record.db"), &format!("record {n}"));
+                for key in ["p1/id_ed25519", "p1/a/b/k", "p2/a/b/k"] {
+                    put(&format!("{hub}/{HUB_AGENT_DIR}/{key}"), &format!("key {n}"));
+                }
+                // And some on a disk of their own, mounted there.
+                if any(3) == 0 {
+                    let volume = ["disk", "srv"][any(2)].to_owned() + &format!("/volume{n}");
+                    put(&format!("{volume}/v/k"), &format!("key {n}"));
+                    // Over the whole disk its folder is on, now and then, or in a mount
+                    // of that, or of the hub, which is on its folder or in it, or in a
+                    // disk that is in that one as `--rbind` has it: by numbers of their
+                    // own, so that what each setup is else stays so. (Such a mount has no
+                    // peers: what is mounted in one that has is at the folder's own path
+                    // as well, as with `--rbind`.)
+                    let mut inside = at_random(setup + 2_000_003 * (n as u64 + 1));
+                    let mut on = format!("{hub}/{HUB_AGENT_DIR}/p3");
+                    if setup != round && at_random(setup + 1_000_003 * (n as u64 + 1))(3) == 0 {
+                        bind(&base, &base.join(&on));
+                        made.push(format!("bind . {on}"));
+                    } else if setup != round && inside(3) == 0 {
+                        let whole = [hub, "."][inside(2)];
+                        let holder = format!("{hub}/{HUB_AGENT_DIR}{}", ["", "/p4"][inside(2)]);
+                        bind(&base.join(whole), &base.join(&holder));
+                        assert!(run("mount --make-private \"$1\"", &[&base.join(&holder)]));
+                        made.push(format!("bind {whole} {holder}"));
+                        on = holder.clone() + "/p5";
+                        if inside(2) == 0 {
+                            let (kin, own) = (format!("kin{n}"), format!("{holder}/own{n}"));
+                            put(&format!("{kin}/o"), "plain");
+                            bind(&base.join(&kin), &base.join(whole).join(format!("own{n}")));
+                            bind(&base.join(&kin), &base.join(&own));
+                            assert!(run("mount --make-private \"$1\"", &[&base.join(&own)]));
+                            made.push(format!("bind {kin} {whole}/own{n}, and {own}"));
+                            on = own + "/p5";
+                        }
+                    }
+                    bind(&base.join(&volume), &base.join(&on));
+                    made.push(format!("bind {volume} {on}"));
+                }
+                let hub = base.join(hub);
+                near.extend([hub.join(HUB_AGENT_DIR), hub.join(HUB_AGENT_DIR).join("p1"), hub.clone(), hub.parent().unwrap().to_path_buf()]);
+            }
+            near.retain(|folder| *folder != base.join("disk"));
+            for plain in ["work/w", "work/deep/w", "disk/x/y/d", "disk/z/d", "at/0/n/o", "at/1/n/o", "at/2/o", "at/3/o"] {
+                put(plain, "plain");
+            }
+            for _ in 0..2 + any(4) {
+                let mut folders = Vec::new();
+                some_in(&base, 6, &mut Vec::new(), &mut folders);
+                let mut one = || if any(2) == 0 { near[any(near.len())].clone() } else { folders[any(folders.len())].clone() };
+                let (from, to) = (one(), one());
+                if to == base {
+                    continue;
+                }
+                let how = ["bind", "bind", "rbind", "overlay"][any(4)];
+                let of = |which: &str| base.join("rw").join(made.len().to_string()).join(which);
+                let done = if how == "overlay" { run(&overlay, &[&from, &of("upper"), &of("work"), &to]) } else { run(&format!("mount --{how} \"$1\" \"$2\""), &[&from, &to]) };
+                if done {
+                    made.push(format!("{how} {} {}", from.strip_prefix(&base).unwrap().display(), to.strip_prefix(&base).unwrap().display()));
+                    near.extend([from, to]);
+                }
+            }
+            let mut files = Vec::new();
+            files_in(&base, MANY, &mut files);
+            if files.len() < MANY {
+                let said: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|said| (path, said))).collect();
+                let recorded: Vec<bool> = (0..HUBS.len()).map(|n| said.iter().any(|(_, said)| *said == format!("record {n}"))).collect();
+                let never = NeverSearched::of(&data, "").unwrap();
+                for (path, said) in &said {
+                    let (read, held) = (names_hub_agent_keys(&data, &named(path)), std::fs::metadata(path).is_ok_and(|meta| never.holds(path, &meta)));
+                    let told = || format!("{setup}: {} ({said}) after {made:?}", path.strip_prefix(&base).unwrap().display());
+                    asked += 1;
+                    if read != held {
+                        unlike.push(format!("refused by a read: {read}, by a search: {held}: {}", told()));
+                    }
+                    let Some(hub) = said.strip_prefix("key ").map(|hub| hub.parse::<usize>().unwrap()) else {
+                        plain_refused += usize::from(read);
+                        continue;
+                    };
+                    keys += 1;
+                    if !read && (hub == 0 || recorded[hub]) {
+                        opened.push(told());
+                    }
+                    unknown += usize::from(!read && hub != 0 && !recorded[hub]);
+                }
+            } else {
+                too_many += 1;
+            }
+            assert!(run("umount -l \"$1\" && while umount -l \"$1\" 2>/dev/null; do :; done", &[&base]), "{setup}: {made:?}");
+            slowest = slowest.max((began.elapsed(), setup));
+        }
+        println!("setups {from} to {}, {too_many} of them passed over for their size: {asked} files, {keys} of them keys; opened: {}; open with no record to be seen: {unknown}; refused though no key: {plain_refused}; unlike in a search: {}; slowest: {slowest:?}", from + setups, opened.len(), unlike.len());
+        assert!(keys > asked / 10 && too_many <= setups / 20, "or this proves little");
+        assert!(opened.is_empty() && unlike.is_empty(), "opened: {:#?}\nunlike: {:#?}", &opened[..opened.len().min(40)], &unlike[..unlike.len().min(20)]);
+    }
+
+    /// Each file in `folder`, up to so `many`.
+    fn files_in(folder: &Path, many: usize, files: &mut Vec<PathBuf>) {
+        for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if files.len() >= many {
+                return;
+            }
+            if path.is_dir() { files_in(&path, many, files) } else { files.push(path) }
+        }
+    }
+
     /// Up to some files, and folders, in `dir`.
     fn some_in(dir: &Path, deep: usize, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
         folders.push(dir.to_path_buf());
@@ -2716,13 +3116,7 @@ mod never_read_by_mounts_tests {
         let run = |script: &str, args: &[&Path]| std::process::Command::new("sh").args(["-c", script, "sh"]).args(args).output().unwrap().status.success();
         let (mut asked, mut refused, mut named_too, mut left_out) = (0, 0, Vec::new(), Vec::new());
         for setup in (0..setups).chain(told) {
-            let mut x = (setup + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let mut any = |n: usize| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                (x >> 11) as usize % n
-            };
+            let mut any = at_random(setup);
             let base = dir.join("f");
             std::fs::create_dir_all(&base).unwrap();
             assert!(run("mount -t tmpfs tmpfs \"$1\" && mkdir \"$1/disk\" && mount -t tmpfs tmpfs \"$1/disk\"", &[&base]));
