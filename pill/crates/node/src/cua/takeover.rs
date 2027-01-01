@@ -595,7 +595,13 @@ async fn drive(runtime: Weak<CuaRuntime>, thread: ThreadId, session: String, wak
                 drop(now);
                 wake.notified().await;
             }
-            Next::Over => return now.end_human_session(&session).await,
+            Next::Over => {
+                now.end_human_session(&session).await;
+                // The agent's own picture, due as the desktop changed hands,
+                // is skipped while that is under way, and an agent that does
+                // nothing has no other.
+                return now.pip_wake.notify_one();
+            }
         }
     }
 }

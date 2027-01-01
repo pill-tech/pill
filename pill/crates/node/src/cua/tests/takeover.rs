@@ -47,6 +47,24 @@ async fn in_an_app(mock: &Mock, runtime: &Arc<CuaRuntime>) {
     assert_eq!(followed(runtime).0, Some((42, 88)));
 }
 
+/// Whether a live frame is sent, once what the person did last is done: none is
+/// taken while the node's connection is at something else.
+async fn framed(runtime: &Arc<CuaRuntime>) -> bool {
+    for _ in 0..500 {
+        if runtime.take_frame(&thread(1)).await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// Whether one is, with the node's connection free now.
+async fn free_and_framed(runtime: &Arc<CuaRuntime>) -> bool {
+    drop(runtime.supervisor.observe().await);
+    runtime.take_frame(&thread(1)).await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_only_looks_while_a_person_drives_and_goes_on_where_it_was() {
     let Some(mock) = Mock::new("takeover-gate") else { return };
@@ -123,10 +141,10 @@ async fn a_persons_input_lands_on_the_picture_they_see() {
     let (runtime, recorded) = runtime(&mock).await;
     in_an_app(&mock, &runtime).await;
     runtime.set_watched([thread(1)]);
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     does(&runtime, click(0.5, 0.5));
     hand(&runtime, CuaController::Human).await;
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     let frame = recorded.pips.lock().unwrap().last().cloned().unwrap();
     assert_eq!((frame.width, frame.height, frame.target_kind), (800, 480, Some(CuaTargetKind::Window)));
     let looks: Vec<Value> = mock.calls_with().into_iter().filter(|call| call["name"] == "get_window_state").map(|call| call["arguments"].clone()).collect();
@@ -190,7 +208,7 @@ async fn nothing_the_agent_looks_at_moves_what_a_person_drives() {
     in_an_app(&mock, &runtime).await;
     runtime.set_watched([thread(1)]);
     hand(&runtime, CuaController::Human).await;
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
 
     let typed = |count: usize| {
         let (mock, runtime) = (&mock, &runtime);
@@ -206,16 +224,16 @@ async fn nothing_the_agent_looks_at_moves_what_a_person_drives() {
     assert_eq!(followed(&runtime).0, Some((42, 90)), "where the agent is goes on being known");
     // Before any other picture, and after one.
     typed(2).await;
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     assert_eq!(pictured(&mock), 88);
     typed(4).await;
     settled(&runtime, "browser", json!({})).await;
     assert_ne!(followed(&runtime).0, Some((42, 90)));
-    assert!(runtime.take_frame(&thread(1)).await, "nor does it stop the picture");
+    assert!(framed(&runtime).await, "nor does it stop the picture");
     assert_eq!(pictured(&mock), 88);
     typed(6).await;
     settled(&runtime, "get_desktop_state", json!({})).await;
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     assert_eq!(recorded.pips.lock().unwrap().last().unwrap().target_kind, Some(CuaTargetKind::Window));
     typed(8).await;
 
@@ -228,7 +246,7 @@ async fn nothing_the_agent_looks_at_moves_what_a_person_drives() {
     let at = followed(&runtime).0;
     assert!(at.is_some_and(|(_, window)| window == 90), "{at:?}");
     hand(&runtime, CuaController::Agent).await;
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     assert_eq!(pictured(&mock), 90, "the agent's own again");
     assert_ne!(runtime.call(&thread(1), call("clipboard_read", json!({}))).await["isError"], true);
 }
@@ -248,7 +266,7 @@ async fn a_step_that_lands_after_moves_no_one_but_one_who_was_nowhere() {
     std::fs::remove_file(mock.dir.join("log/slow-computer")).unwrap();
     under_way.await.unwrap();
     assert_eq!(followed(&runtime).0, Some((42, 90)));
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     assert_eq!(pictured(&mock), 88);
     hand(&runtime, CuaController::Agent).await;
 
@@ -258,7 +276,7 @@ async fn a_step_that_lands_after_moves_no_one_but_one_who_was_nowhere() {
     let under_way = begun(&runtime, "browser", json!({ "profile": "isolated" }));
     ran(&mock, "browser", 1).await;
     hand(&runtime, CuaController::Human).await;
-    assert!(!runtime.take_frame(&thread(1)).await, "never the person's own desktop");
+    assert!(!free_and_framed(&runtime).await, "never the person's own desktop");
     does(&runtime, CuaHumanInput::TypeText { text: "hunter2".into() });
     does(&runtime, click(0.5, 0.5));
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -266,7 +284,7 @@ async fn a_step_that_lands_after_moves_no_one_but_one_who_was_nowhere() {
     under_way.await.unwrap();
     drop(runtime.where_look.lock().await);
     assert_eq!(followed(&runtime).0, Some((9100, 91)));
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     assert_eq!(pictured(&mock), 91);
     settled(&runtime, "computer", json!({ "window": 90 })).await;
     does(&runtime, CuaHumanInput::PressKey { key: "tab".into(), modifiers: vec![] });
@@ -287,12 +305,12 @@ async fn a_window_that_closes_under_a_person_takes_no_more_of_their_points() {
     assert_eq!(followed(&runtime).0, Some((9200, 92)));
     runtime.set_watched([thread(1)]);
     hand(&runtime, CuaController::Human).await;
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     settled(&runtime, "computer", json!({ "window": 90 })).await;
 
     std::fs::write(mock.dir.join("log/closed-92"), "").unwrap();
-    assert!(!runtime.take_frame(&thread(1)).await);
-    assert!(!runtime.take_frame(&thread(1)).await, "no other window of its app: no picture, not the agent's either");
+    assert!(!free_and_framed(&runtime).await);
+    assert!(!free_and_framed(&runtime).await, "no other window of its app: no picture, not the agent's either");
     does(&runtime, click(0.5, 0.5));
     does(&runtime, CuaHumanInput::TypeText { text: "hunter2".into() });
     // Another of its windows is there, which they have not seen.
@@ -302,7 +320,7 @@ async fn a_window_that_closes_under_a_person_takes_no_more_of_their_points() {
     does(&runtime, click(0.5, 0.5));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(by_hand(&mock).is_empty(), "{:?}", by_hand(&mock));
-    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(framed(&runtime).await);
     assert_eq!(pictured(&mock), 192);
     does(&runtime, click(0.5, 0.5));
     assert_eq!(hands(&mock, 1).await[0]["arguments"]["target"], json!({ "kind": "window", "pid": 9200, "window_id": 192 }));
@@ -339,6 +357,26 @@ async fn a_picture_that_was_not_sent_moves_no_point() {
     assert!(!taking.await.unwrap(), "one of the takeover before");
     assert_ne!(runtime.takeovers.pinned(&thread(1)).unwrap().0, session);
     assert!(recorded.pips.lock().unwrap().is_empty());
+}
+
+/// The agent's own picture comes back as the desktop does, though it does
+/// nothing: one due while the person's session is ended is asked for again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handed_back_the_picture_comes_once_the_persons_session_is_ended() {
+    let Some(mock) = Mock::new("takeover-back") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    in_an_app(&mock, &runtime).await;
+    runtime.set_watched([thread(1)]);
+    hand(&runtime, CuaController::Human).await;
+    assert!(framed(&runtime).await);
+    std::fs::write(mock.dir.join("log/slow-end_session"), "").unwrap();
+    hand(&runtime, CuaController::Agent).await;
+    ran(&mock, "end_session", 1).await;
+    assert!(tokio::time::timeout(Duration::ZERO, runtime.pip_wake.notified()).await.is_ok(), "due at once");
+    assert!(!runtime.take_frame(&thread(1)).await, "but the connection is at the session's end");
+    std::fs::remove_file(mock.dir.join("log/slow-end_session")).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), runtime.pip_wake.notified()).await.expect("due again");
+    assert!(runtime.take_frame(&thread(1)).await);
 }
 
 /// With no picture taken yet, one is taken to point on; the desktop's own
