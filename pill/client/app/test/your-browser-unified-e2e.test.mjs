@@ -467,6 +467,8 @@ test("Brave paired, Connect fails, Continue, then Cancel: its pairing is let go,
     await braveTested(app);
     await connectFailsOnce(app);
     step("Cancel");
+    // Within 500ms of Continue it is the other half of a double press, and does nothing: a member's comes later.
+    await sleep(600);
     const from = (await sentList(app)).length;
     assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Cancel$/), "Cancel");
     await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "cancel", from);
