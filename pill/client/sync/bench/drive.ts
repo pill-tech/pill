@@ -9,7 +9,8 @@
 // Phases: `base` (catch-up, switches, running, the start from the device),
 // `lines` (the same over a bad line, shaped by the kernel; needs sudo),
 // `real` (pieces from a node through the real hub), `hour` (an hour of
-// running with the line dropped every few minutes). Prints each measurement
+// running with the line dropped every few minutes), `tabs` (two tabs of one
+// browser on one device database). Prints each measurement
 // as it is taken, all of them as JSON at the end, and exits 1 if a check failed.
 
 import { execFileSync, spawn } from "node:child_process";
@@ -35,18 +36,28 @@ const { evalInSession } = (await import(pathToFileURL(join(ROOT, "../app/test/ev
 
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json" };
 
+/**
+ * The packages the client imports by name, and each one's browser build. A browser resolves no bare name, and an import
+ * map reaches the page alone, never its worker, which is what reads the wire: so the name is put to its address in each
+ * script as it is served.
+ */
+const PACKAGES: Record<string, string> = { fflate: fileURLToPath(import.meta.resolve("fflate/browser")) };
+const PACKAGE_AT = "/packages/";
+const addressed = (script: string) => script.replace(/(\bfrom\s*|\bimport\s*\(?\s*)(["'])([^"'./][^"']*)\2/g, (all, before: string, quote: string, name: string) => (Object.hasOwn(PACKAGES, name) ? `${before}${quote}${PACKAGE_AT}${name}.js${quote}` : all));
+
 function serve(): Promise<{ port: number; close(): void }> {
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent((req.url ?? "/").split("?")[0]!);
-    const file = resolve(ROOT, "." + path);
-    if (!file.startsWith(ROOT)) {
+    const named = path.startsWith(PACKAGE_AT) ? path.slice(PACKAGE_AT.length, -".js".length) : "";
+    const file = Object.hasOwn(PACKAGES, named) ? PACKAGES[named]! : resolve(ROOT, "." + path);
+    if (!named && !file.startsWith(ROOT)) {
       res.writeHead(403).end();
       return;
     }
     try {
       const body = await readFile(file);
       res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
-      res.end(body);
+      res.end(extname(file) === ".js" ? addressed(body.toString("utf8")) : body);
     } catch {
       res.writeHead(404).end();
     }
@@ -208,7 +219,11 @@ async function main() {
         evalInSession((method, params, session) => cdp.send(method, params, session), sessionId, expression, { pollMs: 100 }).catch((e) => {
           throw e?.exceptionDetails ? new Error(`${expression.slice(0, 200)}: ${JSON.stringify(e.exceptionDetails).slice(0, 2000)}`) : e;
         });
-      for (let i = 0; i < 100 && !(await run("typeof bench !== 'undefined'")); i++) await sleep(50);
+      for (let i = 0; !(await run("typeof bench !== 'undefined'")); i++) {
+        // A module that did not load (a name the browser cannot resolve) is said as what it is.
+        if (i === 100) throw new Error(`the bench page did not start: ${JSON.stringify(cdp.events.filter((e) => e.sessionId === sessionId && e.method === "Runtime.exceptionThrown").map((e) => e.params.exceptionDetails?.exception?.description ?? e.params.exceptionDetails?.text)).slice(0, 2000)}`);
+        await sleep(50);
+      }
       return { targetId, sessionId, run };
     };
     const first = await tab(`http://127.0.0.1:${files.port}/bench/page.html`);
