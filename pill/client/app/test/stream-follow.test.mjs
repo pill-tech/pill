@@ -440,7 +440,7 @@ const FRAME = 16;
 
 /**
  * `run` over a thread let go of 2000 above its end, its reply streaming; the clock and the frames only as told. `mounted`:
- * its listeners on too, `t.on(type, event)` telling them.
+ * its listeners on too, `t.on(type, event)` telling them, and `t.change(records)` what watches the thread's own rows.
  */
 async function flinging(run, { mounted = false } = {}) {
   const { createRoot } = await import(SOLID);
@@ -459,13 +459,19 @@ async function flinging(run, { mounted = false } = {}) {
   put("cancelAnimationFrame", () => {});
   put("Element", class {});
   const heard = new Map();
+  const watches = new Set();
   const listen = {
     addEventListener: (type, f) => heard.set(type, (heard.get(type) ?? new Set()).add(f)),
     removeEventListener: (type, f) => heard.get(type)?.delete(f),
   };
   if (mounted) {
     put("Node", class {});
-    for (const n of ["ResizeObserver", "MutationObserver"]) put(n, class { observe() {} unobserve() {} disconnect() {} });
+    put("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    put("MutationObserver", class {
+      constructor(tell) { this.tell = tell; }
+      observe() { watches.add(this); }
+      disconnect() { watches.delete(this); }
+    });
     put("document", listen);
     for (const n of ["addEventListener", "removeEventListener"]) put(n, listen[n]);
     put("getComputedStyle", () => ({ overflowY: "auto", overscrollBehaviorY: "auto" }));
@@ -485,6 +491,7 @@ async function flinging(run, { mounted = false } = {}) {
       f,
       el,
       on: (type, e = {}) => [...(heard.get(type) ?? [])].forEach((h) => h({ type, target: null, ...e })),
+      change: (records) => [...watches].forEach((w) => w.tell(records)),
       gap: () => el.scrollHeight - el.clientHeight - top,
       wheel: (deltaY) => f.reader({ type: "wheel", deltaY, ctrlKey: false, target: null }),
       /** One frame drawn, `ms` long: its scroll heard first (`dy`, none for 0), then what waits on the frame. */
@@ -663,4 +670,38 @@ test("a fling turned back up, stopped short of the end, or long over is never he
       assert.ok(t.gap() <= 1);
       assert.equal(t.f.stuck, false, `${what}: the page's own move to the end holds nothing`);
     });
+});
+
+test("held at its end in a tab that draws no frame: a row put in and taken out again is let go of at once, the one still in is not", async () => {
+  await flinging((t) => {
+    // A row of the thread's own, 88 tall at its foot, counting how often it is looked at: one let go of never is again.
+    const row = () => {
+      const n = Object.assign(new Element(), { looks: 0, parent: null, classList: { contains: () => false }, previousElementSibling: null, offsetTop: 3712, offsetHeight: 88 });
+      return Object.defineProperty(n, "parentElement", { get: () => (n.looks++, n.parent) });
+    };
+    /** One row out and the next in, in one record as `replaceWith` makes, or in two as `remove` then `append` do. */
+    const swap = (out, into, records) => {
+      if (out) out.parent = null;
+      into.parent = t.el;
+      const [removedNodes, addedNodes] = [out ? [out] : [], [into]];
+      const all = records === 1 ? [{ removedNodes, addedNodes }] : [{ removedNodes, addedNodes: [] }, { removedNodes: [], addedNodes }];
+      t.change(all.map((r) => ({ type: "childList", target: t.el, nextSibling: null, ...r })));
+    };
+    t.f.stuck = true;
+    t.f.watchEnd();
+    t.f.noteTop(3000, 3800, 800);
+    t.el.scrollTop = 3000;
+    const rows = Array.from({ length: 41 }, row);
+    // Drawn again and again, no frame told: each copy gives way to the next.
+    rows.forEach((n, i) => swap(rows[i - 1] ?? row(), n, 1 + (i % 2)));
+    // The last one only moved: out and in again, still the thread's.
+    swap(rows.at(-1), rows.at(-1), 1);
+    for (const n of rows) n.looks = 0;
+    // The tab is back: the scroll the end clamped between two of them is heard, before any frame.
+    t.el.scrollTop -= 88;
+    t.f.onScroll();
+    assert.equal(rows.slice(0, -1).filter((n) => n.looks).length, 0, "the rows gone are kept no longer");
+    assert.ok(rows.at(-1).looks > 0, "the row still in is measured");
+    assert.equal(t.f.stuck, true, "the clamp is the page's own: never let go of");
+  }, { mounted: true });
 });

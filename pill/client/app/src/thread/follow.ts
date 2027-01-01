@@ -823,6 +823,9 @@ export function createThreadFollow(o: {
       for (const r of records) {
         if (r.target !== el) continue;
         tookOut ||= [...r.removedNodes].some(isRow);
+        // Gone again before the scroll was read: let go of at once, as a tab in the background draws no frame to do it in.
+        // One only moved is out, then in again.
+        for (const n of r.removedNodes) putBack.delete(n as HTMLElement);
         if (tookOut) for (const n of r.addedNodes) if (isRow(n)) putBack.add(n);
       }
     };
