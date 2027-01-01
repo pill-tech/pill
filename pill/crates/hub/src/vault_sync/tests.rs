@@ -5168,6 +5168,98 @@ async fn a_conflict_settled_with_no_run_ends_a_write_backs_error_alone() {
     }
 }
 
+/// What a source owes made the owner's to settle, as it is fetched live and
+/// pull only from now on: a write-back's error goes with it, a pull's stays,
+/// though that one was refused with the same code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_fetched_live_ends_a_write_backs_error_alone() {
+    let h = Hub::start("live-whose").await;
+    let keys = &h.hub.way.keys;
+    let (pull, push) = (Some(VaultErrorSource::Pull), Some(VaultErrorSource::Push));
+    // None noted, as a hub from before left it: known by its refusal alone.
+    for (n, (of, refused_so, ends)) in [(pull, true, false), (push, true, true), (push, false, true), (None, true, true), (None, false, false)].into_iter().enumerate() {
+        let case = format!("{of:?}, refused so: {refused_so}");
+        let (id, names) = synced_vault(&h, &format!("LiveWhose{n}"), &["Edited"]).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        if refused_so {
+            keys.writeback_failed(&id, &names[0], "bad_credential").unwrap();
+        }
+        seed(&h, &id, |status| (status.last_error_code, status.last_error_source, status.last_error_at) = (Some("bad_credential".into()), of, Some(1))).await;
+
+        h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata", "direction": "pull_only" })).await.unwrap();
+        assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Conflict, "{case}: the premise");
+        let now = status(&h, &id).await;
+        let left = if ends { (None, None) } else { (Some("bad_credential"), of) };
+        assert_eq!((now.last_error_code.as_deref(), now.last_error_source), left, "{case}");
+        sync(&h, &id, "pull").await;
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code, now.last_error_source), (None, None), "{case}: a pull ends either");
+    }
+}
+
+/// An item its last pull could not read, told in that error's place, is the
+/// next pull's to end there too: no write-back that goes through before it
+/// does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_unread_as_its_source_is_fetched_live_is_a_pulls_to_end() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("live-unread-whose").await;
+    let (id, names) = synced_vault(&h, "LiveUnreadWhose", &["Refused", "Unread", "Deleted"]).await;
+    let told = async || { let now = status(&h, &id).await; (now.last_error_code, now.last_error_source) };
+    let pulls = (Some(STORE_FAILED.to_owned()), Some(VaultErrorSource::Pull));
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    sync(&h, &id, "push").await;
+    provenance_reads(&h, &names[1], false);
+    sync(&h, &id, "pull").await;
+    assert_eq!(told().await, (Some("memory_refused".into()), Some(VaultErrorSource::Push)), "the premise");
+
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata", "direction": "pull_only" })).await.unwrap();
+    assert_eq!(h.hub.way.keys.provenance(&names[0]).unwrap().sync_state, SyncState::Conflict, "the premise");
+    assert_eq!(told().await, pulls, "told in its place");
+
+    provenance_reads(&h, &names[1], true);
+    h.owner("vault.source_update", json!({ "id": id, "settings": {}, "direction": "two_way" })).await.unwrap();
+    h.owner("secret.delete", json!({ "name": names[2] })).await.unwrap();
+    let ran = sync(&h, &id, "push").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(1), None), "{ran}");
+    assert_eq!(told().await, pulls, "no pull has read it yet");
+    sync(&h, &id, "pull").await;
+    assert_eq!(told().await, (None, None), "a pull ends it");
+}
+
+/// Upstream's side kept of a login fetched live is followed by a pull, which
+/// tells anew: nothing where it goes through, whoever's error was told, and
+/// else its own, never one left as a write-back's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_settled_of_a_login_fetched_live_is_told_by_the_pull_after() {
+    let h = Hub::start("live-settled-whose").await;
+    let keys = &h.hub.way.keys;
+    for (n, (of, pulled)) in [(VaultErrorSource::Pull, true), (VaultErrorSource::Push, true), (VaultErrorSource::Pull, false), (VaultErrorSource::Push, false)].into_iter().enumerate() {
+        let case = format!("{of:?}, pulled: {pulled}");
+        let vault = format!("LiveSettled{n}");
+        let (id, names) = synced_vault(&h, &vault, &["Changed"]).await;
+        let salt = open_source(keys, &id).unwrap().salt.clone();
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        keys.writeback_failed(&id, &names[0], "bad_credential").unwrap();
+        adapters().onepassword.put_upstream(&salt, in_vault(&vault, &format!("{vault}-Changed"), "Changed", "theirs"));
+        sync(&h, &id, "pull").await;
+        h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+        assert_eq!(stands_live(&h, &id, &names), [(SyncState::Conflict, false)], "{case}: the premise");
+        seed(&h, &id, |status| (status.last_error_code, status.last_error_source, status.last_error_at) = (Some("bad_credential".into()), Some(of), Some(1))).await;
+        if !pulled {
+            // With no key of its source's, its pull fails.
+            keys.drop_secret(&v::source_secret_name(&id)).unwrap();
+        }
+
+        h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+        assert_eq!((stands_live(&h, &id, &names), owed(&h, &id)), (vec![(SyncState::Synced, true)], vec![]), "{case}");
+        let now = status(&h, &id).await;
+        let left = if pulled { (None, None) } else { (Some("source_key_missing"), Some(VaultErrorSource::Pull)) };
+        assert_eq!((now.last_error_code.as_deref(), now.last_error_source), left, "{case}");
+    }
+}
+
 /// Nor is it over as what the source owes is let go: made pull only by the
 /// change that lifts its halt, or by one that lifts none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
