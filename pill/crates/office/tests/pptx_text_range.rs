@@ -207,13 +207,148 @@ fn lines_joined_keep_their_runs_and_the_first_ones_properties() {
             )),
         ),
     );
-    // Lines written as elements with other attributes are not joined.
-    let apart = body.replacen(
-        "<a:p><a:pPr lvl=\"2\"/>",
-        "<a:p xmlns:x=\"urn:x\"><a:pPr lvl=\"2\"/>",
-        1,
+}
+
+#[test]
+fn lines_joined_keep_the_firsts_attributes_and_the_names_the_last_ones_words_need() {
+    const X: &str = r#" xmlns:x="urn:x""#;
+    const Y: &str = r#" xmlns:x="urn:y""#;
+    const MC: &str = r#" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:x""#;
+    let own = r#"<a:rPr i="1"><a:extLst><a:ext uri="{1}"><x:own/></a:ext></a:extLst></a:rPr>"#;
+    let line = |attrs: &str, inside: &str| format!("<a:p{attrs}>{inside}</a:p>");
+    let two = |one: &str, other: &str, look: &str| {
+        format!("{}{}", line(one, &r(B, "A")), line(other, &r(look, "b")))
+    };
+    for (one, other, look, want) in [
+        ("", X, own, X),
+        (X, X, own, X),
+        (X, "", I, X),
+        // Each stands for the one it is read by: the first's own stay.
+        (
+            r#" x:n="1" xmlns:x="urn:x""#,
+            r#" xmlns:x="urn:x" x:n="2""#,
+            own,
+            r#" x:n="1" xmlns:x="urn:x""#,
+        ),
+        // The slide's own names said again are said once.
+        (
+            "",
+            r#" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
+            L,
+            "",
+        ),
+    ] {
+        gives(
+            &two(one, other, look),
+            (0, 1),
+            (1, 0),
+            "\n",
+            " ",
+            &line(want, &format!("{}{}", r(B, "A "), r(look, "b"))),
+        );
+    }
+    // One name for two things, or one that only the last says may be passed over: refused.
+    let skips = format!("{MC} mc:Ignorable=\"x\"");
+    for (one, other) in [(X, Y), ("", r#" xmlns:r="urn:r""#), (MC, &skips)] {
+        let said = refused(&two(one, other, own), (0, 1), (1, 0), "\n", " ");
+        assert!(said.contains("cannot be joined"), "{one} {other}: {said}");
+    }
+}
+
+#[test]
+fn a_plain_line_emptied_under_a_bold_one_stays_plain_and_keeps_its_language() {
+    const LANG: &str = r#" lang="fr-FR" dirty="0""#;
+    let bold = p(&r(B, "Head"));
+    let quiet = format!("<a:rPr{LANG}/>");
+    let two_tags = format!("<a:endParaRPr{LANG}></a:endParaRPr>");
+    let under = |inside: &str| format!("{bold}{}", p(inside));
+    for (line, emptied) in [
+        (r(&quiet, "x"), &two_tags),
+        // Its own mark said as little, or the language was the mark's alone.
+        (
+            format!("{}{}", r(&quiet, "x"), end(" lang=\"en-US\"")),
+            &two_tags,
+        ),
+        (format!("{}{}", r("", "x"), end(LANG)), &two_tags),
+        // A link's words: the link goes, what is under it was plain.
+        (
+            r(
+                &format!("<a:rPr{LANG}><a:hlinkClick r:id=\"rId9\"/></a:rPr>"),
+                "x",
+            ),
+            &two_tags,
+        ),
+    ] {
+        gives(&under(&line), (1, 0), (1, 1), "x", "", &under(emptied));
+    }
+    // The next words are plain, in its language; so are those of a line added there first.
+    gives(
+        &under(&two_tags),
+        (1, 0),
+        (1, 0),
+        "",
+        "y",
+        &under(&format!("{}{two_tags}", r(&quiet, "y"))),
     );
-    assert!(refused(&apart, (0, 7), (1, 0), "\n", " ").contains("cannot be joined"));
+    gives(
+        &under(&two_tags),
+        (1, 0),
+        (1, 0),
+        "",
+        "\n",
+        &format!("{}{}", under(&two_tags), p(&two_tags)),
+    );
+    // Emptied again, the same mark: saves do not pile up.
+    gives(
+        &under(&format!("{}{two_tags}", r(&quiet, "y"))),
+        (1, 0),
+        (1, 1),
+        "y",
+        "",
+        &under(&two_tags),
+    );
+    // A blank line's own, in one tag, still says nothing: the heading's look.
+    let blank = end(LANG);
+    gives(
+        &under(&blank),
+        (1, 0),
+        (1, 0),
+        "",
+        "y",
+        &under(&format!("{}{blank}", r(B, "y"))),
+    );
+    // A break taken from a shape with no words says nothing of them either.
+    gives(
+        &p(&format!("<a:br>{quiet}</a:br>")),
+        (0, 0),
+        (0, 1),
+        "\u{b}",
+        "",
+        &p(&blank),
+    );
+}
+
+#[test]
+fn an_edit_within_one_paragraph_is_written_without_its_last_one() {
+    let op = |last: Option<usize>| OfficePatch::PptxReplaceTextRange {
+        slide_index: 0,
+        slide_id: None,
+        shape: serde_json::from_value(json!({ "id": 2 })).unwrap(),
+        paragraph_index: 0,
+        end_paragraph_index: last,
+        start: 0,
+        end: 1,
+        expect_text: "a".into(),
+        new_text: "b".into(),
+        expected_hash: None,
+    };
+    let one = serde_json::to_value(op(None)).unwrap();
+    assert!(one.get("end_paragraph_index").is_none(), "{one}");
+    assert_eq!(
+        serde_json::to_value(op(Some(1))).unwrap()["end_paragraph_index"],
+        1
+    );
+    serde_json::from_value::<OfficePatch>(one).unwrap();
 }
 
 #[test]

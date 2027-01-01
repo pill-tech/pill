@@ -56,7 +56,7 @@ async function engineOf() {
 const bodyOf = (bytes) => {
   const xml = zipEntries(bytes).find((e) => e.name === SLIDE).data.toString("utf8");
   const tx = xml.slice(xml.indexOf("<p:txBody>"), xml.indexOf("</p:txBody>"));
-  return tx.slice(tx.indexOf("<a:p>"));
+  return tx.slice(tx.search(/<a:p[ >]/));
 };
 
 /** A blank deck whose title holds `paragraphs`, open in the editor's text box lines. */
@@ -424,6 +424,39 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
     }
   });
 
+  test("a plain line under a bold one, emptied by a pause and typed again, is plain still and keeps its language", async () => {
+    const plain = '<a:r><a:rPr lang="fr-FR"/><a:t>Costs</a:t></a:r>';
+    const d = await deckOf(TITLE + p(plain));
+    const was = d.body();
+    d.open();
+    await d.pause("Plan\n");
+    await d.pause("Plan\nMarge");
+    await d.commit();
+    assert.deepEqual([looks(d.body()), d.said], [[["*Plan"], ["Marge"]], []]);
+    assert.match(d.body(), /<a:rPr lang="fr-FR"\/><a:t>Marge</);
+    await d.session.undo();
+    await d.session.undo();
+    assert.equal(d.body(), was);
+  });
+
+  test("lines whose paragraphs say different things of themselves join, each word in its own look", async () => {
+    const d = await deckOf(TITLE + `<a:p xmlns:x="urn:x" x:n="1">${run(" B")}</a:p>`);
+    d.open();
+    d.type("Plan B");
+    await d.commit();
+    assert.deepEqual([d.title().text, looks(d.body()), d.said], ["Plan B", [["*Plan", " B"]], []]);
+  });
+
+  test("a few words changed through a very long text leave the bold ones between them bold", async () => {
+    const line = (i, word) => [run(`Row ${i} ${word} `), run(`total${i}`, BOLD)];
+    const body = (word) => Array.from({ length: 400 }, (_, i) => p(...line(i, word(i)))).join("");
+    const d = await deckOf(body(() => "old"));
+    d.open();
+    d.type(d.title().text.split("\n").map((t, i) => (i % 8 ? t : t.replace("old", "new"))).join("\n"));
+    await d.commit();
+    assert.deepEqual([looks(d.body()), d.said], [looks(body((i) => (i % 8 ? "old" : "new"))), []]);
+  });
+
   test("words changed either side of a bold one in one pause leave it bold", async () => {
     const d = await deckOf(p(run("Our "), run("Revenue", BOLD), run(" by region")));
     d.open();
@@ -519,5 +552,45 @@ describe("textCommitOps, with no engine", () => {
     assert.deepEqual(D.textCommitOps(0, 256, sel, "by region", "for areas"), [range(0, 0, 9, "by region", "for areas")]);
     const long = (w) => Array.from({ length: 3000 }, (_, i) => `${w}${i}`).join(" ");
     assert.equal(D.textCommitOps(0, 256, sel, long("a"), long("b")).length, 1, "a long text typed over whole");
+  });
+  test("a very long text with words changed here and there: a range for each, at most 200 stretches kept", () => {
+    const words = Array.from({ length: 3000 }, (_, i) => `w${i}`);
+    const changed = (every) => words.map((w, i) => (i % every ? w : `x${i}`)).join(" ");
+    const few = D.textCommitOps(0, 256, sel, words.join(" "), changed(500));
+    assert.deepEqual(few.map((op) => [op.expect_text, op.new_text]), [2500, 2000, 1500, 1000, 500, 0].map(() => ["w", "x"]));
+    assert.equal(D.textCommitOps(0, 256, sel, words.join(" "), changed(5)).length, 201);
+  });
+  test("a lone carriage return before a new line is written as a newline: one save settles it", () => {
+    const to = (ops) => ops.map((op) => [op.paragraph_index, op.start, op.end_paragraph_index ?? op.paragraph_index, op.end, op.expect_text, op.new_text]);
+    for (const [before, after, want] of [
+      ["A\r", "A\n\nB", [[0, 1, 0, 2, "\r", "\n\nB"]]],
+      ["A\rB\nC", "A\n\nC", [[0, 1, 0, 3, "\rB", "\n"]]],
+      ["\r\r", "\n\n\n", [[0, 0, 0, 2, "\r\r", "\n\n\n"]]],
+      ["A\rB", "A\nBC", [[0, 3, 0, 3, "", "C"]]],
+    ])
+      assert.deepEqual(to(D.textCommitOps(0, 256, sel, before, after)), want, JSON.stringify(after));
+
+    // Every short text, as the box shows it once its edits are in.
+    const texts = (letters, most) => {
+      const all = [""];
+      for (let from = 0, n = 0; n < most; n++) {
+        const last = all.slice(from);
+        from = all.length;
+        for (const t of last) for (const c of letters) all.push(t + c);
+      }
+      return all;
+    };
+    const wrote = (text, ops) => {
+      for (const op of ops) {
+        const lines = text.split("\n");
+        const at = (para, k) => lines.slice(0, para).reduce((sum, l) => sum + l.length + 1, k);
+        const [start, end] = [at(op.paragraph_index, op.start), at(op.end_paragraph_index ?? op.paragraph_index, op.end)];
+        assert.equal(text.slice(start, end), op.expect_text);
+        text = text.slice(0, start) + op.new_text + text.slice(end);
+      }
+      return text.replace(/\r\n?/g, "\n");
+    };
+    for (const before of texts(["a", "\r", "\n"], 4))
+      for (const after of texts(["a", "\n"], 4)) assert.equal(wrote(before, D.textCommitOps(0, 256, sel, before, after)), after, JSON.stringify([before, after]));
   });
 });

@@ -1402,8 +1402,9 @@ fn published_only(source: &DeliverableSource, media_type: &str) -> Option<ToolEr
 /// published provider card (an AppDrop build, a pull request's card),
 /// `deliverable_resolve_proposal` accepting a revision of one, or
 /// `deliverable_register` taking a pull request's place
-/// ([`card_place_taken`]). Its refusal as the tool says it, none for any
-/// other call. The hub's own keeps of a card (`git_forge::keep_snapshot`,
+/// ([`card_place_taken`]). So is a commit of an inline patch that holds an
+/// operation no thread is offered ([`unoffered_patch`]). Its refusal as the
+/// tool says it, none for any other call. The hub's own keeps of a card (`git_forge::keep_snapshot`,
 /// `appdrop`) send to the record directly, never through a thread's tool
 /// call, and a member's commits never come this way.
 pub(crate) async fn raw_revision_refused(record: &Record, tool: &str, args: &Value) -> Option<String> {
@@ -1413,7 +1414,7 @@ pub(crate) async fn raw_revision_refused(record: &Record, tool: &str, args: &Val
         "deliverable_register" => card_place_taken(args),
         "deliverable_commit_revision" => {
             let id: DeliverableId = text("deliverable")?.parse().ok()?;
-            revision_refused(record.read_fast(move |store| store.find::<Deliverable>(id.as_str())).await)
+            revision_refused(record.read_fast(move |store| store.find::<Deliverable>(id.as_str())).await).or_else(|| unoffered_patch(args))
         }
         "deliverable_resolve_proposal" if text("decision") == Some("accept") => {
             let id: DeliverableRevisionId = text("revision")?.parse().ok()?;
@@ -1440,6 +1441,18 @@ fn revision_refused<E: std::fmt::Display>(read: Result<Option<Deliverable>, E>) 
             Some(ToolError::new("unavailable", "the deliverable could not be read, so nothing was written: retry in a moment"))
         }
     }
+}
+
+/// Why an inline patch a thread commits by hand is refused: it holds an
+/// operation [`PATCH_OPS`] does not list, as `deliverable_patch` refuses it
+/// ([`offered`]). One that does not read is the record's to refuse, or said
+/// by whoever reads its revision.
+fn unoffered_patch(args: &Value) -> Option<ToolError> {
+    let asked: pill_proto::DeliverableCommitRevision = crate::tool_args::from_args(args.clone()).ok()?;
+    let RevisionContentRef::InlinePatch { patch_json } = &asked.content_ref else { return None };
+    let spec: Value = serde_json::from_str(patch_json).ok()?;
+    let mut patches = spec.get("patches")?.as_array()?.iter().enumerate();
+    patches.find_map(|(index, patch)| offered(index, patch.get("op")?.as_str()?).err()).map(|why| ToolError::new("invalid_arguments", format!("the inline patch: {why}")))
 }
 
 /// Whether a thread's `deliverable_register` takes a pull request's place:
@@ -2538,10 +2551,21 @@ fn patch_fields(op: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// The fields of patch `index`'s `op`, or why it is refused: [`PATCH_OPS`]
+/// does not list it. The engine knows more operations than those, for the
+/// editors. What they write may change from one engine to the next, and a
+/// proposal is kept as its patches and the hash of the bytes they gave: one
+/// that named such an operation would no longer replay. One kept before is
+/// still read and replayed: this is asked only as a patch comes in.
+fn offered(index: usize, op: &str) -> Result<&'static [&'static str], String> {
+    let fields = PATCH_OPS.contains(&op).then(|| patch_fields(op)).flatten();
+    fields.ok_or_else(|| format!("patch {index}'s `op` `{}` is not offered: it is one of {}", clipped_escaped(op), PATCH_OPS.join(", ")))
+}
+
 /// Patches as an agent may write them: a sheet by its name or 0-based
-/// index alone, a value bare. A field the patch's `op` does not take (or an
-/// `expect` field other than `value` and `formula`) is refused, naming it;
-/// an unknown `op` is left for serde to say.
+/// index alone, a value bare. An `op` that is not [`offered`], or a field it
+/// does not take (or an `expect` field other than `value` and `formula`), is
+/// refused, naming it; a patch with no `op` is left for serde to say.
 ///
 /// A comment or tracked change with no `date` is given `now` (the engine
 /// reads no clock): before the patches are kept, so a revision replayed from
@@ -2560,7 +2584,8 @@ pub fn normalized_patches(patches: &mut Value, now: pill_proto::Millis) -> Resul
                 *expect = json!({ "value": expect.clone() });
             }
         }
-        if let Some(fields) = patch.get("op").and_then(Value::as_str).and_then(patch_fields) {
+        if let Some(op) = patch.get("op").and_then(Value::as_str) {
+            let fields = offered(index, op)?;
             if let Some(unknown) = patch.keys().find(|key| *key != "op" && !fields.contains(&key.as_str())) {
                 return Err(format!("patch {index} has no field `{}`: it takes {}", clipped_escaped(unknown), fields.join(", ")));
             }
@@ -7184,6 +7209,39 @@ mod tests {
         assert!(err.arguments_wrong() && err.message.contains("no field `slide`"), "{err:?}");
     }
 
+    /// What the engine knows and a thread is not offered is refused as it
+    /// comes in, by the patch tools and by a revision committed by hand.
+    #[test]
+    fn an_operation_that_is_not_offered_is_refused_by_name() {
+        let shape = json!({ "id": 2 });
+        for patch in [
+            json!({ "op": "pptx_replace_shape_text", "slide_index": 0, "shape": shape, "new_text": "x" }),
+            json!({ "op": "pptx_replace_text_range", "slide_index": 0, "shape": shape, "paragraph_index": 0, "start": 0, "end": 0, "expect_text": "", "new_text": "x" }),
+            json!({ "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "B2", "value": { "type": "number", "value": 5 } }),
+        ] {
+            serde_json::from_value::<OfficePatch>(patch.clone()).expect("the engine knows it");
+            let op = patch["op"].as_str().unwrap();
+            let fine = json!({ "op": "docx_set_track_revisions", "enabled": true });
+            let says = format!("patch 1's `op` `{op}` is not offered: it is one of xlsx_set_cell, ");
+            let patches = json!([fine, patch]);
+            let args = json!({ "deliverable": "del_00000000000000000000000000", "base_revision": "rev_00000000000000000000000000", "patches": patches, "summary": "s" });
+            for err in [parse::<PatchArgs>(PATCH, args.clone()).err().unwrap(), parse::<ProposeArgs>(PROPOSE, args).err().unwrap()] {
+                assert!(err.arguments_wrong() && err.message.contains(&says), "{}", err.message);
+            }
+            let by_hand = |patches: &Value| {
+                let patch_json = json!({ "format": PATCH_FORMAT, "patches": patches }).to_string();
+                unoffered_patch(&json!({
+                    "deliverable": "del_00000000000000000000000000", "state": "proposed", "summary": "s", "sha256": "0".repeat(64), "byte_size": 1,
+                    "content_ref": { "kind": "inline_patch", "patch_json": patch_json },
+                }))
+            };
+            assert!(by_hand(&patches).unwrap().message.contains(&says));
+            assert!(by_hand(&json!([fine])).is_none() && by_hand(&json!("x")).is_none());
+        }
+        let mut none = json!([{ "slide_index": 0 }, 7]);
+        normalized_patches(&mut none, 0).expect("serde's to refuse");
+    }
+
     /// Each operation offered reads with every field it is said to take, and
     /// none is offered without its fields.
     #[test]
@@ -8749,6 +8807,7 @@ mod named_files {
             for (field, value, says) in [
                 ("deliverable", json!(sent), "deliverable: expected an id starting with `del_`, got `"),
                 (sent.as_str(), json!(1), "unknown field `"),
+                ("patches", json!([{ "op": sent }]), " at `patches`: patch 0's `op` `"),
                 ("patches", json!([{ "op": "xlsx_clear_cell", (sent.as_str()): 1 }]), " at `patches`: patch 0 has no field `"),
                 ("patches", json!([{ "op": "xlsx_clear_cell", "expect": { (sent.as_str()): 1 } }]), "patch 0's `expect` has no field `"),
             ] {

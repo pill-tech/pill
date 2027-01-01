@@ -687,7 +687,7 @@ pub enum OfficePatch {
         slide_id: Option<u32>,
         shape: ShapeSelector,
         paragraph_index: usize,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         end_paragraph_index: Option<usize>,
         start: usize,
         end: usize,

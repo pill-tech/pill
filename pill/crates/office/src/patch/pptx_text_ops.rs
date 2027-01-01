@@ -4,7 +4,7 @@
 //! does not touch kept as it is.
 
 use crate::pptx;
-use crate::xml::{escape_text, Element, Splice};
+use crate::xml::{escape_text, Attr, Element, Splice};
 
 use super::util::quoted_pair;
 use super::{
@@ -196,11 +196,26 @@ fn says_look(e: &Element) -> bool {
             .any(|c| c.local_name() != "extLst" && !LINKS.contains(&c.local_name()))
 }
 
-/// Whether an end mark was left by words with no properties at all
-/// (`<a:endParaRPr/>`): the next ones are plain too. Other programs write
-/// at least its language.
-fn bare(e: &Element) -> bool {
-    e.attrs.is_empty() && e.elements().next().is_none()
+/// Whether an end mark was left by plain words ([`plain_mark`]), so the next
+/// ones are plain too: it says nothing at all (`<a:endParaRPr/>`), or its
+/// language alone in two tags with nothing between. Most blank lines say
+/// their language, in one tag, and nothing of how they look.
+fn says_plain(e: &Element) -> bool {
+    let two_tags = !e.self_closing && e.open_end == e.close_start;
+    e.elements().next().is_none() && !says_look(e) && (e.attrs.is_empty() || two_tags)
+}
+
+/// The end mark of a line whose plain words (`e`, their properties) are
+/// gone, as [`says_plain`] reads it. Any program reads the two tags as the
+/// one; written again by another, they are a blank line's as any other.
+fn plain_mark(e: &Element, src: &str) -> String {
+    let close = e.open_end - if e.self_closing { 2 } else { 1 };
+    let attrs = src[e.start + 1 + e.name.len()..close].trim_end();
+    let name = e.qualify("endParaRPr");
+    match attrs {
+        "" => format!("<{name}/>"),
+        _ => format!("<{name}{attrs}></{name}>"),
+    }
 }
 
 /// Text properties as another element ([`text_props_as`]), without their
@@ -214,6 +229,55 @@ fn look_as(e: &Element, src: &str, local: &str) -> String {
     format!("<{}{attrs}/>", e.qualify(local))
 }
 
+/// The start tag of two lines joined: the first's, with the namespaces the
+/// last one declares for what is kept of it. None where one name stands for
+/// two namespaces, or the last says how it is read by programs that do not
+/// know all of it (`mc:Ignorable`) and the first does not say the same.
+fn joined_open(root: &Element, src: &str, first: &Line, last: &Line) -> Option<String> {
+    let is_ns = |name: &str| name == "xmlns" || name.starts_with("xmlns:");
+    // What a name stands for around both lines.
+    let mut around: Vec<&Attr> = Vec::new();
+    let mut at = Some(root);
+    while let Some(e) = at.filter(|e| e.start != first.p.start) {
+        around.extend(e.attrs.iter().filter(|a| is_ns(&a.name)));
+        at = e
+            .elements()
+            .find(|c| c.start <= first.p.start && first.p.end <= c.end);
+    }
+    let meant = |l: &Line<'_>, name: &str| {
+        let outer = || {
+            around
+                .iter()
+                .rev()
+                .find(|a| a.name == name)
+                .map(|a| a.value())
+        };
+        l.p.attr(name).or_else(outer).map(str::to_string)
+    };
+    let mut add = Vec::new();
+    for a in first.p.attrs.iter().chain(&last.p.attrs) {
+        let name = a.name.as_str();
+        if is_ns(name) {
+            match (meant(first, name), meant(last, name)) {
+                (None, Some(uri)) => add.push((name, uri)),
+                (Some(one), Some(other)) if one != other => return None,
+                _ => {}
+            }
+        } else if matches!(
+            name.rsplit(':').next(),
+            Some("Ignorable" | "ProcessContent" | "MustUnderstand")
+        ) && first.p.attr(name) != last.p.attr(name)
+        {
+            return None;
+        }
+    }
+    if add.is_empty() {
+        return Some(first.open(src));
+    }
+    let add: Vec<(&str, &str)> = add.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    Some(first.p.rebuild_start_tag(&add, &[], false))
+}
+
 /// What a run looks like: its properties, when it has any.
 type Look<'a> = Option<&'a Element>;
 
@@ -221,7 +285,8 @@ type Look<'a> = Option<&'a Element>;
 /// no run touches them: the nearest run's in the line, before them first;
 /// in a line with none, what the line itself says (a field, a break or its
 /// end mark); in one that says nothing, the nearest line's. A break or an
-/// end mark with its language alone says nothing, as most blank lines'.
+/// end mark with its language alone says nothing, as most blank lines', but
+/// for a mark plain words left ([`says_plain`]).
 /// None when the body says nothing at all.
 fn nearby<'a>(body: &[Line<'a>], n: usize, left: usize) -> Option<Look<'a>> {
     let worded = |x: &&Piece<'a>| x.is_run() && !x.text.is_empty();
@@ -235,7 +300,7 @@ fn nearby<'a>(body: &[Line<'a>], n: usize, left: usize) -> Option<Look<'a>> {
     let own = beside()
         .filter(says)
         .find_map(Piece::rpr)
-        .or_else(|| mark.filter(|m| says_look(m) || bare(m)));
+        .or_else(|| mark.filter(|m| says_look(m) || says_plain(m)));
     if let Some(own) = own {
         return Some(Some(own));
     }
@@ -261,7 +326,8 @@ impl Patcher {
     ///   run they are put in or after. Put at a link's edge they stay out of
     ///   it, but for letters that carry its last word on.
     /// - A line added takes the properties of the one it is split from. Of
-    ///   two lines joined, the first's stand, unless nothing of it is left.
+    ///   two lines joined, the first's stand (its attributes too), unless
+    ///   nothing of it is left.
     /// - A line left with no words keeps their look on its end mark, for the
     ///   next ones.
     /// - New text and the runs it touches are one run where they look the
@@ -489,15 +555,20 @@ impl Patcher {
             right += 1;
         }
 
-        // Joined lines are one element: a namespace only the last one
-        // declares would be lost.
-        let declared = |l: &Line| -> Vec<(String, String)> {
-            let attrs = l.p.attrs.iter();
-            attrs.map(|a| (a.name.clone(), a.raw.clone())).collect()
+        let joined = match multi && count == 1 && left_over && !last_stays {
+            true => Some(
+                joined_open(&doc.root, src, first, last)
+                    .ok_or_else(|| unsupported(i, "the two paragraphs cannot be joined"))?,
+            ),
+            false => None,
         };
-        if multi && count == 1 && left_over && !last_stays && declared(first) != declared(last) {
-            return Err(unsupported(i, "the two paragraphs cannot be joined"));
-        }
+        // Whether what is there says words are plain: a shape with none at
+        // all says nothing of them.
+        let worded = body
+            .iter()
+            .flat_map(|l| &l.pieces)
+            .any(|x| matches!(x.e.local_name(), "r" | "fld") && !x.text.is_empty());
+        let plain_words = |e: &Element| says_plain(e) || worded && !says_look(e);
 
         let mut out = String::new();
         for (k, line) in lines.iter().enumerate() {
@@ -520,19 +591,26 @@ impl Patcher {
             let keeps = was_empty.pieces.is_empty() && mark.is_some();
             let empty = kept == 0 && line.is_empty() && tail.is_empty();
             let mark = match look {
+                Some(Some(e)) if empty && !keeps && plain_words(e) => plain_mark(e, src),
                 Some(Some(e)) if empty && !keeps => look_as(e, src, "endParaRPr"),
-                // Words with no properties of their own.
-                Some(None) if empty && !keeps && mark.is_none_or(says_look) => {
-                    format!("<{}/>", whose.p.qualify("endParaRPr"))
-                }
+                // Words with no properties of their own: the line's language
+                // is still its mark's.
+                Some(None) if empty && !keeps => match mark.filter(|m| !says_look(m)) {
+                    Some(m) => plain_mark(m, src),
+                    None => format!("<{}/>", whose.p.qualify("endParaRPr")),
+                },
                 _ => mark
                     .map(|e| match end {
                         true => e.outer(src).to_string(),
+                        false if says_plain(e) => plain_mark(e, src),
                         false => look_as(e, src, "endParaRPr"),
                     })
                     .unwrap_or_default(),
             };
-            out.push_str(&start_of.open(src));
+            match &joined {
+                Some(open) => out.push_str(open),
+                None => out.push_str(&start_of.open(src)),
+            }
             out.push_str(start_of.head(src, kept));
             out.push_str(&bits_xml(start_of.p, line));
             out.push_str(tail);

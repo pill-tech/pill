@@ -918,8 +918,8 @@ async fn a_sheet_pushes_one_atomic_update_cells_batch_and_replacements_found_twi
         &mut w,
         &sheet,
         json!([
-            { "op": "xlsx_set_cell_value", "sheet": { "name": "Sales" }, "cell": "B2", "value": { "type": "number", "value": 150.0 } },
-            { "op": "xlsx_set_cell_formula", "sheet": { "name": "Sales" }, "cell": "C2", "formula": "B2*2" },
+            { "op": "xlsx_set_cell", "sheet": "Sales", "cell": "B2", "value": 150.0 },
+            { "op": "xlsx_set_cell", "sheet": "Sales", "cell": "C2", "formula": "B2*2" },
         ]),
     )
     .await;
