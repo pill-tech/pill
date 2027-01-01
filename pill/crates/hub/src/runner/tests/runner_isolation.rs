@@ -1427,6 +1427,61 @@ async fn a_steer_a_stop_and_a_cancel_are_kept_in_order_as_a_turn_is_prepared() {
     stopped(hub, dir).await;
 }
 
+/// A steer that came as its turn was being prepared is on disk by the time
+/// the hub writes down that it took it: a hub that dies right then, with the
+/// turn sent nowhere, starts again with the steer, and the thread is told it
+/// once. Told into a turn, it leaves nothing more on disk than any steer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_held_as_a_turn_is_prepared_outlives_a_hub_that_dies() {
+    let (hub, owner, dir) = hub_that_runs("prep-steer-dies").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let thread = resting_thread(&hub, &owner, "Steered").await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(&hub, &owner, &thread, "begin").await;
+    reading(&gate, 1).await;
+    steer(&hub, &owner, &thread, "and this").await;
+    assert_eq!(preps(&hub).await.1, vec![thread.clone()], "the premise: its turn is still being prepared");
+    assert!(node.told(&thread).is_empty(), "the premise: nothing of it was sent");
+    let steered = hub.record.read(|store| store.events_of_kind_after(EventKind::ThreadSteered, 0, 10)).await.unwrap().last().expect("steered").seq;
+    let orders = |config: &crate::Config| crate::orders::PendingOrders::open(&config.transcripts_path()).unwrap();
+    assert!(orders(&hub.config).steers_through().unwrap() >= Some(steered), "written down as taken");
+    assert_eq!(orders(&hub.config).count(), 1, "and on disk");
+
+    // What a hub that died here leaves: its databases as they are now.
+    let left = folder("prep-steer-died");
+    for file in std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap()).filter(|file| file.file_type().unwrap().is_file()) {
+        std::fs::copy(file.path(), left.join(file.file_name())).unwrap();
+    }
+
+    // The one that did not die tells its turn the steer, which is then as
+    // any steer is: done with once its node answers.
+    gate.release();
+    within("the steer is sent", || async { (node.told(&thread) == ["start begin", "steer and this"]).then_some(()) }).await;
+    let sent = node.steered(&thread).await;
+    node.answers(&hub, &sent.id, None);
+    hub.settle().await;
+    assert_eq!(orders(&hub.config).count(), 0, "answered, it is on disk no more");
+    stopped(hub, dir).await;
+
+    let mut config = crate::Config::at(&left);
+    config.ghost_turn_ms = 600_000;
+    config.harness = Some("a-harness".into());
+    let hub = crate::Hub::start(config, Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+    let nodes = hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
+    hub.keys.mirror(&nodes, &[]);
+    let node = StandIn::attach(&hub, node.node.clone(), 1);
+    let first = node.started(&thread, 1).await;
+    node.answers(&hub, &first, None);
+    marks(&hub, &node, &thread, 1, begun()).await;
+    marks(&hub, &node, &thread, 2, done()).await;
+    let words = |told: &[String]| told.iter().map(|told| told.matches("and this").count()).sum::<usize>();
+    within("the steer is told", || async { (words(&node.told(&thread)) > 0).then_some(()) }).await;
+    node.caught_up(&hub).await;
+    let told = node.told(&thread);
+    assert_eq!(words(&told), 1, "once: {told:?}");
+    stopped(hub, left).await;
+}
+
 /// Where a slow start's time went is one line, each step from when the
 /// runner took the turn up; a quick one says nothing.
 #[test]
