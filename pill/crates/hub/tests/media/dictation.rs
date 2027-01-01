@@ -4126,7 +4126,8 @@ async fn a_recording_given_up_on_part_way_reaps_the_worker_and_never_leaks_its_w
 /// What the worker says it reads again is given its own time from then, so a
 /// slow machine's second and third readings are not taken for a hang; one
 /// that hangs is still caught, over the first reading or after it, and never
-/// past the time left.
+/// past the time left. Where its first reading was quick, one that hangs after
+/// it leaves the runner run once its time.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_a_worker_reads_again_is_given_its_own_time() {
@@ -4135,20 +4136,22 @@ async fn what_a_worker_reads_again_is_given_its_own_time() {
     let model = parakeet_model_dir(&scratch.dir.join("model"));
     // Each reading takes as many seconds as the worker's file says; 800
     // samples are given 3 s here (4 times their own 0.05 s is less).
-    let worker = |name: &str, first: &str, again: &str| {
+    let worker = |name: &str, first: &str, samples: u32, again: &str| {
         let path = scratch.dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nread -r init\necho '{{\"ok\":true}}'\nread -r head\ncase \"$head\" in *'\"again\":true'*) ;; *) exit 3;; esac\nhead -c 3200 > /dev/null\nsleep {first}\necho '{{\"ok\":true,\"id\":1,\"again\":800}}'\nsleep {again}\necho '{{\"ok\":true,\"id\":1,\"text\":\"One two.\",\"dropped\":1}}'\nread -r end\n")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\nread -r init\necho '{{\"ok\":true}}'\nread -r head\ncase \"$head\" in *'\"again\":true'*) ;; *) exit 3;; esac\nhead -c 3200 > /dev/null\nsleep {first}\necho '{{\"ok\":true,\"id\":1,\"again\":{samples}}}'\nsleep {again}\necho '{{\"ok\":true,\"id\":1,\"text\":\"One two.\",\"dropped\":1}}'\nread -r end\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     };
-    for (name, first, again, left, said, its_fault) in [
-        ("slow", "2", "2", 60, Ok("One two."), false),
-        ("hangs-at-once", "30", "0", 60, Err("took over 3 s"), true),
-        ("hangs-again", "0", "30", 60, Err("took over 3 s"), true),
-        ("out-of-time", "0.5", "30", 2, Err("took over"), false),
+    for (name, first, samples, again, left, said, its_fault) in [
+        ("slow", "2", 800, "2", 60, Ok("One two."), false),
+        ("hangs-at-once", "30", 800, "0", 60, Err("took over 3 s"), true),
+        ("hangs-again", "0", 800, "30", 60, Err("took over 3 s"), true),
+        // 10 s would be given 40 s: all that is left, were none kept back.
+        ("hangs-again-over-more", "0", 160_000, "60", 22, Err("took over"), true),
+        ("out-of-time", "0.5", 800, "30", 2, Err("took over"), false),
     ] {
         let pool = ResidentPool::new(scratch.dir.join("hub"), None).with_run_least(Duration::from_secs(3));
-        let spec = parakeet_spec(worker(name, first, again), std::path::Path::new("lib"), &model);
+        let spec = parakeet_spec(worker(name, first, samples, again), std::path::Path::new("lib"), &model);
         let deadline = std::time::Instant::now() + Duration::from_secs(left);
         let got = pool.transcribe(&spec, Input::Samples { rate: 16_000, samples: &[0.0; 800] }, deadline).await;
         match (&got, said) {
@@ -4156,6 +4159,8 @@ async fn what_a_worker_reads_again_is_given_its_own_time() {
             (Err(why), Err(said)) => assert!(why.contains(said), "{name}: {why}"),
             _ => panic!("{name}: {got:?}"),
         }
+        let spared = deadline.saturating_duration_since(std::time::Instant::now());
+        assert_eq!(spared >= pill_hub::dictation::FALLBACK_LEAST, left > 2, "{name}: {spared:?} left for the runner run once");
         assert_eq!(pool.failed_recently(&spec.key), its_fault, "{name}");
         assert_eq!(pool.view().is_some(), got.is_ok(), "{name}: one given up on is reaped");
     }
@@ -4350,6 +4355,31 @@ fn a_resident_run_is_given_time_by_its_length_within_what_is_left() {
     assert_eq!(run_within(20.0, left), Duration::from_secs(80));
     assert_eq!(run_within(600.0, left), left, "a long one is given all that is left");
     assert_eq!(run_within(3.0, Duration::from_secs(10)), Duration::from_secs(10), "never more than is left");
+}
+
+/// What is read again is stopped in time for the runner run once, so a hang
+/// there costs no words and counts against the model; but not on a machine too
+/// slow for that to help, which has all the time there is.
+#[test]
+fn a_recording_read_again_leaves_the_runner_run_once_its_time() {
+    use pill_hub::dictation::FALLBACK_LEAST;
+    use pill_hub::dictation_resident::{run_again_within, RESIDENT_AGAIN_SPARE, RESIDENT_RUN_LEAST};
+    let secs = Duration::from_secs;
+    assert!(FALLBACK_LEAST < RESIDENT_AGAIN_SPARE && RESIDENT_AGAIN_SPARE < pill_hub::dictation_worker::GAP_SPARE);
+    let most = secs(119) - RESIDENT_AGAIN_SPARE;
+    for (name, seconds, first, left, within) in [
+        ("a short one", 6.5, 1, 119, RESIDENT_RUN_LEAST),
+        ("20 s in halves", 23.0, 1, 119, secs(92)),
+        ("25 s in halves", 28.0, 1, 119, most),
+        ("30 s in halves", 33.0, 1, 119, most),
+        ("first read as slowly as one run once may be", 33.0, 15, 105, secs(105) - RESIDENT_AGAIN_SPARE),
+        ("first read more slowly than that", 33.0, 16, 104, secs(104)),
+        ("just enough left", 33.0, 1, 46, RESIDENT_RUN_LEAST),
+        ("less than enough left", 33.0, 1, 45, secs(45)),
+        ("next to none left", 33.0, 1, 5, secs(5)),
+    ] {
+        assert_eq!(run_again_within(seconds, secs(first), secs(left)), within, "{name}");
+    }
 }
 
 /// A Whisper runner the hub installed before `whisper-server` was kept

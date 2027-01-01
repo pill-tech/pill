@@ -84,9 +84,10 @@ pub const RESIDENT_RUN_PER_SECOND: u32 = 4;
 /// `left` of the local model's own time left: [`RESIDENT_RUN_LEAST`] or
 /// [`RESIDENT_RUN_PER_SECOND`] times its length, whichever is longer, but
 /// never more than is left. What Parakeet's worker says it reads again is
-/// given as long once more, from then: with one time for all of it, 15 s read
-/// three times (33 s in all) took up to 27 of its 60 s on a busy machine, and
-/// one a little over twice as slow would be taken to hang.
+/// given as long once more, from then ([`run_again_within`]): with one time
+/// for all of it, 15 s read three times (33 s in all) took up to 27 of its
+/// 60 s on a busy machine, and one a little over twice as slow would be taken
+/// to hang.
 pub fn run_within(seconds: f64, left: Duration) -> Duration {
     run_within_of(RESIDENT_RUN_LEAST, seconds, left)
 }
@@ -95,6 +96,38 @@ pub fn run_within(seconds: f64, left: Duration) -> Duration {
 fn run_within_of(least: Duration, seconds: f64, left: Duration) -> Duration {
     let scaled = Duration::from_secs_f64((seconds.max(0.0) * f64::from(RESIDENT_RUN_PER_SECOND)).min(86_400.0));
     scaled.max(least).min(left)
+}
+
+/// What is kept back of the time left for a recording when what is read of it
+/// again hangs: [`FALLBACK_LEAST`](crate::dictation::FALLBACK_LEAST), for its
+/// runner run once, and a moment to end the resident one in. Less than the
+/// worker itself keeps ([`crate::dictation_worker::GAP_SPARE`]), so one that
+/// ends when it means to is never cut short by it.
+pub const RESIDENT_AGAIN_SPARE: Duration = Duration::from_secs(crate::dictation::FALLBACK_LEAST.as_secs() + 1);
+
+/// How long a resident runner is given to read `seconds` of a recording again,
+/// its first reading having taken `first`, with `left` of the local model's own
+/// time left: [`run_within`] that length, but [`RESIDENT_AGAIN_SPARE`] is kept
+/// back, so one that hangs still leaves its runner run once the time to write
+/// the recording down.
+///
+/// Nothing is kept back where that could not help: where the first reading
+/// took longer than the runner run once would have, or where less than
+/// [`RESIDENT_RUN_LEAST`] would be left to read it again in. A slow machine has
+/// all the time there is, and running out of it is no hang.
+pub fn run_again_within(seconds: f64, first: Duration, left: Duration) -> Duration {
+    run_again_within_of(RESIDENT_RUN_LEAST, seconds, first, left)
+}
+
+/// [`run_again_within`], with `least` for [`RESIDENT_RUN_LEAST`].
+fn run_again_within_of(least: Duration, seconds: f64, first: Duration, left: Duration) -> Duration {
+    let within = run_within_of(least, seconds, left);
+    let spared = left.saturating_sub(RESIDENT_AGAIN_SPARE);
+    if first <= crate::dictation::FALLBACK_LEAST && spared >= least {
+        within.min(spared)
+    } else {
+        within
+    }
 }
 
 /// How long a model whose resident runner failed is run once a recording
@@ -927,9 +960,9 @@ impl ResidentPool {
     /// first if it is not (or waited for, if it is loading), all by
     /// `deadline`: the words, and whether it was loaded already. The run
     /// itself is given [`run_within`] its length, and what of it is read again
-    /// as long for its own, from then. A failure reaps it, and it
-    /// is not tried again for this model for a while, unless all it lacked
-    /// was the time left. A recording given up on by its caller part way
+    /// as long for its own, from then ([`run_again_within`]). A failure reaps
+    /// it, and it is not tried again for this model for a while, unless all it
+    /// lacked was the time left. A recording given up on by its caller part way
     /// (its future dropped: the client gone, the local model's own time up)
     /// reaps it too, never counted against the model: a stream left with
     /// an answer unread is never used again.
@@ -945,19 +978,18 @@ impl ResidentPool {
         let held = worker.lock().await;
         // Armed until the exchange ends: dropped part way, it reaps.
         let mut guard = Exchange { held: Some(held), pool: self, generation };
-        let time = |seconds: f64| {
-            let left = deadline.saturating_duration_since(Instant::now());
-            (run_within_of(self.inner.run_least, seconds, left), left)
-        };
         let said = {
             let Some(running) = guard.held.as_mut().and_then(|held| held.as_mut()) else { return Err("reaped before it was used".into()) };
-            let (mut within, mut left) = time(input.seconds());
+            let (begun, least) = (Instant::now(), self.inner.run_least);
+            let mut left = deadline.saturating_duration_since(begun);
+            let mut within = run_within_of(least, input.seconds(), left);
             let mut progress = tokio::time::timeout(within, running.transcribe(&input, left)).await;
             loop {
                 match progress {
                     Ok(Ok(Progress::Said(text))) => break Ok(text),
                     Ok(Ok(Progress::Again(seconds))) => {
-                        (within, left) = time(seconds);
+                        left = deadline.saturating_duration_since(Instant::now());
+                        within = run_again_within_of(least, seconds, begun.elapsed(), left);
                         progress = tokio::time::timeout(within, running.go_on(&input)).await;
                     }
                     Ok(Err(why)) => break Err((why, true)),

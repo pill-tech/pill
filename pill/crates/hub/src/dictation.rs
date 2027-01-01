@@ -6397,6 +6397,27 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// The halves have one time between them: a first half that takes all of
+    /// it leaves none for the second, which is never begun, and there are no
+    /// words of either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_first_half_that_takes_all_the_time_leaves_none_for_the_second() {
+        let data = std::env::temp_dir().join(format!("pill-run-once-first-half-late-{}", std::process::id()));
+        let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
+        own_sherpa(&data, &format!("#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nbasename \"$last\" >> '{}'\ncase \"$last\" in */half-1.wav) exec sleep 60;; *) echo '{{\"text\": \"Three.\", \"ys_log_probs\": [-0.1]}}';; esac\n", data.join("runs").display()));
+        let audio = data.join("speech.wav");
+        std::fs::write(&audio, wav_of(16_000, &vec![0.1; 240_000])).unwrap();
+        let job = LocalJob { model: &model, dir: &data, audio: &audio, mime: "audio/wav", language: "", hint: "", wav_prep_ms: &AtomicU64::new(0), audio_bytes: None, stt_backend: &OnceLock::new() };
+        let runner = RunnerBackend::new(None, Some(data.clone()), |_| None).locate(LocalRuntime::ParakeetOnnx).unwrap();
+        let (begun, left) = (Instant::now(), FALLBACK_LEAST + Duration::from_secs(1));
+        let said = heard_in_halves(runner, &job, PcmFile::open(&audio).unwrap().unwrap(), Default::default(), begun + left).await;
+        assert_eq!(said, None);
+        assert!(begun.elapsed() >= left / 2 && begun.elapsed() < left, "half of what was left: {:?}", begun.elapsed());
+        assert_eq!(std::fs::read_to_string(data.join("runs")).unwrap(), "half-1.wav\n");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// The hub's own runner run once is told to search as the worker does
     /// by how long the WAV it is given is: 30 s or more, never a hair less.
     #[cfg(unix)]

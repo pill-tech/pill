@@ -35,9 +35,9 @@
 //!    `{"ok":true,"id":I,"again":M}` written of it, `M` the samples about to
 //!    be read: the hub gives those their own time, but never more than it
 //!    has left for the recording in all. That it says in the request, as
-//!    `"left_ms":L`, and what a long recording's search passed over is read
-//!    again only as far as it allows ([`GAP_SPARE`]). An answer without the
-//!    words of some halves ([`Words::dropped`]) says how many, in `dropped`.
+//!    `"left_ms":L`, and a recording with words is read again only as far as
+//!    it allows ([`GAP_SPARE`]). An answer without the words of some halves
+//!    ([`Words::dropped`]) says how many, in `dropped`.
 //!
 //! Standard input ending (the hub gone, or the pipe closed to reap it) ends
 //! the worker: the recognizer is destroyed and it exits 0.
@@ -220,9 +220,11 @@ pub const GAP_PIECE_SECS: u64 = 28;
 /// so. The whole recording is no measure of it: where little of one is speech,
 /// it is as quiet as its room.
 pub const GAP_QUIETER_DB: f64 = 10.0;
-/// What is kept of the time the hub has left for a recording when its [`gaps`]
-/// are read again, for one that takes longer than it likely does: a worker
-/// that is late is stopped, and what it had heard is lost with it.
+/// What is kept of the time the hub has left for a recording when one with
+/// words is read again, or its [`gaps`] are, for one that takes longer than it
+/// likely does: a worker that is late is stopped, and what it had heard is
+/// lost with it. More than the hub itself may keep back of that time, for the
+/// runner it runs once in the worker's place.
 pub const GAP_SPARE: Duration = Duration::from_secs(20);
 /// The time taken to be left for a recording by a hub that does not say, from
 /// before `left_ms`: half of all it gives one, as loading the model and waiting
@@ -836,22 +838,37 @@ pub trait Engine {
 /// read again amid quiet has none, and maybe those of its two halves, each
 /// amid quiet, where it is read [`again`] as those. One that could not be
 /// read again keeps the words it had, and is an error where it had none.
+/// So does one with words where there is likely no time for it by `until`,
+/// when the hub gives up on it ([`in_time`]); one with none has nothing to
+/// lose, and is read again whatever is left.
 /// `tell` is told how many samples are about to be read, once, before any is
 /// read again; where it cannot be, that is an error whatever was heard. Any
 /// other [`rewarded`] one has those passed over in it put back ([`filled`]),
-/// as far as can be by `until`, when the hub gives up on it.
+/// as far as there is time for.
 fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, tell: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<Words, String> {
     let begun = Instant::now();
     let heard = engine.transcribe(rate, samples)?;
     let took = begun.elapsed();
     let as_heard = |text: String| Words { text, dropped: 0 };
+    let wordless = heard.text.trim().is_empty();
+    let in_time = |more: usize| in_time(more, samples.len(), took, until);
     if let Some(again) = again(samples, rate, &heard) {
         let (first, second) = samples.split_at(again.cut);
         let (first, second) = (amid_quiet(rate, first), amid_quiet(rate, second));
+        if !wordless && !in_time(first.len() + second.len()) {
+            eprintln!("dictation-worker: too little time is left to read a recording again in two halves, so its words are kept");
+            return Ok(as_heard(heard.text));
+        }
         tell(first.len() + second.len())?;
-        return match engine.transcribe(rate, &first).and_then(|first| Ok([first, engine.transcribe(rate, &second)?])) {
+        let halves = engine.transcribe(rate, &first).and_then(|first| {
+            if !wordless && !in_time(second.len()) {
+                return Err("too little time is left for the second".into());
+            }
+            Ok([first, engine.transcribe(rate, &second)?])
+        });
+        return match halves {
             Ok(halves) => Ok(again.words(rate, heard, halves)),
-            Err(why) if heard.text.trim().is_empty() => Err(why),
+            Err(why) if wordless => Err(why),
             Err(why) => {
                 eprintln!("dictation-worker: a recording could not be read again in two halves, so its words are kept: {why}");
                 Ok(as_heard(heard.text))
@@ -861,10 +878,14 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, t
     if rewarded(samples.len() as u64, rate) {
         return filled(engine, rate, samples, heard, took, until, tell).map(as_heard);
     }
-    if heard.text.trim().is_empty() || !doubted(samples.len() as u64, rate, &heard.scores) {
+    if wordless || !doubted(samples.len() as u64, rate, &heard.scores) {
         return Ok(as_heard(heard.text));
     }
     let amid = amid_quiet(rate, samples);
+    if !in_time(amid.len()) {
+        eprintln!("dictation-worker: too little time is left to read a short recording again, so its words are kept");
+        return Ok(as_heard(heard.text));
+    }
     tell(amid.len())?;
     match engine.transcribe(rate, &amid) {
         Ok(again) if again.text.trim().is_empty() => Ok(Words::default()),
@@ -874,6 +895,12 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, t
             Ok(as_heard(heard.text))
         }
     }
+}
+
+/// Whether `more` samples are likely read [`GAP_SPARE`] before `until`, at the
+/// pace of a recording of `samples` that `took` so long.
+fn in_time(more: usize, samples: usize, took: Duration, until: Instant) -> bool {
+    Instant::now() + took.mul_f64(more as f64 / samples as f64) + GAP_SPARE <= until
 }
 
 /// What was `heard` in `samples` at `rate`, which `took` so long, with the words
@@ -892,7 +919,7 @@ fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, to
     let tokens: Vec<(String, f64)> = tokens.into_iter().zip(times).collect();
     let (before, after) = quiet(rate);
     let amid = |gap: &std::ops::Range<usize>| before + gap.len() + after;
-    let in_time = |more: usize| Instant::now() + took.mul_f64(more as f64 / samples.len() as f64) + GAP_SPARE <= until;
+    let in_time = |more: usize| in_time(more, samples.len(), took, until);
     let found = gaps(samples, rate, &tokens);
     let mut all = 0;
     let fit = found.iter().take_while(|(_, gap)| { all += amid(gap); in_time(all) }).count();
@@ -1415,6 +1442,51 @@ mod tests {
             let got = words(&mut engine, rate, &samples, later(), &mut |_| { told += 1; Ok(()) });
             assert_eq!(got, whole.map(|text| Words { text: text.into(), dropped: 0 }).map_err(str::to_owned), "{name}");
             assert_eq!((engine.1.len(), told), (times, 1), "{name}");
+        }
+    }
+
+    /// A recording with words is read again only while there is likely time for
+    /// it, at the pace of its first read, and time to spare: else it keeps
+    /// them. One with none has nothing to lose, and is read again regardless.
+    #[test]
+    fn a_recording_with_words_is_read_again_only_where_there_is_time() {
+        /// Takes as long over each as it says.
+        struct Takes(Says, Vec<u64>);
+        impl Engine for Takes {
+            fn init(&mut self, _: &Init) -> Result<(), String> {
+                Ok(())
+            }
+            fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Heard, String> {
+                std::thread::sleep(Duration::from_millis(self.1.remove(0)));
+                self.0.transcribe(rate, samples)
+            }
+        }
+        let rate = 8_000;
+        let (long, short) = (20 * rate as usize, rate as usize);
+        let every_half = |text: &str, until: i32| {
+            let times: Vec<f64> = (1..=until).map(|i| f64::from(i) * 0.5).collect();
+            Heard { text: text.into(), scores: vec![-0.1; times.len()], times, ..Heard::default() }
+        };
+        // Words in the first 4 s alone, so the rest is read again.
+        let (some, one, two) = (every_half("Kept.", 8), every_half("One.", 19), every_half("Two.", 19));
+        let doubted = Heard { text: "Yes.".into(), scores: vec![-1.2], ..Heard::default() };
+        let none = Heard::default;
+        // The time left past what is spared, and what each reading takes.
+        for (name, n, said, takes, spare, whole, told_of) in [
+            ("halves, in time", long, vec![some.clone(), one.clone(), two.clone()], vec![100, 0, 0], 60_000, "One. Two.", 1),
+            ("halves, without the time", long, vec![some.clone()], vec![500], 800, "Kept.", 0),
+            ("halves, the first too slow", long, vec![some, one.clone()], vec![100, 2_500], 2_000, "Kept.", 1),
+            ("halves, with no words before", long, vec![none(), one, two], vec![500, 0, 0], 0, "One. Two.", 1),
+            ("a short one, in time", short, vec![doubted.clone(), none()], vec![100, 0], 60_000, "", 1),
+            ("a short one, without the time", short, vec![doubted], vec![500], 800, "Yes.", 0),
+        ] {
+            let reads = said.len();
+            let mut engine = Takes(Says(said.into_iter().map(Ok).collect(), Vec::new()), takes);
+            let mut told = 0;
+            let until = Instant::now() + GAP_SPARE + Duration::from_millis(spare);
+            let got = words(&mut engine, rate, &vec![0.5; n], until, &mut |_| { told += 1; Ok(()) });
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0 }), "{name}");
+            assert_eq!((engine.0.1.len(), told), (reads, told_of), "{name}");
         }
     }
 
