@@ -509,7 +509,7 @@ fn thread_workspace(path: &str) -> Option<(String, String)> {
     }
     // As if read from the thread's folder too (`<thread>/~/.p\u{200B}ill`).
     let inside = normal_path(path)?.strip_prefix(root.as_str())?.trim_start_matches('/').to_owned();
-    if secret_as_read(&inside) || inside_as_read(&inside).is_some_and(|inside| path_is_secret(&inside)) {
+    if secret_inside(&inside) {
         return None;
     }
     Some((thread, root))
@@ -523,6 +523,16 @@ fn thread_workspace(path: &str) -> Option<(String, String)> {
 /// either.
 fn inside_as_read(inside: &str) -> Option<String> {
     as_read(inside).map(|read| read.trim_start_matches('/').to_owned())
+}
+
+/// Whether what lies inside a thread's own folder (`inside`, relative to it)
+/// holds secrets: [`secret_as_read`], or as a drive that folds letters reads
+/// it from there, still inside the folder where its first part is nothing once
+/// folded (`<thread>/\u{200B}/~/.pill`). By its path in there alone, wherever
+/// the folder lies. Not whether it climbs out (`..`): a caller refuses that
+/// by itself.
+pub fn secret_inside(inside: &str) -> bool {
+    secret_as_read(inside) || inside_as_read(inside).is_some_and(|inside| path_is_secret(&inside))
 }
 
 /// The thread whose own folder a path lies in by its shape alone
@@ -2666,12 +2676,15 @@ mod tests {
             for (path, said) in [(format!("~/.pill/node/threads/{SELF}/{inside}"), None), (format!("/srv/pill/threads/{SELF}/{inside}"), Some("/srv/pill/threads"))] {
                 assert!(!own_thread_workspace_path_under(&path, SELF, said), "{path:?}");
             }
+            // (A climb holds no secret by itself: it is refused as one.)
+            assert_eq!(secret_inside(inside), inside != ".\u{200B}./x", "{inside:?}");
             let path = format!("~/.pill/node/threads/{SELF}/{inside}");
             assert!(task_paths_ok_for(std::slice::from_ref(&path), Some(SELF)).is_err(), "{path:?}");
             // Whose it is is still told, to keep others out.
             assert_eq!(thread_workspace_named(&path).as_deref(), Some(SELF), "{path:?}");
         }
         for inside in ["sub/file", "\u{200B}/sub/file", "\u{200B}/~/notes", "\u{200B}"] {
+            assert!(!secret_inside(inside), "{inside:?}");
             for (path, said) in [(format!("~/.pill/node/threads/{SELF}/{inside}"), None), (format!("/srv/pill/threads/{SELF}/{inside}"), Some("/srv/pill/threads"))] {
                 assert!(own_thread_workspace_path_under(&path, SELF, said), "{path:?}");
             }

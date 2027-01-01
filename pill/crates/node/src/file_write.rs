@@ -617,15 +617,15 @@ impl FileWriteState {
     /// read, in a thread's own folder `own` or elsewhere. In `own`, by its path in
     /// there as every read takes it, no path from the top of a machine: a project's
     /// `etc/shadow`, or a `home/ana/.pill`, is the thread's as any folder is. As a
-    /// drive that folds letters reads it too ([`pill_proto::secret_as_read`]),
-    /// wherever the node's data is.
+    /// drive that folds letters reads it from there too
+    /// ([`pill_proto::secret_inside`]), wherever the node's data is.
     fn shut(&self, seen: &Seen, at: &Whereabouts, own: Option<&Path>, itself: bool) -> Option<Held> {
         if self.node_keeps(seen, at, itself) {
             return Some(Held::Kept);
         }
         let unread = || match own {
             // (It may lie where nothing else is ever read.)
-            Some(own) => at.path().strip_prefix(own).is_ok_and(|rest| pill_proto::secret_as_read(&rest.to_string_lossy().replace('\\', "/"))) || (!seen.threads_kept_unread() && at.denied()),
+            Some(own) => at.path().strip_prefix(own).is_ok_and(|rest| pill_proto::secret_inside(&rest.to_string_lossy().replace('\\', "/"))) || (!seen.threads_kept_unread() && at.denied()),
             None => self.unread(seen, at),
         };
         (self.is_key(seen, at) || unread()).then_some(Held::Keys)
@@ -1408,7 +1408,8 @@ impl FileWriteState {
             }
             let of = of.to_string_lossy();
             return own_folder(&self.data, &of).is_some_and(|own| place.starts_with(&own) && !self.leaves_own(seen, &at, &own))
-                && !pill_proto::path_is_secret(&inside.to_string_lossy().replace('\\', "/"))
+                // (As [`FileWriteState::shut`] refuses a change there.)
+                && !pill_proto::secret_inside(&inside.to_string_lossy().replace('\\', "/"))
                 && (seen.threads_kept_unread() || !at.denied())
                 && match authority {
                     WriteAuthority::Member => true,
@@ -5743,6 +5744,8 @@ pub(crate) mod tests {
         use pill_proto::node_files::FileMkdirArgs;
         use std::os::unix::fs::symlink;
         const FOLLOWED: usize = 40;
+        // What every system follows itself (macOS 32, and the way may have others).
+        const BY_ANY_SYSTEM: usize = if cfg!(target_os = "linux") { FOLLOWED } else { 30 };
         const PROJECT: &str = "prj_01JD0000000000000000000001";
         for linked in [false, true] {
             let dir = scratch("cut-told");
@@ -5822,10 +5825,10 @@ pub(crate) mod tests {
                         assert_eq!(&said(target, rest), nowhere, "{authority:?}: {rest} past a link in {} to {}", lies.display(), target.display());
                     }
                 }
-                // By one link fewer it is followed.
+                // By one link fewer it is followed, where the system does too.
                 let _ = std::fs::remove_file(&first);
                 symlink(real(&mine), &first).unwrap();
-                link(FOLLOWED - 1)
+                link(BY_ANY_SYSTEM - 1)
             };
             // The link it is left at in the caller's own folder too, where it is told
             // of the links.
@@ -6243,9 +6246,13 @@ pub(crate) mod tests {
         let mine = own.join("read-from-top");
         std::fs::create_dir_all(mine.join("folder")).unwrap();
         std::fs::write(mine.join("mine.txt"), b"one").unwrap();
+        // (There already: a drive that folds letters reads it as the thread's folder
+        // itself, which in a `~/.pill` no one makes. What lies in it is the thread's.)
+        let folds_to_own = own.join("\u{200B}");
+        std::fs::create_dir_all(&folds_to_own).unwrap();
         for authority in &all {
             let orders = Orders { state, authority: authority.clone() };
-            for folder in ["etc/shadow", "etc/sudoers.d", "home/u/.pill", "root/.pill"].map(|folder| own.join(folder)) {
+            for folder in ["etc/shadow", "etc/sudoers.d", "home/u/.pill", "root/.pill", "\u{200B}/~/notes"].map(|folder| own.join(folder)) {
                 if matches!(authority, WriteAuthority::Agent { .. }) {
                     // Made, moved and deleted itself too.
                     assert_eq!(orders.mkdir(&folder), Ok(true), "{}", folder.display());
@@ -6260,14 +6267,28 @@ pub(crate) mod tests {
                     assert!(why.contains("runs files from"), "{authority:?}: {order} in {}: {why}", folder.display());
                 }
             }
-            // (As a drive that folds letters reads it too.)
-            for path in [".ssh/id_rsa", "etc/shadow/.ssh/id_rsa", "home/u/.pill/.aws/x", "~/.pill/x", "~/.p\u{200B}ill/x", "~/.p\u{200B}ill/sub/x", ".\u{17F}sh/id_rsa"].map(|path| own.join(path)) {
-                for (order, why) in changes_refused_at(state, authority, &path, &mine) {
-                    assert!(why.contains("holds keys"), "{authority:?}: {order} {}: {why}", path.display());
+            // (As a drive that folds letters reads it too, from there where its
+            // first part is nothing to one.) Nor is it told of, there or not.
+            for path in [
+                ".ssh/id_rsa", "etc/shadow/.ssh/id_rsa", "home/u/.pill/.aws/x", "~/.pill/x", "~/.p\u{200B}ill/x", "~/.p\u{200B}ill/sub/x", ".\u{17F}sh/id_rsa",
+                "\u{200B}/~/.pill/x", "\u{200B}/\u{200B}/~/.pill/x", "\u{200B}/.\u{200B}/~/.p\u{200B}ill/sub/x", "\u{200B}/etc/shadow",
+            ]
+            .map(|path| own.join(path))
+            {
+                let absent = refused_at(state, authority, &path, &mine);
+                for (order, why) in &absent {
+                    let told = ["stat", "history"].contains(&order.as_str());
+                    assert!(if told { why.contains(TOLD_NOTHING) || why.contains(OUTSIDE_ALLOWED) } else { why.contains("holds keys") }, "{authority:?}: {order} {}: {why}", path.display());
                 }
+                let made = path.ancestors().take_while(|above| !above.exists()).last().unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"one").unwrap();
+                assert_eq!(refused_at(state, authority, &path, &mine), absent, "{authority:?}: {}", path.display());
+                std::fs::remove_dir_all(made).or_else(|_| std::fs::remove_file(made)).unwrap();
             }
         }
         std::fs::remove_dir_all(&mine).unwrap();
+        std::fs::remove_dir_all(&folds_to_own).unwrap();
         // At the top of the machine each is what it is called.
         let allowed = [THREAD.to_owned()];
         for path in ["/etc/shadow/x", "/etc/sudoers.d/x", "/home/u/.pill/x", "/root/.pill/x"].map(Path::new) {
