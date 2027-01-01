@@ -528,7 +528,7 @@ pub(crate) fn device_pair_link(ctx: &mut Ctx, a: &DevicePairLink) -> R<Output> {
     // Another screen's link is left alone, so two screens never undo each
     // other's.
     let now = ctx.now;
-    prune_requests(&mut row, now);
+    prune_requests(ctx, &mut row, now)?;
     if let Some(old) = &a.replaces {
         let held = row.pairing_requests.iter().any(|r| &r.enrollment == old && r.open(now));
         // A reviewer link is never one a screen shows and replaces: only
@@ -1001,9 +1001,29 @@ pub(crate) fn device_joined(ctx: &mut Ctx, a: &DeviceJoined) -> R<Output> {
 // ------------------------------------------------------------- pairing approvals
 
 /// Answered and ended requests are kept a few minutes, so the screen that
-/// waited can still be told, then dropped.
-fn prune_requests(row: &mut Workspace, now: Millis) {
-    row.pairing_requests.retain(|r| now < r.expires_at.max(r.decided_at.unwrap_or(0)) + PAIRING_KEPT_MS);
+/// waited can still be told, then dropped. One approved whose device has not
+/// connected is kept longer, for the hub to find ([`unclaimed`]).
+fn prune_requests(ctx: &Ctx, row: &mut Workspace, now: Millis) -> R<()> {
+    let mut kept = Vec::with_capacity(row.pairing_requests.len());
+    for r in std::mem::take(&mut row.pairing_requests) {
+        let decided = r.expires_at.max(r.decided_at.unwrap_or(0));
+        if now < decided + PAIRING_KEPT_MS || (now < decided + PAIRING_UNCLAIMED_KEPT_MS && unclaimed(ctx, &row.enrollments, &r)?.is_some()) {
+            kept.push(r);
+        }
+    }
+    row.pairing_requests = kept;
+    Ok(())
+}
+
+/// The device an approved request made, while it has its access and has
+/// never connected. None for a reviewer link's screen: that link ends with
+/// every screen it let in ([`revoke_joined`]).
+fn unclaimed(ctx: &Ctx, enrollments: &[Enrollment], request: &PairingRequest) -> R<Option<Device>> {
+    let (PairingState::Approved, Some(device)) = (request.state, &request.device) else { return Ok(None) };
+    if enrollments.iter().any(|e| e.id == request.enrollment && e.review) {
+        return Ok(None);
+    }
+    Ok(ctx.get::<Device>(device.as_str())?.filter(|device| !device.revoked && device.last_seen.is_none()))
 }
 
 /// At most this many screens wait for an approval at once.
@@ -1019,7 +1039,7 @@ pub(crate) fn pairing_requested(ctx: &mut Ctx, a: &PairingRequested) -> R<Output
     let mut row = workspace(ctx)?;
     let now = ctx.now;
     prune(&mut row, now);
-    prune_requests(&mut row, now);
+    prune_requests(ctx, &mut row, now)?;
     if row.pairing_requests.iter().any(|r| r.id == a.request) {
         return conflict("this pairing request was made already");
     }
@@ -1168,12 +1188,37 @@ pub(crate) fn deny_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     Ok(Output::Done)
 }
 
-/// Nobody answered in time, or the screen went away.
+/// Nobody answered in time, or the screen went away. One approved just before
+/// the screen went (`gone`) has its device revoked: nobody holds its token.
 pub(crate) fn pairing_ended(ctx: &mut Ctx, a: &PairingEnded) -> R<Output> {
     let Some((row, request)) = close_request(ctx, &a.request, PairingState::Ended, None)? else {
+        if a.gone {
+            return never_claimed(ctx, a);
+        }
         return skipped("it was answered already");
     };
     ctx.emit(EventKind::PairingEnded, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": request.enrollment, "why": a.why }));
+    Ok(Output::Done)
+}
+
+/// The device of an approved request whose screen never took its token is
+/// revoked. Never one that connected, nor the last that stands for the
+/// workspace: with that one gone, the hub's local key alone would pair the
+/// next (`pairing::revokes_last_device`), which only the member may bring on.
+fn never_claimed(ctx: &mut Ctx, a: &PairingEnded) -> R<Output> {
+    let row = workspace(ctx)?;
+    let request = &row.pairing_requests[request_at(&row, &a.request)?];
+    let Some(mut device) = unclaimed(ctx, &row.enrollments, request)? else {
+        return skipped("it was answered already");
+    };
+    let revoke = Command::DeviceRevoke(OnDevice { device: device.id.clone() });
+    if super::pairing::revokes_last_device(ctx, std::iter::once(&revoke), device.member.as_ref())? {
+        return skipped("its device is the last one paired");
+    }
+    device.revoked = true;
+    ctx.put(&mut device)?;
+    ctx.emit(EventKind::DeviceRevoked, ctx::row_ref(&device), json!({ "why": a.why, "request": a.request }));
+    super::pairing::new_device_signed_out(ctx, &device)?;
     Ok(Output::Done)
 }
 

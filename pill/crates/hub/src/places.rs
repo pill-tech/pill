@@ -1095,7 +1095,7 @@ fn proxies_to(proxy: &str, port: u16) -> bool {
 }
 
 /// The devices a record change said revoked (`device.revoked`).
-fn revoked_devices(events: &[Event]) -> Vec<DeviceId> {
+pub(crate) fn revoked_devices(events: &[Event]) -> Vec<DeviceId> {
     events.iter().filter(|e| e.kind == EventKind::DeviceRevoked).filter_map(|e| DeviceId::parse(&e.row.id).ok()).collect()
 }
 

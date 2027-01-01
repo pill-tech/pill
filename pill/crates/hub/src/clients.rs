@@ -1804,28 +1804,141 @@ fn spent(why: &str) -> String {
     }
 }
 
-/// A pairing request the screen left before it was answered: ended, so its
-/// link is revoked and nobody approves a screen that is gone.
+/// Ends the pairing of a screen that never took its token. One that still
+/// waits ends, so its link is revoked and nobody approves a screen that is
+/// gone; one approved already has its device revoked, unless it connected.
+#[derive(Clone)]
+pub(crate) struct Unclaimed {
+    record: Record,
+    keys: Arc<Keys>,
+    lines: Lines,
+}
+
+impl Unclaimed {
+    pub(crate) fn new(record: Record, keys: Arc<Keys>, lines: Lines) -> Unclaimed {
+        Unclaimed { record, keys, lines }
+    }
+
+    /// Ends `request`, as the command `id`. Gives the devices revoked by it.
+    async fn end(&self, id: String, request: pill_proto::PairingId, why: &str) -> Vec<DeviceId> {
+        let ended = pill_proto::command::PairingEnded { request, why: why.into(), gone: true };
+        let Ok(applied) = self.record.hub(id, pill_proto::Command::HubPairingEnded(ended)).await else { return Vec::new() };
+        if applied.replayed {
+            return Vec::new();
+        }
+        let revoked = crate::places::revoked_devices(&applied.events);
+        if !revoked.is_empty() {
+            let _ = crate::mirror(&self.record, &self.keys).await;
+            for device in &revoked {
+                self.lines.cut(device, "this device's access was revoked");
+            }
+        }
+        revoked
+    }
+
+    /// The approved requests whose device has not connected once in
+    /// [`pill_proto::PAIRING_UNCLAIMED_MS`]: the screen went as its token was
+    /// on its way, which no end of its line tells. Never the last device that
+    /// stands for the workspace, which the record would not revoke.
+    async fn due(&self) -> Result<Vec<pill_proto::PairingId>, String> {
+        use pill_proto::{PairingState, PAIRING_UNCLAIMED_MS};
+        let now = self.record.now();
+        let read = self.record.read(move |store| {
+            let Some(ws) = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)? else { return Ok(None) };
+            let asked: Vec<_> = ws.pairing_requests.into_iter().filter(|r| r.state == PairingState::Approved && r.decided_at.is_some_and(|at| now >= at + PAIRING_UNCLAIMED_MS)).collect();
+            if asked.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((asked, store.all::<Device>()?, store.all::<Member>()?)))
+        });
+        let Some((asked, mut devices, members)) = read.await.map_err(|err| err.to_string())? else { return Ok(Vec::new()) };
+        let mut due = Vec::new();
+        for request in asked {
+            let Some(at) = devices.iter().position(|device| Some(&device.id) == request.device.as_ref()) else { continue };
+            if devices[at].revoked || devices[at].last_seen.is_some() || self.lines.standing(&devices[at].id) != (false, None) {
+                continue;
+            }
+            let device = devices.remove(at);
+            if pill_record::device_holds(&devices, &members, device.member.as_ref()) {
+                due.push(request.id);
+            } else {
+                devices.push(device);
+            }
+        }
+        Ok(due)
+    }
+
+    /// One look for devices never claimed: those `noticed` by the look before
+    /// are revoked, the rest noticed. Two looks, so a hub that was asleep or
+    /// off all that hour gives the device the time between them to connect.
+    async fn sweep(&self, noticed: &mut std::collections::HashSet<pill_proto::PairingId>) -> Vec<DeviceId> {
+        let due = match self.due().await {
+            Ok(due) => due,
+            Err(err) => {
+                eprintln!("pill-hub: which paired devices never connected could not be read: {err}");
+                return Vec::new();
+            }
+        };
+        let mut revoked = Vec::new();
+        for request in due.iter().filter(|request| noticed.contains(*request)) {
+            revoked.extend(self.end(format!("pairing-unclaimed:{request}"), request.clone(), "it never connected").await);
+        }
+        *noticed = due.into_iter().collect();
+        revoked
+    }
+
+    /// Looks every [`UNCLAIMED_EVERY`], until this copy is demoted or
+    /// [`crate::Hub::stop`] aborts it.
+    pub(crate) async fn keep(self) {
+        let mut noticed = std::collections::HashSet::new();
+        let mut every = tokio::time::interval(UNCLAIMED_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            if self.record.is_demoted() {
+                return;
+            }
+            let revoked = self.sweep(&mut noticed).await;
+            if !revoked.is_empty() {
+                eprintln!("pill-hub: {} paired but never connected: revoked", revoked.len());
+            }
+        }
+    }
+}
+
+/// How often devices that were paired and never connected are looked for.
+const UNCLAIMED_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// A pairing request from before it is made until its screen's answer is
+/// ready: a screen that goes away in between drops it, and the pairing ends.
 struct Abandoned {
-    record: Option<Record>,
+    left: Option<Unclaimed>,
     request: pill_proto::PairingId,
 }
 
 impl Abandoned {
     fn keep(&mut self) {
-        self.record = None;
+        self.left = None;
+    }
+
+    /// The screen's answer, for it to be told. One let in keeps its device;
+    /// one approved that has no token to be given does not.
+    fn told(&mut self, answer: Result<pill_proto::client::Paired, String>) -> Result<pill_proto::client::Paired, String> {
+        if answer.is_ok() {
+            self.keep();
+        }
+        answer
     }
 }
 
 impl Drop for Abandoned {
     fn drop(&mut self) {
-        let Some(record) = self.record.take() else { return };
+        let Some(left) = self.left.take() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let request = self.request.clone();
-        runtime.spawn(async move {
-            let ended = pill_proto::command::PairingEnded { request: request.clone(), why: "the screen went away".into() };
-            let _ = record.hub(format!("pairing-ended:{request}"), pill_proto::Command::HubPairingEnded(ended)).await;
-        });
+        // After its `pairing_requested`, which is in the writer's queue from
+        // its first poll on, whether or not anyone waits for it still.
+        runtime.spawn(async move { left.end(format!("pairing-gone:{request}"), request, "the screen went away").await });
     }
 }
 
@@ -2004,11 +2117,17 @@ impl Devices for PairedDevices {
             if live && !waits.let_in() {
                 return Err(LINE_GIVEN_UP.into());
             }
-            let applied = self.record.hub(once, pill_proto::Command::HubPairingRequested(asked)).await.map_err(|why| spent(&why.to_string()))?;
+            // From before it is asked for: a screen that goes while it is
+            // written leaves a request written all the same.
+            let mut abandoned = Abandoned { left: Some(Unclaimed::new(self.record.clone(), self.keys.clone(), self.way.lines.clone())), request: request.clone() };
+            let applied = self.record.hub(once, pill_proto::Command::HubPairingRequested(asked)).await.map_err(|why| {
+                abandoned.keep();
+                spent(&why.to_string())
+            })?;
             if applied.replayed {
+                abandoned.keep();
                 return Err("this pairing link has expired or was used".into());
             }
-            let mut abandoned = Abandoned { record: Some(self.record.clone()), request: request.clone() };
             let wait = pairing_wait(&self.way.places.config);
             let until = tokio::time::Instant::now() + wait;
             let ends = crate::now_ms() + wait.as_millis() as pill_proto::Millis;
@@ -2016,9 +2135,8 @@ impl Devices for PairedDevices {
             // A reviewer link's screen was let in as it asked: it is told
             // so at once, never that it waits.
             if asked.as_ref().is_some_and(|r| r.state == pill_proto::PairingState::Approved) {
-                abandoned.keep();
                 if let Some(answer) = self.decided(asked, &own, &key).await {
-                    return answer;
+                    return abandoned.told(answer);
                 }
                 return Err("the device was not paired".into());
             }
@@ -2028,8 +2146,7 @@ impl Devices for PairedDevices {
             loop {
                 let _ = follow.borrow_and_update();
                 if let Some(answer) = self.decided(self.request(&request).await?, &own, &key).await {
-                    abandoned.keep();
-                    return answer;
+                    return abandoned.told(answer);
                 }
                 match tokio::time::timeout_at(until, follow.changed()).await {
                     Ok(Ok(())) => continue,
@@ -2038,11 +2155,10 @@ impl Devices for PairedDevices {
                 }
             }
             // Nobody answered in time: ended, unless an answer came just now.
-            abandoned.keep();
-            let ended = pill_proto::command::PairingEnded { request: request.clone(), why: "nobody approved it in time".into() };
+            let ended = pill_proto::command::PairingEnded { request: request.clone(), why: "nobody approved it in time".into(), gone: false };
             let _ = self.record.hub(format!("pairing-ended:{request}"), pill_proto::Command::HubPairingEnded(ended)).await;
             match self.decided(self.request(&request).await?, &own, &key).await {
-                Some(answer) => answer,
+                Some(answer) => abandoned.told(answer),
                 None => Err("nobody approved this screen in time: scan a new link".into()),
             }
         })
@@ -3391,8 +3507,9 @@ mod since_routing_tests {
 mod pairing_id_tests {
     use super::{PairedDevices, Tries};
     use crate::Clock;
-    use pill_proto::{Actor, Output};
+    use pill_proto::{Actor, DeviceId, Output};
     use pill_sync::{Devices, PairWaits};
+    use std::future::Future;
     use std::sync::Arc;
 
     /// A hub with a pairing link made: the hub, its clock, the paired devices
@@ -3497,6 +3614,134 @@ mod pairing_id_tests {
         tokio::time::timeout(std::time::Duration::from_secs(30), told.recv()).await.expect("told it waits in time").expect("the link was not spent");
         assert_eq!(asked.recv().await, Some(0), "let in before its request was made");
         pairing.abort();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn request(hub: &crate::Hub) -> Option<pill_proto::PairingRequest> {
+        hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().and_then(|ws| ws.pairing_requests.into_iter().last())
+    }
+
+    async fn device(hub: &crate::Hub, id: &DeviceId) -> pill_proto::Device {
+        let id = id.clone();
+        hub.record.read(move |store| store.find::<pill_proto::Device>(id.as_str())).await.unwrap().unwrap()
+    }
+
+    async fn owner(hub: &crate::Hub) -> Actor {
+        let members = hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap();
+        Actor::Member { member: members.into_iter().find(|m| m.role == pill_proto::MemberRole::Owner).unwrap().id }
+    }
+
+    /// Another device of the owner's, so the one a test pairs is not the last.
+    async fn a_desk(hub: &crate::Hub) -> DeviceId {
+        let pair = pill_proto::command::DevicePair { id: None, name: "Desk".into(), public_key: crate::keys::digest("the-desks-token"), node: None };
+        match hub.record.apply(pill_proto::Envelope::new("pair-desk", owner(hub).await, pill_proto::Command::DevicePair(pair))).await.unwrap().output {
+            Output::Created { row } => DeviceId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn approve(hub: &crate::Hub, request: &pill_proto::PairingId) -> DeviceId {
+        match hub.way.send_now(owner(hub).await, None, "device.approve_pairing", serde_json::json!({ "request": request }), Vec::new()).await.unwrap().output {
+            Output::Created { row } => DeviceId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits until `so` holds of the record.
+    async fn until<F: std::future::Future<Output = bool>>(what: &str, so: impl Fn() -> F) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !so().await {
+            assert!(std::time::Instant::now() < end, "{what}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A screen that goes while its request is being written: the request is
+    /// written all the same, and ends at once, not when its wait is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_screen_gone_while_its_request_is_written_leaves_none_waiting() {
+        let (dir, hub, _clock, devices, pair) = with_a_link("pairing-dropped-commit").await;
+        let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let place: Box<dyn pill_sync::Held> = Box::new(Place { free: true, record: hub.record.clone(), asked: tx });
+        let (waits, mut told) = PairWaits::held(Some(place));
+        {
+            // Its line is let in just before the request is handed to the
+            // record's writer, in the same poll: dropped right after it.
+            let mut pairing = devices.pair(pair, waits);
+            std::future::poll_fn(|cx| {
+                assert!(pairing.as_mut().poll(cx).is_pending());
+                match asked.try_recv() {
+                    Ok(_) => std::task::Poll::Ready(()),
+                    Err(_) => std::task::Poll::Pending,
+                }
+            })
+            .await;
+        }
+        assert!(told.try_recv().is_err(), "dropped before it was told it waits");
+        until("its request still waits", || async { request(&hub).await.is_some_and(|r| r.state == pill_proto::PairingState::Ended) }).await;
+        let ws = hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap();
+        assert!(ws.enrollments.iter().all(|e| e.revoked), "and its link with it");
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A screen that goes as a member approves it, before it is given its
+    /// token: the device made for it is revoked, here and in what the hub
+    /// holds of its devices.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_screen_gone_as_it_is_approved_leaves_no_device() {
+        let (dir, hub, _clock, devices, pair) = with_a_link("pairing-crossed").await;
+        let desk = a_desk(&hub).await;
+        let (waits, mut told) = PairWaits::new();
+        let mut pairing = devices.pair(pair, waits);
+        let waiting = tokio::select! {
+            answer = &mut pairing => panic!("answered: {:?}", answer.map(|paired| paired.device)),
+            waiting = told.recv() => waiting.expect("told it waits"),
+        };
+        // Approved, with the screen's line not looked at since.
+        let orphan = approve(&hub, &waiting.request).await;
+        assert!(!device(&hub, &orphan).await.revoked);
+        drop(pairing);
+        until("its device is still paired", || async { device(&hub, &orphan).await.revoked && hub.keys.device(&orphan).is_none_or(|held| held.revoked) }).await;
+        assert!(!device(&hub, &desk).await.revoked);
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A screen given its token keeps its device; one that has not connected
+    /// with it an hour on is revoked at the second look that finds it so, and
+    /// one that is connected never is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_that_never_connects_is_revoked_after_an_hour() {
+        let (dir, hub, clock, devices, pair) = with_a_link("pairing-unclaimed").await;
+        let desk = a_desk(&hub).await;
+        let (waits, mut told) = PairWaits::new();
+        let pairing = tokio::spawn(async move { devices.pair(pair, waits).await });
+        let waiting = tokio::time::timeout(std::time::Duration::from_secs(30), told.recv()).await.expect("told it waits in time").expect("told it waits");
+        let phone = approve(&hub, &waiting.request).await;
+        let paired = tokio::time::timeout(std::time::Duration::from_secs(30), pairing).await.expect("answered in time").unwrap().unwrap();
+        assert_eq!(paired.device, phone);
+
+        let unclaimed = super::Unclaimed::new(hub.record.clone(), hub.keys.clone(), hub.way.lines.clone());
+        let mut noticed = Default::default();
+        clock.advance(pill_proto::PAIRING_UNCLAIMED_MS - 1);
+        for _ in 0..2 {
+            assert!(unclaimed.sweep(&mut noticed).await.is_empty() && noticed.is_empty(), "within its hour");
+        }
+        clock.advance(1);
+        assert!(unclaimed.sweep(&mut noticed).await.is_empty(), "only noticed");
+        assert_eq!(noticed.len(), 1);
+        // Connected between the two looks, though the record has not heard.
+        let line = hub.way.lines.open();
+        hub.way.lines.held().lines.insert(line, (Some(phone.clone()), None));
+        assert!(unclaimed.sweep(&mut noticed).await.is_empty() && noticed.is_empty(), "it is connected");
+        hub.way.lines.held().lines.remove(&line);
+
+        assert!(unclaimed.sweep(&mut noticed).await.is_empty(), "noticed again");
+        assert_eq!(unclaimed.sweep(&mut noticed).await, [phone.clone()]);
+        assert!(device(&hub, &phone).await.revoked && !device(&hub, &desk).await.revoked);
+        assert!(unclaimed.sweep(&mut noticed).await.is_empty() && noticed.is_empty(), "once");
         drop(hub);
         let _ = std::fs::remove_dir_all(&dir);
     }

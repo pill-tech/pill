@@ -480,6 +480,13 @@ impl PairingRequest {
 pub const PAIRING_WAIT_MS: Millis = 3 * 60_000;
 /// An answered or ended pairing request is dropped after this long.
 pub const PAIRING_KEPT_MS: Millis = 10 * 60_000;
+/// An approved screen whose device has not connected once by then never took
+/// its token: the device is revoked. A screen connects as soon as it has its
+/// token; this leaves room for a phone put away at that moment.
+pub const PAIRING_UNCLAIMED_MS: Millis = 60 * 60_000;
+/// An approved request is kept this long while its device has not connected,
+/// so a hub that was off still finds it.
+pub const PAIRING_UNCLAIMED_KEPT_MS: Millis = 7 * 24 * 60 * 60_000;
 
 /// A single-use token lasts this long.
 pub const JOIN_TOKEN_MS: Millis = 15 * 60_000;

@@ -7095,6 +7095,10 @@ pub struct PairingEnded {
     /// Why, in a few words.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// The screen never took its token: one approved just before is not left
+    /// paired, unless its device has connected since.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 /// `hub.device_seen`: a paired device was connected to the hub at `at`.

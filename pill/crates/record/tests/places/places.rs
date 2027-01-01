@@ -836,16 +836,92 @@ fn a_denied_or_unanswered_screen_is_not_paired_and_its_link_is_revoked() {
     w.pass(PAIRING_WAIT_MS);
     let refused = w.refused(w.member(), Command::DeviceApprovePairing(OnPairing { request: late.clone() }));
     assert!(refused.to_string().contains("expired"), "{refused}");
-    let ended = w.hub(Command::HubPairingEnded(PairingEnded { request: late.clone(), why: "nobody approved it in time".into() })).unwrap();
+    let ended = w.hub(Command::HubPairingEnded(PairingEnded { request: late.clone(), why: "nobody approved it in time".into(), gone: false })).unwrap();
     assert_eq!(events_of(&ended.events, EventKind::PairingEnded).len(), 1);
     assert_eq!(request_of(&w, &late).state, PairingState::Ended);
-    assert!(matches!(w.hub(Command::HubPairingEnded(PairingEnded { request: late, why: String::new() })).unwrap().output, Output::Skipped { .. }));
+    assert!(matches!(w.hub(Command::HubPairingEnded(PairingEnded { request: late, why: String::new(), gone: false })).unwrap().output, Output::Skipped { .. }));
     assert!(w.store.all::<Device>().unwrap().is_empty());
     // Answered ones are dropped some minutes on, when the next screen asks.
     w.pass(PAIRING_KEPT_MS);
     link(&mut w, 0xc3);
     screen_shows(&mut w, 0xc3, 0x97).unwrap();
     assert_eq!(workspace(&w).pairing_requests.len(), 1);
+}
+
+/// A screen that went away just as it was approved never took its token: its
+/// device is revoked, and the notice of it says so. Only as the hub knows it is
+/// gone, never once the device connected, and never the last one paired.
+#[test]
+fn a_screen_gone_as_it_was_approved_leaves_no_device() {
+    let mut w = World::new();
+    local_hub(&mut w);
+    let end = |request: &PairingId, gone: bool| Command::HubPairingEnded(PairingEnded { request: request.clone(), why: "the screen went away".into(), gone });
+    let approve = |w: &mut World, token: u8, key: u8| -> (PairingId, DeviceId) {
+        link(w, token);
+        let request = screen_shows(w, token, key).unwrap();
+        let device = made(&w.ok(w.member(), Command::DeviceApprovePairing(OnPairing { request: request.clone() })));
+        (request, device)
+    };
+
+    // The only device there is: revoked, the hub's local key alone would
+    // pair the next one.
+    let (first, only) = approve(&mut w, 0xd1, 0xa1);
+    assert!(matches!(w.hub(end(&first, true)).unwrap().output, Output::Skipped { .. }));
+    assert!(!device(&w, &only).revoked);
+
+    let (request, orphan) = approve(&mut w, 0xd2, 0xa2);
+    let notice = |w: &World, of: &DeviceId| w.store.all::<Notice>().unwrap().into_iter().find(|n| n.key.as_deref() == Some(format!("{NEW_DEVICE_NOTICE}{of}").as_str())).expect("a notice of it");
+    assert!(notice(&w, &orphan).text.contains("is signed in"));
+    // Nobody answered in time, said of one approved at the last moment: its
+    // screen is there, and is given its token.
+    assert!(matches!(w.hub(end(&request, false)).unwrap().output, Output::Skipped { .. }));
+    assert!(!device(&w, &orphan).revoked);
+    let ended = w.hub(end(&request, true)).unwrap();
+    assert_eq!(events_of(&ended.events, EventKind::DeviceRevoked).len(), 1);
+    assert_eq!(ended.events.len(), 1, "{:?}", ended.events);
+    assert!(device(&w, &orphan).revoked && !device(&w, &only).revoked);
+    let told = notice(&w, &orphan);
+    assert!(!told.past && told.text.contains("since been signed out"), "{}", told.text);
+    assert_eq!(request_of(&w, &request).state, PairingState::Approved, "it was approved all the same");
+    assert!(matches!(w.hub(end(&request, true)).unwrap().output, Output::Skipped { .. }), "once");
+
+    // One that connected has its token.
+    let (request, phone) = approve(&mut w, 0xd3, 0xa3);
+    w.hub(Command::HubDeviceSeen(DeviceSeen { device: phone.clone(), at: w.now, force: true })).unwrap();
+    assert!(matches!(w.hub(end(&request, true)).unwrap().output, Output::Skipped { .. }));
+    assert!(!device(&w, &phone).revoked);
+
+    // One still waiting ends as ever.
+    link(&mut w, 0xd4);
+    let waiting = screen_shows(&mut w, 0xd4, 0xa4).unwrap();
+    assert_eq!(events_of(&w.hub(end(&waiting, true)).unwrap().events, EventKind::PairingEnded).len(), 1);
+    assert_eq!(request_of(&w, &waiting).state, PairingState::Ended);
+}
+
+/// An approved request is kept while its device has not connected, so the hub
+/// finds it after being off for days, but not for good.
+#[test]
+fn a_request_whose_device_never_connected_is_kept_a_week() {
+    let mut w = World::new();
+    local_hub(&mut w);
+    let approve = |w: &mut World, token: u8, key: u8| -> (PairingId, DeviceId) {
+        link(w, token);
+        let request = screen_shows(w, token, key).unwrap();
+        let device = made(&w.ok(w.member(), Command::DeviceApprovePairing(OnPairing { request: request.clone() })));
+        (request, device)
+    };
+    let (came, phone) = approve(&mut w, 0xd1, 0xa1);
+    let (never, _) = approve(&mut w, 0xd2, 0xa2);
+    w.hub(Command::HubDeviceSeen(DeviceSeen { device: phone, at: w.now, force: true })).unwrap();
+    let kept = |w: &World, id: &PairingId| workspace(w).pairing_requests.iter().any(|r| &r.id == id);
+    w.pass(PAIRING_WAIT_MS + PAIRING_KEPT_MS);
+    link(&mut w, 0xd3);
+    screen_shows(&mut w, 0xd3, 0xa3).unwrap();
+    assert!(!kept(&w, &came) && kept(&w, &never));
+    w.pass(PAIRING_UNCLAIMED_KEPT_MS);
+    link(&mut w, 0xd4);
+    screen_shows(&mut w, 0xd4, 0xa4).unwrap();
+    assert!(!kept(&w, &never));
 }
 
 /// A new link revokes the one it replaces, unless a screen waits on it;
@@ -2167,7 +2243,7 @@ fn an_ended_request_never_revokes_a_reviewer_link() {
     let id = enrollment_of(&review_link(&mut w, 0x5d, 30, 50).unwrap());
     let request = screen_shows_to(&mut w, 0x5d, 0x6c, true).unwrap();
     // Approved at once: an end said after it changes nothing.
-    assert!(matches!(w.hub(Command::HubPairingEnded(PairingEnded { request, why: "the screen went away".into() })).unwrap().output, Output::Skipped { .. }));
+    assert!(matches!(w.hub(Command::HubPairingEnded(PairingEnded { request, why: "the screen went away".into(), gone: true })).unwrap().output, Output::Skipped { .. }));
     assert!(!enrollment(&w, &id).revoked);
     screen_shows_to(&mut w, 0x5d, 0x6d, true).unwrap();
     assert_eq!(enrollment(&w, &id).uses, 2);

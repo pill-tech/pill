@@ -2934,6 +2934,14 @@ async fn pair_line(inner: &Inner, mut say: impl Say, mut hear: impl Hear, pair: 
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PAIR_PING, PAIR_PING);
     let answered = loop {
         tokio::select! {
+            // What it said is heard first: a screen whose close is here
+            // already is gone, never given the token an approval made at the
+            // same moment.
+            biased;
+            heard = hear.next() => match heard {
+                Heard::Closed => break None,
+                Heard::Frame(_) | Heard::Alive | Heard::Text => {}
+            },
             answered = &mut answer => break Some(answered),
             Some(waiting) = told.recv() => {
                 let frame = inner.frame(&FeedFrame::PairWaiting(waiting));
@@ -2946,10 +2954,6 @@ async fn pair_line(inner: &Inner, mut say: impl Say, mut hear: impl Hear, pair: 
                     break None;
                 }
             }
-            heard = hear.next() => match heard {
-                Heard::Closed => break None,
-                Heard::Frame(_) | Heard::Alive | Heard::Text => {}
-            },
         }
     };
     match answered {
@@ -6012,6 +6016,45 @@ mod direct_line_tests {
             let (frames, _) = rest(&mut line.from).await;
             assert!(matches!(&frames[..], [FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. })]), "{other:?}: {frames:?}");
             assert!(!line.let_in.load(Ordering::Relaxed));
+        }
+        feed.stop();
+    }
+
+    /// Tells the screen it waits, then pairs it once `approved`.
+    struct Approves(tokio::sync::Notify);
+    impl crate::needs::Devices for Approves {
+        fn who(&self, _: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn pair(&self, _: pill_proto::client::Pair, waits: crate::needs::PairWaits) -> crate::needs::Fut<'_, Result<pill_proto::client::Paired, String>> {
+            Box::pin(async move {
+                waits.say(pill_proto::client::PairWaiting { request: pill_proto::PairingId::parse("prq_01JD0000000000000000000012").unwrap(), expires_at: 1 });
+                self.0.notified().await;
+                Ok(pill_proto::client::Paired { device: pill_proto::DeviceId::parse("dev_01JD0000000000000000000013").unwrap(), member: MemberId::parse("mem_01JD0000000000000000000011").unwrap(), token: "its-token".into(), hub_key: "k".into(), hardens: false })
+            })
+        }
+    }
+
+    /// A screen's close that is here as its approval is: the screen is gone,
+    /// and the pairing is dropped with no token given, every time. On one
+    /// thread, so both are ready by the time the line looks.
+    #[tokio::test]
+    async fn a_screen_that_closed_as_it_was_approved_is_given_no_token() {
+        let nothing = Arc::new(Nothing);
+        let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+        let devices = Arc::new(Approves(tokio::sync::Notify::new()));
+        let feed = Feed::start(Config::default(), Needs { rows, pieces: nothing.clone(), devices: devices.clone(), commands: nothing }).await.unwrap();
+        let pair = message(&ClientFrame::Pair(pill_proto::client::Pair { token: "t".into(), name: "A browser".into(), hub_key: None, os: None, client: None }));
+        for stays in [true].into_iter().chain([false; 24]) {
+            let Dialled { to, mut from, task, .. } = dial(&feed);
+            to.send(pair.clone()).await.unwrap();
+            assert!(matches!(read(soon(from.recv()).await.unwrap()), FeedFrame::PairWaiting(_)));
+            devices.0.notify_waiters();
+            let to = stays.then_some(to);
+            let (frames, _) = rest(&mut from).await;
+            assert_eq!(frames.iter().any(|frame| matches!(frame, FeedFrame::Paired(_))), stays, "{frames:?}");
+            soon(task).await.unwrap();
+            drop(to);
         }
         feed.stop();
     }

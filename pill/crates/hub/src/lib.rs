@@ -1865,6 +1865,7 @@ impl Hub {
                 // hub's last run left as connected are not, until they dial.
                 way.lines.say_again().await;
                 tasks.push(tokio::spawn(way.lines.clone().say_again_as_it_thaws()));
+                tasks.push(tokio::spawn(clients::Unclaimed::new(record.clone(), keys.clone(), way.lines.clone()).keep()));
                 let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
                 // `/healthz` says where the gateway's replacement after an
                 // update is (`gateway_upgrade`), for the watchdog's probation.

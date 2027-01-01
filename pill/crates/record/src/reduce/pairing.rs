@@ -382,6 +382,16 @@ pub(crate) fn tell_of_device(ctx: &mut Ctx, device: &Device) -> R<()> {
     Ok(())
 }
 
+/// The notice [`tell_of_device`] left of a device that is signed in no more,
+/// if it is not put away yet: it stays, saying so.
+pub(crate) fn new_device_signed_out(ctx: &mut Ctx, device: &Device) -> R<()> {
+    if let Some(mut notice) = super::ask::hub_notice(ctx, &format!("{NEW_DEVICE_NOTICE}{}", device.id))? {
+        notice.text = new_device_words(ctx, device, true)?;
+        ctx.put(&mut notice)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn node_rename(ctx: &mut Ctx, a: &NodeRename) -> R<Output> {
     ctx.owner("node.rename", "renames a machine")?;
     named(&a.name, "a node's name")?;
@@ -691,10 +701,7 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     ctx.put(&mut row)?;
     ctx.emit_shown(EventKind::DeviceRevoked, ctx::row_ref(&row), json!({}));
     match told {
-        Some(mut notice) if kept => {
-            notice.text = new_device_words(ctx, &row, true)?;
-            ctx.put(&mut notice)?;
-        }
+        Some(_) if kept => new_device_signed_out(ctx, &row)?,
         Some(_) => super::ask::withdraw_hub_notice(ctx, key, "the device was signed out")?,
         None => {}
     }
