@@ -20,7 +20,7 @@ import type { FileSaveResult, PlatformBridge } from "../platform/index";
 import type { ToastOptions } from "../kit/Toast";
 import { localFileOf } from "../deliverables/localBytes";
 import { blobOf } from "../md/imageRef";
-import { HEIF, MEDIA, PICTURE, extOf } from "./fileLinks";
+import { HEIF, MEDIA, PICTURE, entryOf, extOf } from "./fileLinks";
 import { BAR_DELAY_MS, isStop, readBody, throttled } from "./progress";
 import type { OnProgress, StreamProgress } from "./progress";
 import "../i18n/catalogs/en/files";
@@ -201,7 +201,7 @@ const CAD_TYPES: Record<string, string> = {
 const GENERIC = "application/octet-stream";
 
 /** The type a name's ending says; none for an ending the tables have no type for. */
-const typeOfEnding = (e: string): string | undefined => PICTURE[e] ?? MEDIA[e]?.mime ?? HEIF[e] ?? MORE_TYPES[e];
+const typeOfEnding = (e: string): string | undefined => entryOf(PICTURE, e) ?? entryOf(MEDIA, e)?.mime ?? entryOf(HEIF, e) ?? entryOf(MORE_TYPES, e);
 
 /** A file's type: the one given unless it is none or the generic one, else what its name's ending says, else generic. */
 export function inferMime(name: string, mime?: string | null): string {

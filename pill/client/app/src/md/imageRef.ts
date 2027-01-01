@@ -10,7 +10,7 @@
 // The renderer is told only an inert fragment for an allowed source (`IMG_HASH`), and its `<img>` hook turns that into
 // an empty placeholder (`IMG_HOST`) that `LocalImage` mounts into, so the renderer itself never draws an `<img>`.
 
-import { PICTURE, extOf, isFileHref, nameOf, pathOfHref, withoutChipSuffix } from "../files/fileLinks";
+import { PICTURE, entryOf, extOf, isFileHref, nameOf, pathOfHref, withoutChipSuffix } from "../files/fileLinks";
 
 /** The fragment an allowed picture's source becomes in what the renderer keeps: never a page's address. */
 export const IMG_HASH = "#pill-img:";
@@ -80,7 +80,7 @@ export function imageRef(src: string): ImageRef | null {
   if (CONTROL.test(read) || elsewhere(u) || elsewhere(read) || !isFileHref(u)) return null;
   const path = pathOfHref(u.replace(/^file:\/\/localhost\//i, "file:///"));
   if (!path || CONTROL.test(path) || elsewhere(path)) return null;
-  return { kind: "file", path, name: nameOf(path), picture: !!PICTURE[extOf(path)] };
+  return { kind: "file", path, name: nameOf(path), picture: !!entryOf(PICTURE, extOf(path)) };
 }
 
 /**

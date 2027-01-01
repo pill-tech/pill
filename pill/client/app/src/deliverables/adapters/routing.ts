@@ -102,7 +102,7 @@ export function kindFor(mime: string, ext: string): MediaKind | null {
   if (CODE_EXT.has(e)) return "code";
   const m = mimeOf(mime);
   if (!m || e === "rtf" || m === "text/rtf" || isCadImage(m)) return null;
-  const known = MIME[m];
+  const known = Object.hasOwn(MIME, m) ? MIME[m] : undefined;
   if (known) return known;
   if (m.startsWith("image/")) return "image";
   if (m.startsWith("audio/")) return "audio";

@@ -45,7 +45,7 @@ export { streamDownload } from "./streamSave";
 
 export { FILE_HASH, isFileHref, isPillFileHref, parseFileHash, pathOfHref, fileHref, looksLikePath, nameOf, extOf, kindOf, directives, PICTURE, MEDIA, BINARY, HEIF, capName, previewsBeside, mayDrawHeic, safeMediaType, absoluteIn, filesHashOf, viewIdOf } from "./fileLinks";
 export type { Kind, Directive, FileTarget, MediaAs } from "./fileLinks";
-import { absoluteIn, extOf, kindOf, nameOf, pathOfHref, PICTURE, MEDIA, HEIF, previewsBeside, mayDrawHeic, safeMediaType } from "./fileLinks";
+import { absoluteIn, entryOf, extOf, kindOf, nameOf, pathOfHref, PICTURE, MEDIA, HEIF, previewsBeside, mayDrawHeic, safeMediaType } from "./fileLinks";
 import type { Kind, MediaAs } from "./fileLinks";
 import { decodeHeic } from "./heicDecode";
 import { markFile } from "./paths";
@@ -625,14 +625,14 @@ export async function openThreadFile(threadOrNone: string | null, path: string, 
  * Files (`filesPlaceOf`), and its node is the one read on unless the link names one (`nodeFor`).
  */
 export function needsThreadRow(path: string, kind: Kind, node: string | null | undefined): boolean {
-  return node === undefined || kind === "text" || kind === "html" || kind === "binary" || !!HEIF[extOf(path)];
+  return node === undefined || kind === "text" || kind === "html" || kind === "binary" || !!entryOf(HEIF, extOf(path));
 }
 
 async function openThread(thread: string, path: string, to: NotesTo, kind: Kind, said: { media: MediaAs; mime: string } | null, on: string | null, open: Open, title?: string, threadRow?: Row | null): Promise<void> {
   const { still } = open;
   const name = nameOf(path);
   // A phone's photo: drawn where the browser can, else its JPEG preview; failing both, as any other below.
-  if (HEIF[extOf(path)]) return openHeif(thread, path, notesFor(thread, to), on, open, threadRow);
+  if (entryOf(HEIF, extOf(path))) return openHeif(thread, path, notesFor(thread, to), on, open, threadRow);
   if (kind === "text" || kind === "html" || kind === "binary") {
     const notes = notesFor(thread, to);
     if (toAsk(notes)) return void (still() && showFile({ kind: "node", node: on, path, thread: thread || null }, notes, path, { title: title || name, nav: open.nav, ...(said ? { mime: said.mime } : {}) }));
@@ -673,9 +673,9 @@ function showPicture(name: string, data: Uint8Array | Blob, mime: string, to: st
  */
 async function openHeif(thread: string, path: string, to: string | Sink | null, on: string | null, open: Open, threadRow?: Row | null): Promise<void> {
   const { still, signal } = open;
-  const ext = extOf(path);
+  const own = entryOf(HEIF, extOf(path));
   const tries: Array<[string, string, number | undefined]> = [];
-  if (mayDrawHeic()) tries.push([path, HEIF[ext]!, undefined]);
+  if (own && mayDrawHeic()) tries.push([path, own, undefined]);
   for (const preview of previewsBeside(path)) tries.push([preview, "image/jpeg", PREVIEW_MOST]);
   // The photo's own bytes, once read: decoded here when nothing else draws.
   let photo: Uint8Array | null = null;
@@ -772,7 +772,7 @@ async function keptPreview(thread: string | null, id: string): Promise<{ bytes: 
     if (typeof preview?.bytes_b64 !== "string") return null;
     const bytes = bytesOfBase64(preview.bytes_b64);
     const type = typeof preview.media_type === "string" ? preview.media_type : "image/jpeg";
-    return KEPT_REVIEW[type] === "image" && (await draws(bytes, type)) ? { bytes, type } : null;
+    return entryOf(KEPT_REVIEW, type) === "image" && (await draws(bytes, type)) ? { bytes, type } : null;
   } catch {
     return null;
   }
@@ -813,7 +813,7 @@ async function openKept(thread: string | null, id: string, name: string, notes: 
     const got = await readKept(thread, id, { more: shown, stopped: () => !still(), probeLength: KEPT_PROBE });
     if (!still()) return;
     const size = got.complete ? got.blob.size : (got.size ?? got.blob.size);
-    if (KEPT_REVIEW[got.mime]) {
+    if (entryOf(KEPT_REVIEW, got.mime)) {
       // Typed as its bytes say (the hub's sniff), never as its name says.
       return showFile({ kind: "artifact", attachment: id, name, mime: got.mime, thread }, notes, name, { nav: open.nav });
     }
@@ -863,7 +863,7 @@ async function saveKept(thread: string | null, id: string, name: string): Promis
 function localType(file: Blob, name: string): string {
   if (file.type) return file.type.toLowerCase();
   const e = extOf(name);
-  return PICTURE[e] ?? MEDIA[e]?.mime ?? HEIF[e] ?? "application/octet-stream";
+  return entryOf(PICTURE, e) ?? entryOf(MEDIA, e)?.mime ?? entryOf(HEIF, e) ?? "application/octet-stream";
 }
 
 /**
@@ -893,12 +893,12 @@ async function openLocal(file: Blob, name: string, attId: string | null, thread:
   const mime = localType(file, name);
   const local = (): DeliverableTarget => ({ kind: "local", blob: file.type === mime ? file : new Blob([file], { type: mime }), name });
   const beside = () => (toAsk(notes) ? showFile(local(), notes, name) : openInSurface(thread, local(), () => download(name, file, mime)));
-  if (KEPT_REVIEW[mime]) {
+  if (entryOf(KEPT_REVIEW, mime)) {
     // Typed as worked out, never as the File says (often nothing): Safari plays no untyped recording, and a PDF is
     // never left to sniffing. Shown from its own bytes, of any size: they are on this device already.
     return showFile({ kind: "local", blob: file.type === mime ? file : new Blob([file], { type: mime }), name }, notes, name);
   }
-  if (KEPT_HEIF.has(mime) || HEIF[extOf(name)]) {
+  if (KEPT_HEIF.has(mime) || entryOf(HEIF, extOf(name))) {
     if (file.size <= MOST && (await draws(file, mime))) return void (still() && showPicture(name, file, mime, notes));
     if (!still()) return;
     // The hub's JPEG preview, once it keeps the photo and made one: shown as a sent one is.

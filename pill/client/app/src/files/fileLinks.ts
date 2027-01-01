@@ -124,6 +124,9 @@ export const BINARY = new Set(["heic", "heif", "tif", "tiff", "dng"]);
 /** A phone's photo only WebKit draws (`mayDrawHeic`); elsewhere its JPEG preview stands in (`previewsBeside`). */
 export const HEIF: Record<string, string> = { heic: "image/heic", heif: "image/heif" };
 
+/** What `table` itself has under `key`: never what every object inherits, as a file named `foo.constructor` or `foo.__proto__` would read. */
+export const entryOf = <T>(table: Readonly<Record<string, T>>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
+
 /** The most bytes a name the hub or a node keeps a file under has (`safe_name` in `pill-files`). */
 const NAME_MOST = 120;
 const bytesOf = (text: string) => new TextEncoder().encode(text).length;
@@ -167,8 +170,9 @@ export function mayDrawHeic(ua: string = globalThis.navigator?.userAgent ?? ""):
 export type Kind = "picture" | "pdf" | "video" | "audio" | "html" | "binary" | "text";
 export function kindOf(path: string): Kind {
   const e = extOf(path);
-  if (PICTURE[e]) return "picture";
-  if (MEDIA[e]) return MEDIA[e]!.kind;
+  if (entryOf(PICTURE, e)) return "picture";
+  const media = entryOf(MEDIA, e);
+  if (media) return media.kind;
   if (HTML.has(e)) return "html";
   if (BINARY.has(e)) return "binary";
   return "text";

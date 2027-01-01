@@ -2619,7 +2619,8 @@ export async function docxPictures(
     const list: DocPictureData[] = [];
     for (const ref of refs) {
       const e = byName.get(ref.part);
-      const mime = PICTURE_TYPES[ref.part.slice(ref.part.lastIndexOf(".") + 1)];
+      const ending = ref.part.slice(ref.part.lastIndexOf(".") + 1);
+      const mime = Object.hasOwn(PICTURE_TYPES, ending) ? PICTURE_TYPES[ending] : undefined;
       if (!e || !mime || count >= PICTURES_MOST.count) continue;
       const key = `${e.name}:${e.crc}:${e.usize}`;
       let data: Uint8Array | null = null;

@@ -21,6 +21,14 @@ test("a link to a file is the app's own fragment; a web or mail link stays; a sc
   assert.equal(L.kindOf("index.html"), "html");
 });
 
+test("an ending every object inherits (`foo.constructor`, `foo.__proto__`) is no table's own: read as words, never drawn", () => {
+  for (const name of ["foo.constructor", "foo.__proto__", "/tmp/a.png/foo.constructor"]) assert.equal(L.kindOf(name), "text", name);
+  for (const key of ["constructor", "__proto__", "toString"]) for (const table of [L.PICTURE, L.MEDIA, L.HEIF]) assert.equal(L.entryOf(table, key), undefined, key);
+  assert.equal(L.entryOf(L.PICTURE, "png"), "image/png");
+  assert.equal(L.kindOf("a.png"), "picture");
+  assert.equal(L.kindOf("a.mp4"), "video");
+});
+
 test("a file on a node the hub linked (`pill-file://<node>/<path>`) is the app's own fragment, its node kept; a stray one never", () => {
   const NODE = "nod_01M97EWDP5QCEZDEZM20FGYDE3";
   // A scheme to `isFileHref` still: pictures (`imageRef.ts`) never read one.

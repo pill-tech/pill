@@ -325,6 +325,7 @@ test("a file whose name has no ending is typed as its asker said, when it is a t
   assert.equal(c.mod.mimeOf("/tmp/page", "image", "text/html"), "application/octet-stream", "never a page");
   assert.equal(c.mod.mimeOf("/tmp/logo", "image", "image/svg+xml"), "application/octet-stream", "never an SVG");
   assert.equal(c.mod.mimeOf("/tmp/scan", "pdf"), "application/pdf");
+  for (const name of ["foo.constructor", "foo.__proto__"]) assert.equal(c.mod.mimeOf(name, "image"), "application/octet-stream", `${name}: no table's own ending`);
   const v = c.mount("/tmp/voiceover", undefined, { kind: "audio", type: "audio/mpeg" });
   await until(() => !!v.media.url(), "shown");
   assert.deepEqual(c.calls.mimes, ["audio/mpeg"], "its address typed so Safari plays it");

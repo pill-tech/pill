@@ -57,14 +57,14 @@ function tinyPng(w, h) {
 
 const RELS = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.emf"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/></Relationships>`;
 /** A Word file whose second paragraph holds an EMF (no browser draws it) and then a PNG, as a pasted chart leaves them. */
-function emfThenPng() {
+function emfThenPng(first = "image1.emf") {
   const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NS}><w:body><w:p><w:r><w:t>Gulf report</w:t></w:r></w:p><w:p>${drawing(1, "rId1", 914400, 457200, ' descr="Vector chart"')}${drawing(2, "rId2", 1905000, 952500, ' title="q3-chart.png"')}</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`;
   return zipOf({
     "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="emf" ContentType="image/x-emf"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
     "_rels/.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
     "word/document.xml": doc,
-    "word/_rels/document.xml.rels": RELS,
-    "word/media/image1.emf": Buffer.from([0x01, 0x00, 0x00, 0x00, 0x6c, 0x00, 0x00, 0x00]),
+    "word/_rels/document.xml.rels": RELS.replace("image1.emf", first),
+    [`word/media/${first}`]: Buffer.from([0x01, 0x00, 0x00, 0x00, 0x6c, 0x00, 0x00, 0x00]),
     "word/media/image2.png": tinyPng(200, 100),
   });
 }
@@ -111,6 +111,17 @@ describe("Layer 2 · pictures counted as the engine counts them", () => {
     assert.deepEqual(at(1, 1), { block: 1, imageIndex: 1 });
     assert.equal(at(1, 0), null, "a part at another place is not it");
     assert.equal(at(0, 1), null);
+  });
+
+  test("a part whose ending every object inherits is no picture type: left out, as an EMF is", async () => {
+    for (const first of ["image1.constructor", "image1.__proto__"]) {
+      const drawn = await D.docxPictures(emfThenPng(first));
+      assert.deepEqual(
+        drawn.get(1).map((p) => [p.imageIndex, p.part, p.mime]),
+        [[1, "word/media/image2.png", "image/png"]],
+        first,
+      );
+    }
   });
 
   test("a fallback's copy, an external picture and one with no size take no index; the next one counts on", () => {

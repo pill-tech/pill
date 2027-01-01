@@ -131,6 +131,32 @@ test("a file's type: the one given, else (none, or generic bytes) its name's end
   assert.equal(D.inferMime("x.bin", " Text/CSV "), "text/csv");
 });
 
+/** Names whose endings are what every object inherits: no table's own. */
+const INHERITED = ["foo.constructor", "foo.__proto__"];
+
+test("an ending every object inherits is no table's: the type is generic, or the one given", () => {
+  for (const name of INHERITED) {
+    assert.equal(D.inferMime(name), "application/octet-stream", name);
+    assert.equal(D.inferMime(name, "application/octet-stream"), "application/octet-stream", name);
+    assert.equal(D.inferMime(name, "text/plain"), "text/plain", name);
+  }
+});
+
+test("a picture's source with such an ending is a file to link to, never drawn", () => {
+  for (const name of INHERITED) assert.deepEqual(I.imageRef(name), { kind: "file", path: name, name, picture: false });
+});
+
+test("a file whose ending every object inherits is saved as any other, under its own name", async () => {
+  for (const name of INHERITED) {
+    for (const mime of [undefined, "application/octet-stream", "text/plain"]) {
+      const s = page({ fetched: () => hubFile("words") });
+      assert.equal(await D.saveDirectUrl(HUB_URL, name, { mime, size: 5, attachment: true }), "saved", `${name} ${mime}`);
+      assert.equal(s.clicked.length, 1, `${name} ${mime}`);
+      assert.equal(s.clicked[0].download, name, `${name} ${mime}`);
+    }
+  }
+});
+
 test("a saved file's name: its last part only, no control or bidi characters, no leading dot, its ending kept when cut", () => {
   assert.equal(N.cleanFileName("../../etc/passwd"), "passwd");
   assert.equal(N.cleanFileName("C:\\Users\\me\\report.pdf"), "report.pdf");

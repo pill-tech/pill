@@ -107,6 +107,7 @@ test("MIME types route when the name says nothing; Office and unknown files are 
   assert.equal(R.kindFor("text/plain", ""), "code");
   for (const ext of ["xlsx", "docx", "pptx", "odt", "zip", "exe", ""]) assert.equal(R.kindFor("application/octet-stream", ext), null, `${ext} is not ours`);
   assert.equal(R.kindFor("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ""), null);
+  for (const word of ["constructor", "__proto__"]) assert.equal(R.kindFor(word, word), null, `${word} is no type or ending of ours`);
 });
 
 test("CAD is no adapter's, whatever type it is given: the fallback card has its Download, and nothing says it is on its way", () => {

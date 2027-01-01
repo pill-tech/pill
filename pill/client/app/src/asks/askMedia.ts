@@ -10,6 +10,7 @@
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
 import { awaitPicture, detectPictureMediaType, loadPicture, pictureInMemory, pictureOnDevice, picturesOnline } from "../pictures";
 import { link, read } from "../sync";
+import { entryOf } from "../files/fileLinks";
 import { readKept, readStart, readWhole, readWholeBlob, nodeFor, extOf, PICTURE, MEDIA, safeMediaType, KEPT_PROBE } from "../files/threadFile";
 import { SVG, SVG_MOST, blobUrl, dropUrl, fileUrl, pictureType } from "../md/imageRef";
 import { blobOfDataUrl } from "../deliverables/overlayStore";
@@ -181,7 +182,7 @@ export function mediaSubject(m: { src?: unknown; title?: unknown }, fallback = t
  */
 export const mimeOf = (path: string, kind: MediaKind | null, said?: string | null): string => {
   const e = extOf(path);
-  const own = PICTURE[e] ?? MEDIA[e]?.mime;
+  const own = entryOf(PICTURE, e) ?? entryOf(MEDIA, e)?.mime;
   if (own) return own;
   const given = e ? null : safeMediaType(said);
   return given?.mime ?? (kind === "pdf" ? "application/pdf" : "application/octet-stream");
