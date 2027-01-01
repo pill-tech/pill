@@ -3139,8 +3139,9 @@ function remoteKeyProblems(manifest, audit) {
     if (!way.test_mcp_tool) out.push(`${at}.test_mcp_tool is missing: the key is proved by one read-only tool call`);
     else if (key.read_only_enforcement === 'tool_allowlist' && !(key.read_only_tools ?? []).includes(way.test_mcp_tool.name)) out.push(`${at}.test_mcp_tool ${way.test_mcp_tool.name} is not among remote_mcp_api_key.read_only_tools: the key is proved with a read`);
     if (typeof audit === 'string') {
-      const sent = header === 'authorization' ? `Authorization: ${scheme ?? 'Bearer'}` : header;
-      const said = header === 'authorization' ? audit.includes(sent) : audit.toLowerCase().includes(header);
+      // A scheme refused above names no word the audit could say.
+      const sent = header !== 'authorization' ? header : scheme && `Authorization: ${scheme}`;
+      const said = !sent || (header === 'authorization' ? audit.includes(sent) : audit.toLowerCase().includes(header));
       if (!said) out.push(`AUDIT.md does not say how the key is sent (${sent})`);
       for (const tool of key.read_only_tools ?? []) if (!audit.includes(tool)) out.push(`AUDIT.md does not name ${tool}, which a Read-only grant may call`);
     }
@@ -5300,7 +5301,10 @@ async function selfTest() {
   const elastic = (m) => { m.auth.remote_mcp_api_key.auth_scheme = 'api_key'; };
   ok(keyErrors(elastic, buAudit.replaceAll('Authorization: Bearer', 'Authorization: ApiKey')).length === 0, 'a key sent as ApiKey passes where the audit says so');
   ok(keyErrors(elastic).length > 0, 'an audit that says Bearer of a key sent as ApiKey is refused');
-  for (const word of ['basic', 'ApiKey', 'constructor', '']) ok(keyErrors((m) => { m.auth.remote_mcp_api_key.auth_scheme = word; }).length > 0, `the scheme ${JSON.stringify(word)} is refused`);
+  for (const word of ['basic', 'ApiKey', 'constructor', '']) {
+    const said = keyErrors((m) => { m.auth.remote_mcp_api_key.auth_scheme = word; }, buAudit.replaceAll('Authorization: Bearer', 'Authorization: ApiKey'));
+    ok(said.length === 1 && said[0].includes('.auth_scheme '), `the scheme ${JSON.stringify(word)} is refused once, with no word on AUDIT.md (${said.join('; ')})`);
+  }
   for (const word of ['bearer', 'api_key']) ok(keyErrors((m) => { m.auth.remote_mcp_api_key.header = 'x-api-key'; m.auth.remote_mcp_api_key.auth_scheme = word; }, `${buAudit} x-api-key`).length === 1, `a scheme (${word}) in a header that carries the key bare is refused`);
   ok(remoteKeyProblems({ runtime: { mode: 'remote_mcp' }, auth: { flow: 'remote_mcp_oauth' } }, '').length === 0, 'OAuth is not a key');
   // BambooHR and the pinned-subdomain contract.

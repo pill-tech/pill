@@ -68,7 +68,9 @@ const VALUE = String.raw`[^\s"',;}]{4,}`;
 const STATE = String.raw`(?:expired|invalid|missing|required|revoked|denied|unauthorized|not|none|null|undefined|empty|true|false)\b|(?:invalid|unauthorized|expired|unsupported|insufficient)_[a-z_]+\b|(?:access_denied|authorization_pending|slow_down|server_error|temporarily_unavailable)\b`;
 /** What a program says after `token: ` that looks like a secret and is none: a library, an HTTP status, an error's code. */
 const LABEL = String.raw`(?:oauth2|x509|aadsts\d+|[1-5]\d\d|[a-z]+(?:exception|error)|invalidclienttokenid)[.:]?(?![^\s"',;}])`;
-/** What stands after `Bearer` or `Basic` in a sentence (`invalid bearer token`, `Basic authentication is not supported`). */
+/** What a header names before the credential it carries (`ApiKey`: a hosted MCP server's `auth_scheme: "api_key"`). */
+const SCHEME = "(?:bearer|basic|apikey)";
+/** What stands after one in a sentence (`invalid bearer token`, `Basic authentication is not supported`). */
 const SCHEME_WORD = String.raw`(?:tokens?|auth(?:enticat\w*|oriz\w*)?|credentials?)\b`;
 /**
  * A value that looks like a secret: a digit in it, a mark no sentence ends on, a stop with more after it, or 16
@@ -82,15 +84,15 @@ const SHAPED = String.raw`(?:[^\s"',;}]{16}|[^\s"',;}\d]*\d|[^\s"',;}]*?(?:[^A-Z
  * connection refused`), only one that looks like a secret (`password: hunter2`). The name is kept, the value gone.
  */
 const given = (name: string): string =>
-  String.raw`(${name}(?:(?:["']?\s*=\s*["']?|["']\s*:\s*["']?|:["']?|\s*:\s+["'])(?:(?:bearer|basic)\s+)?|\s*:\s+(?:bearer|basic)\s+(?!${SCHEME_WORD})|\s*:\s+(?!${LABEL})(?=${SHAPED})))(?!${STATE}|(?:bearer|basic)\s)${VALUE}`;
+  String.raw`(${name}(?:(?:["']?\s*=\s*["']?|["']\s*:\s*["']?|:["']?|\s*:\s+["'])(?:${SCHEME}\s+)?|\s*:\s+${SCHEME}\s+(?!${SCHEME_WORD})|\s*:\s+(?!${LABEL})(?=${SHAPED})))(?!${STATE}|${SCHEME}\s)${VALUE}`;
 const SECRET_NAMED = new RegExp(given(NAME), "gi");
 const SECRET_CAMEL = new RegExp(given(CAMEL_NAME), "g");
 /** Letters alone after a colon and a space: a word, a name (`GitHub`, `ExpiredToken`), or a secret with no digit in it. */
 const LETTERED = new RegExp(String.raw`(${NAME}["']?\s*:\s+)(?!${NAME})([A-Za-z]{4,15})(?![^\s"',;}.:!?])`, "gi");
 /** Letters as a word or a name puts them: capitals first, then words of three letters or more, each with its capital. */
 const NAMED_SO = /^[A-Z]*[a-z]*(?:[A-Z][a-z]{2,})*[A-Z]*$/;
-/** `Bearer …` or `Basic …` on its own, and what follows it. */
-const SCHEMED = new RegExp(String.raw`\b(bearer|basic)(\s+)(?!${SCHEME_WORD}|${STATE}|\w+=["'])(${VALUE})`, "gi");
+/** `Bearer …`, `Basic …` or `ApiKey …` on its own, and what follows it. */
+const SCHEMED = new RegExp(String.raw`\b(${SCHEME})(\s+)(?!${SCHEME_WORD}|${STATE}|\w+=["'])(${VALUE})`, "gi");
 /** What an OAuth return hands over in its address (`GET /?state=…&code=4/0A…`): the name is kept, the value gone. */
 const RETURNED = /([?&](?:code|state)=)[^\s"'&#,;]+/gi;
 const LOOKS_SECRET = new RegExp(`^${SHAPED}`);

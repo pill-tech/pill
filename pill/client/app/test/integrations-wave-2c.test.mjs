@@ -193,6 +193,11 @@ test("Review 1 P2-1: nothing secret-shaped is in the line or under Details, comp
     // Base64 with no digit, a value of letters alone after `=` or in quotes, a name inside a value, a camel-case name.
     ["Authorization: Basic dXNlcjpwYXNz was refused", "dXNlcjpwYXNz"],
     ["sent Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+    // An Elastic key's own scheme, in a header, in JSON and on its own, in any case.
+    ["Authorization: ApiKey ZWxhc3RpYzprZXk was refused", "ZWxhc3RpYzprZXk"],
+    ['{"error":"bad","authorization":"ApiKey abcdwxyz"}', "abcdwxyz"],
+    ["authorization=apikey abcdwxyz was refused", "abcdwxyz"],
+    ["unable to authenticate with ApiKey ZWxhc3RpYzprZXk", "ZWxhc3RpYzprZXk"],
     ["password=opensesame was refused", "opensesame"],
     ['password: "opensesame"', "opensesame"],
     ["password: token: hunter2", "hunter2"],
@@ -211,6 +216,7 @@ test("Review 1 P2-1: nothing secret-shaped is in the line or under Details, comp
   // A status word after a secret's name is no secret, and a word that only holds one is no name.
   assert.equal(F.redact("Token: expired"), "Token: expired");
   assert.equal(F.redact("tokenizer=fast"), "tokenizer=fast");
+  assert.equal(F.redact("Authorization: ApiKey ZWxhc3RpYzprZXk was refused"), "Authorization: ApiKey ••• was refused", "the scheme stays, as Bearer does");
 });
 
 test("Review 2 P2-A: a sentence that goes on after a secret's name keeps its words, in the line and under Details", () => {
@@ -220,6 +226,8 @@ test("Review 2 P2-A: a sentence that goes on after a secret's name keeps its wor
     ["error: credentials: exec: executable aws failed with exit code 255", "exec: executable aws failed with exit code 255"],
     ["401: Missing or invalid bearer token", "invalid bearer token"],
     ["Basic authentication is not supported", "Basic authentication is not supported"],
+    ["ApiKey authentication is not enabled", "ApiKey authentication is not enabled"],
+    ["Missing ApiKey header", "Missing ApiKey header"],
     ["token: invalid_grant", "invalid_grant"],
     // A library's name, a vendor's code or a status has a digit, and is no secret; nor is a plan called Basic.
     ["failed to refresh token: oauth2: cannot fetch token: 400 Bad Request", "oauth2: cannot fetch token: 400 Bad Request"],

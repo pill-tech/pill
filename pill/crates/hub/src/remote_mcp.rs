@@ -3743,10 +3743,12 @@ impl<'a> McpAuth<'a> {
     /// An API key in `header`, held to [`pill_plugin::integration::REMOTE_MCP_API_KEY_HEADERS`]: a
     /// header off the list is never sent, and the key goes as
     /// `Authorization: Bearer` instead. `scheme` is the word before the key
-    /// in `authorization`, and says nothing of any other header.
+    /// in `authorization`; any other header carries the key bare, so it is
+    /// kept as `Bearer` there and two that send the same are equal.
     pub fn api_key(header: &str, scheme: ApiKeyAuthScheme, key: &'a str) -> McpAuth<'a> {
         match remote_mcp_api_key_header(header) {
-            Some(header) => McpAuth { header, scheme, secret: key },
+            Some(header @ "authorization") => McpAuth { header, scheme, secret: key },
+            Some(header) => McpAuth { header, scheme: ApiKeyAuthScheme::Bearer, secret: key },
             None => McpAuth::bearer(key),
         }
     }
@@ -8620,6 +8622,11 @@ mod tests {
         assert_eq!((bare.header("x-api-key"), bare.header("authorization")), (Some(KEY), None));
         let off = mcp_post_request(AT, Some(McpAuth::api_key("cookie", ApiKeyAuthScheme::ApiKey, KEY)), &xsrf, None, None, &message).unwrap();
         assert_eq!((off.header("cookie"), off.header("authorization")), (None, Some(format!("Bearer {KEY}").as_str())));
+        // Two that send the same header are equal, whatever scheme was asked for.
+        for header in ["x-api-key", "cookie"] {
+            assert_eq!(McpAuth::api_key(header, ApiKeyAuthScheme::ApiKey, KEY), McpAuth::api_key(header, ApiKeyAuthScheme::Bearer, KEY), "{header}");
+        }
+        assert_ne!(auth, McpAuth::api_key("authorization", ApiKeyAuthScheme::Bearer, KEY));
         assert!(!format!("{auth:?} {posted:?}").contains(KEY));
         assert_eq!(scrub_text(&format!("unable to authenticate with ApiKey {KEY}"), &[KEY.to_owned()]), "unable to authenticate with ApiKey [redacted]");
     }

@@ -511,8 +511,9 @@ mod tests {
     }
 
     /// How a hosted server's key is sent is part of how a profile signs in:
-    /// another scheme is said to the owner, and the profile signs in again.
-    /// `Bearer` written out or left out is the same one.
+    /// another scheme is said to the owner, and an update that changes it is
+    /// refused while a profile is kept (remove the plugin, then add it
+    /// again). `Bearer` written out or left out is the same one.
     #[test]
     fn a_keys_scheme_is_part_of_how_a_profile_signs_in() {
         let keyed = |scheme: Option<&str>| {
