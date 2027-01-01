@@ -6671,54 +6671,51 @@ const REFUSED_NOTES: [&str; 6] = [
     "no token is kept for Git account octo@github.com; sign it in again in Settings",
 ];
 
-/// A repository's CLI account on a paired machine whose token ask is never
-/// answered: its CLI away for a while, so the cache may stand in; but its
-/// machine revoked while the ask is under way, never (paired before the ask
-/// and after it, [`origin_asked`]).
-#[tokio::test(start_paused = true)]
-async fn a_machine_revoked_while_its_cli_is_asked_never_counts_as_its_cli_away() {
-    use crate::keys::{Kek, Keys};
-    let tmp = Tmp::new();
-    let keys = Arc::new(Keys::open_with_key(&tmp.0.join("keys.db"), &tmp.0.join("local.key"), Kek::random().unwrap()).unwrap());
-    let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-    let laptop = |revoked: bool| -> pill_proto::Node {
-        let mut laptop: pill_proto::Node = serde_json::from_value(json!({ "id": node, "name": "the laptop", "public_key": format!("sha256:{}", "cd".repeat(32)), "rev": 0, "created_rev": 0 })).unwrap();
-        laptop.revoked = revoked;
-        laptop
-    };
-    keys.mirror(&[laptop(false)], &[]);
-    let outbox = crate::outbox::Outbox::default();
-    let files = crate::files::Files::new(outbox.clone(), keys.clone());
-    let shapes = crate::forges::load(None).unwrap();
-    let forges = crate::git::Forges::new(files, Arc::new(crate::setup::Setup::with_forges(shapes.clone())), keys.clone(), shapes, Vec::new());
-    let (line, mut sent) = outbox.line();
-    outbox.put(&node, 1, line);
-    // Each token ask the laptop is sent goes unanswered; with `revoke`, the
-    // laptop is revoked the moment it is asked.
-    let (revoke, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-    {
-        let (keys, revoke, asked, revoked) = (keys.clone(), revoke.clone(), asked.clone(), laptop(true));
-        tokio::spawn(async move {
-            while let Some(out) = sent.recv().await {
-                let crate::outbox::Out::Frame(text) = out else { continue };
-                let order: Value = serde_json::from_str(&text).unwrap();
-                if order["frame"] == "forge_call" {
-                    asked.fetch_add(1, Ordering::SeqCst);
-                    if revoke.load(Ordering::SeqCst) {
-                        keys.mirror(std::slice::from_ref(&revoked), &[]);
-                    }
-                }
-            }
-        });
+/// A paired machine whose `gh` is asked for a repository's token.
+struct CliMachine {
+    keys: Arc<crate::keys::Keys>,
+    node: NodeId,
+    outbox: crate::outbox::Outbox,
+    files: Arc<crate::files::Files>,
+    forges: Arc<crate::git::Forges>,
+    _tmp: Tmp,
+}
+
+impl CliMachine {
+    fn new() -> CliMachine {
+        use crate::keys::{Kek, Keys};
+        let tmp = Tmp::new();
+        let keys = Arc::new(Keys::open_with_key(&tmp.0.join("keys.db"), &tmp.0.join("local.key"), Kek::random().unwrap()).unwrap());
+        let outbox = crate::outbox::Outbox::default();
+        let files = crate::files::Files::new(outbox.clone(), keys.clone());
+        let shapes = crate::forges::load(None).unwrap();
+        let forges = crate::git::Forges::new(files.clone(), Arc::new(crate::setup::Setup::with_forges(shapes.clone())), keys.clone(), shapes, Vec::new());
+        let machine = CliMachine { keys, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(), outbox, files, forges, _tmp: tmp };
+        machine.named("the laptop", false);
+        machine
     }
-    let seed = || {
+
+    /// Paired under `name`, or revoked since.
+    fn named(&self, name: &str, revoked: bool) {
+        let mut laptop: pill_proto::Node = serde_json::from_value(json!({ "id": self.node, "name": name, "public_key": format!("sha256:{}", "cd".repeat(32)), "rev": 0, "created_rev": 0 })).unwrap();
+        laptop.revoked = revoked;
+        self.keys.mirror(&[laptop], &[]);
+    }
+
+    fn connect(&self) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+        let (line, sent) = self.outbox.line();
+        self.outbox.put(&self.node, 1, line);
+        sent
+    }
+
+    fn seed(&self) -> crate::sandbox_git::Seed {
         let gh = pill_proto::GitAccount {
             id: "gac_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
             forge: pill_proto::Forge::Github,
             host: "github.com".into(),
             base_url: None,
             login: "octo".into(),
-            sign_in: pill_proto::GitSignIn::Cli { node: node.clone(), program: "gh".into() },
+            sign_in: pill_proto::GitSignIn::Cli { node: self.node.clone(), program: "gh".into() },
             reach: Default::default(),
             state: pill_proto::GitAccountState::Unchecked,
             reason: None,
@@ -6739,37 +6736,131 @@ async fn a_machine_revoked_while_its_cli_is_asked_never_counts_as_its_cli_away()
             identity: None,
             required: false,
         }
-    };
+    }
+
+    /// The origin as asked now, each token ask `sent` to the machine
+    /// answered with `items` and what its tool wrote, failing.
+    async fn answering(&self, sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, items: &[Value], error: Option<&str>) -> Origin {
+        use pill_proto::wire::{ForgeFrame, HubFrame, NodeFrame};
+        let answers = async {
+            while let Some(out) = sent.recv().await {
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                let Ok(HubFrame::ForgeCall(order)) = serde_json::from_str::<HubFrame>(&text) else { continue };
+                let items = items.iter().map(|item| serde_json::from_value(item.clone()).unwrap()).collect();
+                self.files.answered(&self.node, NodeFrame::Forge(ForgeFrame { id: order.id, items, error: error.map(str::to_owned) }));
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            origin = origin_asked(&self.keys, Some(&self.forges), self.seed()) => origin,
+            () = answers => unreachable!(),
+        }
+    }
+}
+
+/// A repository's CLI account on a paired machine whose token ask is never
+/// answered: its CLI away for a while, so the cache may stand in; but its
+/// machine revoked while the ask is under way, never (paired before the ask
+/// and after it, [`origin_asked`]).
+#[tokio::test(start_paused = true)]
+async fn a_machine_revoked_while_its_cli_is_asked_never_counts_as_its_cli_away() {
+    let machine = Arc::new(CliMachine::new());
+    let mut sent = machine.connect();
+    // Each token ask the laptop is sent goes unanswered; with `revoke`, the
+    // laptop is revoked the moment it is asked.
+    let (revoke, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    {
+        let (machine, revoke, asked) = (machine.clone(), revoke.clone(), asked.clone());
+        tokio::spawn(async move {
+            while let Some(out) = sent.recv().await {
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                let order: Value = serde_json::from_str(&text).unwrap();
+                if order["frame"] == "forge_call" {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    if revoke.load(Ordering::SeqCst) {
+                        machine.named("the laptop", true);
+                    }
+                }
+            }
+        });
+    }
+    let slow = "gh on the laptop timed out while retrieving a token";
 
     // Paired throughout, its CLI never answering: away for a while.
-    let away = origin_asked(&keys, Some(&forges), seed()).await;
-    let note = away.token_note.clone().unwrap_or_default();
+    let away = origin_asked(&machine.keys, Some(&machine.forges), machine.seed()).await;
     assert!(asked.load(Ordering::SeqCst) >= 1, "its CLI was asked");
-    assert!(away.remote.auth.is_none() && is_cli_offline_note(Some(&note)), "{note}");
-    assert!(away.cli_offline, "paired before and after the ask: {note}");
+    assert_eq!((away.remote.auth.is_none(), away.token_note.as_deref()), (true, Some(slow)));
+    assert!(away.cli_offline, "paired before and after the ask");
 
     // Revoked while the ask is under way: the same note of a CLI that did
     // not answer in time, yet never its CLI away.
     revoke.store(true, Ordering::SeqCst);
     let before = asked.load(Ordering::SeqCst);
-    let revoked = origin_asked(&keys, Some(&forges), seed()).await;
-    let note = revoked.token_note.clone().unwrap_or_default();
+    let revoked = origin_asked(&machine.keys, Some(&machine.forges), machine.seed()).await;
     assert!(asked.load(Ordering::SeqCst) > before, "asked while still paired");
-    assert!(keys.nodes().iter().any(|paired| paired.id == node && paired.revoked), "revoked meanwhile");
-    assert!(is_cli_offline_note(Some(&note)), "the note alone reads as away: {note}");
-    assert!(!revoked.cli_offline, "revoked while its CLI was asked: {note}");
+    assert!(machine.keys.nodes().iter().any(|paired| paired.id == machine.node && paired.revoked), "revoked meanwhile");
+    assert_eq!(revoked.token_note.as_deref(), Some(slow), "the note alone reads as away");
+    assert!(!revoked.cli_offline, "revoked while its CLI was asked");
     assert!(!cache_allowed(&revoked.remote, revoked.token_note.as_deref(), revoked.cli_offline), "the cache never stands in");
+}
+
+/// A CLI is away only where its machine could not be reached: never where
+/// it answered, whatever its tool or its forge said ("timed out" and "is
+/// offline" too), and never for how the machine is named.
+#[tokio::test(start_paused = true)]
+async fn a_cli_that_answered_is_never_away_whatever_it_said_or_its_machine_is_named() {
+    const NAMES: [&str; 8] = ["the laptop", "a", "is", "no", "timed out", "is offline", "is not on", "is revoked"];
+    let stands_in = |origin: &Origin| cache_allowed(&origin.remote, origin.token_note.as_deref(), origin.cli_offline);
+    let machine = CliMachine::new();
+    for name in NAMES {
+        machine.named(name, false);
+        let away = origin_asked(&machine.keys, Some(&machine.forges), machine.seed()).await;
+        assert_eq!(away.token_note, Some(format!("gh on {name} is offline; connect {name} or switch this Git account to an app/token sign-in")));
+        assert!(away.cli_offline && stands_in(&away), "{name}");
+        // No CLI can be asked here: away too, its machine paired.
+        let unasked = origin_asked(&machine.keys, None, machine.seed()).await;
+        assert!(unasked.cli_offline && stands_in(&unasked), "{name}");
+
+        machine.named(name, true);
+        for forges in [Some(&*machine.forges), None] {
+            let revoked = origin_asked(&machine.keys, forges, machine.seed()).await;
+            assert!(!revoked.cli_offline && !stands_in(&revoked), "{name}: {:?}", revoked.token_note);
+        }
+    }
+
+    let mut sent = machine.connect();
+    for name in NAMES {
+        machine.named(name, false);
+        for error in [
+            "HTTP 401: Bad credentials; connection timed out",
+            "HTTP 403: Forbidden (request timed out)",
+            "not logged in: session timed out",
+            "gh is offline",
+            "there was no time left",
+            // Its forge failing for a while: its machine answered all the same.
+            "connection timed out",
+            "error connecting to api.github.com",
+        ] {
+            let origin = machine.answering(&mut sent, &[], Some(error)).await;
+            assert_eq!(origin.token_note, Some(format!("gh on {name} could not give a token for github.com: {error}")));
+            assert!(!origin.cli_offline && !stands_in(&origin), "{name}: {error}");
+        }
+        for (state, error) in [("error", "The token in keyring is invalid. operation timed out"), ("error", "github.com is offline"), ("timeout", "connection timed out")] {
+            let hosts = json!({ "hosts": { "github.com": [{ "state": state, "active": true, "login": "octo", "error": error }] } });
+            let origin = machine.answering(&mut sent, &[hosts], None).await;
+            let note = origin.token_note.clone().unwrap_or_default();
+            assert!(note.starts_with(&format!("gh on {name} cannot sign in to github.com as octo ({state}): {error}")), "{note}");
+            assert!(!origin.cli_offline && !stands_in(&origin), "{note}");
+        }
+        // One that gives its key is asked with it.
+        let hosts = json!({ "hosts": { "github.com": [{ "state": "success", "active": true, "login": "octo", "token": "gho_tokenAlpha123" }] } });
+        let keyed = machine.answering(&mut sent, &[hosts], None).await;
+        assert!(keyed.remote.auth.is_some() && keyed.token_note.is_none() && !keyed.cli_offline, "{name}");
+    }
 }
 
 #[test]
 fn only_a_cli_away_for_a_while_lets_the_cache_stand_in_for_a_keyless_origin() {
-    for note in [OFFLINE, "gh on the laptop timed out while retrieving a token", "there was no time left to ask the laptop for a token for github.com", "the hub cannot ask a Git CLI for a token here"] {
-        assert!(is_cli_offline_note(Some(note)), "{note}");
-    }
-    for note in REFUSED_NOTES.iter().copied().chain(["gh cannot hand over its sign-in for cloud sandbox seeding on github.com; add an app/token Git account", "gh is not on the laptop", "gh on the laptop is revoked, timed out", ""]) {
-        assert!(!is_cli_offline_note(Some(note)), "{note}");
-    }
-    assert!(!is_cli_offline_note(None));
     for refused in ["origin has no branch `gone`", "the hub could not fetch x: fatal: couldn't find remote ref refs/heads/x", "remote: Repository not found. / fatal: repository 'x' not found", "origin has no commit `1`", "origin does not allow fetching raw commit `1`: name a `branch` or `tag` instead", "fatal: remote error: upload-pack: not our ref 1", "error: Server does not allow request for unadvertised object 1"] {
         assert!(is_definitive_refusal(refused), "{refused}");
     }

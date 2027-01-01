@@ -6842,7 +6842,6 @@ exit $rc
             for seed in &revoked {
                 assert!(seed.token.is_none() && seed.asked == Asked::Refused(a.who.clone()), "{seed:?}");
                 assert_eq!(seed.token_note.as_deref(), Some("the laptop was revoked as it gave its token, so that is not used; pair it again"));
-                assert!(!crate::git_handoff::is_cli_offline_note(seed.token_note.as_deref()));
             }
             f.fail("clone", "user", None);
             f.calls();

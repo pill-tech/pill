@@ -3287,8 +3287,9 @@ pub(crate) struct Origin {
     /// paired machine not revoked, and that CLI could not be asked just now
     /// (its machine offline, slow, or no time left): what the hub's cache
     /// of it holds may stand in for origin ([`cache_allowed`]). Never so for
-    /// an account out of reach, a machine revoked or not paired, a CLI
-    /// signed in as someone else, or an app sign-in with no key.
+    /// an account out of reach, a machine revoked or not paired, a CLI that
+    /// answered with no key (whatever it said), a forge profile's machine
+    /// asked first that did, or an app sign-in with no key.
     pub cli_offline: bool,
 }
 
@@ -3300,18 +3301,6 @@ pub(crate) struct Origin {
 /// (out of reach, revoked, wrong sign-in) never is: origin must say.
 pub(crate) fn cache_allowed(remote: &Remote, token_note: Option<&str>, cli_offline: bool) -> bool {
     remote.auth.is_some() || cli_offline || token_note.is_none()
-}
-
-/// Whether a CLI's note of why it gave no key says it could not be asked
-/// for a while (its machine offline or slow, no time left, no CLI to ask
-/// here), never that it refused for good (a machine revoked or not
-/// paired, a tool that cannot hand over its sign-in, signed in as someone
-/// else or not at all, not there, or out of the project's reach).
-pub(crate) fn is_cli_offline_note(note: Option<&str>) -> bool {
-    const FOR_GOOD: [&str; 7] = ["is revoked", "not a paired machine", "cannot hand over", "is signed in to", "is not signed in", "is not on", "does not reach"];
-    const AWAY: [&str; 4] = ["is offline", "timed out", "no time left", "cannot ask a git cli"];
-    let Some(note) = note.map(str::to_ascii_lowercase) else { return false };
-    !FOR_GOOD.iter().any(|word| note.contains(word)) && AWAY.iter().any(|word| note.contains(word))
 }
 
 /// Whether origin answered for good that what was asked is not there (no
@@ -3465,7 +3454,12 @@ pub(crate) async fn origin_asked(keys: &crate::keys::Keys, forges: Option<&crate
     }
     let seed = seeds.remove(0);
     let paired_after = cli_node.as_ref().is_some_and(paired);
-    let cli_offline = paired_before && paired_after && seed.token.is_none() && is_cli_offline_note(seed.token_note.as_deref());
+    // Away by what the ask itself came to, as a seeding tells it
+    // ([`crate::sandbox_git::Asked`]), never by words found in the note: a
+    // machine that answered may say "timed out" or "is offline" of its
+    // forge, in a refusal too, and be named either.
+    let away = forges.is_none() || matches!(seed.asked, crate::sandbox_git::Asked::Away(_));
+    let cli_offline = paired_before && paired_after && seed.token.is_none() && away;
     let auth = seed.token.clone().map(|token| Auth { user: seed.user.clone(), token });
     Origin { remote: Remote { url: seed.url, auth, allow_local: false }, push: PushOptions { no_ai_attribution: seed.no_ai_attribution }, token_note: seed.token_note, cli_offline }
 }
