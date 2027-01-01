@@ -11164,14 +11164,47 @@ async fn a_bridge_given_up_ends_its_wait_and_keeps_its_lock_until_its_work_is_ov
     assert!(!packs.exists(), "what it wrote goes with it");
 }
 
+/// Gives `call` up once origin's git is at work for it, which answers nothing
+/// while its HEAD is a pipe no one has written to: the cache's `lock` stays
+/// held until origin has answered after all and git is done in the cache.
+#[cfg(unix)]
+async fn given_up_as_origin_is_read(bare: &Path, lock: &tokio::sync::Mutex<()>, what: &str, call: impl Future<Output = Result<Value, String>>) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let head = bare.join("HEAD");
+    let real = std::fs::read(&head).unwrap();
+    std::fs::remove_file(&head).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&head).status().unwrap().success());
+    let asked = async {
+        loop {
+            // Opened only once git reads the other end.
+            match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&head) {
+                Ok(pipe) => break pipe,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    let mut origin_reads = tokio::select! {
+        done = call => panic!("{what} ended: {done:?}"),
+        asked = tokio::time::timeout(Duration::from_secs(20), asked) => asked.unwrap_or_else(|_| panic!("{what} never asked origin")),
+    };
+    // Looked at now, judged once origin has answered: git is never left
+    // waiting on a pipe by a test that failed.
+    let held = lock.try_lock().is_err();
+    std::fs::remove_file(&head).unwrap();
+    std::fs::write(&head, &real).unwrap();
+    origin_reads.write_all(&real).unwrap();
+    drop(origin_reads);
+    assert!(held, "{what}: git is still at work in the cache");
+    drop(tokio::time::timeout(Duration::from_secs(20), lock.lock()).await.unwrap_or_else(|_| panic!("{what}: let go as its work ends")));
+}
+
 /// Nor does a fetch given up while its commit is brought from origin: the
 /// cache stays locked until git is done in it, and the bundle git made goes
 /// with the work, with no one left to send it.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_fetch_given_up_keeps_its_lock_until_origin_has_answered_and_leaves_no_bundle() {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let tmp = Tmp::new();
     let (bare, _, a, _) = lease_world(&tmp);
     let thread = thread_n(70);
@@ -11183,37 +11216,107 @@ async fn a_fetch_given_up_keeps_its_lock_until_origin_has_answered_and_leaves_no
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
     let cache = store.cache_path(project.as_str(), &file_url(&bare));
     let lock = cache_lock(&cache);
-    // Origin answers nothing while its HEAD is a pipe no one has written to.
-    let (head, real, pipe) = (bare.join("HEAD"), tmp.0.join("HEAD.real"), tmp.0.join("HEAD.pipe"));
-    std::fs::rename(&head, &real).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(&head).status().unwrap().success());
-    let mut origin_reads = {
-        let (flow, args) = (project_flow(&store, &project, &origin, &engine, &thread, false, 1), json!({ "branch": "main" }));
-        let asked = async {
-            loop {
-                // Opened only once git reads the other end.
-                match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&head) {
-                    Ok(pipe) => break pipe,
-                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-                }
-            }
-        };
-        tokio::select! {
-            done = git_fetch_with(&flow, &args, false, true) => panic!("it ended: {done:?}"),
-            asked = tokio::time::timeout(Duration::from_secs(20), asked) => asked.expect("origin is asked"),
-        }
-    };
-    assert!(lock.try_lock().is_err(), "git is still at work in the cache");
-    // Origin answers after all: git goes on to its end.
-    std::fs::rename(&head, &pipe).unwrap();
-    std::fs::copy(&real, &head).unwrap();
-    origin_reads.write_all(&std::fs::read(&real).unwrap()).unwrap();
-    drop(origin_reads);
-    drop(tokio::time::timeout(Duration::from_secs(20), lock.lock()).await.expect("let go as its work ends"));
+    let (flow, args) = (project_flow(&store, &project, &origin, &engine, &thread, false, 1), json!({ "branch": "main" }));
+    given_up_as_origin_is_read(&bare, &lock, "a fetch", git_fetch_with(&flow, &args, false, true)).await;
     let main = sh(&bare, &["rev-parse", "refs/heads/main"]);
     assert_eq!(sh(&cache, &["cat-file", "-t", &main]), "commit", "its work went on to the end");
     assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0, "its bundle went with it");
     assert!(engine.staged.lock().unwrap().is_empty());
+}
+
+/// Nor does a push, a deletion, a batch of them, or a tag pushed or deleted:
+/// each keeps the cache locked until its git is done, on origin too.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_push_or_deletion_given_up_keeps_its_lock_until_its_git_is_done() {
+    let w = GoneWorld::new(&["wip/feat-x", "wip/feat-y", "wip/feat-z"]).await;
+    sh(&w.dev, &["tag", "snap-1"]);
+    sh(&w.dev, &["push", "-q", "origin", "refs/tags/snap-1"]);
+    let (main, c1) = (sh(&w.bare, &["rev-parse", "refs/heads/main"]), w.last("wip/feat-x").new);
+    let lock = cache_lock(&w.store.cache_path(w.project.as_str(), &file_url(&w.bare)));
+    let hive = |now: i64| Flow { policy: PushPolicy::AnyBranch, ..w.flow(now) };
+
+    // As the lock is let go, origin has what each was asked for.
+    let (flow, args) = (w.flow(3), json!({ "handoff": "gho_1", "remote_branch": "wip/feat-new" }));
+    given_up_as_origin_is_read(&w.bare, &lock, "a push", push_with(&flow, &args, "ghp_up".into())).await;
+    assert_eq!(on_origin(&w.bare, "wip/feat-new"), Some(c1));
+
+    let (flow, args) = (w.flow(4), json!({ "remote_branch": "wip/feat-x" }));
+    given_up_as_origin_is_read(&w.bare, &lock, "a deletion", delete_with(&flow, &args, "ghd_x".into())).await;
+    assert_eq!(on_origin(&w.bare, "wip/feat-x"), None);
+
+    let (flow, args) = (w.flow(5), json!({ "remote_branches": ["wip/feat-y", "wip/feat-z"] }));
+    given_up_as_origin_is_read(&w.bare, &lock, "a batch deletion", delete_with(&flow, &args, "ghd_b".into())).await;
+    assert_eq!((on_origin(&w.bare, "wip/feat-y"), on_origin(&w.bare, "wip/feat-z")), (None, None));
+
+    let (flow, args) = (hive(6), json!({ "action": "push", "tag": "snap-2", "commit": main }));
+    given_up_as_origin_is_read(&w.bare, &lock, "a tag's push", tag_with(&flow, &args)).await;
+    assert_eq!(tag_on(&w.bare, "snap-2"), Some(main));
+
+    let (flow, args) = (hive(7), json!({ "action": "delete", "tag": "snap-1" }));
+    given_up_as_origin_is_read(&w.bare, &lock, "a tag's deletion", tag_with(&flow, &args)).await;
+    assert_eq!(tag_on(&w.bare, "snap-1"), None);
+}
+
+/// An [`EngineNode`] whose every base check ends with the hub's bundle at
+/// `bundle` let go, as the hub's budget may take one at any time.
+struct EvictingNode<'n> {
+    node: &'n EngineNode,
+    bundle: PathBuf,
+}
+
+impl NodeLink for EvictingNode<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        let checked = matches!(order, HubFrame::GitBundleCheckBase(_));
+        let answer = self.node.answer(order);
+        if checked {
+            std::fs::remove_file(&self.bundle).unwrap();
+        }
+        Box::pin(async move { answer })
+    }
+}
+
+/// A bundle let go for space once its fetch had checked it, before it is
+/// sent (as its bridge is cut, or with none to cut): said as one gone before,
+/// never as the file the hub could not open. Whatever else went wrong with
+/// a bundle still there is said as it is.
+#[tokio::test]
+async fn a_bundle_let_go_midway_through_its_fetch_is_said_to_be_gone() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, _) = lease_world(&tmp);
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    // One checkout holds the handoff's base; one, cut shallow past it, does
+    // not, and is bridged.
+    let (holds, lacks) = (tmp.0.join("holds"), tmp.0.join("lacks"));
+    sh(&tmp.0, &["clone", "-q", &file_url(&bare), holds.to_str().unwrap()]);
+    for n in 1..=2 {
+        commit(&dev, "other.txt", &format!("{n}\n"), &format!("B{n}"));
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    sh(&tmp.0, &["clone", "-q", "--depth=1", &file_url(&bare), lacks.to_str().unwrap()]);
+    let (from, full, shallow) = (thread_n(71), thread_n(72), thread_n(74));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let repos = HashMap::from([(from.clone(), a), (full.clone(), holds), (shallow.clone(), lacks)]);
+    let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare);
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    publish_with(&project_flow(&store, &project, &origin, &node, &from, false, 1), &json!({}), "gho_1".into()).await.unwrap();
+    let kept = store.bundle_path(project.as_str(), "gho_1");
+    let bytes = std::fs::read(&kept).unwrap();
+    let evicting = EvictingNode { node: &node, bundle: kept.clone() };
+    for (thread, bridged) in [(&full, false), (&shallow, true)] {
+        let why = fetch_with(&project_flow(&store, &project, &origin, &evicting, thread, false, 2), &json!({ "handoff": "gho_1" })).await.unwrap_err();
+        assert_eq!(why, "handoff gho_1's bundle is gone from the hub: publish it again", "bridged: {bridged}");
+        assert!(node.staged.lock().unwrap().is_empty());
+        // Kept again, the same fetch lands.
+        std::fs::write(&kept, &bytes).unwrap();
+        let fetched = fetch_with(&project_flow(&store, &project, &origin, &node, thread, false, 3), &json!({ "handoff": "gho_1" })).await.unwrap();
+        assert_eq!((fetched["commit"].as_str(), fetched["bridged"].as_bool()), (Some(c1.as_str()), Some(bridged)), "{fetched}");
+    }
+    let handoff = resolve(&store, project.as_str(), Some("gho_1"), None, None, 4).unwrap();
+    assert_eq!(gone_or(&kept, &handoff, "the machine is offline".into()), "the machine is offline");
 }
 
 /// What a hub that stopped midway left goes as the next one starts, however

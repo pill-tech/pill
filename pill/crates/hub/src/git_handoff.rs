@@ -4754,8 +4754,8 @@ fn as_published(path: &Path, h: &Handoff) -> Result<(), String> {
     }
 }
 
-/// Why the bundle at `path` was not taken into the cache: `why`, or that it
-/// was let go since it was checked ([`as_published`]).
+/// Why the bundle at `path` was not read, sent or taken into the cache:
+/// `why`, or that it was let go since it was checked ([`as_published`]).
 fn gone_or(path: &Path, h: &Handoff, why: String) -> String {
     if path.is_file() { why } else { bundle_gone(&h.id) }
 }
@@ -4780,7 +4780,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
     let (path, kept) = (bundle.clone(), handoff.clone());
     let needs = blocking(move || {
         as_published(&path, &kept)?;
-        prerequisites_of(&path)
+        prerequisites_of(&path).map_err(|why| gone_or(&path, &kept, why))
     })
     .await?;
     let delivered = deliver(
@@ -5152,7 +5152,12 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             None => None,
         }
     };
-    let payload = send_file(|order| flow.ask(order), &flow.thread, bundle_stage, bundle, sha256, &mut staged.tokens).await?;
+    // A kept bundle may be let go for space once it was checked, while its
+    // bridge was cut and sent.
+    let payload = send_file(|order| flow.ask(order), &flow.thread, bundle_stage, bundle, sha256, &mut staged.tokens).await.map_err(|why| match handoff {
+        Some(handoff) => gone_or(bundle, handoff, why),
+        None => why,
+    })?;
     let order = HubFrame::GitBundleApply(GitBundleApply {
         id: new_id("apply"),
         thread: flow.thread.clone(),
@@ -6026,8 +6031,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         return Err(no_key_reason(token_note.as_deref()));
     }
     let cache = flow.store.cache_path(&handoff.project, &remote.url);
-    let lock = cache_lock(&cache);
-    let held = lock.lock().await;
+    let held = cache_lock(&cache).lock_owned().await;
     // The ledger as it is now, read once: a branch seen gone meanwhile
     // (`git_remote_refs` keeps one without the cache lock) is gone for all
     // that follows, or for none of it.
@@ -6045,7 +6049,9 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
     let (h, branch, leased) = (handoff.clone(), target.branch.clone(), lease.clone());
     let (store, now) = (flow.store.clone(), flow.now);
-    let done = blocking(move || {
+    // The cache is the work's until git is done in it, should this be given
+    // up first; then held on until the ledger has the push.
+    let (done, held) = blocking_with(held, move || {
         let git = hub_git();
         as_published(&bundle, &h)?;
         // Origin's default branch, asked of origin and refused when it
@@ -6227,15 +6233,15 @@ pub(crate) async fn delete_with(flow: &Flow<'_>, args: &Value, delete_id: String
         return Err(no_key_reason(token_note.as_deref()));
     }
     let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
-    let lock = cache_lock(&cache);
-    let _held = lock.lock().await;
+    let held = cache_lock(&cache).lock_owned().await;
     let prior = owned_live(flow, &repo, &target, expected.as_deref()).await?;
     // A worker's deletion is leased to its own last push when it names no
     // commit: a branch moved outside Pill since is refused. One it names
     // stands on that push: the very commit, or one built on it.
     let lease = expected.clone().or_else(|| prior.as_ref().map(|prior| prior.new.clone()));
     let (branch, mine, capped) = (target.branch.clone(), prior.clone(), flow.capped);
-    let deleted = blocking(move || {
+    // Held by the work itself, then until the ledger has the deletion.
+    let (deleted, _held) = blocking_with(held, move || {
         let git = hub_git();
         if let (Some(prior), Some(lease)) = (&mine, &lease) {
             if *lease != prior.new {
@@ -6671,10 +6677,9 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
     let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
     if action == TagAction::Delete {
         let expected = lease_arg(args, "expected_sha")?;
-        let lock = cache_lock(&cache);
-        let _held = lock.lock().await;
+        let held = cache_lock(&cache).lock_owned().await;
         let named = tag.clone();
-        let deleted = blocking(move || hub_git().delete_tag(&cache, &remote, &named, expected.as_deref())).await?;
+        let (deleted, _held) = blocking_with(held, move || hub_git().delete_tag(&cache, &remote, &named, expected.as_deref())).await?;
         return Ok(json!({ "repo": git_url_without_credentials(&repo), "tag": tag, "ref": format!("refs/tags/{tag}"), "old": deleted.old, "deleted": deleted.deleted }));
     }
     let message = match args.get("message") {
@@ -6703,11 +6708,10 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
         (None, None) => return Err("name what the tag points at: `handoff_id` (a published branch) or `commit` (a full commit id on origin)".into()),
     };
     let bundle = handoff.as_ref().map(|h| (flow.store.bundle_path(&h.project, &h.id), h.clone()));
-    let lock = cache_lock(&cache);
-    let held = lock.lock().await;
+    let held = cache_lock(&cache).lock_owned().await;
     let (named, at) = (tag.clone(), commit.clone());
     let (store, now) = (flow.store.clone(), flow.now);
-    let (pushed, stacked) = blocking(move || {
+    let ((pushed, stacked), held) = blocking_with(held, move || {
         let git = hub_git();
         git.sync_cache(&cache, &remote)?;
         let tagged = || git.push_tag(&cache, &remote, &named, &at, message.as_deref(), push);
@@ -6776,8 +6780,7 @@ pub(crate) async fn delete_batch_with(flow: &Flow<'_>, args: &Value, delete_id: 
         return Err(no_key_reason(token_note.as_deref()));
     }
     let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
-    let lock = cache_lock(&cache);
-    let _held = lock.lock().await;
+    let held = cache_lock(&cache).lock_owned().await;
     // Again once the cache is held: each branch's live push, as it is now.
     let mut priors: Vec<Option<PushRecord>> = Vec::with_capacity(targets.len());
     for (target, expected) in &targets {
@@ -6788,7 +6791,8 @@ pub(crate) async fn delete_batch_with(flow: &Flow<'_>, args: &Value, delete_id: 
     let entries: Vec<(String, Option<String>)> = targets.iter().zip(&priors).map(|((target, expected), prior)| (target.branch.clone(), expected.clone().or_else(|| prior.as_ref().map(|p| p.new.clone())))).collect();
     let named: Vec<String> = targets.iter().filter(|(_, expected)| expected.is_some()).map(|(target, _)| target.branch.clone()).collect();
     let (checks, run, capped) = (priors.clone(), entries, flow.capped);
-    let done = blocking(move || {
+    // Held by the work itself, then until the ledger has the deletions.
+    let (done, _held) = blocking_with(held, move || {
         let git = hub_git();
         if checks.iter().zip(&run).any(|(prior, (_, lease))| prior.as_ref().is_some_and(|p| lease.as_deref() != Some(p.new.as_str()))) {
             git.sync_cache(&cache, &remote)?;
