@@ -502,7 +502,8 @@ pub const NO_GATEWAY_ADDRESS: &str = "no hub gateway is set for this node: try a
 /// cache and sign-in are one for both modes. Muse's `XDG_CONFIG_HOME` names
 /// its mode's, where its `muse/settings.json` is; its data, state and cache
 /// stay the shared home's, one for both modes too. Where its home's own
-/// variables name none, the run is refused ([`muse_config_root`]).
+/// variables name none, or any other folder, the run is refused
+/// ([`muse_run_config_root`]).
 pub fn env_with(
     settings: &Settings,
     harness: &HarnessSettings,
@@ -676,13 +677,15 @@ fn env_with_host(
     // Muse reads its settings and its sign-in where its home's variables say,
     // or else in the person's own `~/.config/muse`: on their account, not the
     // one the hub granted, or sending Meta the gateway's token. One its other
-    // variables name is no better: the mode's `settings.json`, which names
-    // the gateway, is not there.
+    // variables name, or any folder but the mode's own, is no better: the
+    // mode's `settings.json`, which names the gateway, is not there, nor is
+    // the granted sign-in.
     if mode_home_kind(harness) == Some(ModeHomeKind::Muse) {
-        if !harness.home.as_ref().is_some_and(|spec| spec.env.contains_key(XDG_CONFIG_HOME_VAR)) {
+        let named = harness.home.as_ref().and_then(|spec| spec.env.get(XDG_CONFIG_HOME_VAR));
+        if named.is_none() {
             env.remove(XDG_CONFIG_HOME_VAR);
         }
-        muse_config_root(&env)?;
+        muse_run_config_root(&env, named.map_or("", String::as_str), &mode_home(paths, &harness.harness, mode)?)?;
     }
     // Whether a harness with a native Code Mode runs it: the member's word
     // on the harness (on by default), said to its driver alone
@@ -1064,6 +1067,23 @@ pub(crate) fn muse_config_root(env: &BTreeMap<String, String>) -> Result<PathBuf
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
         .ok_or_else(|| format!("Muse was not run: its settings name no absolute {XDG_CONFIG_HOME_VAR} for its home"))
+}
+
+/// That a run's `env` gives Muse the config root of its own mode's home
+/// `root`, where its `settings.json` and its account's sign-in are
+/// ([`link_muse_mode_home`]): an error where it gives none
+/// ([`muse_config_root`]) or any other, which its settings name as `named`.
+/// There a gateway run would find no gateway named and send Meta the
+/// gateway's token, and one on its account would find no sign-in, or one the
+/// hub never granted.
+fn muse_run_config_root(env: &BTreeMap<String, String>, named: &str, root: &std::path::Path) -> Result<(), String> {
+    // Put together as the settings' `{home}/xdg/config` is filled in, so the
+    // two are the same path on Windows too.
+    let own = PathBuf::from(format!("{}/{XDG_CONFIG}", root.to_string_lossy()));
+    if muse_config_root(env)? == own {
+        return Ok(());
+    }
+    Err(format!("Muse was not run: its settings name `{named}` as {XDG_CONFIG_HOME_VAR} for its home, where its settings file and sign-in are not: name it `{{home}}/{XDG_CONFIG}`"))
 }
 
 /// Where Muse's `XDG_CONFIG_HOME` is, in a home: a folder of each mode's own.
@@ -6705,12 +6725,42 @@ mod tests {
                 assert!(why.contains("name no absolute XDG_CONFIG_HOME"), "{what}, {mode:?}: {why}");
             }
             assert!(run(&muse, mode).is_ok(), "{mode:?}: the shipped table runs");
-            assert!(run(&named(Some("{home}/elsewhere")), mode).is_ok(), "{mode:?}: a folder of the operator's own choosing");
+            assert!(run(&named(Some("{home}/xdg/config/")), mode).is_ok(), "{mode:?}: the same folder");
         }
         // Why nothing beside its home stands in: no settings of the mode's there.
         prepare_home(&beside, &paths).unwrap();
         write_files(&Settings { harnesses: vec![beside], ..settings.clone() }, Some(("muse", RunAuth::Api)), &paths).unwrap();
         assert!(!paths.harness_home("muse").unwrap().join("xdg/config/muse/settings.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nor where they name an absolute folder that is not its mode's
+    /// `xdg/config`, in either mode: no `settings.json` that names the gateway
+    /// is there for a gateway run, which holds the gateway's token, and no
+    /// sign-in of the hub's for one on its account.
+    #[test]
+    fn a_muse_run_is_refused_where_its_config_root_is_not_its_modes() {
+        let dir = scratch("muse-other-config-root");
+        let (paths, settings, muse) = muse_settings(&dir);
+        let home = paths.harness_home("muse").unwrap();
+        let outside = dir.join("outside").to_string_lossy().into_owned();
+        let shared = home.join(XDG_CONFIG).to_string_lossy().into_owned();
+        for named in ["{home}/elsewhere", "{home}/xdg", "{home}/xdg/config/muse", "{home}/xdg/config/../config", outside.as_str(), shared.as_str()] {
+            let mut table = muse.clone();
+            table.home.as_mut().unwrap().env.insert(XDG_CONFIG_HOME_VAR.to_owned(), named.to_owned());
+            for mode in [RunAuth::Account, RunAuth::Api] {
+                let why = env_for(&settings, &table, Some("tok"), None, mode, &paths).expect_err(named);
+                assert!(why.contains(&format!("name `{named}` as XDG_CONFIG_HOME")) && why.ends_with("name it `{home}/xdg/config`"), "{named}, {mode:?}: {why}");
+            }
+        }
+        // Why: the gateway run's settings are written in its mode's folder
+        // alone, whatever the home's variables name.
+        let mut table = muse.clone();
+        table.home.as_mut().unwrap().env.insert(XDG_CONFIG_HOME_VAR.to_owned(), "{home}/elsewhere".to_owned());
+        prepare_home(&table, &paths).unwrap();
+        write_files(&Settings { harnesses: vec![table], ..settings.clone() }, Some(("muse", RunAuth::Api)), &paths).unwrap();
+        let api = mode_home(&paths, "muse", RunAuth::Api).unwrap();
+        assert!(api.join("xdg/config/muse/settings.json").is_file() && !api.join("elsewhere/muse/settings.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -3353,7 +3353,9 @@ mod tests {
     /// operator's own whose Muse home names no `XDG_CONFIG_HOME`: the granted
     /// turn does not start (the lane check lets it by, as Muse cannot be
     /// asked), nor one through the gateway, nor a system job. Each would run
-    /// on the person's own `~/.config/muse`.
+    /// on the person's own `~/.config/muse`. Nor does any where it names a
+    /// folder other than its mode's, which holds neither the granted sign-in
+    /// nor the settings that name the gateway.
     #[test]
     fn a_granted_muse_turn_is_refused_where_its_home_names_no_config_root() {
         use crate::grants::RunAuth;
@@ -3414,6 +3416,14 @@ mod tests {
         for (what, run) in runs() {
             let why = run.err().unwrap_or_else(|| panic!("refused: {what}"));
             assert!(why.contains("name no absolute XDG_CONFIG_HOME"), "{what}: {why}");
+        }
+        // Nor with one that names a folder no mode's settings are in.
+        let mut elsewhere = shipped.clone();
+        elsewhere.home.as_mut().unwrap().env.insert("XDG_CONFIG_HOME".into(), "{home}/elsewhere".into());
+        shared.set_settings(settings(&elsewhere));
+        for (what, run) in runs() {
+            let why = run.err().unwrap_or_else(|| panic!("refused: {what}"));
+            assert!(why.contains("name `{home}/elsewhere` as XDG_CONFIG_HOME"), "{what}: {why}");
         }
         // With the shipped table, the same runs start.
         shared.set_settings(settings(&shipped));
