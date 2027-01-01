@@ -5320,7 +5320,7 @@ mod tests {
                     merge.note_waiting_turn("m1", Some(now.clone()), who);
                 }
                 let to_end = merge.turn_now("m1", Some(was), now.clone());
-                assert_eq!(names_waiting(merge), (None, None), "{what}: none waits");
+                nothing_waits(merge, &what);
                 assert!(marks_turn(merge.take()).is_empty(), "{what}: nothing ended by asking");
                 to_end
             };
@@ -5333,6 +5333,7 @@ mod tests {
 
             let mut merge = reloaded(&merge, &thread);
             assert!(!asks(&mut merge, &who, &older, &first), "{what}: ended as that one already");
+            assert!(!asks(&mut merge, &who, &first, &first), "{what}: asked for in the very turn that ended");
             assert!(asks(&mut merge, &who, was, &second), "{what}: the second has no end yet");
             assert!(if cut { merge.cut_already("m1", "cut", 4, Some(second.clone())) } else { merge.answered_already("m1", 4, Some(second.clone())) });
             assert_eq!(marks_turn(merge.take()), both(&second), "{what}");
