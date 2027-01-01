@@ -11922,6 +11922,14 @@ async fn run_session(session: Session) {
             sent
         }};
     }
+    // The boundaries the prompt owes go out if `$ev` shows the agent took it.
+    // Never on the result of a call from before a prompt watched for a stray
+    // cancel (`closes_earlier_call`). False once the consumer is gone.
+    macro_rules! confirm_by {
+        ($ev:expr) => {
+            !confirms_steer($ev) || stray_watch.closes_earlier_call($ev) || flush_pending_steered!()
+        };
+    }
     // Send an event that passed the banner gate: the prompt's first real
     // output sends its owed `Steered` boundaries ahead of it. A cancel echo
     // (dropped by the gate), a held usage-limit banner, subagent traffic and
@@ -11931,7 +11939,7 @@ async fn run_session(session: Session) {
     macro_rules! emit {
         ($ev:expr) => {{
             let ev = $ev;
-            (!confirms_steer(&ev) || flush_pending_steered!()) && send(&event_tx, ev).await
+            confirm_by!(&ev) && send(&event_tx, ev).await
         }};
     }
     // `emit!` for reply text the provider-error read keeps (`last_text`):
@@ -11940,7 +11948,7 @@ async fn run_session(session: Session) {
     macro_rules! emit_seen {
         ($ev:expr) => {{
             let ev = $ev;
-            let flushed = !confirms_steer(&ev) || flush_pending_steered!();
+            let flushed = confirm_by!(&ev);
             last_text.observe(&ev, &assistant_message_id);
             flushed && send(&event_tx, ev).await
         }};
@@ -12638,10 +12646,11 @@ async fn run_session(session: Session) {
                     !preempt_cancelled && !stop_aborted_mcp && settled_of_itself;
                 // The prompt went out right after such a stray cancel, and
                 // the agent spent the cancel on it: it answered only "Stopped
-                // waiting…" (Hermes), or settled `cancelled` or failed with
-                // no progress. No turn ends and no steer it carries is
-                // confirmed: the same prompt goes once more (the cancel is
-                // spent now), joined by any steer that waits.
+                // waiting…" (Hermes), its cancel echo on a `cancelled` settle
+                // or its run cancelled (agy), or settled `cancelled` or
+                // failed with no progress. No turn ends and no steer it
+                // carries is confirmed: the same prompt goes once more (the
+                // cancel is spent now), joined by any steer that waits.
                 let spent_on_stray = stray_cancelled_mcp
                     || stray_watch.spent(res.is_ok(), res.is_ok() && !ended_of_itself);
                 if spent_on_stray
@@ -13498,9 +13507,11 @@ async fn run_session(session: Session) {
                         // The prompt went out right after a stray cancel of
                         // ours, and the agent spent the cancel on it, as in
                         // the turn arm: agy aborting its MCP start (#32736
-                        // M4: no server failed), or any agent answering only
-                        // "Stopped waiting…" (Hermes) or settling `cancelled`
-                        // with no progress. It was never answered.
+                        // M4: no server failed), its cancel echo on a
+                        // `cancelled` settle or its run cancelled, or any
+                        // agent answering only "Stopped waiting…" (Hermes) or
+                        // settling `cancelled` with no progress. It was never
+                        // answered.
                         let left_alone = !interrupted
                             && !stopping
                             && !preempt_sent
@@ -13932,9 +13943,11 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     // The busy-session cancel went out with no prompt of
-                    // ours in flight: when the session was idle after all
-                    // (a late frame past `OWN_TAIL` reads as busy), it is a
-                    // stray cancel the agent may spend on this prompt.
+                    // ours in flight, so the agent may spend it on this one:
+                    // when the session was idle after all (a late frame past
+                    // `OWN_TAIL` reads as busy), or, with agy, when it was
+                    // busy and that run outlasted the flush (see
+                    // `stray_cancel`).
                     stray_cancel = false;
                     stray_watch.prompt_sent(true);
                     current_prompt_id =
@@ -14316,10 +14329,11 @@ async fn run_session(session: Session) {
                             "steer into a self-continuing session; cancelling \
                              the unowned turn before prompting"
                         );
-                        // No owned `session/prompt` is in flight, so the
-                        // adapter has no prompt to echo the cancel into: the
-                        // cancel-echo gate stays disarmed (arming it here
-                        // would leak across the next, uncancelled turn).
+                        // No owned `session/prompt` is in flight to echo the
+                        // cancel into: the cancel-echo gate stays disarmed
+                        // (arming it here would leak across the next,
+                        // uncancelled turn). agy may echo it into the prompt
+                        // the flush sends, which `stray_watch` reads.
                         send_cancel(&client, harness, &session_id, &stderr_tail, &mut subagents);
                         queued_steers.push_back(prompt);
                         cancel_flush_deadline =

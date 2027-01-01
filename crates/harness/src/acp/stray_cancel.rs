@@ -38,6 +38,11 @@
 //! owing the same boundaries. The cancel is spent by then: the re-send is not
 //! watched.
 //!
+//! A tool result is no sign of the prompt while it is watched
+//! ([`StrayCancelWatch::closes_earlier_call`]): agy fails the calls it was
+//! allowed but never ran, left from the run it drained, between its echo and
+//! the `cancelled` settle.
+//!
 //! An execution error of any other cause is the prompt's own failure: it is
 //! let go ([`StrayCancelWatch::release_failure`]) before the turn's end is
 //! read for one, and the turn fails on it. So is it where the prompt never
@@ -114,11 +119,20 @@ impl StrayCancelWatch {
             || is_cancelled_run(held)
     }
 
+    /// `event` is the result of a tool call from before the watched prompt:
+    /// one the prompt opened would have ended the watch as it opened. It
+    /// says nothing of whether the agent took the prompt, so it neither ends
+    /// the watch nor confirms a steer.
+    pub(crate) fn closes_earlier_call(&self, event: &AgentEvent) -> bool {
+        self.watching && matches!(event, AgentEvent::ToolResult { .. })
+    }
+
     /// The events to emit for `events`, in order: held text is released
     /// (and the watch ends) once the prompt shows real progress
     /// ([`super::confirms_steer`]: text that is no possible answer to the
     /// cancel, a thought, a tool call, an image or a question). Anything
-    /// else passes without ending it: usage bookkeeping, a background
+    /// else passes without ending it: an earlier call's result
+    /// ([`Self::closes_earlier_call`]), usage bookkeeping, a background
     /// subagent's traffic, and boilerplate such as a re-advertised command
     /// list, which no agent sends as an answer.
     pub(crate) fn pass_all(&mut self, events: Vec<AgentEvent>) -> Vec<AgentEvent> {
@@ -138,7 +152,7 @@ impl StrayCancelWatch {
                         out.extend(self.release());
                     }
                 }
-                other if super::confirms_steer(&other) => {
+                other if super::confirms_steer(&other) && !self.closes_earlier_call(&other) => {
                     out.extend(self.release());
                     out.push(other);
                 }
@@ -390,6 +404,61 @@ mod tests {
             assert_eq!(texts(&watch.pass_all(vec![text(said)])), said);
             assert!(!watch.spent(true, true), "{said:?}");
         }
+    }
+
+    fn call(id: &str) -> AgentEvent {
+        AgentEvent::ToolCall {
+            id: id.into(),
+            call: zeron_proto::ToolCall::Exec {
+                command: "ls".into(),
+                description: None,
+            },
+        }
+    }
+
+    fn failed(id: &str) -> AgentEvent {
+        AgentEvent::ToolResult {
+            id: id.into(),
+            is_error: true,
+            output: None,
+            diff: None,
+            preview_paths: Vec::new(),
+            image_payloads: Vec::new(),
+            exit_code: None,
+        }
+    }
+
+    #[test]
+    fn an_earlier_calls_result_passes_and_leaves_the_prompt_watched() {
+        let echo = format!("\n\n{}", ECHOES[0]);
+        let old = || vec![failed("old-1"), failed("old-2")];
+        let mut watch = watched();
+        assert!(watch.pass_all(vec![text(&echo)]).is_empty());
+        assert_eq!(
+            watch.pass_all(old()),
+            old(),
+            "passed on, the echo still held"
+        );
+        assert!(watch.closes_earlier_call(&failed("old-1")));
+        assert!(watch.spent(true, true));
+        // The prompt's own words after one are still its answer.
+        let out = watch.pass_all(vec![text(" Anyway, done.")]);
+        assert_eq!(texts(&out), format!("{echo} Anyway, done."));
+        assert!(
+            !watch.closes_earlier_call(&failed("old-1")),
+            "no longer watched"
+        );
+    }
+
+    #[test]
+    fn a_call_the_prompt_opens_ends_the_watch_ahead_of_its_result() {
+        let echo = ECHOES[0];
+        let mut watch = watched();
+        assert!(watch.pass_all(vec![text(echo)]).is_empty());
+        let out = watch.pass_all(vec![call("own"), failed("own")]);
+        assert_eq!(out, vec![text(echo), call("own"), failed("own")]);
+        assert!(!watch.is_watching());
+        assert!(!watch.spent(true, true));
     }
 
     #[test]

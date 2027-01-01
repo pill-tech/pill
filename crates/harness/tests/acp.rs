@@ -4909,14 +4909,43 @@ async fn a_stray_cancel_agy_spends_aborting_its_mcp_start_re_sends_the_prompt_on
 /// cancel echo behind a blank line, with the prompt settled `cancelled`.
 const AGY_STRAY: &str = "\n\nThe request was cancelled by the client.";
 
+/// Two calls agy was allowed but never ran, by the bare hex ids its approvals
+/// may carry.
+const UNREPORTED: &str = "9f1c2e7ab04d4c55a1be63d0f2871c3e,03d7be5510f84a7f9c26e1a4b8d95f60";
+
+/// Each of `closes` (comma separated) is failed once, and none of them
+/// confirms the steer: its boundary comes after them all.
+fn earlier_calls_closed_ahead_of_the_steer(events: &[AgentEvent], closes: &str, label: &str) {
+    let steered = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::Steered { .. }))
+        .unwrap_or_else(|| panic!("{label}: never steered: {events:?}"));
+    for call in closes.split(',').filter(|call| !call.is_empty()) {
+        let failed: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, AgentEvent::ToolResult { id, is_error: true, .. } if id == call))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(failed.len(), 1, "{label}: {call}: {events:?}");
+        assert!(failed[0] < steered, "{label}: {call}: {events:?}");
+    }
+}
+
 /// #57731 M2: the stray cancel met agy's Cascade still running on past the
 /// turn's end, so the steer's prompt ends on it unread: agy streams its cancel
 /// echo and settles `cancelled`. The echo is never shown and confirms no
 /// steer; the prompt goes once more and its answer does. Settled `end_turn`,
-/// the same words are an answer: shown, never sent again.
+/// the same words are an answer: shown, never sent again. So too where agy
+/// fails calls of the turn before between the echo and the settle (#96268).
 #[tokio::test]
 async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
-    for (settle, sent_again) in [("cancelled", true), ("end_turn", false)] {
+    for (settle, closes, sent_again) in [
+        ("cancelled", "", true),
+        ("end_turn", "", false),
+        ("cancelled", UNREPORTED, true),
+        ("end_turn", UNREPORTED, false),
+    ] {
         let run = preempt_run(
             AcpHarness::antigravity().with_executable(preempt_fixture()),
             "idle-cancel",
@@ -4925,6 +4954,7 @@ async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
                 ("FAKE_PREEMPT_STRAY", "say"),
                 ("FAKE_PREEMPT_STRAY_SAY", AGY_STRAY),
                 ("FAKE_PREEMPT_STRAY_SETTLE", settle),
+                ("FAKE_PREEMPT_STRAY_CLOSES", closes),
             ],
             first_text,
         )
@@ -4957,6 +4987,7 @@ async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
             assert_eq!(shown, 1, "{settle}: {:?}", run.events);
             assert_eq!(run.steered(), 1, "{settle}: {:?}", run.events);
         }
+        earlier_calls_closed_ahead_of_the_steer(&run.events, closes, settle);
         assert_eq!(pids(&run).len(), 1, "{settle}: never retired: {:?}", run.log);
     }
 }
@@ -6953,10 +6984,17 @@ async fn the_message_after_a_stop_the_turns_end_beat_survives_the_agent_spending
 /// that stray cancel, and the steer's prompt after the flush is watched like
 /// any other after one: spent on the cancel, it goes once more, and only its
 /// real answer confirms the steer. So with agy, whose Cascade that cancel met
-/// still running: it answers with its cancel echo (`say`, #57731 M2).
+/// still running: it answers with its cancel echo (`say`, #57731 M2), then may
+/// fail calls of the turn before (#96268).
 #[tokio::test]
 async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
-    for stray in ["swallow", "error", "cancelled", "say"] {
+    for (stray, closes) in [
+        ("swallow", ""),
+        ("error", ""),
+        ("cancelled", ""),
+        ("say", ""),
+        ("say", UNREPORTED),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("received.jsonl");
         let (ctl, steer, _token) = controls();
@@ -6971,6 +7009,8 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
             .insert("FAKE_PREEMPT_STRAY_SAY".into(), AGY_STRAY.into());
         req.env
             .insert("FAKE_PREEMPT_STRAY_SETTLE".into(), "cancelled".into());
+        req.env
+            .insert("FAKE_PREEMPT_STRAY_CLOSES".into(), closes.into());
         let harness = if stray == "say" {
             AcpHarness::antigravity()
         } else {
@@ -7026,6 +7066,7 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
             !transcript_text(&events).contains(CANCEL_ECHO),
             "{stray}: {events:?}"
         );
+        earlier_calls_closed_ahead_of_the_steer(&events, closes, stray);
         steer_answered_once(&events, "steer-one", stray);
     }
 }
