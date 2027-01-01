@@ -18,7 +18,7 @@
 #   contract  the brand icon gate (pill/scripts/check-brand-icons.mjs: the widget and share assets current, and the rest),
 #             the native bridge as both apps and the web client have it (pill/scripts/check-mobile-ota-compat.mjs), what of a
 #             change needs a new app (pill/scripts/tests/classify-mobile-release.test.mjs), and pill/mobile: the
-#             native-i18n, store-hardening, widgets-contract, ota-contract and ota-compat-guard tests
+#             native-i18n, store-hardening, sandboxed-frames, widgets-contract, ota-contract and ota-compat-guard tests
 #
 # Each part prints `== <part>: ok` or stops the run with its failure.
 set -euo pipefail
@@ -132,12 +132,12 @@ PY
 fi
 
 if want contract; then
-  step "contract: brand icons, the native bridge, native-i18n, store-hardening, widgets-contract, ota-contract, ota-compat-guard"
+  step "contract: brand icons, the native bridge, native-i18n, store-hardening, sandboxed-frames, widgets-contract, ota-contract, ota-compat-guard"
   node "$PILL/scripts/check-brand-icons.mjs"
   node "$PILL/scripts/check-mobile-ota-compat.mjs"
   node --test --test-reporter=spec "$PILL/scripts/tests/classify-mobile-release.test.mjs"
   # The tests read Capacitor's own sources, which `android` installs too.
   [[ -d "$PILL/mobile/node_modules/@capacitor/ios" ]] || (cd "$PILL/mobile" && npm ci --no-audit --no-fund --loglevel=error)
-  (cd "$PILL/mobile" && node --test --test-reporter=spec scripts/native-i18n.test.mjs scripts/store-hardening.test.mjs scripts/widgets-contract.test.mjs scripts/ota-contract.test.mjs scripts/ota-compat-guard.test.mjs)
+  (cd "$PILL/mobile" && node --test --test-reporter=spec scripts/native-i18n.test.mjs scripts/store-hardening.test.mjs scripts/sandboxed-frames.test.mjs scripts/widgets-contract.test.mjs scripts/ota-contract.test.mjs scripts/ota-compat-guard.test.mjs)
   echo "== contract: ok"
 fi
