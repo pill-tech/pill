@@ -813,6 +813,18 @@ function markedDoc(glue) {
 const engineSkip = existsSync(WASM) ? false : "no prebuilt pill-office-wasm in the tree";
 
 describe("Iter 3B · Find and Replace on the real engine through the edit session", { skip: engineSkip }, () => {
+  test("words typed over a link's end are refused and nothing is written (what the live test's refused edit types); inside it they are taken", async () => {
+    const { glue, engine: e } = await engine();
+    const { session } = await S.OfficeEditSession.open(markedDoc(glue), e, new JR.OpJournal({ ...KEY, deliverableId: "over-a-link" }, memoryStorage()));
+    const para = () => session.view.inspection.document.blocks[0];
+    const text = "See Gulf site and Gulf data";
+    const type = (after) => session.stage({ label: "Edit text", ops: O.paragraphTextOps(0, para().text, after, D.paragraphHeld(para(), [])) });
+    assert.equal((await type("See Gxite and Gulf data")).ok, false);
+    assert.equal(para().text, text);
+    assert.equal((await type("See Guxlf site and Gulf data")).ok, true);
+    assert.deepEqual([para().text, para().format.links], ["See Guxlf site and Gulf data", [{ start: 4, end: 9, anchor: "_Top" }]]);
+  });
+
   test("Replace all: paragraphs and cells as ONE undo step, a bold run kept round it, the cut cell and a kept block left as they are", async () => {
     const { glue, engine: e } = await engine();
     const { session } = await S.OfficeEditSession.open(reviewDoc(glue, { cut: true }), e, new JR.OpJournal(KEY, memoryStorage()));
@@ -1259,8 +1271,8 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       await k.key("Escape", "Escape", 27);
       await until(`!document.querySelector(${Q(".dlv-docfind")})`);
 
-      // Typed inside the link: the engine refuses that edit, so the words come back in their box; Escape on them
-      // unchanged lets them go (no trap), the paragraph as it was.
+      // Typed over the link's end and the words after it: the engine refuses that edit (one inside the link it takes), so
+      // the words come back in their box; Escape on them unchanged lets them go (no trap), the paragraph as it was.
       const box = Q('[data-block="0"] textarea');
       const openBox = async (from, to = from) => {
         if (!(await app.run(`!!document.querySelector(${box})`))) {
@@ -1270,12 +1282,12 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
         await app.run(`(() => { const t = document.querySelector(${box}); t.focus(); t.setSelectionRange(${from}, ${to}); t.dispatchEvent(new Event("select")); return true; })()`);
         await until(`document.activeElement === document.querySelector(${box})`);
       };
-      await openBox(6);
+      await openBox(5, 10);
       await k.type("x");
-      await until(`document.querySelector(${box})?.value === "See Guxlf site and Maghrebi data"`);
+      await until(`document.querySelector(${box})?.value === "See Gxite and Maghrebi data"`);
       await k.key("Escape", "Escape", 27);
       await sleep(800);
-      await until(`document.querySelector(${box})?.value === "See Guxlf site and Maghrebi data" && document.activeElement === document.querySelector(${box})`, 10_000);
+      await until(`document.querySelector(${box})?.value === "See Gxite and Maghrebi data" && document.activeElement === document.querySelector(${box})`, 10_000);
       await k.key("Escape", "Escape", 27);
       await until(`!document.querySelector(${box})`);
       assert.equal(await app.run(para), "See Gulf site and Maghrebi data", "the refused words let go");
