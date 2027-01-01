@@ -2802,6 +2802,7 @@ mod tests {
             joined: Vec::new(),
             via: None,
             by: None,
+            by_device: None,
             review: false,
             agent_managed: Some(AgentManagedNode {
                 integration_id: "dev.pill.hetzner-cloud".into(),

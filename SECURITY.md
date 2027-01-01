@@ -1891,8 +1891,19 @@ signed in and puts their notices away. A reviewer link's screens on a review hub
 The notice that the key a device signs in with was replaced is held in the same way, one notice for each time. While
 another device of yours that was paired when the notice came is still signed in, only such a device can put the
 notice away: not the device whose key was replaced, nor any paired after the notice. That stays so after the device
-is signed out, which leaves the notice as it is. With no such device left, any of yours still signed in can dismiss
-it. The local key, agents and other members are refused as above.
+is signed out, which leaves the notice as it is. A device let in by the one whose key was replaced, or by another
+that one let in, can dismiss the notice only while no other such device is signed in: whoever copied a device's
+token could pair one more with it, replace the key and put the notice away from there. With no such device left at
+all, any of yours still signed in can dismiss it. The local key, agents and other members are refused as above.
+
+Two limits. Where every other device of yours was let in by the one whose key was replaced, one of those can put the
+notice away, or nobody could. And any device of yours can sign your others out, so a copied token can too, which
+leaves no other device to hold the notice for. A device paired before Pill kept which one let it in counts as let in
+by none.
+
+The hub owes that notice from the moment it takes the new key: both are written to `keys.db` in one step. If the
+notice cannot be put in your Inbox then, or the hub stops first, the hub tries again each minute and when it next
+starts, until it is there.
 
 A notification on your phones goes with either notice, but it is not held the same way. It follows your notification
 settings: Inbox notices turned off, quiet hours, or another device in use at the time keep it back, and the local key

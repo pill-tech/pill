@@ -602,6 +602,7 @@ impl Keys {
              CREATE TABLE IF NOT EXISTS device_session (\
                 digest TEXT PRIMARY KEY, device_id TEXT NOT NULL, made_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,\
                 salt TEXT, follows TEXT, family TEXT NOT NULL);\
+             CREATE TABLE IF NOT EXISTS device_notice_owed (key TEXT PRIMARY KEY, text TEXT NOT NULL);\
              CREATE INDEX IF NOT EXISTS device_session_of ON device_session (device_id, made_at);\
              CREATE TABLE IF NOT EXISTS page_auth (\
                 member TEXT NOT NULL, scope TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, account_label TEXT,\
@@ -2201,8 +2202,10 @@ impl Keys {
 
     /// Keeps the public half of a device's own key
     /// ([`crate::device_auth`]), in place of any before: the one it took the
-    /// place of, if that was another.
-    pub(crate) fn put_device_key(&self, device: &DeviceId, public_key: &[u8], now: Millis) -> Result<Option<Vec<u8>>, String> {
+    /// place of, if that was another. The member is then owed `notice` (its
+    /// key and its words) in the same write, told and let go of after
+    /// ([`Keys::device_notices_owed`]), however soon the hub is gone.
+    pub(crate) fn put_device_key(&self, device: &DeviceId, public_key: &[u8], now: Millis, notice: (&str, &str)) -> Result<Option<Vec<u8>>, String> {
         let mut conn = self.conn_to_write()?;
         (|| {
             let tx = conn.transaction()?;
@@ -2212,10 +2215,35 @@ impl Keys {
                  ON CONFLICT(device_id) DO UPDATE SET public_key = excluded.public_key, added_at = excluded.added_at",
                 params![device.as_str(), public_key, now],
             )?;
+            let replaced = before.filter(|before| before != public_key);
+            if replaced.is_some() {
+                tx.execute("INSERT OR REPLACE INTO device_notice_owed (key, text) VALUES (?1, ?2)", [notice.0, notice.1])?;
+            }
             tx.commit()?;
-            Ok(before.filter(|before| before != public_key))
+            Ok(replaced)
         })()
         .map_err(|err: rusqlite::Error| format!("keys.db: {err}"))
+    }
+
+    /// The notices of devices' keys replaced still owed the member (each its
+    /// key and its words), oldest first.
+    pub(crate) fn device_notices_owed(&self) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT key, text FROM device_notice_owed ORDER BY rowid").map_err(|err| format!("keys.db: {err}"))?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|err| format!("keys.db: {err}"))?;
+        rows.collect::<Result<_, _>>().map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// The notice owed under `key` is owed no more: the record has it, or
+    /// never will.
+    pub(crate) fn device_notice_settled(&self, key: &str) -> Result<(), String> {
+        self.conn_to_write()?.execute("DELETE FROM device_notice_owed WHERE key = ?1", [key]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// A notice owed under `key`, as a key replaced owes one.
+    #[cfg(test)]
+    pub(crate) fn owe_device_notice(&self, key: &str, text: &str) {
+        self.file().execute("INSERT INTO device_notice_owed (key, text) VALUES (?1, ?2)", [key, text]).unwrap();
     }
 
     pub(crate) fn device_key(&self, device: &DeviceId) -> Result<Option<Vec<u8>>, String> {
@@ -2311,7 +2339,8 @@ impl Keys {
     }
 
     /// Lets go of a device's key and sessions: it was revoked. Nothing rests
-    /// on it, as each is checked against the record's own device every time.
+    /// on it, as each is checked against the record's own device every time. What
+    /// the member is still owed of its key stays owed.
     pub(crate) fn remove_device_auth(&self, device: &DeviceId) -> Result<(), String> {
         let conn = self.conn_to_write()?;
         for table in ["device_key", "device_session"] {
@@ -3720,7 +3749,7 @@ mod tests {
         assert_eq!(
             names(&conn, "table"),
             [
-                "appdrop_drop", "device", "device_key", "device_push", "device_session", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
+                "appdrop_drop", "device", "device_key", "device_notice_owed", "device_push", "device_session", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
                 "reset_claim", "reset_spend", "secret", "secret_gone", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "sound_task", "token",
                 "vault_approved_use", "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
@@ -3779,9 +3808,9 @@ mod tests {
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
         // `vault_sync_queue`, VP-1's `vault_lock`, `vault_notice_owed` and
         // `vault_tries`, VA-4H's `vault_approved_use`, AVW-1's
-        // `secret_history`, SEC-5C's `device_key` and `device_session`,
-        // Sound's `sound_task` and `secret_gone` with them.
-        assert_eq!(names(&conn, "table").len(), 25);
+        // `secret_history`, SEC-5C's `device_key`, `device_session` and
+        // `device_notice_owed`, Sound's `sound_task` and `secret_gone` with them.
+        assert_eq!(names(&conn, "table").len(), 26);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();

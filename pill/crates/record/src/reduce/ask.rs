@@ -6049,7 +6049,7 @@ const NEWER_DEVICE_REFUSED: &str = "this notice is about a device paired before 
 
 /// Why another member is refused putting away the notice of a new device, or
 /// of a device's key replaced.
-const OTHER_MEMBERS_DEVICE_REFUSED: &str = "only the member whose device signed in can dismiss this notice";
+const OTHER_MEMBERS_DEVICE_REFUSED: &str = "only the member whose device this is can dismiss this notice";
 
 /// Why the device whose key was replaced is refused putting away the notice
 /// of it.
@@ -6058,6 +6058,10 @@ const DEVICE_KEY_REFUSED: &str = "this notice is about this device's own key, so
 /// Why a device paired after the notice of a replaced key is refused putting
 /// it away.
 const SINCE_DEVICE_KEY_REFUSED: &str = "this device was paired after this notice, so dismiss it on one paired before it";
+
+/// Why a device the one whose key was replaced let in is refused putting away
+/// the notice of it, while one it did not let in is signed in.
+const LET_IN_BY_DEVICE_KEY_REFUSED: &str = "this device was let in by the one this notice is about, so dismiss it on another device paired before the notice";
 
 /// Why the member who sent this, or the device they sent it from, may not
 /// put away the hub's notice of a new device ([`NEW_DEVICE_NOTICE`]) or of a
@@ -6069,7 +6073,11 @@ const SINCE_DEVICE_KEY_REFUSED: &str = "this device was paired after this notice
 /// paired before it; of a key replaced, every other one paired by the time
 /// the notice was written. While one of those is signed in, only such a one
 /// puts it away: neither the device it is about, nor one paired since, which
-/// that one could have let in to do it. That holds once the device it is
+/// that one could have let in to do it. Of a key replaced, nor one that device
+/// let in before, itself or through others (`Device::paired_by`), while one it
+/// did not is signed in: whoever has its token could pair one first, and
+/// replace the key after. With only those left, they may, and it still
+/// may not. That holds once the device it is
 /// about is signed out too (its row stays, and still names its member), or it
 /// could let one in and sign itself out. With none left, any device of theirs
 /// may, so the notice is never stuck for them. A device that names no member
@@ -6098,8 +6106,14 @@ pub(super) fn device_notice_refused(ctx: &Ctx, notice: &Notice) -> R<Option<&'st
         return Ok(Some(OTHER_MEMBERS_DEVICE_REFUSED));
     }
     let Some(sender) = sender else { return Ok(None) };
-    let trusted = |device: &Device| device.id != about.id && if key_replaced { device.created_rev <= notice.created_rev } else { device.created_rev < about.created_rev };
-    if trusted(&sender) || !ctx.list::<Device>("1", &[])?.iter().any(|device| !device.revoked && theirs(device.member.as_ref()) && trusted(device)) {
+    let devices = ctx.list::<Device>("1", &[])?;
+    let before = |device: &Device| device.id != about.id && if key_replaced { device.created_rev <= notice.created_rev } else { device.created_rev < about.created_rev };
+    let apart = |device: &Device| !key_replaced || !super::pairing::let_in_by(&devices, device, &about.id);
+    let any = |trusted: &dyn Fn(&Device) -> bool| devices.iter().any(|device| !device.revoked && theirs(device.member.as_ref()) && trusted(device));
+    if before(&sender) {
+        return Ok((!apart(&sender) && any(&|device| before(device) && apart(device))).then_some(LET_IN_BY_DEVICE_KEY_REFUSED));
+    }
+    if !any(&before) {
         return Ok(None);
     }
     Ok(Some(match (key_replaced, sender.id == about.id) {

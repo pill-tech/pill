@@ -2355,6 +2355,8 @@ impl Hub {
                 // What the owner is owed of the Vault password, from a hub
                 // that stopped before it told him.
                 syncing.vault_notices_told().await;
+                // And of a device's key replaced, the same.
+                syncing.device_auth.notices_told().await;
                 // Then what a disconnected password manager left behind, from
                 // a hub that stopped before it was done with it.
                 syncing.vault_orphans_swept().await;
@@ -2374,6 +2376,7 @@ impl Hub {
                         }
                     }
                     syncing.vault_unlock_tick().await;
+                    syncing.device_auth.notices_told().await;
                     syncing.vault_sync_tick().await;
                 }
             });

@@ -47,7 +47,7 @@ use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
 use crate::keys::{Keys, Typed};
-use crate::record::Record;
+use crate::record::{Record, NOTE_AGAIN, NOTE_TRIES};
 use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST, SPEND_PRE_ENTRY_REFUSALS_MOST};
 use crate::way_in::WayIn;
 
@@ -114,10 +114,6 @@ const LEASES_MOST: usize = 256;
 const STRAY_AFTER_MS: Millis = 10 * 60 * 1000;
 /// The longest a look at the backups is put off after ones that failed.
 const BACKUPS_AGAIN_MOST_MS: Millis = 60 * 60 * 1000;
-/// How often the record is told how the lock stands before it is left to
-/// the next minute's tick, and how long between.
-const NOTE_TRIES: u32 = 3;
-const NOTE_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// What a wrong password, or recovery key, is told.
 pub const WRONG: &str = "that is not the Vault password";
@@ -1326,7 +1322,7 @@ impl WayIn {
             Err(why) => return eprintln!("pill-hub: the notices owed of the Vault password were not read: {why}"),
         };
         for (key, text) in owed {
-            if !self.vault_notice_told(&key, &text).await {
+            if !self.record.owed_notice_told("the Vault password", &key, &text).await {
                 continue;
             }
             let settled = match self.vault_writing().await {
@@ -1337,37 +1333,6 @@ impl WayIn {
                 eprintln!("pill-hub: a notice of the Vault password was told and is still marked owed: {why}");
             }
         }
-    }
-
-    /// One of them told: whether nothing more of it is owed, as the record
-    /// has it, or refuses what it says and always will (said in the log).
-    ///
-    /// Each time under a command id of its own: one that could be told
-    /// beforehand could be taken beforehand, by a device that means to
-    /// change the password unseen. The record tells a repeat by its key.
-    async fn vault_notice_told(&self, key: &str, text: &str) -> bool {
-        for tried in 1..=NOTE_TRIES {
-            let notice = Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: text.to_owned(), key: Some(key.to_owned()), project: None, thread: None, supersedes: Vec::new() });
-            let id = match crate::keys::random_hex(8) {
-                Ok(random) => format!("notice:{key}:{random}"),
-                Err(why) => {
-                    eprintln!("pill-hub: a notice of the Vault password could not be written: {why}");
-                    return false;
-                }
-            };
-            match Box::pin(self.record.hub(id, notice)).await {
-                Ok(_) => return true,
-                Err(err @ (Rejected::Invalid { .. } | Rejected::NotFound { .. })) => {
-                    eprintln!("pill-hub: a notice of the Vault password is refused for good, and is let go ({key}): {err}");
-                    return true;
-                }
-                Err(err) => eprintln!("pill-hub: a notice of the Vault password could not be written (try {tried} of {NOTE_TRIES}): {err}"),
-            }
-            if tried < NOTE_TRIES {
-                tokio::time::sleep(NOTE_AGAIN).await;
-            }
-        }
-        false
     }
 
     /// Refused unless a Vault password may be set now.

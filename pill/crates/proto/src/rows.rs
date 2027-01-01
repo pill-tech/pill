@@ -756,6 +756,13 @@ pub struct Device {
     /// either is, and last seen when the later of the two was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
+    /// The device that let it in, where one did: the one its pairing was
+    /// answered on, or that made the link it joined by. None: paired by no
+    /// device (a first one, or on the hub's machine), or before this was
+    /// kept. A device that was let in by another, however many between, is
+    /// no witness against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_by: Option<DeviceId>,
     #[serde(default)]
     pub revoked: bool,
     /// Its push registration, as the record shows it: never its token nor

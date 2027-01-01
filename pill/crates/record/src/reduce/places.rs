@@ -454,6 +454,7 @@ fn make_enrollment_for(ctx: &mut Ctx, kind: EnrollKind, digest: &str, multi: boo
         Actor::Member { member } => Some(member.clone()),
         _ => None,
     };
+    let by_device = super::pairing::sent_from(ctx).filter(|_| kind == EnrollKind::Device);
     let e = Enrollment {
         id,
         kind,
@@ -467,6 +468,7 @@ fn make_enrollment_for(ctx: &mut Ctx, kind: EnrollKind, digest: &str, multi: boo
         joined: Vec::new(),
         via,
         by,
+        by_device,
         agent_managed,
         review: false,
     };
@@ -575,10 +577,17 @@ pub(crate) fn token_revoke(ctx: &mut Ctx, a: &OnEnrollment) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// What a redeemed token says of who made it, and of what joins by it.
+struct Redeemed {
+    by: Option<MemberId>,
+    by_device: Option<DeviceId>,
+    managed: Option<AgentManagedNode>,
+}
+
 /// Counts one use of the token whose digest was shown, if it lets one more
 /// of `kind` in. Answers who made it, and what makes the node it lets in
 /// Agent-Managed, when `agent_node.attach` made it.
-fn redeem(ctx: &mut Ctx, kind: EnrollKind, digest: &str, joined: &str) -> R<(Option<MemberId>, Option<AgentManagedNode>)> {
+fn redeem(ctx: &mut Ctx, kind: EnrollKind, digest: &str, joined: &str) -> R<Redeemed> {
     let mut row = workspace(ctx)?;
     let now = ctx.now;
     let Some(e) = row.enrollments.iter_mut().find(|e| e.kind == kind && e.digest.eq_ignore_ascii_case(digest)) else {
@@ -589,16 +598,15 @@ fn redeem(ctx: &mut Ctx, kind: EnrollKind, digest: &str, joined: &str) -> R<(Opt
     }
     e.uses += 1;
     e.joined.push(joined.to_owned());
-    let by = e.by.clone();
-    let managed = e.agent_managed.clone();
+    let redeemed = Redeemed { by: e.by.clone(), by_device: e.by_device.clone(), managed: e.agent_managed.clone() };
     ctx.put(&mut row)?;
-    Ok((by, managed))
+    Ok(redeemed)
 }
 
 pub(crate) fn node_joined(ctx: &mut Ctx, a: &NodeJoined) -> R<Output> {
     named(&a.name, "a node's name")?;
     let id: NodeId = ctx.new_id(RowKind::Node, &a.id)?;
-    let (by, managed) = redeem(ctx, EnrollKind::Node, &a.digest, id.as_str())?;
+    let Redeemed { by, managed, .. } = redeem(ctx, EnrollKind::Node, &a.digest, id.as_str())?;
     // Its place comes when it first says what it is: a provider's sandbox
     // joins this way too, and is no machine of its own.
     // Its owner: the member who made the token it joined with.
@@ -987,12 +995,12 @@ pub(crate) fn device_joined(ctx: &mut Ctx, a: &DeviceJoined) -> R<Output> {
         return invalid(REVIEW_ONLY);
     }
     let id: DeviceId = ctx.new_id(RowKind::Device, &a.id)?;
-    let (by, _) = redeem(ctx, EnrollKind::Device, &a.digest, id.as_str())?;
+    let Redeemed { by, by_device, .. } = redeem(ctx, EnrollKind::Device, &a.digest, id.as_str())?;
     let Some(member) = by else {
         return invalid("this pairing link has no member to pair the device to");
     };
     let about = super::pairing::About { os: &a.os, client: &a.client };
-    let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about, None)?;
+    let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about, None, by_device)?;
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&row), json!({ "name": row.name }));
     super::pairing::tell_of_device(ctx, &row)?;
     Ok(super::created(&row))
@@ -1127,6 +1135,9 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
         Some(_) => return not_allowed("only the member who made the pairing link lets the screen in"),
         None => return invalid("this pairing link has no member to pair the device to"),
     }
+    // The device that lets it in is the one the yes came from, or else the
+    // one that made the link.
+    let by_device = super::pairing::sent_from(ctx).or_else(|| e.by_device.clone());
     let id: DeviceId = ctx.new_id(RowKind::Device, &None)?;
     if let Some(e) = row.enrollments.iter_mut().find(|e| e.id == request.enrollment) {
         e.uses += 1;
@@ -1140,7 +1151,7 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     held.claim_tracked = true;
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
-    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
+    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None, by_device)?;
     ctx.emit_shown(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
     ctx.emit_shown(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
     super::pairing::tell_of_device(ctx, &device)?;
@@ -1285,7 +1296,7 @@ fn review_approved(ctx: &mut Ctx, mut row: Workspace, enrollment: EnrollmentId, 
     row.pairing_requests.push(request.clone());
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
-    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
+    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None, None)?;
     ctx.emit(EventKind::PairingRequested, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": enrollment, "name": request.name, "os": request.os, "client": request.client, "expires_at": request.expires_at, "review": true }));
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id, "review": true }));
     ctx.emit(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member, "review": true }));
@@ -1388,6 +1399,7 @@ pub(crate) fn review_pairing(ctx: &mut Ctx, a: &ReviewPairing) -> R<Output> {
         joined: Vec::new(),
         via: None,
         by: Some(member),
+        by_device: None,
         agent_managed: None,
         review: true,
     };

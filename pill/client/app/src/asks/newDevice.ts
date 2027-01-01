@@ -1,6 +1,8 @@
 import type { Row } from "@pill/sync";
 
 const NEW_DEVICE = "new-device:";
+/** `device-key:{device}:{name}:{at}:{once}`, one for each time. */
+const DEVICE_KEY = "device-key:";
 
 /** The device the hub's notice says signed in, or null for any other notice. */
 export function newDeviceOf(notice: Row | null | undefined): string | null {
@@ -8,6 +10,16 @@ export function newDeviceOf(notice: Row | null | undefined): string | null {
   const key = notice?.key;
   return from?.kind === "hub" && typeof key === "string" && key.startsWith(NEW_DEVICE) ? key.slice(NEW_DEVICE.length) : null;
 }
+
+/** The device the hub's notice says has another key to sign in with, or null for any other notice. */
+function keyReplacedOf(notice: Row | null | undefined): string | null {
+  const from = notice?.from as Row | undefined;
+  const key = notice?.key;
+  return from?.kind === "hub" && typeof key === "string" && key.startsWith(DEVICE_KEY) ? key.slice(DEVICE_KEY.length).split(":")[0] || null : null;
+}
+
+/** The device a notice is about that not every device may dismiss: one that signed in, or whose key was replaced. */
+export const heldNoticeDevice = (notice: Row | null | undefined): string | null => newDeviceOf(notice) ?? keyReplacedOf(notice);
 
 /** The most characters of a device's name shown, as in the hub's own notice. */
 const NAME_MOST = 80;
@@ -79,17 +91,34 @@ export function sameMember(a: unknown, b: unknown): boolean {
   return !a || !b || a === b;
 }
 
-/** Why this screen may not dismiss a new device's notice: it is another member's device, or one paired before it is signed in. */
+/** Whether `device` was let in by `by`, itself or through others it let in, those signed out too (`let_in_by`). */
+function letInBy(devices: readonly Row[], device: Row, by: string): boolean {
+  let at: Row | undefined = device;
+  for (let n = 0; at && n < devices.length; n++) {
+    const before: unknown = at.paired_by;
+    if (!before) return false;
+    if (before === by) return true;
+    at = devices.find((d) => d.id === before);
+  }
+  return false;
+}
+
+/**
+ * Why this screen may not dismiss a notice of a device that signed in, or whose key was replaced: it is another member's
+ * device, or one that may, paired earlier, is signed in.
+ */
 export type NewDeviceBlock = "other-member" | "earlier-device";
 
 /**
  * Why the hub refuses `self` (this screen's device, signed in as `member`) putting `notice` away, as the record weighs
- * it (`new_device_refused`); null where it does not. Only the new device's own member dismisses its notice; and while a
- * device of theirs paired before it is signed in, only such a one, the new one signed out since or not. Null too for any
- * other notice, and while either device's row is not known here: the hub says then.
+ * it (`device_notice_refused`); null where it does not. Only the member whose device it is about dismisses it, and while
+ * a device of theirs to be trusted with it is signed in, only such a one, the one it is about signed out since or not. Of
+ * a new device, those are the ones paired before it; of a key replaced, every other one paired by the time of the notice,
+ * and of those, while there is one, only such as the device itself never let in. Null too for any other notice, and while
+ * either device's row, or when the notice was written, is not known here: the hub says then.
  */
 export function newDeviceDismissBlock(notice: Row | null | undefined, self: string, devices: readonly Row[], member?: string): NewDeviceBlock | null {
-  const id = newDeviceOf(notice);
+  const id = heldNoticeDevice(notice);
   if (!id) return null;
   const paired = (d: Row) => d.created_rev as number;
   const known = devices.filter((d) => typeof d.created_rev === "number");
@@ -98,6 +127,12 @@ export function newDeviceDismissBlock(notice: Row | null | undefined, self: stri
   const me = signedIn.find((d) => d.id === self);
   if (!about || !me) return null;
   if (!sameMember(about.member, member) || !sameMember(about.member, me.member)) return "other-member";
-  if (paired(me) < paired(about)) return null;
-  return signedIn.some((d) => d.id !== id && sameMember(about.member, d.member) && paired(d) < paired(about)) ? "earlier-device" : null;
+  const keyReplaced = newDeviceOf(notice) === null;
+  const told = notice?.created_rev;
+  if (keyReplaced && typeof told !== "number") return null;
+  const before = (d: Row) => d.id !== id && (keyReplaced ? paired(d) <= (told as number) : paired(d) < paired(about));
+  const apart = (d: Row) => !keyReplaced || !letInBy(devices, d, id);
+  const theirs = signedIn.filter((d) => sameMember(about.member, d.member) && before(d));
+  if (before(me)) return !apart(me) && theirs.some(apart) ? "earlier-device" : null;
+  return theirs.length ? "earlier-device" : null;
 }

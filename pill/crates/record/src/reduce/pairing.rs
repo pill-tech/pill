@@ -321,8 +321,10 @@ pub(super) fn each_linked_device(ctx: &mut Ctx, node: &NodeId, change: impl Fn(&
 }
 
 /// A device row, the member's own, paired with the digest of its token.
-/// `node`: the machine it runs on, where it said one.
-pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &str, member: MemberId, about: About<'_>, node: Option<&NodeId>) -> R<Device> {
+/// `node`: the machine it runs on, where it said one. `paired_by`: the device
+/// that let it in, where one did ([`sent_from`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &str, member: MemberId, about: About<'_>, node: Option<&NodeId>, paired_by: Option<DeviceId>) -> R<Device> {
     digest(public_key, "device's token")?;
     key_free(ctx, public_key)?;
     a_devices_machine(ctx, node)?;
@@ -336,6 +338,7 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
         last_seen: None,
         connected: false,
         node: node.cloned(),
+        paired_by,
         revoked: false,
         push: None,
         rev: Revision::ZERO,
@@ -343,6 +346,35 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
     };
     ctx.put(&mut row)?;
     Ok(row)
+}
+
+/// The device the command came from, as the hub saw it let in: none for the
+/// hub's local key, and for what came from no device.
+pub(super) fn sent_from(ctx: &Ctx) -> Option<DeviceId> {
+    match &ctx.shown {
+        Shown::Device(device) => Some(device.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `device` was let in by `by`, itself or through others it let in
+/// ([`Device::paired_by`]). `devices` is every one, those signed out too:
+/// signing out one between never hides who let in the next.
+pub(super) fn let_in_by(devices: &[Device], device: &Device, by: &DeviceId) -> bool {
+    let mut at = device;
+    // Each was paired after the one that let it in, so this ends; the count
+    // is for a record that says otherwise.
+    for _ in 0..devices.len() {
+        let Some(before) = &at.paired_by else { return false };
+        if before == by {
+            return true;
+        }
+        match devices.iter().find(|device| &device.id == before) {
+            Some(before) => at = before,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// Whether two devices are one member's, as far as is known: a device that
@@ -488,7 +520,8 @@ pub(crate) fn device_pair(ctx: &mut Ctx, a: &DevicePair) -> R<Output> {
     named(&a.name, "a device's name")?;
     digest(&a.public_key, "device's token")?;
     let id: DeviceId = ctx.new_id(RowKind::Device, &a.id)?;
-    let row = pair_device(ctx, id, &a.name, &a.public_key, member.clone(), About { os: "", client: "" }, a.node.as_ref())?;
+    let by = sent_from(ctx);
+    let row = pair_device(ctx, id, &a.name, &a.public_key, member.clone(), About { os: "", client: "" }, a.node.as_ref(), by)?;
     ctx.emit(
         EventKind::DevicePaired,
         ctx::row_ref(&row),

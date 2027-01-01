@@ -12,7 +12,7 @@ import type { ToastAction, ToastDetailItem } from "../kit/Toast";
 import { TOAST_ACTION_MS } from "../kit/say";
 import { currentToast, dropToast } from "./focusQueue";
 import { noticeSheetParts } from "./mobileInbox";
-import { newDeviceOf, sameMember } from "./newDevice";
+import { heldNoticeDevice, sameMember } from "./newDevice";
 import { forgetNotice } from "./noticeRow";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { andMore } from "../kit/andMore";
@@ -74,9 +74,12 @@ let batch: Batch | null = null;
 
 /** Said when a dismissal did not reach the hub: the notice is back in the list. */
 export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed");
-/** The hub refuses a member one dismissal alone, of a new device's notice: where it is another member's device, or from that device or one paired since. */
+/**
+ * The hub refuses a member the dismissal of two notices alone, of a new device and of a device's key replaced: where it is
+ * another member's device, or from that device, or from one not to be trusted with it while one that is, is signed in.
+ */
 export const NOTICE_REFUSED = (id: string): string => {
-  const device = newDeviceOf(the().row("notice", id));
+  const device = heldNoticeDevice(the().row("notice", id));
   const of = device ? the().row("device", device)?.member : null;
   return sameMember(of, status()?.member) ? t("inbox.notice.earlierDevice") : t("inbox.notice.otherMember");
 };

@@ -384,6 +384,11 @@ pub struct Enrollment {
     /// The member who made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<MemberId>,
+    /// For a pairing link: the device of theirs it was made on, where it was
+    /// made on one. The device that joins by it is that one's
+    /// (`Device::paired_by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_device: Option<DeviceId>,
     /// For a token `agent_node.attach` made: the node that joins with it
     /// is Agent-Managed, as this says (`Node::agent_managed`). Such a token
     /// lets in one machine, once.
@@ -3062,7 +3067,7 @@ mod tests {
     fn only_a_tracked_approval_of_a_plain_link_has_a_device_to_claim() {
         let mut ids = crate::IdGen::new();
         let device: DeviceId = ids.id(1);
-        let link = Enrollment { id: ids.id(1), kind: EnrollKind::Device, digest: String::new(), multi: false, made_at: 1, expires_at: 2, max_uses: None, uses: 1, revoked: false, joined: Vec::new(), via: None, by: None, agent_managed: None, review: false };
+        let link = Enrollment { id: ids.id(1), kind: EnrollKind::Device, digest: String::new(), multi: false, made_at: 1, expires_at: 2, max_uses: None, uses: 1, revoked: false, joined: Vec::new(), via: None, by: None, by_device: None, agent_managed: None, review: false };
         let approved = PairingRequest {
             id: ids.id(1),
             enrollment: link.id.clone(),
@@ -3388,6 +3393,7 @@ mod tests {
             joined: vec![],
             via: None,
             by: None,
+            by_device: None,
             agent_managed: None,
             review: false,
         }

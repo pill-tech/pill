@@ -154,6 +154,23 @@ fn key_name(public_key: &[u8]) -> String {
     Sha256::digest(public_key).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
+/// What the Inbox says of a device's key replaced by the one called `name`,
+/// its key and its words: seldom the browser's own doing, so the member is to
+/// know, each time, and no thread puts it away
+/// ([`pill_proto::DEVICE_KEY_NOTICE`]). The notice's key ends in random digits
+/// of its own: the same key may be put back after the browser mended its own,
+/// within one millisecond even, and a notice whose key was posted before is
+/// dropped. It opens with words of the hub's own, which the Inbox and a phone
+/// show as its title: the name is the device's to choose, so it comes after
+/// them, as plain text ([`pill_proto::seen_device_name`]).
+fn replaced_notice(device: &PairedDevice, name: &str, at: Millis) -> (String, String) {
+    // With none to be had, `at` alone still tells all but those apart.
+    let once = random_hex(8).unwrap_or_default();
+    let key = format!("{}{}:{name}:{at}:{once}", pill_proto::DEVICE_KEY_NOTICE, device.id);
+    let text = format!("A device's sign-in key was replaced\n\n{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", pill_proto::seen_device_name(&device.name));
+    (key, text)
+}
+
 /// Whether `sig` is the key's own over `message`: ECDSA P-256 with SHA-256, as
 /// a browser's `crypto.subtle` signs.
 fn signed(public_key: &[u8], message: &[u8], sig: &str) -> bool {
@@ -223,11 +240,12 @@ impl DeviceAuth {
         };
         let name = key_name(&public_key);
         let now = self.record.now();
-        match self.keys.put_device_key(&device, &public_key, now) {
+        let (notice, text) = replaced_notice(&own, &name, now);
+        match self.keys.put_device_key(&device, &public_key, now, (&notice, &text)) {
             Ok(None) => eprintln!("pill-hub: device {device} signs in with a key of its own, {name}"),
             Ok(Some(before)) => {
                 eprintln!("pill-hub: device {device} signs in with another key, {name}, in place of {}", key_name(&before));
-                self.tell_replaced(&own, &name, now).await;
+                self.notices_told().await;
             }
             Err(why) => {
                 eprintln!("pill-hub: a device's key was not kept: {why}");
@@ -237,23 +255,27 @@ impl DeviceAuth {
         DeviceKeyKept { key: Some(name), hub_key: Some(self.hub_key.clone()), error: None }
     }
 
-    /// Says in the Inbox that a device's key was replaced: seldom the
-    /// browser's own doing, so the member is to know, each time, and no thread
-    /// puts it away ([`pill_proto::DEVICE_KEY_NOTICE`]). The notice's key ends
-    /// in random digits of its own: the same key may be put back after the
-    /// browser mended its own, within one millisecond even, and a notice whose
-    /// key was posted before is dropped. It opens with words of the hub's own,
-    /// which the Inbox and a phone show as its title: the name is the device's
-    /// to choose, so it comes after them, as plain text
-    /// ([`pill_proto::seen_device_name`]).
-    async fn tell_replaced(&self, device: &PairedDevice, name: &str, at: Millis) {
-        // With none to be had, `at` alone still tells all but those apart.
-        let once = random_hex(8).unwrap_or_default();
-        let key = format!("{}{}:{name}:{at}:{once}", pill_proto::DEVICE_KEY_NOTICE, device.id);
-        let text = format!("A device's sign-in key was replaced\n\n{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", pill_proto::seen_device_name(&device.name));
-        let notice = pill_proto::Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: None, supersedes: Vec::new() });
-        if let Err(err) = self.record.hub(format!("notice:{key}"), notice).await {
-            eprintln!("pill-hub: the notice of a device's new key could not be written: {err}");
+    /// Tells the member, in the Inbox, of each key replaced still owed them
+    /// ([`Keys::device_notices_owed`]): as one is replaced, as the hub starts
+    /// and by each minute's tick, until the record has it. Told with the
+    /// feature off too: the key was replaced while it was on. One the record
+    /// does not take holds up none of the others.
+    pub(crate) async fn notices_told(&self) {
+        // While the hub is moved, and after: the one left standing tells it.
+        if self.keys.not_moving().is_err() {
+            return;
+        }
+        let owed = match self.keys.device_notices_owed() {
+            Ok(owed) => owed,
+            Err(why) => return eprintln!("pill-hub: the notices owed of devices' keys were not read: {why}"),
+        };
+        for (key, text) in owed {
+            if !self.record.owed_notice_told("a device's new key", &key, &text).await {
+                continue;
+            }
+            if let Err(why) = self.keys.device_notice_settled(&key) {
+                eprintln!("pill-hub: a notice of a device's new key was told and is still marked owed: {why}");
+            }
         }
     }
 
@@ -921,6 +943,70 @@ mod tests {
             assert!(notice.for_member, "{notice:?}");
             assert!(pill_proto::notice_members_alone(&notice.from, notice.key.as_deref()), "{notice:?}");
         }
+    }
+
+    /// A hub stopped, or a record that took no write, between a key replaced
+    /// and its notice: told once all the same, later.
+    #[tokio::test]
+    async fn a_replaced_key_nobody_was_told_of_is_told_once_later() {
+        let w = World::new("key-owed").await;
+        let keys = &w.auth.keys;
+        let device = Some(w.device.as_str());
+        let told = || async { w.auth.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap().into_iter().filter(|notice| notice.text.contains("has a new key")).count() };
+        let (own, theirs) = (BrowserKey::new(), BrowserKey::new());
+        w.auth.keep_key(device, &own.add()).await;
+        assert!(keys.device_notices_owed().unwrap().is_empty(), "a first key is no news");
+
+        // Frozen: the key is kept, its notice owed in the same write.
+        w.auth.record.freeze(true).await;
+        assert!(w.auth.keep_key(device, &theirs.add()).await.key.is_some());
+        let owed = keys.device_notices_owed().unwrap();
+        assert_eq!((owed.len(), told().await), (1, 0), "{owed:?}");
+        assert!(owed[0].0.starts_with(&format!("{}{}:", pill_proto::DEVICE_KEY_NOTICE, w.device)), "{owed:?}");
+        // The same key said again owes nothing more, and neither signing the
+        // device out nor the feature turned off since lets go of it.
+        w.auth.keep_key(device, &theirs.add()).await;
+        keys.remove_device_auth(&w.device).unwrap();
+        assert_eq!(keys.device_notices_owed().unwrap(), owed);
+        w.auth.record.freeze(false).await;
+        // Nor does a command under the plain id of the notice, sent first.
+        let taken = Command::NoticePost(serde_json::from_value(serde_json::json!({ "text": "Another" })).unwrap());
+        w.auth.record.hub(format!("notice:{}", owed[0].0), taken).await.unwrap();
+        turned_off(&w).notices_told().await;
+        assert!(told().await == 1 && keys.device_notices_owed().unwrap().is_empty());
+
+        // Told, and the hub gone before it let go of it: still one.
+        keys.owe_device_notice(&owed[0].0, &owed[0].1);
+        w.auth.notices_told().await;
+        assert!(told().await == 1 && keys.device_notices_owed().unwrap().is_empty());
+        // One the record never takes is let go of, and holds up no other.
+        keys.owe_device_notice("device-key:a", "");
+        keys.owe_device_notice("device-key:b", "Another browser has a new key");
+        w.auth.notices_told().await;
+        assert!(told().await == 2 && keys.device_notices_owed().unwrap().is_empty());
+    }
+
+    /// Owed by a hub that stopped: told as the next one starts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_that_starts_tells_of_a_key_replaced_before_it_stopped() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-key-owed-start-{}", random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        Keys::open_given(&config.keys_path(), &config.local_key_path(), config.master_key.clone()).unwrap().owe_device_notice("device-key:owed", "A browser has a new key");
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        for _ in 0..400 {
+            if hub.keys.device_notices_owed().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(hub.keys.device_notices_owed().unwrap().is_empty(), "the hub's start told nothing of what was owed");
+        let notices = hub.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap();
+        assert_eq!(notices.iter().filter(|notice| notice.for_member && notice.key.as_deref() == Some("device-key:owed")).count(), 1, "{notices:?}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The name is the device's to choose: whatever it is, the notice opens

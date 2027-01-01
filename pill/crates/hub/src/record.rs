@@ -31,6 +31,11 @@ use crate::clock::Clock;
 use crate::runner::Msg;
 use crate::transcripts::SaidReader;
 
+/// How often the record is told what the hub owes it a word of before that is
+/// left to the next minute's tick, and how long between.
+pub(crate) const NOTE_TRIES: u32 = 3;
+pub(crate) const NOTE_AGAIN: Duration = Duration::from_millis(100);
+
 /// The most commands applied under one commit.
 const TOGETHER: usize = 256;
 
@@ -1665,6 +1670,40 @@ impl Record {
     /// Applies one of the commands only the hub may send.
     pub async fn hub(&self, id: impl Into<String>, command: Command) -> Result<Applied, Rejected> {
         self.apply(Envelope::new(id, Actor::Hub, command)).await
+    }
+
+    /// Tells a notice the hub owes (`keys.db` keeps it until then), `what` it
+    /// is of in the log: whether nothing more of it is owed, as the record
+    /// has it, or refuses what it says and always will. Tried [`NOTE_TRIES`]
+    /// times now; what keeps it tries again later. Told twice, the record
+    /// keeps one.
+    ///
+    /// Each time under a command id of its own: one that could be told
+    /// beforehand could be taken beforehand, by a device that means to make
+    /// the change unseen. The record tells a repeat by the notice's `key`.
+    pub(crate) async fn owed_notice_told(&self, what: &str, key: &str, text: &str) -> bool {
+        for tried in 1..=NOTE_TRIES {
+            let notice = Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: text.to_owned(), key: Some(key.to_owned()), project: None, thread: None, supersedes: Vec::new() });
+            let id = match crate::keys::random_hex(8) {
+                Ok(random) => format!("notice:{key}:{random}"),
+                Err(why) => {
+                    eprintln!("pill-hub: a notice of {what} could not be written: {why}");
+                    return false;
+                }
+            };
+            match Box::pin(self.hub(id, notice)).await {
+                Ok(_) => return true,
+                Err(err @ (Rejected::Invalid { .. } | Rejected::NotFound { .. })) => {
+                    eprintln!("pill-hub: a notice of {what} is refused for good, and is let go ({key}): {err}");
+                    return true;
+                }
+                Err(err) => eprintln!("pill-hub: a notice of {what} could not be written (try {tried} of {NOTE_TRIES}): {err}"),
+            }
+            if tried < NOTE_TRIES {
+                tokio::time::sleep(NOTE_AGAIN).await;
+            }
+        }
+        false
     }
 
     /// [`Record::hub`] for a command a person waits on (the start of a turn
