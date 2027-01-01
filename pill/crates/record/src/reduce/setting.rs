@@ -4455,13 +4455,14 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         }
         Command::PluginRemove(a) => super::channel::plugin_id_plain(&a.plugin),
         // The name first: it is the thread's own words, and says nothing of
-        // the provider, nor of another that has it past its reach. Then a size its provider does not have, or a number
-        // past its own: only of a provider the thread reaches, never told of
-        // another.
+        // the provider, nor of another that has it past its reach. Then a size
+        // or template its provider does not have, or a number past its own:
+        // only of a provider the thread reaches, never told of another.
         Command::SandboxProviderUpdate(a) => {
             super::places::provider_rename_checked(ctx, mine, a)?;
             super::places::routing_asked(a)?;
-            super::places::linux_sizing_checked(ctx, mine, a)
+            super::places::linux_sizing_checked(ctx, mine, a)?;
+            super::places::default_image_checked(ctx, mine, a)
         }
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
         Command::MemberSetUiPrefs(a) => ui_prefs_checked(ctx, row, a),
@@ -5300,10 +5301,15 @@ fn sees_every_use(ctx: &Ctx, row: &Thread) -> R<bool> {
 /// turn they started, or on the owner's assistant thread's answer) came out,
 /// as the thread is told it: a refusal that lists what uses a row
 /// ([`lists_its_uses`]) in its own words only to a thread that sees all of
-/// it, else as [`USES_UNTOLD`].
+/// it, else as [`USES_UNTOLD`]; one of a sandbox provider's change only of a
+/// provider it reaches ([`super::places::update_refusal_told`]).
 fn told_to_thread(ctx: &Ctx, row: &Thread, command: &Command, out: R<Output>) -> R<Output> {
     match out {
         Err(Stop::No(Rejected::Conflict { .. })) if lists_its_uses(command) && !sees_every_use(ctx, row)? => conflict(USES_UNTOLD),
+        Err(Stop::No(why @ (Rejected::Invalid { .. } | Rejected::Conflict { .. }))) => match command {
+            Command::SandboxProviderUpdate(a) => no(super::places::update_refusal_told(ctx, &super::reach::reaching(ctx, row)?, a, why)?),
+            _ => no(why),
+        },
         out => out,
     }
 }

@@ -717,13 +717,28 @@ fn a_create_starts_from_the_template_it_names() {
     mock.clear();
     // One its plan does not offer: `unsupported` and named, never the
     // account out of credit, and only where a template was asked.
-    for refusal in ["template_not_allowed", "template_limit", "template_job_only", "spec_not_allowed"] {
-        mock.always(Reply::error(403, refusal, "not on the free plan"));
+    for (refusal, said) in [
+        ("template_not_allowed", "not on the free plan"),
+        ("template_limit", "not on the free plan"),
+        ("template_job_only", "not on the free plan"),
+        ("spec_not_allowed", "this template needs a larger plan"),
+    ] {
+        mock.always(Reply::error(403, refusal, said));
         for (args, unsupported) in [(&["--image", "universal"][..], true), (&["--image", "default"], false), (&["--image", "default", "--gpu", "L4"], false)] {
             let out = create(&plugin, args);
             assert_eq!(out.error_code() == Some("unsupported"), unsupported, "{refusal} {args:?}: {}", out.stdout);
             assert_eq!(out.json["error"]["message"].as_str().unwrap().contains("`universal`"), unsupported, "{refusal}: {}", out.stdout);
         }
+    }
+    // A size past its plan, beside a template: still another provider's to
+    // try, in instabox.sh's own words, never said to be the template's doing.
+    mock.always(Reply::error(403, "spec_not_allowed", "8 vCPUs and 16 GiB are past the free plan's 2 vCPUs and 4 GiB"));
+    for (args, unsupported) in [(&["--image", "universal"][..], true), (&["--image", "default"], false)] {
+        let out = create(&plugin, args);
+        assert_eq!(out.error_code() == Some("unsupported"), unsupported, "{args:?}: {}", out.stdout);
+        let message = out.json["error"]["message"].as_str().unwrap();
+        assert!(message.contains("8 vCPUs and 16 GiB are past the free plan's"), "{args:?}: {message}");
+        assert!(!message.contains("`universal`") && !message.contains("--image"), "{args:?}: {message}");
     }
     mock.clear();
     // A version asked is held to the one it was given; none asked, none said.

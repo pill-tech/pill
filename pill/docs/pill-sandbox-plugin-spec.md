@@ -622,8 +622,9 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   templates its Linux sandboxes start from by name, in the order pill
   shows them: `["t3os", "agent-browser"]`. Each is 1 to 64 letters,
   digits, `-`, `_` or `.`, starting with a letter or digit, at most 32,
-  each once (case aside), and never `macos`, `windows`, `gpu` or `gpu-*`:
-  a hub drops any other. `create --image <template>` starts a sandbox from
+  each once (case aside), and never `macos`, `windows`, `gpu` or `gpu-*`,
+  nor a size's name (`small`, `medium`, `default`, `large`, `xlarge`,
+  `max`, or one of its own `sizes`): a hub drops any other. `create --image <template>` starts a sandbox from
   one, or from a version of it (`t3os@v1`). A plugin that lists templates
   refuses a base it does not have (`unsupported`, or `invalid_input` for
   what is no base's name, naming the base or `--image` in its message)

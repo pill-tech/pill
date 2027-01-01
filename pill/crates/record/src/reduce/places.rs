@@ -1585,6 +1585,9 @@ pub(crate) fn sandbox_provider_add(ctx: &mut Ctx, a: &SandboxProviderAdd) -> R<O
     Ok(Output::Done)
 }
 
+/// The refusal of a change to a sandbox provider that is not there.
+const NO_SUCH_PROVIDER: &str = "no such sandbox provider";
+
 /// Changes a provider in place: its name, its kept secret and whether
 /// heavy jobs go to it. Its id stays, so every target that names it still
 /// does.
@@ -1595,7 +1598,7 @@ pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) 
     }
     let mut row = workspace(ctx)?;
     let Some(at) = row.sandbox_providers.iter().position(|p| p.id == a.provider) else {
-        return invalid("no such sandbox provider");
+        return invalid(NO_SUCH_PROVIDER);
     };
     let mut changed = Vec::new();
     if let Some(name) = a.name.as_deref().map(str::trim) {
@@ -1824,6 +1827,33 @@ pub(crate) fn linux_sizing_checked(ctx: &Ctx, mine: &Reaching, a: &SandboxProvid
         Some(p) => linux_sizing(&p, a).map(|_| ()),
         None => Ok(()),
     }
+}
+
+/// The default template a thread proposes for a provider, checked as the
+/// member's yes would check it, before he is asked
+/// (`setting::proposal_checked`). What no provider could be given is refused
+/// first, naming none. What this one does not offer is refused, saying what
+/// it does, only where the thread's work reaches it (`mine`): one it does
+/// not, or one not there, is asked about alike, so no refusal tells it the
+/// provider's name, templates or sizes.
+pub(crate) fn default_image_checked(ctx: &Ctx, mine: &Reaching, a: &SandboxProviderUpdate) -> R<()> {
+    let Some(asked) = a.default_image.as_deref() else { return Ok(()) };
+    named_image(asked, "default_image")?;
+    if let Some(mut p) = reached_provider(ctx, mine, &a.provider)? {
+        provider_default_image(&mut p, a)?;
+    }
+    Ok(())
+}
+
+/// A refusal (`why`) of a sandbox provider's change applied at once for a
+/// thread, as that thread is told it: in its own words only of a provider
+/// its work reaches (`mine`). Of any other it is the one for a provider not
+/// there, so it never tells the provider's name, templates or sizes.
+pub(crate) fn update_refusal_told(ctx: &Ctx, mine: &Reaching, a: &SandboxProviderUpdate, why: Rejected) -> R<Rejected> {
+    Ok(match reached_provider(ctx, mine, &a.provider)? {
+        Some(_) => why,
+        None => Rejected::Invalid { reason: NO_SUCH_PROVIDER.into() },
+    })
 }
 
 /// Whether a thread's proposal sets a provider's Linux ceilings alone, each

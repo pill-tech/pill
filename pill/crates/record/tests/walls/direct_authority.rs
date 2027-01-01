@@ -2208,6 +2208,54 @@ fn a_sandbox_provider_another_project_holds_is_never_described_to_a_thread_outsi
     assert_eq!(said_before(&w, &ask), format!("name {}, plugin boat.dev, key boat-api-key", boat.name));
 }
 
+/// A default template a thread proposes is checked before the member is
+/// asked: one the provider does not offer is refused to a thread it reaches,
+/// saying what it offers, and no ask is raised. To a thread it does not
+/// reach it is asked about as one not there is; on the member's direct word
+/// it is refused as one not there. Neither says its name or templates. What
+/// no provider takes is refused the same of each.
+#[test]
+fn a_default_template_is_checked_before_the_ask_and_says_nothing_past_its_reach() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let office = w.project("The office move");
+    let insta = lab(&mut w, "instabox.sh", "Walled lab");
+    reaches_only(&mut w, &insta, only(&office));
+    let (inside, outside) = (w.thread(Some(&office), "Moving"), w.thread(Some(&launch), "Print quotes"));
+    let missing = SandboxProviderId::parse(NO_PROVIDER).unwrap();
+    let image = |provider: &SandboxProviderId, image: &str| provider_update(provider, serde_json::json!({ "default_image": image }));
+    let asks = |w: &World| w.store.all::<Ask>().unwrap().len();
+
+    let before = asks(&w);
+    let refused = w.refused(World::agent(&inside), image(&insta, "nope")).to_string();
+    assert!(refused.contains("Walled lab has no template `nope` (`default_image`): one of t3os"), "{refused}");
+    for bad in ["xlarge", "macos", "-rf"] {
+        let refused = w.refused(World::agent(&inside), image(&insta, bad)).to_string();
+        assert!(refused.contains("(`default_image`)") && !refused.contains("Walled lab"), "{bad}: {refused}");
+        for provider in [&insta, &missing] {
+            assert_eq!(w.refused(World::agent(&outside), image(provider, bad)).to_string(), refused, "{bad}: told apart");
+        }
+    }
+    assert_eq!(asks(&w), before, "a template refused was asked about");
+
+    // One it offers, or its own default again, is asked about.
+    for good in ["t3os@v1", ""] {
+        assert!(asked(&w.ok(World::agent(&inside), image(&insta, good))), "{good:?}");
+    }
+    // Past its reach: asked about as one not there, whatever it offers.
+    for name in ["nope", "t3os"] {
+        let (it, none) = (ask_read(&mut w, &outside, image(&insta, name)), ask_read(&mut w, &outside, image(&missing, name)));
+        assert_eq!(it, none, "{name}: told apart from one not there");
+    }
+    // Nor does his direct word, which applies it at once, have it told.
+    let talk = w.discussion(&launch, "Templates");
+    his_turn(&mut w, &talk, "Set the default template");
+    let (it, none) = (w.refused(World::agent(&talk), image(&insta, "nope")).to_string(), w.refused(World::agent(&talk), image(&missing, "nope")).to_string());
+    assert_eq!(it, none, "told apart from one not there");
+    assert!(!it.contains("Walled lab") && !it.contains("t3os") && !it.contains("nope"), "{it}");
+    assert_eq!(sandbox_providers(&w).into_iter().find(|p| p.id == insta).unwrap().default_image, None);
+}
+
 /// A custom sandbox plugin's place on the hub's machine is the member's to
 /// read: a thread's ask of its provider names the plugin by its program's
 /// file name alone, never the folders it sits in; an integrated provider

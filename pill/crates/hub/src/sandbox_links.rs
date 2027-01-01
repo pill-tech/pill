@@ -1428,6 +1428,11 @@ pub const WAKES_LATER: &str = "It stays asleep and wakes with a later turn.";
 /// passing, so its turn waits and wakes it later ([`SandboxLinks::resume`]).
 pub(crate) const STOPPED_WHILE_REACHED: &str = "stopped while being reached";
 
+/// What a start says of a sandbox its provider made from another base than
+/// the one the thread named, lowercase: refused for good
+/// (`runner::recovery`), as the same is made, and destroyed, next time.
+pub(crate) const WRONG_BASE: &str = "base: it started from";
+
 /// Words of a transfer's wake refused for good, lowercase, read before any
 /// that pass ([`transfer_wake_passes`]): a key, a permission, what was
 /// asked, a sandbox not found. "forbidden: account paused for billing"
@@ -5818,7 +5823,7 @@ impl SandboxLinks {
         if let Some(wanted) = asked.image.as_deref() {
             match started.as_deref() {
                 Some(said) if !pill_proto::places::started_from(wanted, said) => {
-                    let why = format!("{} has no `{}` base: it started from `{}` instead", provider.name, wanted.escape_debug(), said.escape_debug());
+                    let why = format!("{} has no `{}` {WRONG_BASE} `{}` instead", provider.name, wanted.escape_debug(), said.escape_debug());
                     if opts.image.is_some() {
                         self.expire(&b, Some(provider)).await;
                         return Err(Unmade { why, failover: true, base: BaseFault::None });

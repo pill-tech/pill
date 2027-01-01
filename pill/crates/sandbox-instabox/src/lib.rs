@@ -1053,7 +1053,9 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     // A template the account does not have (`400 bad_request`, naming those
     // it does), or that its plan does not offer (`403`), is `unsupported`,
     // naming it: another provider may have that base, and this one is not
-    // failing, nor out of credit for any other.
+    // failing, nor out of credit for any other. So is a size past the plan's
+    // (`spec_not_allowed`), in instabox.sh's own words: it is the vCPUs or RAM
+    // it refused, not the template, unless it names the template.
     let refused = |err: ApiError| {
         let (status, code) = (err.status(), err.code().to_owned());
         let mut fail = fail(err);
@@ -1063,9 +1065,17 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
             fail.code = codes::CAPACITY_EXHAUSTED.into();
         }
         let Some(template) = template.as_deref() else { return fail };
-        let unknown = status == Some(400) && code == "bad_request" && fail.message.to_ascii_lowercase().contains("template");
-        if unknown || matches!(code.as_str(), "template_not_allowed" | "template_limit" | "template_job_only" | "spec_not_allowed") {
+        let says_template = fail.message.to_ascii_lowercase().contains("template");
+        let of_template = match code.as_str() {
+            "template_not_allowed" | "template_limit" | "template_job_only" => true,
+            "bad_request" => status == Some(400) && says_template,
+            "spec_not_allowed" => says_template,
+            _ => false,
+        };
+        if of_template || code == "spec_not_allowed" {
             fail.code = codes::UNSUPPORTED.into();
+        }
+        if of_template {
             fail.message = format!("no `{template}` sandbox for this account (`--image`): {}", fail.message);
         }
         fail

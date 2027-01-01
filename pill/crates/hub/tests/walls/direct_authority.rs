@@ -968,8 +968,8 @@ async fn a_job_ceilings_yes_racing_another_change_is_weighed_again() {
     }
 }
 
-/// Linux ceilings a sandbox provider past the thread's reach does not have
-/// are asked about as those of one not there are, never refused to the
+/// Linux ceilings, or a default template, a sandbox provider past the
+/// thread's reach does not have are asked about as those of one not there are, never refused to the
 /// thread. The member's yes then fails: he is told why, by the provider's
 /// name; the thread is told only that it was refused, the yes is spent, and
 /// nothing moved.
@@ -980,20 +980,31 @@ async fn a_refused_yes_to_an_unreached_providers_ceilings_tells_the_thread_nothi
     hub.keys.put_secret("boat-key", "boat-key-0123456789", 1).unwrap();
     member.done("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "boat.dev", "name": "Walled", "credential": "boat-key" }));
     let providers = |member: &mut Client| member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"]["sandbox_providers"].clone();
-    let walled = providers(&mut member)[0]["id"].as_str().expect("the provider").to_owned();
+    // Another that lists templates.
+    hub.keys.put_secret("insta-key", "ibk_0123456789abcdef0123456789", 1).unwrap();
+    member.done("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "instabox.sh", "name": "Walled too", "credential": "insta-key" }));
+    let added = providers(&mut member);
+    let id_of = |name: &str| added.as_array().unwrap().iter().find(|p| p["name"] == name).and_then(|p| p["id"].as_str()).unwrap_or_else(|| panic!("no {name}: {added}")).to_owned();
+    let (walled, templated) = (id_of("Walled"), id_of("Walled too"));
     let office = member.created("project.create", json!({ "name": "The office move" }));
-    member.done(
-        "reach.set",
-        json!({ "target": { "kind": "sandbox_provider", "provider": walled }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }),
-    );
+    for provider in [&walled, &templated] {
+        member.done(
+            "reach.set",
+            json!({ "target": { "kind": "sandbox_provider", "provider": provider }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }),
+        );
+    }
     let was = providers(&mut member);
     let thread = member.created("thread.create", json!({ "title": "Set up the sandboxes", "harness": "a-harness" }));
     let mut worker = connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0);
 
-    for (args, why) in [(json!({ "max_size": "huge" }), "Walled has no size huge"), (json!({ "max_vcpu": 999 }), "its Max job size is set by name")] {
+    for (held, args, why) in [
+        (&walled, json!({ "max_size": "huge" }), "Walled has no size huge"),
+        (&walled, json!({ "max_vcpu": 999 }), "its Max job size is set by name"),
+        (&templated, json!({ "default_image": "nope" }), "Walled too has no template nope"),
+    ] {
         // Asked in the same words as one not there.
         let mut asks = Vec::new();
-        for provider in [walled.as_str(), "sbx_01JD0000000000000000000000"] {
+        for provider in [held.as_str(), "sbx_01JD0000000000000000000000"] {
             let mut args = args.clone();
             args["provider"] = json!(provider);
             let sent = worker.cmd("sandbox_provider.update", args).unwrap_or_else(|refused| panic!("{provider}: refused to the thread: {refused}"));
@@ -1005,7 +1016,7 @@ async fn a_refused_yes_to_an_unreached_providers_ceilings_tells_the_thread_nothi
         assert_eq!((&asks[0].2, &asks[0].3), (&asks[1].2, &asks[1].3), "{args}: told apart");
 
         // His yes: refused to him with why.
-        let refused = member.cmd("ask.answer", json!({ "ask": asks[0].0, "part": asks[0].1, "value": { "kind": "yes" } })).expect_err("a ceiling it does not have was set").to_string();
+        let refused = member.cmd("ask.answer", json!({ "ask": asks[0].0, "part": asks[0].1, "value": { "kind": "yes" } })).expect_err("what it does not have was set").to_string();
         assert!(refused.contains("Walled") && refused.contains(why), "{args}: the member is told why: {refused}");
 
         // The thread: only that it was refused.
@@ -1020,11 +1031,11 @@ async fn a_refused_yes_to_an_unreached_providers_ceilings_tells_the_thread_nothi
             .unwrap();
         let to_thread = format!("{queued}\n{}\n{}", serde_json::to_string(&ask.parts[0].answer).unwrap(), serde_json::to_string(&ask.updates).unwrap());
         assert!(to_thread.contains("could not be done: it was refused"), "{args}: the thread was not told it was refused: {to_thread}");
-        for kept in ["Walled", "no size", "one of", "xlarge", "4c/8G"] {
+        for kept in ["Walled", "no size", "no template", "one of", "xlarge", "t3os", "4c/8G"] {
             assert!(!to_thread.contains(kept), "{args}: the thread was told `{kept}`: {to_thread}");
         }
         assert!(ask.parts[0].answer.as_ref().is_some_and(|a| a.used.is_some()), "{args}: the yes was not spent: {:?}", ask.parts[0].answer);
-        assert_eq!(providers(&mut member), was, "{args}: its ceilings moved on a refused yes");
+        assert_eq!(providers(&mut member), was, "{args}: it changed on a refused yes");
     }
 }
 

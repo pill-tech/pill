@@ -1230,19 +1230,36 @@ pub const SIZE_REFUSED: &str = "size_refused";
 
 /// A plugin's refusal of the base it was asked for (`--image`) as one the
 /// next provider may have ([`SIZE_REFUSED`]): `unsupported`, or an
-/// `invalid_input` whose words name the base or `--image`. An
+/// `invalid_input` whose words name the base ([`names_base`]) or `--image`. An
 /// `invalid_input` that names neither (a time to live, a project) is some
 /// other fault of what was asked, and stays as it is. `image` is the base
 /// asked for, none or `default` where none was.
 fn base_refused(e: PluginError, image: Option<&str>) -> PluginError {
     let Some(image) = image.filter(|i| *i != pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT) else { return e };
     let said = e.message.to_ascii_lowercase();
-    let names_it = || said.contains("--image") || said.contains(&image.to_ascii_lowercase());
+    let names_it = || said.contains("--image") || names_base(&said, &image.to_ascii_lowercase());
     match e.code.as_deref().map(|c| c.trim().to_ascii_lowercase()).as_deref() {
         Some("unsupported") => PluginError { code: Some(SIZE_REFUSED.into()), ..e },
         Some("invalid_input") if names_it() => PluginError { code: Some(SIZE_REFUSED.into()), ..e },
         _ => e,
     }
+}
+
+/// Whether `said` names the base `image` (both lowercase) as a word of its
+/// own, in quotes or not, a version (`@v1`) or a full stop after it aside: a
+/// short one (`t3`) is not named by a longer name that holds it (`t3os`,
+/// `my-t3`, `t3.medium`).
+fn names_base(said: &str, image: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    // What stands next to it, read outward: a dot joins only what goes on past it.
+    let joined = |next: Option<char>, past: Option<char>| match next {
+        Some('.') => past.is_some_and(part),
+        next => next.is_some_and(part),
+    };
+    said.match_indices(image).any(|(at, _)| {
+        let (mut before, mut after) = (said[..at].chars().rev(), said[at + image.len()..].chars());
+        !joined(before.next(), before.next()) && !joined(after.next(), after.next())
+    })
 }
 
 /// The base a `create`'s answer says its sandbox started from (`image`,
@@ -11640,6 +11657,25 @@ echo "{\"url\":\"https://$3-$5.example\",\"port\":$5,\"public\":false}"
         ] {
             let e = coded(code, message);
             assert_eq!(base_refused(e.clone(), image), e, "{code}: {message}");
+        }
+        // A short base is named as a word of its own, never within another.
+        for (message, names_it) in [
+            ("create: no `t3` here", true),
+            ("create: T3 is gone", true),
+            ("create: no such base: t3.", true),
+            ("create: no t3@v1", true),
+            ("t3", true),
+            ("create: t3os has no such project", false),
+            ("create: no such machine at3x", false),
+            ("create: no region t3-west", false),
+            ("create: project my-t3 is not there", false),
+            ("create: type t3.medium takes no `--ttl`", false),
+            ("create: no host lab.t3", false),
+            // Its own word later on is found past another's.
+            ("create: t3os is here, t3 is not", true),
+        ] {
+            let e = base_refused(coded("invalid_input", message), Some("t3"));
+            assert_eq!(e.code.as_deref(), Some(if names_it { SIZE_REFUSED } else { "invalid_input" }), "{message}");
         }
         let leaked = PluginError { leaked: true, ..coded("unsupported", "create: its secret") };
         assert!(!base_refused(leaked, Some("t3os")).failover_eligible());

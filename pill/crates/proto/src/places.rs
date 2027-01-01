@@ -1144,7 +1144,9 @@ impl SandboxResources {
     /// to it: names on one line, never read as an option, at most 64 of
     /// each; no size with no CPU or RAM; no default or most of 0; at most
     /// [`TEMPLATES_MOST`] templates, each once, none a reserved name
-    /// ([`check_sandbox_image`]).
+    /// ([`check_sandbox_image`]) nor a size's, every provider's or its own
+    /// ([`SandboxProvider::names_size`]): one offered in Settings could never
+    /// be kept as the default template.
     pub fn sanitized(mut self) -> SandboxResources {
         self.sizes.retain(|s| sane_name(&s.name) && s.vcpu > 0 && !s.ram_gb.is_zero());
         self.sizes.truncate(64);
@@ -1154,7 +1156,8 @@ impl SandboxResources {
         for said in &self.templates {
             let name = said.trim();
             let named = name.len() <= 64 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            if named && image_reserved(name).is_none() && !templates.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+            let size = SIZE_NAMES.iter().any(|s| s.eq_ignore_ascii_case(name)) || self.sizes.iter().any(|s| s.name.eq_ignore_ascii_case(name));
+            if named && !size && image_reserved(name).is_none() && !templates.iter().any(|t| t.eq_ignore_ascii_case(name)) {
                 templates.push(name.to_owned());
             }
         }
@@ -3934,6 +3937,18 @@ mod tests {
         let res = SandboxResources { templates: said, ..Default::default() }.sanitized();
         assert_eq!(res.templates, ["t3os", "minimal", "v1.2_x"]);
         assert!(!res.is_empty() && res.sizes_linux(), "templates are Linux sandboxes'");
+        // Never a size's name, every provider's or its own: refused as a
+        // default template, so not offered as one.
+        let sized = SandboxResources {
+            sizes: vec![SandboxSizeSpec::new("Huge", 16, 32)],
+            templates: ["small", "Medium", "LARGE", "xlarge", "default", "max", "huge", "t3os", "large-disk"].map(str::to_owned).to_vec(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(sized.templates, ["t3os", "large-disk"]);
+        let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/lab".into(), ..provider("Lab", true) };
+        lab.resources = sized;
+        assert!(lab.resources.templates.iter().all(|t| !lab.names_size(t) && check_kept_image(t).is_ok()), "each one offered can be kept");
         let many = SandboxResources { templates: (0..40).map(|n| format!("t{n}")).collect(), ..Default::default() }.sanitized();
         assert_eq!((many.templates.len(), many.templates[0].as_str()), (TEMPLATES_MOST, "t0"));
         assert!(!serde_json::to_string(&SandboxResources::default()).unwrap().contains("templates"));

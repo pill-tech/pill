@@ -555,6 +555,9 @@ const SANDBOX_START_PERMANENT: &[&str] = &[
     "runs no thread in its sandboxes",
     "none of its sandbox providers",
     "was archived",
+    // Its provider has not the base the thread named, and started another:
+    // the same next time, each try a sandbox made and destroyed.
+    crate::sandbox_links::WRONG_BASE,
     "no longer a thread's",
     "being removed",
     "being destroyed",
@@ -3858,6 +3861,8 @@ mod tests {
             "resume: home-sandboxd is paused by operator",
             "Home Sandbox is paused and cannot wake this thread's sandbox now (provider_paused: resume: home-sandboxd is paused by operator). It stays asleep and wakes with a later turn.",
             "no sandbox provider could make this thread's sandbox: Home Sandbox: provider_paused: create: paused by its owner; boat.dev: invalid_input: create: no such size",
+            // One that has not the base, beside one that only failed for now.
+            "no sandbox provider could make this thread's sandbox: Lab: Lab has no `t3os` base: it started from `ubuntu` instead; Mock Cloud: create: HTTP 503",
         ];
         for why in transient {
             assert!(is_transient_sandbox_start_error(why), "for now: {why}");
@@ -3891,6 +3896,8 @@ mod tests {
             "Boat runs no thread in its sandboxes",
             "this hub runs no thread in a Boat sandbox",
             "none of its sandbox providers runs threads",
+            "Lab has no `t3os` base: it started from `ubuntu` instead",
+            "no sandbox provider could make this thread's sandbox: Lab: Lab has no `t3os` base: it started from `ubuntu` instead; Mock Cloud: size_refused: create: no `t3os` here",
             "the thread was archived while its sandbox was made",
             "Boat is being removed",
             "the sandbox is being destroyed",
