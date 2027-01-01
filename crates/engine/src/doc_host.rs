@@ -7107,8 +7107,21 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
+        let whole = request.combined_prompt().into_owned();
+        let run = self
+            .dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id.clone()))
             .await?;
+        // No run took it: a Stop cancelled it, marked while its command was
+        // pending and held only after that Stop had cleared the held ones
+        // ([`Self::cancel_held_sends`]). Out of the queue, and the dispatch
+        // drops it before it is written: still the user's message, it stays in
+        // the transcript, unrun. (Written already, this changes nothing. Never
+        // an error, which would put the row back with its mark spent, to run.)
+        if run.is_empty()
+            && let Err(err) = handle.write_user_message(&message_id, &whole, item.issued_at.min(now_ms()))
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "cancelled queued message write failed");
+        }
         Ok(())
     }
 
@@ -12844,8 +12857,6 @@ mod sent_message_tests {
             let on = rig.core.sessions.cancelled_with_command(CHAT, "c-2");
             assert!(on.as_ref().is_some_and(|id| id != "m-1"), "{when}: kept for the person's own: {on:?}");
             rig.until(when, || rig.was_told("AGENTS") == 1 && rig.shown("AGENTS") == ["m-1"]).await;
-            // (Or theirs is held for that turn's end, and dropped unshown.)
-            rig.until(when, || !rig.core.sessions.turn_in_flight(CHAT)).await;
 
             drop(no_commands);
             rig.host().drain_commands(&rig.handle).await;
@@ -13864,6 +13875,71 @@ mod sent_message_tests {
         assert_eq!(rig.was_told("second"), 0, "stopped before it began");
         rig.runs_again("m-2", "again").await;
         rig.close().await;
+    }
+
+    /// A send a Stop marks while it is pending, and that is held for the turn's
+    /// end only after the Stop cleared the held ones, is shown once and never
+    /// runs, however its row then leaves the queue: a run or a steer, a
+    /// person's or an agent's, with files or without.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_send_held_after_the_stop_that_cancelled_it_is_shown_once_unrun() {
+        for way in ["the drain", "sent now", "steered now"] {
+            for (kind, by_agent, file) in
+                [("run", false, false), ("run", true, false), ("steer", false, false), ("steer", true, false), ("steer", false, true)]
+            {
+                let what = format!("{way}, {kind}, an agent's: {by_agent}, with a file: {file}");
+                let rig = Rig::new();
+                // (A run is held for a turn that began only after it was sent.)
+                let sent = now_ms();
+                rig.send(&SessionCommandEntry { issued_at: sent - 3000, ..Rig::run("c-1", "m-1", "hold: first") });
+                rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+                assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied, "{what}");
+
+                let held_back = rig.handle.command_drain_lock.lock().await;
+                let mut second = match kind {
+                    "run" => Rig::run("c-2", "m-2", "second"),
+                    _ => Rig::steer("c-2", "m-2", "second"),
+                };
+                (second.by_agent, second.issued_at) = (by_agent, sent - 2000);
+                if file && let SessionCommandPayload::Steer { attachments, .. } = &mut second.payload {
+                    attachments.push("/tmp/a.png".into());
+                }
+                rig.send(&second);
+                // The Stop, which finds it pending, and none held yet.
+                assert!(rig.host().cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap(), "{what}");
+                {
+                    let _no_drain = rig.handle.drain_lock.lock().await;
+                    rig.host().cancel_held_sends(&rig.handle);
+                }
+                drop(held_back);
+                rig.host().drain_commands(&rig.handle).await;
+                assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(HELD_FOR_TURN), "{what}");
+                assert!(rig.queued("m-2") && rig.marked("c-2") && rig.users() == ["m-1"], "{what}: the premise");
+
+                if way != "the drain" {
+                    rig.pause().await;
+                }
+                assert!(rig.core.sessions.interrupt(CHAT).await.unwrap(), "{what}");
+                rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
+                match way {
+                    "sent now" => assert!(rig.host().send_queued_now(CHAT, "m-2").await.unwrap(), "{what}"),
+                    "steered now" => assert!(rig.host().steer_queued_now(CHAT, "m-2").await.unwrap(), "{what}"),
+                    _ => {}
+                }
+                rig.until(&what, || !rig.queued("m-2") && !rig.marked("c-2")).await;
+                // No delivery is under way once this is had.
+                drop(rig.handle.drain_lock.lock().await);
+                assert_eq!(rig.users(), ["m-1", "m-2"], "{what}: shown once");
+                let shown = rig.handle.doc.read_entry("m-2").unwrap().unwrap();
+                let said = if file { queued_message_prompt("second", &["/tmp/a.png".to_owned()]) } else { "second".to_owned() };
+                assert_eq!(rig.shown(&said), ["m-2"], "{what}: as it would have been sent");
+                assert_eq!(shown.by_agent, by_agent, "{what}");
+                assert_eq!(shown.created_at, second.issued_at, "{what}: when it was sent");
+                rig.never_told("second", &what).await;
+                assert_eq!(rig.users(), ["m-1", "m-2", "m-last"], "{what}");
+                rig.close().await;
+            }
+        }
     }
 
     /// A held row taken out unsent, however it is, takes the Stop's mark on it
