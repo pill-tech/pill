@@ -4630,3 +4630,93 @@ fn an_item_in_conflict_counts_as_waiting_on_a_scorecard() {
     let card = scored_now(&mut w, &project, &check_in);
     assert_eq!((card.ready_waiting_after, card.ready_actionable_after), (Some(0), Some(2)), "{card:?}");
 }
+
+/// A scorecard's ready counts beside the digest read at the same time: as
+/// many placeable, and as many waiting on a conflict or a hold, which is
+/// what the digest's friction weighs them against.
+fn scored_as_the_digest(w: &mut World, project: &ProjectId, check_in: &ThreadId) -> ((u32, u32), pill_record::CheckInDigest, String) {
+    let (digest, text) = digest_now(w, project);
+    assert_eq!(digest.ready.len(), digest.ready_count, "the premise: every ready item is named: {text}");
+    let waiting = digest.ready.iter().filter(|r| r.conflict.is_some() || r.held.is_some()).count();
+    let card = scored_now(w, project, check_in);
+    let counts = (card.ready_waiting_after.unwrap(), card.ready_actionable_after.unwrap());
+    assert_eq!((counts.0 as usize, counts.1 as usize), (waiting, digest.ready_actionable_count), "{card:?} beside {text}");
+    (counts, digest, text)
+}
+
+/// An item only an undecided overlap holds back is not placeable on a
+/// scorecard, nor does it wait on a conflict or a hold, as the digest's
+/// friction reads it. Held in the ledger too, it waits; the overlap decided,
+/// it is placeable.
+#[test]
+fn an_undecided_overlap_counts_on_a_scorecard_as_the_digest_counts_it() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 4);
+    let about_one_issue = |title: &str| {
+        let mut file = held_for(&outcome, title, &workhorse);
+        file.things = vec![about("tracker.example/issue/11")];
+        file
+    };
+    let (first, _) = w.file(w.member(), about_one_issue("Overlap first"));
+    let (second, _) = w.file(w.member(), about_one_issue("Overlap second"));
+    w.file(w.member(), held_for(&outcome, "Beside them", &workhorse));
+    w.pass(DISPATCH_COOLDOWN_MS);
+
+    let (counts, digest, text) = scored_as_the_digest(&mut w, &project, &check_in);
+    let row = digest.ready.iter().find(|r| r.item == second).expect("it is ready");
+    assert!(row.overlaps.is_some() && row.conflict.is_none() && row.held.is_none() && !row.noted, "the premise: an undecided overlap alone: {text}");
+    let overlapped = digest.ready.iter().filter(|r| r.overlaps.is_some()).count();
+    assert_eq!(digest.ready_conflicted_count, overlapped, "{text}");
+    assert_eq!(counts, (0, 3 - overlapped as u32), "{text}");
+
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&second, "waits on the deploy window", "once deploy is approved")));
+    let (counts, _, text) = scored_as_the_digest(&mut w, &project, &check_in);
+    assert_eq!(counts, (1, 3 - overlapped as u32), "held too, it waits: {text}");
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { remove_holds: Some(vec![second.clone()]), ..Default::default() }));
+
+    w.ok(
+        w.member(),
+        Command::ItemDecideOverlap(ItemDecideOverlap { item: second.clone(), other: first.clone(), thing: None, decision: OverlapResolution::Parallel, note: None }),
+    );
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (counts, _, text) = scored_as_the_digest(&mut w, &project, &check_in);
+    assert_eq!(counts, (0, 3), "decided, nothing holds them back: {text}");
+}
+
+/// Work a worker handed back for Hive whose paths meet claimed work waits
+/// for a writer alone: a reviewer may start on it, so a scorecard counts it
+/// placeable, as the digest does. Hive's own item on the same path waits.
+#[test]
+fn a_hand_back_only_a_writer_waits_on_counts_as_placeable_on_a_scorecard() {
+    let mut w = World::new();
+    let (project, _hive, outcome, workhorse, check_in) = quiet_launch(&mut w, 4);
+    let hive_role = w.project_role(&project, ProjectRole::Hive);
+    // Only where paths never hold some role back may one start on it.
+    let reviewer = project_role_named(&mut w, &project, "reviewer", Some(2));
+    w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "project.set_check_in_policy", "args": { "project": project, "path_conflict_exempt_roles": [reviewer] } })).unwrap());
+    let touching = |title: &str, role: &RoleId| {
+        let mut file = held_for(&outcome, title, role);
+        file.touches = vec!["svc/alpha/src/lib.rs".into()];
+        file
+    };
+    let (built, _) = w.file(w.member(), touching("Build alpha", &workhorse));
+    let builder = w.thread_in(&project, &workhorse, "Alpha's builder");
+    w.claim(&builder, &built, 6 * HOUR).unwrap();
+    w.ok(World::agent(&builder), hand_on(&built, &hive_role, Some("Step 1 done, needs a review")));
+    let (claimed, _) = w.file(w.member(), touching("Rework alpha", &workhorse));
+    let worker = w.thread_in(&project, &workhorse, "Alpha's worker");
+    w.claim(&worker, &claimed, 6 * HOUR).unwrap();
+    w.pass(DISPATCH_COOLDOWN_MS);
+
+    let (counts, digest, text) = scored_as_the_digest(&mut w, &project, &check_in);
+    let row = digest.ready.iter().find(|r| r.item == built).expect("it is ready");
+    assert!(row.worker_conflict.is_some() && row.conflict.is_none() && row.actionable(), "the premise: a writer alone waits: {text}");
+    assert_eq!(counts, (0, 1), "{text}");
+
+    let (to_write, _) = w.file(w.member(), touching("Polish alpha", &hive_role));
+    w.pass(DISPATCH_COOLDOWN_MS);
+    let (counts, digest, text) = scored_as_the_digest(&mut w, &project, &check_in);
+    let row = digest.ready.iter().find(|r| r.item == to_write).expect("it is ready");
+    assert!(row.conflict.is_some() && row.worker_conflict.is_none(), "the premise: in conflict: {text}");
+    assert_eq!(counts, (1, 1), "{text}");
+}

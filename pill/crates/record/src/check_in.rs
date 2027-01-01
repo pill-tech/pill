@@ -523,8 +523,16 @@ impl ReadyItem {
     }
 
     fn unblocked(&self) -> bool {
-        self.held.is_none() && self.conflict.is_none() && self.overlaps.is_none()
+        unblocked(self.held.is_some(), self.conflict.is_some(), self.overlaps.is_some())
     }
+}
+
+/// Whether nothing holds a ready item back but, maybe, its hold note: no
+/// live ledger hold, no conflict and no undecided overlap. Said once, for
+/// the digest's rows ([`ReadyItem`]) and for what they are read from
+/// ([`Weighed`]).
+fn unblocked(held: bool, conflict: bool, overlaps: bool) -> bool {
+    !held && !conflict && !overlaps
 }
 
 /// Which of the ready items a read of the check-in state pages through
@@ -992,10 +1000,8 @@ fn slots_free(roles: &[RoleRoom]) -> u32 {
 /// blocking one, or any about a gated item: `hub::project_ask_blocked`),
 /// nor one under an outcome that is not open (`hub::outcome_open`), as the
 /// digest's ready items leave it out. Of those, `actionable` counts the
-/// ones that may be placed now: no Hive thread placing it, the hub not
-/// holding it back, no live hold in `ledger`, nothing under way it
-/// conflicts with (`busy`), no undecided overlap with a seen owed item and
-/// no note that says it was placed ([`Notes::noted`]).
+/// ones that may be placed now: no Hive thread placing it, and nothing the
+/// digest weighs holding it back ([`Weighed::placeable`]).
 /// `ledger` and `busy` are the digest's own, read once; each outcome and
 /// placing thread is read once a pass.
 ///
@@ -1036,13 +1042,8 @@ fn role_rooms(ctx: &Ctx, project: &ProjectId, ledger: &CheckInLedger, busy: &hub
             // worker (`hub::Placers::being_placed`): not this check-in's to place.
             let placing_now = placers.being_placed(ctx, &item)?;
             // What the hub holds back as its own (`hub::hub_holds`) is one
-            // `busy` blocks, so its conflict below counts it out too.
-            let actionable = !placing_now
-                && !ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0)
-                && notes.conflicts(ctx, busy, &item)?.0.is_none()
-                && seen_overlap(ctx, &item, behind_seen)?.is_none()
-                && !notes.noted(ctx, &item)?;
-            if actionable {
+            // `busy` blocks, so its conflict counts it out too.
+            if !placing_now && Weighed::of(ctx, &item, ledger, busy, behind_seen, notes)?.placeable() {
                 counts.1 += 1;
             }
         }
@@ -2974,6 +2975,54 @@ struct RankedReady {
     broad_touch_conflict: bool,
 }
 
+/// What holds one ready item back from being placed now, as the digest
+/// weighs it. The one rule each role's placeable count ([`role_rooms`]),
+/// the ready items ([`ranked_ready`]) and a scorecard ([`ready_after`])
+/// read, so none of them drifts from the others.
+struct Weighed<'l> {
+    /// The reason of its live ledger hold.
+    held: Option<&'l str>,
+    /// What holds it back from whoever places it, and, apart, from a
+    /// writer alone ([`Notes::conflicts`]).
+    conflict: Option<hub::ConflictReason>,
+    worker_conflict: Option<hub::ConflictReason>,
+    /// The seen owed item it has an undecided overlap with ([`seen_overlap`]).
+    overlaps: Option<ItemId>,
+    /// Its hold note says it was placed ([`Notes::noted`]): never told of
+    /// one a ledger hold holds.
+    noted: bool,
+}
+
+impl<'l> Weighed<'l> {
+    /// `ledger` is the digest's own ([`seen_ledger`]): a hold that ran out
+    /// is at 0 check-ins left there and holds nothing. One whose
+    /// `release_item` closed holds until it is pruned, as the digest says
+    /// it, unlike `check_in_ops::ledger_held`.
+    fn of(ctx: &Ctx, item: &Item, ledger: &'l CheckInLedger, busy: &hub::Busy, behind_seen: &mut BehindSight<'_>, notes: &mut Notes<'_>) -> R<Weighed<'l>> {
+        let held = ledger.holds.iter().find(|hold| hold.item == item.id && hold.remaining_check_ins > 0).map(|hold| hold.reason.as_str());
+        let (conflict, worker_conflict) = notes.conflicts(ctx, busy, item)?;
+        Ok(Weighed {
+            conflict,
+            worker_conflict,
+            overlaps: seen_overlap(ctx, item, behind_seen)?,
+            noted: held.is_none() && notes.noted(ctx, item)?,
+            held,
+        })
+    }
+
+    /// As [`ReadyItem::actionable`] says of its row.
+    fn placeable(&self) -> bool {
+        !self.noted && unblocked(self.held.is_some(), self.conflict.is_some(), self.overlaps.is_some())
+    }
+
+    /// Whether it waits on a conflict or a live ledger hold: what
+    /// [`friction`] counts as waiting. An undecided overlap alone is
+    /// neither this nor placeable.
+    fn waits(&self) -> bool {
+        self.held.is_some() || self.conflict.is_some()
+    }
+}
+
 /// The ready items ([`hub::ready_now`], only those the project's work
 /// sees) the digest sees (`behind_seen`), placeable ones first
 /// ([`ReadyItem::actionable`]; [`ordered_ready`]), then those that say a
@@ -3051,7 +3100,7 @@ fn ranked_ready(
             },
             None => None,
         };
-        let overlaps = seen_overlap(ctx, &item, behind_seen)?;
+        let Weighed { held, conflict, worker_conflict, overlaps, noted } = Weighed::of(ctx, &item, ledger, busy, behind_seen, notes)?;
         let hub_starts = hub_starts(ctx, &item)?;
         let tag = if overlaps.is_some() {
             "overlap_undecided"
@@ -3060,10 +3109,6 @@ fn ranked_ready(
         } else {
             "held_for_hive"
         };
-        // An expired hold holds nothing: the Held section says so.
-        let held = ledger.holds.iter().find(|hold| hold.item == item.id && hold.remaining_check_ins > 0).map(|hold| cut(&hold.reason, WORDS_CHARS));
-        let noted = held.is_none() && notes.noted(ctx, &item)?;
-        let (conflict, worker_conflict) = notes.conflicts(ctx, busy, &item)?;
         let broad_touch_conflict = conflict.as_ref().is_some_and(hub::ConflictReason::is_broad_touch);
         let row = ReadyItem {
             title: cut(&item.title, TITLE_CHARS),
@@ -3073,7 +3118,7 @@ fn ranked_ready(
             behind: 0,
             tag,
             overlaps,
-            held,
+            held: held.map(|reason| cut(reason, WORDS_CHARS)),
             handed_back: None,
             hold_note: None,
             noted,
@@ -6145,29 +6190,28 @@ fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) ->
     Ok(done)
 }
 
-/// The ready unclaimed items a check-in left behind as it ended, as the
-/// digest's [`friction`] reads them: those waiting on a conflict with what
-/// is under way ([`Notes::conflicts`]) or a live ledger hold
-/// (`check_in_ops::hold_lasts`, as [`seen_ledger`] reads it), and those
-/// nothing holds back ([`ReadyItem::actionable`]: no conflict, no live hold,
-/// no undecided overlap with a seen owed item, no note that placed it).
+/// The ready unclaimed items a check-in left behind as it ended, weighed as
+/// the digest weighs them ([`Weighed`], over its own ledger,
+/// [`seen_ledger`]), since its [`friction`] reads both: those that wait
+/// ([`Weighed::waits`]) and those placeable ([`Weighed::placeable`]). One
+/// only an undecided overlap or its note holds back is neither.
 /// Only items the project's work sees
 /// ([`BehindSight`]) are counted, so nothing behind a sealed compartment's
 /// wall or in an assistant's conversation held from work moves a count.
 fn ready_after(ctx: &Ctx, project: &Project) -> R<(u32, u32)> {
     let busy = hub::Busy::of(ctx, &project.id)?;
     let mut behind_seen = BehindSight::new(&project.id, None);
+    let (ledger, _) = seen_ledger(ctx, project, &mut AskSight::new(&project.id, None), &mut behind_seen)?;
     let mut notes = Notes::new(project);
     let (mut waiting, mut actionable) = (0usize, 0usize);
     for item in hub::ready_now_with_busy(ctx, &project.id, Some(&busy))? {
         if !behind_seen.sees(ctx, &item)? {
             continue;
         }
-        let has_conflict = notes.conflicts(ctx, &busy, &item)?.0.is_some();
-        let has_hold = project.check_in_ledger.holds.iter().any(|hold| hold.item == item.id && crate::check_in_ops::hold_lasts(project, hold, ctx.now));
-        if has_conflict || has_hold {
+        let weighed = Weighed::of(ctx, &item, &ledger, &busy, &mut behind_seen, &mut notes)?;
+        if weighed.waits() {
             waiting += 1;
-        } else if seen_overlap(ctx, &item, &mut behind_seen)?.is_none() && !notes.noted(ctx, &item)? {
+        } else if weighed.placeable() {
             actionable += 1;
         }
     }
