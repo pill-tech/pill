@@ -158,11 +158,17 @@ const FOUND = ["chrome", "arc", "brave", "helium", "edge", "vivaldi"];
 
 /** What the sheet says and what was asked of the hub, for a wait that came to nothing: a setup that failed says why here. */
 const sheetNow = async (app) => `the sheet says ${J(await sheetText(app))}, sent ${J((await sentList(app)).slice(-8).map((s) => [s.name, s.args.step ?? "", ...(s.refused ? ["refused"] : [])]))}`;
-/** Presses Continue once it is offered and the sheet stands still: one still growing moves it from under the press. */
+/** Presses `words` in `scope` once it is there and stands still: a sheet still growing moves it from under the press. */
+async function pressStill(app, scope, words, what) {
+  const el = `[...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && new RegExp(${J(words.source)}, ${J(words.flags)}).test((b.textContent || '').trim())).at(-1)`;
+  assert.ok(await until(() => app.run(`!!(${el})`), 15_000), `${what}: never offered; ${await sheetNow(app)}`);
+  await still(app, el).catch(async (e) => assert.fail(`${what}: ${e.message}; ${await sheetNow(app)}`));
+  assert.ok(await press(app, scope, words), `${what}: gone as it was pressed; ${await sheetNow(app)}`);
+}
+/** Presses Continue, the sheet's own way on, once it is offered and stands still. */
 async function pressContinue(app, what = "Continue") {
   assert.ok(await until(async () => (await sheetPrimary(app)) === "Continue", 10_000), `${what}: not offered, but "${await sheetPrimary(app)}"; ${await sheetNow(app)}`);
-  await still(app, `[...document.querySelectorAll('.um-int-sheet .u-sheet-f .u-btn.pri')].filter((b) => b.getClientRects().length).at(-1)`);
-  assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), what);
+  await pressStill(app, ".um-int-sheet .u-sheet-f", /^Continue$/, what);
 }
 const pairButtons = (app) => app.run(`[...document.querySelectorAll('.um-int-sheet .um-int-pairrows button')].map((b) => b.textContent.trim())`);
 /** Waits for the pairing step's two buttons: a setup that failed instead is told by what the sheet says. */
@@ -217,7 +223,7 @@ test("a failed Continue, then Dia chosen: the pairing is called off and what the
     step("Continue, and the tool's install refused");
     await app.run(`(globalThis.__wbFail['integration.install'] = 'the e2e refused the install', true)`);
     const from = (await sentList(app)).length;
-    assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), "Continue");
+    await pressContinue(app);
     const [add] = await waitSent(app, "integration.profile_add", 15_000, () => true, from);
     const [connect] = await waitSent(app, "integration.connect", 15_000, () => true, from);
     await waitSent(app, "integration.install", 15_000, () => true, from);
@@ -251,7 +257,7 @@ test("a failed Continue, then Dia chosen: the pairing is called off and what the
     assert.ok(await chip(app, "chrome"), "Chrome's chip");
     await until(async () => (await sheetPrimary(app)) === "Continue" && (await checkedChip(app)) === "chrome", 10_000);
     const again = (await sentList(app)).length;
-    assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), "Continue again");
+    await pressContinue(app, "Continue again");
     const [k2] = await waitSent(app, "integration.connect", 15_000, (s) => s.args.integration_id === "your-browser", again);
     await waitSent(app, "integration.install", 15_000, () => true, again);
     await until(() => conns(app.hub, "your-browser").length === 1 && profs(app.hub, "your-browser").length === 1, 10_000);
@@ -271,17 +277,17 @@ test("a read of the machine's browsers that answers after Continue never moves t
     const studio = studioOf(app.hub);
     await stub(app, { poll: poll(["brave", "arc"]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
     // Every read answers late: the sheet's first read of the machine's browsers is still on its way at Continue.
-    await app.run(`(globalThis.__wbReadDelay = 3500, true)`);
+    await app.run(`(globalThis.__wbReadDelay = 6000, true)`);
     await openSheet(app, { answered: false });
     await until(async () => (await sheetPrimary(app)) === "Continue", 10_000);
     const first = await checkedChip(app);
     assert.equal(first, "chrome", "before the machine answers, the choice starts on Chrome");
     const from = (await sentList(app)).length;
-    assert.ok(await press(app, ".um-int-sheet .u-sheet-f", /^Continue$/), "Continue before the machine answered");
+    await pressContinue(app, "Continue before the machine answered");
     const [add] = await waitSent(app, "integration.profile_add", 10_000, () => true, from);
     assert.equal(add.args.name, "Chrome", "the profile is the browser chosen");
     // The late answer (Brave and Arc found, not Chrome) lands while the pairing runs.
-    await sleep(4500);
+    await sleep(7000);
     const text = await sheetText(app);
     assert.match(text, /Chrome/, "the pairing still names Chrome");
     assert.doesNotMatch(text, /Brave|Arc/, `the late answer never moved it: ${text.slice(0, 400)}`);
@@ -407,17 +413,19 @@ const helperKeeps = (app, list) =>
 const inHelper = (app, id, what) => app.run(`(() => { const r = globalThis.__bsk.rows.find((r) => r.id === ${J(id)}); if (r) Object.assign(r, ${J(what)}); else globalThis.__bsk.rows.push({ id: ${J(id)}, paired: false, open: true, ...${J(what)} }); return true; })()`);
 const pairRow = (app, n) => app.run(`document.querySelectorAll('.um-int-sheet .um-int-pairrows > *')[${n}]?.innerText ?? ''`);
 const stepsSent = async (app, from) => (await sentList(app)).slice(from).filter((s) => s.name === "integration.extension_pair").map((s) => (s.args.browser_id ? `${s.args.step}:${s.args.browser_id}` : s.args.step));
+/** Waits for a pairing step to be sent: a press that missed is told by what the sheet says. */
+const sentOrSheet = (app, step) => waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === step).catch(async (e) => assert.fail(`${e.message}; ${await sheetNow(app)}`));
 /** Brave chosen, its extension added, the link pasted, the test passed: Connect is next. */
 async function braveTested(app) {
   await openSheet(app);
   assert.ok(await chip(app, "brave"), "Brave's chip");
   await pressContinue(app);
-  assert.ok(await until(() => press(app, ".um-int-sheet .um-int-pairrows", /^Open Chrome Web Store$/), 15_000), `the store's page; ${await sheetNow(app)}`);
-  await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "open_store");
+  await pressStill(app, ".um-int-sheet .um-int-pairrows", /^Open Chrome Web Store$/, "the store's page");
+  await sentOrSheet(app, "open_store");
   await sleep(300);
   await inHelper(app, "brave-1", {});
-  assert.ok(await until(() => press(app, ".um-int-sheet .um-int-pairrows", /^Copy link$/), 10_000), "Copy link");
-  await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "start");
+  await pressStill(app, ".um-int-sheet .um-int-pairrows", /^Copy link$/, "Copy link");
+  await sentOrSheet(app, "start");
   await inHelper(app, "brave-1", { paired: true });
   await until(async () => /Passed/.test(await pairRow(app, 2)), 15_000);
   assert.match(await pairRow(app, 2), /Passed/);
@@ -497,7 +505,7 @@ test("Chrome set up where Brave's pairing was left behind: Brave never answers f
     assert.ok(!(await stepsSent(app, from)).includes("test:brave-left"), "Brave is never tested as Chrome");
 
     step("Copy link: Brave's old pairing goes first");
-    assert.ok(await press(app, ".um-int-sheet .um-int-pairrows", /^Copy link$/), "Copy link");
+    await pressStill(app, ".um-int-sheet .um-int-pairrows", /^Copy link$/, "Copy link");
     await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "start", from);
     const sent = (await stepsSent(app, from)).filter((s) => !s.startsWith("poll"));
     assert.deepEqual(sent, ["revoke:brave-left", "start"]);

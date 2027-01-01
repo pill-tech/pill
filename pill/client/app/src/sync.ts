@@ -10,6 +10,7 @@ import { lineageWalk } from "./thread/lineage";
 import { createWarmer } from "./hive/warm";
 import { NO_PARENTS, parentIdOf, reachSignature } from "./settings/threadReach";
 import { resetWriteLanes, sessionWatch } from "./settings/writeLane";
+import { rowsLine } from "./shell/hubRows";
 import type { ReachParents } from "./settings/threadReach";
 import { IDLE, createHydrator, createPaging, loadMoreLabel, offersMore } from "./paging";
 import type { PageKind, PageQuery, PageState } from "./paging";
@@ -447,6 +448,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   // edges: `resetWriteLanes` clears it too (`shell/hubSwitch.ts`).
   resetWriteLanes();
   const fresh = sessionWatch();
+  const hubRows = rowsLine();
   // Another engine starts: the line it replaces is not ready for this one (its `watchReady` ends with it).
   setLineReady(false);
   // A bounded working set on every client, phone and desktop alike (Wave S3b): the threads that matter now, their
@@ -498,10 +500,15 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   // Said before this could listen, or of the hub before this one: as it stands now, then each time it changes.
   setOtherItemCounts(() => pill?.otherItemCounts ?? null);
   pill.watchOtherItemCounts((counts) => setOtherItemCounts(() => counts));
+  const engine = pill;
+  // Caught up before this could listen: said of the hub it is with, as each one after is.
+  if (engine.status?.caughtUp) hubRows.caughtUp(engine.status);
   pill.onCaughtUp(() => setCaughtUps((n) => n + 1));
+  pill.onCaughtUp(() => hubRows.caughtUp(engine.status));
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes(fresh.wentBack());
     setStatus(s);
+    hubRows.status(s);
     if (s.device && s.device !== ownDevice) {
       noteDevice((ownDevice = s.device));
       // Another tab moved this device off its token before this one knew which device it is: told by the device now.
@@ -533,7 +540,6 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   watchReady(pill);
   // A browser gives its plain token up where the hub offers it, and mends what stands in for it.
   let given = auth;
-  const engine = pill;
   const tellAuth = (now: DeviceAuth) => {
     given = now;
     engine.setAuth(now);

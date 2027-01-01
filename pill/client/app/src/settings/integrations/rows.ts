@@ -4,6 +4,7 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
+import { hubIn } from "../../shell/hubRows";
 import { onHubSwitch } from "../../shell/hubSwitch";
 import { useRows, useRowsLoaded } from "../../sync";
 import { shared } from "../shared";
@@ -51,13 +52,16 @@ export const integrationRows = shared(() => {
 export function useCameOnce(loaded: Accessor<boolean>): Accessor<boolean> {
   const [came, setCame] = createSignal(false, { ownedWrite: true });
   const now = createMemo(loaded);
-  // Kept as they come, never while they stand: a hub switch is told before the last hub's rows go, and those, still
-  // loaded, are not the next hub's. `now` itself covers the time between. The same hub's copy gone back keeps it: told
-  // with its rows settled, and `loaded` may never have been seen to go (said no to and yes again in one flush), so
-  // nothing would say they came again.
-  createEffect(now, (is) => {
-    if (is) setCame(true);
-  });
+  // Kept as this hub's come (`hubIn`), never for rows that only stand: a hub switch is told before the last hub's go,
+  // and those, still loaded, are not the next hub's. `now` itself covers the time between. Read by hub, not by `loaded`
+  // alone: a switch, or a sign-out and return, may empty and fill them in one flush, and `loaded` is then never seen to
+  // go. The same hub's copy gone back keeps it: its rows are its own all along.
+  createEffect(
+    () => (now() ? hubIn() : 0),
+    (hub) => {
+      if (hub) setCame(true);
+    },
+  );
   onCleanup(onHubSwitch((wentBack) => void (wentBack || setCame(false))));
   return () => came() || now();
 }
