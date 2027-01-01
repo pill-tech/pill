@@ -8524,6 +8524,34 @@ pub(crate) fn tier_lists(entry: &crate::integrations::Entry, tier: CapabilityTie
     (read_only.map(Arc::from), ceiling.map(Arc::from))
 }
 
+/// The tools the hub calls itself of each hosted server, for a thread and
+/// never by its model ([`McpHub::session_tool_call`],
+/// [`McpHub::hub_read_tool_call`]): a metered session's stop and how it
+/// stands ([`crate::integrations::sessions`]), a DocuSign envelope's status,
+/// and what is read before a held call's approval is checked
+/// ([`crate::integrations::preflight::hosted`]). Such a call is held to its
+/// manifest's `runtime.tier_tools` at Standard as any other is, so a list
+/// that leaves one out would refuse it: a simulator billed on, or an
+/// approved send refused. No list of a built-in may
+/// (`every_built_ins_tier_tools_name_what_the_hub_calls`).
+#[cfg(test)]
+pub(crate) const HUB_CALLED_TOOLS: &[(&str, &[&str])] = {
+    use crate::integrations::{preflight, sessions};
+    &[
+        (sessions::RUN_CLOUD, &["stop_simulator", "get_simulator"]),
+        (sessions::BROWSER_USE_CLOUD, &["stop_session", "get_session"]),
+        (preflight::DOCUSIGN, &[crate::integrations::docusign_envelopes::POLL_TOOL]),
+        (preflight::STRIPE, &["stripe_api_read"]),
+        (preflight::PANDADOC, &["contacts_list", "documents_details_get", "documents_content_get"]),
+        (preflight::PAYPAL, &["get_order", "get_invoice", "get_recurring_series", "get_dispute"]),
+        (preflight::MERCURY, &["getReimbursement"]),
+        (
+            preflight::RAMP,
+            &["ramp_get_bill_details", "ramp_get_draft_bill_details", "ramp_get_reimbursements_for_approval", "ramp_get_user_recent_reimbursements", "ramp_get_unified_request_details", "ramp_get_booking_request", "ramp_get_funds"],
+        ),
+    ]
+};
+
 /// A View's `remote_mcp` plan from its catalog entry and profile (none
 /// for a connection with no profiles): the adapter op's server, its
 /// sign-in, and the manifest's tool lists, all at the View's own level
@@ -21660,6 +21688,41 @@ mod tests {
             for tool in ["notion-fetch", "notion-search", "notion-get-users"] {
                 assert_eq!(crate::remote_mcp::authorize_tool_call(tool, &tools, &policy).is_ok(), allowed.iter().any(|name| name == tool), "{tier:?} {tool}");
             }
+        }
+    }
+
+    /// The tools of [`HUB_CALLED_TOOLS`] `entry`'s `runtime.tier_tools`
+    /// would refuse the hub's own calls at Standard, and so at Admin, whose
+    /// list holds Standard's.
+    fn refused_to_the_hub(entry: &crate::integrations::Entry) -> Vec<&'static str> {
+        let (_, Some(ceiling)) = tier_lists(entry, CapabilityTier::Standard) else { return Vec::new() };
+        let called = HUB_CALLED_TOOLS.iter().find(|(id, _)| *id == entry.id).map_or(&[][..], |(_, tools)| *tools);
+        called.iter().copied().filter(|tool| !ceiling.iter().any(|name| name == tool)).collect()
+    }
+
+    /// A built-in that lists its tools (`runtime.tier_tools`) lists those
+    /// the hub calls itself at Standard: none may ship that would leave a
+    /// simulator running or an envelope unread.
+    #[test]
+    fn every_built_ins_tier_tools_name_what_the_hub_calls() {
+        use pill_plugin::integration::TierTools;
+        for entry in crate::integrations::catalog().iter() {
+            assert_eq!(refused_to_the_hub(entry), Vec::<&str>::new(), "{}: runtime.tier_tools leaves out what the hub calls itself: name it at Standard", entry.id);
+        }
+        for (id, called) in HUB_CALLED_TOOLS {
+            // A stand-in, its id alone asked about: not every one ships
+            // (DocuSign's does not yet).
+            let mut entry = crate::integrations::catalog().get(crate::integrations::sessions::RUN_CLOUD).expect("run-cloud").clone();
+            entry.id = (*id).to_owned();
+            let mut listing = |lists: TierTools| {
+                entry.manifest.runtime.tier_tools = Some(lists);
+                refused_to_the_hub(&entry)
+            };
+            let other = || Some(strings(&["other"]));
+            assert_eq!(listing(TierTools { standard: other(), ..Default::default() }), *called, "{id}");
+            assert_eq!(listing(TierTools { admin: other(), ..Default::default() }), *called, "{id}: Standard within Admin");
+            assert_eq!(listing(TierTools { standard: Some(strings(called)), ..Default::default() }), Vec::<&str>::new(), "{id}");
+            assert_eq!(listing(TierTools { read_only: other(), ..Default::default() }), Vec::<&str>::new(), "{id}: nothing holds Standard");
         }
     }
 

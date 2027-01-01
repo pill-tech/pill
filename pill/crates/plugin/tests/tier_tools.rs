@@ -227,12 +227,46 @@ fn every_trigger_calls_a_tool_a_read_only_grant_may_call() {
         let over: Vec<String> = without.iter().cloned().chain(std::iter::once(tool.to_owned())).collect();
         passes(with(base.clone(), levels(json!({ "read_only": reads }))));
         passes(with(base.clone(), levels(json!({ "standard": reads }))));
-        let words = format!("triggers.{id}: tool_name {tool} is not among the tools runtime.tier_tools lets a Read-only grant call");
+        let words = format!("trigger {id}: tool_name {tool} is not among the tools runtime.tier_tools lets a Read-only grant call");
         refused(with(base.clone(), levels(json!({ "read_only": without }))), &words);
         // Named at Standard, yet not at Read-only; and off the one list there is.
         refused(with(base.clone(), levels(json!({ "read_only": without, "standard": over }))), &words);
         refused(with(base, levels(json!({ "standard": without }))), &words);
     }
+}
+
+/// A trigger's tool the Read-only list names is called of a server that
+/// annotates none of its tools, as one a key's `read_only_tools` names is:
+/// never over the server's own word that it writes. A higher level's list
+/// is no list of reads, and no list lets a write's name by.
+#[test]
+fn a_trigger_reads_by_the_read_only_list_where_its_server_says_nothing() {
+    use pill_proto::integrations_exec::check_polled_tool;
+    for (folder, tool, id) in [("notion", "notion-fetch", "page.changed"), ("grafana", "alerting_rules_read", "alerts.state_changed")] {
+        let base = shipped(folder);
+        let probe = base["auth"]["test_mcp_tool"]["name"].as_str().map(str::to_owned);
+        let reads: std::collections::BTreeSet<String> = base["triggers"].as_array().unwrap().iter().filter_map(|t| t["tool_name"].as_str().map(str::to_owned)).chain(probe).collect();
+        for (lists, named) in [(json!({ "read_only": reads }), true), (json!({ "read_only": reads, "standard": reads }), true), (json!({ "standard": reads }), false)] {
+            let mut manifest = passes(with(base.clone(), levels(lists.clone())));
+            let trigger = manifest.triggers.iter_mut().find(|trigger| trigger.id == id).unwrap();
+            // What it is narrowed by is not what is asked here.
+            trigger.params.clear();
+            trigger.tool_args.clear();
+            let trigger = trigger.clone();
+            let call = manifest.trigger_tool(&trigger, &Default::default(), None, pill_proto::CapabilityTier::ReadOnly).unwrap().unwrap();
+            assert_eq!(call.named_read_only, named, "{folder} {lists}");
+            let polls = |annotations: Value| check_polled_tool(&call, &[json!({ "name": tool, "annotations": annotations })]).is_ok();
+            assert_eq!(polls(json!({})), named, "{folder} {lists}");
+            assert!(polls(json!({ "readOnlyHint": true })), "{folder} {lists}");
+            for writes in [json!({ "readOnlyHint": false }), json!({ "destructiveHint": true }), json!({ "readOnlyHint": true, "destructiveHint": true })] {
+                assert!(!polls(writes.clone()), "{folder} {lists} {writes}");
+            }
+        }
+    }
+    let mut writes = shipped("notion");
+    let was = writes["triggers"][0]["tool_name"].as_str().unwrap().to_owned();
+    writes["triggers"][0]["tool_name"] = json!("notion-create-pages");
+    refused(with(writes, levels(json!({ "read_only": [was, "notion-fetch", "notion-search", "notion-create-pages"] }))), "tool_name notion-create-pages reads as one that changes something");
 }
 
 #[test]

@@ -824,7 +824,14 @@ keeps the defaults.
   API key's `auth.remote_mcp_api_key.read_only_tools` (which `standard`
   and `admin` here then name too). Every way's `test_mcp_tool`, and every
   `mcp_poll` trigger's `tool_name`, is one a Read-only grant may call
-  under it.
+  under it. A trigger's tool that `read_only` here names needs no
+  `readOnlyHint: true` from its server
+  ([Polling an MCP tool](#polling-an-mcp-tool-mcp_poll)); one only
+  `standard` or `admin` names does. The lists hold the calls Pill makes
+  itself too, at Standard, so `standard` (or `admin`, where `standard` is
+  left out) names the tools it needs: what stops a metered session (Run
+  Cloud's `stop_simulator`), and what it reads to check a call against its
+  approval (PandaDoc's `documents_details_get`).
 - `proxy_max_tier`: the highest level a call from another machine or a
   sandbox runs at, whatever its grant (`read_only`, `standard` or `admin`).
   The hub holds the grant down to it before it reads `tier_subcommands`,
@@ -3421,7 +3428,8 @@ do for a `poll`.
    on it is refused, whatever its name.
 2. Before its first call in a session, the server's own `tools/list` must give
    the tool once, with `readOnlyHint: true` and no `destructiveHint: true`. A
-   server that annotates nothing needs `read_only_tools`; one that says
+   server that annotates nothing needs `read_only_tools` or
+   [`runtime.tier_tools.read_only`](#runtime) to name the tool; one that says
    `readOnlyHint: false` is refused whatever that list says.
 3. A remote MCP's tool must also be allowed at the level the place is given.
 
@@ -4163,7 +4171,7 @@ Before an integration is offered:
 7. **Triggers.** A poll's output carries `cursor_field` and `dedupe_key`, or
    it watches a state with `diff_fields`. Every `filter_fields` entry is in
    the output. An `mcp_poll` names a tool its server lists with
-   `readOnlyHint: true`, and says how an empty or failed answer reads. With no triggers, `triggers_policy` says why.
+   `readOnlyHint: true` (or the manifest's own list of reads names), and says how an empty or failed answer reads. With no triggers, `triggers_policy` says why.
    A stream reconnects by itself and prints only JSON lines.
 8. **Agents.** `summary_line` reads well on its own. Destructive commands
    are named in `safety_notes`, and `capability_tiers` says which tiers

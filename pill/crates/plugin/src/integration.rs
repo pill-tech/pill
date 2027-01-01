@@ -6120,9 +6120,13 @@ impl IntegrationManifest {
         self.auth.ways().into_iter().filter_map(|way| way.remote_mcp_api_key).map(|key| &key.read_only_tools).filter(|tools| !tools.is_empty()).collect()
     }
 
-    /// Whether every such list, there being one, names `tool`.
+    /// Whether the manifest's own word is that `tool` only reads: every such
+    /// list there is names it, or `runtime.tier_tools.read_only` does (never
+    /// beside one of them, [`IntegrationManifest::check_tier_tools`]). A
+    /// higher level's list says nothing of it.
     fn names_read_only(&self, tool: &str) -> bool {
-        let lists = self.read_only_tool_lists();
+        let mut lists = self.read_only_tool_lists();
+        lists.extend(self.runtime.tier_tools.as_ref().and_then(|levels| levels.read_only.as_ref()));
         !lists.is_empty() && lists.iter().all(|tools| tools.iter().any(|name| name == tool))
     }
 
@@ -7140,7 +7144,7 @@ impl IntegrationManifest {
         if let Some(tools) = read_ceiling {
             for trigger in &self.triggers {
                 if let Some(tool) = trigger.tool_name.as_ref().filter(|tool| !tools.contains(tool)) {
-                    wrong.push(format!("triggers.{}: tool_name {tool} is not among the tools {FIELD} lets a Read-only grant call: a trigger calls only what reads", trigger.id));
+                    wrong.push(format!("trigger {}: tool_name {tool} is not among the tools {FIELD} lets a Read-only grant call: a trigger calls only what reads", trigger.id));
                 }
             }
         }

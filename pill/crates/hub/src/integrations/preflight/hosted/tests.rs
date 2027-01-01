@@ -146,6 +146,8 @@ fn fits_read(spec: &PartSpec, integration: &str, tool: &str, args: &Value, answe
     for (read, answer) in reads.iter().zip(&answers) {
         // What the hub reads is itself unheld.
         assert!(passes(integration, read.tool, &read.args), "{read:?}");
+        // And said to be, so no `runtime.tier_tools` leaves it out.
+        assert!(crate::mcp_proxy::HUB_CALLED_TOOLS.iter().any(|(id, tools)| *id == integration && tools.contains(&read.tool)), "{integration}: HUB_CALLED_TOOLS leaves out {}", read.tool);
         learn(&mut need, read, answer)?;
     }
     approval_fits(spec, &need, None, &Call::Remote(args))
