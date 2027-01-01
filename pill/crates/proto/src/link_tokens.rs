@@ -1,5 +1,5 @@
-//! The keys Pill's own links carry, and the token a sandbox's provider puts
-//! in it, cut from text that quotes them.
+//! The keys Pill's own links carry, and the tokens a sandbox's provider puts
+//! in it or asks for at its door, cut from text that quotes them.
 //!
 //! Two kinds of link are a secret by themselves, whoever holds one:
 //!
@@ -16,6 +16,11 @@
 //! that acts on the sandbox in every command's environment (`ASCII_TOKEN`),
 //! so a job that prints its environment prints it. It is cut by its name,
 //! and, where it stands alone, by what it says it is ([`is_box_token`]).
+//!
+//! And so does a request to a private preview: the headers and the cookie
+//! that open one ([`NAMES`]) are cut by their names as that is, and an
+//! `Authorization` of a bearer's ([`bearer`]) where what it gives reads as a
+//! token, for its name alone stands in many a line that holds none.
 //!
 //! No key stands on more than one line, so a text may be cut a line at a
 //! time. What is still being printed is cut as it comes, up to where a key
@@ -42,14 +47,31 @@ const QUOTED_LEAST: usize = 8;
 /// take it) taken for a key: anything shorter may be a comparison.
 const DOUBLED_LEAST: usize = 16;
 
-/// The variable boat.dev puts a sandbox's own token in, in any ASCII case.
+/// The variable boat.dev puts a sandbox's own token in.
 const BOX_TOKEN: &[u8] = b"ascii_token";
+/// The cookie Hyper's previews are opened with.
+const PREVIEW_COOKIE: &[u8] = b"__host-hsbx_ep";
+/// What is given a secret whatever its value looks like, in any ASCII case: a
+/// sandbox's own token, the headers Blaxel, Daytona and E2B open a private
+/// preview by, and a preview's cookie.
+const NAMES: [&[u8]; 5] = [BOX_TOKEN, b"x-blaxel-preview-token", b"x-daytona-preview-token", b"e2b-traffic-access-token", PREVIEW_COOKIE];
+/// The header a bearer's token is given in, in any ASCII case.
+const AUTHORIZATION: &[u8] = b"authorization";
+/// How its value says that what follows is such a token: as RFC 6750 has it,
+/// and as Fly.io has its macaroons.
+const SCHEMES: [&[u8]; 2] = [b"bearer", b"flyv1"];
+/// The shortest text a bearer's token is taken for: a word of a sentence is
+/// shorter, or of one kind of character ([`opaque`]).
+const BEARER_LEAST: usize = 16;
+/// What gives a name its value, in a shell, a query, JSON or a program.
+const GIVES: [&[u8]; 7] = [b"=>", b":=", b"=", b":", b"%3d", b"%3a", b"\\u003d"];
 /// What a JSON object starts with (`{"`) in base64url: how each of the first
 /// two parts of a JWT starts.
 const JWT_PART: &[u8] = b"eyJ";
 
-/// `text` with every key a Pill link carries, a sandbox's own token, and the
-/// user part of every `scheme://` address, cut. What is cut once stays as it
+/// `text` with every key a Pill link carries, a sandbox's own token, what
+/// opens its private previews, and the user part of every `scheme://`
+/// address, cut. What is cut once stays as it
 /// is when cut again.
 ///
 /// Only a key written out is cut: a variable, a pattern or a format
@@ -106,7 +128,7 @@ impl<'a> Marked<'a> {
         // Then again, for an `@` that only stands in the address once a
         // key's `/` is gone.
         self.cut(users, USER);
-        self.cut(box_tokens, HIDDEN);
+        self.cut(named_values, HIDDEN);
         self.cut(box_jwts, HIDDEN);
         // Preview keys on both sides of the links' too: a link's token may
         // run into a mark, and, once cut, leave one where a name starts.
@@ -342,29 +364,44 @@ fn written_out(value: &str) -> bool {
     }
 }
 
-/// The value of every `ASCII_TOKEN`, however it is given.
-fn box_tokens(text: &str) -> Vec<(usize, usize)> {
+/// The value of every one of [`NAMES`], however it is given, and every
+/// bearer's token ([`bearer`]).
+fn named_values(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
-    each(|from| (from..bytes.len()).filter(|&i| starts_ci(&bytes[i..], BOX_TOKEN)).find_map(|i| box_token_at(text, i)))
+    each(|from| {
+        (from..bytes.len()).find_map(|i| match NAMES.iter().find(|name| starts_ci(&bytes[i..], name)) {
+            Some(name) => named_at(text, i, name),
+            None if starts_ci(&bytes[i..], AUTHORIZATION) => match bearer(bytes, i) {
+                Bearer::Token { start, end, .. } => Some((start, end)),
+                _ => None,
+            },
+            None => None,
+        })
+    })
 }
 
-/// Where the value given to the `ASCII_TOKEN` named at `at` is: as a shell,
-/// a file of variables or a query gives it (`ASCII_TOKEN=...`, `%3D`), or as
-/// JSON, YAML, a header or a program's own source does (`"ASCII_TOKEN": "..."`,
-/// `ASCII_TOKEN: ...`, `ASCII_TOKEN => "..."`), its quotes escaped or not,
-/// in colour or not. None where it is only named (`$ASCII_TOKEN`,
-/// `${ASCII_TOKEN:-x}`, `unset ASCII_TOKEN;`), a part of another name
-/// (`ASCII_TOKEN_FILE`), or given what stands for a value ([`written_out`]).
-fn box_token_at(text: &str, at: usize) -> Option<(usize, usize)> {
+/// Where the value given to the `name` at `at` (an `ASCII_TOKEN`, say) is: as
+/// a shell, a file of variables or a query gives it (`ASCII_TOKEN=...`,
+/// `%3D`), or as JSON, YAML, a header or a program's own source does
+/// (`"ASCII_TOKEN": "..."`, `ASCII_TOKEN: ...`, `ASCII_TOKEN => "..."`), its
+/// quotes escaped or not, in colour or not. None where it is only named
+/// (`$ASCII_TOKEN`, `${ASCII_TOKEN:-x}`, `unset ASCII_TOKEN;`), a part of
+/// another name (`ASCII_TOKEN_FILE`), or given what stands for a value
+/// ([`written_out`]).
+///
+/// A header is given by a call too (`set("X-...", "...")`), and a cookie by a
+/// tab, in a jar of curl's.
+fn named_at(text: &str, at: usize, name: &[u8]) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let before = &bytes[..at];
     if !starts_a_name(before) || before.ends_with(b"${") {
         return None;
     }
-    let mut i = at + BOX_TOKEN.len();
+    let mut i = at + name.len();
     if bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
         return None;
     }
+    let jar = name == PREVIEW_COOKIE && bytes.get(i) == Some(&b'\t');
     // The end of a name in quotes, then what gives it a value.
     i += colours(&bytes[i..]);
     let quoted = quote(&bytes[i..]).map_or(0, |(len, _)| len);
@@ -372,7 +409,13 @@ fn box_token_at(text: &str, at: usize) -> Option<(usize, usize)> {
     let (gap, blank) = gap(&bytes[i..]);
     i += gap;
     let spaced = quoted > 0 || blank;
-    let gives = [&b"=>"[..], b":=", b"=", b":", b"%3d", b"%3a", b"\\u003d"].into_iter().find(|gives| starts_ci(&bytes[i..], gives))?;
+    let call = quoted > 0 && name != BOX_TOKEN && bytes.get(i) == Some(&b',') && in_a_call(before);
+    let gives = match GIVES.into_iter().find(|gives| starts_ci(&bytes[i..], gives)) {
+        Some(gives) => gives,
+        None if call => b",",
+        None if jar => b"",
+        None => return None,
+    };
     i += gives.len();
     i += colours(&bytes[i..]);
     // `ASCII_TOKEN= run` gives nothing, to a shell: `run` is its command.
@@ -388,12 +431,12 @@ fn box_token_at(text: &str, at: usize) -> Option<(usize, usize)> {
     if value.starts_with('=') {
         return key_at(value).map(|(start, end)| (i + start, i + end));
     }
-    let dollar = usize::from(value.starts_with('$'));
-    if let Some((open, mark)) = quote(&value.as_bytes()[dollar..]) {
+    let lead = string_lead(value.as_bytes());
+    if let Some((open, mark)) = quote(&value.as_bytes()[lead..]) {
         // In quotes: up to the one that closes it, or, cut short, the end of
         // its line. A quote with nothing of a value after it closed what the
         // name stands in (`grep -v "ASCII_TOKEN=" | sort`).
-        let start = dollar + open + colours(&value.as_bytes()[dollar + open..]);
+        let start = lead + open + colours(&value.as_bytes()[lead + open..]);
         let body = &value[start..];
         if body.starts_with(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '&' | ')' | ']' | '}' | ',' | '>' | '<')) || !written_out(body) {
             return None;
@@ -401,7 +444,8 @@ fn box_token_at(text: &str, at: usize) -> Option<(usize, usize)> {
         let end = quoted_value(body, open - 1, mark);
         return (end > 0).then_some((i + start, i + start + end));
     }
-    if !written_out(value) {
+    // A call given no text is given a variable.
+    if call || !written_out(value) {
         return None;
     }
     // What closes the list or the object it stands in, and a colour's end,
@@ -416,6 +460,188 @@ fn box_token_at(text: &str, at: usize) -> Option<(usize, usize)> {
         said = less;
     }
     (!matches!(said, "" | "null" | "None")).then_some((i, i + said.len()))
+}
+
+/// Whether the quoted name that starts right after `before` is the first a
+/// call is given, or a pair's (`set("`, `(b'`).
+fn in_a_call(before: &[u8]) -> bool {
+    let Some(escapes) = opened_by(before) else { return false };
+    let quoted = before.iter().rposition(|b| matches!(b, b'"' | b'\'')).unwrap_or(0) - escapes;
+    let before = &before[..quoted];
+    before.strip_suffix(b"b").unwrap_or(before).ends_with(b"(")
+}
+
+/// The length of what may stand right before a text's quote: `$'...'`, a
+/// shell's, and `b'...'`, Python's.
+fn string_lead(value: &[u8]) -> usize {
+    usize::from(matches!(value, [b'$', ..] | [b'b', b'"' | b'\'' | b'\\', ..]))
+}
+
+/// What an `Authorization` gives ([`bearer`]).
+enum Bearer {
+    /// No token, whatever comes after it.
+    None,
+    /// None yet: all there is may still be the start of one.
+    Begun,
+    /// One, and where it is; `open`: it may go on in what comes after it.
+    Token { start: usize, end: usize, open: bool },
+}
+
+/// What the `Authorization` named at `at` gives: a bearer's token, given as
+/// any of [`NAMES`] is, its scheme before it (`Bearer ...`, `FlyV1 ...`, or
+/// both, as a Fly.io token is often sent), and only where it reads as one
+/// ([`opaque`]). A variable, a placeholder, a plain word and a sentence
+/// (`Authorization: Bearer token required`) are none, nor is any other scheme.
+///
+/// Read as bytes, as what was printed may be cut inside a character.
+fn bearer(text: &[u8], at: usize) -> Bearer {
+    let before = &text[..at];
+    let mut i = at + AUTHORIZATION.len();
+    if !starts_a_name(before) || before.ends_with(b"${") || text.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+        return Bearer::None;
+    }
+    i += colours(&text[i..]);
+    let quoted = quote(&text[i..]).map_or(0, |(len, _)| len);
+    i += quoted;
+    i += gap(&text[i..]).0;
+    if only_begun(&text[i..]) {
+        return Bearer::Begun;
+    }
+    // In quotes, it may be a call's, or one of a list of both.
+    let gives = || GIVES.into_iter().chain((quoted > 0).then_some(&b","[..]));
+    match gives().find(|gives| starts_ci(&text[i..], gives)) {
+        Some(gives) => i += gives.len(),
+        None if gives().any(|gives| starts_ci(gives, &text[i..])) => return Bearer::Begun,
+        None => return Bearer::None,
+    }
+    i += gap(&text[i..]).0;
+    let lead = string_lead(&text[i..]);
+    if only_begun(&text[i + lead..]) {
+        return Bearer::Begun;
+    }
+    if let Some((open, _)) = quote(&text[i + lead..]) {
+        i += lead + open;
+        i += gap(&text[i..]).0;
+    }
+    let mut schemed = false;
+    loop {
+        let rest = &text[i..];
+        if only_begun(rest) || SCHEMES.iter().any(|scheme| starts_ci(scheme, rest)) {
+            return Bearer::Begun;
+        }
+        let Some(scheme) = SCHEMES.iter().find(|scheme| starts_ci(rest, scheme)) else { break };
+        let (gap, blank) = gap(&rest[scheme.len()..]);
+        if only_begun(&rest[scheme.len() + gap..]) {
+            return Bearer::Begun;
+        }
+        // Letters a token starts with.
+        if !blank {
+            break;
+        }
+        i += scheme.len() + gap;
+        schemed = true;
+    }
+    if schemed { opaque(text, i) } else { Bearer::None }
+}
+
+/// The token `text` has from `start` on, if what is there reads as one: at
+/// least [`BEARER_LEAST`] of the characters RFC 6750 gives a token, letters
+/// and digits or letters of both cases among them, not a path. With them go
+/// those that part a longer one (`v1:...`, `12|...`), a character written as
+/// an escape, which counts as the one it stands for, and, once it reads as
+/// one, its other parts after a comma (`fm2_A,fm2_B`). It ends before
+/// anything else: a blank, a quote, a bracket.
+fn opaque(text: &[u8], start: usize) -> Bearer {
+    let (mut at, mut end) = (start, start);
+    let (mut long, mut lower, mut upper, mut digit) = (0, false, false, false);
+    let mut open = true;
+    while at < text.len() {
+        let colour = colours(&text[at..]);
+        if colour > 0 {
+            at += colour;
+            continue;
+        }
+        let rest = &text[at..];
+        if only_begun(rest) {
+            break;
+        }
+        let reads = long >= BEARER_LEAST && ((lower && upper) || (digit && (lower || upper)));
+        let (said, next) = match rest {
+            [b'\\', ..] => match stands_for(text, at) {
+                Some((c, next)) => (c, next),
+                // One cut short.
+                None if escape_cut(rest) => break,
+                None => ('\\', at),
+            },
+            [b'%', hex @ ..] if long > 0 => match hex {
+                [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() => (char::from(hex_digit(*a) << 4 | hex_digit(*b)), at + 3),
+                [] => break,
+                [a] if a.is_ascii_hexdigit() => break,
+                _ => ('~', at + 1),
+            },
+            [b, ..] => (char::from(*b), at + 1),
+            [] => break,
+        };
+        match said {
+            'a'..='z' => lower = true,
+            'A'..='Z' => upper = true,
+            '0'..='9' => digit = true,
+            '-' | '.' | '_' | '~' | '+' | '=' => {}
+            '/' if long > 0 => {}
+            // None of it unless more of it follows.
+            ':' | '|' if long > 0 => {
+                at = next;
+                continue;
+            }
+            ',' if reads => {
+                at = next;
+                continue;
+            }
+            _ => {
+                open = false;
+                break;
+            }
+        }
+        long += 1;
+        (at, end) = (next, next);
+    }
+    if long >= BEARER_LEAST && ((lower && upper) || (digit && (lower || upper))) {
+        Bearer::Token { start, end, open }
+    } else if open {
+        Bearer::Begun
+    } else {
+        Bearer::None
+    }
+}
+
+fn hex_digit(b: u8) -> u8 {
+    char::from(b).to_digit(16).map_or(0, |digit| digit as u8)
+}
+
+/// Whether `rest`, all there is, is nothing, or only the start of an escape
+/// or of a colour code: what it is cannot be told yet.
+fn only_begun(rest: &[u8]) -> bool {
+    rest.iter().all(|b| *b == b'\\') || colour_begun(rest) == rest.len()
+}
+
+/// Whether `rest`, all there is, is a `\u` escape cut before its last digit.
+fn escape_cut(rest: &[u8]) -> bool {
+    let after = rest.iter().take_while(|b| **b == b'\\').count();
+    matches!(rest[after..], [b'u', ref hex @ ..] if hex.len() < 4 && hex.iter().all(u8::is_ascii_hexdigit))
+}
+
+/// What the escape at `at` stands for, as JSON writes a token's own
+/// characters, and where it ends: `\/` and `\u003d`, escaped however deep.
+fn stands_for(bytes: &[u8], at: usize) -> Option<(char, usize)> {
+    let after = at + bytes[at..].iter().take_while(|b| **b == b'\\').count();
+    match bytes.get(after)? {
+        b'/' => Some(('/', after + 1)),
+        b'u' => {
+            let hex = std::str::from_utf8(bytes.get(after + 1..after + 5)?).ok().filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            Some((char::from_u32(u32::from_str_radix(hex, 16).ok()?)?, after + 5))
+        }
+        _ => None,
+    }
 }
 
 /// Where the value `body` starts with ends: at the `mark` that closes it,
@@ -469,14 +695,10 @@ fn plain_value(value: &str) -> usize {
             continue;
         }
         if c == '\\' {
-            let after = at + bytes[at..].iter().take_while(|b| **b == b'\\').count();
-            let stands_for = bytes.get(after + 1..after + 5).filter(|_| bytes[after] == b'u').and_then(|hex| u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-            let escaped = match (bytes.get(after), stands_for.and_then(char::from_u32)) {
-                (Some(b'/'), _) => 1,
-                (_, Some(c)) if c.is_ascii_alphanumeric() || "-._~+/=".contains(c) => 5,
+            match stands_for(bytes, at) {
+                Some((c, next)) if c.is_ascii_alphanumeric() || "-._~+/=".contains(c) => at = next,
                 _ => break,
-            };
-            at = after + escaped;
+            }
         } else if c.is_control() || ends_a_key(value, at, c) {
             break;
         } else {
@@ -598,15 +820,28 @@ fn base64url(text: &[u8]) -> Option<Vec<u8>> {
 /// How much of `text`, the start of something still being printed, is cut
 /// ([`redact`]) as it would be with whatever comes after it: a key may
 /// still be on its way from there on, so what follows waits. All of it, but
-/// where its last word (its last line, for an `ASCII_TOKEN`) holds what
-/// stands before a key, or ends in a part of it.
+/// where its last word (its last line, for one of [`NAMES`]) holds what
+/// stands before a key, or ends in a part of it. After an `Authorization` it
+/// waits only while a bearer's token may still be on its way, so a question
+/// that names one is shown as it is asked.
 ///
 /// Read as bytes, as what was printed may be cut inside a character.
 pub fn settled(text: &[u8]) -> usize {
     let line = text.iter().rposition(|b| matches!(b, b'\n' | b'\r')).map_or(0, |at| at + 1);
     let word = |end: usize| text[line..end].iter().rposition(u8::is_ascii_whitespace).map_or(line, |at| line + at + 1);
-    if let Some(at) = find_ci(&text[line..], BOX_TOKEN) {
-        return word(line + at);
+    let named = NAMES.iter().filter_map(|name| find_ci(&text[line..], name)).min();
+    let bearers: Vec<(usize, Bearer)> = (line..text.len()).filter(|at| starts_ci(&text[*at..], AUTHORIZATION)).map(|at| (at, bearer(text, at))).collect();
+    let authorized = bearers.iter().find(|(_, given)| matches!(given, Bearer::Begun | Bearer::Token { open: true, .. })).map(|(at, _)| at - line);
+    // What waits may have a token in it that is told by what stands in a word
+    // before (`Bearer <token>","url":"https:`): that waits with it.
+    let with_its_name = |mut from: usize| {
+        while let Some((at, _)) = bearers.iter().find(|(at, given)| *at < from && matches!(given, Bearer::Token { end, .. } if *end > from)) {
+            from = word(*at);
+        }
+        from
+    };
+    if let Some(at) = named.into_iter().chain(authorized).min() {
+        return with_its_name(word(line + at));
     }
     let start = word(text.len());
     let last = &text[start..];
@@ -643,12 +878,16 @@ pub fn settled(text: &[u8]) -> usize {
     // read again once the hub restarts, so its rest would stand for nothing.
     let begins = |mark: &[u8]| (1..mark.len()).any(|n| ends_ci(last, &mark[..n]) && starts_a_name(&last[..last.len() - n]));
     let begun = || {
-        [BOX_TOKEN, b"_token", b"%5ftoken"].iter().any(|mark| begins(mark))
+        NAMES.iter().chain([&AUTHORIZATION, &&b"_token"[..], &&b"%5ftoken"[..]]).any(|mark| begins(mark))
             || escape_begun(last)
+            // What a call's first name is told by ([`in_a_call`]).
+            || last.ends_with(b"(")
+            || last.ends_with(b"(b")
+            || in_a_call(last)
             || (1..JWT_PART.len()).any(|n| last.ends_with(&JWT_PART[..n]) && starts_a_name(&last[..last.len() - n]))
     };
     if holds || jwt || address() || link() || begun() {
-        start
+        with_its_name(start)
     } else {
         text.len()
     }
@@ -705,15 +944,25 @@ fn said_after<H: AsRef<[u8]>>(before: &str, text: &str, hidden: &[H], unfinished
     marked.said_from(before.len())
 }
 
-/// Letters enough for any key to be told by: put where one may go on.
-const MORE: &str = "xxxxxxxxxxxxxxxxxxxxxxxx";
+/// Letters and digits enough for any key to be told by: put where one may go
+/// on. Of every kind a bearer's token is told by ([`opaque`]), and the first
+/// of them no hex digit, so they finish no escape.
+const MORE: &str = "xX0xX0xX0xX0xX0xX0xX0xX0";
+
+/// The length of the end of `bytes` past the backslashes of a `\u` escape it
+/// is cut inside of, if it is: its `u` and the digits that came.
+fn escape_begun_past(bytes: &[u8]) -> usize {
+    let digits = bytes.iter().rev().take(4).take_while(|b| b.is_ascii_hexdigit()).count();
+    if digits < 4 && bytes[..bytes.len() - digits].ends_with(b"\\u") { digits + 1 } else { 0 }
+}
 
 /// The key that `text` ends inside of, `more` coming next: what a colour
 /// code or an escape it is cut inside of will stand for is not known yet, so
 /// it is left out, however long: where the key ends is said as if it were
 /// there, `more` right after `text`.
 fn reaches(text: &str, more: &str) -> Option<Cut> {
-    let whole = text[..text.len() - colour_begun(text.as_bytes())].trim_end_matches('\\');
+    let whole = &text[..text.len() - colour_begun(text.as_bytes())];
+    let whole = whole[..whole.len() - escape_begun_past(whole.as_bytes())].trim_end_matches('\\');
     let cut = cuts(&format!("{whole}{more}")).into_iter().find(|cut| cut.start < whole.len() && cut.end >= whole.len())?;
     Some(Cut { end: cut.end + (text.len() - whole.len()), ..cut })
 }
@@ -765,14 +1014,15 @@ impl OpenKey {
         }
         let bytes = text.as_bytes();
         let code = bytes.len() - colour_begun(bytes);
-        let escapes = bytes[start.min(code)..code].iter().rev().take_while(|b| **b == b'\\').count();
+        let past = code - escape_begun_past(&bytes[..code]);
+        let escapes = bytes[start.min(past)..past].iter().rev().take_while(|b| **b == b'\\').count();
         // As many as tell the same, however many came: a quote is told by
         // what is left of them past whole turns ([`quoted_value`]), and with
         // none around the value one tells as much as more.
         let turn = opened_by(&bytes[from..start]).map_or(1, |depth| 2 * depth + 2);
         let kept = if escapes == 0 { 0 } else { (escapes - 1) % turn + 1 };
         // Of a colour code, that one has begun: its numbers tell nothing.
-        let so_far = format!("{}{MORE}{}", &text[from..start], &text[code - kept..bytes.len().min(code + 2)]);
+        let so_far = format!("{}{MORE}{}", &text[from..start], &text[past - kept..bytes.len().min(code + 2)]);
         Some(if inside(&so_far).is_some() { OpenKey { so_far } } else { OpenKey::unnamed() })
     }
 
@@ -1099,6 +1349,10 @@ mod tests {
             ("env ASCII_TOKEN=opaque-", "env ASCII_TOKEN=[redacted]"),
             ("ASCII_TOKEN=\"opa que\x1b[0", "ASCII_TOKEN=\"[redacted]"),
             ("h?_token=\"ab", "h?_token=\"[redacted]"),
+            ("> Authorization: Bearer", "> Authorization: Bearer"),
+            ("> Authorization: Bearer ab", "> Authorization: Bearer [redacted]"),
+            ("X-Daytona-Preview-Token: ab", "X-Daytona-Preview-Token: [redacted]"),
+            ("X-Daytona-Preview-Token: ab\\u00", "X-Daytona-Preview-Token: [redacted]"),
             ("h _token==abc", "h _token==[redacted]"),
             ("a eyJhbGci", "a [redacted]"),
             (link.as_str(), link.replace(&TOKEN[..5], HIDDEN).as_str()),
@@ -1124,6 +1378,10 @@ mod tests {
             ("{\\\"ASCII_TOKEN\\\": \\\"abc", "d\\/e\\\\nf\\\"} x", "\"} x"),
             ("ASCII_TOKEN=abc", "d\x1b[01;31me\x1b[mf x", " x"),
             ("ASCII_TOKEN=abc\x1b[0", "1;31mdef x", " x"),
+            ("X-Blaxel-Preview-Token: abc", "def x", " x"),
+            ("{\"Authorization\": \"Bearer abc", "d\\/e+f%2B:g=,hij\" x", "\" x"),
+            ("{\"Authorization\": \"Bearer abc\\u00", "3def\" x", "\" x"),
+            ("> Authorization: FlyV1 abc", "def,ghi: x", " x"),
             ("ASCII_TOKEN=\"abc\x1b[38;2;255;255;255;48;2;10;10;10", ";1md e\" x", "\" x"),
         ] {
             for size in 1..=rest.len() {
@@ -1255,7 +1513,7 @@ mod tests {
             r#"{"type":"access","scope":"read","note":"box-scoped"}"#,
             r#"{"a":{"type":"box-scoped"}}"#,
         ] {
-            let text = format!("Authorization: Bearer {}", jwt(claims));
+            let text = format!("token {}", jwt(claims));
             assert_eq!(redact(&text), text, "{claims}");
         }
         // Not whole, or no JWT.
@@ -1270,9 +1528,10 @@ mod tests {
     /// in one pass.
     #[test]
     fn a_long_run_of_jwt_starts_is_read_once() {
-        for text in ["eyJ".repeat(200_000), "eyJ.".repeat(150_000), "ASCII_TOKEN".repeat(50_000)] {
+        for text in ["eyJ".repeat(200_000), "eyJ.".repeat(150_000), "ASCII_TOKEN".repeat(50_000), "Authorization: Bearer ".repeat(30_000), "authorization:".repeat(40_000), "Authorization: Bearer a:".repeat(20_000), format!("Authorization: Bearer {}", "a".repeat(600_000))] {
             let began = std::time::Instant::now();
             assert_eq!(redact(&text), text);
+            settled(text.as_bytes());
             assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
         }
     }
@@ -1312,11 +1571,200 @@ mod tests {
     /// A word that starts no key is shown at once, with no space after it.
     #[test]
     fn only_what_may_be_a_key_waits() {
-        for text in ["", "hello", "....", "Password: ", "one", "done", "src/lib.rs", "http://localhost:3000/x", "MAX_", "data", "x = 1", "https", "true", "1;31", "\x1b[1m", "%3F"] {
+        for text in ["", "hello", "....", "Password: ", "one", "done", "src/lib.rs", "http://localhost:3000/y", "MAX_", "data", "x = 1", "https", "true", "1;31", "\x1b[1m", "%3F"] {
             assert_eq!(settled(text.as_bytes()), text.len(), "{text}");
         }
-        for (text, waits) in [("x ASCII_TOK", "ASCII_TOK"), ("x ASCII_TOKEN = \"a b", "ASCII_TOKEN = \"a b"), ("x\nh?_token=a", "h?_token=a"), ("go https://u:p", "https://u:p"), ("x eyJ", "eyJ"), ("x=ey", "x=ey"), ("ls /d", "/d"), ("is a", "a"), ("h?_", "h?_"), ("src/", "src/"), ("a https:", "https:"), ("a https:/", "https:/"), ("\x1b[1;3", "\x1b[1;3"), ("a 5%3", "5%3"), ("x\\u00", "x\\u00"), ("x r%2Fd/", "r%2Fd/")] {
+        for (text, waits) in [("x ASCII_TOK", "ASCII_TOK"), ("x ASCII_TOKEN = \"a b", "ASCII_TOKEN = \"a b"), ("x\nh?_token=a", "h?_token=a"), ("go https://u:p", "https://u:p"), ("x eyJ", "eyJ"), ("x=ey", "x=ey"), ("ls /d", "/d"), ("is a", "a"), ("h?_", "h?_"), ("src/", "src/"), ("a https:", "https:"), ("a https:/", "https:/"), ("\x1b[1;3", "\x1b[1;3"), ("a 5%3", "5%3"), ("x\\u00", "x\\u00"), ("x r%2Fd/", "r%2Fd/"), ("a x", "x"), ("h.set(", "h.set("), ("h.set(\\\"", "h.set(\\\""), ("a E2b-Traf", "E2b-Traf"), ("a \"X-Blaxel-Preview-Token\", \"b c", "\"X-Blaxel-Preview-Token\", \"b c")] {
             assert_eq!(&text[settled(text.as_bytes())..], waits, "{text}");
+        }
+    }
+
+    /// After an `Authorization` only what may be a bearer's token waits: a
+    /// question that names one is shown before its line ends.
+    #[test]
+    fn a_question_that_names_a_bearers_token_is_shown_as_it_is_asked() {
+        for text in [
+            "Paste your authorization code: ",
+            "Authorization: Bearer failed (401), retry? ",
+            "Authorization: Bearer token required. Continue? [y/N] ",
+            "Authorization: FlyV1 token required. Continue? [y/N] ",
+            "Authorization: Bearer bearer token? ",
+            "Authorization: Basic dXNlcjpwYXNz ",
+            "{\"Authorization\": \"Bearer $TOKEN\", ",
+            "authorization, bearer: ",
+            "The Authorization header? ",
+        ] {
+            assert_eq!(settled(text.as_bytes()), text.len(), "{text}");
+            assert_eq!(redact(text), text);
+        }
+        for (text, waits) in [
+            ("-H Author", "Author"),
+            ("-H \"Authorization", "\"Authorization"),
+            ("> Authorization: ", "Authorization: "),
+            ("> Authorization: Bear", "Authorization: Bear"),
+            ("> Authorization: Bearer", "Authorization: Bearer"),
+            ("> Authorization: FlyV1 ", "Authorization: FlyV1 "),
+            ("> Authorization: Bearer abcdef", "Authorization: Bearer abcdef"),
+            ("> Authorization: Bearer abcdef0123456789abcdef", "Authorization: Bearer abcdef0123456789abcdef"),
+            ("> Authorization: Bearer abcdef0123456789abcdef,", "Authorization: Bearer abcdef0123456789abcdef,"),
+            ("> Authorization: Bearer abcdef\\u00", "Authorization: Bearer abcdef\\u00"),
+            ("> Authorization: Bearer abcdef%2", "Authorization: Bearer abcdef%2"),
+        ] {
+            assert_eq!(&text[settled(text.as_bytes())..], waits, "{text}");
+        }
+        // Past its end nothing more waits.
+        let ended = "> Authorization: Bearer abcdef0123456789abcdef > ";
+        assert_eq!(settled(ended.as_bytes()), ended.len());
+    }
+
+    /// Every way a request to a private preview gives what opens it.
+    #[test]
+    fn what_opens_a_private_preview_is_cut_by_its_name() {
+        for name in ["X-Blaxel-Preview-Token", "x-daytona-preview-token", "e2b-traffic-access-token", "E2B-Traffic-Access-Token", "__Host-hsbx_ep"] {
+            for token in ["abc123", "bl_live-0123.ABC~def+/=", "abcdefghijklmnop"] {
+                for (before, after) in [
+                    ("curl -H '{}: ", "' https://h/"),
+                    ("curl -H \"{}: ", "\" https://h/"),
+                    ("curl -H {}:", " https://h/"),
+                    ("> {}: ", "\r\n> Accept: */*"),
+                    ("* [HTTP/2] [1] [{}: ", "]"),
+                    ("http https://h {}:", " x==1"),
+                    ("{\"{}\":\"", "\",\"x\":1}"),
+                    ("{\"headers\": {\"{}\": \"", "\"}}"),
+                    (r#""{\"{}\":\""#, r#"\",\"x\":1}""#),
+                    ("{'{}': '", "'}"),
+                    ("(b'{}', b'", "')"),
+                    ("b'{}: ", "\\r\\n'"),
+                    ("headers.set(\"{}\", \"", "\");"),
+                    ("headers.set('{}','", "')"),
+                    ("\x1b[1m{}\x1b[0m: ", "\n"),
+                    ("?{}=", "&x=1"),
+                    ("?{}%3D", "%26x"),
+                    ("Cookie: a=b; {}=", "; c=d"),
+                    ("Set-Cookie: {}=", "; Path=/; Secure; HttpOnly"),
+                    ("env {} => ", ""),
+                ] {
+                    let before = before.replace("{}", name);
+                    let (text, said) = (format!("{before}{token}{after}"), format!("{before}{HIDDEN}{after}"));
+                    assert_eq!(redact(&text), said, "{text}");
+                    assert_eq!(redact(&said), said, "cut again: {text}");
+                }
+            }
+        }
+        assert_eq!(redact("#HttpOnly_h.example\tFALSE\t/\tTRUE\t0\t__Host-hsbx_ep\tabc123"), "#HttpOnly_h.example\tFALSE\t/\tTRUE\t0\t__Host-hsbx_ep\t[redacted]");
+        for text in [
+            "curl -H \"X-Blaxel-Preview-Token: $TOKEN\" https://h/",
+            "curl -H \"X-Daytona-Preview-Token: ${TOKEN}\" https://h/",
+            "-H 'x-daytona-preview-token: <token>' -H 'e2b-traffic-access-token: {token}'",
+            "X-Blaxel-Preview-Token is missing",
+            "X-Blaxel-Preview-Token-Expiry: 300",
+            "no __Host-hsbx_ep cookie; __Host-hsbx_ep_next=1",
+            "headers.get(\"X-Blaxel-Preview-Token\")",
+            "headers.set(\"X-Blaxel-Preview-Token\", token)",
+            "[\"X-Blaxel-Preview-Token\", \"X-Daytona-Preview-Token\"]",
+            "MyX-Blaxel-Preview-Token: 4",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    /// Every way a bearer's token is given, in either scheme, and what it is
+    /// said as.
+    #[test]
+    fn a_bearers_token_is_cut_where_it_reads_as_one() {
+        for token in [
+            "abcdef0123456789",
+            "abcdefghijklmnOP",
+            "sk_live-0123.ABC~def+/gh==",
+            "fm2_lJPECAAAAA/b+c=,fm2_lJPETgAAA==,fo1_abc",
+            "v1:abcdefghijklmnopq",
+            "12|abcdefghijklmnopqrst",
+            "abcdef%2Bghijkl%3D0123",
+            &jwt(r#"{"sub":"1"}"#),
+        ] {
+            for scheme in ["Bearer", "bearer", "FlyV1", "Bearer FlyV1"] {
+                for (before, after) in [
+                    ("Authorization: {} ", ""),
+                    ("> authorization: {} ", "\r\n> Accept: */*"),
+                    ("curl -H 'Authorization: {} ", "' https://h/"),
+                    ("curl -H \"Proxy-Authorization:{}  ", "\" https://h/"),
+                    ("* [HTTP/2] [1] [authorization: {} ", "]"),
+                    ("{\"Authorization\":\"{} ", "\",\"x\":1}"),
+                    (r#"{\"Authorization\": \"{} "#, r#"\"}"#),
+                    ("{'authorization': b'{} ", "'}"),
+                    ("[(b'authorization', b'{} ", "')]"),
+                    (".header(\"Authorization\", \"{} ", "\")"),
+                    ("\x1b[1mAuthorization\x1b[0m: {} \x1b[33m", "\x1b[0m"),
+                    ("Authorization={} ", "&x=1"),
+                    ("Authorization => '{} ", "'"),
+                    ("{authorization: {} ", ", x: 1}"),
+                    ("sent Authorization: {} ", ": 401"),
+                    ("sent (Authorization: {} ", ")"),
+                ] {
+                    let before = before.replacen("{}", scheme, 1);
+                    let (text, said) = (format!("{before}{token}{after}"), format!("{before}{HIDDEN}{after}"));
+                    assert_eq!(redact(&text), said, "{text}");
+                    assert_eq!(redact(&said), said, "cut again: {text}");
+                }
+            }
+        }
+        // Its own characters as JSON writes them, and parted by a colour.
+        assert_eq!(redact(r#"{"Authorization":"Bearer abc\/def0123\u003dghij\u003d\u003d"}"#), r#"{"Authorization":"Bearer [redacted]"}"#);
+        assert_eq!(redact("Authorization: Bearer abcdef\x1b[01;31m01234\x1b[m56789 x"), "Authorization: Bearer [redacted] x");
+    }
+
+    #[test]
+    fn what_is_no_bearers_token_is_left() {
+        for text in [
+            "Authorization: Bearer $TOKEN",
+            "-H \"Authorization: Bearer ${TOKEN}\"",
+            "-H \"Authorization: Bearer $(cat token0123456789)\"",
+            "Authorization: Bearer <access_token_0123456789>",
+            "Authorization: Bearer {access_token_0123456789}",
+            "printf 'Authorization: Bearer %s' \"$T\"",
+            "Authorization: Bearer YOUR_ACCESS_TOKEN_HERE",
+            "Authorization: Bearer token required",
+            "Authorization: Bearer authentication-required",
+            "Authorization: Bearer /run/secrets/token-0123",
+            "Authorization: Bearer: abcdef0123456789",
+            "Authorization: Bearer [redacted] ***",
+            "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==",
+            "Authorization: Bearerabcdef0123456789",
+            "MyAuthorization: Bearer abcdef0123456789",
+            "Authorization_x: Bearer abcdef0123456789",
+            "the bearer abcdef0123456789 of Authorization",
+            // What an escape is written with counts for nothing.
+            r"Authorization: Bearer abc\u003ddefg",
+            r"Authorization: Bearer abcdefghijkl\u003d\u003d\u003d",
+            "Authorization: Bearer abc%3Ddef%3Dghi",
+            "Authorization: Bearer a:b:c:d:e1:::::::::::",
+            "Authorization: Bearer short1,abcdef0123456789",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    /// Every one of them, parted anywhere and let go of anywhere.
+    #[test]
+    fn what_opens_a_preview_is_cut_the_same_in_pieces() {
+        let text = format!(
+            "> X-Blaxel-Preview-Token: n4m3d\n{{\"x-daytona-preview-token\": \"n4m3d\", \"Authorization\": \"Bearer b34rer-0123456789AB\"}}\n> authorization: FlyV1 fm2_b34rerABCDEFGHI,fm2_b34rerXYZ next {{\"authorization\":\"Bearer b34rer0123456789AB\",\"url\":\"https://h/d/a_token\",\"a\":[\"eyJ\"]}} Cookie: __Host-hsbx_ep=n4m3d; a=1\nAuthorization: Bearer token required? set(\"e2b-traffic-access-token\", \"n4m3d\")\nc\tTRUE\t__Host-hsbx_ep\tn4m3d\nAuthorization: Bearer v1:b34rerabcdefghijklmn: 401 \"Authorization\": \"Bearer b34rer\\/ABCD\\u003d0123456789%2Bab\" {} done\n",
+            "\x1b[1mAuthorization\x1b[0m: Bearer \x1b[33mb34rer0123456789abc\x1b[0m"
+        );
+        let want = redact(&text);
+        assert_eq!(want.matches(HIDDEN).count(), 11, "{want}");
+        assert!(!want.contains("n4m3d") && !want.contains("b34rer") && want.contains("token required?"), "{want}");
+        for at in 0..=text.len() {
+            let settled = settled(&text.as_bytes()[..at]);
+            let first = redact(&text[..settled]);
+            assert!(want.starts_with(&first), "parted at {at}: {first}");
+            let shown = &first[first.rfind(char::is_whitespace).map_or(0, |at| at + 1)..];
+            assert_eq!(first.clone() + &redact_after(shown, &text[settled..], NONE), want, "parted at {at}");
+            let rest = redact(&text[settled..]);
+            assert!(!rest.contains("n4m3d") && !rest.contains("b34rer"), "restarted at {at}: {rest}");
+            // Let go of here, no part of a value is shown.
+            let unfinished = redact_unfinished("", &text[..at], NONE);
+            assert!(!["n4", "b34", "fm2"].iter().any(|part| unfinished.contains(part)), "let go of at {at}: {unfinished}");
         }
     }
 
@@ -1385,6 +1833,7 @@ mod tests {
             "_token=", "_TOKEN%3D", "%5ftoken=", "abc12345", "[redacted]", "***", "$", "\"", "'", "\\", "\\\"", "&", "%26", "%", "%2", ";", ")", "|", " ", "\n", "://", "https://", "@", ":", "/", "//", "?", "#", "=",
             "é", "😀", "%3f", "%41", "\\u0026", "\\u0041", "\\n", "\x1b[1m", "m", "MAX", "-", "==", "/d/", "%2Fd%2F", HUB, TOKEN, &link, "d", "_", "ssh://", "file://",
             "ASCII_TOKEN", "ascii_token=", "\"ASCII_TOKEN\": \"", "\\\"ASCII_TOKEN\\\":\\\"", "%3D", " = ", "=>", ":=", "\\u003d", "}", "]", ",", "null", "\x1b[K", "${", "eyJ", ".", &token, "\0", "\r",
+            "X-Blaxel-Preview-Token", "x-daytona-preview-token: ", "(\"e2b-traffic-access-token\", \"", "__Host-hsbx_ep", "\t", "b'", "Authorization", "authorization: Bearer ", "\"Authorization\": \"", "Bearer ", "FlyV1 ", "Bear", "fm2_", "(", "xe",
         ];
         let mut seed: u64 = 0x5eed_1234_abcd_ef01;
         let mut next = || {

@@ -1505,6 +1505,13 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
         (JobState::Done, "ASCII_TOKEN=bx-s3cr3t-01 make".to_owned(), "ASCII_TOKEN=[redacted] make".to_owned()),
         (JobState::Failed, r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), r#"{"ascii_token": "[redacted]"}"#.to_owned()),
         (JobState::Stopped, format!("curl -H 'authorization: bearer {BOX_JWT}' https://h/"), "curl -H 'authorization: bearer [redacted]' https://h/".to_owned()),
+        // What opens a private preview, by its name, and a bearer's token.
+        (JobState::Done, "curl -H 'X-Blaxel-Preview-Token: bx-s3cr3t-03' https://h/".to_owned(), "curl -H 'X-Blaxel-Preview-Token: [redacted]' https://h/".to_owned()),
+        (JobState::Done, r#"{"x-daytona-preview-token": "bx-s3cr3t-04"}"#.to_owned(), r#"{"x-daytona-preview-token": "[redacted]"}"#.to_owned()),
+        (JobState::Failed, "e2b-traffic-access-token: bx-s3cr3t-05".to_owned(), "e2b-traffic-access-token: [redacted]".to_owned()),
+        (JobState::Done, "curl -b __Host-hsbx_ep=bx-s3cr3t-06 https://h/".to_owned(), "curl -b __Host-hsbx_ep=[redacted] https://h/".to_owned()),
+        (JobState::Done, "curl -H 'Authorization: Bearer bx-s3cr3t-0Pq7Rw2' https://h/".to_owned(), "curl -H 'Authorization: Bearer [redacted]' https://h/".to_owned()),
+        (JobState::Done, "curl -H 'Authorization: FlyV1 fm2_bx-s3cr3t-0Pq7,fm2_bx-s3cr3t-8Rw2' https://h/".to_owned(), "curl -H 'Authorization: FlyV1 [redacted]' https://h/".to_owned()),
     ];
     // A link's slashes each written their own way.
     let mixed = [("/", "%2F"), ("%2f", "/"), (r"\/", "%2f"), ("%2F", r"\/"), ("/", r"\/"), (r"\/", "/")]
@@ -1525,7 +1532,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     keep_as(&live, &kept[0].1);
     let clean = job(&mut w, 91, Some(JobState::Done));
     let near = job(&mut w, 92, Some(JobState::Done));
-    keep_as(&near, &format!("ls /d/data https://h/?a@b && echo _token= $ASCII_TOKEN {OTHER_JWT}"));
+    keep_as(&near, &format!("ls /d/data https://h/?a@b && echo _token= $ASCII_TOKEN {OTHER_JWT} 'X-Blaxel-Preview-Token is missing; send an Authorization: Bearer header'"));
     let row = |w: &World, id: &JobId| w.store.find::<Job>(id.as_str()).unwrap().unwrap();
     // One let go of, as `retire` leaves it: only its events say its command.
     let retired = job(&mut w, 93, Some(JobState::Done));

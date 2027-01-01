@@ -508,13 +508,17 @@ const ENDED_STATES: [&str; 3] = ["done", "failed", "stopped"];
 ///
 /// A sandbox's token is told by its name (`ASCII_TOKEN`), or, where it
 /// stands alone, as any JWT is: two parts, each starting `eyJ`, a dot
-/// between them. JSON keeps both as they are written.
+/// between them. JSON keeps both as they are written. What opens a private
+/// preview is told by the name of its header or its cookie, and the token an
+/// `Authorization` carries by that and its scheme, `Bearer` or `FlyV1`.
 ///
 /// A link's `/d/` may have each of its slashes written its own way (`/`,
 /// `%2F`, or `\/`, whose `\` JSON keeps as `\\`): every pair is looked for.
 /// Before the `d` a `\/` ends in `/`, so it needs no pair of its own.
 fn may_hold_a_key(column: &str) -> String {
     let mut likes = vec![r"%\_token=%".to_owned(), r"%\_token\%3d%".to_owned(), r"%\%5ftoken%".to_owned(), "%://%@%".to_owned(), r"%ascii\_token%".to_owned(), "%eyj%.eyj%".to_owned()];
+    likes.extend(["%x-blaxel-preview-token%", "%x-daytona-preview-token%", "%e2b-traffic-access-token%", r"%\_\_host-hsbx\_ep%"].map(str::to_owned));
+    likes.extend(["%authorization%bearer%", "%authorization%flyv1%"].map(str::to_owned));
     for before in ["/", r"\%2f"] {
         for after in ["/", r"\%2f", r"\\"] {
             likes.push(format!("%{before}d{after}%"));
@@ -593,7 +597,10 @@ pub(crate) fn scrub_job_keys(ctx: &mut Ctx) -> R<usize> {
 /// source.
 ///
 /// 2: a sandbox's own token is looked for too, by its name or as a JWT.
-const JOB_KEY_RULES_VERSION: i64 = 2;
+///
+/// 3: and what opens a private preview, by its header's or its cookie's
+/// name, and the token of an `Authorization: Bearer` or `FlyV1`.
+const JOB_KEY_RULES_VERSION: i64 = 3;
 
 /// How far the jobs and their events are cut, as the last start that cut
 /// them left it (`job_key_scrub`), kept in the same change as the cuts. A
@@ -1604,7 +1611,7 @@ mod tests {
         let digest: String = Sha256::digest(rules.join("\n\n")).iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             (JOB_KEY_RULES_VERSION, digest.as_str()),
-            (2, "ba76ff1d0adc64994b52db9950fc5a307596efbea74d1d9166fcb3cf2688e3bc"),
+            (3, "328c1c4dd8a7860c517969ac03537cbe48db78ecda5ddff62d9806ab3f3c20c3"),
             "What is cut from a job, or how it is found, has changed. If anything is found or cut now that was not, raise JOB_KEY_RULES_VERSION, \
              or no record already cut is ever read again for it; then put the version and the digest here."
         );
