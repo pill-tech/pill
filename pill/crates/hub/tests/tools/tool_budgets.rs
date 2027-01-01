@@ -2305,13 +2305,18 @@ fn a_worker_finds_record_rows_and_ask_withdraw() {
     }
     // `tool_find` leads with `threads_index` for a read of threads, however
     // it is said; a search of them keeps its own tool.
-    for query in ["list threads", "open threads", "show threads", "get threads", "read threads", "fetch threads", "threads list", "list my threads", "list active threads", "list running threads", "list all threads", "list project threads", "show project threads"] {
+    for query in ["list threads", "open threads", "show threads", "get threads", "read threads", "fetch threads", "threads list", "list my threads", "list active threads", "list running threads", "list all threads", "list project threads", "show project threads", "list threads across projects", "list threads with open asks", "show threads with running jobs", "list closed threads", "show finished threads", "thread list", "list thread", "list new threads", "show threads touching this file"] {
         let names = found(query);
         assert_eq!(names.first().map(String::as_str), Some("threads_index"), "`{query}` finds {names:?}");
     }
     for (query, tool) in [("find threads", "thread_find"), ("search threads", "threads_search")] {
         let names = found(query);
         assert_eq!(names.first().map(String::as_str), Some(tool), "`{query}` finds {names:?}");
+    }
+    // Another collection said before the threads is the one read.
+    for query in ["list jobs of my threads", "list asks of my threads"] {
+        let names = found(query);
+        assert_eq!(names.first().map(String::as_str), Some("record_rows"), "`{query}` finds {names:?}");
     }
     // A word saying which rows (`updated`, `raised`) is no write.
     let names = found("list updated items");
@@ -2320,7 +2325,7 @@ fn a_worker_finds_record_rows_and_ask_withdraw() {
     assert!(names.iter().any(|name| name == "record_rows"), "{names:?}");
     // A verb of another tool's (`open an item`, `change item status`) never
     // leads with `record_rows`.
-    for query in ["open an item", "open an ask", "change item status", "change the job status", "add item description"] {
+    for query in ["open an item", "open an ask", "change item status", "change the job status", "add item description", "updating item status", "starting a full job", "creating an item spec", "setting job status"] {
         let names = found(query);
         assert_ne!(names.first().map(String::as_str), Some("record_rows"), "`{query}` finds {names:?}");
     }

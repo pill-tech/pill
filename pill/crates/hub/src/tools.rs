@@ -5288,12 +5288,23 @@ const ROW_READS_PLURAL: &[&str] = &["open", "list"];
 /// [`RECORD_ROWS`].
 const ROW_CLOSED: &[&str] = &["closed", "close", "finished", "completed", "done"];
 
+/// Those of [`ROW_CLOSED`] that say which threads to read (`list closed
+/// threads`): [`THREADS_INDEX`] reads finished ones too. Never `close`,
+/// a write.
+const THREADS_CLOSED: &[&str] = &["closed", "finished", "completed", "done"];
+
+/// All a query may say to read the threads by the singular (`thread list`,
+/// `list thread`): any other word asks for something of one thread (`list
+/// thread messages`).
+const THREAD_LIST: &[&str] = &["thread", "list", "show", "get", "open", "read", "fetch", "the", "my", "all"];
+
 /// The words of a write, or of a job's log or a thread's transcript, which
 /// other tools do (`thread_create`, `item_file`, `job_start`, `job_output`,
 /// `recall_read`), never [`RECORD_ROWS`]: `open a new thread`, `write the
-/// item spec`, `change item status`, `read job log`. Only as said here or
-/// with an `s` (`logs`): `updated` or `raised` says which rows to read
-/// (`list updated items`).
+/// item spec`, `change item status`, `read job log`. As said here, with an
+/// `s` (`logs`) or an `-ing` (`updating item status`), never an `-ed`:
+/// `updated` or `raised` says which rows to read (`list updated items`).
+/// [`says_write`] reads them.
 const ROW_NOT_READS: &[&str] = &["new", "create", "add", "file", "raise", "start", "write", "edit", "update", "change", "set", "post", "send", "log", "output", "transcript"];
 
 /// What [`RECORD_ROWS`] scores over its words when a query reads rows:
@@ -5301,7 +5312,7 @@ const ROW_NOT_READS: &[&str] = &["new", "create", "add", "file", "raise", "start
 /// `item_*`, `ask_*`, `wake_*` or `job_*` tool, `items_closed`: 10 to 14) or
 /// also says `list` (`thread_queued_list` for `list jobs of my threads`),
 /// and at least the two words [`listed_matches`] holds a listed tool to.
-/// Never for a write, a job's log or a transcript ([`ROW_NOT_READS`]:
+/// Never for a write, a job's log or a transcript ([`says_write`]:
 /// `job_output` and `recall_read` read those), nor closed rows. What
 /// [`THREADS_INDEX`] scores over its words when a query reads threads, too.
 const ROWS_READ_SCORE: usize = 24;
@@ -5311,25 +5322,54 @@ const ROWS_READ_SCORE: usize = 24;
 /// one, [`family_of_rows`]) and a read ([`ROW_READS`]; `open` or `list`
 /// alone only of a plural or a family, [`ROW_READS_PLURAL`]), and never
 /// closed rows ([`ROW_CLOSED`]: `items_closed`'s) nor a write, a job's log
-/// or a transcript ([`ROW_NOT_READS`]: `close item`, `file item`, `open a
-/// new thread`, `read job log`). A write (`withdraw ask`, `schedule wake`)
-/// names no read.
+/// or a transcript ([`says_write`]: `close item`, `file item`, `open a new
+/// thread`, `read job log`). A write (`withdraw ask`, `schedule wake`)
+/// names no read. Nor where threads are read and said before any collection
+/// (`list threads with open asks`: [`reads_threads`]), but in a family of
+/// rows.
 fn reads_rows(asked: &[String], in_rows: bool) -> bool {
-    if !reads_open(asked) {
+    if says(asked, ROW_CLOSED) || (0..asked.len()).any(|at| says_write(asked, at)) {
+        return false;
+    }
+    if !in_rows && reads_threads(asked) && threads_at(asked).is_some_and(|at| !says(&asked[..at], ROW_NOUNS)) {
         return false;
     }
     let reads_alone = asked.iter().any(|word| forms(word).iter().any(|form| ROW_READS.contains(&form.as_str()) && !ROW_READS_PLURAL.contains(&form.as_str())));
     (in_rows || says(asked, ROW_NOUNS)) && (reads_alone || (says(asked, ROW_READS_PLURAL) && (in_rows || says_rows(asked))))
 }
 
-/// Whether `asked` reads which threads there are: it says `threads` and a
-/// read ([`ROW_READS`]) other than `find` (`thread_find`'s), under the
-/// words [`reads_rows`] is held to ([`reads_open`]). Never where another
-/// collection is said in the plural (`list asks of my threads`): those
-/// rows are read, by [`RECORD_ROWS`].
+/// Whether `asked` reads which threads there are: it says `threads` (or
+/// only [`THREAD_LIST`]'s words) and a read ([`ROW_READS`]) other than
+/// `find` (`thread_find`'s), and no write, log or transcript
+/// ([`says_write`]). Of threads and other collections in the plural, the
+/// one said first is read: `list threads with open asks` reads threads,
+/// `list asks of my threads` rows, by [`RECORD_ROWS`].
+///
+/// Three words that stop a read of rows may say which threads: `new` and
+/// [`THREADS_CLOSED`] under a read that is no verb of another tool's (`list
+/// new threads`, never `open new threads`), and a `file` said after them
+/// (`show threads touching this file`), unless it is joined on as a verb
+/// (`list threads and file an item`).
 fn reads_threads(asked: &[String]) -> bool {
-    let reads = asked.iter().any(|word| forms(word).iter().any(|form| form != "find" && ROW_READS.contains(&form.as_str())));
-    reads && asked.iter().any(|word| word == "threads") && reads_open(asked) && !says_rows(asked)
+    let Some(at) = threads_at(asked) else { return false };
+    let reads = |but: &[&str]| asked.iter().any(|word| forms(word).iter().any(|form| ROW_READS.contains(&form.as_str()) && !but.contains(&form.as_str())));
+    if !reads(&["find"]) || says_rows(&asked[..at]) {
+        return false;
+    }
+    let reads_alone = reads(&["find", "open"]);
+    let which = |i: usize| match asked[i].as_str() {
+        "new" => reads_alone,
+        "file" | "files" => i > at && !["and", "then", "to"].contains(&asked[i - 1].as_str()),
+        word => reads_alone && THREADS_CLOSED.contains(&word),
+    };
+    (0..asked.len()).all(|i| which(i) || !(says_write(asked, i) || says(&asked[i..=i], ROW_CLOSED)))
+}
+
+/// Where `asked` names the threads themselves: at `threads`, or at
+/// `thread` where it only asks for their list ([`THREAD_LIST`]).
+fn threads_at(asked: &[String]) -> Option<usize> {
+    let lists = || asked.iter().any(|word| word == "list") && asked.iter().all(|word| THREAD_LIST.contains(&word.as_str()));
+    asked.iter().position(|word| word == "threads").or_else(|| asked.iter().position(|word| word == "thread").filter(|_| lists()))
 }
 
 /// Whether any of `asked`, in any of its forms, is `among` these words.
@@ -5343,12 +5383,22 @@ fn says_rows(asked: &[String]) -> bool {
     asked.iter().any(|word| !ROW_NOUNS.contains(&word.as_str()) && forms(word).iter().any(|form| ROW_NOUNS.contains(&form.as_str())))
 }
 
-/// Whether `asked` says no word of closed rows ([`ROW_CLOSED`], in any of
-/// its forms) and none of a write, a log or a transcript
-/// ([`ROW_NOT_READS`], as said there or with an `s`).
-fn reads_open(asked: &[String]) -> bool {
-    let not_read = |word: &String| ROW_NOT_READS.contains(&word.as_str()) || singular(word).is_some_and(|one| ROW_NOT_READS.contains(&one.as_str()));
-    !says(asked, ROW_CLOSED) && !asked.iter().any(not_read)
+/// Whether the word `at` in `asked` is one of a write, a log or a
+/// transcript ([`ROW_NOT_READS`]): as said there, with an `s`, or with an
+/// `-ing` (`updating item status`, `adding an item`), however short its
+/// stem. An `-ing` after the rows or threads it is said of tells which of
+/// them to read (`list jobs starting today`), and is no write.
+fn says_write(asked: &[String], at: usize) -> bool {
+    let word = asked[at].as_str();
+    let write = |said: &str| ROW_NOT_READS.contains(&said);
+    if write(word) || singular(word).is_some_and(|one| write(&one)) {
+        return true;
+    }
+    let Some(stem) = word.strip_suffix("ing") else { return false };
+    // `posting`, `writing`, `setting`.
+    let doubled = stem.chars().next_back().and_then(|last| stem.strip_suffix(last)).filter(|one| one.chars().next_back() == stem.chars().next_back());
+    let writes = write(stem) || write(&format!("{stem}e")) || doubled.is_some_and(write);
+    writes && !says_rows(&asked[..at]) && !asked[..at].iter().any(|word| word == "threads")
 }
 
 /// Whether a family a caller named is a collection of the record
@@ -5402,7 +5452,7 @@ impl Query {
 /// rows of the record (`read item body`, `list open asks`, `list wakes`)
 /// scores [`RECORD_ROWS`] [`ROWS_READ_SCORE`] more: no tool names a read
 /// of an item, ask, wake or job, so the one reading them leads; never a
-/// write, a job's log or a transcript ([`ROW_NOT_READS`]). One reading
+/// write, a job's log or a transcript ([`says_write`]). One reading
 /// threads (`show threads`) scores [`THREADS_INDEX`] so. Outside the
 /// tests every caller reads its query once ([`Query::in_family`]) and
 /// scores with [`score_in`].
@@ -18534,6 +18584,22 @@ pub(crate) mod tests {
         assert!(create.description.starts_with("Create an evidence document") && !create.description.contains("a page"), "{}", create.description);
     }
 
+    /// Reads of threads that say another collection after them, closed or
+    /// new ones, a file they touch, or the singular.
+    const THREADS_READ: &[&str] = &[
+        "list threads across projects",
+        "list threads with open asks",
+        "show threads with running jobs",
+        "show threads with an open ask",
+        "list closed threads",
+        "show finished threads",
+        "thread list",
+        "list thread",
+        "list new threads",
+        "show threads touching this file",
+        "list threads updating the wiki",
+    ];
+
     /// A query reading open rows of the record (a collection's noun and a
     /// read) scores `record_rows` above every tool sharing that noun alone,
     /// and is told it first (`core: true`) where a worker is listed it, in
@@ -18570,18 +18636,54 @@ pub(crate) mod tests {
             "change item status",
             "change the job status",
             "add item description",
+            "updating item status",
+            "starting a full job",
+            "creating an item spec",
+            "setting job status",
+            "adding item description",
+            "filing a task with the full spec",
+            "writing the item spec",
         ] {
             assert!(!Query::new(query).reads_rows, "{query}");
         }
-        // Threads read, however the query says it; never a search of them,
-        // a write, closed ones, one thread, or another collection's rows.
+        // Said after the rows, an `-ing` tells which of them.
+        assert!(Query::new("list jobs starting today").reads_rows);
+        // Threads read, however the query says it, closed or new ones too;
+        // never a search of them, a write, one thread, or another
+        // collection's rows.
         for query in ["list threads", "open threads", "show threads", "get threads", "threads list", "list my threads", "list running threads", "list project threads", "show project threads"] {
             assert!(Query::new(query).reads_threads, "{query}");
         }
-        for query in ["find threads", "search threads", "threads", "list closed threads", "open new threads", "read threads transcript", "read thread", "list asks of my threads", "list items"] {
+        for query in THREADS_READ {
+            assert!(Query::new(query).reads_threads && !Query::new(query).reads_rows, "{query}");
+        }
+        for query in [
+            "find threads",
+            "search threads",
+            "threads",
+            "open new threads",
+            "create new threads",
+            "close threads",
+            "close finished threads",
+            "list threads to close",
+            "file threads",
+            "list threads and file an item",
+            "updating threads list",
+            "read threads transcript",
+            "read thread",
+            "open a new thread",
+            "list thread messages",
+            "close thread list",
+            "list asks of my threads",
+            "list jobs of my threads",
+            "list closed items of my threads",
+            "list items",
+        ] {
             assert!(!Query::new(query).reads_threads, "{query}");
         }
         assert!(Query::new("list asks of my threads").reads_rows);
+        // A family of rows says its collection, wherever `threads` is said.
+        assert!(Query::in_family("list threads with open asks", Some("asks")).reads_rows);
         // A family of rows says the collection: a read alone reads it, a
         // write alone never.
         for (query, family) in [("read body", "item"), ("full body", "items"), ("show", "jobs"), ("open", "asks"), ("status", "job")] {
@@ -18613,6 +18715,8 @@ pub(crate) mod tests {
             ("job status", None),
             ("list updated items", None),
             ("list jobs of my threads", None),
+            ("list asks of my threads", None),
+            ("list jobs starting today", None),
         ] {
             let found = find(&unlisted, &listed_now, query, family);
             assert_eq!((&found["matches"][0]["name"], &found["matches"][0]["core"]), (&json!(RECORD_ROWS), &json!(true)), "`{query}` ({family:?}): {found}");
@@ -18640,11 +18744,22 @@ pub(crate) mod tests {
             ("change item status", None),
             ("change the job status", None),
             ("add item description", None),
+            ("updating item status", None),
+            ("starting a full job", None),
+            ("creating an item spec", None),
+            ("setting job status", None),
         ] {
             let found = find(&unlisted, &listed_now, query, family);
             assert!(!found.to_string().contains("\"record_rows\""), "`{query}` ({family:?}): {found}");
         }
-        assert_eq!(find(&unlisted, &listed_now, "read closed items", None)["matches"][0]["name"], "items_closed");
+        for query in ["read closed items", "list closed items", "list closed items of my threads"] {
+            let found = find(&unlisted, &listed_now, query, None);
+            assert_eq!(found["matches"][0]["name"], "items_closed", "`{query}`: {found}");
+        }
+        for query in THREADS_READ {
+            let found = find(&unlisted, &listed_now, query, None);
+            assert_eq!(found["matches"][0]["name"], THREADS_INDEX, "`{query}`: {found}");
+        }
     }
 
     /// Foundations F1-A: `workflow_guide` is a hub tool in no tier's core

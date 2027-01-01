@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_hub::tools::ToolLimits;
 use pill_hub::{Config, Hub, ManualClock, ToolSurfaces};
-use pill_proto::wire::{HubFrame, NodeFrame, ToolCallFrame, ToolResult};
-use pill_proto::{NodeId, ThreadId};
+use pill_proto::wire::{HubFrame, JobOut, JobOutKind, NodeFrame, ToolCallFrame, ToolResult};
+use pill_proto::{JobId, NodeId, ThreadId};
 use pill_record::RecordStore;
 use serde_json::{json, Value};
 
@@ -1009,6 +1009,49 @@ async fn jobs_for(w: &World, command: &str) -> usize {
         })
         .await
         .unwrap()
+}
+
+/// A thread's blind retry of a `job_start` under another call id, asked to
+/// wait for the job's end (`wait_ms`), is the job it started, and says so
+/// once the wait is over: still running, its `note` is the retry's with the
+/// wait's after it; ended within the wait, the retry's alone, beside how it
+/// ended. One job, whatever the wait said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_job_start_that_waits_keeps_saying_it_is_a_retry() {
+    const COMMAND: &str = "echo retried-and-waited-on";
+    const WAITED: &str = "Still running in background.";
+    let mut w = start("retry-dedup-job-wait").await;
+    let thread = at_home(&mut w, "Starts and retries", "/srv/guide").await;
+    let job = |wait_ms: u64| json!({ "thread": thread, "command": COMMAND, "wait_ms": wait_ms });
+
+    // Started now, its wait run out: what the wait said, and no retry.
+    let first = call_ok(&mut w, "j1", &thread, "job_start", job(5_000)).await;
+    assert_eq!((&first["output"]["kind"], &first["status"]), (&json!("created"), &json!("still_running")), "{first}");
+    assert!(first.get("replayed").is_none() && first["note"].as_str().is_some_and(|note| note.starts_with(WAITED)), "{first}");
+    let id = first["op"].as_str().unwrap_or_else(|| panic!("no op in {first}")).to_owned();
+    let retry = format!("Matched your identical job {id} started moments ago and still active, instead of starting a new one.");
+
+    // Its retry, waited on as long: the same job, both said.
+    let again = call_ok(&mut w, "j2", &thread, "job_start", job(5_000)).await;
+    assert_eq!((&again["output"], &again["op"], &again["status"]), (&first["output"], &json!(id), &json!("still_running")), "{again}");
+    assert!(said_again(&again, &retry), "{again}");
+    assert_eq!(again["note"], json!(format!("{retry} {}", first["note"].as_str().unwrap())), "{again}");
+
+    // Retried once more, the job ending while it waits.
+    w.node.send(&frame("j3", &thread, "job_start", job(60_000))).await;
+    wait("the retry, waiting for the job's end", Duration::from_secs(10), || (w.hub.tools.started_for_tests(&thread, "j3") == Some(true)).then_some(()));
+    let ran = JobId::parse(&id).unwrap();
+    for out in [JobOutKind::Started, JobOutKind::Ended { exit_code: Some(0), stopped: false }] {
+        w.node.send(&NodeFrame::JobOut(JobOut { job: ran.clone(), out })).await;
+    }
+    let ended = answers(&mut w, &["j3"]).await.remove("j3").unwrap();
+    assert_eq!(ended.error, None, "{ended:?}");
+    let ended: Value = serde_json::from_str(&ended.content).unwrap();
+    assert_eq!((&ended["op"], &ended["status"], &ended["exit_code"]), (&json!(id), &json!("done"), &json!(0)), "{ended}");
+    assert_eq!((&ended["replayed"], &ended["note"]), (&json!(true), &json!(retry)), "{ended}");
+    assert_eq!(jobs_for(&w, COMMAND).await, 1, "one job, however often it was asked for");
+    w.node.close().await;
+    w.hub.stop().await;
 }
 
 /// The zombie job (itm_01MA6NB17KAP2V31W3AJHSYRT9): commands that passed
