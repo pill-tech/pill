@@ -632,7 +632,10 @@ test("only a harness too old for Pill on the machine: Connect still offers Claud
   try {
     // What the demo had added is gone here too first: a row once in the list stays in it.
     await app.until(`(() => { const p = __pill.the(), ids = p.list({ kind: 'harness', order: [{ field: 'name' }] }); return !!ids && ids.every((id) => (p.row('harness', id)?.state ?? 'available') === 'available'); })()`, 10_000);
-    await app.run(`(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [{ harness: 'opencode', installed: true, version: '1.4.0', signed_in: null, error: 'OpenCode 2.3.1 or later is required' }] }] }) : read(name, args)); __pill.onboarding.open('harnesses'); return true; })()`);
+    // The guide may have opened by itself: closed, and gone, before it opens anew, or it stays as it was and never asks.
+    await app.run(`(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [{ harness: 'opencode', installed: true, version: '1.4.0', signed_in: null, error: 'OpenCode 2.3.1 or later is required' }] }] }) : read(name, args)); return true; })()`);
+    await app.until(`!document.querySelector('.onb')`, 10_000);
+    await app.run(`__pill.onboarding.open('harnesses')`);
     await at(app, "harnesses");
     const list = `[...document.querySelectorAll('.ofl .ofl-list:not(.ofl-more):not(.ofl-router) .onb-hr[data-harness]')].map((r) => [r.dataset.harness, r.querySelector('.st2').textContent])`;
     await app.until(`${list}.length >= 3`, 10_000);
