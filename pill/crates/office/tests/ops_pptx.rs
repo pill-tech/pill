@@ -49,7 +49,10 @@ fn shape_text_by_id_and_range_keep_formatting() {
     assert_eq!(deck.slides[0].shapes[1].text, "Point one\nPoint اثنان");
     assert_eq!(deck.slides[0].title.as_deref(), Some("مرحبا"));
     let slide = entry_text(&out.bytes, "ppt/slides/slide1.xml");
-    assert!(slide.contains(r#"<a:r><a:rPr lang="en-US" sz="2400" b="1"/><a:t>Point </a:t></a:r><a:r><a:rPr lang="en-US" sz="2400" b="1"/><a:t>اثنان</a:t></a:r>"#), "{slide}");
+    assert!(
+        slide.contains(r#"<a:r><a:rPr lang="en-US" sz="2400" b="1"/><a:t>Point اثنان</a:t></a:r>"#),
+        "{slide}"
+    );
     assert_raw_preserved(&before, &out.bytes, &out.modified_parts);
     // A wrong slide id is a stale target.
     let err = apply_patches(
@@ -1455,6 +1458,6 @@ fn range_edits_beside_fields_apply_and_into_them_are_refused() {
     ] {
         let err =
             apply_patches(&before, &ops(json!([range(p, start, end, expect, "-")]))).unwrap_err();
-        assert!(refused(err).contains("fld"), "{p} {start}..{end}");
+        assert!(refused(err).contains("a field"), "{p} {start}..{end}");
     }
 }

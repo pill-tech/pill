@@ -114,7 +114,7 @@ export type OfficePatch =
   | { op: "xlsx_set_cell"; sheet: SheetSelector; cell: string; value?: CellValue; formula?: string; expect?: CellExpectation }
   | { op: "docx_replace_paragraph"; block_index: number; para_id?: string; expect_text: string; new_text: string; track_changes?: boolean; author?: string; date?: string }
   | { op: "pptx_replace_text"; slide_index: number; shape_index: number; expect_text: string; new_text: string }
-  | { op: "pptx_replace_text_range"; slide_index: number; slide_id?: number; shape: ShapeSelector; paragraph_index: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string }
+  | { op: "pptx_replace_text_range"; slide_index: number; slide_id?: number; shape: ShapeSelector; paragraph_index: number; /** The later paragraph `end` is in; a newline in the texts is a paragraph's end. */ end_paragraph_index?: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string }
   | { op: "xlsx_set_cell_value"; sheet: SheetSelector; cell: string; value: CellValue; expected_hash?: string }
   | { op: "xlsx_set_cell_formula"; sheet: SheetSelector; cell: string; formula: string; expected_hash?: string }
   | { op: "xlsx_clear_cell"; sheet: SheetSelector; cell: string }

@@ -464,10 +464,13 @@ describe("1E Step 4: run styles on an empty shape wait for its first words", () 
     const shape = session.view.inspection.deck.slides[0].shapes.find((x) => x.preset === "roundRect");
     assert.equal(D.holdsRunStyle(shape), true, "just inserted: no text");
     const sel = O.shapeById(shape.shape_id, shape.shape_index);
-    // Why they are held: the engine has no run to write them on, so a style now changes no byte.
+    // Why they are held: with no words a style now shows nowhere, only on the blank line's end mark.
     const bytes0 = Buffer.from(session.view.bytes);
     const direct = await e.applyOperationsDetailed(bytes0, { ops: O.shapeStyleOps(0, s0.slide_id, sel, { font_family: "Arial", text: { bold: true, size_pt: 32 } }) });
-    assert.deepEqual(Buffer.from(direct.bytes), bytes0, "a run style on an empty shape is a no-op in the engine");
+    const xmlOf = (bytes) => partText(bytes, s0.part_path ?? "ppt/slides/slide1.xml");
+    const mark = '<a:endParaRPr b="1" sz="3200"><a:latin typeface="Arial"/></a:endParaRPr>';
+    assert.equal(xmlOf(direct.bytes).split(mark).length, 2);
+    assert.equal(xmlOf(direct.bytes).replace(mark, ""), xmlOf(bytes0));
     // The editor holds them (no stage) and splits off what applies now.
     const held = {};
     for (const [style, remember] of [

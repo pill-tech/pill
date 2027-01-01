@@ -125,7 +125,6 @@ async function deckOf(paragraphs) {
     editorText: D.editorText,
     textCommitOps: D.textCommitOps,
     heldLook: D.heldLook,
-    emptiedLook: D.emptiedLook,
     pendingKeyOf: D.pendingKeyOf,
     runLook: D.runLook,
     // Pruned on each new view, as the editor's effect does.
@@ -164,6 +163,8 @@ async function deckOf(paragraphs) {
       return land;
     },
     drop: () => box.dropEdit(),
+    /** Run styles set on the shape while it is empty. */
+    hold: (look) => setPending((m) => ({ ...m, [D.pendingKeyOf(slide().slide_id, title())]: look })),
     body: () => bodyOf(session.view.bytes),
     open: () => box.startEdit(title()),
     type,
@@ -369,17 +370,112 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
     }
   });
 
-  test("a line added, taken away or first given words still goes in whole, in the first run's look", async () => {
-    for (const [body, typed] of [
-      [TITLE, "Plan\nB"],
-      [TITLE + TITLE, "Plan"],
-      [TITLE + p(), "Plan\nB"],
+  test("a line added, taken away, split, joined or first given words: every other line and run keeps its look", async () => {
+    const two = REVENUE + p(run("Costs"));
+    for (const [body, typed, want] of [
+      [REVENUE, "Revenue by region\nB", [["*Revenue", " by region"], ["B"]]],
+      [REVENUE, "Revenue\n by region", [["*Revenue"], [" by region"]]],
+      [REVENUE, "Title\nRevenue by region", [["*Title"], ["*Revenue", " by region"]]],
+      [two, "Revenue by region\nNew\nCosts", [["*Revenue", " by region"], ["New"], ["Costs"]]],
+      [two, "Revenue by region", [["*Revenue", " by region"]]],
+      [two, "Costs", [["Costs"]]],
+      [two, "Revenue by region Costs", [["*Revenue", " by region Costs"]]],
+      [two, "Revenue by area\n\nAll costs", [["*Revenue", " by area"], [], ["All costs"]]],
+      [TITLE, "Plan\nB", [["*Plan"], ["*B"]]],
+      [TITLE + TITLE, "Plan", [["*Plan"]]],
+      [TITLE + p(), "Plan\nB", [["*Plan"], ["*B"]]],
     ]) {
       const d = await deckOf(body);
       d.open();
       d.type(typed);
       await d.commit();
-      assert.deepEqual([d.title().text, d.title().bold, d.title().font_size_pt, d.said], [typed, true, 24, []]);
+      assert.deepEqual([d.title().text, looks(d.body()), d.said, d.session.state.staged], [typed, want, [], 1], JSON.stringify(typed));
+    }
+  });
+
+  test("a line emptied by a pause, then typed again, keeps its look, and so do the others", async () => {
+    for (const [body, want] of [
+      [REVENUE + p(run("Costs")), [["*Revenue", " by region"], ["Margin"]]],
+      [p(run("Costs")) + TITLE, [["Costs"], ["*Margin"]]],
+    ]) {
+      const d = await deckOf(body);
+      const was = d.body();
+      const first = d.title().text.split("\n")[0];
+      d.open();
+      await d.pause(`${first}\n`);
+      await d.pause(`${first}\nMargin`);
+      await d.commit();
+      assert.deepEqual([looks(d.body()), d.said], [want, []]);
+      await d.session.undo();
+      await d.session.undo();
+      assert.equal(d.body(), was);
+    }
+  });
+
+  test("words changed either side of a bold one in one pause leave it bold", async () => {
+    const d = await deckOf(p(run("Our "), run("Revenue", BOLD), run(" by region")));
+    d.open();
+    await d.pause("The Revenue by team");
+    assert.deepEqual([looks(d.body()), d.session.state.staged], [[["The ", "*Revenue", " by team"]], 1]);
+  });
+
+  test("a pause's saves never pile runs up", async () => {
+    const d = await deckOf(REVENUE);
+    d.open();
+    for (let n = 1; n <= 12; n++) await d.pause(`Revenue by region${"s".repeat(n)}`);
+    const rest = ` by region${"s".repeat(12)}`;
+    for (const word of ["Reve-nue", "Reve--nue"]) await d.pause(word + rest);
+    assert.equal(d.body(), p(run("Reve--nue", BOLD), run(rest)));
+  });
+
+  test("words typed after a link stay out of it, but for letters that carry its last word on", async () => {
+    const link = (text) => `<a:r><a:rPr lang="en-US"><a:hlinkClick r:id="rId1"/></a:rPr><a:t>${text}</a:t></a:r>`;
+    const d = await deckOf(p(run("Our "), link("site")));
+    d.open();
+    await d.pause("Our sites");
+    await d.pause("Our sites, and more");
+    await d.commit();
+    assert.deepEqual([d.body(), d.said], [p(run("Our "), link("sites"), run(", and more")), []]);
+  });
+
+  test("words typed after a slide number go in; changing the number itself is refused in words that say why", async () => {
+    const number = '<a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="en-US" b="1"/><a:t>12</a:t></a:fld>';
+    const d = await deckOf(p(number));
+    d.open();
+    d.type("12 of 90");
+    await d.commit();
+    assert.deepEqual([d.body(), d.said], [p(number, run(" of 90", BOLD)), []]);
+    d.open();
+    d.type("13 of 90");
+    await d.commit();
+    assert.equal(d.title().text, "12 of 90");
+    assert.match(d.said.join(), /holds a field/);
+  });
+
+  test("a shape emptied keeps all of its look, a theme colour and strikethrough too, also once undone back to empty", async () => {
+    const rPr = (name, lang = ' lang="en-US"') => `<a:${name}${lang} sz="2400" strike="sngStrike"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:${name}>`;
+    const d = await deckOf(p(`<a:r>${rPr("rPr")}<a:t>Plan</a:t></a:r>`, run(" B", BOLD)));
+    const write = async (text) => (d.open(), d.type(text), await d.commit());
+    await write("");
+    assert.equal(d.body(), p(rPr("endParaRPr")));
+    await write("Road");
+    await d.session.undo();
+    await write("Map");
+    assert.ok(d.body().startsWith(`<a:p><a:r>${rPr("rPr")}<a:t>Map</a:t></a:r>`), d.body());
+    assert.deepEqual(d.said, []);
+  });
+
+  test("a look held for a new box's first words outlasts a pause that saved line breaks alone", async () => {
+    for (const hidden of [false, true]) {
+      const d = await deckOf(p());
+      d.hold({ bold: true, size_pt: 24 });
+      d.open();
+      const save = async (text) => (hidden ? (d.type(text), await d.now()) : await d.pause(text));
+      await save("\n");
+      assert.equal(d.title().text, "\n", "saved");
+      await save("\nTwo");
+      await d.commit();
+      assert.deepEqual([d.title().text, d.title().bold, d.title().font_size_pt, d.said], ["\nTwo", true, 24, []]);
     }
   });
 });
@@ -387,17 +483,29 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
 describe("textCommitOps, with no engine", () => {
   const sel = { id: 7 };
   const range = (paragraph_index, start, end, expect_text, new_text) => ({ op: "pptx_replace_text_range", slide_index: 0, slide_id: 256, shape: sel, paragraph_index, start, end, expect_text, new_text });
-  test("a range for each changed paragraph, in code points; a paragraph's own carriage return is left alone", () => {
+  test("a range for each change, the last first, in code points; a paragraph's own carriage return is left alone", () => {
     assert.deepEqual(D.textCommitOps(0, 256, sel, "a\nb", "a\nb"), []);
-    assert.deepEqual(D.textCommitOps(0, 256, sel, "\u{1F680} go\nb", "\u{1F680} gone\nc"), [range(0, 4, 4, "", "ne"), range(1, 0, 1, "b", "c")]);
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "\u{1F680} go\nb", "\u{1F680} gone\nc"), [range(1, 0, 1, "b", "c"), range(0, 4, 4, "", "ne")]);
     assert.deepEqual(D.textCommitOps(0, 256, sel, "a\r\nb", "a\nbc"), [range(1, 1, 1, "", "c")]);
     assert.deepEqual(D.textCommitOps(0, 256, sel, "Hi", ""), [range(0, 0, 2, "Hi", "")]);
   });
-  test("the look an emptied shape holds is its text's run styles alone, and only once it has none", () => {
-    const shape = { text: "Hi", bold: true, font_size_pt: 24, fill: "3A6DB8", alignment: "ctr" };
-    assert.deepEqual(D.emptiedLook(shape, ""), { bold: true, size_pt: 24 });
-    assert.equal(D.emptiedLook(shape, "H"), undefined);
-    assert.equal(D.emptiedLook({ ...shape, text: "" }, ""), undefined);
-    assert.equal(D.emptiedLook({ text: "Hi" }, ""), undefined);
+  test("lines added and taken away: whole ones, whichever letters they share with those beside them", () => {
+    const lines = (from, to, start, end, expect_text, new_text) => ({ ...range(from, start, end, expect_text, new_text), ...(from === to ? {} : { end_paragraph_index: to }) });
+    for (const [before, after, want] of [
+      ["Costs\nMargin", "Costs\nMars\nMargin", [lines(0, 0, 5, 5, "", "\nMars")]],
+      ["A\nA", "A\nA\nA", [lines(1, 1, 1, 1, "", "\nA")]],
+      ["A", "B\nA", [lines(0, 0, 0, 0, "", "B\n")]],
+      ["Costs\nCosts more", "Costs more", [lines(0, 1, 0, 0, "Costs\n", "")]],
+      ["A\r\nB\r\nC", "A\nC", [lines(0, 1, 1, 1, "\r\nB", "")]],
+      ["X\nA\nB", "A\nB\nC", [lines(2, 2, 1, 1, "", "\nC"), lines(0, 1, 0, 0, "X\n", "")]],
+      ["A\nB", "C\nD\nE", [lines(1, 1, 0, 1, "B", "D\nE"), lines(0, 0, 0, 1, "A", "C")]],
+    ])
+      assert.deepEqual(D.textCommitOps(0, 256, sel, before, after), want, JSON.stringify(after));
+  });
+  test("words changed apart are changes of their own, unless only spaces and points are left between them", () => {
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "Our plan, 2026", "The plan, 2027"), [range(0, 13, 14, "6", "7"), range(0, 0, 3, "Our", "The")]);
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "by region", "for areas"), [range(0, 0, 9, "by region", "for areas")]);
+    const long = (w) => Array.from({ length: 3000 }, (_, i) => `${w}${i}`).join(" ");
+    assert.equal(D.textCommitOps(0, 256, sel, long("a"), long("b")).length, 1, "a long text typed over whole");
   });
 });

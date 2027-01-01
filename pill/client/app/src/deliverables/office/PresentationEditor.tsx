@@ -78,7 +78,6 @@ import {
   canEngineDuplicate,
   canReorder,
   clipHeld,
-  emptiedLook,
   heldLook,
   pendingKeyOf,
   prunePending,
@@ -342,8 +341,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   const [formats, setFormats] = createSignal<Record<string, Look>>({}, { ownedWrite: true });
   /**
    * Run styles (font, size, bold, italic, underline, text colour) set on a shape with no text yet, by its slide and id
-   * (`pendingKeyOf`: a reorder keeps them): the engine has no run to write them on, so they wait here, never as an undo
-   * step of their own, and go in with its first words (`textCommitOps`). Kept through other edits while the shape is
+   * (`pendingKeyOf`: a reorder keeps them): with no words to show them they wait here, never as an undo step of their
+   * own, and go in with its first words (`textCommitOps`). Kept through other edits while the shape is
    * there and empty (`prunePending`); dropped once written, with the shape, or with the edits discarded.
    */
   const [pending, setPending] = createSignal<Record<string, Look>>({}, { ownedWrite: true });
@@ -677,11 +676,6 @@ export default function PresentationEditor(props: OfficeEditorProps) {
    * `pending`, held again if Escape leaves the shape empty.
    */
   let editOpened: { ref: ShapeRef; text: string; staged: boolean; saves: OfficePatch[][]; held?: Look } | null = null;
-  /** A shape just emptied keeps its text's look for its next words, as PowerPoint does (`emptiedLook`). */
-  const holdEmptied = (slideId: number, shape: ShapeSummary, after: string) => {
-    const look = emptiedLook(shape, after);
-    if (look) setPending((m) => ({ ...m, [pendingKeyOf(slideId, shape)]: look }));
-  };
   /**
    * Stages a shape's words as its box holds them, for its commit and for a pause alike: what was written, or null when
    * the edit was refused. A shape's first words carry the run styles it held back while empty, over the look its empty
@@ -692,11 +686,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     const pkey = pendingKeyOf(s.slide_id, shape);
     const held = heldLook(shape, untrack(pending)[pkey]);
     const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, after, held);
-    if (!held)
-      return stage("Edit text", ops).then((ok) => {
-        if (ok) holdEmptied(s.slide_id, shape, after);
-        return ok ? ops : null;
-      });
+    if (!held) return stage("Edit text", ops).then((ok) => (ok ? ops : null));
     // The look written here is this editor's own: the view change keeps it, and the controls stay as they were.
     formatting++;
     return stage("Edit text", ops).then((ok) => {
@@ -791,8 +781,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       let remember = want;
       if (!style) continue;
       if (holdsRunStyle(shape)) {
-        // No text yet: its run styles wait for its first words (an engine write now would change nothing, and still be an
-        // undo step); fill, outline and alignment go in now.
+        // No text yet: its run styles wait for its first words (written now they would change nothing seen, and still be
+        // an undo step); fill, outline and alignment go in now.
         const { run, rest } = splitRunStyle(style);
         if (run) holds[pendingKeyOf(s.slide_id, shape)] = runLook(remember);
         if (!rest) continue;

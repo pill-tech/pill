@@ -9,7 +9,7 @@ use crate::pptx;
 use crate::xml::{escape_attr, escape_text, Document, Element, Splice};
 
 use super::docx_ops::{font_name, highlight, Highlight};
-use super::util::{self, check_hash, prefix_for, q, quoted_pair, rebuild_element, sha256_str};
+use super::util::{self, check_hash, prefix_for, q, rebuild_element, sha256_str};
 use super::{
     check_text, invalid, precondition, unsupported, Alignment, PatchError, Patcher, RunFormat,
     ShapeSelector, ShapeStyle,
@@ -272,181 +272,6 @@ impl Patcher {
             .ok_or_else(|| unsupported(i, format!("shape {at} has no text frame")))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn pptx_replace_range(
-        &mut self,
-        i: usize,
-        slide_index: usize,
-        at: usize,
-        paragraph_index: usize,
-        (start, end): (usize, usize),
-        expect_text: &str,
-        new_text: &str,
-    ) -> Result<(), PatchError> {
-        // `\u{b}` (a soft line break) is not XML-safe as a character; it is
-        // written as `a:br`, so it is checked as the line break it becomes.
-        check_text(i, "new text", &new_text.replace('\u{b}', "\n"), 1_000_000)?;
-        if new_text.contains('\n') {
-            return Err(invalid(
-                i,
-                "a range edit stays in its paragraph: use \\u{b} for a line break",
-            ));
-        }
-        let part = self.slide_part(i, slide_index)?;
-        let doc = self.work.xml(&part)?;
-        let tree = pptx::sp_tree(&doc).ok_or_else(|| unsupported(i, "slide has no shape tree"))?;
-        let shape = pptx::top_shapes(tree)[at];
-        let tx = shape
-            .child("txBody")
-            .ok_or_else(|| unsupported(i, format!("shape {at} has no text frame")))?;
-        let p = tx.children_named("p").nth(paragraph_index).ok_or_else(|| {
-            precondition(i, format!("shape {at} has no paragraph {paragraph_index}"))
-        })?;
-        let a = p.prefix().unwrap_or("a").to_string();
-        let src = &doc.src;
-        // Runs and line breaks, with their spans.
-        let mut pieces: Vec<(&Element, usize, Vec<char>, bool)> = Vec::new();
-        let mut pos = 0;
-        for c in p.elements() {
-            let (text, plain): (Vec<char>, bool) = match c.local_name() {
-                "r" => (
-                    c.child("t")
-                        .map(|t| t.text())
-                        .unwrap_or_default()
-                        .chars()
-                        .collect(),
-                    c.elements().all(|e| matches!(e.local_name(), "rPr" | "t")),
-                ),
-                "br" => (vec!['\u{b}'], true),
-                "fld" => (
-                    c.child("t")
-                        .map(|t| t.text())
-                        .unwrap_or_default()
-                        .chars()
-                        .collect(),
-                    false,
-                ),
-                "pPr" | "endParaRPr" => continue,
-                // Anything else (an inline equation, an extension) holds no
-                // text this reads, and is never rewritten: a range that
-                // reaches across it is refused.
-                _ => (Vec::new(), false),
-            };
-            let n = text.len();
-            pieces.push((c, pos, text, plain));
-            pos += n;
-        }
-        let text: Vec<char> = pieces.iter().flat_map(|x| x.2.iter().copied()).collect();
-        if start > end {
-            return Err(invalid(i, format!("range {start}..{end} runs backwards")));
-        }
-        if end > text.len() {
-            return Err(precondition(
-                i,
-                format!(
-                    "range {start}..{end} is outside paragraph {paragraph_index}'s {} characters",
-                    text.len()
-                ),
-            ));
-        }
-        let have: String = text[start..end].iter().collect();
-        if have != expect_text {
-            let [have, expect_text] = quoted_pair(&have, expect_text);
-            return Err(precondition(
-                i,
-                format!(
-                    "paragraph {paragraph_index} reads {have} at {start}..{end}, expected {expect_text}"
-                ),
-            ));
-        }
-        if start == end && new_text.is_empty() {
-            return Ok(());
-        }
-        let rpr_of = |e: &Element| {
-            e.child("rPr")
-                .map(|r| r.outer(src).to_string())
-                .unwrap_or_default()
-        };
-        let edit = if text.is_empty() {
-            // New text is formatted like the paragraph's end mark, without
-            // the mark's hyperlink (which would turn the text into a link).
-            let rpr = p
-                .child("endParaRPr")
-                .map(|e| super::end_mark_as_rpr(e, src, &["hlinkClick", "hlinkMouseOver"]))
-                .unwrap_or_default();
-            let at_pos = p.child("endParaRPr").map_or(p.close_start, |e| e.start);
-            if p.self_closing {
-                Splice::replace(
-                    p.start,
-                    p.end,
-                    format!(
-                        "{}{}</{}>",
-                        p.rebuild_start_tag(&[], &[], false),
-                        runs_xml(&a, &rpr, new_text),
-                        p.name
-                    ),
-                )
-            } else {
-                Splice::insert(at_pos, runs_xml(&a, &rpr, new_text))
-            }
-        } else {
-            let hit: Vec<usize> = if start == end {
-                let k = pieces
-                    .iter()
-                    .position(|x| {
-                        x.0.local_name() == "r" && x.1 < start && start <= x.1 + x.2.len()
-                    })
-                    .or_else(|| {
-                        pieces
-                            .iter()
-                            .position(|x| x.0.local_name() == "r" && x.1 == start)
-                    })
-                    .ok_or_else(|| unsupported(i, "no run at that position"))?;
-                vec![k]
-            } else {
-                pieces
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, x)| !x.2.is_empty() && x.1 < end && x.1 + x.2.len() > start)
-                    .map(|(k, _)| k)
-                    .collect()
-            };
-            let (f, l) = (hit[0], *hit.last().expect("non-empty"));
-            if let Some(x) = pieces[f..=l].iter().find(|x| !x.3) {
-                return Err(unsupported(
-                    i,
-                    format!(
-                        "the text holds {} there; edit it in the full editor",
-                        x.0.name
-                    ),
-                ));
-            }
-            let first = &pieces[f];
-            let last = &pieces[l];
-            // New text takes the first run's formatting (a break's own, when
-            // the range starts at one).
-            let anchor = pieces[f..=l]
-                .iter()
-                .find(|x| x.0.local_name() == "r")
-                .unwrap_or(first);
-            let prefix: String = first.2[..start.saturating_sub(first.1).min(first.2.len())]
-                .iter()
-                .collect();
-            let suffix: String = last.2[end.saturating_sub(last.1).min(last.2.len())..]
-                .iter()
-                .collect();
-            let out = format!(
-                "{}{}{}",
-                runs_xml(&a, &rpr_of(first.0), &prefix),
-                runs_xml(&a, &rpr_of(anchor.0), new_text),
-                runs_xml(&a, &rpr_of(last.0), &suffix)
-            );
-            Splice::replace(first.0.start, last.0.end, out)
-        };
-        let bytes = doc.splice(vec![edit])?;
-        self.set_part(&part, bytes)
-    }
-
     pub(super) fn pptx_set_transform(
         &mut self,
         i: usize,
@@ -699,6 +524,32 @@ impl Patcher {
         if text_fmt.is_some() || style.alignment.is_some() {
             tx.ok_or_else(|| unsupported(i, format!("shape {at} has no text frame")))?;
         }
+        let text_set = text_fmt
+            .as_ref()
+            .map(|fmt| text_props(i, &a, fmt))
+            .transpose()?;
+        // The same look as an element of its own, where there is none yet.
+        let props_xml = |name: &str| match &text_set {
+            Some((set, _, add)) => {
+                let attrs: String = set.iter().map(|(n, v)| format!(" {n}=\"{v}\"")).collect();
+                let body: String = add.iter().map(|(_, x)| x.as_str()).collect();
+                if body.is_empty() {
+                    format!("<{a}:{name}{attrs}/>")
+                } else {
+                    format!("<{a}:{name}{attrs}>{body}</{a}:{name}>")
+                }
+            }
+            None => String::new(),
+        };
+        // A line with no words and no end mark takes one, for its first
+        // words: nothing else in it can hold the look.
+        let blank = |p: &Element| {
+            let holds = |c: &Element| matches!(c.local_name(), "r" | "fld" | "br" | "endParaRPr");
+            match p.elements().any(holds) {
+                true => String::new(),
+                false => props_xml("endParaRPr"),
+            }
+        };
         if let (Some(tx), Some(al)) = (tx, style.alignment) {
             let v = match al {
                 Alignment::Left => "l",
@@ -717,8 +568,9 @@ impl Patcher {
                         p.start,
                         p.end,
                         format!(
-                            "{}<{a}:pPr algn=\"{v}\"/></{}>",
+                            "{}<{a}:pPr algn=\"{v}\"/>{}</{}>",
                             p.rebuild_start_tag(&[], &[], false),
+                            blank(p),
                             p.name
                         ),
                     ),
@@ -726,55 +578,36 @@ impl Patcher {
                 });
             }
         }
-        if let Some(fmt) = &text_fmt {
-            let tx = tx.ok_or_else(|| unsupported(i, format!("shape {at} has no text frame")))?;
-            let (set, remove, add) = text_props(i, &a, fmt)?;
-            let set_ref: Vec<(&str, &str)> = set.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        if let (Some((set, remove, add)), Some(tx)) = (&text_set, tx) {
+            let set: Vec<(&str, &str)> = set.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            let restyled = |e: &Element| {
+                let xml = rebuild_element(e, src, &set, &[], &TEXT_RPR_ORDER, remove, add.clone());
+                Splice::replace(e.start, e.end, xml)
+            };
             for p in tx.children_named("p") {
                 for c in p.elements() {
                     match c.local_name() {
                         "r" | "fld" | "br" => match c.child("rPr") {
-                            Some(r) => edits.push(Splice::replace(
-                                r.start,
-                                r.end,
-                                rebuild_element(
-                                    r,
-                                    src,
-                                    &set_ref,
-                                    &[],
-                                    &TEXT_RPR_ORDER,
-                                    &remove,
-                                    add.clone(),
-                                ),
-                            )),
+                            Some(r) => edits.push(restyled(r)),
                             None if !c.self_closing => {
-                                let attrs: String =
-                                    set.iter().map(|(n, v)| format!(" {n}=\"{v}\"")).collect();
-                                let body: String = add.iter().map(|(_, x)| x.as_str()).collect();
-                                let rpr = if body.is_empty() {
-                                    format!("<{a}:rPr{attrs}/>")
-                                } else {
-                                    format!("<{a}:rPr{attrs}>{body}</{a}:rPr>")
-                                };
-                                edits.push(Splice::insert(c.open_end, rpr));
+                                edits.push(Splice::insert(c.open_end, props_xml("rPr")));
                             }
                             None => {}
                         },
-                        "endParaRPr" => edits.push(Splice::replace(
-                            c.start,
-                            c.end,
-                            rebuild_element(
-                                c,
-                                src,
-                                &set_ref,
-                                &[],
-                                &TEXT_RPR_ORDER,
-                                &remove,
-                                add.clone(),
-                            ),
-                        )),
+                        "endParaRPr" => edits.push(restyled(c)),
                         _ => {}
                     }
+                }
+                let mark = blank(p);
+                if mark.is_empty() {
+                    continue;
+                }
+                if !p.self_closing {
+                    edits.push(Splice::insert(p.close_start, mark));
+                } else if style.alignment.is_none() {
+                    let open = p.rebuild_start_tag(&[], &[], false);
+                    let xml = format!("{open}{mark}</{}>", p.name);
+                    edits.push(Splice::replace(p.start, p.end, xml));
                 }
             }
         }

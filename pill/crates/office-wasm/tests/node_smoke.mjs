@@ -301,6 +301,12 @@ for (const kind of ["xlsx", "docx", "pptx"]) {
   } catch (e) {
     assert.equal(e.code, "unsupported");
   }
+  // Lines split after it, and joined again.
+  const split = office.apply_operations(edited, JSON.stringify([range(7, 8, "!", " one\n\ntwo")]));
+  assert.equal(office.inspect_document(split).deck.slides[0].shapes[0].text, "Slide 1 one\n\ntwo");
+  writeFileSync(`${out}/lines.pptx`, split);
+  const joined = office.apply_operations(split, JSON.stringify([{ ...range(7, 3, " one\n\ntwo", "!"), end_paragraph_index: 2 }]));
+  assert.equal(office.inspect_document(joined).deck.slides[0].shapes[0].text, "Slide 1!");
   writeFileSync(`${out}/fields.pptx`, edited);
   console.log("pptx field_spans: ok");
 }

@@ -252,13 +252,11 @@ describe("Iter 3 on the real engine (prebuilt pill-office-wasm)", { skip: engine
     assert.notEqual(D.shapeKeyOf(sid, moved), D.shapeKeyOf(sid, rect), "the look's key moved with its position");
     assert.equal(D.pendingKeyOf(sid, moved), key, "the held look's did not");
     // Duplicate: the copy is the source's bytes, and an empty shape's held styles are not in them (the editor carries them).
-    const bytes0 = Buffer.from(s.session.view.bytes);
-    const direct = await s.e.applyOperationsDetailed(bytes0, { ops: O.shapeStyleOps(0, sid, O.shapeById(moved.shape_id, moved.shape_index), { font_family: "Arial", text: { bold: true } }) });
-    assert.deepEqual(Buffer.from(direct.bytes), bytes0, "held styles: no byte of the source");
     const before = s.slide();
     await s.session.stage({ label: "Duplicate shape", ops: O.duplicateShapeOps(0, sid, O.shapeById(moved.shape_id, moved.shape_index)) });
     const copy = s.slide().shapes.find((x) => !before.shapes.some((y) => y.shape_id === x.shape_id));
     assert.ok(copy, "the copy");
+    assert.deepEqual(D.runLook(D.seedLook(copy)), {}, "no run style in it");
     assert.equal(D.holdsRunStyle(copy), true, "empty too: it holds what the editor carries over");
     assert.notEqual(D.pendingKeyOf(sid, copy), key);
   });
@@ -318,7 +316,7 @@ describe("Iter 3 on the real engine (prebuilt pill-office-wasm)", { skip: engine
     assert.deepEqual({ font_family: own.font_family, size_pt: own.size_pt, bold: own.bold }, { font_family: "Georgia", size_pt: 28, bold: true });
   });
 
-  test("m2: a run style on an empty pasted box changes no byte (why it is held); its fill does", async () => {
+  test("m2: a run style on an empty pasted box changes nothing seen (why it is held): its blank line's end mark alone says it; its fill does", async () => {
     const s = await open("paste");
     const sid = s.slide().slide_id;
     const next = D.nextShapeIndex(s.slide());
@@ -330,7 +328,8 @@ describe("Iter 3 on the real engine (prebuilt pill-office-wasm)", { skip: engine
     assert.equal(pasted.fill?.toUpperCase(), "3A6DB8", "the fill went in");
     const bytes0 = Buffer.from(s.session.view.bytes);
     const direct = await s.e.applyOperationsDetailed(bytes0, { ops: O.shapeStyleOps(0, sid, O.shapeById(pasted.shape_id, pasted.shape_index), D.lookStyle(D.clipHeld(clip))) });
-    assert.deepEqual(Buffer.from(direct.bytes), bytes0, "the run styles would have been an ignored op");
+    const text = (bytes) => shapeXml(partText(bytes, "ppt/slides/slide1.xml"), pasted.shape_id);
+    assert.equal(text(direct.bytes), text(bytes0).replace("</a:p>", '<a:endParaRPr b="1"><a:latin typeface="Arial"/></a:endParaRPr></a:p>'));
   });
 });
 

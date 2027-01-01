@@ -33,6 +33,7 @@ mod docx_track_ops;
 mod image_ops;
 mod pptx_ops;
 mod pptx_shape_ops;
+mod pptx_text_ops;
 pub(crate) mod util;
 mod xlsx_ops;
 mod xlsx_sheet_ops;
@@ -675,13 +676,19 @@ pub enum OfficePatch {
         expected_hash: Option<String>,
     },
     /// Replace the characters `start..end` of one paragraph of a shape,
-    /// keeping every other run and its formatting.
+    /// keeping every other run and its formatting. With
+    /// `end_paragraph_index`, `end` is in that later paragraph, and
+    /// `expect_text` reads the paragraphs joined by newlines. A newline in
+    /// `new_text` starts a paragraph, `\u{b}` breaks a line within one: so
+    /// lines are split, joined, added and taken away.
     PptxReplaceTextRange {
         slide_index: usize,
         #[serde(default)]
         slide_id: Option<u32>,
         shape: ShapeSelector,
         paragraph_index: usize,
+        #[serde(default)]
+        end_paragraph_index: Option<usize>,
         start: usize,
         end: usize,
         expect_text: String,
@@ -2769,6 +2776,7 @@ impl Patcher {
                 slide_id,
                 shape,
                 paragraph_index,
+                end_paragraph_index,
                 start,
                 end,
                 expect_text,
@@ -2782,8 +2790,8 @@ impl Patcher {
                     i,
                     *slide_index,
                     at,
-                    *paragraph_index,
-                    (*start, *end),
+                    (*paragraph_index, *start),
+                    (end_paragraph_index.unwrap_or(*paragraph_index), *end),
                     expect_text,
                     new_text,
                 )
@@ -3870,7 +3878,7 @@ impl Patcher {
                     .unwrap_or_else(|| "a".into());
                     let body = format!(
                         "<{tx}><{a}:bodyPr/><{a}:lstStyle/>{}</{tx}>",
-                        paragraphs_xml(&a, "", "", "", new_text),
+                        paragraphs_xml(&a, "", "", ["", ""], new_text),
                         tx = shape.qualify("txBody")
                     );
                     if shape.self_closing {
@@ -3926,7 +3934,7 @@ impl Patcher {
         );
 
         let notes = self.fresh_part_name("ppt/notesSlides/notesSlide", ".xml");
-        let paras = paragraphs_xml("a", "", "", "", new_text);
+        let paras = paragraphs_xml("a", "", "", ["", ""], new_text);
         let notes_xml = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"#
@@ -3994,6 +4002,9 @@ impl Patcher {
     }
 }
 
+/// The links a run's properties may hold.
+const LINKS: [&str; 2] = ["hlinkClick", "hlinkMouseOver"];
+
 /// The edit that replaces a text body's paragraphs, keeping `bodyPr`,
 /// `lstStyle` and the first paragraph's and run's properties.
 fn text_body_edit(
@@ -4016,7 +4027,6 @@ fn text_body_edit(
     // Text is flattened into new runs, so a hyperlink on any run would be
     // lost without a word: refuse it. (The end-of-paragraph properties hold
     // no text; a link there is dropped below.)
-    const LINKS: [&str; 2] = ["hlinkClick", "hlinkMouseOver"];
     let first_p = tx.child("p");
     for c in tx.elements() {
         match c.local_name() {
@@ -4081,23 +4091,31 @@ fn text_body_edit(
             .unwrap_or_default(),
         None => first_p
             .and_then(|p| p.child("endParaRPr"))
-            .map(|e| end_mark_as_rpr(e, src, &LINKS))
+            .map(|e| text_props_as(e, src, "rPr", &LINKS))
             .unwrap_or_default(),
     };
     let end = first_p
         .and_then(|p| p.child("endParaRPr"))
         .map(|e| outer_without(e, src, &LINKS))
         .unwrap_or_default();
+    let blank = first_run.and_then(|r| r.child("rPr")).map_or_else(
+        || end.clone(),
+        |e| text_props_as(e, src, "endParaRPr", &LINKS),
+    );
     Ok(Splice::replace(
         tx.open_end,
         tx.close_start,
-        format!("{head}{}", paragraphs_xml(&a, ppr, &rpr, &end, new_text)),
+        format!(
+            "{head}{}",
+            paragraphs_xml(&a, ppr, &rpr, [&end, &blank], new_text)
+        ),
     ))
 }
 
 /// DrawingML paragraphs for text: `\n` separates paragraphs, `\u{b}`
-/// breaks a line within one.
-fn paragraphs_xml(a: &str, ppr: &str, rpr: &str, end: &str, text: &str) -> String {
+/// breaks a line within one. Each ends with the mark `end`; one with no
+/// words with `blank`, the text's look, for its first ones.
+fn paragraphs_xml(a: &str, ppr: &str, rpr: &str, [end, blank]: [&str; 2], text: &str) -> String {
     let mut out = String::new();
     for line in text.split('\n') {
         out.push_str(&format!("<{a}:p>{ppr}"));
@@ -4112,7 +4130,7 @@ fn paragraphs_xml(a: &str, ppr: &str, rpr: &str, end: &str, text: &str) -> Strin
                 ));
             }
         }
-        out.push_str(end);
+        out.push_str(if line.is_empty() { blank } else { end });
         out.push_str(&format!("</{a}:p>"));
     }
     out
@@ -4141,21 +4159,23 @@ fn outer_without(e: &Element, src: &str, drop: &[&str]) -> String {
     out
 }
 
-/// A paragraph's end mark (`a:endParaRPr`) as the run properties of new
-/// text in it (`a:rPr`: the same type, so every attribute and child carries
-/// over), without the children named `drop`. Built from the element's spans
-/// (its start tag, its content, a fresh end tag), so any legal spelling of
-/// the end tag (`</a:endParaRPr >`) closes cleanly.
-fn end_mark_as_rpr(e: &Element, src: &str, drop: &[&str]) -> String {
-    let name = match e.prefix() {
-        Some(p) => format!("{p}:rPr"),
-        None => "rPr".to_string(),
-    };
+/// A run's properties (`a:rPr`) or a paragraph's end mark (`a:endParaRPr`)
+/// as the other, or as itself: the same type, so every attribute and child
+/// carries over, without the children named `drop` (a hyperlink, which would
+/// turn new text into a link). Built from the element's spans (its start
+/// tag, its content, a fresh end tag), so any legal spelling of the end tag
+/// (`</a:endParaRPr >`) closes cleanly.
+fn text_props_as(e: &Element, src: &str, local: &str, drop: &[&str]) -> String {
+    let name = e.qualify(local);
     // The start tag is `<{e.name}` then its attributes (no space may come
     // before the name).
     let mut out = format!("<{name}{}", &src[e.start + 1 + e.name.len()..e.open_end]);
     if e.self_closing {
         return out;
+    }
+    if e.elements().all(|c| drop.contains(&c.local_name())) {
+        out.pop();
+        return out + "/>";
     }
     let mut cur = e.open_end;
     for c in e.elements() {

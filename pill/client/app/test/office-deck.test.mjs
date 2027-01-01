@@ -593,11 +593,13 @@ const CODE = (p) =>
 function textAfter(text, op) {
   if (op.op === "pptx_replace_shape_text") return text === op.expect_text ? op.new_text : null;
   if (op.op !== "pptx_replace_text_range") throw new Error(`no such op here: ${op.op}`);
-  const all = text.split("\n");
-  const chars = [...(all[op.paragraph_index] ?? "")];
-  if (chars.slice(op.start, op.end).join("") !== op.expect_text) return null;
-  all[op.paragraph_index] = [...chars.slice(0, op.start), op.new_text, ...chars.slice(op.end)].join("");
-  return all.join("\n");
+  const all = text.split("\n").map((line) => [...line]);
+  const to = op.end_paragraph_index ?? op.paragraph_index;
+  const at = (paragraph, offset) => all.slice(0, paragraph).reduce((n, line) => n + line.length + 1, 0) + offset;
+  const chars = [...text];
+  const [start, end] = [at(op.paragraph_index, op.start), at(to, op.end)];
+  if (chars.slice(start, end).join("") !== op.expect_text) return null;
+  return [...chars.slice(0, start), op.new_text, ...chars.slice(end)].join("");
 }
 
 /** One slide's text shape and notes, and the engine's ops on them. */
@@ -947,7 +949,6 @@ function textBox({ text = "Before", held, refuse = () => false, takes = true } =
     pendingKeyOf: () => "k",
     pending: () => ({}),
     heldLook: (s) => (s.text === "" ? held : undefined),
-    emptiedLook: D.emptiedLook,
     setPending: () => undefined,
     runLook: () => ({}),
     setFormats: () => undefined,

@@ -3675,7 +3675,6 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       pendingKeyOf: () => "k",
       pending: () => ({}),
       heldLook: () => undefined,
-      emptiedLook: () => undefined,
       shapeById: (id) => id,
       textCommitOps: (_i, _id, _shape, _was, after) => [setOp(after)],
       multi: () => many,

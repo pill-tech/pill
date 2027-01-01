@@ -3,8 +3,9 @@
 // each shape on the canvas takes (moving, resizing, styling, deleting), the geometry of a drag or a resize by one of
 // eight handles, the snap guides, the filmstrip's titles and where a dragged slide drops. Tested with no page.
 
+import { shapeTextEdits } from "./deckText";
 import { fontStackCss } from "./docModel";
-import { EMU_PER_INCH, EMU_PER_PT, hexColor, imageFitEmu, isRtlText, shapeById, shapeColor, shapeStyleOps, shapeTextOps, textDiff, type EmuBounds, type TextEdit } from "./officeOps";
+import { EMU_PER_INCH, EMU_PER_PT, hexColor, imageFitEmu, isRtlText, shapeById, shapeColor, shapeStyleOps, shapeTextOps, type EmuBounds } from "./officeOps";
 import type { FieldSpan, OfficePatch, ParagraphAlignment, RunFormat, ShapePreset, ShapeSelector, ShapeStyle, ShapeSummary, SlideSummary, ZOrder } from "./officeTypes";
 import "../../i18n/catalogs/en/deliverables";
 import { t } from "../../i18n/t";
@@ -936,9 +937,9 @@ export const BACKGROUND_SWATCHES: readonly string[] = ["FFFFFF", "F3F4F6", "E8EE
 export const RUN_LOOK_KEYS = ["bold", "italic", "underline", "color", "size_pt", "font_family"] as const;
 
 /**
- * Whether a shape holds its run styles back: a text frame with no text yet (a shape just inserted). Its paragraphs
- * have no run and no end-of-paragraph properties, so the engine has nowhere to write a font, a size or bold: they wait
- * for its first words and go in with them (`textCommitOps`).
+ * Whether a shape holds its run styles back: a text frame with no text yet (a shape just inserted). With no words to
+ * show them, a font, a size or bold would be an undo step that changes nothing seen: they wait for its first words and
+ * go in with them (`textCommitOps`).
  */
 export const holdsRunStyle = (shape: Pick<ShapeSummary, "has_text_frame" | "text"> | null | undefined): boolean => !!shape && shape.has_text_frame && shape.text === "";
 
@@ -968,57 +969,26 @@ export function splitRunStyle(style: ShapeStyle): { run: ShapeStyle | null; rest
 }
 
 /**
- * A change as the engine takes it: words put in where no run touches (beside soft breaks alone) go in with the nearest
- * character before them, else after, and take its look. Null where the paragraph holds breaks alone.
- */
-function besideRun(text: readonly string[], d: TextEdit): TextEdit | null {
-  const noRun = (at: number) => at < 0 || at >= text.length || text[at] === "\u000b";
-  if (d.start !== d.end || !noRun(d.start - 1) || !noRun(d.start)) return d;
-  let at = d.start - 1;
-  while (at >= 0 && noRun(at)) at--;
-  if (at >= 0) {
-    const kept = text.slice(at, d.start).join("");
-    return { start: at, end: d.end, expect: kept, insert: kept + d.insert };
-  }
-  at = d.end;
-  while (at < text.length && noRun(at)) at++;
-  if (at >= text.length) return null;
-  const kept = text.slice(d.end, at + 1).join("");
-  return { start: d.start, end: at + 1, expect: kept, insert: d.insert + kept };
-}
-
-/**
- * A shape's new words as its paragraphs' own changes, every run round them kept; null where the engine has no such edit:
- * a paragraph added or taken away, or words for one with none (it has no run to take a look from).
- */
-function paragraphEdits(before: string, after: string): (TextEdit & { paragraph: number })[] | null {
-  // Split as the engine joins, on `\n` alone: a carriage return ending a paragraph is its own, which the box never shows.
-  const was = before.split("\n").map((p) => p.replace(/\r$/, ""));
-  const now = after.split("\n");
-  if (was.length !== now.length) return null;
-  const out: (TextEdit & { paragraph: number })[] = [];
-  for (const [paragraph, text] of was.entries()) {
-    const d = textDiff(text, now[paragraph]!);
-    if (!d) continue;
-    const edit = text ? besideRun([...text], d) : null;
-    if (!edit) return null;
-    out.push({ ...edit, paragraph });
-  }
-  return out;
-}
-
-/**
- * A text edit as one undo step: only the words that changed, so the rest keep their look; the shape's text whole where
- * that can't be said (`paragraphEdits`), every paragraph then in its first run's look. An empty shape's first words go in
- * with the run styles it held back (`pending`, run-level parts only), written onto the runs the words just made.
+ * A text edit as one undo step: only the words and lines that changed (`shapeTextEdits`), so the rest keep their look. An
+ * empty shape's first words go in whole, with the run styles it held back (`pending`, run-level parts only) written onto
+ * the runs the words just made, and onto the end of a line with none.
  */
 export function textCommitOps(slideIndex: number, slideId: number, shape: ShapeSelector, before: string, after: string, pending?: ShapeLook | null): OfficePatch[] {
-  const edits = before === after || before === "" ? null : paragraphEdits(before, after);
-  if (edits)
-    return edits.map((e) => ({ op: "pptx_replace_text_range" as const, slide_index: slideIndex, slide_id: slideId, shape, paragraph_index: e.paragraph, start: e.start, end: e.end, expect_text: e.expect, new_text: e.insert }));
+  if (before !== "")
+    return shapeTextEdits(before, after).map(({ from, to, expect, insert }) => ({
+      op: "pptx_replace_text_range" as const,
+      slide_index: slideIndex,
+      slide_id: slideId,
+      shape,
+      paragraph_index: from[0],
+      ...(to[0] === from[0] ? {} : { end_paragraph_index: to[0] }),
+      start: from[1],
+      end: to[1],
+      expect_text: expect,
+      new_text: insert,
+    }));
   const ops = shapeTextOps(slideIndex, slideId, shape, before, after);
-  if (!ops.length || before !== "" || !pending) return ops;
-  const style = lookStyle(runLook(pending));
+  const style = ops.length && pending ? lookStyle(runLook(pending)) : null;
   return style ? [...ops, ...shapeStyleOps(slideIndex, slideId, shape, style)] : ops;
 }
 
@@ -1054,16 +1024,6 @@ export function prunePending(pending: Readonly<Record<string, ShapeLook>>, slide
 export function heldLook(shape: (Pick<ShapeSummary, "has_text_frame" | "text"> & Partial<ReadBack>) | null | undefined, held?: ShapeLook | null): ShapeLook | undefined {
   if (!holdsRunStyle(shape)) return undefined;
   const out: ShapeLook = { ...runLook(seedLook(shape)), ...(held ? runLook(held) : {}) };
-  return Object.keys(out).length ? out : undefined;
-}
-
-/**
- * The run styles a shape losing its last words (`after` is none) holds back for its next ones: its text's own, which its
- * empty paragraph would not say. Undefined while words are left, or when nothing run-level is known.
- */
-export function emptiedLook(shape: Pick<ShapeSummary, "text"> & Partial<ReadBack>, after: string): ShapeLook | undefined {
-  if (after !== "" || shape.text === "") return undefined;
-  const out = runLook(seedLook(shape));
   return Object.keys(out).length ? out : undefined;
 }
 
