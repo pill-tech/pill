@@ -870,7 +870,8 @@ export function isAncestor(git, a, b) {
 export function sharesHistory(git, a, b) {
   const res = git.try(["merge-base", a, b]);
   if (res.code === 0) return true;
-  if (res.code !== 1) throw new Error(`git merge-base ${a} ${b} failed: ${res.stderr.trim()}`);
+  // A git that never started is code 1 too (see run), git's own answer for none shared.
+  if (res.code !== 1 || res.error) throw new Error(`git merge-base ${a} ${b} failed: ${(res.stderr || String(res.error || "")).trim()}`);
   if (git(["rev-parse", "--is-shallow-repository"]).trim() === "true") throw new Error(`${a} and ${b} share no commit in this shallow checkout: fetch its full history (git fetch --unshallow)`);
   return false;
 }

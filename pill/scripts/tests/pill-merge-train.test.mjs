@@ -2169,6 +2169,11 @@ test("sharesHistory: no shared commit is false, but on a shallow checkout or a g
   assert.equal(sharesHistory(git, `${main}~1`, main), true);
   assert.equal(sharesHistory(git, main, apart), false);
   assert.throws(() => sharesHistory(git, main, "no-such-ref"), /merge-base .* failed/);
+  // A git that does not start, on that one call: code 1 as well, told apart by its error.
+  const unstarted = Object.assign((args, o) => git(args, o), git, { try: (args, o = {}) => git.try(args, { ...o, cwd: join(fx.dev, "gone") }) });
+  const res = unstarted.try(["merge-base", main, apart]);
+  assert.deepEqual([res.code, res.error?.code], [1, "ENOENT"]);
+  assert.throws(() => sharesHistory(unstarted, main, apart), /merge-base .* failed: .*ENOENT/);
   // Cut below main's tip, what a branch shares with it may not be here: never the branch's fault.
   const shallow = join(fx.dev, "..", "shallow");
   sh(fx.dev, "clone", "--quiet", "--depth", "1", "--no-single-branch", pathToFileURL(fx.origin).href, shallow);
