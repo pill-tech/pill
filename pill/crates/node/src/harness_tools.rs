@@ -1685,11 +1685,11 @@ fn read_mark(copy: &Dir) -> Option<Mark> {
 
 /// Whether the copy held open as `copy` is no longer as the node left it: a
 /// file in it written, or a folder moved in ([`Since`]), since its mark says
-/// the node last finished writing it, or a link or anything else in it that
-/// is no file or folder, what tools leave aside ([`left_by_tools`]). A copy
-/// whose mark keeps no such time (one from before, one cut short, not the
-/// node's) is never found changed. One that cannot be looked through whole
-/// is. [`look_at_copy`] with no plan.
+/// the node last finished writing it, or a link or anything else that is no
+/// file or folder put in it since, what tools leave aside
+/// ([`left_by_tools`]). A copy whose mark keeps no such time (one from
+/// before, one cut short, not the node's) is never found changed. One that
+/// cannot be looked through whole is. [`look_at_copy`] with no plan.
 fn changed_in(copy: &Dir, mark: &Mark) -> bool {
     look_at_copy(copy, mark, None) == Look::Changed
 }
@@ -1713,9 +1713,11 @@ enum Look {
 /// of the plan a folder, each file a file of the same length, permissions
 /// and time changed, and nothing the plan has not (a link, a stray, what
 /// tools left). What the node never puts in a copy (a link, a pipe) is a
-/// change whenever it came there. Each entry is looked at once, by the same `fstatat`, so an
-/// edit can never land between the two answers (B91 follow-up, M2). Only
-/// read, a folder at a time from the copy held open, never through a link;
+/// change when it came there since; one swapped in while the node was
+/// writing, which stopped it part way, is not: the next write takes it away
+/// and finishes the copy. Each entry is looked at once, by the same
+/// `fstatat`, so an edit can never land between the two answers (B91
+/// follow-up, M2). Only read, a folder at a time from the copy held open, never through a link;
 /// a copy that cannot be looked through whole is changed when its mark
 /// keeps a time, and never matches.
 fn look_at_copy(copy: &Dir, mark: &Mark, plan: Option<&Plan>) -> Look {
@@ -1806,8 +1808,11 @@ fn look_at_copy(copy: &Dir, mark: &Mark, plan: Option<&Plan>) -> Look {
             match now.kind {
                 at::Kind::File if since.written_by_node(&now) => {}
                 at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH && !since.moved_in(&now) => folders.push((to, watch)),
-                // A link or anything else, too: the node puts none there.
-                _ => return Look::Changed,
+                at::Kind::File | at::Kind::Dir => return Look::Changed,
+                // A link or anything else: the node puts none there, so one
+                // from before it finished came while it was writing.
+                _ if since.put_since(&now) => return Look::Changed,
+                _ => {}
             }
         }
     }
@@ -5653,6 +5658,11 @@ impl Since {
     /// That `file`, in it, was last changed while the node was writing it.
     fn written_by_node(&self, file: &at::Stat) -> bool {
         file.changed.is_some_and(|changed| changed <= self.since && self.made.is_none_or(|made| made <= changed))
+    }
+
+    /// That `entry`, in it, was put there (made or moved) or changed since.
+    fn put_since(&self, entry: &at::Stat) -> bool {
+        entry.changed.is_none_or(|changed| changed > self.since)
     }
 
     /// That `folder`, in it, was moved there since (or its permissions
@@ -10616,7 +10626,8 @@ pub(crate) mod tests {
         let (bumped, same, none) = ([v2], [v1], []);
         type Turn<'a> = (&'a str, &'a [(pill_proto::ResolvedSkill, Option<PathBuf>)], &'a Path);
         let turns: [Turn; 3] = [("another version", &bumped, &claude), ("another harness", &same, &agents), ("none given", &none, &claude)];
-        let changes: [(&str, fn(&Path, &Path)); 5] = [
+        type Change = (&'static str, fn(&Path, &Path));
+        let changes: [Change; 5] = [
             ("references/notes.md", |at, _| std::fs::write(at.join("references/notes.md"), "my notes").unwrap()),
             ("scripts/mine.sh", |at, _| std::fs::write(at.join("scripts/mine.sh"), "mine").unwrap()),
             ("moved", |at, older| std::fs::rename(older, at.join("moved")).unwrap()),
