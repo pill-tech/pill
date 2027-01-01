@@ -1376,10 +1376,9 @@ fn a_helper_left_to_its_parents_vm_is_told_by_that_machine_too() {
         let parent = w.thread(Some(&office), "Parent");
         let mut create = new_thread(Some(&office), "Helper");
         create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
-        // Its parent's own role: with none named it is in Hive's, which its
-        // parent may give no task.
-        create.role = Some(w.project_role(&office, ProjectRole::Workhorse));
-        let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+        // Started by its parent, so in that one's role: one the member starts is
+        // in Hive's, which its parent may give no task.
+        let helper: ThreadId = made(&w.ok(World::agent(&parent), Command::ThreadCreate(create)));
         let outcome = w.outcome(&office, "The work");
         let mut file = item_under(&outcome, "Draft it");
         file.auto_dispatch = Some(false);
