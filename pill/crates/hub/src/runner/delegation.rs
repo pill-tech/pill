@@ -980,15 +980,17 @@ struct Lexer {
     toks: Vec<Tok>,
     word: String,
     quoted: bool,
-    heredocs: Vec<(String, bool)>,
-    want_delimiter: Option<bool>,
+    heredocs: Vec<(Vec<char>, bool)>,
     /// Inside `[[ … ]]`, where `<` and `>` compare.
     in_test: bool,
     /// How many characters [`Lexer::sum`] has looked ahead through and not
-    /// gone past, and how many [`Lexer::substitution`] has: apart, so many
-    /// subshells in others leave it all of its own.
+    /// gone past, and how many [`Lexer::substitution`] and [`Lexer::braces`]
+    /// have: apart, so many of one leave the others all of their own.
     looked_sum: usize,
     looked_sub: usize,
+    looked_braces: usize,
+    /// How many [`quotes_in_braces`] has, whatever it found.
+    looked_index: usize,
 }
 
 impl Lexer {
@@ -998,10 +1000,6 @@ impl Lexer {
         }
         let word = std::mem::take(&mut self.word);
         let quoted = std::mem::take(&mut self.quoted);
-        if let Some(strip) = self.want_delimiter.take() {
-            self.heredocs.push((word, strip));
-            return;
-        }
         if !quoted {
             match word.as_str() {
                 "[[" => self.in_test = true,
@@ -1022,10 +1020,9 @@ impl Lexer {
         self.chars.get(self.at + ahead).copied()
     }
 
-    /// Whether a variable's name follows a `$` here (`$f`, `${f}`). Never in
-    /// a here-document's delimiter, which is not expanded.
+    /// Whether a variable's name follows a `$` here (`$f`, `${f}`).
     fn names_variable(&self) -> bool {
-        self.want_delimiter.is_none() && self.peek(0) == Some('$') && self.peek(1).is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '{')
+        self.peek(0) == Some('$') && self.peek(1).is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '{')
     }
 
     /// Past the variable here, marked in the word ([`VAR`]) with its name in
@@ -1045,6 +1042,10 @@ impl Lexer {
         }
     }
 
+    fn closing(&mut self, open: usize) -> Option<usize> {
+        closing(&self.chars, open, &mut self.looked_index)
+    }
+
     /// Past the arithmetic command that opens here (`((…))`), if one does and
     /// not a subshell in another. Looks ahead no further in all than twice
     /// the command's length, so many unclosed are still read in linear time.
@@ -1052,7 +1053,7 @@ impl Lexer {
         if self.peek(1) != Some('(') || self.looked_sum > self.chars.len() {
             return None;
         }
-        let inner = closing(&self.chars, self.at + 1);
+        let inner = self.closing(self.at + 1);
         let end = inner.filter(|inner| self.chars.get(*inner) == Some(&')')).map(|inner| inner + 1);
         if end.is_none() {
             self.looked_sum += inner.unwrap_or(self.chars.len()) - self.at;
@@ -1067,9 +1068,22 @@ impl Lexer {
         if self.peek(0) != Some('$') || self.peek(1) != Some('(') || self.looked_sub > self.chars.len() {
             return None;
         }
-        let end = closing(&self.chars, self.at + 1);
+        let end = self.closing(self.at + 1);
         if end.is_none() {
             self.looked_sub += self.chars.len() - self.at;
+        }
+        end
+    }
+
+    /// Past the `${…}` that opens here within double quotes, whose own quotes
+    /// do not end them; None as for [`Lexer::substitution`].
+    fn braces(&mut self) -> Option<usize> {
+        if self.peek(1) != Some('{') || self.looked_braces > self.chars.len() {
+            return None;
+        }
+        let end = self.closing(self.at);
+        if end.is_none() {
+            self.looked_braces += self.chars.len() - self.at;
         }
         end
     }
@@ -1088,13 +1102,13 @@ impl Lexer {
             let mut body = String::new();
             while self.at < self.chars.len() {
                 let end = self.chars[self.at..].iter().position(|&c| c == '\n').map_or(self.chars.len(), |n| self.at + n);
-                let line: String = self.chars[self.at..end].iter().collect();
+                let line = &self.chars[self.at..end];
                 self.at = end + 1;
-                let said = if strip { line.trim_start_matches('\t') } else { line.as_str() };
-                if said == delimiter {
+                let tabs = if strip { line.iter().take_while(|c| **c == '\t').count() } else { 0 };
+                if line[tabs..] == delimiter {
                     break;
                 }
-                body.push_str(&line);
+                body.extend(line);
                 body.push('\n');
             }
             self.toks.push(Tok::Here(body));
@@ -1102,7 +1116,7 @@ impl Lexer {
     }
 
     fn lex(command: &str) -> Vec<Tok> {
-        let mut lx = Lexer { chars: command.chars().collect(), at: 0, toks: Vec::new(), word: String::new(), quoted: false, heredocs: Vec::new(), want_delimiter: None, in_test: false, looked_sum: 0, looked_sub: 0 };
+        let mut lx = Lexer { chars: command.chars().collect(), at: 0, toks: Vec::new(), word: String::new(), quoted: false, heredocs: Vec::new(), in_test: false, looked_sum: 0, looked_sub: 0, looked_braces: 0, looked_index: 0 };
         while lx.at < lx.chars.len() {
             let c = lx.chars[lx.at];
             match c {
@@ -1133,7 +1147,7 @@ impl Lexer {
                         lx.at = end;
                     } else if lx.defines() {
                         lx.sep(Tok::Defines);
-                        lx.at = closing(&lx.chars, lx.at).unwrap_or(lx.chars.len());
+                        lx.at = lx.closing(lx.at).unwrap_or(lx.chars.len());
                     } else {
                         lx.sep(Tok::Open);
                         lx.at += 1;
@@ -1193,7 +1207,7 @@ impl Lexer {
                     // (`f=<(…)`), for a file the command does not name: with
                     // a `$`, as what the shell alone knows has.
                     lx.word.push_str("$<");
-                    lx.at = closing(&lx.chars, lx.at + 1).unwrap_or(lx.chars.len());
+                    lx.at = lx.closing(lx.at + 1).unwrap_or(lx.chars.len());
                 }
                 '<' => {
                     lx.flush();
@@ -1202,9 +1216,12 @@ impl Lexer {
                             lx.toks.push(Tok::Skip);
                             lx.at += 3;
                         } else {
-                            let strip = lx.peek(2) == Some('-');
-                            lx.want_delimiter = Some(strip);
-                            lx.at += if strip { 3 } else { 2 };
+                            lx.at += 2;
+                            if here(&lx.chars, &mut lx.at, &mut lx.heredocs).is_none() {
+                                // Where it ends is not known, nor then what
+                                // follows it.
+                                lx.at = lx.chars.len();
+                            }
                         }
                     } else {
                         lx.toks.push(Tok::Skip);
@@ -1231,7 +1248,10 @@ impl Lexer {
                 '"' => {
                     lx.quoted = true;
                     lx.at += 1;
-                    while lx.at < lx.chars.len() && lx.chars[lx.at] != '"' {
+                    // Where the `${…}` being read ends: a quote in it ends
+                    // only one of its own.
+                    let mut braces = lx.at;
+                    while lx.at < lx.chars.len() && (lx.at < braces || lx.chars[lx.at] != '"') {
                         if lx.chars[lx.at] == '\\' && matches!(lx.peek(1), Some('"' | '\\' | '$' | '`' | '\n')) {
                             if lx.chars[lx.at + 1] != '\n' {
                                 lx.word.push(lx.chars[lx.at + 1]);
@@ -1240,6 +1260,9 @@ impl Lexer {
                             continue;
                         }
                         if lx.names_variable() {
+                            if lx.at >= braces {
+                                braces = lx.braces().unwrap_or(braces);
+                            }
                             lx.variable(true);
                             continue;
                         }
@@ -1260,7 +1283,7 @@ impl Lexer {
                     lx.at += 2;
                 }
                 '$' if lx.peek(1) == Some('(') => {
-                    let end = closing(&lx.chars, lx.at + 1).unwrap_or(lx.chars.len());
+                    let end = lx.closing(lx.at + 1).unwrap_or(lx.chars.len());
                     let taken: String = lx.chars[lx.at..end].iter().collect();
                     lx.word.push_str(&taken);
                     lx.at = end;
@@ -1301,10 +1324,12 @@ impl Lexer {
     }
 }
 
-/// Past the parenthesis that closes the one at `open`, if one does: quotes
-/// (and a `$(…)` in them, with quotes of its own), `${…}`, comments and
-/// here-documents aside. In one pass.
-fn closing(chars: &[char], open: usize) -> Option<usize> {
+/// Past what closes the parenthesis at `open`, or the `${…}` in double quotes
+/// that begins there, if anything does: quotes (and a `$(…)` in them, with
+/// quotes of its own), `${…}`, comments and here-documents aside. All of
+/// `chars` where a here-document's end is not known. In one pass, but for
+/// what [`quotes_in_braces`] has `looked` ahead through.
+fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum In {
         /// Commands, and where in `heredocs` those begin that their next
@@ -1323,8 +1348,6 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
     let mut heredocs: Vec<(Vec<char>, bool)> = Vec::new();
     // Whether a word, or a comment, may begin here.
     let mut begins = false;
-    // How many characters `quotes_in_braces` has looked ahead through.
-    let mut looked = 0;
     let mut at = open;
     while let Some(&c) = chars.get(at) {
         let next = chars.get(at + 1).copied();
@@ -1345,7 +1368,7 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
                 at += 1;
             }
             '$' if next == Some('{') => {
-                within.push(In::Braces { plain: matches!(now, Some(In::Quotes | In::Braces { plain: true })) && !quotes_in_braces(&chars[at + 2..], &mut looked) });
+                within.push(In::Braces { plain: matches!(now, None | Some(In::Quotes | In::Braces { plain: true })) && !quotes_in_braces(chars, at + 2, looked) });
                 at += 1;
             }
             _ if now == Some(In::Quotes) => {}
@@ -1360,6 +1383,9 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
             '\'' => at += 1 + chars[at + 1..].iter().position(|&c| c == '\'')?,
             '}' if matches!(now, Some(In::Braces { .. })) => {
                 within.pop();
+                if within.is_empty() {
+                    return Some(at + 1);
+                }
             }
             _ if matches!(now, Some(In::Braces { .. })) => {}
             '(' => {
@@ -1390,19 +1416,9 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
                     at += 1;
                     continue;
                 }
-                let strip = chars.get(at) == Some(&'-');
-                at += usize::from(strip);
-                loop {
-                    at += match chars.get(at..at + 2) {
-                        Some([' ' | '\t', _]) => 1,
-                        Some(['\\', '\n']) => 2,
-                        _ => break,
-                    };
-                }
-                let from = at;
-                let delimiter = delimiter(chars, &mut at)?;
-                if at > from {
-                    heredocs.push((delimiter, strip));
+                if here(chars, &mut at, &mut heredocs).is_none() {
+                    // Nor is it known what of the rest is in here.
+                    return Some(chars.len());
                 }
                 continue;
             }
@@ -1436,14 +1452,15 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
     None
 }
 
-/// Whether a `'` quotes in the `${…}` that `inner` begins, itself within
-/// double quotes: in a pattern (`${f%'"'}`), not in a word given in place
-/// of a variable (`${f:-it's}`), of what one names (`${!f:-…}`), of one of
-/// the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`), unless no end
-/// of its index is found. `looked` counts what is looked through for where an
-/// index ends: past the length of `inner`, none is, so many in others are
-/// still read in linear time.
-fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
+/// Whether a `'` quotes in the `${…}` whose inside begins at `from`, itself
+/// within double quotes: in a pattern (`${f%'"'}`), not in a word given in
+/// place of a variable (`${f:-it's}`), of what one names (`${!f:-…}`), of one
+/// of the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`), unless no
+/// end of its index is found. `looked` counts what is looked through for where
+/// an index ends: past the length of `chars`, none is, so however many there
+/// are they are still read in linear time.
+fn quotes_in_braces(chars: &[char], from: usize, looked: &mut usize) -> bool {
+    let inner = &chars[from..];
     let mut at = name_len(inner.iter().copied());
     if at == 0 {
         at = match inner.first() {
@@ -1453,20 +1470,21 @@ fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
         };
     }
     if inner.get(at) == Some(&'[') {
-        if *looked > inner.len() {
+        if *looked > chars.len() {
             return true;
         }
         // What ends each thing open in the index, itself first: a `]` in
         // another is text. A `<(…)` is one only within a `$(…)`, whose every
-        // `(` counts: a `]` in any other (`files` of them open), which bash
-        // alone looks past, leaves the end unfound. So does what [`closing`]
-        // would not take for text in a `'…'`.
-        let (from, mut ends, mut files) = (at, vec![']'], 0usize);
+        // `(` counts: in the index itself it is text to bash and zsh alike,
+        // and the first `]` ends the index. A `[` there opens another, as in
+        // zsh, which pairs them; bash ends the index at the first `]` all the
+        // same (`${a[k[]…}`). What [`closing`] would not take for text in a
+        // `'…'` leaves the end unfound.
+        let (from, mut ends) = (at, vec![']']);
         while let Some(&end) = ends.last() {
             at += 1;
             let Some(&c) = inner.get(at) else { break };
             match c {
-                ']' if end == ']' && files > 0 => break,
                 _ if c == end => _ = ends.pop(),
                 '"' | '`' | '}' if end == '\'' => break,
                 '$' if end == '\'' && matches!(inner.get(at + 1), Some('(' | '{')) => break,
@@ -1479,8 +1497,6 @@ fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
                     ends.push(if inner[at] == '(' { ')' } else { '}' });
                 }
                 '(' if end == ')' => ends.push(')'),
-                '(' if end == ']' && matches!(inner[at - 1], '<' | '>') => files += 1,
-                ')' if end == ']' => files = files.saturating_sub(1),
                 '[' if end == ']' => ends.push(']'),
                 '}' if end == ']' => break,
                 _ => {}
@@ -1496,10 +1512,30 @@ fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
     !matches!(inner[at..], ['-' | '=' | '+' | '?', ..] | [':', '-' | '=' | '+' | '?', ..] | [':', ':', '=', ..])
 }
 
+/// Past the here-document's `-` and delimiter at `at`, right after its `<<`,
+/// and that added to those `waiting`, with whether its lines' tabs are
+/// stripped; None where [`delimiter`] gives none.
+fn here(chars: &[char], at: &mut usize, waiting: &mut Vec<(Vec<char>, bool)>) -> Option<()> {
+    let strip = chars.get(*at) == Some(&'-');
+    *at += usize::from(strip);
+    loop {
+        *at += match chars[*at..] {
+            [' ' | '\t', ..] => 1,
+            ['\\', '\n', ..] => 2,
+            _ => break,
+        };
+    }
+    let from = *at;
+    let delimiter = delimiter(chars, at)?;
+    if *at > from {
+        waiting.push((delimiter, strip));
+    }
+    Some(())
+}
+
 /// The here-document's delimiter at `at`, its quotes taken off, and past it;
-/// None where one of those never closes, or a `$'…'` holds an escape that is
-/// not read here, or not alike by bash and zsh. A line that goes on is as if
-/// it had not ended.
+/// None where one of those never closes, or a `$'…'` holds an escape that
+/// [`escaped`] does not read. A line that goes on is as if it had not ended.
 fn delimiter(chars: &[char], at: &mut usize) -> Option<Vec<char>> {
     let mut said = Vec::new();
     while let Some(&c) = chars.get(*at).filter(|c| !c.is_whitespace() && !";&|<>()".contains(**c)) {
@@ -1529,15 +1565,7 @@ fn delimiter(chars: &[char], at: &mut usize) -> Option<Vec<char>> {
                     *at += 1;
                     match c {
                         '\'' => break,
-                        '\\' => {
-                            said.push(match *chars.get(*at)? {
-                                't' => '\t',
-                                next @ ('\'' | '"' | '\\' | '?') => next,
-                                // Of any other bash keeps the `\`, zsh does not.
-                                _ => return None,
-                            });
-                            *at += 1;
-                        }
+                        '\\' => said.push(escaped(chars, at)?),
                         _ => said.push(c),
                     }
                 }
@@ -1550,6 +1578,30 @@ fn delimiter(chars: &[char], at: &mut usize) -> Option<Vec<char>> {
         }
     }
     Some(said)
+}
+
+/// The character that the escape of a `$'…'` at `at`, right after its `\`,
+/// stands for, and past it; None for one that is not plain text, and for one
+/// that bash and zsh do not read alike (`\-`: bash keeps the `\`).
+fn escaped(chars: &[char], at: &mut usize) -> Option<char> {
+    let c = *chars.get(*at)?;
+    *at += 1;
+    let (base, most) = match c {
+        't' => return Some('\t'),
+        'n' => return Some('\n'),
+        '\'' | '"' | '\\' | '?' => return Some(c),
+        'x' => (16, 2),
+        'u' => (16, 4),
+        'U' => (16, 8),
+        '0'..='7' => {
+            *at -= 1;
+            (8, 3)
+        }
+        _ => return None,
+    };
+    let digits: String = chars[*at..].iter().take(most).take_while(|c| c.is_digit(base)).collect();
+    *at += digits.len();
+    u32::from_str_radix(&digits, base).ok().and_then(char::from_u32).filter(|c| matches!(c, ' '..='~'))
 }
 
 /// One simple command: its words, the files its redirects write, the
@@ -1722,8 +1774,10 @@ struct Frame {
     function: Option<usize>,
     apart: bool,
     /// How many of that function's own variables it was entered with
-    /// ([`Body::made`]).
+    /// ([`Body::made`]), and how many of them the commands that `&&` and `||`
+    /// join last in it began with.
     made: usize,
+    list: usize,
 }
 
 /// What a function's body sets beside the variables known in it.
@@ -1784,7 +1838,7 @@ impl Shell {
             // Read where it is made; run where it is called.
             self.vars = self.vars.unknown_within();
         }
-        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made });
+        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made });
     }
 
     /// Leaves what was opened last, `after` standing after it: the folder
@@ -1794,7 +1848,10 @@ impl Shell {
         // what runs apart, whatever was its own in there.
         let apart = self.kind() == Some(Kind::Subshell) || after.apart();
         let made = match self.open.last()? {
-            frame if frame.body.is_none() && (apart || frame.maybe || frame.piped) => self.unsure(),
+            frame if frame.body.is_none() && (apart || frame.maybe || frame.piped) => {
+                let from = frame.made;
+                self.unsure(from)
+            }
             _ => Vec::new(),
         };
         let frame = self.open.pop()?;
@@ -1857,10 +1914,9 @@ impl Shell {
         self.function()
     }
 
-    /// The function's own variables made in what was opened last, which are
-    /// not surely its own past here: what sets one then may set its caller's.
-    fn unsure(&mut self) -> Vec<String> {
-        let from = self.open.last().map_or(0, |frame| frame.made);
+    /// The function's own variables made past the first `from`, which are not
+    /// surely its own past here: what sets one then may set its caller's.
+    fn unsure(&mut self, from: usize) -> Vec<String> {
         let Some(body) = self.function().filter(|body| body.made.len() > from) else { return Vec::new() };
         let made = body.made.split_off(from);
         for name in &made {
@@ -1873,14 +1929,31 @@ impl Shell {
     /// An `else`, `elif` or arm of a `case`: what was made the function's own
     /// in the one before is not in this one.
     fn arm(&mut self) {
-        self.unsure().iter().for_each(|name| self.vars.undo(name));
+        let from = self.open.last().map_or(0, |frame| frame.made);
+        self.unsure(from).iter().for_each(|name| self.vars.undo(name));
+    }
+
+    /// Commands that `&&` and `||` may join begin here.
+    fn list(&mut self) {
+        let made = self.function().map_or(0, |body| body.made.len());
+        if let Some(frame) = self.open.last_mut() {
+            frame.list = made;
+        }
+    }
+
+    /// The `&` after them, which runs all of them apart (`local f || g &`):
+    /// what they made the function's own is not past it, but in zsh.
+    fn listed_apart(&mut self) {
+        let from = self.open.last().map_or(0, |frame| frame.list);
+        self.unsure(from).iter().for_each(|name| self.vars.undo(name));
     }
 
     /// `export`, `declare`, `typeset`, `local` or `readonly`, given `args`
     /// unexpanded: a plain value is taken as an assignment's is, all of them
     /// read before any is set; one the shell changes (`-l`, `-i`, `-n`…) is
-    /// never known. `sure`: it runs, and in this shell, whenever what it
-    /// stands in does.
+    /// never known. `holds`: what it sets is told after it. `sure`: it runs,
+    /// and in this shell, whenever what it stands in does, as one before a
+    /// `||` does too ([`Shell::listed_apart`] aside).
     fn declare(&mut self, name: &str, args: &[String], holds: bool, sure: bool, maybe: bool, spent: &mut usize) {
         let flags = args.iter().take_while(|arg| arg.starts_with(['-', '+'])).count();
         let (flags, args) = args.split_at(flags);
@@ -1946,7 +2019,14 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
             Part::Close => shell.close(),
             Part::Defines => shell.defines = true,
             Part::Simple(simple) => {
+                // What stands after a subshell has no words.
+                if !matches!(simple.before, Sep::And | Sep::Or | Sep::Pipe) && !simple.words.is_empty() {
+                    shell.list();
+                }
                 written_by_one(&simple, &mut shell, depth, out);
+                if simple.after == Sep::Apart {
+                    shell.listed_apart();
+                }
                 if let (Sep::Arm, Some(Frame { kind: Kind::Case { pattern }, .. })) = (simple.after, shell.open.last_mut()) {
                     *pattern = true;
                     shell.arm();
@@ -2014,6 +2094,7 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
     }
     let maybe = before.may() || shell.open.last().is_some_and(|frame| frame.maybe);
     let holds = simple.after.carries() && before != Sep::Pipe;
+    let sure = !simple.after.apart() && before != Sep::Pipe && !before.may();
     if said.iter().all(|word| assigned(word).is_some()) {
         // Only variables set: they hold after it. Before a command, they
         // are that command's alone.
@@ -2030,7 +2111,7 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
     let name = program(first);
     let cwd = shell.cwd.clone();
     match name {
-        "export" | "declare" | "typeset" | "local" | "readonly" if !outside => shell.declare(name, &said[at + 1..], holds, holds && !before.may(), maybe, &mut out.expanded),
+        "export" | "declare" | "typeset" | "local" | "readonly" if !outside => shell.declare(name, &said[at + 1..], holds, sure, maybe, &mut out.expanded),
         "for" | "select" => args.iter().take(1).for_each(|name| shell.vars.forget(name)),
         "read" | "mapfile" | "readarray" | "getopts" | "unset" if !outside => args.iter().filter(|arg| is_name(arg)).for_each(|name| shell.vars.forget(name)),
         "printf" if !outside => args.windows(2).filter(|pair| pair[0] == "-v").for_each(|pair| shell.vars.forget(&pair[1])),
