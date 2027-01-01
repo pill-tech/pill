@@ -3509,7 +3509,6 @@ mod pairing_id_tests {
     use crate::Clock;
     use pill_proto::{Actor, DeviceId, Output};
     use pill_sync::{Devices, PairWaits};
-    use std::future::Future;
     use std::sync::Arc;
 
     /// A hub with a pairing link made: the hub, its clock, the paired devices
