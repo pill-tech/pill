@@ -4908,7 +4908,7 @@ const emptyStack = (base) => ({ tip: base, merged: [], ejected: [], waiting: [],
 // One batch
 
 /**
- * Runs one batch. `deps`: { git, board, verify?, worktree?, log?, sleep?, now? }.
+ * Runs one batch. `deps`: { git, board, verify?, worktree?, log?, sleep?, now?, leafCache?, unreleased? }.
  * Returns a summary: { status, lane, base, head, merged[], ejected[], deferred[], skipped[], recovered[], plan?, abort? }.
  * `status`: idle, lock-busy, merged, all-ejected, nothing-claimed, dry-run, or
  * (nothing pushed; ejections made earlier in the batch stand, every other root
@@ -4929,15 +4929,28 @@ export function runBatch(opts, deps) {
   const mineIf = { status: "merging", batch_holder: opts.holder, batch_run: runId };
   const CLAIM_LABELS = ["batch_holder", "batch_run", "claimed_at"];
   const summary = { status: "idle", lane, dryRun: !!opts.dryRun, holder: opts.holder, run: runId, merged: [], ejected: [], deferred: [], skipped: [], recovered: [], notes: [] };
-  // Lets go of one of this run's locks. Never a batch's failure: one that could not be released is logged, and kept
-  // in `summary.unreleasedLocks` until a later release of the same lock goes through.
+  // This run's locks whose release failed, by seq. The process keeps them from batch to batch (`deps.unreleased`), so
+  // an idle batch after the one that failed still says so, until a later release goes through or another run has the lock.
+  const unreleased = deps.unreleased || new Map();
+  const noteUnreleased = () => {
+    if (unreleased.size > 0) summary.unreleasedLocks = [...unreleased.values()];
+    else delete summary.unreleasedLocks;
+  };
+  noteUnreleased();
+  // Lets go of one of this run's locks. Never a batch's failure: one that could not be released is logged and kept.
   const letGo = (lock, seq, head) => {
     const rel = releaseLock(board, seq, opts.holder, head, runId);
-    if (!rel.ok) log(`${lock}: could not release: ${rel.error}`);
-    const left = (summary.unreleasedLocks || []).filter((l) => l.seq !== seq);
-    if (!rel.ok) left.push({ lock, seq, error: rel.error });
-    if (left.length > 0) summary.unreleasedLocks = left;
-    else delete summary.unreleasedLocks;
+    unreleased.delete(seq);
+    if (!rel.ok) {
+      log(`${lock}: could not release: ${rel.error}`);
+      unreleased.set(seq, { lock, seq, error: rel.error });
+    }
+    noteUnreleased();
+  };
+  // A lock not got because another run has it is not this run's any more, whatever its last release said.
+  const lostLock = (seq, got) => {
+    if (got.lock === "claimed" && got.lockRun !== runId) unreleased.delete(seq);
+    noteUnreleased();
   };
   // Lanes C and C-leaf: the batch sized by what it touches (unless --max-batch said), C-leaf adopting leaf-only lane C roots.
   const dynamic = DYNAMIC_LANES.includes(lane) && !opts.maxBatchExplicit && opts.dynamicBatch !== false;
@@ -5059,6 +5072,7 @@ export function runBatch(opts, deps) {
     }
     const got = acquireLock(board, laneLock, opts.holder, { ...lockOpts, reclaimOwn: !!opts.reclaimOwn });
     if (!got.ok) {
+      lostLock(laneLock, got);
       summary.status = "lock-busy";
       summary.lockHolder = got.holder;
       log(`lane ${lane}: lock #${laneLock} is ${got.lock || "taken"}${got.holder ? ` by ${got.holder}` : ""}; leaving the queue alone`);
@@ -5334,7 +5348,10 @@ export function runBatch(opts, deps) {
       // Push under main-push. A re-verify never holds it: main-push is let go, the batch checked, and taken again.
       for (let cycle = 0; ; cycle++) {
         const mainLock = acquireLock(board, LOCKS["main-push"], opts.holder, { ...lockOpts, retries: opts.lockRetries ?? 20, waitMs: opts.lockWaitMs ?? 15_000 });
-        if (!mainLock.ok) throw new Error(`main-push lock #${LOCKS["main-push"]} stayed ${mainLock.lock || "taken"}${mainLock.holder ? ` by ${mainLock.holder}` : ""}`);
+        if (!mainLock.ok) {
+          lostLock(LOCKS["main-push"], mainLock);
+          throw new Error(`main-push lock #${LOCKS["main-push"]} stayed ${mainLock.lock || "taken"}${mainLock.holder ? ` by ${mainLock.holder}` : ""}`);
+        }
         let again = false;
         try {
           for (let attempt = 0; ; attempt++) {
@@ -5645,23 +5662,27 @@ export function drainerHandoff({ lane, status = null, abort = null, lockHolder =
 
 /**
  * Whether the hub refused a rotation for the note it carried: sent with the
- * hub's local key while a device is paired (`note_held`, DEVICE_ONLY in
- * crates/record/src/reduce/direct.rs). The same rotation with no note is taken.
+ * hub's local key while a device is paired. The record refuses it (`note_held`,
+ * DEVICE_ONLY in crates/record/src/reduce/direct.rs), and the hub's socket,
+ * which `pill-hub cmd` goes through, puts it in its own words (`paired_refused`
+ * in crates/hub/src/socket.rs): matched on what both say. The same rotation
+ * with no note is taken.
  */
-const refusedForLocalKey = (res) => res?.ok === false && /\blocal key\b/i.test(String(res.error || ""));
+const refusedForLocalKey = (res) => res?.ok === false && /a device is already paired with this hub/i.test(String(res.error || ""));
 
 /**
  * Whether the session of the thread running the train is due a rotation, and
  * (`autoRotate`, no dry run, none pending) asks for it: `context.used` at
  * `rotateOver` tokens, or the session `rotateAfterHours` old; 0 turns either
  * off. Called between batches, once this run has let go of its own locks
- * (`batch.unreleasedLocks` are those whose release failed; a sibling lane's
- * runner on the same thread may hold its own). `batch` is the batch's summary,
- * told in the handoff. Where the hub's local key may not leave a handoff, the
- * rotation is asked for again without one, and `handoff_refused` is the hub's
- * reason. Returns what `summary.session` says, or null when there is nothing
- * to look at (no thread id, both marks off, a board that reads no threads).
- * Never throws: a hub that cannot be read or refuses is `error`.
+ * (`batch.unreleasedLocks` are those whose release failed, in this batch or
+ * an earlier one of this process; a sibling lane's runner on the same thread
+ * may hold its own). `batch` is the batch's summary, told in the handoff.
+ * Where the hub's local key may not leave a handoff, the rotation is asked for
+ * again without one, and `handoff_refused` is the hub's reason. Returns what
+ * `summary.session` says, or null when there is nothing to look at (no thread
+ * id, both marks off, a board that reads no threads). Never throws: a hub that
+ * cannot be read or refuses is `error`.
  */
 export function checkDrainerSession({ board, threadId, lane, batch = {}, rotateOver = DEFAULT_ROTATE_OVER, rotateAfterHours = DEFAULT_ROTATE_AFTER_HOURS, autoRotate = false, dryRun = false, now = Date.now(), log = () => {} }) {
   if (!THREAD_ID.test(threadId || "") || !(rotateOver > 0 || rotateAfterHours > 0) || typeof board?.readThread !== "function") return null;
@@ -5755,6 +5776,8 @@ function main(argv) {
   // The same failure again and again (red main, a dead registry, a broken generator) backs off instead of churning.
   // Lane C-leaf's answers on which lane C roots are leaf-only, kept between polls (keyed by reviewed commit and main).
   const leafCache = new Map();
+  // This run's locks whose release failed, kept between polls: an idle batch lets go of nothing, and still says so.
+  const unreleased = new Map();
   let lastFailure = null;
   let streak = 0;
   const backoff = (key) => {
@@ -5767,7 +5790,7 @@ function main(argv) {
   for (;;) {
     let summary;
     try {
-      summary = runBatch(opts, { git, board, log, leafCache });
+      summary = runBatch(opts, { git, board, log, leafCache, unreleased });
     } catch (err) {
       log(`failed: ${err.message}`);
       if (opts.once) return 1;

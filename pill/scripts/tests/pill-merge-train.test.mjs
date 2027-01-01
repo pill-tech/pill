@@ -8084,8 +8084,13 @@ const DRAINER = "thr_01MB26WQSJK6CM2BDE5REWM2V4";
 const HOUR = 3_600_000;
 const NOW = 1_800_000_000_000;
 
-/** What the hub says to a rotation with a note sent by its local key while a device is paired, from its own source. */
-const DEVICE_ONLY = readFileSync(new URL("../../crates/record/src/reduce/direct.rs", import.meta.url), "utf8").match(/pub const DEVICE_ONLY: &str = "([^"]+)";/)?.[1];
+// A rotation with a note, sent by the hub's local key while a device is paired: why the record refuses it, and what the
+// hub's socket, which `pill-hub cmd` goes through, says in its place. Both from the hub's own source.
+const hubSource = (path) => readFileSync(new URL(`../../crates/${path}`, import.meta.url), "utf8");
+const DEVICE_ONLY = hubSource("record/src/reduce/direct.rs").match(/pub const DEVICE_ONLY: &str = "([^"]+)";/)?.[1];
+const PAIRED_REFUSED = JSON.parse(hubSource("hub/src/socket.rs").match(/\nfn paired_refused\(data: &Path\) -> String \{\s*format!\(("(?:[^"\\]|\\.)*")/)?.[1] ?? "null")?.replace("{}", "/srv/pill");
+/** The socket's answer to it (`refused` in crates/hub/src/socket.rs): `error` is a string, the kind is in `rejected`. */
+const PAIRED_ANSWER = { ok: false, error: `not allowed: ${PAIRED_REFUSED}`, rejected: { why: "not_allowed", reason: PAIRED_REFUSED } };
 
 /** A board with one thread row, as the record writes it: its rotation state flattened into the row. */
 function sessionBoard(row, { rotate = () => ({ ok: true }) } = {}) {
@@ -8280,9 +8285,58 @@ test("session rotation handoff: a lock whose release failed is named, a sibling 
   assert.equal("unreleasedLocks" in none.s, false);
 });
 
+test("session rotation handoff: a lock a batch could not release is still named by the next ones, until it is let go or another run has it", (t) => {
+  const fx = fixture(t);
+  const board = new MockBoard([post(101, "fix/one", fx.branch("fix/one", { "one.txt": "x\n" }))]);
+  const label = board.label.bind(board);
+  let down = true;
+  board.label = (seq, o) => (down && seq === LOCKS.A && o.set?.lock === "free" ? { ok: false, error: "hub went away" } : label(seq, o));
+  const unreleased = new Map();
+  const d = deps(fx, board, { unreleased });
+  const batch = () => runBatch(opts(fx, { runId: "run_same" }), d);
+  const left = [{ lock: "lane A lock", seq: LOCKS.A, error: "hub went away" }];
+
+  const first = batch();
+  assert.deepEqual([first.status, first.unreleasedLocks], ["merged", left], d.lines.join("\n"));
+  const idle = batch();
+  assert.deepEqual([idle.status, idle.unreleasedLocks], ["idle", left]);
+  assert.match(handoffFor(idle), /ended idle \(merged 0\)\. This run may still hold the lane A lock #\d+ \(release failed: hub went away\)\./);
+
+  // The next batch with work takes its own lock back, and this time lets it go.
+  down = false;
+  board.msgs.set(102, post(102, "fix/two", fx.branch("fix/two", { "two.txt": "x\n" })));
+  const second = batch();
+  assert.deepEqual([second.status, "unreleasedLocks" in second, unreleased.size], ["merged", false, 0], d.lines.join("\n"));
+  assert.match(handoffFor(batch()), /This run holds no board lock\./);
+
+  // Another run has it: not this run's to name any more.
+  unreleased.set(LOCKS.A, left[0]);
+  Object.assign(board.msgs.get(LOCKS.A).labels, { lock: "claimed", holder: "thr_0THER", run: "run_other", claimed_at: String(Date.now()) });
+  board.msgs.set(103, post(103, "fix/three", fx.branch("fix/three", { "three.txt": "x\n" })));
+  const busy = batch();
+  assert.deepEqual([busy.status, "unreleasedLocks" in busy, unreleased.size], ["lock-busy", false, 0], d.lines.join("\n"));
+
+  // The same for main-push, whose batch stops there.
+  board.label(LOCKS.A, { set: { lock: "free" }, unset: ["holder", "run", "claimed_at"] });
+  Object.assign(board.msgs.get(LOCKS["main-push"]).labels, { lock: "claimed", holder: "thr_0THER", run: "run_other", claimed_at: String(Date.now()) });
+  unreleased.set(LOCKS["main-push"], { lock: "main-push lock", seq: LOCKS["main-push"], error: "hub went away" });
+  assert.throws(() => runBatch(opts(fx, { runId: "run_same", lockRetries: 0 }), d), /main-push lock #\d+ stayed claimed by thr_0THER/);
+  assert.equal(unreleased.size, 0);
+});
+
+test("session rotation: the hub's refusals of a local key's handoff still say what the runner matches", () => {
+  for (const [where, said] of Object.entries({ "DEVICE_ONLY, direct.rs": DEVICE_ONLY, "paired_refused, socket.rs": PAIRED_REFUSED })) {
+    assert.match(said || "", /^a device is already paired with this hub\b/, where);
+  }
+  // The socket swaps the one for the other, and answers with the refusal in words.
+  const socket = hubSource("hub/src/socket.rs");
+  assert.match(socket, /reason == DEVICE_ONLY => Rejected::not_allowed\(paired_refused\(/);
+  assert.match(socket, /"error": rejected\.to_string\(\), "rejected": rejected/);
+  assert.match(hubSource("proto/src/event.rs"), /#\[error\("not allowed: \{reason\}"\)\]\s*NotAllowed \{/);
+});
+
 test("session rotation: a handoff the hub's local key may not leave is dropped, and the rotation asked for again", () => {
-  assert.match(DEVICE_ONLY || "", /local key/, "the hub's own words name the local key");
-  const error = `not_allowed: ${DEVICE_ONLY}`;
+  const { error } = PAIRED_ANSWER;
   const lines = [];
   const board = sessionBoard(threadRow(150_000, 1), { rotate: (o) => (o.handoff ? { ok: false, error } : { ok: true }) });
   const s = check(board, { log: (l) => lines.push(l) });
@@ -8293,6 +8347,10 @@ test("session rotation: a handoff the hub's local key may not leave is dropped, 
   assert.equal(lines.length, 1);
   assert.match(lines[0], /local key may not leave a handoff; rotating without one$/);
   assert.match(summaryOf(s), /: rotation asked for without a handoff \(the hub's local key may not leave one\), its next turn starts fresh \(context_used/);
+
+  // The record's own words, where nothing put them in the socket's.
+  const raw = sessionBoard(threadRow(150_000, 1), { rotate: (o) => (o.handoff ? { ok: false, error: `not allowed: ${DEVICE_ONLY}` } : { ok: true }) });
+  assert.deepEqual([check(raw).rotated, raw.rotations().length], [true, 2]);
 
   // Refused again: said once more, and not tried a third time.
   const never = sessionBoard(threadRow(150_000, 1), { rotate: (o) => ({ ok: false, error: o.handoff ? error : "not_allowed: archived" }) });
@@ -8305,7 +8363,7 @@ test("session rotation: a handoff the hub's local key may not leave is dropped, 
   assert.deepEqual([o.rotated, "handoff_refused" in o, other.rotations().length], [false, false, 1]);
 });
 
-/** A `pill-hub` with one ready root (or none) and one thread row; every call is logged. `localKey`: it refuses a rotation's note. */
+/** A `pill-hub` with one ready root (or none) and one thread row; every call is logged. `localKey`: it refuses a rotation's note, as the socket does. */
 function trainHub(t, { root = null, row, refuse = false, localKey = false }) {
   const dir = mkdtempSync(join(tmpdir(), "pill-merge-train-hub-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -8321,7 +8379,10 @@ const out = (v) => console.log(JSON.stringify(v));
 if (args[0] === "board" && args[1] === "read") out({ ok: true, result: { threads: root && (args[2] === String(root.seq) || args.includes("status=ready")) ? [{ root }] : [], more: false } });
 else if (args[0] === "read" && args[1] === "record.rows") out({ ok: true, result: { rows: [${JSON.stringify(row)}] } });
 else if (args[1] === "thread.rotate" && ${refuse}) out({ ok: false, error: { code: "not_allowed", reason: "no" } });
-else if (args[1] === "thread.rotate" && ${localKey} && JSON.parse(args[2]).handoff) out({ ok: false, error: { code: "not_allowed", reason: ${JSON.stringify(DEVICE_ONLY)} } });
+else if (args[1] === "thread.rotate" && ${localKey} && JSON.parse(args[2]).handoff) {
+  out(${JSON.stringify(PAIRED_ANSWER)});
+  process.exitCode = 1;
+}
 else out({ ok: true, result: {} });
 `,
   );
@@ -8366,7 +8427,7 @@ test("session rotation, the whole runner: an idle batch on the hub's own host sa
   const r = spawnSync(process.execPath, [SCRIPT, "--lane", "A", "--once", "--no-verify", "--json"], { cwd: fx.runner, encoding: "utf8", env });
   assert.equal(r.status, 0, r.stderr);
   const s = JSON.parse(r.stdout);
-  assert.deepEqual([s.status, s.session.rotated, s.session.handoff_refused, s.session.error], ["idle", true, `not_allowed: ${DEVICE_ONLY}`, undefined], r.stderr);
+  assert.deepEqual([s.status, s.session.rotated, s.session.handoff_refused, s.session.error], ["idle", true, PAIRED_ANSWER.error, undefined], r.stderr);
   const asked = hub.calls().filter((a) => a[1] === "thread.rotate").map((a) => JSON.parse(a[2]));
   assert.match(asked[0].handoff, /the last batch ended idle \(merged 0\)\. This run holds no board lock\./);
   assert.deepEqual(asked.slice(1), [{ thread: DRAINER, include_recent: true }]);
