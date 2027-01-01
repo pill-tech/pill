@@ -322,6 +322,7 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "addresses opened": "<script>" + fill('pill.open("https://a.b") ') + "</script>",
     "opens and no address": "<script>" + fill('pill.open(".open(') + "</script>",
     "pictures with no end": "<style>.a{b:" + fill("image-set('") + "</style>",
+    "comments ended by carriage returns": "<script>" + fill("//\r") + "</script>",
     "comments in a row": "<script>" + fill("/**/ //\n") + "{ anchor</script>",
     // Emoji, and text past ASCII that is none: as themselves, and with each kind of escape, whole and with no end.
     "emoji": "<p>" + fill("\u2705") + "</p>",

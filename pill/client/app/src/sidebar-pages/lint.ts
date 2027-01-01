@@ -1196,11 +1196,14 @@ function pastGap(js: string, from: number, most: number): number | null {
   for (;;) {
     while (i < most && (isJsSpace(js[i]) || isWide(js[i]!))) i++;
     if (i >= most) return ended;
-    const line = js.startsWith("//", i);
-    if (!line && !js.startsWith("/*", i)) return i;
-    const end = js.slice(i + 2, most).indexOf(line ? "\n" : "*/");
+    if (js.startsWith("//", i)) {
+      i = lineEnd(js, i, most);
+      continue;
+    }
+    if (!js.startsWith("/*", i)) return i;
+    const end = js.slice(i + 2, most).indexOf("*/");
     if (end < 0) return ended;
-    i += end + (line ? 2 : 4);
+    i += end + 4;
   }
 }
 
@@ -1569,6 +1572,13 @@ type Said = "" | "head" | "for" | "ends";
 const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["yield", "ends"]]);
 const LINE_END = /[\n\r\u2028\u2029]/;
 
+/** Where the line `from` is on ends, as a script's `//` reads it: at any of its line ends, or at `most`. */
+function lineEnd(js: string, from: number, most: number): number {
+  let i = from;
+  while (i < most && !LINE_END.test(js[i]!)) i++;
+  return i;
+}
+
 /**
  * What a `{` opens in a script: an `object` (or a pattern of one) is a value, which a `/` after its `}` divides; after a
  * `block`'s, statements or a body, a `/` opens a regex, and so it is taken for a function's and a class's written as a
@@ -1615,8 +1625,8 @@ function blankJs(js: string, keepStrings: boolean): string {
     const next = js[i + 1];
     if (c === "/" && (next === "/" || next === "*")) {
       // The `*` that opens it never closes it: `/*/` is still open.
-      const e = next === "/" ? js.indexOf("\n", i) : js.indexOf("*/", i + 2);
-      const end = e < 0 ? n : next === "/" ? e : e + 2;
+      const close = next === "/" ? -1 : js.indexOf("*/", i + 2);
+      const end = next === "/" ? lineEnd(js, i, n) : close < 0 ? n : close + 2;
       // One over lines ends a line.
       if (said === "ends" && LINE_END.test(js.slice(i, end))) statement = true;
       blank(i, end);

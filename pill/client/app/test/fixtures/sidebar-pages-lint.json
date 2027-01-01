@@ -2691,6 +2691,26 @@
       "name": "a named backslash in a style attribute",
       "html": "<p style=\"background: u&bsol;72 l(https://example.com/a.png)\">x</p>",
       "refused": true
+    },
+    {
+      "name": "a scheme joined past a // ended by a lone carriage return",
+      "html": "<main>x</main><script>a.href = \"https:\" // x\r+ host;</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme joined past a // ended by a line separator",
+      "html": "<main>x</main><script>a.href = \"https:\" // x\u2028+ host;</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme joined past a // ended by a paragraph separator",
+      "html": "<main>x</main><script>a.href = \"https:\" // x\u2029+ host;</script>",
+      "refused": true
+    },
+    {
+      "name": "pill, a Page's own past a // ended by a lone carriage return",
+      "html": "<main>x</main><script>// x\rconst pill = w; pill.open(\"https://example.com/a\");</script>",
+      "refused": true
     }
   ],
   "fonts": [
@@ -3472,6 +3492,43 @@
       "name": "past a comment after seven hex digits and a line's end",
       "html": "<style>\n.a { --a: '\\0025B6a\n/* ✅ */\n--b: '✅'; }</style>",
       "line": 4
+    },
+    {
+      "name": "past a // ended by a lone carriage return",
+      "html": "<script>\nlet a; // ✅ it's /*\rconst b = '✅';\n// ✅\rconst c = '✅';</script>",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "past a // ended by a line separator",
+      "html": "<script>\nlet a; // ✅ it's /*\u2028const b = '✅';\n// ✅\u2028const c = '✅';</script>",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "past a // ended by a paragraph separator",
+      "html": "<script>\nlet a; // ✅ it's /*\u2029const b = '✅';\n// ✅\u2029const c = '✅';</script>",
+      "lines": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "past a block after a return's // ended by a line separator",
+      "html": "<script>\nfunction f() { return // x\u2028{} /'/; // ✅ x/y\n}\nconst c = '✅';</script>",
+      "line": 4
+    },
+    {
+      "name": "past a // ended by a carriage return and a line feed, one line's end",
+      "html": "<script>\r\n// ✅ it's\r\nconst b = '✅';\r\n\r\nconst c = '✅';</script>",
+      "lines": [
+        3,
+        5
+      ]
     }
   ],
   "system_colors": [

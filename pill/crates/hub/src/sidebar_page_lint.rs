@@ -2575,7 +2575,7 @@ fn past_gap(text: &str, from: usize, most: usize) -> Option<usize> {
         let rest = text[i..most].trim_start_matches(js_space);
         i = most - rest.len();
         let end = if text[i..].starts_with("//") {
-            text[i..most].find('\n')
+            text[i..most].find(line_end)
         } else if text[i..].starts_with("/*") {
             text.get(i + 2..most).and_then(|inside| inside.find("*/")).map(|end| end + 4)
         } else if i < most {
@@ -2989,7 +2989,7 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
         let (b, next) = (bytes[i], bytes.get(i + 1).copied());
         if b == b'/' && matches!(next, Some(b'/' | b'*')) {
             let end = if next == Some(b'/') {
-                text[i..].find('\n').map(|end| i + end)
+                text[i..].find(line_end).map(|end| i + end)
             } else {
                 // The `*` that opens it never closes it: `/*/` is still open.
                 text[i + 2..].find("*/").map(|end| i + 2 + end + 2)
@@ -4138,6 +4138,12 @@ mod tests {
             ("return\u{2028}{}/'/.a//b", "return\u{2028}{}/'/.a   ", "return\u{2028}{}/'/.a   "),
             ("return/**/{a:1}/2//'", "return    {a:1}/2   ", "return    {a:1}/2   "),
             ("return[\n{a:1}/2]//'", "return[\n{a:1}/2]   ", "return[\n{a:1}/2]   "),
+            // Any of a script's line ends ends a `//`.
+            ("//a\rb//c", "   \rb   ", "   \rb   "),
+            ("//a\r\nb//c", "   \r\nb   ", "   \r\nb   "),
+            ("//\u{e9}\u{2028}b//c", "    \u{2028}b   ", "    \u{2028}b   "),
+            ("//a\u{2029}'b'//c", "   \u{2029}'b'   ", "   \u{2029}' '   "),
+            ("return//a\u{2028}{}/'/.b//c", "return   \u{2028}{}/'/.b   ", "return   \u{2028}{}/'/.b   "),
             // `of` is a name but where a `for (…)` has one.
             ("a\nof/2//'", "a\nof/2   ", "a\nof/2   "),
             ("for(const{a}of/'/.b);//c", "for(const{a}of/'/.b);   ", "for(const{a}of/'/.b);   "),
@@ -4445,6 +4451,7 @@ mod tests {
             // Comments before nothing, with no end, and one after another.
             ("comments and rules", format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
             ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
+            ("comments ended by carriage returns", format!("<script>{}</script>", "//\r".repeat((most - 32) / 3))),
             ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
             ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
             // A scheme, and an `open`, each before a comment with no end or
