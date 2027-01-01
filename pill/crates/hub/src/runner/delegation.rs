@@ -1439,7 +1439,8 @@ fn closing(chars: &[char], open: usize) -> Option<usize> {
 /// Whether a `'` quotes in the `${…}` that `inner` begins, itself within
 /// double quotes: in a pattern (`${f%'"'}`), not in a word given in place
 /// of a variable (`${f:-it's}`), of what one names (`${!f:-…}`), of one of
-/// the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`). `looked`
+/// the shell's own (`${@:-…}`) or of an array's (`${a[0]:-…}`), unless its
+/// index holds an escape, or quotes of more than plain text. `looked`
 /// counts what is looked through for where an index ends: past the length of
 /// `inner`, none is, so many in others are still read in linear time.
 fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
@@ -1455,27 +1456,31 @@ fn quotes_in_braces(inner: &[char], looked: &mut usize) -> bool {
         if *looked > inner.len() {
             return true;
         }
-        let mut open = 0usize;
-        let end = inner[at..].iter().position(|c| {
-            match c {
-                '[' => open += 1,
-                ']' => open -= 1,
+        let (mut open, mut quote) = (0usize, None);
+        let end = inner[at..].iter().position(|&c| {
+            match (quote, c) {
+                (Some(begun), _) if begun == c => quote = None,
+                (_, '\\') | (Some(_), '\'' | '"' | '`' | '(' | '{' | '}') => return true,
+                (Some(_), _) => {}
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '[') => open += 1,
+                (None, ']') => open -= 1,
                 _ => {}
             }
             open == 0
         });
         *looked += end.unwrap_or(inner.len() - at);
-        let Some(end) = end else { return true };
+        let Some(end) = end.filter(|end| inner[at + end] == ']') else { return true };
         at += end + 1;
     }
-    let said = inner[at..].iter().find(|c| **c != ':');
-    !matches!(said, Some('-' | '=' | '+' | '?'))
+    // `${f::-1}` is a part of `f`; `${f::=…}` is zsh's, and sets it.
+    !matches!(inner[at..], ['-' | '=' | '+' | '?', ..] | [':', '-' | '=' | '+' | '?', ..] | [':', ':', '=', ..])
 }
 
 /// The here-document's delimiter at `at`, its quotes taken off, and past it;
-/// None where one of those never closes, or a `$'…'` holds an escape for
-/// another character than the one it names. A line that goes on is as if it
-/// had not ended.
+/// None where one of those never closes, or a `$'…'` holds an escape that is
+/// not read here, or not alike by bash and zsh. A line that goes on is as if
+/// it had not ended.
 fn delimiter(chars: &[char], at: &mut usize) -> Option<Vec<char>> {
     let mut said = Vec::new();
     while let Some(&c) = chars.get(*at).filter(|c| !c.is_whitespace() && !";&|<>()".contains(**c)) {
@@ -1508,8 +1513,9 @@ fn delimiter(chars: &[char], at: &mut usize) -> Option<Vec<char>> {
                         '\\' => {
                             said.push(match *chars.get(*at)? {
                                 't' => '\t',
-                                next if next.is_ascii_alphanumeric() => return None,
-                                next => next,
+                                next @ ('\'' | '"' | '\\' | '?') => next,
+                                // Of any other bash keeps the `\`, zsh does not.
+                                _ => return None,
                             });
                             *at += 1;
                         }
@@ -1863,7 +1869,8 @@ impl Shell {
         let plain = flags.iter().flat_map(|arg| arg.chars()).all(|c| "-+xrgtpf".contains(c) || (name == "export" && c == 'n'));
         let shows = has('p') || has('f') || has('F');
         let within = self.open.last().is_some_and(|frame| frame.function.is_some());
-        let own = !has('g') && (name == "local" || (matches!(name, "declare" | "typeset") && within));
+        let local = name == "local";
+        let own = !has('g') && (local || (matches!(name, "declare" | "typeset") && within));
         if !plain && has('n') {
             // Another name for a variable: setting it sets that one.
             self.vars.forget_all();
@@ -1877,8 +1884,8 @@ impl Shell {
             .collect();
         for (name, held) in given {
             // `-g` past one of its own: bash sets its caller's, zsh its own.
-            // `local -g` is bash's alone.
-            let past = has('g') && (name == "local" || self.function().is_some_and(|body| body.locals.contains(name) || body.unsure.contains(name)));
+            // `local -g` is bash's alone, and in a function.
+            let past = has('g') && (local || self.function().is_some_and(|body| body.locals.contains(name) || body.unsure.contains(name)));
             let mut outer = past;
             let mut made = false;
             if own {

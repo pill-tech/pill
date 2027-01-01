@@ -1042,8 +1042,12 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("g() { ( local f=/a.md; echo x > \"$f\" ); }; g", &["/a.md"]),
         ("g() { ( declare -g f=/b.md; echo x > \"$f\" ); }; g", &["/b.md"]),
         ("g() { local f=/a.md; ( h() { declare -g e=/b.md; echo x > \"$e\"; }; h ); echo x > \"$f\"; }; g", &["/b.md", "/a.md"]),
+        // `-g` of a variable that has a builtin's name is as of any other.
+        ("declare -g local=/b.md; echo x > \"$local\"", &["/b.md"]),
+        ("g() { declare -g local=/b.md; echo x > \"$local\"; }; g", &["/b.md"]),
         // A `'` in the word of a `${…}` within another, of one of the shell's own
-        // or of an array's is no quote, as in one of a name.
+        // or of an array's is no quote, as in one of a name: so zsh and dash read
+        // them, where bash takes some for one.
         ("f=/a.md; x=\"$(echo \"${x:-${y:-it's}}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("x=\"$(echo \"${@:-it's}\" \"c d\")\"; echo x > /a.md", &["/a.md"]),
         ("x=\"$(echo \"${*:+it's}\" \"c d\")\"; echo x > /a.md", &["/a.md"]),
@@ -1054,6 +1058,17 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("x=\"$(echo \"${y:-${z%'\"'*}}\" \"c d\")\"; echo x > /a.md", &["/a.md"]),
         ("x=\"$(echo \"${arr[0]%'\"'*}\" \"c d\")\"; echo x > /a.md", &["/a.md"]),
         ("x=\"$(echo ${y:-${z:-'a\"b'}} \"c d\")\"; echo x > /a.md", &["/a.md"]),
+        // An index's own quotes may hold a `]` and what looks like a word after
+        // it, and `::-` begins a length, no word: bash reads a quote in each.
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[']-']%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[\"]-\"]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr\nf=/a.md\nx=\"$(echo \"${arr[\\]-]%'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("f=/a.md; y=abc\nx=\"$(echo \"${y::-1'\"'}\")\"\nf=/b.md\n# \"}\")\"\necho x > \"$f\"", &["/b.md"]),
+        ("f=/a.md; x=\"$(echo \"${y::-1}\" \"it's\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        // The word after an index of plain quotes is one still, as is zsh's `::=`.
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[\"k\"]:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("declare -A arr; f=/a.md; x=\"$(echo \"${arr[']-']:-don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
+        ("f=/a.md; x=\"$(echo \"${y::=don't}\")\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         // A here-document whose `$(…)` ends before its line does not wait for one
         // outside it; one of a plain subshell's does.
         ("x=$(cat <<A $(cat <<B)\nit's\nA\n); echo x > /a.md", &["/a.md"]),
@@ -1063,6 +1078,7 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         // Its delimiter may be a `$'…'`, and go on over lines.
         ("x=$(cat <<$'A'\nit's\nA\n); echo x > /a.md", &["/a.md"]),
         ("x=$(cat <<$'A\\'B C'\nit's\nA'B C\n); echo x > /a.md", &["/a.md"]),
+        ("x=$(cat <<$'A\\?\\\"\\\\\\tB'\nit's\nA?\"\\\tB\n); echo x > /a.md", &["/a.md"]),
         ("x=$(cat <<A\\\nB\nit's\nAB\n); echo x > /a.md", &["/a.md"]),
         ("x=$(cat << \\\n AB\nit's\nAB\n); echo x > /a.md", &["/a.md"]),
         ("x=$(cat <<\"A\\\nB\"\nit's\nAB\n); echo x > /a.md", &["/a.md"]),
@@ -1191,6 +1207,12 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "g() { ( local f=/a.md; declare -g f=/b.md; echo x > \"$f\" ); }; g",
         "g() { local f=/a.md; ( ( typeset -g f=/b.md; echo x > \"$f\" ) ); }; g",
         "g() { local f=/a.md; local -g f=/b.md; echo x > \"$f\"; }; f=/c.md; g; echo x > \"$f\"",
+        // Nor one `local -g` sets, in a function with none of its own or outside
+        // one: zsh refuses it, and bash does outside.
+        "f=/a.md; local -g f=/b.md; echo x > \"$f\"",
+        "g() { local -g f=/b.md; echo x > \"$f\"; }; f=/a.md; g; echo y > \"$f\"",
+        // Nor what follows a delimiter that bash and zsh read unlike.
+        "f=/a.md\nx=$(cat <<$'A\\-B'\nA\\-B\n)\nf=/b.md\ncat <<EOF\nA-B\n)\nEOF\necho x > \"$f\"",
         // A `'` in a pattern quotes, in the word of another `${…}` too, and a
         // here-document that never ends leaves nothing after it.
         "x=\"$(echo \"${y:-${z%'}}\" \"c d\")\"; echo x > /a.md",
@@ -1405,6 +1427,11 @@ fn a_pathological_command_is_read_quickly() {
         fill("\"", "${a[", ""),
         fill("\"$(", "${a[${b[", ""),
         fill("\"$(", "${a[${b[0]}]:-", ""),
+        fill("\"$(", "${a['", ""),
+        fill("\"$(", "${a[\"", ""),
+        fill("\"$(", "${a['0']:-", ""),
+        fill("\"$(", "${a['0'", ""),
+        fill("\"$(", "${a::-", ""),
         format!("\"$({}{}", "${a[".repeat(12_000), "]".repeat(12_000)),
         // Here-documents that end with their `$(…)`, and delimiters that
         // never do.
