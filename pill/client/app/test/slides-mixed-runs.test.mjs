@@ -9,7 +9,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { closureOf, closureOfAll } from "./office-closure.mjs";
-import { rooted, S as Idle } from "./office-commit-race.mjs";
+import { rooted, S as Idle, solid } from "./office-commit-race.mjs";
 import { zipEntries, zipOf } from "./zip.mjs";
 
 const OFFICE = resolve(dirname(fileURLToPath(import.meta.url)), "../src/deliverables/office");
@@ -82,13 +82,15 @@ async function deckOf(paragraphs) {
     notice: () => null,
     setNotice: () => undefined,
     redline: () => false,
+    flow: { settle: async () => (await box.commit(), await session.quiet()) },
   };
-  const api = closureOf("OfficeView.tsx", "let asks = 0;", "/** Open drafts, the save by itself", view, ["stage", "takeBack"]);
+  const api = closureOf("OfficeView.tsx", "let asks = 0;", "/** Open drafts, the save by itself", view, ["stage", "takeBack", "history"]);
   const slide = () => session.view.inspection.deck.slides[0];
   const title = () => slide().shapes[0];
-  let pending = {};
+  // A real signal: what one stage holds back must be there for a commit queued right behind it.
+  const [pending, setPending] = solid.createSignal({}, { ownedWrite: true });
   const env = {
-    props: { api: { busy: () => false, draft: () => undefined, takeBack: api.takeBack } },
+    props: { api: { busy: () => false, draft: (on) => (view.draftOpen = on), takeBack: api.takeBack } },
     stage: api.stage,
     commitChain: Idle.commitChain,
     idleStage: (o) => rooted(() => Idle.idleStage({ ...o, ms: PAUSE })).out,
@@ -121,9 +123,9 @@ async function deckOf(paragraphs) {
     pendingKeyOf: D.pendingKeyOf,
     runLook: D.runLook,
     // Pruned on each new view, as the editor's effect does.
-    pending: () => (pending = D.prunePending(pending, [slide()])),
-    setPending: (f) => (pending = f(pending)),
-    dropPending: (k) => delete pending[k],
+    pending: () => D.prunePending(pending(), [slide()]),
+    setPending,
+    dropPending: (k) => setPending(({ [k]: _, ...rest }) => rest),
     setFormats: () => undefined,
   };
   const box = closureOfAll(
@@ -145,6 +147,10 @@ async function deckOf(paragraphs) {
     said,
     title,
     stage: api.stage,
+    history: api.history,
+    /** The pause's save asked for, and not waited on. */
+    saving: (text) => (type(text), void box.boxStage.now()),
+    drop: () => box.dropEdit(),
     body: () => bodyOf(session.view.bytes),
     open: () => box.startEdit(title()),
     type,
@@ -239,6 +245,38 @@ describe("Slides: a text box's edit keeps the look of the words it did not touch
     await again.session.undo();
     assert.equal(again.body(), TITLE);
     assert.deepEqual([...one.said, ...again.said], []);
+  });
+
+  test("Escape and the commit behind a pause's save still being applied wait for it", async () => {
+    const d = await deckOf(REVENUE);
+    const was = d.body();
+    d.open();
+    d.saving("Costs");
+    await d.escape();
+    assert.equal(d.body(), was);
+    assert.equal(d.session.state.redo, 1, "the save had landed, and was undone");
+
+    const emptied = await deckOf(TITLE);
+    emptied.open();
+    emptied.saving("");
+    await settle(0);
+    emptied.type("Roadmap");
+    await emptied.commit();
+    assert.equal(emptied.session.state.staged, 2, "emptied, then its words");
+    assert.deepEqual([emptied.title().text, emptied.title().bold, emptied.title().font_size_pt], ["Roadmap", true, 24]);
+  });
+
+  test("Undo pressed straight after Escape is the edit before the box's", async () => {
+    const d = await deckOf(REVENUE);
+    const was = d.body();
+    const style = (fill) => d.stage("Shape style", O.shapeStyleOps(0, 256, O.shapeById(d.title().shape_id, 0), { fill }));
+    await style("3A6DB8");
+    await style("FF0000");
+    d.open();
+    await d.pause("Costs");
+    d.drop();
+    await d.history(false);
+    assert.deepEqual([d.body(), d.title().fill, d.session.state.staged], [was, "3A6DB8", 1]);
   });
 
   test("several paragraphs: only the changed ones are written", async () => {
