@@ -2298,7 +2298,21 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
             assert_eq!((now().upload_tar, lab.lines("tars").len()), (false, sent));
             lab.lift("tar-says");
             over();
-            assert!(tokio::time::timeout(GIVEN * 2 - Duration::from_millis(100), send(GIVEN * 2)).await.is_err());
+            {
+                // Let go of once nearly all its time is spent, counted from
+                // when it has begun (it has by its first look), and looked at
+                // no more then: a busy machine may look late, when it would
+                // have ended by itself.
+                use std::future::Future as _;
+                let mut sent = std::pin::pin!(send(GIVEN * 2));
+                let ended = std::future::poll_fn(|cx| std::task::Poll::Ready(sent.as_mut().poll(cx).is_ready())).await;
+                assert!(!ended && !now().upload_tar, "it asks again");
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep(GIVEN * 2 - Duration::from_millis(100)) => {}
+                    came = &mut sent => panic!("{came:?}"),
+                }
+            }
             assert_eq!((now().upload_tar, times()), (false, vec![2]), "let go of as its time was up");
             assert_eq!(waits(), Times::default().tar_pass_over * 2);
 
