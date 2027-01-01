@@ -65,6 +65,7 @@ import {
   STOPPED_OUTCOME,
   stoppedOutcome,
   runnerAiIdentity,
+  sharesHistory,
   INLINE_FILES_MAX,
   backoffMs,
   buildVerifyEnv,
@@ -2013,13 +2014,15 @@ test("merge (non-squash): a branch with an AI trailer or an AI author/committer 
   const r102 = board.replies.find((r) => r.seq === 102).body;
   assert.ok(r102.includes(AI_TRAILER) && r102.includes("wip-push.sh") && !r102.includes("--reset-author"));
   const from = before.slice(0, 12);
-  assert.ok(r102.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r102);
-  assert.ok(r102.includes("\n3. at each stop run `git commit --amend`, deleting its AI trailer lines, then"), r102);
+  assert.ok(r102.includes(`\n3. \`git rebase -i --rebase-merges ${from}\` and mark each named commit \`edit\` (for a merge,`), r102);
+  assert.ok(r102.includes("\n4. at each stop run `git commit --amend`, deleting its AI trailer lines, then"), r102);
   const r103 = board.replies.find((r) => r.seq === 103).body;
   // The named commits alone, from where the branch left main: no `--exec` over every commit, whoever wrote it.
-  assert.ok(r103.includes(`\n2. \`git rebase -i ${from}\` and mark each named commit \`edit\`, them alone`), r103);
-  assert.ok(r103.includes("\n3. at each stop run `git commit --amend --no-edit` (adding `--reset-author` where an AI author is named), then"), r103);
-  assert.ok(!r103.includes("--exec") && !r103.includes("--rebase-merges") && !r103.includes("git diff"), r103);
+  assert.ok(r103.includes(`\n3. \`git rebase -i --rebase-merges ${from}\` and mark each named commit \`edit\` (for a merge,`), r103);
+  assert.ok(r103.includes("\n4. at each stop run `git commit --amend --no-edit` (adding `--reset-author` where an AI author is named), then"), r103);
+  assert.ok(!r103.includes("--exec"), r103);
+  // The head kept and the files checked with no merge in it too: the branch may merge main before this is followed.
+  assert.ok(r103.includes("\n2. keep the branch's head from before the rebase: `git update-ref refs/worktree/pre-rebase HEAD`") && r103.includes("\n5. before you push, check that `git diff refs/worktree/pre-rebase HEAD` is empty"), r103);
   assert.ok(r103.includes("committer: Codex CLI <codex@openai.com>"));
   const history = mainHistory(fx, before);
   assert.ok(!/anthropic|openai|claude|codex/i.test(history), history);
@@ -2091,6 +2094,85 @@ test("squash: AI trailers (single or multi-commit) and AI identities are refused
   assert.equal(sh(fx.origin, "log", "-1", "--format=%B", "main"), `feat: ok\n\nCo-authored-by: Claude Dupont <claude@dupont.fr>\n\nmerge-train: lane A, item itm_104, reviewed ${ok.slice(0, 10)} (#104)`);
   const history = mainHistory(fx, before);
   assert.ok(!/anthropic|gemini|copilot/i.test(history), history);
+});
+
+/** A branch on a history of its own, sharing no commit with main, pushed to origin; its head. */
+function orphanOf(fx, name, files, { message = `fix: ${name}\n`, author = null } = {}) {
+  sh(fx.dev, "checkout", "--quiet", "--orphan", name);
+  sh(fx.dev, "rm", "-rf", "--quiet", ".");
+  write(fx.dev, files);
+  sh(fx.dev, "add", "-A");
+  sh(fx.dev, "commit", "--quiet", "-m", message, ...(author ? ["--author", `${author[0]} <${author[1]}>`] : []));
+  const head = sh(fx.dev, "rev-parse", "HEAD");
+  sh(fx.dev, "push", "--quiet", "origin", name);
+  sh(fx.dev, "checkout", "--quiet", "--force", "main");
+  return head;
+}
+
+test("a root that shares no commit with main is ejected alone, told to replay onto main; the rest of the batch merges", (t) => {
+  const fx = fixture(t);
+  const before = fx.originMain();
+  const ok1 = fx.branch("fix/ok1", { "ok1.txt": "ok\n" });
+  const apart = orphanOf(fx, "fix/apart", { "apart.txt": "apart\n" });
+  // A squashed one, by an AI: said as unrelated alone, since most of such a history may not be its author's.
+  const aiApart = orphanOf(fx, "fix/ai-apart", { "ai.txt": "ai\n" }, { message: `fix: ai\n\n${AI_TRAILER}\n`, author: ["Claude Code", "noreply@anthropic.com"] });
+  sh(fx.dev, "checkout", "--quiet", "-B", "fix/on-apart", apart);
+  write(fx.dev, { "on.txt": "on\n" });
+  sh(fx.dev, "add", "-A");
+  sh(fx.dev, "commit", "--quiet", "-m", "fix: on apart");
+  const on = sh(fx.dev, "rev-parse", "HEAD");
+  sh(fx.dev, "push", "--quiet", "origin", "fix/on-apart");
+  sh(fx.dev, "checkout", "--quiet", "main");
+  const ok2 = fx.branch("fix/ok2", { "ok2.txt": "ok\n" });
+  const posts = () => [post(101, "fix/apart", apart), post(102, "fix/ok1", ok1), post(103, "fix/ai-apart", aiApart, { merge_strategy: "squash" }), post(104, "fix/on-apart", on, { stacks_on: "101" }), post(105, "fix/ok2", ok2)];
+
+  // A dry run says the same and writes nothing.
+  const dryBoard = new MockBoard(posts());
+  const dry = runBatch(opts(fx, { dryRun: true }), deps(fx, dryBoard));
+  assert.equal(dry.status, "dry-run");
+  assert.deepEqual(dry.ejected.map((e) => [e.seq, e.kind]), [[101, "unrelated-history"], [103, "unrelated-history"]]);
+  assert.equal(dryBoard.replies.length, 0);
+
+  const board = new MockBoard(posts());
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.equal(s.status, "merged");
+  assert.deepEqual(s.merged.map((m) => m.seq), [102, 105]);
+  assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "unrelated-history"], [103, "unrelated-history"]]);
+  assert.deepEqual(s.deferred.map((d) => d.seq), [104], "stacked on it: waits, not at fault");
+  assert.deepEqual([101, 102, 103, 104, 105].map((seq) => board.labels(seq).status), ["needs-rebase", "merged", "needs-rebase", "ready", "merged"]);
+  assert.ok(fx.has(fx.originMain(), "ok1.txt") && fx.has(fx.originMain(), "ok2.txt") && !fx.has(fx.originMain(), "apart.txt") && !fx.has(fx.originMain(), "ai.txt"));
+  assert.equal(board.labels(LOCKS.A).lock, "free");
+  for (const seq of [101, 103]) {
+    const body = board.replies.find((r) => r.seq === seq).body;
+    assert.ok(body.includes(`: shares no commit with ${before.slice(0, 10)} (main), so git cannot merge it.\n\nTo fix, on the branch:\n\n1. the branch shares no commit with origin/main, so do not rewrite it where it is: replay your own changes alone onto it (\`git rebase --onto origin/main <old-base>\``), body);
+    assert.ok(!body.includes("rebase -i") && !body.includes("AI attribution on the branch") && !body.includes("Rebase onto `origin/main`"), body);
+    assert.ok(body.includes("set the root back to `status=ready` with the new `commit`"), body);
+  }
+});
+
+test("a batch of one root that shares no commit with main: ejected, not thrown and tried again", (t) => {
+  const fx = fixture(t);
+  const before = fx.originMain();
+  const board = new MockBoard([post(101, "fix/apart", orphanOf(fx, "fix/apart", { "apart.txt": "apart\n" }))]);
+  const s = runBatch(opts(fx), deps(fx, board));
+  assert.equal(s.status, "all-ejected");
+  assert.equal(board.labels(101).status, "needs-rebase");
+  assert.equal(fx.originMain(), before);
+  assert.equal(runBatch(opts(fx), deps(fx, board)).status, "idle");
+});
+
+test("sharesHistory: no shared commit is false, but on a shallow checkout or a git that fails it throws", (t) => {
+  const fx = fixture(t);
+  const main = fx.landOnMain({ "more.txt": "more\n" });
+  const apart = orphanOf(fx, "fix/apart", { "apart.txt": "apart\n" });
+  const git = makeGit(fx.dev);
+  assert.equal(sharesHistory(git, `${main}~1`, main), true);
+  assert.equal(sharesHistory(git, main, apart), false);
+  assert.throws(() => sharesHistory(git, main, "no-such-ref"), /merge-base .* failed/);
+  // Cut below main's tip, what a branch shares with it may not be here: never the branch's fault.
+  const shallow = join(fx.dev, "..", "shallow");
+  sh(fx.dev, "clone", "--quiet", "--depth", "1", "--no-single-branch", pathToFileURL(fx.origin).href, shallow);
+  assert.throws(() => sharesHistory(makeGit(shallow), main, apart), /shallow checkout/);
 });
 
 test("a root stacked on one ejected for AI attribution waits for it, back to ready", (t) => {

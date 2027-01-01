@@ -61,6 +61,8 @@
 //      trailer, or an AI author or committer, on any commit it would bring
 //      (`<tip>..<sha>`), squashed or merged alike, as wip-push.sh refuses one
 //      (wip-common.sh's patterns, CONTRIBUTING.md, `no_ai_attribution`).
+//      And one that shares no commit with main (kind `unrelated-history`),
+//      which git refuses to merge: its author replays it onto main.
 //      A conflict only in the generated integration files (`roster.gen.ts`,
 //      `icons.gen.ts`, either or both) is not one: they are written again
 //      from the plugins.
@@ -860,6 +862,19 @@ export function isAncestor(git, a, b) {
   return git.try(["merge-base", "--is-ancestor", a, b]).code === 0;
 }
 
+/**
+ * Whether two commits share one in their histories: git refuses to merge two
+ * that do not. Throws when git fails, and on a shallow checkout that shows
+ * none (what they share may be below the cut: never blamed on the branch).
+ */
+export function sharesHistory(git, a, b) {
+  const res = git.try(["merge-base", a, b]);
+  if (res.code === 0) return true;
+  if (res.code !== 1) throw new Error(`git merge-base ${a} ${b} failed: ${res.stderr.trim()}`);
+  if (git(["rev-parse", "--is-shallow-repository"]).trim() === "true") throw new Error(`${a} and ${b} share no commit in this shallow checkout: fetch its full history (git fetch --unshallow)`);
+  return false;
+}
+
 export function changedFiles(git, from, to) {
   if (from === to) return [];
   return git(["diff", "--name-only", "--no-renames", from, to]).split("\n").map((s) => s.trim()).filter(Boolean);
@@ -911,7 +926,11 @@ trailers="$(wip_ai_trailers "$2..$3")" || exit 3
 identities="$(wip_ai_identities "$2..$3")" || exit 3
 wip_rewrite_advice "$2" origin/main "$3" "$trailers" "$identities"`;
 
-/** How to rewrite the commits aiAttribution finds in `<base>..<head>`, by wip-common.sh's own wip_rewrite_advice: one numbered step a line. */
+/**
+ * How to rewrite the commits aiAttribution finds in `<base>..<head>`, by
+ * wip-common.sh's own wip_rewrite_advice: one numbered step a line. Of two
+ * that share no commit, whatever it finds: how to replay the branch onto main.
+ */
 export function aiRewriteAdvice(git, base, head) {
   const res = run("bash", ["-c", AI_REWRITE, "pill-merge-train", WIP_COMMON, base, head], { cwd: git.repo, env: git.env });
   if (res.code !== 0) throw new Error(`AI attribution advice for ${base}..${head} failed (${res.code}): ${(res.stderr || res.stdout || String(res.error || "")).trim()}`);
@@ -1035,7 +1054,8 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
 
 /**
  * Stacks candidates on `base`, one merge commit each. Clean ones go on; a
- * conflicting one is ejected. `resolved` maps seq -> sha.
+ * conflicting one, one with AI attribution or one that shares no commit with
+ * `base` is ejected. `resolved` maps seq -> sha.
  */
 export function stackBranches(git, base, cands, resolved, { lane } = {}) {
   let tip = base;
@@ -1056,6 +1076,20 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
     const branch = cand.labels.branch || sha.slice(0, 10);
     if (isAncestor(git, sha, tip)) {
       merged.push({ cand, sha, mergeCommit: tip, files: [], already: true });
+      continue;
+    }
+    // Before any merge-tree, which fails on one. Against `base`, which every tip is built on. Its AI attribution is
+    // not listed: on a history that is not main's, most of it may not be the author's (the hub says it alone too).
+    if (!sharesHistory(git, base, sha)) {
+      out.add(cand.seq);
+      ejected.push({
+        cand,
+        sha,
+        kind: "unrelated-history",
+        files: [],
+        rewrite: aiRewriteAdvice(git, base, sha),
+        reason: `shares no commit with ${base.slice(0, 10)} (main), so git cannot merge it`,
+      });
       continue;
     }
     const mt = mergeTree(git, tip, sha);
@@ -4905,6 +4939,8 @@ function ejectBody(entry, e) {
       const on = rest.length === 0 ? "" : `: ${rest.slice(0, 200).join(", ")}${rest.length > 200 ? ", and others the next run names" : ""}`;
       lines.push(`- (and ${e.findings.length - shown.length} more${on})`);
     }
+  }
+  if (e.rewrite) {
     lines.push("", "To fix, on the branch:", "", ...e.rewrite);
     lines.push("", "Push with `pill/scripts/wip-push.sh` (it refuses AI attribution), then set the root back to `status=ready` with the new `commit` (Review 1 approved the old one: say what changed).");
     return lines.join("\n");
