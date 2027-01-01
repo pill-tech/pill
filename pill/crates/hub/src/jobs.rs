@@ -4220,6 +4220,14 @@ impl Jobs {
         Ok(())
     }
 
+    /// As [`Jobs::use_output_store`], with the hub's own key for its
+    /// receipts ([`JobOutputStore::open_keyed`]).
+    pub fn use_output_store_keyed(&self, path: &Path, key: &[u8; 32]) -> Result<(), String> {
+        let store = JobOutputStore::open_keyed(path, key)?;
+        self.use_output_store_from(Arc::new(store));
+        Ok(())
+    }
+
     fn use_output_store_from(&self, store: Arc<JobOutputStore>) {
         let _ = self.output_store.set(store);
     }
@@ -8860,7 +8868,7 @@ impl Jobs {
             }
             Err(_) => return None,
         };
-        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: crate::job_receipts::kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env_on(candidates) };
+        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: store.digest_key().kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env_on(candidates) };
         verified.key = Some(key.clone());
         if !asked.reuses(secrets) || row.from_routine.is_some() {
             return None;

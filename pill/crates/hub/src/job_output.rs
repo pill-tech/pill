@@ -32,6 +32,8 @@ use pill_proto::wire::JobStream;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::job_receipts::DigestKey;
+
 /// What is kept of each job's output: its newest bytes.
 pub const KEEP_BYTES: usize = 512 * 1024;
 /// The most one read gives.
@@ -287,6 +289,8 @@ pub struct JobOutputStore {
     /// waits on the writer, so `job.output` is never held up by a write.
     reader: Mutex<Connection>,
     retention: Retention,
+    /// What the digests of its receipts' commands are made with.
+    digest_key: DigestKey,
 }
 
 /// Now, in milliseconds since the epoch.
@@ -954,14 +958,30 @@ fn stream_of(name: &str) -> JobStream {
 }
 
 impl JobOutputStore {
-    /// Opens (or makes) the store at `path`, with the default retention.
+    /// Opens (or makes) the store at `path`, with the default retention and
+    /// without the hub's own key for its receipts: one whose command holds a
+    /// token is found until the store closes alone, and what an earlier hub
+    /// kept is left as it is ([`JobOutputStore::open_keyed`]).
     pub fn open(path: &Path) -> Result<JobOutputStore, String> {
         Self::open_with(path, Retention::default())
     }
 
     pub fn open_with(path: &Path, retention: Retention) -> Result<JobOutputStore, String> {
+        Self::open_as(path, retention, DigestKey::passing()?, false)
+    }
+
+    /// Opens (or makes) the store at `path` with the hub's own key for the
+    /// digests of its receipts' commands, and rids the file of what an
+    /// earlier hub kept there without one ([`crate::job_receipts::clean`]).
+    /// Where that cannot be done it is said, and tried at the next open.
+    pub fn open_keyed(path: &Path, key: &[u8; 32]) -> Result<JobOutputStore, String> {
+        Self::open_as(path, Retention::default(), DigestKey::new(key), true)
+    }
+
+    fn open_as(path: &Path, retention: Retention, digest_key: DigestKey, own: bool) -> Result<JobOutputStore, String> {
         let fail = |err: rusqlite::Error| format!("{}: {err}", path.display());
         let conn = Connection::open(path).map_err(fail)?;
+        let made_now = conn.pragma_query_value(None, "page_count", |row| row.get::<_, i64>(0)).map_err(fail)? == 0;
         // NORMAL: in WAL mode a commit survives the hub's process ending;
         // only the machine losing power may lose the newest, and job output
         // is not the record.
@@ -977,13 +997,27 @@ impl JobOutputStore {
         conn.execute_batch(SCHEMA).map_err(fail)?;
         conn.execute_batch(crate::job_receipts::SCHEMA).map_err(fail)?;
         add_missing_columns(&conn).map_err(fail)?;
-        crate::job_receipts::cut_kept_keys(&conn).map_err(fail)?;
+        if own {
+            if made_now {
+                crate::job_receipts::note_clean(&conn).map_err(fail)?;
+            }
+            // Before the reader is opened, which would keep the log from
+            // being emptied.
+            if let Err(why) = crate::job_receipts::clean(&conn, &digest_key) {
+                eprintln!("pill-hub: what an earlier hub kept in its receipts is not cleared from {} yet, tried again at the next start: {why}", path.display());
+            }
+        }
         conn.set_prepared_statement_cache_capacity(16);
         // Opened once the writer made the store and put it in WAL mode.
         let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(fail)?;
         reader.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;").map_err(fail)?;
         reader.set_prepared_statement_cache_capacity(8);
-        Ok(JobOutputStore { conn: Mutex::new(conn), reader: Mutex::new(reader), retention })
+        Ok(JobOutputStore { conn: Mutex::new(conn), reader: Mutex::new(reader), retention, digest_key })
+    }
+
+    /// The key the digests of its receipts' commands are made with.
+    pub(crate) fn digest_key(&self) -> &DigestKey {
+        &self.digest_key
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {

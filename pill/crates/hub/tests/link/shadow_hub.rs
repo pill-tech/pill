@@ -147,3 +147,64 @@ async fn a_shadow_hub_opens_the_record_and_starts_no_channel_routine_relay_liste
     assert!(retired.exists() && transfer.iter().all(|file| file.exists()), "a shadow changes no file of the folder");
     shadow.stop().await;
 }
+
+/// The key receipts' digests are made with is a live hub's alone to make: a
+/// shadow makes none and leaves the receipts an earlier hub kept with a
+/// plain digest as they are, and so does a live hub whose key does not open.
+/// The next start that has the key keeps them under it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shadow_makes_no_receipts_key_and_keeps_no_receipt_again() {
+    let scratch = Scratch::new("shadow-receipts");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let config = |shadow: bool| {
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        config.shadow = shadow;
+        config
+    };
+    let (keys_db, output_db) = (config(false).keys_path(), config(false).job_output_path());
+    pill_hub::record::init(&config(false).record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let made = || -> Option<Vec<u8>> {
+        use rusqlite::OptionalExtension;
+        let conn = rusqlite::Connection::open(&keys_db).unwrap();
+        conn.query_row("SELECT value FROM meta WHERE name = 'receipt_digest_key'", [], |row| row.get(0)).optional().unwrap()
+    };
+    let kept = || -> String { rusqlite::Connection::open(&output_db).unwrap().query_row("SELECT command FROM job_receipts WHERE job_id = 'job_old'", [], |row| row.get(0)).unwrap() };
+
+    Hub::start(config(false), clock.clone()).await.unwrap().stop().await;
+    assert!(made().is_some(), "a live hub makes its own");
+
+    // As a hub from before had both files.
+    let plain = format!("curl 'https://h/?_token=[redacted]'\0sha256:{}", "ab".repeat(32));
+    rusqlite::Connection::open(&keys_db).unwrap().execute("DELETE FROM meta WHERE name = 'receipt_digest_key'", []).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&output_db).unwrap();
+        conn.execute("DROP TABLE job_store_notes", []).unwrap();
+        conn.execute(
+            "INSERT INTO job_receipts (job_id, scope, tree, command, env, exit_code, finished_at_ms, output_bytes, summary_tail) VALUES ('job_old', 'prj_a', 't1-x', ?1, 'auto|default', 0, ?2, 0, '')",
+            rusqlite::params![plain, now_ms()],
+        )
+        .unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    }
+    let was = std::fs::read(&output_db).unwrap();
+
+    Hub::start(config(true), clock.clone()).await.expect("a shadow starts").stop().await;
+    assert!(made().is_none(), "a shadow makes no key");
+    assert!(std::fs::read(&output_db).unwrap() == was, "a shadow changes nothing of jobs' output");
+    assert_eq!(kept(), plain);
+
+    // A live hub whose key does not open: left as it is, and so are they.
+    rusqlite::Connection::open(&keys_db).unwrap().execute("INSERT INTO meta (name, value) VALUES ('receipt_digest_key', x'00')", []).unwrap();
+    Hub::start(config(false), clock.clone()).await.expect("it starts all the same").stop().await;
+    assert_eq!(made(), Some(vec![0]), "never replaced");
+    assert_eq!(kept(), plain);
+
+    rusqlite::Connection::open(&keys_db).unwrap().execute("DELETE FROM meta WHERE name = 'receipt_digest_key'", []).unwrap();
+    Hub::start(config(false), clock.clone()).await.unwrap().stop().await;
+    assert!(made().is_some());
+    let keyed = kept();
+    assert!(keyed.starts_with("curl 'https://h/?_token=[redacted]'\0sha256:hmac:") && !keyed.contains(&"ab".repeat(32)), "{keyed:?}");
+}

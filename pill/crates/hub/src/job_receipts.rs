@@ -19,10 +19,12 @@
 //!   of one commit (two worktrees, a reviewer's and a workhorse's) are
 //!   the same tree.
 //! - `command`: [`pill_proto::sandbox_jobs::normalized_command`], kept as
-//!   [`kept_command`]: one holding a link's key or an address's user part
-//!   is kept with it cut and told apart by a digest of the whole, so no key
-//!   is written here and two commands that differ only in one never share
-//!   a receipt.
+//!   [`DigestKey::kept_command`]: one holding a token
+//!   ([`pill_proto::link_tokens`]) or an address's user part is kept with it
+//!   cut and told apart by a digest of the whole, so no token is written here
+//!   and two commands that differ only in one never share a receipt. The
+//!   digest is made with a key of the hub's own, kept sealed in `keys.db`:
+//!   whoever reads this file alone cannot try tokens against it.
 //! - `env`: [`pill_proto::JobSandbox::receipt_env_on`]: the provider a job
 //!   was pinned to (`auto` otherwise), its base image (or the default
 //!   template of each provider it may run on, where it names none), the warm base it
@@ -56,7 +58,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use pill_proto::sandbox_jobs::PackGit;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -96,48 +98,142 @@ pub const TIMED_OUT_CODE: i32 = -1;
 pub const FOUND_MOST: usize = 10;
 
 /// What parts a cut command from the digest of the whole in
-/// [`kept_command`]: a character no job's command may hold (`job.start`
-/// refuses it), so no command anyone runs, the cut one copied from an
-/// answer included, is ever kept as another's.
+/// [`DigestKey::kept_command`]: a character no job's command may hold
+/// (`job.start` refuses it), so no command anyone runs, the cut one copied
+/// from an answer included, is ever kept as another's. A hub from before
+/// digests had a key parts them at it too.
 const DIGEST_MARK: &str = "\0sha256:";
 
-/// `command` as a receipt keeps and finds it: as it is, unless it holds a
-/// link's key or an address's user part
-/// ([`pill_proto::link_tokens::redact`]), then with those cut and the whole
-/// command's SHA-256 after [`DIGEST_MARK`]. One already kept so stays so.
-pub fn kept_command(command: &str) -> String {
-    if command.contains(DIGEST_MARK) {
-        return command.to_owned();
+/// What a digest made with the hub's key starts with. One without it is the
+/// command's plain SHA-256, as a hub from before kept it.
+const KEYED: &str = "hmac:";
+
+/// The hub's own key the digests of receipts' commands are made with
+/// (`Keys::receipt_digest_key`), so that one cannot be told from a guess at
+/// the token it stands for.
+pub(crate) struct DigestKey(ring::hmac::Key);
+
+impl DigestKey {
+    pub(crate) fn new(key: &[u8; 32]) -> DigestKey {
+        DigestKey(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key))
     }
-    let said = pill_proto::link_tokens::redact(command);
-    if said == command {
-        return said;
+
+    /// One nobody keeps, for a store opened without the hub's own: what is
+    /// kept under it is found until the store closes, and by no later run.
+    pub(crate) fn passing() -> Result<DigestKey, String> {
+        let mut key = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(key.as_mut()).map_err(|err| format!("no randomness for the receipts' key: {err}"))?;
+        Ok(DigestKey::new(&key))
     }
-    format!("{said}{DIGEST_MARK}{}", crate::keys::hex(&Sha256::digest(command.as_bytes())))
+
+    /// The digest of a command, from its plain SHA-256 in hex: of that, so
+    /// one an earlier hub kept plain is made this without the command.
+    fn of(&self, sha256: &str) -> String {
+        format!("{KEYED}{}", crate::keys::hex(ring::hmac::sign(&self.0, sha256.as_bytes()).as_ref()))
+    }
+
+    /// `command` as a receipt keeps and finds it: as it is, unless it holds
+    /// a token or an address's user part
+    /// ([`pill_proto::link_tokens::redact`]), then with those cut and the
+    /// whole command's keyed digest after [`DIGEST_MARK`]. One already kept
+    /// so stays so, but for a plain digest, which is given the key, and what
+    /// is cut only since it was kept.
+    pub(crate) fn kept_command(&self, command: &str) -> String {
+        if let Some((said, digest)) = command.split_once(DIGEST_MARK) {
+            let said = pill_proto::link_tokens::redact(said);
+            return match digest.starts_with(KEYED) {
+                true => format!("{said}{DIGEST_MARK}{digest}"),
+                false => format!("{said}{DIGEST_MARK}{}", self.of(digest)),
+            };
+        }
+        let said = pill_proto::link_tokens::redact(command);
+        if said == command {
+            return said;
+        }
+        format!("{said}{DIGEST_MARK}{}", self.of(&crate::keys::hex(&Sha256::digest(command.as_bytes()))))
+    }
 }
 
-/// A run's last output as a receipt keeps it: every link's key and address's
-/// user part cut ([`pill_proto::link_tokens::redact`]), then at most
+/// A run's last output as a receipt keeps it: every token and address's user
+/// part cut ([`pill_proto::link_tokens::redact`]), then at most
 /// [`SUMMARY_TAIL_BYTES`].
 fn kept_summary(tail: &str) -> String {
     pill_proto::tail_on_char(&pill_proto::link_tokens::redact(tail), SUMMARY_TAIL_BYTES).to_owned()
 }
 
-/// Keeps again, as [`kept_command`] and [`kept_summary`] have them, every
-/// command and last output an earlier hub kept whole with a key in it. How
-/// many receipts; none once done.
-pub(crate) fn cut_kept_keys(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
-    let whole: Vec<(String, String, String)> = conn
+/// What notes in the store's file that nothing an earlier hub kept there
+/// whole, or with a plain digest, is left in it: neither in its rows nor in
+/// what they were written over ([`clean`]).
+const CLEANED: &str = "receipts_cleaned";
+const NOTES: &str = "CREATE TABLE IF NOT EXISTS job_store_notes (name TEXT PRIMARY KEY, value TEXT NOT NULL);";
+
+/// Notes that a store made just now holds nothing to clean.
+pub(crate) fn note_clean(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(NOTES)?;
+    conn.execute("INSERT OR REPLACE INTO job_store_notes (name, value) VALUES (?1, '1')", [CLEANED]).map(drop)
+}
+
+/// Rids the store's file of every token, and every digest anyone can try
+/// tokens against, an earlier hub kept in its receipts. The rows are written
+/// again under `key` ([`cut_kept_keys`]), at each open; the file is then
+/// rewritten whole and its write-ahead log emptied, since both still hold
+/// what was written over. That is noted once both are done, never before:
+/// cut short, refused or kept waiting by a reader, it is done at the next
+/// open. How many receipts were written again.
+///
+/// Only ever with the hub's own key: under a passing one no receipt would be
+/// found again.
+pub(crate) fn clean(conn: &Connection, key: &DigestKey) -> Result<usize, String> {
+    let fail = |err: rusqlite::Error| err.to_string();
+    // What is written over is zeroed meanwhile, and the free space of what
+    // the rewriting makes.
+    let was: i64 = conn.pragma_query_value(None, "secure_delete", |row| row.get(0)).map_err(fail)?;
+    conn.pragma_update(None, "secure_delete", "ON").map_err(fail)?;
+    let cleaned = (|| {
+        conn.execute_batch(NOTES).map_err(fail)?;
+        let cut = cut_kept_keys(conn, key).map_err(fail)?;
+        let noted: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM job_store_notes WHERE name = ?1)", [CLEANED], |row| row.get(0)).map_err(fail)?;
+        if !noted {
+            conn.execute_batch("VACUUM").map_err(fail)?;
+            let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).map_err(fail)?;
+            if busy != 0 {
+                return Err("its write-ahead log is still being read".to_owned());
+            }
+            note_clean(conn).map_err(fail)?;
+        }
+        Ok(cut)
+    })();
+    let back = match was {
+        0 => "OFF",
+        1 => "ON",
+        _ => "FAST",
+    };
+    conn.pragma_update(None, "secure_delete", back).map_err(fail)?;
+    cleaned
+}
+
+/// Keeps again, as [`DigestKey::kept_command`] and [`kept_summary`] have
+/// them, every command and last output an earlier hub kept whole with a
+/// token in it, or with a plain digest: all of them or none, and with any
+/// the note that the file is clean ([`clean`]) is taken back. How many
+/// receipts; none once done.
+fn cut_kept_keys(conn: &Connection, key: &DigestKey) -> rusqlite::Result<usize> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let whole: Vec<(String, String, String)> = tx
         .prepare("SELECT job_id, command, summary_tail FROM job_receipts")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut cut = 0;
     for (job, command, summary) in whole {
-        let (kept, said) = (kept_command(&command), kept_summary(&summary));
+        let (kept, said) = (key.kept_command(&command), kept_summary(&summary));
         if kept != command || said != summary {
-            cut += conn.execute("UPDATE job_receipts SET command = ?2, summary_tail = ?3 WHERE job_id = ?1", params![job, kept, said])?;
+            cut += tx.execute("UPDATE job_receipts SET command = ?2, summary_tail = ?3 WHERE job_id = ?1", params![job, kept, said])?;
         }
     }
+    if cut > 0 {
+        tx.execute("DELETE FROM job_store_notes WHERE name = ?1", [CLEANED])?;
+    }
+    tx.commit()?;
     Ok(cut)
 }
 
@@ -193,7 +289,7 @@ impl Receipt {
             "finished_at": self.finished_at_ms,
             "output_bytes": self.output_bytes,
             "tree": self.key.tree,
-            "command": self.key.command.split(DIGEST_MARK).next().unwrap_or_default(),
+            "command": pill_proto::link_tokens::redact(self.key.command.split(DIGEST_MARK).next().unwrap_or_default()),
             "env": self.key.env,
             "fresh": reusable,
             "summary_tail": pill_proto::link_tokens::redact(&self.summary_tail),
@@ -336,7 +432,7 @@ impl JobOutputStore {
                 receipt.job,
                 receipt.key.scope,
                 receipt.key.tree,
-                kept_command(&receipt.key.command),
+                self.digest_key().kept_command(&receipt.key.command),
                 receipt.key.env,
                 receipt.exit_code,
                 receipt.finished_at_ms,
@@ -354,7 +450,7 @@ impl JobOutputStore {
         Ok(())
     }
 
-    fn prune_receipts_on(conn: &rusqlite::Connection, now: i64) -> rusqlite::Result<usize> {
+    fn prune_receipts_on(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
         let old = conn.execute("DELETE FROM job_receipts WHERE finished_at_ms < ?1", [now.saturating_sub(RECEIPT_KEEP_MS)])?;
         let over = conn.execute(
             "DELETE FROM job_receipts WHERE job_id IN (SELECT job_id FROM job_receipts ORDER BY finished_at_ms DESC, job_id DESC LIMIT -1 OFFSET ?1)",
@@ -396,7 +492,7 @@ impl JobOutputStore {
                     "SELECT {COLUMNS} FROM job_receipts WHERE scope = ?1 AND tree = ?2 AND command = ?3 AND env = ?4 \
                      AND reused_of IS NULL AND finished_at_ms >= ?5 ORDER BY finished_at_ms DESC, job_id DESC LIMIT 1"
                 ),
-                params![key.scope, key.tree, kept_command(&key.command), key.env, since],
+                params![key.scope, key.tree, self.digest_key().kept_command(&key.command), key.env, since],
                 Receipt::from_row,
             )
             .optional()
@@ -424,7 +520,7 @@ impl JobOutputStore {
                  ORDER BY finished_at_ms DESC, job_id DESC LIMIT ?4"
             ))
             .map_err(|e| e.to_string())?;
-        let rows = stmt.query_map(params![scope, tree, command.map(kept_command), most as i64], Receipt::from_row).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![scope, tree, command.map(|command| self.digest_key().kept_command(command)), most as i64], Receipt::from_row).map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
     }
 }
@@ -917,6 +1013,186 @@ mod tests {
         assert_eq!(store.find_receipts("prj_a", "t1-x", None, 2).unwrap().len(), 2);
     }
 
+    const OWN: [u8; 32] = [7; 32];
+
+    fn plain_digest(command: &str) -> String {
+        format!("{}{DIGEST_MARK}{}", pill_proto::link_tokens::redact(command), crate::keys::hex(&Sha256::digest(command.as_bytes())))
+    }
+
+    /// All the store's file and its write-ahead log hold.
+    fn on_disk(path: &Path) -> String {
+        let read = |end: &str| {
+            let mut file = path.as_os_str().to_owned();
+            file.push(end);
+            std::fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
+        };
+        format!("{}\n{}", read(""), read("-wal"))
+    }
+
+    fn noted_clean(store: &JobOutputStore) -> bool {
+        store.reads().query_row("SELECT COUNT(*) FROM job_store_notes WHERE name = ?1", [CLEANED], |row| row.get::<_, i64>(0)).is_ok_and(|n| n == 1)
+    }
+
+    /// A digest is the command's under one hub's key alone: HMAC-SHA256 of
+    /// its SHA-256 in hex, never the SHA-256 itself.
+    #[test]
+    fn a_digest_is_made_with_the_hubs_own_key() {
+        let command = "curl -H 'X-Blaxel-Preview-Token: first-key-1' https://h/";
+        let own = DigestKey::new(&OWN);
+        let kept = own.kept_command(command);
+        let (said, digest) = kept.split_once(DIGEST_MARK).unwrap();
+        assert_eq!(said, "curl -H 'X-Blaxel-Preview-Token: [redacted]' https://h/");
+        let sha256 = crate::keys::hex(&Sha256::digest(command.as_bytes()));
+        assert!(!kept.contains(&sha256), "{kept}");
+        let tag: Vec<u8> = (0..32).map(|at| u8::from_str_radix(&digest[KEYED.len() + at * 2..][..2], 16).unwrap()).collect();
+        ring::hmac::verify(&ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &OWN), sha256.as_bytes(), &tag).unwrap();
+        assert_eq!(own.kept_command(command), kept);
+        assert_eq!(own.kept_command(&kept), kept, "kept so, it stays so");
+        assert_eq!(own.kept_command(&plain_digest(command)), kept, "a plain one is given the key");
+        assert_ne!(DigestKey::new(&[8; 32]).kept_command(command), kept, "another hub's is another");
+        assert_ne!(DigestKey::passing().unwrap().kept_command(command), DigestKey::passing().unwrap().kept_command(command));
+        assert_eq!(own.kept_command("cargo test --locked"), "cargo test --locked");
+        // What is cut only since it was kept is cut from one kept already,
+        // whose digest is still the whole command's.
+        let both = "curl -H 'X-Blaxel-Preview-Token: first-key-1' 'https://h/?_token=other-key-2'";
+        let before = format!("curl -H 'X-Blaxel-Preview-Token: first-key-1' 'https://h/?_token=[redacted]'{DIGEST_MARK}{}", crate::keys::hex(&Sha256::digest(both.as_bytes())));
+        assert_eq!(own.kept_command(&before), own.kept_command(both));
+    }
+
+    /// FIX-2: a store opened without the hub's own key (it could not be had,
+    /// or the hub is a shadow) writes nothing an earlier hub kept again and
+    /// shows no token of it; the next one opened with it does, and finds
+    /// each by its command.
+    #[test]
+    fn without_the_hubs_key_what_was_kept_is_left_for_a_start_that_has_it() {
+        let dir = Dir::new("passing");
+        let path = dir.0.join("job-output.db");
+        let now = crate::job_output::now_ms();
+        let with = |command: &str| ReceiptKey { command: command.into(), ..key("prj_a", "t1-x") };
+        let (digested, whole) = ("curl 'https://h/?_token=first-key-1'", "curl -H 'X-Blaxel-Preview-Token: other-key-2' https://h/");
+        let rows = |store: &JobOutputStore| -> Vec<(String, String)> {
+            let conn = store.reads();
+            let mut all = conn.prepare("SELECT job_id, command FROM job_receipts WHERE job_id != 'job_new' ORDER BY job_id").unwrap();
+            let rows = all.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let store = JobOutputStore::open(&path).unwrap();
+        store.put_receipt(&receipt("job_a", with("a"), 0, now)).unwrap();
+        store.put_receipt(&receipt("job_b", with("b"), 0, now)).unwrap();
+        store.writer().execute("UPDATE job_receipts SET command = ?1 WHERE job_id = 'job_a'", [plain_digest(digested)]).unwrap();
+        store.writer().execute("UPDATE job_receipts SET command = ?1 WHERE job_id = 'job_b'", [whole]).unwrap();
+        drop(store);
+
+        let passing = JobOutputStore::open(&path).unwrap();
+        assert_eq!(rows(&passing), [("job_a".to_owned(), plain_digest(digested)), ("job_b".to_owned(), whole.to_owned())], "left as they were");
+        assert!(!noted_clean(&passing));
+        assert!(passing.green_receipt(&with(digested), 0).unwrap().is_none(), "not found meanwhile");
+        let said = passing.receipt("job_b").unwrap().unwrap().said(false);
+        assert_eq!(said["command"], "curl -H 'X-Blaxel-Preview-Token: [redacted]' https://h/", "nor told whole");
+        // Its own are found until it closes.
+        store_and_find(&passing, "job_new", with(digested), now);
+        drop(passing);
+
+        let own = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert!(noted_clean(&own));
+        let keyed = DigestKey::new(&OWN);
+        assert_eq!(rows(&own), [("job_a".to_owned(), keyed.kept_command(digested)), ("job_b".to_owned(), keyed.kept_command(whole))]);
+        for (command, job) in [(digested, "job_a"), (whole, "job_b")] {
+            assert_eq!(own.green_receipt(&with(command), 0).unwrap().map(|r| r.job).as_deref(), Some(job));
+        }
+    }
+
+    fn store_and_find(store: &JobOutputStore, job: &str, key: ReceiptKey, now: i64) {
+        store.put_receipt(&receipt(job, key.clone(), 0, now)).unwrap();
+        assert_eq!(store.green_receipt(&key, 0).unwrap().map(|r| r.job).as_deref(), Some(job));
+    }
+
+    /// FIX-4: nothing an earlier hub kept plain is left in the store's file
+    /// or its write-ahead log once it is opened with the hub's key, not even
+    /// of receipts let go before.
+    #[test]
+    fn no_plain_digest_is_left_on_disk() {
+        let dir = Dir::new("rewritten");
+        let path = dir.0.join("job-output.db");
+        let now = crate::job_output::now_ms();
+        let command = |n: usize| format!("curl 'https://h/{n}?_token=first-key-{n}'");
+        let digest = |n: usize| crate::keys::hex(&Sha256::digest(command(n).as_bytes()));
+        let store = JobOutputStore::open(&path).unwrap();
+        for n in 0..240 {
+            let job = format!("job_{n}");
+            store.put_receipt(&receipt(&job, ReceiptKey { command: format!("c{n}"), ..key("prj_a", "t1-x") }, 0, now)).unwrap();
+            store.writer().execute("UPDATE job_receipts SET command = ?2 WHERE job_id = ?1", params![job, plain_digest(&command(n))]).unwrap();
+        }
+        for n in 200..240 {
+            assert!(store.remove_receipt(&format!("job_{n}")).unwrap());
+        }
+        drop(store);
+        let disk = on_disk(&path);
+        assert!((0..200).all(|n| disk.contains(&digest(n))), "as an earlier hub left it");
+
+        let own = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        let disk = on_disk(&path);
+        let left: Vec<usize> = (0..240).filter(|n| disk.contains(&digest(*n))).collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(noted_clean(&own));
+        for n in [0, 199] {
+            let key = ReceiptKey { command: command(n), ..key("prj_a", "t1-x") };
+            assert_eq!(own.green_receipt(&key, 0).unwrap().map(|r| r.job), Some(format!("job_{n}")));
+        }
+        drop(own);
+        let disk = on_disk(&path);
+        assert!((0..240).all(|n| !disk.contains(&digest(n))), "nor once it is closed");
+
+        // A hub rolled back to keeps them plain again: cleaned again.
+        let plain = rusqlite::Connection::open(&path).unwrap();
+        plain.execute("UPDATE job_receipts SET command = ?1 WHERE job_id = 'job_7'", [plain_digest(&command(7))]).unwrap();
+        drop(plain);
+        assert!(on_disk(&path).contains(&digest(7)));
+        let again = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert!(!on_disk(&path).contains(&digest(7)) && noted_clean(&again));
+    }
+
+    /// FIX-4: a clean-up a reader kept from emptying the log is not noted as
+    /// done, though the store opens and its receipts are found; the next
+    /// open finishes it.
+    #[test]
+    fn a_clean_up_that_was_kept_waiting_is_done_at_the_next_open() {
+        let dir = Dir::new("waiting");
+        let path = dir.0.join("job-output.db");
+        let now = crate::job_output::now_ms();
+        let command = "curl 'https://h/?_token=first-key-1'";
+        let of = ReceiptKey { command: command.into(), ..key("prj_a", "t1-x") };
+        let digest = crate::keys::hex(&Sha256::digest(command.as_bytes()));
+        let store = JobOutputStore::open(&path).unwrap();
+        store.put_receipt(&receipt("job_a", key("prj_a", "t1-x"), 0, now)).unwrap();
+        store.writer().execute("UPDATE job_receipts SET command = ?1", [plain_digest(command)]).unwrap();
+        drop(store);
+
+        // Reads the file as it was, throughout.
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        assert_eq!(reader.query_row("SELECT COUNT(*) FROM job_receipts", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        let waiting = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert!(!noted_clean(&waiting));
+        assert!(on_disk(&path).contains(&digest), "what the reader still reads is kept");
+        assert_eq!(waiting.green_receipt(&of, 0).unwrap().map(|r| r.job).as_deref(), Some("job_a"));
+        drop(waiting);
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+
+        let done = JobOutputStore::open_keyed(&path, &OWN).unwrap();
+        assert!(noted_clean(&done) && !on_disk(&path).contains(&digest));
+    }
+
+    /// A store made with the hub's key has nothing to clean.
+    #[test]
+    fn a_store_made_now_is_noted_clean() {
+        let dir = Dir::new("made-now");
+        let store = JobOutputStore::open_keyed(&dir.0.join("job-output.db"), &OWN).unwrap();
+        assert!(noted_clean(&store));
+        assert_eq!(clean(&store.writer(), &DigestKey::new(&OWN)), Ok(0));
+    }
+
     /// A command with a link's key in it: the key is never written, the
     /// same command finds its receipt, one with another key does not, nor
     /// does the cut one, as an answer tells it, run again. One an earlier
@@ -925,7 +1201,7 @@ mod tests {
     fn a_command_with_a_links_key_is_kept_without_it_and_never_shared() {
         let dir = Dir::new("keys");
         let path = dir.0.join("job-output.db");
-        let store = JobOutputStore::open(&path).unwrap();
+        let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
         let now = crate::job_output::now_ms();
         let with = |command: &str| ReceiptKey { command: command.into(), ..key("prj_a", "t1-x") };
         let (one, other) = ("curl 'https://h/?_token=first-key-1'", "curl 'https://h/?_token=other-key-2'");
@@ -941,16 +1217,15 @@ mod tests {
         assert_eq!(green(&store, said["command"].as_str().unwrap()), None, "the cut command is no run of the whole one");
         assert_eq!(store.find_receipts("prj_a", "t1-x", Some(one), FOUND_MOST).unwrap().len(), 1);
         assert!(store.find_receipts("prj_a", "t1-x", Some(other), FOUND_MOST).unwrap().is_empty());
-        assert_eq!(kept_command(&kept.key.command), kept.key.command, "kept so, it stays so");
-        assert_eq!(kept_command("cargo test --locked"), "cargo test --locked");
+        assert_eq!(store.digest_key().kept_command(&kept.key.command), kept.key.command, "kept so, it stays so");
 
         // As an earlier hub kept it.
         store.writer().execute("UPDATE job_receipts SET command = ?1", [one]).unwrap();
         drop(store);
-        let again = JobOutputStore::open(&path).unwrap();
+        let again = JobOutputStore::open_keyed(&path, &OWN).unwrap();
         assert_eq!(again.receipt("job_one").unwrap().unwrap(), kept);
         assert_eq!(green(&again, one).as_deref(), Some("job_one"));
-        assert_eq!(cut_kept_keys(&again.writer()).unwrap(), 0, "once is enough");
+        assert_eq!(cut_kept_keys(&again.writer(), &DigestKey::new(&OWN)).unwrap(), 0, "once is enough");
     }
 
     /// What a run printed last is kept and told without a link's key: as it
@@ -960,7 +1235,7 @@ mod tests {
     fn a_receipts_last_output_holds_no_links_key() {
         let dir = Dir::new("summary-keys");
         let path = dir.0.join("job-output.db");
-        let store = JobOutputStore::open(&path).unwrap();
+        let store = JobOutputStore::open_keyed(&path, &OWN).unwrap();
         let now = crate::job_output::now_ms();
         let whole = "GET https://h/?_token=first-key-1&x=1 200\nclone https://bot:pa55word@git.example/r\ntest result: ok\n";
         let cut = "GET https://h/?_token=[redacted]&x=1 200\nclone https://***@git.example/r\ntest result: ok\n";
@@ -977,12 +1252,12 @@ mod tests {
         // As an earlier hub kept it.
         store.put_receipt(&with("job_old", "ok")).unwrap();
         store.writer().execute("UPDATE job_receipts SET summary_tail = ?1 WHERE job_id = 'job_old'", [whole]).unwrap();
-        assert_eq!(cut_kept_keys(&store.writer()).unwrap(), 1, "that one alone");
+        assert_eq!(cut_kept_keys(&store.writer(), &DigestKey::new(&OWN)).unwrap(), 1, "that one alone");
         store.writer().execute("UPDATE job_receipts SET summary_tail = ?1 WHERE job_id = 'job_old'", [whole]).unwrap();
         drop(store);
-        let again = JobOutputStore::open(&path).unwrap();
+        let again = JobOutputStore::open_keyed(&path, &OWN).unwrap();
         assert_eq!(again.receipt("job_old").unwrap().unwrap().summary_tail, cut);
-        assert_eq!(cut_kept_keys(&again.writer()).unwrap(), 0, "once is enough");
+        assert_eq!(cut_kept_keys(&again.writer(), &DigestKey::new(&OWN)).unwrap(), 0, "once is enough");
     }
 
     /// P1-1: the newest run of a key decides. Green A, then a forced rerun

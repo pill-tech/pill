@@ -1657,7 +1657,7 @@ async fn receipts_found(jobs: &std::sync::Arc<crate::jobs::Jobs>, me: Option<&Th
         (None, None) => return Err("name the `project` whose receipts to find".into()),
     };
     // No job's command holds one (`job.start` refuses it): it is what parts
-    // a kept command from its digest ([`crate::job_receipts::kept_command`]),
+    // a kept command from its digest ([`crate::job_receipts::DigestKey::kept_command`]),
     // never a caller's to write.
     if asked.command.as_deref().is_some_and(|command| command.contains('\0')) {
         return Err("A command can't hold a NUL character".into());

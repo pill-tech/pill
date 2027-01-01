@@ -141,6 +141,10 @@ pub const RELAY_IDENTITY_AAD: &str = "pill.relay_identity.v1";
 /// sign-in, where the provider names no stable id) is bound to.
 pub const PERSON_KEY_AAD: &str = "pill.person_key.v1";
 
+/// What the hub's own key the digests of receipts' commands are made with
+/// (`crate::job_receipts`) is bound to.
+pub const RECEIPT_DIGEST_KEY_AAD: &str = "pill.receipt_digest_key.v1";
+
 /// What the board's held claims (each thread's claim tokens, kept so a
 /// restarted hub still fills them in) are bound to.
 pub const BOARD_CLAIMS_AAD: &str = "pill.board_claims.v1";

@@ -1132,7 +1132,22 @@ impl Hub {
         jobs.use_way(&way);
         keys.give_logins_anywhere(way.offers_feature(vault::LOGIN_ANYWHERE));
         let _ = places.jobs.set(jobs.clone());
-        if let Err(err) = jobs.use_output_store(&config.job_output_path()) {
+        // The key its receipts' digests are made with: the hub's own, never
+        // made nor used by a shadow or a copy a move left, which change
+        // neither file. Without it, receipts of commands with a token in them
+        // are found until this hub stops alone, and what is kept of earlier
+        // ones is left for a start that has it.
+        let digest_key = if shadow || record.is_demoted() {
+            None
+        } else {
+            keys.receipt_digest_key().inspect_err(|err| eprintln!("pill-hub: receipts of commands that hold a token are found for this run alone: {err}")).ok()
+        };
+        let output_path = config.job_output_path();
+        let opened = match &digest_key {
+            Some(key) => jobs.use_output_store_keyed(&output_path, key),
+            None => jobs.use_output_store(&output_path),
+        };
+        if let Err(err) = opened {
             eprintln!("pill-hub: jobs' output is kept in memory alone, lost at a restart: {err}");
         }
         let files_weak: std::sync::Weak<files::Files> = Arc::downgrade(&files);

@@ -550,15 +550,15 @@ impl Keys {
     }
 
     /// Whether a new master key may be made for the file: it keeps no check
-    /// of one, and holds no secret, no token, no member's sign-in for Views
-    /// and no AppDrop manage key that one sealed.
+    /// of one, and holds no secret, no token, no member's sign-in for Views,
+    /// no AppDrop manage key and no key of the hub's own that one sealed.
     fn may_make(conn: &Connection) -> Result<bool, String> {
         if Self::check_of(conn)?.is_some() {
             return Ok(false);
         }
         let held: i64 = conn
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM secret) + (SELECT COUNT(*) FROM token) + (SELECT COUNT(*) FROM page_auth) + (SELECT COUNT(*) FROM appdrop_drop) + (SELECT COUNT(*) FROM meta WHERE name IN ('relay_identity', 'board_claims', 'person_key'))",
+                "SELECT (SELECT COUNT(*) FROM secret) + (SELECT COUNT(*) FROM token) + (SELECT COUNT(*) FROM page_auth) + (SELECT COUNT(*) FROM appdrop_drop) + (SELECT COUNT(*) FROM meta WHERE name IN ('relay_identity', 'board_claims', 'person_key', 'receipt_digest_key'))",
                 [],
                 |row| row.get(0),
             )
@@ -2205,32 +2205,48 @@ impl Keys {
     /// changes who a sign-in is. Two processes asking at once settle on one:
     /// the first kept wins. Wiped from memory when dropped.
     pub(crate) fn person_key_secret(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
-        if let Some(kept) = Self::person_key_of(&self.conn(), &self.kek)? {
+        self.own_key("person_key", "the person key", seal::PERSON_KEY_AAD)
+    }
+
+    /// The hub's own random key the digests of receipts' commands are made
+    /// with ([`crate::job_receipts::DigestKey`]): the one kept, or 32 random
+    /// bytes made now and kept, as [`Keys::person_key_secret`] is. One that
+    /// does not open is refused, never replaced: what it made would be found
+    /// by no later run.
+    pub(crate) fn receipt_digest_key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+        self.own_key("receipt_digest_key", "the receipts' key", seal::RECEIPT_DIGEST_KEY_AAD)
+    }
+
+    /// 32 random bytes of the hub's own, sealed in `meta` as `name` and bound
+    /// to `aad`: those kept, or made now and kept. `what` they are called
+    /// where they cannot be had.
+    fn own_key(&self, name: &str, what: &str, aad: &str) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+        if let Some(kept) = Self::own_key_of(&self.conn(), &self.kek, name, what, aad)? {
             return Ok(kept);
         }
         let mut made = zeroize::Zeroizing::new([0u8; 32]);
-        getrandom::fill(made.as_mut()).map_err(|err| format!("no randomness for the person key: {err}"))?;
-        let sealed = self.kek.seal(made.as_ref(), seal::PERSON_KEY_AAD)?;
+        getrandom::fill(made.as_mut()).map_err(|err| format!("no randomness for {what}: {err}"))?;
+        let sealed = self.kek.seal(made.as_ref(), aad)?;
         let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
-        tx.execute("INSERT INTO meta (name, value) VALUES ('person_key', ?1) ON CONFLICT(name) DO NOTHING", params![sealed])
+        tx.execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING", params![name, sealed])
             .map_err(|err| format!("keys.db: {err}"))?;
-        let kept = Self::person_key_of(&tx, &self.kek)?.ok_or("keys.db: the person key was not kept")?;
+        let kept = Self::own_key_of(&tx, &self.kek, name, what, aad)?.ok_or_else(|| format!("keys.db: {what} was not kept"))?;
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
         Ok(kept)
     }
 
-    fn person_key_of(conn: &impl Reads, kek: &Kek) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
+    fn own_key_of(conn: &impl Reads, kek: &Kek, name: &str, what: &str, aad: &str) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
         let row = conn
-            .query_row("SELECT value FROM meta WHERE name = 'person_key'", [], |row| Ok(sealed_of(row.get_ref(0)?, "the person key")))
+            .query_row("SELECT value FROM meta WHERE name = ?1", [name], |row| Ok(sealed_of(row.get_ref(0)?, what)))
             .optional()
             .map_err(|err| format!("keys.db: {err}"))?;
         let Some(sealed) = row else { return Ok(None) };
         let sealed = sealed.map_err(|err| format!("keys.db: {err}"))?;
-        let plain = zeroize::Zeroizing::new(kek.open(&sealed, seal::PERSON_KEY_AAD).map_err(|err| format!("keys.db: the person key: {err}"))?);
+        let plain = zeroize::Zeroizing::new(kek.open(&sealed, aad).map_err(|err| format!("keys.db: {what}: {err}"))?);
         let mut key = zeroize::Zeroizing::new([0u8; 32]);
         if plain.len() != key.len() {
-            return Err("keys.db: the person key is not 32 bytes: refused".into());
+            return Err(format!("keys.db: {what} is not 32 bytes: refused"));
         }
         key.copy_from_slice(&plain);
         Ok(Some(key))
@@ -3160,6 +3176,7 @@ mod tests {
             ("the board's claims", Box::new(|| keys.save_board_claims(b"[]"))),
             ("the relay's key", Box::new(|| keys.relay_identity_seed().map(drop))),
             ("the person key", Box::new(|| keys.person_key_secret().map(drop))),
+            ("the receipts' key", Box::new(|| keys.receipt_digest_key().map(drop))),
             ("a View's sign-in", Box::new(|| keys.page_auth_put(&member, "workspace", "github", &bundle, 2).map(drop))),
             ("a sound's task", Box::new(|| keys.sound_task_bind("snd_1", &thread, 8, 2).map(drop))),
             ("a sound's file", Box::new(|| keys.sound_task_mark_kept("snd_1", &thread, &file, None, 8, 2).map(drop))),
@@ -4107,13 +4124,36 @@ mod tests {
         let dir = scratch("may-make");
         let conn = Keys::connect(&dir.join("keys.db")).unwrap();
         assert!(Keys::may_make(&conn).unwrap(), "an empty file may have one made");
-        for name in ["relay_identity", "board_claims", "person_key"] {
+        for name in ["relay_identity", "board_claims", "person_key", "receipt_digest_key"] {
             conn.execute("INSERT INTO meta (name, value) VALUES (?1, x'00')", params![name]).unwrap();
             assert!(Keys::check_of(&conn).unwrap().is_none());
             assert!(!Keys::may_make(&conn).unwrap(), "{name} was sealed under a key already");
             conn.execute("DELETE FROM meta WHERE name = ?1", params![name]).unwrap();
             assert!(Keys::may_make(&conn).unwrap());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The receipts' key is made once, sealed, and its own; one that no
+    /// longer opens is refused and left as it is, never made again.
+    #[test]
+    fn the_receipts_key_is_made_once_and_never_replaced() {
+        let dir = scratch("receipts-key");
+        let (db, local) = (dir.join("keys.db"), dir.join("local.key"));
+        let keys = Keys::open(&db, &local).unwrap();
+        let made = keys.receipt_digest_key().unwrap();
+        assert_eq!(*keys.receipt_digest_key().unwrap(), *made);
+        assert_ne!(*keys.person_key_secret().unwrap(), *made, "no key is another");
+        drop(keys);
+        let keys = Keys::open(&db, &local).unwrap();
+        assert_eq!(*keys.receipt_digest_key().unwrap(), *made, "kept over a restart");
+        let sealed = |keys: &Keys| keys.conn().query_row("SELECT value FROM meta WHERE name = 'receipt_digest_key'", [], |row| row.get::<_, Vec<u8>>(0)).unwrap();
+        assert!(!sealed(&keys).windows(made.len()).any(|part| part == made.as_slice()), "never kept as it is");
+        // Another key's row in its place does not open as it.
+        keys.conn().execute("UPDATE meta SET value = (SELECT value FROM meta WHERE name = 'person_key') WHERE name = 'receipt_digest_key'", []).unwrap();
+        let moved = sealed(&keys);
+        assert!(keys.receipt_digest_key().unwrap_err().contains("the receipts' key"));
+        assert_eq!(sealed(&keys), moved, "never replaced");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
