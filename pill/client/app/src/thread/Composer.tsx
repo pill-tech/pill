@@ -2422,6 +2422,14 @@ export function Composer(props: {
     // Sent: an undo never gives the words back as a draft.
     field?.clearSent();
   };
+  /**
+   * A refused message's words, back in the field its send emptied. A file put in since and still uploading is no words yet
+   * (`serialize`), so that field reads as empty: the words go before its chip, never in its place (`load` would stop it).
+   */
+  const putBack = (words: string) => {
+    if (!field?.serialized().pending) field?.load(words);
+    else if (words) field.prepend(words);
+  };
   // Words taken back from this thread's queue (its wait cancelled): after what the draft holds, with their tags,
   // comments and references, to be sent again.
   createEffect(givenBack, (g) => {
@@ -2434,13 +2442,17 @@ export function Composer(props: {
     const picks = browsing(hist) ? (hist.stash?.tagPicks ?? []) : tagPicks();
     setHist(IDLE);
     histGen++;
-    const words = [had, holdSentPastes(g.words, g.pastes)].filter(Boolean).join("\n\n");
+    const back = holdSentPastes(g.words, g.pastes);
+    // A file still uploading here stays, as in `putBack`: the words given back go before all the field holds.
+    const uploading = !!field?.serialized().pending;
+    if (uploading && back) field?.prepend(back);
+    const words = uploading ? (field?.value ?? "") : [had, back].filter(Boolean).join("\n\n");
     keepTyped(words);
     setText(words);
     if (g.dictated) setDictated(true);
     setTagPicks([...picks, ...g.picks.filter((k) => !picks.includes(k))]);
     if (g.notes.length || g.refs.length) restoreAttached(draftKey(), g.notes, g.refs);
-    field?.load(words);
+    if (!uploading) field?.load(words);
   });
   /**
    * The hub refused a new thread's first message: the thread is left with nothing in it and goes, so no empty "New
@@ -2936,7 +2948,7 @@ export function Composer(props: {
             setText(typed);
             if (spoken) setDictatedSig(true);
             setTagPicks(picks);
-            field?.load(typed);
+            putBack(typed);
           }
         }
         // After the words: a citation goes into the field as it is given back, and loading them would drop it.
@@ -2972,7 +2984,7 @@ export function Composer(props: {
           setText(back);
           if (spoken) setDictated(true);
           setTagPicks(picks);
-          field?.load(back);
+          putBack(back);
         }
         // Shown by the thread's own composer (or once it is): handed to it, as words taken back from its queue are.
         if (!here && empty) giveBack({ thread: id, words: back, picks, notes: x.notes, refs: x.refs, ...(spoken ? { dictated: true } : {}) });
@@ -3202,7 +3214,7 @@ export function Composer(props: {
           setText(typed);
           if (spoken) setDictated(true);
           setTagPicks(picks);
-          field?.load(typed);
+          putBack(typed);
         }
         setWhySent(why);
       };
@@ -3292,7 +3304,7 @@ export function Composer(props: {
           setText(typed);
           if (spoken) setDictated(true);
           setTagPicks(picks);
-          field?.load(typed);
+          putBack(typed);
         }
         setWhySent(why);
       };

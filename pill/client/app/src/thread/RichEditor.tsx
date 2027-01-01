@@ -1599,8 +1599,10 @@ export function RichEditor(props: {
             return;
           }
           const nextValue = next as unknown as Value;
-          // An undo past the field's last send would give the sent words back as a draft: it stops there.
-          if (details.reason === "undo" && sentText !== null && serialize(nextValue).text === sentText && details.cancel) {
+          // An undo past the field's last send would give the sent words back as a draft: it stops there. Only ever from the
+          // field that send emptied: the same words reached from others are the member's own (a refused message given back
+          // and typed after, or the same words typed again).
+          if (details.reason === "undo" && sentText !== null && flat(last) === "" && serialize(nextValue).text === sentText && details.cancel) {
             details.cancel();
             // The undo stack stepped back before the change was refused: stepped forward again, to the empty field.
             queueMicrotask(() => ctl.redo());

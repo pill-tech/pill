@@ -320,7 +320,7 @@ test("E rollBack: the removal decided first; a kept thread keeps the member ther
   // kept apart, once the draft holds the words.
   assert.match(kept, /const \{ shown: back, tail \} = stripBriefContext\(b \? withBrief\(typed, b\) : typed\);/);
   assert.match(kept, /if \(empty && b\) keepBriefTail\(id, briefHead\(b\), tail\);/);
-  assert.ok(kept.indexOf("keepBriefTail(") > kept.indexOf("field?.load(back);") && kept.indexOf("keepBriefTail(") > kept.indexOf("giveBack("), "kept after the draft holds the words");
+  assert.ok(kept.indexOf("keepBriefTail(") > kept.indexOf("putBack(back);") && kept.indexOf("keepBriefTail(") > kept.indexOf("giveBack("), "kept after the draft holds the words");
   assert.match(kept, /const told = empty \|\| !b \? why : why \? t\("composer\.box\.briefLostWhy", \{ why \}\) : t\("composer\.box\.briefLost"\);/);
 });
 

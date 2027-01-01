@@ -243,9 +243,12 @@ test("Composer: a refusal while the composer is still drawn gives its emptied fi
   const inOrder = (...parts) => parts.map(at).reduce((a, b, i) => (assert.ok(a < b, `${parts[i - 1]} before ${parts[i]}`), b));
   assert.match(rb, /const here = mounted && shownKey === key;\n\s+const empty = !draftOf\(key\)\.trim\(\) && \(!here \|\| \(!editing\(\) && !\(field\?\.value \?\? ""\)\.trim\(\)\)\);\n\s+if \(empty\) \{/);
   // The pastes before the words that name them; the field's words before the citations that go into it; why last.
-  inOrder("return keptThread(why);", "restorePastes(key, pasted);", "if (empty) {", "keepDraft(key, typed);", "field?.load(typed);", "restoreCites(key, citedNow);", "restoreAttached(key, x.notes, x.refs);", "go(from, { replace: true });", "say(why);");
+  inOrder("return keptThread(why);", "restorePastes(key, pasted);", "if (empty) {", "keepDraft(key, typed);", "putBack(typed);", "restoreCites(key, citedNow);", "restoreAttached(key, x.notes, x.refs);", "go(from, { replace: true });", "say(why);");
   // Marked as given back only with the field given them: else the draft's own sync skips it, and leaving wipes the draft.
-  assert.match(rb, /if \(shownKey === key\) lastKept = lastStored = typed;\n\s+if \(here\) \{\n\s+setText\(typed\);\n\s+if \(spoken\) setDictatedSig\(true\);\n\s+setTagPicks\(picks\);\n\s+field\?\.load\(typed\);\n\s+\}\n\s+\}/);
+  assert.match(rb, /if \(shownKey === key\) lastKept = lastStored = typed;\n\s+if \(here\) \{\n\s+setText\(typed\);\n\s+if \(spoken\) setDictatedSig\(true\);\n\s+setTagPicks\(picks\);\n\s+putBack\(typed\);\n\s+\}\n\s+\}/);
+  // A file put in since and still uploading reads as an empty field: the words go before it, never in its place.
+  assert.match(composer, /const putBack = \(words: string\) => \{\n\s+if \(!field\?\.serialized\(\)\.pending\) field\?\.load\(words\);\n\s+else if \(words\) field\.prepend\(words\);\n\s+\};/);
+  assert.equal(composer.match(/field\?\.load\((?:typed|back)\)/g), null, "every refused message comes back by it");
 });
 
 test("Composer: the project is read once, at Send; nothing answered later reads the screen's (Review 2 P2-A, minor C)", () => {
