@@ -691,6 +691,11 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     // A stop under way that outlasted the wake asked for: it wakes once
     // stopped. Never `sandbox_paused`, which waits for someone.
     "sandbox_stopping",
+    // boat.dev's `409 (sandbox_busy)`: another resume, or an update, holds
+    // the machine, and lets it go with no one's help. Said in boat.dev's
+    // words, so no `busy:` above. That code alone, never a `409` as such:
+    // others are refused for good.
+    "sandbox_busy",
     // A push of pill-node into the sandbox (a sandbox upgraded in place as
     // a release rolls out) that found no turn behind its provider's others
     // in time, or found that provider's pushes paused for a while
@@ -3833,6 +3838,7 @@ mod tests {
             // A stop that outlasted the wake, and a wake that timed out.
             "sandbox_stopping: resume: a stop holds the machine",
             "resume: boat.dev answered 409 (sandbox_stopping): a stop holds the machine",
+            "resume: boat.dev answered 409 (sandbox_busy): a resume holds the machine",
             "resume: boat.dev could not be reached: no answer within 25 s",
             "Boat has no room to wake this thread's sandbox now: no other thread's sandbox there is idle to put to sleep (full). It stays asleep and wakes with a later turn.",
             "Boat is busy and cannot wake this thread's sandbox now (rate limited). It stays asleep and wakes with a later turn.",
@@ -4357,6 +4363,38 @@ mod tests {
         // Its code is what says so: the same words under another say nothing.
         let other = said("resume_failed", "resume: Morph Cloud was still pausing morphvm_1 when the call's time was up");
         assert!(!is_transient_sandbox_start_error(&other), "{other}");
+    }
+
+    /// boat.dev's `409 (sandbox_busy)` (another resume, or an update, holds
+    /// the machine) passes, for a turn as for a transfer. Its code is what
+    /// says so: no other `409` is tried again for it, and one beside words
+    /// of a refusal for good is for good.
+    #[test]
+    fn a_resume_boat_dev_refused_as_busy_failed_for_now_and_no_other_409_did() {
+        let said = |code: &str, why: &str| crate::sandboxes::resume_outcome(Err((Some(code.into()), why.into()))).expect_err("a failure");
+        for why in ["boat.dev answered 409 (sandbox_busy): a resume holds the machine", "boat.dev answered 409 (sandbox_busy): an update holds the machine", "boat.dev answered 409 (SANDBOX_BUSY)"] {
+            let why = said("sandbox_busy", &format!("resume: {why}"));
+            assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+            assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+            assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
+            for refusal in ["auth: exec: 401 unauthorized", "create: invalid_input: no such size", "the thread was archived while its sandbox was made"] {
+                let refused = format!("{why}; {refusal}");
+                assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+            }
+        }
+        for (code, why) in [
+            ("snapshot_data_expired", "resume: boat.dev answered 409 (snapshot_data_expired): its snapshot was deleted"),
+            ("sandbox_not_stopped", "resume: boat.dev answered 409 (sandbox_not_stopped): it is not stopped"),
+            ("conflict", "resume: boat.dev answered 409 (conflict): the sandbox cannot be resumed"),
+            ("http_409", "resume: boat.dev answered 409 (http_409)"),
+            ("resume_failed", "resume: boat.dev's sandbox sbx_1 did not start again (it is error): its machine was lost"),
+        ] {
+            let why = said(code, why);
+            assert!(!is_transient_sandbox_start_error(&why), "not for now: {why}");
+        }
+        for why in ["resume: boat.dev answered 409 (forbidden): not this key's sandbox", "resume: boat.dev answered 409 (sandbox_paused): resume it first"] {
+            assert!(is_permanent_sandbox_start_error(why) && !is_transient_sandbox_start_error(why), "for good: {why}");
+        }
     }
 
     /// R2: a parked thread in a sandbox wakes it less often each try.

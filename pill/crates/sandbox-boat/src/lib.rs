@@ -1607,9 +1607,11 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
 /// another `409` with the sandbox still stopped is asked past too, not given
 /// back at once. When the call's time is up, the newest error asked past is
 /// given back (that `network`, or a `409` that came after it), even if a
-/// look has answered since (one that reads `updating` clears a refusal: it
-/// was the update's). A `409` a stop was behind is then coded
-/// `sandbox_stopping`, so the hub tries again ([`asked_past`]).
+/// look has answered since. One that reads `updating` clears a refusal (it
+/// was the update's), except after a resume lost to a network error: that
+/// `network`, or the `409` after it, is kept, unless the look is the one
+/// right after a `409`, which settles both. A `409` a stop was behind is
+/// then coded `sandbox_stopping`, so the hub tries again ([`asked_past`]).
 /// A sandbox that falls back
 /// to stopped once it was waking is `resume_failed` (never by a look sent sooner
 /// than a poll after the `202`, nor by one that still reads the stop the
@@ -1655,7 +1657,8 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
     let mut lost = false;
     // The newest error asked past (`sandbox_stopping`, no answer, or another
     // `409`), given back if it outlasts the call. No look that answers
-    // clears it, but one that reads `updating`.
+    // clears it, but one that reads `updating`: right after a `409`, or with
+    // no resume `lost`.
     let mut last_err: Option<Fail> = None;
     // The newest look's own trouble, until a look answers.
     let mut look_err: Option<Fail> = None;
@@ -1710,8 +1713,9 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 }
                 // Updated: running again after, or stopped (then resumed).
                 if updating {
-                    // The update is what refused a resume; one with no
-                    // answer is still lost.
+                    // The update is what refused a resume, so that refusal
+                    // is cleared, except after one lost to a network error:
+                    // boat.dev may have taken it, so its error is kept.
                     if !lost {
                         last_err = None;
                     }

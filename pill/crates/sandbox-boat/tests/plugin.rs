@@ -133,6 +133,14 @@ struct State {
     looks_before_refusal: u32,
     /// How long a look takes to answer.
     look_delay: Duration,
+    /// What the next looks at a sandbox are answered, one each: `200` and
+    /// the state it is in from then, or what the look is refused with.
+    look_answers: Vec<(u16, &'static str)>,
+    /// The request answered late, counted from 1, and how long after the
+    /// first one was seen: no time spent before it makes it later still.
+    held: Option<(usize, Duration)>,
+    /// When the first request was seen, if one is `held`.
+    first_seen: Option<Instant>,
     /// What every create is refused with instead.
     create_refusal: Option<(u16, &'static str)>,
     /// The next creates are answered 503 once their key is seen, before
@@ -294,6 +302,14 @@ fn serve(mut conn: TcpStream, shared: &Mutex<State>) {
     let path = path.strip_prefix("/api/v1").unwrap_or(&path).to_owned();
     let mut s = shared.lock().unwrap();
     s.seen.push((method.clone(), target.clone(), body.clone(), headers.get("x-ascii-confirm-delete").cloned()));
+    if let Some((nth, after)) = s.held {
+        let until = *s.first_seen.get_or_insert_with(Instant::now) + after;
+        if s.seen.len() == nth {
+            drop(s);
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            s = shared.lock().unwrap();
+        }
+    }
     if headers.get("authorization").map(String::as_str) != Some(format!("Bearer {TOKEN}").as_str()) {
         return reply(&mut conn, 401, &json!({ "error": { "code": "unauthorized", "message": "that key is not known" } }));
     }
@@ -391,6 +407,15 @@ fn serve(mut conn: TcpStream, shared: &Mutex<State>) {
             drop(s);
             std::thread::sleep(Duration::from_secs(30));
             reply(&mut conn, 200, &Value::Null)
+        }
+        ("GET", ["sandboxes", id]) if !s.look_answers.is_empty() && s.sandboxes.contains_key(*id) => {
+            let (status, now) = s.look_answers.remove(0);
+            if status != 200 {
+                return reply(&mut conn, status, &json!({ "error": { "code": "unavailable", "message": "busy" } }));
+            }
+            let sb = s.sandboxes.get_mut(*id).unwrap();
+            sb["state"] = json!(now);
+            reply(&mut conn, 200, &json!({ "sandbox": sb.clone() }))
         }
         ("GET", ["sandboxes", _]) if s.look_refusal.is_some() && s.looks_before_refusal == 0 => {
             let status = s.look_refusal.unwrap();
@@ -2109,49 +2134,49 @@ fn resume_looks_again_when_the_look_after_a_409_fails() {
 /// A `409` asked past, and a look that answers after it with too little
 /// time left to ask again: that `409`, never a bare `timeout`. It is coded
 /// as a stop's only if a stop was behind it.
+///
+/// The last answer comes 190 ms before the call's end, by the mock's clock
+/// since the first request: always under the 200 ms one more request needs,
+/// as that clock starts after the call's. A runner too slow for that cuts
+/// it short (`network`), which shows nothing, so it is run again; only a
+/// run that had every answer, and gave the `409` back, passes.
 #[test]
 fn resume_gives_a_409_back_though_a_later_look_answers() {
-    let check = |mock: &Mock, out: &Out, code: &str| {
-        // A slow runner may cut the last request short instead.
-        let said = out.json["error"]["code"].as_str();
-        assert!(out.code == 1 && (said == Some(code) || said == Some("network")), "{code}: {}", out.stdout);
-        assert_eq!(bodies(mock, "POST", "/sandboxes/sbx_m/resume").len(), 1, "{code}");
-    };
-    let refused = |state: &str, left: &'static str| {
-        let mock = Mock::start();
-        mock.add("sbx_m", state, "default", json!({}));
-        mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, left)];
-        mock
-    };
-
-    // Stopped all along, and the look after the `409` failed. Looks at 0 and
-    // 1.3 s, 0.9 s each: 150 ms are left.
-    let mock = refused("archived", "archived");
-    {
-        let mut s = mock.state.lock().unwrap();
-        s.look_delay = Duration::from_millis(900);
-        (s.look_refusal, s.looks_before_refusal) = (Some(503), 1);
-    }
-    let done = after_post(&mock, "sbx_m", Duration::from_millis(200), |s| s.look_refusal = None);
-    let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2350"), ("PILL_SANDBOX_BOAT_POLL_MS", "400")]);
-    done.join().unwrap();
-    check(&mock, &out, "sandbox_busy");
-
-    // Read stopped before the `409`, stopping right after it, and stopped
-    // again. Looks at 0, 0.9 and 2.2 s: 150 ms are left.
-    let mock = refused("archived", "archiving");
-    mock.state.lock().unwrap().look_delay = Duration::from_millis(900);
-    let done = after_post(&mock, "sbx_m", Duration::from_millis(600), |s| s.sandboxes.get_mut("sbx_m").unwrap()["state"] = json!("archived"));
-    let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "3250"), ("PILL_SANDBOX_BOAT_POLL_MS", "400")]);
-    done.join().unwrap();
-    check(&mock, &out, "sandbox_stopping");
-
-    // The `409` itself leaves no time for the look after it.
-    for (state, code) in [("archived", "sandbox_busy"), ("archiving", "sandbox_stopping")] {
-        let mock = refused(state, state);
-        mock.state.lock().unwrap().resume_delay = Duration::from_millis(1850);
-        let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2000")]);
-        check(&mock, &out, code);
+    const WAIT_MS: u64 = 1500;
+    const TRIES: usize = 8;
+    // Its looks' answers, the state its one `409` leaves, and its code.
+    type Case = (&'static [(u16, &'static str)], &'static str, &'static str);
+    let cases: [Case; 4] = [
+        // Stopped all along, and the look after the `409` failed.
+        (&[(200, "archived"), (503, ""), (200, "archived")], "archived", "sandbox_busy"),
+        // Read stopped before the `409`, stopping right after it, and
+        // stopped again.
+        (&[(200, "archived"), (200, "archiving"), (200, "archived")], "archiving", "sandbox_stopping"),
+        // The `409` itself leaves no time for the look after it.
+        (&[(200, "archived")], "archived", "sandbox_busy"),
+        (&[(200, "archiving")], "archiving", "sandbox_stopping"),
+    ];
+    for (looks, left, code) in cases {
+        // Each look, and the one `POST`: the last of them is the late one.
+        let asked = looks.len() + 1;
+        let shown = (0..TRIES).any(|_| {
+            let mock = Mock::start();
+            mock.add("sbx_m", looks[0].1, "default", json!({}));
+            {
+                let mut s = mock.state.lock().unwrap();
+                s.look_answers = looks.to_vec();
+                s.resume_answers = vec![(RESUME_HELD, left)];
+                s.held = Some((asked, Duration::from_millis(WAIT_MS - 190)));
+            }
+            let out = mock.run_with(&["resume", "--", "sbx_m"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", WAIT_MS.to_string().as_str()), ("PILL_SANDBOX_BOAT_POLL_MS", "200")]);
+            let said = out.json["error"]["code"].as_str();
+            assert!(out.code == 1 && (said == Some(code) || said == Some("network")), "{looks:?} {code}: {}", out.stdout);
+            assert!(bodies(&mock, "POST", "/sandboxes/sbx_m/resume").len() <= 1, "{looks:?} {code}: asked again");
+            let seen = mock.state.lock().unwrap().seen.len();
+            assert!(seen <= asked, "{looks:?} {code}: {seen} requests");
+            said == Some(code) && seen == asked
+        });
+        assert!(shown, "{looks:?} {code}: cut short in each of {TRIES} tries");
     }
 }
 
