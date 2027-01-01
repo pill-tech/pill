@@ -4528,11 +4528,11 @@ mod tests {
             std::fs::rename(&disk, &unplugged).unwrap();
             assert!(!sessions.unplace("thr_open", true).unwrap(), "not found, so not taken away");
             let remembered = || left_behind(&sessions.db()).unwrap().into_iter().map(|copy| copy.placed).collect::<Vec<_>>();
-            assert_eq!(remembered(), [done.placed.clone()], "by an older node: {older}");
+            assert_eq!(remembered(), std::slice::from_ref(&done.placed), "by an older node: {older}");
             goes_on_in(&sessions, &data, "thr_elsewhere", &elsewhere);
             assert!(sessions.unplace("thr_elsewhere", true).unwrap());
             assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "", "another repository's line goes");
-            assert_eq!(remembered(), [done.placed.clone()], "by an older node: {older}: and the copy is still remembered");
+            assert_eq!(remembered(), std::slice::from_ref(&done.placed), "by an older node: {older}: and the copy is still remembered");
 
             std::fs::rename(&unplugged, &disk).unwrap();
             goes_on_in(&sessions, &data, "thr_beside", &repo.join("sub"));
@@ -4587,7 +4587,7 @@ mod tests {
                 assert!(was_in(&shouted, &copy));
             }
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The line put in is not taken out through a link put there since, as
