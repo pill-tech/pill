@@ -609,34 +609,32 @@ fn a_nudged_claim_is_kept_for_a_wake_only_once_renewed() {
     }
 }
 
-/// A thread at Home that watches another project's board, or has a schedule
-/// on it, is woken by neither while that project is paused: neither keeps
-/// its claim here until that project resumes.
+/// A worker that watches its project's board, or has a schedule on it, is
+/// woken by neither while the project is paused: neither keeps its claim
+/// until the project resumes.
 #[test]
 fn a_paused_projects_board_keeps_no_claim() {
     for schedule in [false, true] {
         let mut w = World::new();
         let (project, hive, outcome, workhorse) = launch(&mut w, "Spring launch");
-        let (other, ..) = launch(&mut w, "Autumn fair");
         let item = task(&mut w, &outcome, &workhorse, "Swap the build in");
-        let home: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(new_thread(None, "At Home"))));
-        claim_for(&mut w, &home, &item, 50 * HOUR);
+        let worker = worker_claims(&mut w, &project, &workhorse, &item);
         assert!(stalled_named(&w, &project, &item), "the premise: governed, and idle");
         let set = if schedule {
-            Command::BoardSchedule(BoardScheduleArgs { project: Some(other.clone()), body: "Look at the fair".into(), in_secs: Some(10 * 24 * 3600), wake_only: true, ..BoardScheduleArgs::default() })
+            Command::BoardSchedule(BoardScheduleArgs { body: "Look at the build".into(), in_secs: Some(10 * 24 * 3600), wake_only: true, ..BoardScheduleArgs::default() })
         } else {
-            Command::BoardWatch(BoardWatchArgs { project: Some(other.clone()), scope: Some("*".into()), on: vec![WatchOn::Reply], ..BoardWatchArgs::default() })
+            Command::BoardWatch(BoardWatchArgs { scope: Some("*".into()), on: vec![WatchOn::Reply], ..BoardWatchArgs::default() })
         };
-        w.ok(World::agent(&home), set);
+        w.ok(World::agent(&worker), set);
         let what = format!("a schedule: {schedule}");
-        kept_for_its_wake(&mut w, &project, &hive, &item, &home, &what);
-        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: other.clone(), reason: "On hold".into(), keep: Keep::default() }));
+        kept_for_its_wake(&mut w, &project, &hive, &item, &worker, &what);
+        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: project.clone(), reason: "On hold".into(), keep: Keep::default() }));
         assert!(stalled_named(&w, &project, &item), "{what}: paused");
-        w.ok(w.member(), Command::ProjectResume(OnProject { project: other.clone() }));
-        kept_for_its_wake(&mut w, &project, &hive, &item, &home, &what);
-        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: other, reason: "On hold".into(), keep: Keep::default() }));
+        w.ok(w.member(), Command::ProjectResume(OnProject { project: project.clone() }));
+        kept_for_its_wake(&mut w, &project, &hive, &item, &worker, &what);
+        w.ok(w.member(), Command::ProjectPause(ProjectPause { project, reason: "On hold".into(), keep: Keep::default() }));
         w.ok(World::agent(&hive), hold(&item, Holder::Agent { role: None }, None));
-        assert!(w.item(&item).fenced.is_some_and(|f| f.thread == home), "{what}: paused, Hive's to take");
+        assert!(w.item(&item).fenced.is_some_and(|f| f.thread == worker), "{what}: paused, Hive's to take");
     }
 }
 
