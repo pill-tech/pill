@@ -1655,6 +1655,12 @@ impl IntegrationCheckedAt {
         IntegrationCheckedAt { node, provider: profile.provider.clone(), servers: keeps.then(|| profile.forge_servers()) }
     }
 
+    /// The same, a forge's servers left out: where its machine keeps what it
+    /// keeps, whichever server that is for.
+    pub fn on_any_server(self) -> IntegrationCheckedAt {
+        IntegrationCheckedAt { servers: None, ..self }
+    }
+
     /// Whether what a check that began here found is still of the profile, which
     /// stands at `now`.
     pub fn holds(&self, now: &IntegrationCheckedAt) -> bool {
@@ -2051,6 +2057,10 @@ mod tests {
         berg.fields.insert("server".into(), "https://git.example.net".into());
         let there = IntegrationCheckedAt::of(None, &berg);
         assert!(!here.holds(&there) && there.holds(&there));
+        let anywhere = here.clone().on_any_server();
+        assert!(anywhere.holds(&there), "whichever server it names");
+        assert!(!anywhere.holds(&IntegrationCheckedAt { provider: Some("token".into()), ..there.clone() }), "its way in is compared all the same");
+        assert!(!anywhere.holds(&IntegrationCheckedAt { node: Some(idg.id(3)), ..there.clone() }), "and its machine");
         let older: IntegrationCheckedAt = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(older.servers.is_none() && older.holds(&there));
         assert!(!IntegrationCheckedAt { provider: Some("token".into()), ..older }.holds(&there));

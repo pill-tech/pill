@@ -2969,6 +2969,64 @@ async fn a_forges_profile_given_another_server_is_not_checked_yet() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A forge's check still running as its profile is given another server says
+/// nothing of that one: passed at the old, a token kept from before is not
+/// said to be the new one's own. A check begun since is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_begun_at_a_forges_old_server_says_nothing_of_its_new_one() {
+    use pill_proto::ProfileAuthState::{Ok as Good, Unchecked};
+    let (dir, hub, actor, node) = connected_hub("forge-server-midcheck").await;
+    send_wiped(&hub, &actor, "connect-forgejo", json!({ "name": "integration.connect", "args": { "integration_id": "forgejo", "default_node": node } })).await;
+    let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "forgejo", "name": "Work", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } } });
+    let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, "add", add).await else { panic!("no profile") };
+    let id: pill_proto::IntegrationProfileId = row.id.parse().unwrap();
+    let entry = hub.way.custom_plugins.for_owner().get("forgejo").expect("shipped").clone();
+    let begun = async || {
+        let of = id.clone();
+        let (row, at) = hub
+            .record
+            .read(move |store| {
+                let row = store.find::<IntegrationProfileRow>(of.as_str())?.unwrap();
+                let at = health::checked_at(store, &row)?;
+                Ok((row, at))
+            })
+            .await
+            .unwrap();
+        super::Target { entry: entry.clone(), row: Some(row), node: node.clone(), at: Some(at), planned: super::Planned::Profile(id.clone()) }
+    };
+    let passed = IntegrationResult::Probed { found: true, ok: true, reason: None };
+    let files = hub.way.files().unwrap().clone();
+    let old = begun().await;
+    on_the_way_in(&hub, &actor, "server", json!({ "name": "integration.profile_update", "args": { "profile": id, "fields": { "server": "https://git.example.net" } } })).await;
+    super::super::checked(&hub.way, &old, &passed).await;
+    assert_eq!(begun().await.row.unwrap().auth_state, Unchecked);
+    assert!(!files.git_token_checked(&id, "git.example.net").await);
+    super::super::checked(&hub.way, &begun().await, &passed).await;
+    assert_eq!(begun().await.row.unwrap().auth_state, Good);
+    assert!(files.git_token_checked(&id, "git.example.net").await);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A forge's profile back on the machine it left, at another server now: what
+/// it kept there before is wiped all the same, whichever server that was for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_profile_moved_back_at_another_server_is_still_wiped() {
+    let (dir, hub, actor, node, row) = wiped_hub("wipe-forge-server").await;
+    let attic = another_machine(&hub, &actor).await;
+    let id = row.id.clone();
+    let left = hub.record.read(move |store| wipe_target(store, &store.find::<IntegrationProfileRow>(id.as_str())?.unwrap())).await.unwrap().unwrap();
+    on_the_way_in(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
+    on_the_way_in(&hub, &actor, "back", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node, "host": "git.example.net" } })).await;
+    let taken = async |target: WipeTarget| hub.record.read(move |store| target.taken(store)).await.unwrap();
+    assert!(!taken(left.clone()).await);
+    let at = left.at.clone().map(|at| pill_proto::IntegrationCheckedAt { provider: Some("another".into()), ..at });
+    assert!(taken(WipeTarget { at, ..left.clone() }).await, "its way in changed since");
+    assert!(taken(WipeTarget { at: None, ..left }).await, "where it stood is not known");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Its machine away as it moved, and the hub started again since: moved
 /// back, it is wiped before its first order there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

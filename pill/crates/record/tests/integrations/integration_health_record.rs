@@ -935,6 +935,39 @@ fn a_finding_at_a_server_a_forges_profile_has_left_is_not_kept() {
     assert_eq!(profile(&w, &work).auth_state, ProfileAuthState::PermissionRevoked, "an older hub's says none");
 }
 
+/// The same however its server is changed: by its host, by its Git settings'
+/// address, or with its values cleared.
+#[test]
+fn a_finding_is_not_kept_however_a_forges_profile_left_its_server() {
+    let mut w = World::new();
+    let mac = machine(&mut w, "Mac", 1);
+    w.ok(w.member(), command("integration.connect", json!({ "integration_id": "gitlab", "default_node": mac })));
+    let add = json!({ "integration_id": "gitlab", "name": "Lab", "provider": "token", "capability_tier": "standard", "fields": { "host": "git.example.org" } });
+    let lab: IntegrationProfileId = made(&w.ok(w.member(), command("integration.profile_add", add)));
+    let at = |w: &World| {
+        let connection = w.store.all::<IntegrationConnectionRow>().unwrap().into_iter().find(|c| c.integration_id == "gitlab");
+        IntegrationCheckedAt::of(connection.as_ref(), &profile(w, &lab))
+    };
+    let passed = |at: IntegrationCheckedAt| Command::HubIntegrationProfileChecked(IntegrationProfileChecked { checked_at: Some(at), ..IntegrationProfileChecked::found(lab.clone(), ProfileAuthState::Ok, None) });
+    for change in [
+        json!({ "host": "code.example.org" }),
+        json!({ "git": { "forge": "gitlab", "base_url": "https://code.example.net" } }),
+        json!({ "clear": ["fields"] }),
+    ] {
+        let before = at(&w);
+        w.hub(passed(before.clone())).unwrap();
+        assert_eq!(profile(&w, &lab).auth_state, ProfileAuthState::Ok, "{change}");
+        let mut args = change.clone();
+        args["profile"] = json!(lab);
+        args["reset_unchecked"] = json!(true);
+        w.ok(w.member(), command("integration.profile_update", args));
+        w.pass(1_000);
+        let late = w.hub(passed(before)).unwrap();
+        assert!(matches!(late.output, Output::Skipped { .. }), "{change}: {:?}", late.output);
+        assert_eq!(profile(&w, &lab).auth_state, ProfileAuthState::Unchecked, "{change}");
+    }
+}
+
 /// Wave 4C: a thread asking for a profile not checked yet is told what
 /// moves it on: a test, or, where its check found macOS has not asked for
 /// the permission, the member's own press, which no test makes.

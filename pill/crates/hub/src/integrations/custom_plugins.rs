@@ -1152,7 +1152,9 @@ pub struct WipeTarget {
     pub node: NodeId,
     /// The profile's id, or its connection's for what that ran with none.
     pub(super) id: String,
-    /// Where the profile stood as this was read; none for a connection's own.
+    /// Where the profile stood as this was read, its forge's servers left out:
+    /// one back on its machine at another server still left there what it had.
+    /// None for a connection's own.
     pub(super) at: Option<pill_proto::IntegrationCheckedAt>,
     /// Whether the owner's assistant may be told of it: read while it is
     /// still there, and never of one kept for sealed work alone.
@@ -1347,7 +1349,7 @@ pub fn wipe_target(store: &SqliteStore, profile: &IntegrationProfileRow) -> Resu
     let connection = store.integration_connection_of(&profile.integration_id)?;
     let Some(node) = pair_node(connection.as_ref(), Some(profile)) else { return Ok(None) };
     let alert_assistant = told_of_profile(store, profile);
-    let at = pill_proto::IntegrationCheckedAt::of(connection.as_ref(), profile);
+    let at = pill_proto::IntegrationCheckedAt::of(connection.as_ref(), profile).on_any_server();
     Ok(Some(WipeTarget { integration_id: profile.integration_id.clone(), profile: profile.slug.clone(), node, id: profile.id.to_string(), at: Some(at), alert_assistant }))
 }
 
@@ -1486,7 +1488,7 @@ impl WipeTarget {
         let Some(row) = store.integration_profiles_of(&self.integration_id)?.into_iter().find(|row| row.slug == self.profile) else { return Ok(false) };
         let connection = store.integration_connection_of(&row.integration_id)?;
         let here = pair_node(connection.as_ref(), Some(&row)).as_ref() == Some(&self.node);
-        Ok(here && (row.id.as_str() != self.id || Some(pill_proto::IntegrationCheckedAt::of(connection.as_ref(), &row)) != self.at))
+        Ok(here && (row.id.as_str() != self.id || !self.at.as_ref().is_some_and(|at| at.holds(&pill_proto::IntegrationCheckedAt::of(connection.as_ref(), &row)))))
     }
 }
 
