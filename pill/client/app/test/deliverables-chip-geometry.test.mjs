@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DRAFT, MEASURE, PIN_HITS, SETTLED, faceProfile, faceShot, holdsPinHits, holds, holdsFace, near, pinsProbe, serveProbe, WORDS } from "./deliverables-chip-probe.mjs";
-import { evalInSession } from "./browser.mjs";
+import { evalInSession, wordsSaid } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -78,9 +78,10 @@ async function openChrome(url, flags = []) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const hear = wordsSaid(said);
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
+    hear(m);
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

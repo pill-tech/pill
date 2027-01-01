@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cmd, openApp, rows } from "./browser.mjs";
+import { cmd, openApp, rows, saidSince } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +41,7 @@ const shown = (sel) => `[...document.querySelectorAll(${J(sel)})].find((e) => e.
 const audit = { shots: [], issues: [], notes: [] };
 let app;
 let n = 0;
-let heardTo = 0;
+let since = () => app.said ?? [];
 
 const MEASURE = (finger) => `(() => {
   const issues = [];
@@ -105,8 +105,8 @@ async function settle(ms = 350) {
 async function shot(state, f, mode) {
   await settle();
   const m = await app.run(MEASURE(f.finger));
-  const said = (app.said ?? []).slice(heardTo);
-  heardTo = (app.said ?? []).length;
+  const said = since();
+  since = saidSince(app.said ?? []);
   for (const x of said) if (x.level === "error" && !/^\[(network|intervention|violation)\]/.test(x.text) && !/Failed (when connecting|while connected)/.test(x.text)) m.issues.push(`page error: ${x.text.slice(0, 160)}`);
   const file = `${String(++n).padStart(3, "0")}-${f.name}-${mode === "ink" ? "dark" : "light"}-${state}.png`;
   const g = await app.send("Page.captureScreenshot", { format: "png" });
@@ -376,7 +376,7 @@ async function settings(f, mode, ids) {
 for (const finger of [false, true]) {
   const group = FRAMES.filter((f) => f.finger === finger);
   if (!group.length) continue;
-  heardTo = 0;
+  since = () => app.said ?? [];
   app = await withHubEnv({ PILL_HUB_FEATURES: "sandbox_screens" }, () => openApp({ listen: true, ...(finger ? { chrome: FINGER } : { hover: true }) }));
   await app.send("Page.addScriptToEvaluateOnNewDocument", { source: EMPTY_LISTS });
   WORK = { id: "", at: 0 };

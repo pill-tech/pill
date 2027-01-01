@@ -324,6 +324,25 @@ test("a page that crashed, or a browser that went, is said at once, not waited f
   );
 });
 
+test("an exception Chrome takes back is no longer said, by its session and id", () => {
+  const watch = pageWatch();
+  const threw = (exceptionId, sessionId) => watch.on({ method: "Runtime.exceptionThrown", sessionId, params: { exceptionDetails: { exceptionId, exception: { description: "Error: broke" } } } });
+  const revoked = (exceptionId, sessionId) => watch.on({ method: "Runtime.exceptionRevoked", sessionId, params: { exceptionId } });
+  threw(1, "A");
+  threw(1, "B");
+  watch.on({ method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ value: "Error: broke" }] } });
+  revoked(1, "A");
+  assert.deepEqual(watch.said, ["Error: broke", "Error: broke"]);
+  revoked(1, "A");
+  revoked(2, "B");
+  assert.equal(watch.said.length, 2, "one revoked again, or never said, takes nothing out");
+  // The load before's, taken back once the next has begun: not this load's.
+  watch.reset();
+  watch.on({ method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ value: "its own" }] } });
+  revoked(1, "B");
+  assert.deepEqual(watch.said, ["its own"]);
+});
+
 test("what a load is watched for is bounded, and the next load starts from nothing", () => {
   const watch = pageWatch();
   for (let i = 0; i < 5_000; i++) {

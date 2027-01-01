@@ -21,7 +21,7 @@ import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { appSheetImports } from "./app-sheets.mjs";
-import { evalInSession, throwDescribed } from "./eval-in-session.mjs";
+import { evalInSession, throwDescribed, wordsSaid } from "./eval-in-session.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -229,6 +229,8 @@ const CRASHED = "the page crashed";
 export function pageWatch() {
   const watch = { said: [], logs: [], asked: new Map(), failed: [], over: {}, ended: null, loader: null };
   const past = (name) => (watch.over[name] = (watch.over[name] ?? 0) + 1);
+  // Its uncaught exceptions and console errors: one Chrome takes back (`Runtime.exceptionRevoked`) is taken out.
+  const hear = wordsSaid(watch.said, { consoleErrors: true });
   const keep = (name, x, most = SAID_KEPT) => void (watch[name].length < most ? watch[name].push(x) : past(name));
   const failed = (r, why) => keep("failed", { ...r, why }, REQUESTS_KEPT);
   watch.reset = () => {
@@ -239,10 +241,12 @@ export function pageWatch() {
   };
   /** Of these requests, the current load's: one the page before made late is not its. */
   watch.ofLoad = (requests) => [...requests].filter((r) => !watch.loader || r.loader === watch.loader);
-  watch.on = ({ method, params: p = {} }) => {
+  watch.on = (m) => {
+    const { method, params: p = {} } = m;
     const r = watch.asked.get(p.requestId);
-    if (method === "Runtime.exceptionThrown") keep("said", p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? "exception");
-    else if (method === "Runtime.consoleAPICalled" && p.type === "error") keep("said", (p.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    const says = method === "Runtime.exceptionThrown" || (method === "Runtime.consoleAPICalled" && p.type === "error");
+    if (says && watch.said.length >= SAID_KEPT) past("said");
+    else if (hear(m)) return;
     else if (method === "Log.entryAdded" && ["error", "warning"].includes(p.entry?.level)) keep("logs", `${p.entry.text}${p.entry.url ? ` (${p.entry.url.slice(0, 200)})` : ""}`);
     else if (method === "Network.requestWillBeSent") {
       if (!r && watch.asked.size >= REQUESTS_KEPT) past("asked");

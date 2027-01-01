@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
-import { HOVER_FLAGS, evalInSession } from "./browser.mjs";
+import { HOVER_FLAGS, evalInSession, exceptionSaid } from "./browser.mjs";
 
 const DIST = resolve(dirname(fileURLToPath(import.meta.url)), "../dist-secrets");
 const argv = process.argv.slice(2);
@@ -415,10 +415,11 @@ for (const finger of [false, true]) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const thrown = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? "exception");
-    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") said.push(m.params.entry.text);
+    exceptionSaid(said, thrown, m);
+    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") said.push({ level: "error", text: m.params.entry.text });
     const w = waiting.get(m.id);
     waiting.delete(m.id);
     if (w) m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result);
@@ -435,7 +436,7 @@ for (const finger of [false, true]) {
     const until = async (state) => {
       const t0 = Date.now();
       while (!(await run(`!!document.querySelector('[data-state="${state}"]')`))) {
-        if (Date.now() - t0 > 20_000) throw new Error(`${shot.name}: never ${state}: ${await run("document.body.innerText + JSON.stringify(window.__hub)")} ${said.join(" | ")}`);
+        if (Date.now() - t0 > 20_000) throw new Error(`${shot.name}: never ${state}: ${await run("document.body.innerText + JSON.stringify(window.__hub)")} ${said.map((s) => s.text).join(" | ")}`);
         await sleep(50);
       }
     };
@@ -504,7 +505,7 @@ for (const finger of [false, true]) {
     }
     await run("document.fonts.ready.then(() => true)");
     await sleep(400);
-    const findings = [...(moved ? [moved] : []), ...((await run(MEASURE)) ?? ["not measured"]), ...said.map((s) => `page error: ${s.slice(0, 300)}`)];
+    const findings = [...(moved ? [moved] : []), ...((await run(MEASURE)) ?? ["not measured"]), ...said.map((s) => `page error: ${s.text.slice(0, 300)}`)];
     // Whom it goes to: the assistant the hub names, else the hub; its picture where there is one, and no mark where not.
     const band = await run(`(() => {
       const [t, img, av, b, n, w] = [".vf-band-t", ".vf-band-av > img", ".vf-band-av", ".vf-band-b", ".vf-band", ".vf-send .u-btn"].map((s) => document.querySelector(s));

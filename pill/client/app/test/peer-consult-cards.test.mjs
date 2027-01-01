@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { appSheetImports } from "./app-sheets.mjs";
-import { evalInSession } from "./browser.mjs";
+import { evalInSession, exceptionSaid } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -643,11 +643,12 @@ async function drive(url, browser, setWs, close) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const thrown = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
     if (m.method === "Runtime.consoleAPICalled") said.push({ level: m.params.type, text: (m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" ") });
     else if (m.method === "Log.entryAdded") said.push({ level: m.params.entry.level, text: `[${m.params.entry.source}] ${m.params.entry.text}` });
-    else if (m.method === "Runtime.exceptionThrown") said.push({ level: "error", text: m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception" });
+    else exceptionSaid(said, thrown, m);
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

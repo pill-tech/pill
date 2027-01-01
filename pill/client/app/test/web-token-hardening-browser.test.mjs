@@ -102,6 +102,7 @@ const DROP_SEALED = `new Promise((r, j) => { const o = indexedDB.open('pill-auth
  */
 async function telling(page) {
   const went = [];
+  const thrown = new Map();
   const at = Date.now();
   const loading = new Map();
   const heard = {
@@ -114,15 +115,24 @@ async function telling(page) {
   };
   page.cdp.on((m) => {
     if (m.sessionId !== page.sessionId) return;
+    if (m.method === "Runtime.exceptionRevoked") {
+      // A rejection handled after all: no error it threw.
+      const at = went.indexOf(thrown.get(m.params.exceptionId));
+      if (at >= 0) went.splice(at, 1);
+      return;
+    }
     const said = heard[m.method]?.(m.params);
-    if (said) went.push(`${Date.now() - at} ms: ${said}`);
+    if (!said) return;
+    const entry = { text: `${Date.now() - at} ms: ${said}` };
+    went.push(entry);
+    if (m.method === "Runtime.exceptionThrown") thrown.set(m.params.exceptionDetails.exceptionId, entry);
   });
   await page.send("Network.enable");
   const wait = page.until.bind(page);
   page.until = (...args) =>
     wait(...args).catch(async (e) => {
       const now = await page.run(`({ at: location.href.split('#')[0], seen: document.visibilityState, status: typeof __pill === 'undefined' ? 'no app' : (({ line, caughtUp, why, authLost, signedOut, updating, features }) => ({ line, caughtUp, why, authLost, signedOut, updating, hardens: !!features?.includes('feat:${FEATURE}') }))(__pill.the().status), text: document.body?.innerText.slice(0, 300) })`).catch((err) => err.message);
-      throw new Error(`${e.message}\nthe page: ${J(now)}\nit went: ${went.join("; ")}\nthe hub (${hub ? "up" : "down"}): ${hubLog.slice(-1500)}`);
+      throw new Error(`${e.message}\nthe page: ${J(now)}\nit went: ${went.map((w) => w.text).join("; ")}\nthe hub (${hub ? "up" : "down"}): ${hubLog.slice(-1500)}`);
     });
 }
 

@@ -26,7 +26,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 import { cmd, registerKept, rows } from "./deliverables-seed.mjs";
 import { loadMany } from "./ts.mjs";
 
@@ -124,10 +124,10 @@ try {
   };
   const settled = () => app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`).catch(() => {});
   /** What the page threw or logged as an error since the last look (the network's own lines left out). */
-  let seen = 0;
+  let since = () => app.said;
   const newFaults = () => {
-    const fresh = app.said.slice(seen).filter((m) => m.level === "error" && !String(m.text).startsWith("[network]"));
-    seen = app.said.length;
+    const fresh = since().filter((m) => m.level === "error" && !String(m.text).startsWith("[network]"));
+    since = saidSince(app.said);
     return fresh.map((m) => String(m.text).slice(0, 300));
   };
   const open = async () => {

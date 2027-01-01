@@ -25,7 +25,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort, HOVER_FLAGS, evalInSession, throwDescribed } from "./browser.mjs";
+import { freePort, HOVER_FLAGS, evalInSession, throwDescribed, wordsSaid } from "./browser.mjs";
 import { LAB_PATH, labServer } from "./fixtures/appdrop-release-lab/lab.mjs";
 
 const J = JSON.stringify;
@@ -133,10 +133,10 @@ export async function browser(chrome, finger) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const hear = wordsSaid(said, { consoleErrors: true });
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    hear(m);
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

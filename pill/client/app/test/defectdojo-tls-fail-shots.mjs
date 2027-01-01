@@ -19,7 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 import { STUB } from "./integrations-stand-in.mjs";
 import { HUB, cmd, createdId, rows, sleep } from "./integrations-live-node.mjs";
 
@@ -126,13 +126,13 @@ for (const [view, width, height, finger] of VIEWS) {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.listen();
     const mark = async (tag, name, work) => {
-      const from = app.said.length;
+      const since = saidSince(app.said);
       try {
         await work();
       } catch (e) {
         missed.push(`${name}-${tag}: ${String(e.message ?? e).slice(0, 500)}`);
       }
-      const errors = app.said.slice(from).filter((s) => s.level === "error").map((s) => s.text.slice(0, 300));
+      const errors = since().filter((s) => s.level === "error").map((s) => s.text.slice(0, 300));
       if (errors.length) missed.push(`${name}-${tag}: console: ${errors.join(" | ")}`);
     };
     const same = (key, got, want) => {

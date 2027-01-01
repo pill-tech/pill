@@ -14,7 +14,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 import { cmd, hubRead, registerKept, rows } from "./deliverables-seed.mjs";
 
 // A hub that offers the Redpill features, the asks' second layout among them (files beside the decision), as asks-notices-shots.
@@ -79,7 +79,7 @@ const FACTS = `(() => {
 for (const f of FRAMES) {
   const app = await openApp({ width: f.width, height: f.height, hover: !f.touch, ...(before ? { dist: before } : {}) });
   await app.listen();
-  let seen = 0;
+  let since = () => app.said;
   try {
     if (f.touch) {
       await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: true });
@@ -108,7 +108,7 @@ for (const f of FRAMES) {
         const at = await app.run(FACTS);
         const fails = [];
         if (!before) {
-          const errors = app.said.slice(seen).filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 200));
+          const errors = since().filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 200));
           if (errors.length) fails.push(`console: ${J(errors)}`);
           if (at.over) fails.push("wider than the window");
           if (at.cut) fails.push("a hint cut");
@@ -123,7 +123,7 @@ for (const f of FRAMES) {
           }
           fails.push(...check(at));
         }
-        seen = app.said.length;
+        since = saidSince(app.said);
         manifest.shots.push({ file, scene, frame: f.name, theme, ...at, fails });
         for (const x of fails) manifest.failures.push(`${file}: ${x}`);
         console.log(`SHOT ${fails.length ? "BAD" : "ok"} ${file} ${J(at)}${fails.length ? ` FAIL ${fails.join("; ")}` : ""}`);

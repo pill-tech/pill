@@ -40,7 +40,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HOVER_FLAGS, freePort, evalInSession, throwDescribed } from "./browser.mjs";
+import { HOVER_FLAGS, freePort, evalInSession, throwDescribed, exceptionSaid } from "./browser.mjs";
 import { vaultLabServer } from "./vault-lab.mjs";
 
 const chrome = process.env.CHROME;
@@ -55,6 +55,7 @@ let profile;
 let send;
 /** What the page being drawn threw, or asked for and did not get. */
 const wrong = [];
+const thrown = new Map();
 
 // `send` is the page's session's own.
 const run = (expression) => evalInSession(send, undefined, expression).catch(throwDescribed);
@@ -74,7 +75,7 @@ async function open(query, width = 1440, height = 900) {
   for (let again = 0; ; again++) {
     wrong.length = 0;
     await send("Page.navigate", { url: `${base}?${new URLSearchParams({ surface: "vault", mode: "ink", ...query })}` });
-    const refused = () => wrong.some((w) => w.includes("ERR_INSUFFICIENT_RESOURCES"));
+    const refused = () => wrong.some((w) => w.text.includes("ERR_INSUFFICIENT_RESOURCES"));
     const t0 = Date.now();
     while (Date.now() - t0 < 45_000 && !refused()) if (await until("!!window.__vaultLab", 250)) return;
     if (!refused() || again === 3) break;
@@ -83,7 +84,7 @@ async function open(query, width = 1440, height = 900) {
   }
   // Why it did not: what the page got to, and whether it still answers at all (a page stuck in a loop does not).
   const why = await Promise.race([run(`JSON.stringify({ ready: document.readyState, asked: performance.getEntriesByType("resource").length, last: performance.getEntriesByType("resource").slice(-3).map((r) => r.name.split("/").slice(-2).join("/") + " " + Math.round(r.startTime)), now: Math.round(performance.now()), root: document.querySelector("#root")?.childElementCount, text: document.body?.innerText.slice(0, 160) })`).catch((e) => String(e)), sleep(5000).then(() => "the page does not answer")]);
-  assert.fail(`the lab did not draw ${J(query)} at ${width}: ${why}; ${wrong.slice(0, 6).join(" | ") || "no error said"}`);
+  assert.fail(`the lab did not draw ${J(query)} at ${width}: ${why}; ${wrong.slice(0, 6).map((w) => w.text.replace(/\s*\n\s*/g, " ").slice(0, 1500)).join(" | ") || "no error said"}`);
 }
 /** A press where the mouse would make it: the field left first, then the press. */
 async function click(sel) {
@@ -136,8 +137,8 @@ before(async () => {
   const waiting = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") wrong.push(String(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text).replace(/\s*\n\s*/g, " ").slice(0, 1500));
-    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") wrong.push(`${m.params.entry.text} ${m.params.entry.url ?? ""}`.slice(0, 300));
+    exceptionSaid(wrong, thrown, m);
+    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") wrong.push({ level: "error", text: `${m.params.entry.text} ${m.params.entry.url ?? ""}`.slice(0, 300) });
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

@@ -19,7 +19,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadMany } from "./ts.mjs";
-import { evalInSession } from "./browser.mjs";
+import { evalInSession, wordsSaid } from "./browser.mjs";
 
 const [tools] = await loadMany(["deliverables/ChromeTools"], {
   "solid-js": "const Show = () => null;",
@@ -249,10 +249,10 @@ async function openChrome() {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const hear = wordsSaid(said, { consoleErrors: true });
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    hear(m);
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

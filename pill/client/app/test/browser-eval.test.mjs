@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { getEventListeners } from "node:events";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { cdpError, deadlined, evalInSession, exceptionSaid, RUN_TIMEOUT_MS, saidSince, snippetOf, throwDescribed, wordsSaid } from "./browser.mjs";
 
 /**
@@ -532,10 +532,49 @@ test("saidSince: what was said after the mark, whatever was taken back or emptie
 });
 
 test("the harnesses that keep what a page said in words hear Chrome take an exception back", () => {
-  for (const name of ["pdf-acrobat-parity", "pdf-editor-browser", "pdf-iter2-browser", "pdf-iter3a-browser", "pdf-iter3b-browser", "reply-stream", "tray-fresh-load-browser"]) {
-    const text = readFileSync(new URL(`./${name}.test.mjs`, import.meta.url), "utf8");
+  for (const name of [
+    "appdrop-release-shots.mjs",
+    "asks-interactive-shots.mjs",
+    "chat-infinite-scroll.test.mjs",
+    "cua-ask-shots.mjs",
+    "data-sources-shots.mjs",
+    "deliverables-chip-geometry.test.mjs",
+    "deliverables-image-fit.test.mjs",
+    "deliverables-inline-edit-browser.test.mjs",
+    "deliverables-step4c.test.mjs",
+    "deliverables-strip-fade-resize.test.mjs",
+    "deliverables-un1-browser.test.mjs",
+    "deliverables-un1-shots.mjs",
+    "deliverables-voice-harness.mjs",
+    "deliverables-zoom-expand-swipe.test.mjs",
+    "integration-health-shots.mjs",
+    "media-render-shots.mjs",
+    "pdf-acrobat-parity.test.mjs",
+    "pdf-editor-browser.test.mjs",
+    "pdf-iter2-browser.test.mjs",
+    "pdf-iter3a-browser.test.mjs",
+    "pdf-iter3b-browser.test.mjs",
+    "picker-reaching.test.mjs",
+    "provider-picker-browser.test.mjs",
+    "reply-stream.test.mjs",
+    "tray-fresh-load-browser.test.mjs",
+    "ux-audit-wave-e1-shots.mjs",
+    "vault-shots.mjs",
+  ]) {
+    const text = readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
     assert.match(text, /\bhear\(m\);/, `${name} hands its messages to wordsSaid`);
     assert.ok(!text.includes('"Runtime.exceptionThrown"'), `${name} reads no exception itself`);
+  }
+});
+
+test("every harness here that hears an uncaught exception hears Chrome take it back, and none marks what was said by a count", () => {
+  const here = new URL("./", import.meta.url);
+  // The helpers themselves, and the two tests that hand them events of their own making.
+  const theirs = new Set(["browser-eval.test.mjs", "ni-p3-asks-lab.test.mjs", "eval-in-session.mjs"]);
+  for (const name of readdirSync(here).filter((n) => n.endsWith(".mjs") && !theirs.has(n))) {
+    const text = readFileSync(new URL(name, here), "utf8");
+    if (text.includes("Runtime.exceptionThrown")) assert.ok(text.includes("Runtime.exceptionRevoked") || /\b(?:hear|exceptionSaid)\(/.test(text), `${name}: Runtime.exceptionThrown without Runtime.exceptionRevoked (exceptionSaid, wordsSaid)`);
+    assert.doesNotMatch(text, /=\s*\(?(?:app|page|b)\.said(?: \?\? \[\]\))?\.length\s*;/, `${name}: a mark by count misses what is said after a revoke (saidSince)`);
   }
 });
 

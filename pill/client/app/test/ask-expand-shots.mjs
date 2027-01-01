@@ -14,7 +14,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openAppWithRoom as openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp, saidSince } from "./browser.mjs";
 import { HUB, cmd, rows } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { upFrom } from "./crumbs-up.mjs";
@@ -41,7 +41,7 @@ const app = await openApp({ width: 1440, height: 900, hover: true });
 await app.listen();
 const manifest = { shots: [], failures: [] };
 let touched = false;
-let saidSeen = 0;
+let since = () => app.said;
 let n = 0;
 
 const view = (id) => `document.querySelector(${J(`.main.akv[data-ask="${id}"]`)})`;
@@ -148,8 +148,8 @@ async function shot(surface, f, theme, expect) {
   const file = `${String(++n).padStart(3, "0")}-${surface}-${f.name}-${theme}.png`;
   await app.shot(join(OUT, file));
   const facts = await app.run(FACTS);
-  const errors = app.said.slice(saidSeen).filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 300));
-  saidSeen = app.said.length;
+  const errors = since().filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 300));
+  since = saidSince(app.said);
   const fails = [];
   if (errors.length) fails.push(`console: ${J(errors)}`);
   if (facts.overflow) fails.push("wider than the window");

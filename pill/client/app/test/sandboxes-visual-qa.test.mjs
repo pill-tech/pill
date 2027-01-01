@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -267,7 +267,7 @@ const SETUP = (form, phone, coarse) => `(() => {
 /** Every surface in one cell: its width and mode. Problems are pushed to `bad`, never thrown, so all are said. */
 async function cell(app, ids, w, h, mode, bad) {
   const at = (what) => `[${w}x${h} ${mode} ${what}]`;
-  const errorsBefore = app.said.length;
+  const since = saidSince(app.said);
   const measured = async (what) => {
     const m = await app.run(MEASURE);
     if (m.hScroll > 1 || m.scrollerH > 1) bad.push(`${at(what)} runs sideways: page ${m.hScroll}, scroller ${m.scrollerH}`);
@@ -507,7 +507,7 @@ async function cell(app, ids, w, h, mode, bad) {
   }
 
   // Nothing the page said was an error.
-  const errors = app.said.slice(errorsBefore).filter((m) => m.level === "error" && !/^\[network\]/.test(m.text)).map((m) => m.text.slice(0, 200));
+  const errors = since().filter((m) => m.level === "error" && !/^\[network\]/.test(m.text)).map((m) => m.text.slice(0, 200));
   if (errors.length) bad.push(`${at("console")} errors: ${J(errors)}`);
 }
 

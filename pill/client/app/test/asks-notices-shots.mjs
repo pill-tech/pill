@@ -17,7 +17,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOVER_FLAGS, openApp } from "./browser.mjs";
+import { HOVER_FLAGS, openApp, saidSince } from "./browser.mjs";
 import { askOf, madeId } from "./asks-interactive-world.mjs";
 import { HUB, cmd } from "./deliverables-seed.mjs";
 import { pictures, seedWorld } from "./asks-notices-world.mjs";
@@ -78,7 +78,7 @@ for (const finger of [false, true]) {
     const w = seedWorld(app.hub, pics);
     for (const l of w.log) console.log(`SEED ${l}`);
     manifest.seed = w.log;
-    let said = app.said.length;
+    let since = saidSince(app.said);
     const go = (to) => app.run(`(__pill.go(${J(to)}), true)`);
 
     /** The page afresh in `mode`, with no page before it: a phone's Back walks the tab's history, and one loaded earlier is another app's. */
@@ -288,8 +288,8 @@ for (const finger of [false, true]) {
             await sleep(250);
             await app.shot(join(OUT, file));
             const a = await app.run(AUDIT);
-            const errors = app.said.slice(said).filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 300));
-            said = app.said.length;
+            const errors = since().filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 300));
+            since = saidSince(app.said);
             const fails = [...(a.wide ? ["wider than the window"] : []), ...(a.short.length ? [`short: ${J(a.short)}`] : []), ...(a.past.length ? [`past its pane: ${J(a.past)}`] : []), ...(errors.length ? [`console: ${J(errors)}`] : [])];
             manifest.shots.push({ file, fails, ...(a.send ? { send: a.send } : {}) });
             if (a.send) console.log(`send: ${file} ends at ${a.send.foot} of ${a.send.of}`);

@@ -19,7 +19,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { freePort, HOVER_FLAGS, evalInSession } from "./browser.mjs";
+import { freePort, HOVER_FLAGS, evalInSession, wordsSaid } from "./browser.mjs";
 import { labServer } from "./data-sources-lab.mjs";
 
 const argv = process.argv.slice(2);
@@ -65,10 +65,10 @@ async function browser(finger) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const hear = wordsSaid(said, { consoleErrors: true });
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    hear(m);
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);

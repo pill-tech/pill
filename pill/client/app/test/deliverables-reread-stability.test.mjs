@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
-import { evalInSession } from "./browser.mjs";
+import { evalInSession, exceptionSaid, saidSince } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -293,10 +293,11 @@ async function openChrome(url) {
   let n = 0;
   const waiting = new Map();
   const said = [];
+  const thrown = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    if (exceptionSaid(said, thrown, m)) return;
+    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push({ level: "error", text: (m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" ") });
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);
@@ -321,7 +322,7 @@ async function openChrome(url) {
     for (;;) {
       const v = await run(expression).catch(() => null);
       if (v) return v;
-      if (Date.now() > end) throw new Error(`not in time: ${expression}\nthe page said: ${said.join("\n") || "(nothing)"}`);
+      if (Date.now() > end) throw new Error(`not in time: ${expression}\nthe page said: ${said.map((s) => s.text).join("\n") || "(nothing)"}`);
       await new Promise((r) => setTimeout(r, 50));
     }
   };
@@ -827,10 +828,10 @@ describe("#38144: a read again in the Surface, in Chrome", () => {
     // Gone before the answer: nothing drawn, nothing said.
     await page.run(`(window.__m = __t.mount({ adapter: "image", name: "Launch key art.png", type: "image/png", url: "/f/gone.png", remint: true }), true)`);
     await page.until(`__t.remints.held.length === 1`);
-    const said = page.said.length;
+    const since = saidSince(page.said);
     await unmount();
     await page.run(`(__t.remints.held.shift()("/f/a.png"), __sleep(300))`);
-    assert.deepEqual(page.said.slice(said), [], "a late answer to a picture that left says nothing");
+    assert.deepEqual(since(), [], "a late answer to a picture that left says nothing");
     await queueRemints([]);
   });
 

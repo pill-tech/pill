@@ -28,7 +28,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
@@ -202,11 +202,10 @@ const MEASURE = (expectPills, finger) => `(() => {
   function J(x) { return JSON.stringify(x); }
 })()`;
 
-let heardTo = 0;
+let since = () => app.said ?? [];
 function pageSaid() {
-  const said = app.said ?? [];
-  const now = said.slice(heardTo);
-  heardTo = said.length;
+  const now = since();
+  since = saidSince(app.said ?? []);
   const errors = now.filter((x) => x.level === "error");
   const net = (x) => /^\[(network|intervention|violation)\]/.test(x.text);
   return { issues: errors.filter((x) => !net(x)).map((x) => `page error: ${x.text.slice(0, 200)}`), notes: errors.filter(net).map((x) => x.text.slice(0, 200)) };
@@ -411,7 +410,7 @@ const GROUPS = [FRAMES.filter((f) => !f.finger), FRAMES.filter((f) => f.finger)]
 for (const group of GROUPS) {
   const finger = group[0].finger;
   app = await openApp({ width: group[0].width, height: group[0].height, hover: !finger, scale: 2, chrome: finger ? FINGER : [], listen: true });
-  heardTo = 0;
+  since = () => app.said ?? [];
   base = `http://127.0.0.1:${app.port}/`;
   HERE_T = await made("Ship the Expo onboarding flow");
   OTHER_T = await made("Check the US checkout prices");

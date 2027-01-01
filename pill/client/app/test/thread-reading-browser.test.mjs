@@ -15,7 +15,7 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
@@ -238,7 +238,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     await setMode("ink");
     await setSize(width, height);
     await app.listen();
-    const from = app.said.length;
+    const since = saidSince(app.said);
 
     step(`@${width}: Wrap`);
     // Lines four panes long: sixteen fit unwrapped, and stand far past the block's height wrapped.
@@ -319,7 +319,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     [b] = await app.run(BLOCKS);
     assert.deepEqual([b.cut, b.whole, b.more], [false, true, null], `@${width}: unwrapped, whole again, nothing to press: ${J(b)}`);
 
-    const loops = app.said.slice(from).filter((s) => /ResizeObserver loop/.test(s.text));
+    const loops = since().filter((s) => /ResizeObserver loop/.test(s.text));
     assert.deepEqual(loops, [], J(loops.slice(0, 5)));
     await app.run(`(() => { window.__tr?.stop(); window.__tr = null; for (const h of document.querySelectorAll('.tr-host')) h.remove(); return true; })()`);
   });

@@ -11,7 +11,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { openAppWithRoom } from "./browser.mjs";
+import { openAppWithRoom, saidSince } from "./browser.mjs";
 import * as L from "./ask-triage-lib.mjs";
 
 const { J, sleep } = L;
@@ -69,7 +69,7 @@ for (const f of FRAMES) {
   const app = await openAppWithRoom({ width: f.width, height: f.height, hover: !f.touch, opensFirst: true });
   await app.listen();
   const { hub } = app;
-  let seen = 0;
+  let since = () => app.said;
   try {
     if (f.touch) {
       await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: true });
@@ -94,8 +94,8 @@ for (const f of FRAMES) {
           await app.shot(join(out, file));
         } while ((await app.run(up)) !== was);
         const at = await app.run(FACTS);
-        const errors = app.said.slice(seen).filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 200));
-        seen = app.said.length;
+        const errors = since().filter((s) => s.level === "error" && !s.text.startsWith("[network]")).map((s) => s.text.slice(0, 200));
+        since = saidSince(app.said);
         const fails = [
           ...(errors.length ? [`console: ${J(errors)}`] : []),
           ...(at.over ? ["wider than the window"] : []),

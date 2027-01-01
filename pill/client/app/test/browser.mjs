@@ -9,9 +9,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { evalInSession } from "./eval-in-session.mjs";
+import { evalInSession, exceptionSaid, wordsSaid } from "./eval-in-session.mjs";
 
-export { evalInSession, snippetOf, throwDescribed } from "./eval-in-session.mjs";
+export { evalInSession, exceptionSaid, saidSince, snippetOf, throwDescribed, wordsSaid } from "./eval-in-session.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -230,80 +230,6 @@ export const RUN_TIMEOUT_MS = 60_000;
  * page never answers is then told of as the stall it is.
  */
 export const deadlined = (opts, stallMs = 0) => ({ ...opts, timeoutMs: opts?.timeoutMs ?? (opts?.signal ? undefined : Math.max(RUN_TIMEOUT_MS, stallMs + 15_000)) });
-
-/**
- * What the page said of an uncaught exception, kept in `said` (`{ level: "error", text }`), and taken back out when
- * Chrome revokes it (`Runtime.exceptionRevoked`: a rejection handled after all, as a promise awaited a moment late
- * is). `thrown` maps `${sessionId}:${exceptionId}` to the entry said, so the one revoked is the one taken out.
- * True when `m` was one of the two.
- */
-export function exceptionSaid(said, thrown, m) {
-  if (m?.method === "Runtime.exceptionThrown") {
-    const d = m.params?.exceptionDetails;
-    const entry = { level: "error", text: d?.exception?.description ?? d?.text ?? "exception" };
-    said.push(entry);
-    if (d?.exceptionId != null) thrown.set(`${m.sessionId ?? ""}:${d.exceptionId}`, entry);
-    return true;
-  }
-  if (m?.method === "Runtime.exceptionRevoked") {
-    const key = `${m.sessionId ?? ""}:${m.params?.exceptionId}`;
-    const entry = thrown.get(key);
-    if (entry) {
-      thrown.delete(key);
-      const at = said.indexOf(entry);
-      if (at >= 0) said.splice(at, 1);
-    }
-    return true;
-  }
-  return false;
-}
-
-/**
- * A mark on `said` (entries that are objects, as exceptionSaid's are): called, it gives those said since. By which
- * they are, never by how many there were: a revoked exception taken out from before the mark moves the rest up, and a
- * count would then pass over the first one said after it.
- */
-export function saidSince(said) {
-  const before = new Set(said);
-  return () => said.filter((entry) => !before.has(entry));
-}
-
-/**
- * exceptionSaid for a harness whose `said` is an array of plain words: gives what to hand every CDP message to. An
- * uncaught exception's words go in, and with `consoleErrors` a `console.error`'s; Chrome revoking the exception takes
- * its own words back out. Words have no identity, so whose each is is kept in step beside them, by session and
- * exception id: the same words said again by another are never taken for the revoked one's. The harness may empty
- * `said` (`said.length = 0`) or cut its end off; it adds nothing itself. True when `m` was one of these.
- */
-export function wordsSaid(said, { consoleErrors = false } = {}) {
-  const whose = [];
-  const key = (m, exceptionId) => `${m.sessionId ?? ""}:${exceptionId}`;
-  return (m) => {
-    const p = m?.params;
-    // What the harness emptied since the last one.
-    if (whose.length > said.length) whose.length = said.length;
-    if (m?.method === "Runtime.exceptionThrown") {
-      const d = p?.exceptionDetails;
-      whose.push(d?.exceptionId == null ? null : key(m, d.exceptionId));
-      said.push(d?.exception?.description ?? d?.text ?? "exception");
-      return true;
-    }
-    if (m?.method === "Runtime.exceptionRevoked") {
-      const at = whose.indexOf(key(m, p?.exceptionId));
-      if (at >= 0) {
-        whose.splice(at, 1);
-        said.splice(at, 1);
-      }
-      return true;
-    }
-    if (consoleErrors && m?.method === "Runtime.consoleAPICalled" && p?.type === "error") {
-      whose.push(null);
-      said.push((p.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
-      return true;
-    }
-    return false;
-  };
-}
 
 /**
  * What a CDP call asks that this browser will not do: a `setDeviceMetricsOverride` whose `deviceScaleFactor` is

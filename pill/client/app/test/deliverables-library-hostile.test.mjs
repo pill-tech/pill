@@ -11,7 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync, gzipSync } from "node:zlib";
 import ts from "typescript";
-import { openApp } from "./browser.mjs";
+import { openApp, saidSince } from "./browser.mjs";
 import { GRID_ON, png, zip } from "./deliverables-library-seed.mjs";
 import { cmd, registerKept, rows, workbook } from "./deliverables-seed.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
@@ -832,8 +832,8 @@ test("a drawing that holds the app up does so once, though the page is reloaded 
     assert.equal(await kind(name), "sp-plain", `${name}: said by its kind at the next start`);
   };
   const heldUp = async () => {
-    const from = app.said.length;
-    for (const until = Date.now() + 30_000; !app.said.slice(from).some((s) => s.text === "held up"); await sleep(50)) assert.ok(Date.now() < until, "it is drawn, and holds the app up");
+    const since = saidSince(app.said);
+    for (const until = Date.now() + 30_000; !since().some((s) => s.text === "held up"); await sleep(50)) assert.ok(Date.now() < until, "it is drawn, and holds the app up");
   };
 
   // Reloaded while it is held up, as anyone would.
