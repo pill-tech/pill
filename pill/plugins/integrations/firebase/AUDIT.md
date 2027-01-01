@@ -1,26 +1,28 @@
 # Firebase — integration audit
 
+Pinned at `16.0.1` since 2026-12-31: see [Version 16.0.1](#version-1601-2026-12-31) for what changed. The sections below were read at `15.39.0`; where 16 differs they say so.
+
 Base for source links: `https://github.com/firebase/firebase-tools/blob/v15.39.0/` (written `F/` below).
 
 ## Upstream
 
 - Repository: https://github.com/firebase/firebase-tools
-- License: MIT. GitHub's license API reports `MIT`, and npm `firebase-tools@15.39.0` declares `"license": "MIT"`. License file: https://github.com/firebase/firebase-tools/blob/v15.39.0/LICENSE
-- Binary: `firebase`. npm `bin: {"firebase": "lib/bin/firebase.js"}`, a Node script with a `#!/usr/bin/env node` shebang (F/src/bin/firebase.ts#L1). It needs Node `>=20` (npm `engines.node`, enforced at F/src/bin/firebase.ts#L24-L30).
+- License: MIT. GitHub's license API reports `MIT`, and npm `firebase-tools@16.0.1` declares `"license": "MIT"`. License file: https://github.com/firebase/firebase-tools/blob/v16.0.1/LICENSE
+- Binary: `firebase`. npm `bin: {"firebase": "lib/bin/firebase.js"}`, a Node script with a `#!/usr/bin/env node` shebang (F/src/bin/firebase.ts#L1). It needs Node 22 or newer (npm `engines.node` `>=22.0.0 || >=24.0.0`, checked as it starts); 15.39.0 took Node 20.
 - Maintainer: Google (Firebase team, `firebase` GitHub organization)
 
 ## Pinned release
 
-- Version: `15.39.0`. npm `dist-tags.latest` was `15.39.0` on 2026-12-13; published 2026-12-10T00:49:27Z; `gitHead` `de4da09cdbbc8538491e893a194e8d4b303e1199`; Git tag `v15.39.0`.
-- Package: https://registry.npmjs.org/firebase-tools/-/firebase-tools-15.39.0.tgz
-- Integrity (npm registry `dist.integrity`): `sha512-1bCRGT/oAt/NI3ltPJaTFe0PjEx/ZvE54Icac9f2IO4n8rD6bfwaIeHfgpC3xOTIcrJignNaBogjo9WQE0czzA==`. The npm strategy relies on the registry's integrity check, so no SHA-256 is pinned in the manifest.
-- Sandbox verification: re-checked on a clean cloud sandbox (2026-12-13). The registry's record for `firebase-tools@15.39.0` was fetched again: license `MIT`, repository `github.com/firebase/firebase-tools`, `dist.integrity` `sha512-1bCRGT/oAt/NI3ltPJaTFe0PjEx/ZvE54Icac9f2IO4n8rD6bfwaIeHfgpC3xOTIcrJignNaBogjo9WQE0czzA==`, no install scripts, no npm provenance attestation. The manifest also passes the integration manifest schema (python-jsonschema and ajv, Draft 2020-12) and `IntegrationManifest::from_json` + `check(None, allow_built_in = true)`. This check predates the hardening fixes; their re-verification is in the Hardening fixes section below.
+- Version: `16.0.1`. npm `dist-tags.latest` was `16.0.1` on 2026-12-31; published 2026-12-17T20:37:46Z; Git tag `v16.0.1`. The registry's record has no `gitHead` and no provenance attestation.
+- Package: https://registry.npmjs.org/firebase-tools/-/firebase-tools-16.0.1.tgz
+- Integrity (npm registry `dist.integrity`): `sha512-fL4hFXEtCuaLYyn3gMDu3U1Rer9NW30O0DZEoEvJIzynOOjDalSPM2E4zUzIxhcQjunduF0mrS41pWBu2Uz9Fw==`, recomputed from the downloaded tarball. The npm strategy relies on the registry's integrity check, so no SHA-256 is pinned in the manifest.
+- Before it, `15.39.0` was pinned (2026-12-13 to 2026-12-31).
 
 ## Install strategy
 
-`npm`, with `package_spec` `firebase-tools` at exactly `15.39.0` and `allow_scripts: false`.
+`npm`, with `package_spec` `firebase-tools` at exactly `16.0.1` and `allow_scripts: false`.
 
-- The published `package.json` for 15.39.0 has no `scripts` and no `hasInstallScript` flag (https://registry.npmjs.org/firebase-tools/15.39.0). The package needs no install script.
+- The published `package.json` for 16.0.1 has no `scripts` and no `hasInstallScript` flag (https://registry.npmjs.org/firebase-tools/16.0.1). The package needs no install script.
 - Google's standalone "firepit" binary is not used. That build bundles Node and self-updates (`FIREPIT_VERSION`, F/src/bin/cli.ts#L128-L129).
 
 ## Telemetry & self-update
@@ -98,8 +100,9 @@ So a per-profile `XDG_CONFIG_HOME` fully separates accounts. update-notifier-cjs
 
 ## Triggers
 
-One poll every 300 s, on the read-only list: `crashes.new`, `firebase crashlytics:events:list --app {param:app} --issue-id {param:issue} --limit 5 --json`. It is a `GET`, never a webhook. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+One poll every 300 s: `crashes.new`, `firebase crashlytics:events:list --app {param:app} --issue-id {param:issue} --limit 5 --json`. Never a webhook. Since 16 it is no longer on the read-only list, and turns the Crashlytics API on first where that is off (see [Version 16.0.1](#version-1601-2026-12-31)). Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
 
+- **Needs Standard.** Since 16.0.0 the program checks that the Firebase Crashlytics API is on for the app's project before it reads, and turns it on where it is off and the account may. So the first `crashes.new` poll can change the member's project once. A trigger runs its manifest's own words and is not held to the Read-only list, so the list alone would not stop it: `--issue-id`, which the command cannot run without, is blocked on it at Read-only (see [Read-only](#read-only)), and neither a routine nor a live subscription polls it there, whatever the profile's own level (settled 2026-12-31: Read-only never turns a service on in a member's project). Up to package `0.3.0` it did, so a trigger made at Read-only stops until its place is given Standard. Where the account may not turn the API on, the program reads without it.
 - **One issue at a time.** The command refuses to run without `--issue-id` (`lib/commands/crashlytics-events-list.js`), so nothing here says that a new issue appeared: `crashlytics:reports:get topIssues` ranks issues, and their coming and going there is no news. No project is asked for: its number is read from the App ID.
 - **Output.** `--json` prints `{status, result}`, and the events are in `result.events`, newest first, from the last 7 days. An event is known by `name`. Fields are those of `src/crashlytics/types.ts` (`Event`).
 - **Size.** An event holds every thread's stack, and `--max-frames` shortens only the text output. One past 64 KiB is passed on with its `filter_fields` alone, or with no payload, and a page past 4 MiB fails the whole poll; five failures in a row park the trigger. So it reads 5: made-up events of 120 threads with 12 frames each came to 11.2 MiB for 20 and 2.8 MiB for 5. No real event was measured. With more than 5 new ones between two polls the rest are not passed on, so this says that an issue is still crashing, not how often.
@@ -230,29 +233,33 @@ fails if either manifest gains an OAuth client of its own or names a Pill host.
 
 A Google account carries all of the member's own roles, so nothing at Google holds a Read-only profile to reading: Pill does.
 `runtime.tier_subcommands.read_only` holds a Read-only grant or profile to these commands, the command first
-with no flag before it: `projects:list`, `apps:list`, `apps:sdkconfig`, `apps:android:sha:list`, `functions:list`, `functions:log`, `functions:kits:list`, `firestore:databases:list`, `firestore:databases:get`, `firestore:indexes`, `firestore:locations`, `firestore:operations:list`, `firestore:operations:describe`, `firestore:backups:list`, `firestore:backups:get`, `firestore:backups:schedules:list`, `database:instances:list`, `database:get`, `database:settings:get`, `remoteconfig:get`, `remoteconfig:versions:list`, `crashlytics:issues:get`, `crashlytics:events:list`, `crashlytics:events:get`, `crashlytics:reports:list`, `crashlytics:reports:get`, `crashlytics:heapdumps:status`, `ailogic:config:get`, `ailogic:providers:list`, `ailogic:templates:list`, `ailogic:templates:get`, `ext:dev:list`, `ext:dev:usage`, `target`, `experiments:list`, `experiments:describe`, `help`.
+with no flag before it: `projects:list`, `apps:list`, `apps:sdkconfig`, `apps:android:sha:list`, `functions:list`, `functions:log`, `functions:kits:list`, `firestore:databases:list`, `firestore:databases:get`, `firestore:indexes`, `firestore:locations`, `firestore:operations:list`, `firestore:operations:describe`, `firestore:backups:list`, `firestore:backups:get`, `firestore:backups:schedules:list`, `database:instances:list`, `database:get`, `database:settings:get`, `remoteconfig:get`, `remoteconfig:versions:list`, `ailogic:config:get`, `ailogic:providers:list`, `ailogic:templates:list`, `ailogic:templates:get`, `ext:dev:list`, `ext:dev:usage`, `target`, `experiments:list`, `experiments:describe`, `help`.
 
-Read in the published `firebase-tools@15.39.0` package (2026-12-22): the commands registered in `lib/commands/index.js` with its default
+Read in the published `firebase-tools@15.39.0` package (2026-12-22), and again wherever 16.0.1 differs (2026-12-31): the commands registered in `lib/commands/index.js` with its default
 experiments, then each listed command's own file, its helpers and the API calls they make. Each one only reads, but for the project lookup
 under [the limits](#what-the-list-cannot-hold).
 
 At Read-only these flags are refused too (`blocked_flags` with `tier: "read_only"`):
 
-- `-o`, `--output` (`database:get`, `remoteconfig:get`, `crashlytics:*`) and `--out` (`apps:sdkconfig`): write a file anywhere the node's
+- `-o`, `--output` (`database:get`, `remoteconfig:get`) and `--out` (`apps:sdkconfig`): write a file anywhere the node's
   user may write. The same commands print their answer without them. `-o` is also read inside a group of short flags, so a project is
   named with `--project <id>`, not `-P<id>`.
 - `--open` (`functions:log`): opens a browser on the machine.
+- `--issue-id` (`crashlytics:events:list`): refuses the `crashes.new` trigger, which is not held to the list above (`trigger_level_allows`
+  in `crates/hub/src/integrations/routine_triggers.rs`) and may turn the Crashlytics API on.
 
 Left to Standard on purpose, though each reads by name:
 
 - **They can turn an API on for the project first** (`ensureApiEnabled.ensure`, a `services:enable` call where it is off):
   `hosting:sites:list`, `hosting:sites:get`, `hosting:channel:list`, `apphosting:backends:list`, `apphosting:backends:get`,
   `apphosting:secrets:describe`, `functions:secrets:get`, `functions:secrets:describe`, `ext:list`, `ext:info`, `dataconnect:services:list`,
-  `dataconnect:sql:diff`, `developerknowledge:*`.
+  `dataconnect:sql:diff`, `developerknowledge:*`, and since 16.0.0 `crashlytics:issues:get`, `crashlytics:events:list`,
+  `crashlytics:events:get`, `crashlytics:reports:list`, `crashlytics:reports:get` and `crashlytics:heapdumps:status`.
 - **They look up the project's number first, which can turn on the Cloud Resource Manager API** (`needProjectNumber` in
   `lib/projectUtils.js`, then `getProject` in `lib/management/projects.js`, which calls `ensureApiEnabled.bestEffortEnsure`):
   `remoteconfig:rollouts:list`, `remoteconfig:rollouts:get`, `remoteconfig:experiments:list`, `remoteconfig:experiments:get`,
-  `appdistribution:testers:list`, `appdistribution:groups:list`.
+  `appdistribution:testers:list`, `appdistribution:groups:list`, and `appcheck:services:list|get`, `appcheck:providers:list|get` and
+  `appcheck:apps:list`, on by default since 15.40.0.
 - **They print or save secrets or accounts**: `functions:secrets:access`, `apphosting:secrets:access`, `functions:config:get`,
   `functions:config:export`, `auth:export` (password hashes), `appcheck:debugtokens:list` (`--local` prints the tokens kept on the machine).
 - **They run or write project files**: `functions:lifecycle:list` (loads the codebase, so runs its code), `ext:export`,
@@ -267,7 +274,7 @@ Left to Standard on purpose, though each reads by name:
   `database:settings:get` with no `--instance` when Firebase answers 404 for the project (`getFirebaseProject` falls back to
   `getProject`). It turns on that one API, for an account allowed to, and changes nothing else. Name a project by its ID, and an instance.
 - It is by command. A listed command reads whatever the account may read, in every project it reaches, live Realtime Database data
-  (`database:get`) and crash reports included.
+  (`database:get`) included.
 - `database:get` runs only on the machine that keeps the profile. firebase-tools wants its path to start with `/`, and a call from another
   machine or a sandbox may name no such path, at any level.
 - `functions:list --json` includes each function's plain environment variables, as `gcloud functions describe` does. A value kept in
@@ -283,3 +290,46 @@ Left to Standard on purpose, though each reads by name:
 Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
 
 Checked on the pinned 15.39.0: `firebase deploy` in an empty folder fails with "Not in a Firebase app directory (could not locate firebase.json)". The global `-c, --config <path>` names `firebase.json`, so the deploy example passes it with `--project`.
+
+## Version 16.0.1 (2026-12-31)
+
+Package `0.4.0`. The published `15.39.0` and `16.0.1` packages were compared file by file.
+
+**Unchanged:** `lib/api.js` (so the hosts), `lib/auth.js`, `lib/commands/login.js`, `lib/fetchMOTD.js`, `lib/track.js`, `lib/bin/firebase.js` and `lib/bin/cli.js`. The sign-in, the telemetry and update switches and `permissions.network` stand as audited. Every blocked command is still registered.
+
+### Crashlytics reads now turn an API on
+
+16.0.0 sends every Crashlytics request through `crashlyticsRequest` (`lib/crashlytics/utils.js`), which first calls `ensureApiEnabled.ensure`. Run in a cloud sandbox on the pinned package, with Service Usage and Crashlytics answered by a local stand-in that said the API was off, `crashlytics:reports:list` sent:
+
+```
+GET  /v1/projects/123456/services/<crashlytics>
+POST /v1/projects/123456/services/<crashlytics>:enable
+GET  /v1alpha/projects/123456/apps/1:123456:android:0a1b/reports
+```
+
+With the API on, there was no `POST`. No command on the Read-only list may turn an API on, so the six Crashlytics reads moved to Standard, where the others that do so already are (settled 2026-12-31: Read-only changes nothing in a member's project, with no exception for a caller). The setup sheet's list of what each level may do says the same. The `crashes.new` trigger needs Standard too (see [Triggers](#triggers)).
+
+### Breaking changes and new commands
+
+| Change | Here |
+|---|---|
+| Node 20 dropped. On Node 20.20.2 every call exits 1: "Firebase CLI v16.0.1 is incompatible with Node.js v20.20.2". | `setup_note` says Node.js 22 or newer. |
+| Dart functions: only an allowlist of the host's variables reaches `dart run build_runner build`; Dart SDK 3.13.3 or newer. | A hardening, behind an experiment that is off. Pill's runs pass few host variables anyway. |
+| `firebase.json`: the top-level `firebase` and `rules` keys, `functions.configDir` and `emulators.apphosting.startCommandOverride` are no longer read. Task queue names are checked before a deploy. | A project that uses them must change its own file. Name the project with `--project`, as the notes already say. |
+| Emulators need Java 25. | Emulators are blocked. |
+| Requests carry `x-goog-user-project` for the active project, and are sent again without it when Google refuses it for want of `serviceusage.services.use`. | Same hosts. API quota counts against the member's own project. |
+| `appcheck:services:*`, `appcheck:providers:*` and `appcheck:apps:list` on by default (15.40.0). | Standard: each looks up the project's number, which can turn the Cloud Resource Manager API on. `appcheck:services:set ... enforced` can cut off live apps, so a safety note asks first. |
+| `ailogic:*` and `developerknowledge:*` (on by default since 15.39.0). | As audited: four `ailogic` reads on the Read-only list, unchanged in 16; the rest at Standard. The commands that change live AI features are named in a safety note. |
+| `crashlytics:issues:update` and `crashlytics:notes:*`, behind the `crashlyticswritecli` experiment. | Off: `experiments:enable` is blocked, and Pill passes no experiment variable. |
+| `ext` and `ext:*` deprecated; Extensions shuts down on 2027-03-31. `database:instances:list` always prints a table without `--json`. | Noted. `ext:dev:list` and `ext:dev:usage` still only read. |
+| 16.0.1 fixes Application Default Credentials in the standalone binary. | Not used: Pill installs the npm package. |
+
+### Dependencies
+
+`npm audit` on a clean install of the pinned package (2026-12-31) reports 3 moderate findings, all through `glob` and `minimatch` (denial of service and pattern matching), and none high or critical. Its only offered fix is a downgrade to 13.11.2.
+
+### The pinned release, run by the node
+
+The node's `smoke_proxied_saas_clis_through_the_real_proxy` installed the pinned release as pill installs it (it answered `16.0.1`) and ran `projects:list --json` as a call from elsewhere in an isolated Linux sandbox (Linux 7.0, `Net::UserNetns`: a user and network namespace of the run's own, seccomp, Landlock and the exec allowlist), with the run's real proxy in place. Result: exit 1, `Failed to authenticate, have you run firebase login?`. Firebase signs in through the browser, so the run had no account and stopped at its own sign-in check. This shows that 16.0.1 installs, starts and answers in JSON under Pill's confinement. It does not show a signed-in call going through the proxy, so that was traced on its own.
+
+**Proxy trace** (2026-12-31, the npm package on Linux with Node 24.23.0, outside Pill's confinement): with a made-up stored sign-in and `HTTPS_PROXY` pointed at a logging CONNECT proxy, `projects:list --json` asked the proxy for `www.googleapis.com` (the token refresh), `firebase.googleapis.com` (the API call) and `firebase-public.firebaseio.com` (its message of the day, which Pill's `CI` turns off). The command then failed, as a made-up sign-in must (exit 2, `Failed to list Firebase projects`). So 16.0.1 still sends its sign-in and API calls through a run's proxy, and `"proxy_allowed": true` stays. A call with a real account from elsewhere has not been run at this version.

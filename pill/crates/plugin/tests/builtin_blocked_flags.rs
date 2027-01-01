@@ -495,9 +495,9 @@ fn neighbours_of_a_blocked_flag_pass() {
 }
 
 /// The triggers whose call takes a flag blocked at Read-only, for what it may
-/// print or add to the request: they run from Standard up, as their AUDIT.md
-/// says.
-const NEEDS_STANDARD: &[(&str, &str)] = &[("alibaba-cloud", "instances.status_changed"), ("flyctl", "releases.new")];
+/// print or add to the request, or for what its command may turn on: they run
+/// from Standard up, as their AUDIT.md says.
+const NEEDS_STANDARD: &[(&str, &str)] = &[("alibaba-cloud", "instances.status_changed"), ("firebase", "crashes.new"), ("flyctl", "releases.new")];
 
 /// Every `test_args`, `login_args` (anywhere in `auth`) and trigger
 /// `command_args` the manifest runs passes its own blocked flags: at every
@@ -3641,15 +3641,15 @@ fn int6a_quick_examples_run_at_standard_and_read_only_lists_hold() {
 /// a Google account carries its owner's own roles, so the manifest's list is
 /// all that holds it. No listed command may change, publish, delete, sign in
 /// or out, turn an API on, or print or save a secret, whatever joins it later;
-/// the flags that write a file or open a page are held there and run at
-/// Standard; and its MCP server, whose tools sign the owner out, runs nowhere.
+/// the flags that write a file, open a page or let the `crashes.new` trigger
+/// poll are held there and run at Standard; and its MCP server, whose tools sign the owner out, runs nowhere.
 #[test]
 fn firebase_reads_alone_at_read_only() {
     let (firebase, _) = load("firebase");
     assert_eq!(firebase.check(None, true), Ok(()));
     let listed = firebase.runtime.tier_subcommands.as_ref().and_then(|levels| levels.read_only.clone()).expect("a Read-only list");
-    let last_words = ["list", "get", "describe", "indexes", "locations", "status", "usage", "log", "sdkconfig", "target", "help"];
-    let never = ["hosting:", "apphosting:", "functions:secrets", "functions:config", "functions:lifecycle", "auth:", "login", "logout", "mcp", "appcheck:", "ext:list", "ext:info", "dataconnect:", "developerknowledge:", "remoteconfig:rollouts", "remoteconfig:experiments", "appdistribution:", "use", "open", "init"];
+    let last_words = ["list", "get", "describe", "indexes", "locations", "usage", "log", "sdkconfig", "target", "help"];
+    let never = ["hosting:", "apphosting:", "functions:secrets", "functions:config", "functions:lifecycle", "auth:", "login", "logout", "mcp", "appcheck:", "ext:list", "ext:info", "dataconnect:", "developerknowledge:", "remoteconfig:rollouts", "remoteconfig:experiments", "appdistribution:", "crashlytics:", "use", "open", "init"];
     for words in &listed {
         let [command] = words.as_slice() else { panic!("{words:?}: a command is one word") };
         assert!(last_words.contains(&command.rsplit(':').next().unwrap()), "{command} does not read by its name");
@@ -3660,11 +3660,11 @@ fn firebase_reads_alone_at_read_only() {
         assert!(firebase.runtime.tier_allows(CapabilityTier::ReadOnly, &strings(call)), "{call:?} at Read-only");
         assert_eq!(refused_by(&firebase, &strings(call)), None, "{call:?} at Read-only");
     }
-    for call in [&["deploy"][..], &["firestore:delete", "--all-collections"], &["firestore:databases:delete", "x"], &["functions:delete", "f"], &["database:set", "/"], &["remoteconfig:rollback"], &["target:apply", "hosting", "a", "b"], &["auth:export", "u.json"], &["functions:secrets:access", "K"], &["hosting:sites:list"], &["remoteconfig:rollouts:list"], &["appdistribution:testers:list"]] {
+    for call in [&["deploy"][..], &["firestore:delete", "--all-collections"], &["firestore:databases:delete", "x"], &["functions:delete", "f"], &["database:set", "/"], &["remoteconfig:rollback"], &["target:apply", "hosting", "a", "b"], &["auth:export", "u.json"], &["functions:secrets:access", "K"], &["hosting:sites:list"], &["remoteconfig:rollouts:list"], &["appdistribution:testers:list"], &["appcheck:services:list"], &["appcheck:services:set", "firestore", "enforced"], &["crashlytics:reports:list"], &["crashlytics:events:list", "--issue-id", "a"], &["crashlytics:heapdumps:status"]] {
         assert!(!firebase.runtime.tier_allows(CapabilityTier::ReadOnly, &strings(call)), "{call:?} is not on its Read-only list");
         assert!(firebase.runtime.tier_allows(CapabilityTier::Standard, &strings(call)), "{call:?} runs at Standard");
     }
-    for call in [&["database:get", "/", "-o", "x.json"][..], &["database:get", "/", "-ox.json"], &["remoteconfig:get", "--output=x.json"], &["apps:sdkconfig", "WEB", "--out", "x.js"], &["functions:log", "--open"]] {
+    for call in [&["database:get", "/", "-o", "x.json"][..], &["database:get", "/", "-ox.json"], &["remoteconfig:get", "--output=x.json"], &["apps:sdkconfig", "WEB", "--out", "x.js"], &["functions:log", "--open"], &["crashlytics:events:list", "--app", "1:2:web:a", "--issue-id", "a"]] {
         assert!(check_blocked_flags_for_tier(&firebase, CapabilityTier::Standard, &strings(call)).is_ok(), "{call:?} runs at Standard");
         assert!(refused_by(&firebase, &strings(call)).is_some(), "{call:?} is refused at Read-only");
     }
@@ -3722,6 +3722,42 @@ fn trivy_and_raw_api_calls_read_alone_at_read_only() {
     let (trivy, _) = load("trivy");
     for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard] {
         assert!(trivy.runtime.tier_pins(Some(tier)).args.is_empty(), "{tier:?}");
+    }
+}
+
+/// BioMCP 1.0 is a new command line: its two servers (`run` is the retired
+/// Python client's name for `serve`), its key store and its installer into
+/// other agents' folders run nowhere, nor does another config file, which
+/// could name a proxy, a CA file or keys, nor its hidden testing options,
+/// which write to a path the caller names or answer from one; a file is saved
+/// above Read-only alone. Its archives hold two notices beside the program, so the program
+/// is named on every platform.
+#[test]
+fn biomcp_1_0_serves_nothing_keeps_no_key_and_names_its_program() {
+    use pill_plugin::installer::{build_manifest_install_plan, InstallPlan, PlatformTarget};
+    let (biomcp, _) = load("biomcp");
+    assert_eq!(biomcp.check(None, true), Ok(()));
+    for call in [&["serve"][..], &["serve", "--http", "0.0.0.0:8080", "--allow-host", "x"], &["run"], &["run", "--mode", "stdio"], &["key", "list"], &["key", "set", "ncbi"], &["skill", "install", "."], &["--format", "json", "skill", "install", "."]] {
+        assert!(check_blocked_subcommands(&biomcp, &strings(call)).is_err(), "{call:?} runs nowhere");
+    }
+    for call in [&["get", "gene", "BRAF", "--config", "c.json"][..], &["--config=c.json", "get", "gene", "BRAF"]] {
+        assert!(check_blocked_flags_for_tier(&biomcp, CapabilityTier::Standard, &strings(call)).is_err(), "{call:?} reads another config");
+    }
+    for flag in ["--record", "--replay", "--observe", "--case-cache"] {
+        for call in [vec!["search", "trial", "--condition", "melanoma", flag, "x"], vec![flag, "x", "get", "gene", "BRAF"]] {
+            assert!(check_blocked_flags_for_tier(&biomcp, CapabilityTier::Standard, &strings(&call)).is_err(), "{call:?} runs nowhere");
+        }
+        assert!(check_blocked_flags_for_tier(&biomcp, CapabilityTier::ReadOnly, &strings(&["get", "gene", "BRAF", &format!("{flag}=x")])).is_err(), "{flag}=x runs nowhere");
+    }
+    let save = strings(&["article", "pdf", "41351423", "--save", "a.pdf"]);
+    assert!(check_blocked_flags_for_tier(&biomcp, CapabilityTier::Standard, &save).is_ok());
+    assert!(check_blocked_flags_for_tier(&biomcp, CapabilityTier::ReadOnly, &save).is_err(), "Read-only writes no file");
+    for call in [&["get", "gene", "BRAF"][..], &["search", "trial", "--condition", "melanoma"], &["skill", "render"], &["help", "key"], &["mcp-config"], &["get", "trial", "NCT02987543", "results", "--record-type", "serious-event"]] {
+        assert_eq!(refused_by(&biomcp, &strings(call)), None, "{call:?} runs");
+    }
+    for (target, program) in [(PlatformTarget::DarwinArm64, "biomcp"), (PlatformTarget::DarwinX86_64, "biomcp"), (PlatformTarget::LinuxArm64, "biomcp"), (PlatformTarget::LinuxX86_64, "biomcp"), (PlatformTarget::WindowsX86_64, "biomcp.exe")] {
+        let InstallPlan::Download { version, asset_pattern, .. } = build_manifest_install_plan(&biomcp, target, Path::new("/install"), true).unwrap() else { panic!("{target:?}: a download") };
+        assert_eq!((version.as_str(), asset_pattern.as_deref()), ("1.0.4", Some(program)), "{target:?}");
     }
 }
 

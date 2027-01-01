@@ -3,7 +3,7 @@
   "id": "dev.pill.firebase",
   "name": "Firebase",
   "aliases": ["Firestore", "Crashlytics", "Google Firebase"],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -11,7 +11,7 @@
   "summary": "App hosting, sign-in and databases from Google",
   "about": "Deploys hosting, functions and security rules, edits Firestore data and reads Crashlytics crash reports.",
   "setup_url": "https://console.firebase.google.com/",
-  "setup_note": "Sign in with your Google account in your browser.",
+  "setup_note": "Sign in with your Google account in your browser. Needs Node.js 22 or newer.",
   "tags": ["firebase", "google", "firestore", "realtime-database", "hosting", "cloud-functions", "database", "crashlytics", "security-rules"],
   "category": "software_cloud",
   "subcategory": "databases",
@@ -21,7 +21,7 @@
   "binary_name": "firebase",
   "install": {
     "strategy": "npm",
-    "version": "15.39.0",
+    "version": "16.0.1",
     "package_spec": "firebase-tools",
     "allow_scripts": false,
     "no_auto_update": true
@@ -71,6 +71,11 @@
         "flag": "--account"
       },
       {
+        "subcommand": ["crashlytics:events:list"],
+        "flag": "--issue-id",
+        "tier": "read_only"
+      },
+      {
         "flag": "-o",
         "tier": "read_only"
       },
@@ -114,12 +119,6 @@
         ["database:settings:get"],
         ["remoteconfig:get"],
         ["remoteconfig:versions:list"],
-        ["crashlytics:issues:get"],
-        ["crashlytics:events:list"],
-        ["crashlytics:events:get"],
-        ["crashlytics:reports:list"],
-        ["crashlytics:reports:get"],
-        ["crashlytics:heapdumps:status"],
         ["ailogic:config:get"],
         ["ailogic:providers:list"],
         ["ailogic:templates:list"],
@@ -148,21 +147,20 @@
     "permissions": {
       "read_only": [
         "See projects, apps, functions and Firestore databases",
-        "Read Realtime Database data, Remote Config and function logs",
-        "Read Crashlytics crash reports"
+        "Read Realtime Database data, Remote Config and function logs"
       ],
       "standard": [
         "Deploy sites, functions and security rules",
         "Read, change and delete Realtime Database data, and delete Firestore data",
         "Export and import users, password hashes included",
-        "Change Remote Config and function secrets",
+        "Read Crashlytics crash reports, and change Remote Config and function secrets",
         "Create projects, and delete sites, functions and databases"
       ],
       "admin": [
         "Deploy sites, functions and security rules",
         "Read, change and delete Realtime Database data, and delete Firestore data",
         "Export and import users, password hashes included",
-        "Change Remote Config and function secrets",
+        "Read Crashlytics crash reports, and change Remote Config and function secrets",
         "Create projects, and delete sites, functions and databases"
       ]
     }
@@ -262,6 +260,9 @@
       "functions:delete, hosting:disable, hosting:sites:delete, apphosting:backends:delete and functions:secrets:destroy remove live resources.",
       "auth:export writes every user's account data (including password hashes) to a local file.",
       "remoteconfig:rollback changes the live Remote Config template.",
+      "appcheck:services:set <service> enforced rejects every request without a valid App Check token, live apps included, and appcheck:providers:set changes how an app proves itself: confirm first. ailogic:config:set, ailogic:providers:disable, ailogic:templates:delete and deploy --only ailogic change what live AI features do.",
+      "crashlytics:* commands first turn the Firebase Crashlytics API on for the app's project where it is off, so they need Standard.",
+      "ext and ext:* are deprecated: Firebase Extensions shuts down on March 31, 2027.",
       "Emulators, serve and functions:shell are blocked: they start local servers.",
       "login, logout, mcp, --token and --account are blocked: the owner signs in and out in Settings, and a call always runs as the profile's own account.",
       "init, studio:export, crashlytics symbol/mapping uploads and dataconnect:sdk:generate/compile are blocked: they download and run tools or write other agents' config."

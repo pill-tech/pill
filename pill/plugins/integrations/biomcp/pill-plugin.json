@@ -7,7 +7,7 @@
     "ClinicalTrials",
     "cBioPortal"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -40,20 +40,24 @@
   "binary_name": "biomcp",
   "install": {
     "strategy": "github_release",
-    "version": "0.9.3",
+    "version": "1.0.4",
     "download_urls": {
-      "darwin_arm64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-darwin-arm64.tar.gz",
-      "darwin_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-darwin-x86_64.tar.gz",
-      "linux_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-linux-x86_64.tar.gz",
-      "linux_arm64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-linux-arm64.tar.gz",
-      "windows_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v0.9.3/biomcp-windows-x86_64.zip"
+      "darwin_arm64": "https://github.com/genomoncology/biomcp/releases/download/v1.0.4/biomcp-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v1.0.4/biomcp-darwin-x86_64.tar.gz",
+      "linux_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v1.0.4/biomcp-linux-x86_64.tar.gz",
+      "linux_arm64": "https://github.com/genomoncology/biomcp/releases/download/v1.0.4/biomcp-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/genomoncology/biomcp/releases/download/v1.0.4/biomcp-windows-x86_64.zip"
     },
     "sha256": {
-      "darwin_arm64": "e637062c18c6692f3ec49c5847e69b29f6feee7f7909345970bd504d72174994",
-      "darwin_x86_64": "9a6d6511565a2e24ab46e8c8a37df0fb9e62ed4be837c5e691dfe3548c6db094",
-      "linux_x86_64": "c21292950988962eb32de2df56a5c56ccff707f83365b0f2e94a358fa9a0b5d0",
-      "linux_arm64": "fb76b9ec47c580ba020ed9395877e118bef3ef1ead1670229fe2553eea5a1a49",
-      "windows_x86_64": "29dc53bf037c9d210280b6317e6155b84cd82f2c357a94046b9d5053b1c9a881"
+      "darwin_arm64": "b05f02cb965d60d3026a945c140d7ac314b10f552bde4f6e33bb54d370a4fca1",
+      "darwin_x86_64": "030380d8c07b687a7111516a8b7f9856c52b55d52a2afcd0af8cecc26ccb9d2e",
+      "linux_x86_64": "7323354d60c759fe596196b7bab387c6533f4ddb478a2adf3f65a423cbdba710",
+      "linux_arm64": "e866207d605c829f7173c45b198156de31836315715db4111f58950c23d5a70e",
+      "windows_x86_64": "7e0991c4822735a266ece86e4aebdee65ff20bd3741fb08af781902356a4fdc3"
+    },
+    "asset_pattern": "biomcp",
+    "asset_patterns": {
+      "windows_x86_64": "biomcp.exe"
     },
     "no_auto_update": true
   },
@@ -62,24 +66,39 @@
     "command": "biomcp",
     "blocked_subcommands": [
       [
-        "mcp"
-      ],
-      [
         "serve"
       ],
       [
-        "serve-http"
+        "run"
       ],
       [
-        "update"
-      ],
-      [
-        "uninstall"
+        "key"
       ],
       [
         "skill",
         "install"
       ]
+    ],
+    "blocked_flags": [
+      {
+        "flag": "--config"
+      },
+      {
+        "flag": "--record"
+      },
+      {
+        "flag": "--replay"
+      },
+      {
+        "flag": "--observe"
+      },
+      {
+        "flag": "--case-cache"
+      },
+      {
+        "flag": "--save",
+        "tier": "read_only"
+      }
     ],
     "os_support": [
       "macos",
@@ -114,86 +133,81 @@
       "literature"
     ],
     "quick_examples": [
-      "biomcp --json get gene BRAF",
-      "biomcp search trial -c melanoma --limit 5",
-      "biomcp search article -g BRAF --limit 5",
-      "biomcp get variant \"BRAF V600E\"",
-      "biomcp discover Keytruda"
+      "biomcp get gene BRAF",
+      "biomcp search trial --condition melanoma --limit 5",
+      "biomcp search article --gene BRAF --limit 5",
+      "biomcp search variant --gene BRAF --protein V600E",
+      "biomcp search drug Keytruda --source drugsfda"
     ],
     "safety_notes": [
-      "Read-only public data, but research output, not medical advice: cite the sources BioMCP lists in its evidence links.",
-      "`study download`, `ema sync`, `who sync`, `cvx sync`, `ddinter sync`, `gtr sync`, `gencc sync` and `who-ivd sync` fetch whole datasets into the profile's data folder: run them only when the task needs local data.",
-      "`--pdf` (article full text) fetches the open-access PDF from whichever publisher host Semantic Scholar names, outside the hosts listed for this integration.",
-      "Sources that need a key (OncoKB, DisGeNET, NCI trials, UMLS, AlphaGenome) stay off: no key is set."
+      "Read-only public data, but research output, not medical advice: cite the sources each reply names.",
+      "Replies are JSON (`--format md` for Markdown): check `status` and `problems`, since a `partial` reply misses a source, and run a returned `next[].args` as separate arguments.",
+      "1.0 dropped `--json`, `--no-cache`, `discover`, `batch`, `enrich`, `study` analysis and `chart`: use `search ENTITY`, `get ENTITY ID...` and `biomcp help ENTITY`.",
+      "`sync <bundle>` fetches a whole dataset into the profile's cache (`gtr` is 252 MB): run it only when the task needs it.",
+      "`--save PATH` (article PDFs and supplements, trial documents) writes a file on the machine that keeps this integration; `article pdf` fetches from the publisher's own host, which is not listed here, and is refused behind a proxy.",
+      "Sources that need a key (OncoKB, NCI trials, AlphaGenome) stay off: no key is set, and `key`, `serve`, `run`, `skill install` and `--config` are blocked."
     ]
   },
   "permissions": {
     "network": [
-      "alphafold.ebi.ac.uk",
+      "actionability.clinicalgenome.org",
       "api-v3.monarchinitiative.org",
       "api.cellosaurus.org",
       "api.clinpgx.org",
       "api.cpicpgx.org",
       "api.fda.gov",
-      "api.figshare.com",
-      "api.ncbi.nlm.nih.gov",
-      "api.opencitations.net",
+      "api.github.com",
+      "api.orphadata.com",
       "api.platform.opentargets.org",
       "api.reporter.nih.gov",
       "api.semanticscholar.org",
-      "biit.cs.ut.ee",
       "cdn.clinicaltrials.gov",
       "civicdb.org",
       "clinicaltrials.gov",
-      "cspec.clinicalgenome.org",
-      "cspec.genome.network",
-      "datahub.assets.cbioportal.org",
+      "dailymed.nlm.nih.gov",
       "ddinter.scbdd.com",
-      "dgidb.org",
       "erepo.clinicalgenome.org",
-      "europepmc.org",
       "eutils.ncbi.nlm.nih.gov",
       "extranet.who.int",
-      "figshare.com",
+      "ftp.clinicalgenome.org",
       "ftp.ncbi.nlm.nih.gov",
+      "github.com",
       "gnomad.broadinstitute.org",
-      "gtexportal.org",
-      "ldh.genome.network",
-      "maayanlab.cloud",
+      "icite.od.nih.gov",
+      "list.essentialmeds.org",
       "mutalyzer.nl",
       "mychem.info",
       "mydisease.info",
       "mygene.info",
       "myvariant.info",
-      "ndownloader.figshare.com",
       "ontology.jax.org",
-      "pdfs.semanticscholar.org",
-      "pharmacodb.ca",
       "pmc-oa-opendata.s3.amazonaws.com",
-      "pmc.ncbi.nlm.nih.gov",
       "pub.orcid.org",
+      "purplebooksearch.fda.gov",
       "reactome.org",
       "reg.genome.network",
-      "rest.kegg.jp",
+      "release-assets.githubusercontent.com",
+      "rest.genenames.org",
       "rest.uniprot.org",
       "rest.variantvalidator.org",
-      "s3-eu-west-1.amazonaws.com",
       "search.clinicalgenome.org",
       "seer.cancer.gov",
-      "string-db.org",
+      "storage.googleapis.com",
       "thegencc.org",
+      "version-12-5.string-db.org",
+      "wayback.archive-it.org",
+      "web.archive.org",
       "wonder.cdc.gov",
-      "wsearch.nlm.nih.gov",
       "www.accessdata.fda.gov",
       "www.cancerhotspots.org",
       "www.cbioportal.org",
       "www.ebi.ac.uk",
       "www.ema.europa.eu",
+      "www.fda.gov",
       "www.ncbi.nlm.nih.gov",
+      "www.orphadata.com",
       "www.proteinatlas.org",
-      "www.semanticscholar.org",
-      "www.wikipathways.org",
-      "www2.cdc.gov"
+      "www.wikipathways.org"
     ]
   }
 }

@@ -9879,7 +9879,7 @@ const PROXIED_SAAS: [&str; 15] = [
 /// explicit printers (`pg:credentials:url`, `redis:credentials`,
 /// `pg:backups:url`, VPN keys, ...) are blocked.
 const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 11] = [
-    ("biomcp", "every HTTP client of v0.9.3 is built with .no_proxy() and its own resolver, so it never reaches the run's proxy; nothing in a manifest routes it there (#20329)"),
+    ("biomcp", "v1.0.4 takes HTTPS_PROXY, as v0.9.3 never did (#20329), so a call from elsewhere goes through the run's proxy; its smoke under macOS's confinement is pending"),
     ("alibaba-cloud", "--<Param>-FILE:<path> is refused by the path check and colon-form blocked flags (--process-command:sh) by the shared flag rule; the key stays the environment's (--mode blocked, ALIBABA_CLOUD_IGNORE_PROFILE=TRUE, ALIBABA_CLOUD_DISABLE_EXTERNAL_PROCESS=1; --profile, --access-key-*, --sts-token blocked too); the OpenAPI catalogue stays the whole API, bounded by the key's RAM policy, and its live smoke is pending"),
     ("cloudflare", "every cf call loads ./cloudflare.config.ts as JS in node; build, deploy and init run project code"),
     ("digitalocean", "registry login/docker-config (config)/kubernetes-manifest (k8s) under every registry alias, spaces (sp) keys (k) create and compute microvm access-token(s) create (c) are blocked now; databases get/connection/user and kube commands still print passwords and credentials across many alias paths"),

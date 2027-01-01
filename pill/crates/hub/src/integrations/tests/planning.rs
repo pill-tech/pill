@@ -1673,6 +1673,33 @@ fn a_forges_token_is_planned_for_the_server_its_profile_names() {
     assert_eq!(planned(&with_values(8, "vercel", None, &[])), None);
 }
 
+/// `itm_01MB5D0B9DEP2B0SSW5645EMD9` Review 1 P1: Firebase 16 turns the
+/// Crashlytics API on before it reads, so `crashes.new` is refused at a
+/// place given Read-only whatever the profile's own level, for a routine and
+/// for a thread's own subscription alike, and runs from Standard.
+#[test]
+fn a_new_crash_trigger_needs_standard_whatever_the_profile() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let catalog = bundled();
+    let firebase = catalog.get("firebase").unwrap();
+    let studio: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    let params = serde_json::from_value(json!({ "app": "1:1234567890:android:0a1b2c3d", "issue": "0a1b2c3d4e5f" })).unwrap();
+    let watch = pill_proto::IntegrationTriggerWatch { integration_id: firebase.id.clone(), profile_id: "default".into(), trigger_id: "crashes.new".into(), poll_interval_secs: None, debounce_ms: None, coalesce: true, params, match_filter: None };
+    let plans = |own: Option<CapabilityTier>, granted: CapabilityTier| {
+        let profile = own.map(|capability_tier| IntegrationProfileRow { capability_tier, ..with_values(7, "firebase", None, &[]) });
+        let used = RoutineUse { profile, access: EffectiveIntegrationAccess { integration_id: firebase.id.clone(), node_id: Some(studio.clone()), capability_tier: granted, ..access() }, owner_proxy: None };
+        [plan_trigger(firebase, &watch, &used, false, "").map(|_| ()), plan_subscription_trigger(firebase, &watch, &used, "", |_| None).map(|_| ())]
+    };
+    let refused = Err(format!("the flag `--issue-id` is blocked for `crashlytics:events:list` in {} at read-only: the standard level allows it", firebase.name()));
+    for own in [None, Some(ReadOnly), Some(Standard), Some(Admin)] {
+        assert_eq!(plans(own, ReadOnly), [refused.clone(), refused.clone()], "a {own:?} profile at Read-only");
+    }
+    // A grant is never above its profile's own level (`best_in`).
+    for own in [None, Some(Standard), Some(Admin)] {
+        assert_eq!(plans(own, Standard), [Ok(()), Ok(())], "a {own:?} profile at Standard");
+    }
+}
+
 /// `#13499` P2-4: a run names the secrets its way in requires, so the
 /// node refuses it rather than run the program signed in as nobody (or
 /// as the host's own `~/.netrc`); never an optional one, a vault's

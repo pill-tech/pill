@@ -3,7 +3,7 @@
   "id": "dev.pill.hostinger",
   "name": "Hostinger",
   "aliases": ["hPanel"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -20,18 +20,18 @@
   "binary_name": "hostinger",
   "install": {
     "strategy": "github_release",
-    "version": "9.14.3",
+    "version": "11.2.1",
     "download_urls": {
-      "darwin_arm64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-darwin-arm64.tar.gz",
-      "darwin_x86_64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-darwin-amd64.tar.gz",
-      "linux_x86_64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-linux-amd64.tar.gz",
-      "linux_arm64": "https://github.com/hostinger/api-cli/releases/download/v9.14.3/hostinger-9.14.3-linux-arm64.tar.gz"
+      "darwin_arm64": "https://github.com/hostinger/api-cli/releases/download/v11.2.1/hostinger-11.2.1-darwin-arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/hostinger/api-cli/releases/download/v11.2.1/hostinger-11.2.1-darwin-amd64.tar.gz",
+      "linux_x86_64": "https://github.com/hostinger/api-cli/releases/download/v11.2.1/hostinger-11.2.1-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/hostinger/api-cli/releases/download/v11.2.1/hostinger-11.2.1-linux-arm64.tar.gz"
     },
     "sha256": {
-      "darwin_arm64": "b67fe67cd69cdb392987b5f828b434cb0fcc8f25c41b2a350d6253ec6926c178",
-      "darwin_x86_64": "c4eedd227c652ae2bac1e6f8d1155b3b3206ea232aa39da75f1f90799a647ae7",
-      "linux_x86_64": "60fae492a9ff37b7d1452ed51814f07f8e7a6d6a59e457b09cf3da9226f89c32",
-      "linux_arm64": "63a3bbe7336e8db7c379b638cf60d65b11e0a287e2869b3479a1a7903397b7f2"
+      "darwin_arm64": "00665155b8f23d53a8378984ab11597e7a5ee764e1d62ba660e0485eed0e2901",
+      "darwin_x86_64": "965a72cb7f3524db55d2e7430c996e6c15bb693e6e9607c7f7f4c0d1f32ff065",
+      "linux_x86_64": "71205d2ac5d870483aca2ddda19a421df23cc82d721e09ce1229afe89df9a58c",
+      "linux_arm64": "895f5c9ab8c30f796b6018222b518c4b9505519f7bc6f2f485ba1bf0fe59ff13"
     },
     "asset_pattern": "hostinger",
     "no_auto_update": true
@@ -46,7 +46,8 @@
       ["config", "set"],
       ["config", "unset"],
       ["completion", "install"],
-      ["preview"]
+      ["preview"],
+      ["feedback"]
     ],
     "blocked_flags": [
       { "flag": "--config" },
@@ -128,10 +129,12 @@
     "quick_examples": ["hostinger vps virtual-machines list --format json", "hostinger dns records list <domain> --format json", "hostinger domains portfolio list --format json"],
     "safety_notes": [
       "purchase, recreate, stop, restore and subscription changes are billable or destructive: confirm with the member first.",
+      "hosting ssh add-key, agency-hosting ssh and domains move or transfer hand over access, hosting backups restore-* and vps backups delete lose data for good, and gpu instances create-llm is billed: confirm with the member first. Every command takes --yes, asked for or not, so it is never a sign that one is safe.",
       "hostinger up overwrites a website's files: confirm the domain first.",
       "hostinger up [path] deploys the working folder when no path is given, and its link (.hostinger/site.json, from link or an earlier up) is kept in the working folder too; every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so the default is an empty folder and no link ever carries over. Always pass the folder to deploy by absolute path (on the machine that keeps it) and --domain <domain>, and run it with --dry-run first.",
       "preview (a public tunnel to a local or LAN web server) is blocked: never expose a local service.",
-      "auth login (a local OAuth callback), config set|unset, completion install, --config and link|unlink --global are blocked; --config is pinned to /dev/null/none, so the node user's ~/.hostinger.yaml is never read and no config is ever written."
+      "auth login (a local OAuth callback), config set|unset, completion install, --config and link|unlink --global are blocked; --config is pinned to /dev/null/none, so the node user's ~/.hostinger.yaml is never read and no config is ever written.",
+      "feedback is blocked, whatever its help says about AI agents not needing to ask: it sends Hostinger free text linked to the member's account. Tell the member instead."
     ],
     "agent_managed_node": {
       "supported": true,

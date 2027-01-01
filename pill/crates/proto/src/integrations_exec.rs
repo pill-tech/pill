@@ -12745,7 +12745,7 @@ mod tests {
         assert_eq!(before.callback, None, "a machine from before says none");
     }
 
-    /// `firebase login --no-localhost` with no terminal (15.39.0,
+    /// `firebase login --no-localhost` with no terminal (16.0.1,
     /// `commands/login.js`), word for word: its session ID alone on the line
     /// after next, its page, and no device code.
     #[test]

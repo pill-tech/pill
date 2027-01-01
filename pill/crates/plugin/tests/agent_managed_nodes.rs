@@ -288,7 +288,7 @@ fn the_new_cloud_built_ins_refuse_what_their_audits_name_and_run_the_rest() {
     let cloud_init = cloud_init_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq2tZ0bPq3Yf5tqkqk0bDzr3yK8Jx0W1nWnJcE4nR9Q");
     let refused: &[(&str, &[&[&str]])] = &[
         ("vultr", &[&["--config", "/tmp/other.yaml", "instance", "list"], &["instance", "list", "--config=/tmp/other.yaml"]]),
-        ("hostinger", &[&["auth", "login"], &["auth", "logout"], &["config", "set", "api_url", "https://evil.example"], &["config", "unset", "api_token"], &["completion", "install", "zsh"], &["--config", "/tmp/x.yaml", "vps", "virtual-machines", "list"], &["link", "example.com", "--global"], &["unlink", "--global"], &["preview"], &["preview", "3000", "--ttl", "7d"], &["--format", "json", "preview", "--url", "http://192.168.1.20:8006"], &["--no-input", "preview"]]),
+        ("hostinger", &[&["auth", "login"], &["auth", "logout"], &["config", "set", "api_url", "https://evil.example"], &["config", "unset", "api_token"], &["completion", "install", "zsh"], &["--config", "/tmp/x.yaml", "vps", "virtual-machines", "list"], &["link", "example.com", "--global"], &["unlink", "--global"], &["preview"], &["preview", "3000", "--ttl", "7d"], &["--format", "json", "preview", "--url", "http://192.168.1.20:8006"], &["--no-input", "preview"], &["auth", "login", "--callback-url", "http://127.0.0.1:1/?code=x"], &["feedback", "dns is slow", "--category", "bug"], &["--format", "json", "feedback", "x"]]),
         ("linode", &[&["configure"], &["set-user", "other"], &["remove-user", "other"], &["set-custom-alias", "--command", "linodes", "--alias", "l"], &["register-plugin", "evil_module"], &["remove-plugin", "evil"], &["bake", "spec.yaml"], &["--as-user", "other", "linodes", "list"], &["configure", "--token"], &["linodes", "list", "--token=abc"], &["ssh", "root@web-1"], &["ssh", "root@web-1", "-o", "ProxyCommand=sh -c id"], &["--suppress-warnings", "ssh", "web-1", "-D", "0.0.0.0:1080"]]),
         ("proxmox", &[&["auth", "login", "https://pve.example:8006"], &["config", "set", "profiles.x.server", "https://evil.example"], &["config", "init"], &["context", "use", "other"], &["plugin", "list"], &["--server", "https://evil.example:8006", "vm", "list"], &["vm", "list", "--server=https://evil.example"], &["--token-secret", "x", "vm", "list"], &["--token-secret-ref", "keyring://other/key", "vm", "list"], &["--token-id", "root@pam!x", "vm", "list"], &["--insecure", "vm", "list"], &["vm", "list", "--tls-fingerprint=AB"], &["--profile", "other", "vm", "list"], &["--context", "other", "vm", "list"], &["remote", "add", "x", "--host", "https://evil.example", "--token-ref", "keyring://other/key"], &["remote", "update", "x", "--token-ref=env:PVE_CLI_TOKEN_SECRET"], &["vm", "agent", "set-password", "100", "root", "--password-ref", "env:PVE_CLI_TOKEN_SECRET"], &["access", "realm", "create", "oidc", "--client-key-ref", "keyring://other/key"], &["access", "realm", "update", "oidc", "--client-key-ref=env:PVE_CLI_TOKEN_SECRET"], &["--otp-ref", "env:X", "vm", "list"]]),
     ];
@@ -733,7 +733,7 @@ fn the_amn_1_hints_pass_their_cloud_init_as_text() {
 
 /// The commands each AMN-3 and AMN-4 hint names, word for word, with the
 /// subcommands and flags the hint writes for its pinned CLI (`linode-cli`
-/// 5.70.0, `hostinger` 9.14.3, `pc` 0.16.1, `cntb` 1.7): Proxmox runs the
+/// 5.70.0, `hostinger` 11.2.1, `pc` 0.16.1, `cntb` 1.7): Proxmox runs the
 /// attach answer's two `runcmd` commands through the guest agent,
 /// Hostinger stores them as its post-install script and confirms each
 /// call that prompts with `--yes` (a run has no TTY), and each passes
@@ -823,7 +823,7 @@ fn the_amn_3_and_4_hints_run_past_their_own_blocks() {
         let said = texts(&load(folder).agent_hints.agent_managed_node.unwrap()).join("\n");
         assert!(!said.contains(" /"), "{folder}: {said}");
     }
-    // Hostinger: every call that asks to confirm at 9.14.3
+    // Hostinger: every call that asks to confirm at 11.2.1
     // (`utils.Confirm`) passes `--yes`, as a run has no TTY.
     let hostinger = load("hostinger").agent_hints.agent_managed_node.unwrap();
     assert!(hostinger.provisioning_steps.iter().any(|step| step.contains("virtual-machines purchase") && step.contains("--setup '<setup JSON>' --yes")), "the purchase confirms: {:?}", hostinger.provisioning_steps);

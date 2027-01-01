@@ -601,7 +601,11 @@ fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
         let listed = raw["runtime"]["tier_subcommands"]["read_only"].clone();
         let allowed = listed.as_array().unwrap_or_else(|| panic!("{folder} says what Read-only may run"));
-        assert!(allowed.iter().any(|sub| sub.as_array().unwrap().iter().zip(argv.iter()).all(|(want, have)| want == have) && sub.as_array().unwrap().len() <= argv.len()), "{folder} {id}: Read-only may run it");
+        // Firebase 16 turns the Crashlytics API on before it reads, so it
+        // needs Standard, for a caller and a trigger alike (the hub's
+        // `a_new_crash_trigger_needs_standard_whatever_the_profile`).
+        let may = allowed.iter().any(|sub| sub.as_array().unwrap().iter().zip(argv.iter()).all(|(want, have)| want == have) && sub.as_array().unwrap().len() <= argv.len());
+        assert_eq!(may, *folder != "firebase", "{folder} {id}: Read-only may run it");
         for word in *argv {
             assert!(!escapes_with(word, EscapeOptions::default()), "{folder} {id}: {word:?} names no path");
         }
