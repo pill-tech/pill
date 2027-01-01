@@ -904,10 +904,11 @@ fn an_assistants_helper_a_routine_holds_keeps_its_own_line_alone() {
 }
 
 /// A workspace routine's run that is not tagged the owner's: his
-/// assistant's helper outside projects is held from it, and reads as not
-/// there, word for word as a ghost, before agent-to-agent is named. One it
-/// does see (moved into a project, or started with no parent) is refused as
-/// it is to a run of his own routine.
+/// assistant's helper is tagged his, so it is held from it, and reads as
+/// not there, word for word as a ghost, before agent-to-agent is named; one
+/// moved into a project keeps its tag, and reads so too. One it does see
+/// (started with no parent, so untagged) is refused as it is to a run of
+/// his own routine.
 #[test]
 fn a_run_held_from_his_assistants_helper_is_told_it_is_not_there() {
     let mut s = setup();
@@ -919,16 +920,18 @@ fn a_run_held_from_his_assistants_helper_is_told_it_is_not_there() {
     let helper = under(&mut s, &mine, ParentAs::Helper, "Check the bill");
     let placed = helper_in(&mut s, &mine, &launch, "Check the posters");
     let started = child(&mut s, &mine, "Plan the week");
-    for (act, unknown) in every_act_on(&s, &helper, None).into_iter().zip(every_act_on(&s, &ghost, None)) {
-        let none = s.w.refused(World::agent(&run), unknown);
-        let refused = s.w.refused(World::agent(&run), act.clone());
-        assert_eq!(refused, Rejected::not_found(RowRef::new(RowKind::Thread, helper.as_str())), "{act:?}");
-        assert_eq!(refused.to_string().replace(helper.as_str(), "<id>"), none.to_string().replace(ghost.as_str(), "<id>"), "{act:?} tells the helper is there");
-    }
-    for thread in [&placed, &started] {
-        for act in every_act_on(&s, thread, None) {
-            told_a2a(&mut s, &run, act);
+    for held in [&helper, &placed] {
+        assert_eq!(row_of(&s.w, held).assistant.map(|t| t.contact_tier), Some(Tier::Owner), "the premise: tagged his");
+        for (act, unknown) in every_act_on(&s, held, None).into_iter().zip(every_act_on(&s, &ghost, None)) {
+            let none = s.w.refused(World::agent(&run), unknown);
+            let refused = s.w.refused(World::agent(&run), act.clone());
+            assert_eq!(refused, Rejected::not_found(RowRef::new(RowKind::Thread, held.as_str())), "{act:?}");
+            assert_eq!(refused.to_string().replace(held.as_str(), "<id>"), none.to_string().replace(ghost.as_str(), "<id>"), "{act:?} tells the helper is there");
         }
+    }
+    assert!(row_of(&s.w, &started).assistant.is_none(), "the premise: untagged, so the run sees it");
+    for act in every_act_on(&s, &started, None) {
+        told_a2a(&mut s, &run, act);
     }
 }
 
