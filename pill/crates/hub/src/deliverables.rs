@@ -5579,6 +5579,12 @@ fn replay_from<'a>(source: &'a dyn DeliverableByteSource, heavy: &'a Arc<tokio::
     })
 }
 
+/// A package that could not be read, under `code`: the reason as
+/// [`clipped_plain`] cuts it, as it may quote an entry's name of any length.
+fn package_error(code: &'static str, err: &pill_office::OfficeError) -> ToolError {
+    ToolError::new(code, clipped_plain(&err.to_string()))
+}
+
 /// What a package holds: its audit and, unless it is protected, its
 /// structure, and the cells asked for in a workbook; a workbook's
 /// recalculation metadata. Read once under the large-file limits and kept
@@ -5587,7 +5593,7 @@ fn replay_from<'a>(source: &'a dyn DeliverableByteSource, heavy: &'a Arc<tokio::
 /// same bytes were inspected before ([`crate::office_accel::inspect_cached`]).
 /// Blocking work.
 fn inspect_package(cache: Option<Arc<crate::derived_assets::DerivedAssetCache>>, revision: Option<String>, allow_live_cache: bool, bytes: &[u8], sheet: Option<SheetSelector>, range: Option<&str>) -> Result<Inspected, ToolError> {
-    let unreadable = |err: pill_office::OfficeError| ToolError::new("unreadable_package", err.to_string());
+    let unreadable = |err| package_error("unreadable_package", &err);
     let crate::office_accel::CachedInspection { inspection, cache_hit } = crate::office_accel::inspect_cached(cache.as_deref(), revision.as_deref(), allow_live_cache, bytes).map_err(unreadable)?;
     // Previews a ticket streams (`derived_asset`): only of a committed
     // revision, and only where one may be drawn.
@@ -5612,14 +5618,14 @@ fn inspect_package(cache: Option<Arc<crate::derived_assets::DerivedAssetCache>>,
         Some(range) if audit.kind == OfficeKind::Xlsx => {
             let read = pill_office::read_range_with_limits(bytes, &sheet.unwrap_or(SheetSelector::Index(0)), range, RANGE_CELLS_MOST, &PackageLimits::large_file()).map_err(|err| match err {
                 // The sheet itself is past what is read: not the call's fault.
-                pill_office::OfficeError::XmlTooLarge { .. } => ToolError::new("unreadable_package", err.to_string()),
-                err => ToolError::new("invalid_arguments", format!("`range`: {err}")),
+                pill_office::OfficeError::XmlTooLarge { .. } => package_error("unreadable_package", &err),
+                err => ToolError::new("invalid_arguments", format!("`range`: {}", clipped_plain(&err.to_string()))),
             })?;
             Some(serde_json::to_value(read).unwrap_or(Value::Null))
         }
         _ => None,
     };
-    Ok(Inspected { audit, summary, range: cells, recalc, acceleration, summary_unavailable: inspection.summary_unavailable })
+    Ok(Inspected { audit, summary, range: cells, recalc, acceleration, summary_unavailable: inspection.summary_unavailable.map(|why| clipped_plain(&why)) })
 }
 
 const UTF_8: &str = "utf-8";
@@ -5638,7 +5644,7 @@ fn text_of(bytes: &[u8]) -> Option<(Cow<'_, str>, &'static str)> {
 fn compare(before: &[u8], after: &[u8], most: usize) -> Result<Value, ToolError> {
     let office = looks_like_package(before) && looks_like_package(after) && pill_office::audit_package(after).is_ok_and(|audit| is_office(audit.kind));
     if office {
-        let changes = pill_office::diff_packages(before, after).map_err(|err| ToolError::new("unreadable_package", err.to_string()))?;
+        let changes = pill_office::diff_packages(before, after).map_err(|err| package_error("unreadable_package", &err))?;
         return Ok(json!({ "kind": kind_word(changes.kind), "summary": changes.summary, "change_set": change_set_view(&changes, most) }));
     }
     Ok(match (text_of(before), text_of(after)) {
@@ -5677,7 +5683,7 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     if !looks_like_package(before) {
         return Err(ToolError::new("unsupported_kind", "only spreadsheets, documents and decks are patched here: this deliverable is no Office package"));
     }
-    let audit = pill_office::audit_package(before).map_err(|err| ToolError::new("unreadable_package", err.to_string()))?;
+    let audit = pill_office::audit_package(before).map_err(|err| package_error("unreadable_package", &err))?;
     if audit.is_protected() {
         return Err(ToolError::new("protected_package", "the package is encrypted or digitally signed: rewriting it would break it"));
     }
@@ -5688,7 +5694,7 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     if !result.preservation.ok {
         return Err(preservation_failed(&result.preservation.issues));
     }
-    let after_audit = pill_office::audit_package(&result.bytes).map_err(|err| ToolError::new("preservation_failed", err.to_string()))?;
+    let after_audit = pill_office::audit_package(&result.bytes).map_err(|err| package_error("preservation_failed", &err))?;
     if audit.external_relationships_truncated || after_audit.external_relationships_truncated {
         return Err(ToolError::new("external_relationships_unverified", "the package holds too many external links to check that the patch adds none: it is not patched here"));
     }
@@ -5696,7 +5702,7 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
     if !new_links.is_empty() {
         return Err(ToolError::new("external_relationship_added", "the patched package would fetch from outside when opened").with("external_relationships", new_links));
     }
-    let changes = pill_office::diff_packages(before, &result.bytes).map_err(|err| ToolError::new("preservation_failed", err.to_string()))?;
+    let changes = pill_office::diff_packages(before, &result.bytes).map_err(|err| package_error("preservation_failed", &err))?;
     Ok(Gated { warning: package_warning(&audit), after: result.bytes, recalc_on_load: result.recalc_on_load, preservation: result.preservation, changes })
 }
 
@@ -5731,7 +5737,7 @@ fn patch_error(err: PatchError) -> ToolError {
         PatchError::KindMismatch { patch_index, expected, found } => ToolError::new("invalid_arguments", format!("patch {patch_index} is for a {} but the deliverable is a {}", kind_word(expected), kind_word(found))).with("patch_index", patch_index),
         PatchError::ProtectedPackage(why) => ToolError::new("protected_package", format!("the package is {}: rewriting it would break it", clipped_plain(&why))),
         PatchError::PreservationFailed(issues) => preservation_failed(&issues),
-        PatchError::Office(err) => ToolError::new("unreadable_package", clipped_plain(&err.to_string())),
+        PatchError::Office(err) => package_error("unreadable_package", &err),
         other => ToolError::new("patch_failed", clipped_plain(&other.to_string())),
     }
 }
@@ -6553,6 +6559,37 @@ mod tests {
             assert!(issue.starts_with("a\\nb\\u{1b}x") && issue.ends_with('…'), "{issue}");
             assert_eq!(issue.chars().count(), 257, "256 characters and the `…`");
         }
+    }
+
+    /// An entry's name may be 64 KiB long, and a package refused for it says
+    /// its name: cut, wherever the package is read.
+    #[test]
+    fn a_package_refused_for_a_long_entry_name_says_a_short_reason() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(format!("../a\nb{}", "x".repeat(60_000)), zip::write::SimpleFileOptions::default()).unwrap();
+        let named = zip.finish().unwrap().into_inner();
+        let book = pill_office::blank_xlsx();
+        let long = format!("A1:{}", "B".repeat(60_000));
+
+        for (what, refused, code, begins) in [
+            ("inspected", inspect_package(None, None, false, &named, None, None).err(), "unreadable_package", r#"unsafe entry path "../a\nbx"#),
+            ("compared", compare(&named, &book, 10).err(), "unreadable_package", r#"unsafe entry path "../a\nbx"#),
+            ("patched", gate(&named, &[]).err(), "unreadable_package", r#"unsafe entry path "../a\nbx"#),
+            ("its range read", inspect_package(None, None, false, &book, None, Some(&long)).err(), "invalid_arguments", "`range`: invalid cell reference or range \"A1:BB"),
+        ] {
+            let refused = refused.unwrap_or_else(|| panic!("{what}: refused"));
+            assert_eq!(refused.code, code, "{what}");
+            let said = refused.to_json()["message"].as_str().unwrap().to_owned();
+            assert!(said.starts_with(begins) && said.ends_with('…'), "{what}: {}", said.chars().take(400).collect::<String>());
+            assert!(said.chars().count() <= "`range`: ".len() + 257, "{what}: {} characters", said.chars().count());
+        }
+
+        // A short reason is said whole, and every code is cut alike.
+        let missing = |name: &str| pill_office::OfficeError::MissingPart(name.to_owned());
+        assert_eq!(package_error("unreadable_package", &missing("word/a.xml")).to_json()["message"], "required part word/a.xml is missing");
+        let refused = package_error("preservation_failed", &missing(&"x".repeat(60_000)));
+        assert_eq!(refused.code, "preservation_failed");
+        assert_eq!(refused.to_json()["message"].as_str().unwrap().chars().count(), 257, "256 characters and the `…`");
     }
 
     #[test]

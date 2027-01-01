@@ -1558,6 +1558,11 @@ fn mismatches(
         (
             &word,
             &paragraph,
+            json!({ "op": "docx_remove_hyperlink", "block_index": 0, "start": 0, "end": 10_000, "expect_text": wrong }),
+        ),
+        (
+            &word,
+            &paragraph,
             json!({ "op": "docx_delete_paragraph", "block_index": 0, "expect_text": wrong }),
         ),
         (
@@ -1674,4 +1679,54 @@ fn a_mismatch_past_a_long_shared_start_quotes_where_the_texts_differ() {
         why.ends_with(&format!("reads \"{there}\", expected \"{expected}\"")),
         "{why}"
     );
+}
+
+/// A picture's part and the one expected, compared with no leading `/` and in
+/// lower case, are quoted so too: from just before the place they differ,
+/// however the caller wrote the name.
+#[test]
+fn a_picture_mismatch_past_a_long_shared_name_quotes_where_the_parts_differ() {
+    let shared = "p".repeat(100);
+    let parts = edit(docx_parts(false), "word/_rels/document.xml.rels", |s| {
+        s.replace("media/image1.png", &format!("media/{shared}north.png"))
+    });
+    let mut parts = edit(parts, "word/document.xml", |s| {
+        s.replace(
+            "<w:body>",
+            r#"<w:body><w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:extent cx="200" cy="100"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId4"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        )
+    });
+    for (name, _) in &mut parts {
+        if name == "word/media/image1.png" {
+            *name = format!("word/media/{shared}north.png");
+        }
+    }
+    let before = zip_of(&parts);
+    let quote = |end: &str| format!("\"…{}{end}.png\"", "p".repeat(24));
+    let expected = format!("word/media/{shared}south.png");
+    for want in [
+        expected.clone(),
+        format!("/{expected}"),
+        format!("/{}", expected.to_ascii_uppercase()),
+    ] {
+        for op in [
+            json!({ "op": "docx_update_image", "block_index": 0, "alt_text": "x", "expect_part": want }),
+            json!({ "op": "docx_delete_image", "block_index": 0, "expect_part": want }),
+        ] {
+            let batch: Vec<OfficePatch> = serde_json::from_value(json!([op])).unwrap();
+            let err = apply_patches(&before, &batch).unwrap_err();
+            let PatchError::PreconditionFailed { reason, .. } = err else {
+                panic!("{want}: {err:?}");
+            };
+            assert_eq!(
+                reason,
+                format!(
+                    "picture 0 of block 0 shows {}, expected {}",
+                    quote("north"),
+                    quote("south")
+                ),
+                "{want}"
+            );
+        }
+    }
 }

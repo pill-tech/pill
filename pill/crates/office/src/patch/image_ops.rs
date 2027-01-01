@@ -593,8 +593,9 @@ impl Patcher {
             ));
         };
         if let Some(want) = expect_part {
-            if part_key(want) != part {
-                let [part, want] = quoted_pair(part, want);
+            let want = part_key(want);
+            if want != part {
+                let [part, want] = quoted_pair(part, &want);
                 return Err(precondition(
                     i,
                     format!("picture {n} of block {k} shows {part}, expected {want}"),
