@@ -134,6 +134,9 @@ pub struct Env {
     pub boot_wait: Duration,
     /// How long `exec` waits for a sandbox still being made.
     pub exec_wait: Duration,
+    /// How long a part of an archive may take to be put, all the tries of it
+    /// that fail together ([`upload::PART_WAIT_MS`]).
+    pub part_wait: Duration,
     /// All `exec` may take, when pill gives the call its time
     /// (`PILL_SANDBOX_TIMEOUT_S`, less what it keeps to answer in): its
     /// command's own time and its HTTP request's end before it, so boat.dev
@@ -176,6 +179,7 @@ impl Env {
             create_wait: wait("PILL_SANDBOX_BOAT_CREATE_WAIT_MS", CREATE_WAIT_MS, CREATE_WAIT_MS),
             boot_wait: millis("PILL_SANDBOX_BOAT_BOOT_WAIT_MS", BOOT_WAIT_MS),
             exec_wait: within_time(millis("PILL_SANDBOX_BOAT_EXEC_WAIT_MS", 30_000), call),
+            part_wait: millis("PILL_SANDBOX_BOAT_PART_WAIT_MS", upload::PART_WAIT_MS),
             exec_budget: answer_within(call),
             overall: within_time(millis("PILL_SANDBOX_BOAT_DEADLINE_MS", OVERALL_MS), call),
             resume_wait: wait("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", RESUME_WAIT_MS, OVERALL_MS),

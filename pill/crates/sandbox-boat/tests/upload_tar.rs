@@ -29,6 +29,8 @@ struct World {
     /// How long a file put to it takes to be written once all of it is here,
     /// its sender gone or not. Any of `puts` then waits for a second file.
     lands: Option<Duration>,
+    /// How long the last of `puts` takes to be said.
+    last: Duration,
     /// How many files it was put, and how many of them it wrote.
     came: usize,
     landed: usize,
@@ -62,17 +64,19 @@ fn answer(home: &str, world: &Mutex<World>, req: &Seen) -> Reply {
         // What a `boat-only` sandbox takes none of.
         ("POST", "/sandboxes/sbx_1/files/upload-url") => Reply::error(403, "inbound_closed", "inbound is boat-only"),
         ("PUT", "/sandboxes/sbx_1/files") => {
-            let (said, keeps, lands) = {
+            let (said, keeps, lands, last) = {
                 let mut world = world.lock().unwrap();
                 world.came += 1;
                 let said = (!world.puts.is_empty()).then(|| world.puts.remove(0));
-                (said, world.keeps, world.lands)
+                let last = if world.puts.is_empty() { world.last } else { Duration::ZERO };
+                (said, world.keeps, world.lands, last)
             };
             if let Some(said) = said {
                 let since = Instant::now();
                 while lands.is_some() && world.lock().unwrap().came < 2 && since.elapsed() < Duration::from_secs(20) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                std::thread::sleep(last);
                 return said;
             }
             std::thread::sleep(lands.unwrap_or_default());
@@ -139,6 +143,12 @@ impl Lab {
     fn asked(&self) -> Vec<String> {
         let seen = self.mock.seen();
         seen.iter().map(|r| format!("{} {}", r.method, r.path().rsplit('/').next().unwrap_or(""))).collect()
+    }
+
+    /// What each part was put as: `<part>.<try>`.
+    fn tries(&self) -> Vec<String> {
+        let seen = self.mock.seen();
+        seen.iter().filter(|r| r.method == "PUT").map(|r| r.body["path"].as_str().unwrap().rsplitn(3, '.').take(2).collect::<Vec<_>>()).map(|end| format!("{}.{}", end[1], end[0])).collect()
     }
 
     /// No archive is left in the sandbox.
@@ -279,6 +289,96 @@ fn a_part_that_is_refused_lets_go_of_the_others() {
         assert_eq!(out.stderr.matches("takes no archive whole").count(), usize::from(says == "unsupported"), "{}", out.stderr);
         assert!(lab.untouched() && lab.clean());
     }
+}
+
+/// A part that waits to be sent again is not, once another is refused or the
+/// archive is found unsafe, and that is said without waiting for its turn.
+#[test]
+fn a_part_that_waits_is_not_sent_again_once_it_is_over() {
+    let not_ready = || Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)");
+    let busy = || Reply::error(503, "service_unavailable", "later");
+    let refused = || Reply::error(403, "api_key_action_forbidden", "needs file.write");
+    type More = fn(&mut Vec<u8>);
+    let climbs: More = |tar| entry(tar, "../out", b'0', "", 0o644, b"x");
+    let cases: [(Vec<Reply>, More, &str); 3] =
+        [(vec![not_ready(), refused()], |_| {}, "unsupported"), (vec![busy(), refused()], |_| {}, "unsupported"), (vec![not_ready(), not_ready(), not_ready()], climbs, "unsafe_archive")];
+    for (puts, more, says) in cases {
+        let lab = Lab::new();
+        // The refusal comes as the other part waits already.
+        let lands = (says == "unsupported").then(|| Duration::from_millis(1));
+        *lab.world.lock().unwrap() = World { puts, lands, last: Duration::from_millis(300), ..World::default() };
+        let file = lab.file("archive", &archive(PARTS, more));
+        let since = Instant::now();
+        let out = lab.plugin.run_with(&["upload-tar", "--dest", "/home/user/work", "--file", &file, "--", "sbx_1"], None, &[("PILL_SANDBOX_BOAT_POLL_MS", "15000"), ("PILL_SANDBOX_BOAT_EXEC_WAIT_MS", "60000")]);
+        assert_eq!(out.error_code(), Some(says), "{}", out.stdout);
+        assert!(since.elapsed() < Duration::from_secs(15), "{says}: {:?}", since.elapsed());
+        assert!(lab.tries().iter().all(|name| name.ends_with(".0")), "{says}: {:?}", lab.tries());
+        assert!(lab.untouched() && lab.clean());
+    }
+}
+
+/// A part that took all its time is not sent again, be it in one try or in
+/// more: what is left of the call's is for the pieces.
+#[test]
+fn a_part_that_takes_too_long_is_not_sent_again() {
+    let hangs = |ms| Reply::fault(Fault::Stall(Duration::from_millis(ms)));
+    for (puts, tries) in [(vec![hangs(40_000)], 1), (vec![hangs(1_000), hangs(40_000)], 2)] {
+        let lab = Lab::new();
+        lab.world.lock().unwrap().puts = puts;
+        let file = lab.file("archive", &archive(LARGE, |_| {}));
+        let since = Instant::now();
+        let out = lab.plugin.run_with(&["upload-tar", "--dest", "/home/user/work", "--file", &file, "--", "sbx_1"], None, &[("PILL_SANDBOX_BOAT_PART_WAIT_MS", "2000")]);
+        assert_eq!((out.code, out.error_code()), (3, Some("unsupported")), "{}", out.stdout);
+        assert!(out.stderr.contains("no answer within"), "{}", out.stderr);
+        assert_eq!(lab.tries().len(), tries, "{:?}", lab.tries());
+        assert!(since.elapsed() < Duration::from_secs(20), "{:?}", since.elapsed());
+        assert!(lab.untouched() && lab.clean());
+    }
+}
+
+/// The wait before a part is sent again never goes past the call's time.
+#[test]
+fn a_part_is_not_waited_for_past_the_call_s_time() {
+    // Of its 4 and 6 s, 3 are kept to answer in.
+    for (time_s, tries) in [(4, 1), (6, 2)] {
+        let lab = Lab::new();
+        lab.mock.always(Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)"));
+        let file = lab.file("archive", &archive(LARGE, |_| {}));
+        let since = Instant::now();
+        let time = time_s.to_string();
+        let env = [("PILL_SANDBOX_TIMEOUT_S", time.as_str()), ("PILL_SANDBOX_BOAT_POLL_MS", "2000"), ("PILL_SANDBOX_BOAT_EXEC_WAIT_MS", "30000")];
+        let out = lab.plugin.run_with(&["upload-tar", "--dest", "/home/user/work", "--file", &file, "--", "sbx_1"], None, &env);
+        assert_eq!(out.error_code(), Some("timeout"), "{}", out.stdout);
+        assert!(out.stdout.contains("no time was left to send a part"), "{}", out.stdout);
+        assert_eq!(lab.tries().len(), tries, "{:?}", lab.tries());
+        assert!(since.elapsed() < Duration::from_millis(time_s * 1000 - 2100), "{:?}", since.elapsed());
+    }
+}
+
+/// An archive that is another once it was looked through is not unpacked.
+#[test]
+fn an_archive_that_changes_on_its_way_is_not_unpacked() {
+    let lab = Lab::new();
+    lab.world.lock().unwrap().lands = Some(Duration::from_secs(4));
+    // A fifth part, read once one of the first four is there.
+    let sent = archive(18 * 1024 * 1024, |_| {});
+    let file = lab.file("archive", &sent);
+    std::thread::scope(|scope| {
+        let runs = scope.spawn(|| lab.plugin.run(&["upload-tar", "--dest", "/home/user/work", "--file", &file, "--", "sbx_1"]));
+        let since = Instant::now();
+        while lab.world.lock().unwrap().came < 4 {
+            assert!(since.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Looked through to its end by now.
+        std::thread::sleep(Duration::from_secs(2));
+        let to = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        std::os::unix::fs::FileExt::write_all_at(&to, b"another", 17 * 1024 * 1024).unwrap();
+        let out = runs.join().unwrap();
+        assert_eq!(out.error_code(), Some("internal"), "{} {}", out.stdout, out.stderr);
+        assert!(out.stdout.contains("the archive changed"), "{}", out.stdout);
+    });
+    assert!(lab.untouched() && lab.clean());
 }
 
 /// boat.dev writes a part it has in full, though nobody waits for its answer

@@ -18,7 +18,7 @@ use crate::{command, exec_line, refused_for_good, truncated, Env, Ran};
 use base64::Engine;
 use pill_sandbox_sdk::protocol::{upload_dest, UploadTarAnswer, UploadTarCompression};
 use pill_sandbox_sdk::untar::{survey, Surveyed, UntarError};
-use pill_sandbox_sdk::util::{hex, idempotency_key, sha256_hex};
+use pill_sandbox_sdk::util::{hex, idempotency_key};
 use pill_sandbox_sdk::{codes, Deadline, Fail, Ticket};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -43,8 +43,11 @@ const PART: u64 = 4 * 1024 * 1024;
 const LANES: u64 = 4;
 /// How often a part is sent at most, when boat.dev does not answer or is busy.
 const PART_TRIES: u32 = 3;
-/// The most one part may take on its way.
-const PART_WITHIN: Duration = Duration::from_secs(60);
+/// The most a part may take on its way, all the tries of it that fail together
+/// ([`Env::part_wait`]): one that ran out of it is not sent again, as the
+/// pieces it is then sent in have only what is left of the same time. More than
+/// the minute boat.dev itself waits for a sandbox that is starting.
+pub const PART_WAIT_MS: u64 = 75_000;
 /// How often it is looked whether the parts are still wanted.
 const LOOK_UP: Duration = Duration::from_millis(50);
 /// How long the parts on their way may still take to land once they are not
@@ -146,6 +149,10 @@ fn unread(err: io::Error) -> Fail {
     Fail::new(1, codes::INTERNAL, format!("the archive could not be read: {err}"))
 }
 
+fn changed() -> Fail {
+    Fail::new(1, codes::INTERNAL, "the archive changed as it was read")
+}
+
 impl Archive {
     fn of(file: Option<&Path>) -> Result<Archive, Fail> {
         if let Some(path) = file {
@@ -179,6 +186,17 @@ impl Drop for Archive {
     }
 }
 
+/// What is read, and the SHA-256 of it.
+struct Hashed<R>(R, Sha256);
+
+impl<R: Read> Read for Hashed<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
 /// What is read for as long as `.1` says to go on.
 struct Until<'a, R>(R, &'a dyn Fn() -> bool);
 
@@ -191,23 +209,28 @@ impl<R: Read> Read for Until<'_, R> {
     }
 }
 
-/// Looks the archive through, for as long as `go_on` says. Whatever is wrong
-/// with it is `unsafe_archive`: sent in pieces, the sandbox's own `tar` makes
-/// of it what it can.
-fn look_through(archive: impl Read, gzip: bool, go_on: &dyn Fn() -> bool) -> Result<Surveyed, Fail> {
-    let from = io::BufReader::with_capacity(256 * 1024, Until(archive, go_on));
+/// Looks the archive through, for as long as `go_on` says: what it holds, and
+/// the SHA-256 of what was looked at. Whatever is wrong with it is
+/// `unsafe_archive`: sent in pieces, the sandbox's own `tar` makes of it what
+/// it can.
+fn look_through(archive: impl Read, gzip: bool, go_on: &dyn Fn() -> bool) -> Result<(Surveyed, String), Fail> {
+    let mut all = Hashed(Until(archive, go_on), Sha256::new());
+    let from = io::BufReader::with_capacity(256 * 1024, &mut all);
     let seen = match gzip {
         // Every member, as `gzip` reads it. It is asked whether to go on for
         // what comes out too: little of an archive may make a lot.
         true => survey(io::BufReader::with_capacity(64 * 1024, Until(flate2::bufread::MultiGzDecoder::new(from), go_on)), MAX_BYTES, MAX_ENTRIES),
         false => survey(from, MAX_BYTES, MAX_ENTRIES),
     };
-    seen.map_err(|err: UntarError| Fail::new(1, codes::UNSAFE_ARCHIVE, err.to_string()))
+    let seen = seen.map_err(|err: UntarError| Fail::new(1, codes::UNSAFE_ARCHIVE, err.to_string()))?;
+    // To its very end, should any of it be left.
+    io::copy(&mut all, &mut io::sink()).map_err(unread)?;
+    Ok((seen, hex(&all.1.finalize())))
 }
 
 /// What looking the archive through came to. One let go of, as its request
 /// was cancelled or its time ran out, says that, and nothing of the archive.
-fn looked(api: &Api, deadline: &Deadline, seen: Result<Surveyed, Fail>) -> Result<Surveyed, Fail> {
+fn looked<T>(api: &Api, deadline: &Deadline, seen: Result<T, Fail>) -> Result<T, Fail> {
     if seen.is_err() {
         api.go_on()?;
         deadline.request()?;
@@ -238,10 +261,10 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
         let mut data = Vec::new();
         archive.open()?.take(INLINE_MOST + 1).read_to_end(&mut data).map_err(unread)?;
         if data.len() as u64 != archive.bytes {
-            return Err(Fail::new(1, codes::INTERNAL, "the archive changed as it was read"));
+            return Err(changed());
         }
-        let seen = looked(api, deadline, look_through(&data[..], asked.gzip, &goes_on))?;
-        (seen, sha256_hex(&data), Vec::new(), Some(base64::engine::general_purpose::STANDARD.encode(&data)))
+        let (seen, hash) = looked(api, deadline, look_through(&data[..], asked.gzip, &goes_on))?;
+        (seen, hash, Vec::new(), Some(base64::engine::general_purpose::STANDARD.encode(&data)))
     } else {
         let refused = AtomicBool::new(false);
         let look = archive.open()?;
@@ -259,13 +282,17 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
             (looks.join().unwrap_or_else(|_| Err(Fail::new(1, codes::INTERNAL, "the archive could not be looked through"))), sent)
         });
         // What is wrong with the archive, before what became of sending it.
-        match refused.load(Ordering::SeqCst) {
-            true => (looked(api, deadline, seen)?, String::new(), Vec::new(), None),
-            false => {
-                let (hash, parts) = sent?;
-                (looked(api, deadline, seen)?, hash, parts, None)
-            }
+        if refused.load(Ordering::SeqCst) {
+            looked(api, deadline, seen)?;
+            return Err(Fail::new(1, codes::INTERNAL, "the archive was refused, and not said why"));
         }
+        let (hash, parts) = sent?;
+        let (seen, same) = looked(api, deadline, seen)?;
+        // Read twice: only what was looked at is unpacked.
+        if same != hash {
+            return Err(changed());
+        }
+        (seen, hash, parts, None)
     };
     if asked.sha256.as_ref().is_some_and(|said| *said != hash) {
         return Err(Fail::invalid_input("the archive is not the one `--sha256` is of"));
@@ -310,12 +337,14 @@ impl From<Fail> for Stopped {
 
 /// Puts the archive beside `staged`, a few parts at once, for as long as
 /// `go_on` says: the SHA-256 of what was sent, and the parts' names. Once one
-/// fails or `go_on` says no, no other is begun, and those on their way have
-/// [`LAND_WITHIN`] to land; a cancelled request waits for none.
+/// fails or `go_on` says no, no other is begun or sent again, and those on their
+/// way have [`LAND_WITHIN`] to land; a request that is cancelled, or out of its
+/// time, waits for none.
 fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Deadline, staged: &str, go_on: &dyn Fn() -> bool) -> Result<(String, Vec<String>), Fail> {
     let reading = Mutex::new(Reading { file: archive.open()?, left: archive.bytes, hash: Sha256::new(), names: Vec::new() });
-    // The parts' own ticket, which lets go of those on their way.
-    let (halt, over) = (Ticket::default(), AtomicBool::new(false));
+    // The parts' own tickets: `halt` lets go of those on their way, `over` of
+    // those not sent yet, or waiting to be sent again.
+    let (halt, over) = (Ticket::default(), Ticket::default());
     let (tell, told) = channel();
     let (mut stopped, mut since) = (None, None);
     std::thread::scope(|scope| {
@@ -335,11 +364,12 @@ fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Dea
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if stopped.is_some() || !go_on() {
-                over.store(true, Ordering::SeqCst);
+            let cancelled = api.ticket().is_cancelled();
+            if cancelled || stopped.is_some() || !go_on() {
+                over.cancel();
                 since.get_or_insert_with(Instant::now);
             }
-            if api.ticket().is_cancelled() || since.is_some_and(|since| since.elapsed() >= LAND_WITHIN) {
+            if cancelled || deadline.left().is_zero() || since.is_some_and(|since| since.elapsed() >= LAND_WITHIN) {
                 halt.cancel();
             }
         }
@@ -356,7 +386,7 @@ fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Dea
         }
         Some(Stopped::Failed(why)) => Err(why),
         Some(Stopped::Refused(err)) => {
-            if err.is_transient() {
+            if err.is_transient() || err.is_cancelled() {
                 // Its time ran out: no word on whether parts are taken.
                 deadline.request()?;
             }
@@ -367,13 +397,13 @@ fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Dea
 
 /// Puts one part after the other, until the archive is read to its end or it
 /// is `over`.
-fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline: &Deadline, staged: &str, over: &AtomicBool) -> Result<(), Stopped> {
+fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline: &Deadline, staged: &str, over: &Ticket) -> Result<(), Stopped> {
     let lock = || reading.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         // Read in turn, so that the hash is of the bytes that are sent.
         let (n, data) = {
             let mut now = lock();
-            if now.left == 0 {
+            if now.left == 0 || over.is_cancelled() {
                 return Ok(());
             }
             let mut data = vec![0; now.left.min(PART) as usize];
@@ -383,30 +413,34 @@ fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline:
             now.names.push(String::new());
             (now.names.len() - 1, data)
         };
-        if over.load(Ordering::SeqCst) {
-            return Ok(());
+        match put_part(api, env, id, deadline, staged, n, data, over)? {
+            Some(name) => lock().names[n] = name,
+            None => return Ok(()),
         }
-        let name = put_part(api, env, id, deadline, staged, n, data, over)?;
-        lock().names[n] = name;
     }
 }
 
-/// Puts the `n`th part: the name it is there by. Each try has a name of its
-/// own, so that one that lands late never changes what is being read. Once it
-/// is `over`, it is not sent again.
+/// Puts the `n`th part: the name it is there by, or none as it is `over`, when
+/// it is not sent, or not again. Each try has a name of its own, so that one
+/// that lands late never changes what is being read.
 #[allow(clippy::too_many_arguments)]
-fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n: usize, data: Vec<u8>, over: &AtomicBool) -> Result<String, Stopped> {
+fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n: usize, data: Vec<u8>, over: &Ticket) -> Result<Option<String>, Stopped> {
     let began = Instant::now();
     let path = format!("/sandboxes/{}/files", segment(id));
     let mut body = json!({ "path": "", "content": base64::engine::general_purpose::STANDARD.encode(&data), "encoding": "base64" });
     drop(data);
-    let (mut asks, mut fails) = (0, 0);
+    // How often it was sent, and failed, and what is left of its time to fail in.
+    let (mut asks, mut fails, mut left) = (0, 0, env.part_wait);
     loop {
+        if over.is_cancelled() {
+            return Ok(None);
+        }
         let name = format!("{n}.{asks}");
         body["path"] = format!("{staged}.{name}").into();
         deadline.request()?;
-        let err = match api.call(Method::PUT, &path, Some(&body), &[], deadline.left().min(PART_WITHIN)) {
-            Ok(_) => return Ok(name),
+        let asked = Instant::now();
+        let err = match api.call(Method::PUT, &path, Some(&body), &[], deadline.left().min(left)) {
+            Ok(_) => return Ok(Some(name)),
             Err(err) => err,
         };
         let again = match err.status() {
@@ -414,14 +448,19 @@ fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n
             Some(409 | 423 | 425) => !refused_for_good(&err) && err.code() != codes::INBOUND_CLOSED && began.elapsed() < env.exec_wait,
             _ => {
                 fails += 1;
-                (err.is_transient() || err.status() == Some(429)) && fails < PART_TRIES
+                left = left.saturating_sub(asked.elapsed());
+                (err.is_transient() || err.status() == Some(429)) && fails < PART_TRIES && !left.is_zero()
             }
         };
-        if !again || over.load(Ordering::SeqCst) {
+        if !again {
             return Err(Stopped::Refused(err));
         }
+        let wait = if err.is_transient() { env.poll.min(Duration::from_secs(1)) } else { env.poll };
+        if deadline.left() < wait + Duration::from_millis(200) {
+            return Err(Fail::timeout(format!("no time was left to send a part of the archive again: {}", api.brief(&err.to_string(), 500))).into());
+        }
         asks += 1;
-        api.pause(if err.is_transient() { env.poll.min(Duration::from_secs(1)) } else { env.poll });
+        over.sleep(wait);
     }
 }
 
@@ -555,6 +594,15 @@ mod tests {
             assert_eq!((seen.is_err(), asked.get()), (true, 5), "it stops there, gzip: {gzip}");
             assert_eq!(looked(&api, &soon, seen).unwrap_err().code, "cancelled");
         }
+        // What was looked at is all of it, its padding too.
+        let mut padded = vec![0; 300_000];
+        let fields: [(usize, &[u8]); 6] = [(0, b"a"), (100, b"0000644"), (124, b"00000000000"), (148, b"        "), (156, b"0"), (257, b"ustar\x0000")];
+        for (at, field) in fields {
+            padded[at..at + field.len()].copy_from_slice(field);
+        }
+        let sum: u32 = padded[..512].iter().map(|b| u32::from(*b)).sum();
+        padded[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        assert_eq!(look_through(&padded[..], false, &|| true).unwrap().1, pill_sandbox_sdk::util::sha256_hex(&padded));
         let wrong = || look_through(&b"no archive"[..], false, &|| true);
         assert_eq!(looked(&client, &over, wrong()).unwrap_err().code, "timeout");
         assert_eq!(looked(&client, &soon, wrong()).unwrap_err().code, "unsafe_archive");
