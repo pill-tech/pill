@@ -1,17 +1,23 @@
-//! A private temp root for one managed adapter run.
+//! A private directory for one harness run: an adapter's temp root on Windows,
+//! and the files Claude and Pi runs are given on every platform.
 //!
-//! Archive-installed adapters ship as PyInstaller one-file bundles. The bundle
-//! bootloader unpacks its payload (the Antigravity adapter unpacks ~1 GB) into
-//! a fresh `_MEI<random>` directory under the child's temp root on every
-//! launch, and removes that directory only when the bootloader process exits
-//! normally. Adapters are reaped through `TerminateJobObject`, which skips that
-//! path entirely, so the unpack directory outlives the run and accumulates on
-//! disk — one gigabyte per Antigravity session.
+//! On Windows the Antigravity adapter ships as a PyInstaller one-file bundle.
+//! Its bootloader unpacks the payload (~1 GB) into a fresh `_MEI<random>`
+//! directory under the child's temp root on every launch, and removes that
+//! directory only when the bootloader process exits normally. Adapters are
+//! reaped through `TerminateJobObject`, which skips that path entirely, so the
+//! unpack directory outlives the run and accumulates on disk — one gigabyte
+//! per Antigravity session.
 //!
 //! Pointing the child's temp variables at a directory this process owns moves
 //! the payload somewhere it can delete itself once the job is gone. Removal is
 //! retried briefly: the guard drops after the job is terminated, but the killed
 //! processes may still be closing handles on the way out.
+//!
+//! On Unix no adapter is such a bundle, so none has its temp variables moved
+//! ([`MOVES_ADAPTER_TEMP`]). What an agent starts on purpose to outlive its turn
+//! (in `screen`, `tmux` or `nohup`) inherits them, and a temp root removed with
+//! the session would fail its next temp file.
 //!
 //! A process that is killed drops nothing, and a Claude run's directory holds
 //! its settings, with a key or a token in them. So the first one a process
@@ -21,8 +27,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Temp variables the child reads to pick its unpack location. `TMPDIR` is the
-/// Unix name PyInstaller honors; `TEMP`/`TMP` are the Windows pair.
+/// Whether an ACP adapter's temp variables are pointed at a [`ScratchDir`] of
+/// its run's own: on Windows alone, where the adapters unpack themselves there
+/// and are killed before they clean up.
+pub(crate) const MOVES_ADAPTER_TEMP: bool = cfg!(windows);
+
+/// Temp variables the child reads to pick its unpack location: `TEMP`/`TMP`
+/// are the Windows pair, and PyInstaller honors `TMPDIR` too.
 const TEMP_VARS: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
 
 /// How long to keep retrying a removal the child is still holding open.
@@ -36,7 +47,7 @@ static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
 #[cfg(unix)]
 const MOST_SWEPT: usize = 16;
 
-/// Owns one child's temp root and removes it on drop.
+/// Owns one run's directory and removes it on drop.
 #[derive(Debug)]
 pub(crate) struct ScratchDir {
     path: PathBuf,
@@ -53,7 +64,7 @@ pub(crate) struct ScratchDir {
 const SWEPT_PREFIX: &str = "zeron-claude-";
 
 impl ScratchDir {
-    /// Create a uniquely named temp root for a single child process. The label
+    /// Create a uniquely named directory for a single child process. The label
     /// only aids debugging; the pid and a process-local counter keep concurrent
     /// runs of the same adapter apart.
     pub(crate) fn new(label: &str) -> std::io::Result<Self> {
@@ -93,7 +104,8 @@ impl ScratchDir {
         &self.path
     }
 
-    /// Route the child's temp files into this directory.
+    /// Route the child's temp files into this directory, which goes with the
+    /// run: only where [`MOVES_ADAPTER_TEMP`].
     pub(crate) fn apply(&self, command: &mut crate::process::Command) {
         for key in TEMP_VARS {
             command.env(key, self.path());

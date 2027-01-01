@@ -74,7 +74,7 @@ use zeron_proto::{
 use crate::jsonrpc::{Incoming, RpcClient};
 pub(crate) use crate::process::owned as child;
 use crate::process::{Command, Stdio};
-use crate::scratch::ScratchDir;
+use crate::scratch::{MOVES_ADAPTER_TEMP, ScratchDir};
 use crate::{
     CancellationToken, Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child,
 };
@@ -5143,8 +5143,11 @@ impl AcpHarness {
         Some(crate::executable_in(run_env, self.spec.env_override)?.map(|program| (program, args)))
     }
 
+    /// The temp root of its own an archive's adapter runs with: on Windows
+    /// alone ([`MOVES_ADAPTER_TEMP`]). Elsewhere it keeps the one it inherits,
+    /// which what it starts may go on using after the session ends.
     fn adapter_scratch(&self) -> Result<Option<ScratchDir>, HarnessError> {
-        Ok(matches!(self.resolve_launch()?, Launch::Archive { .. })
+        Ok((MOVES_ADAPTER_TEMP && matches!(self.resolve_launch()?, Launch::Archive { .. }))
             .then(|| ScratchDir::new(self.spec.executable))
             .transpose()?)
     }
@@ -5264,7 +5267,7 @@ impl AcpHarness {
             }
         }
         let scratch = if on_cli {
-            Some(ScratchDir::new(self.spec.executable)?)
+            MOVES_ADAPTER_TEMP.then(|| ScratchDir::new(self.spec.executable)).transpose()?
         } else if self.named_program(run_env).is_some() {
             // Whether this machine has the agent itself says nothing of it.
             None
@@ -19163,6 +19166,106 @@ fn explicit_program_launches_do_not_get_archive_scratch_roots() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"),
     );
     assert!(harness.adapter_scratch().unwrap().is_none());
+}
+
+/// An Antigravity turn, on the installed server or on google's CLI, has the
+/// temp folder its host has (or the one its run names), and that folder is
+/// there after the session: what the turn left running on purpose (`screen`,
+/// `nohup`) makes its temp files in it. In a child process, since the install
+/// and the inherited variables are the process's own.
+#[cfg(all(test, unix))]
+#[test]
+fn antigravity_turns_keep_the_temp_folder_they_inherit() {
+    const CHILD: &str = "ZERON_TEST_AGY_TEMP_FOLDER";
+    let Some(pin) = antigravity_archive() else { return };
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let temp = root.path().join("temp");
+        std::fs::create_dir(&temp).unwrap();
+        // This test's own path, as libtest names it (no crate prefix): a
+        // filter naming another runs nothing and passes.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::antigravity_turns_keep_the_temp_folder_they_inherit");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.as_str(), "--nocapture"])
+            .env(CHILD, "1")
+            .env("ZERON_ADAPTERS_DIR", root.path().join("adapters"))
+            .env("HOME", root.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", &temp)
+            .env_remove("TEMP")
+            .env_remove("TMP")
+            .env_remove("ANTIGRAVITY_ACP_EXECUTABLE")
+            .env_remove(crate::executable::MANAGED_HARNESS_BIN_VAR)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(stdout.contains("1 passed"), "the child ran no test ({name}): {stdout}");
+        return;
+    }
+    let script = "#!/bin/sh\n{ echo \"run=$0\"; echo \"TMPDIR=${TMPDIR-unset}\"; echo \"TEMP=${TEMP-unset}\"; echo \"TMP=${TMP-unset}\"; } > \"$OUT.tmp\" && mv \"$OUT.tmp\" \"$OUT\"\n";
+    let install = crate::adapter_install::adapters_root().unwrap().join(pin.name).join(pin.version);
+    std::fs::create_dir_all(&install).unwrap();
+    let server = install.join(pin.entry);
+    crate::test_exec::exec_ready_source(&server, script);
+    std::fs::write(install.join(crate::adapter_install::OK_MARKER), pin.sha512).unwrap();
+    let harness = AcpHarness::antigravity();
+    assert!(matches!(harness.resolve_launch().unwrap(), Launch::Archive { .. }));
+    assert!(harness.adapter_scratch().unwrap().is_none(), "a sign-in's temp folder is not moved either");
+
+    let inherited = std::env::temp_dir();
+    let work = tempfile::tempdir().unwrap();
+    let cli = work.path().join("antigravity");
+    crate::test_exec::exec_ready_source(&cli, script);
+    let named = work.path().join("named");
+    std::fs::create_dir(&named).unwrap();
+    let on_cli = [(ANTIGRAVITY_CLI_EXECUTABLE_ENV, cli.to_str().unwrap()), (ANTIGRAVITY_GATEWAY_WIRE, "openai")];
+    let names_temp = [("TMPDIR", named.to_str().unwrap())];
+    let turns = [
+        ("server", &server, &inherited, vec![]),
+        ("cli", &cli, &inherited, on_cli.to_vec()),
+        ("server-named", &server, &named, names_temp.to_vec()),
+        ("cli-named", &cli, &named, [on_cli.as_slice(), names_temp.as_slice()].concat()),
+    ];
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for (turn, program, temp, env) in turns {
+        let out = work.path().join(turn);
+        let env: std::collections::BTreeMap<String, String> = env
+            .into_iter()
+            .chain([("OUT", out.to_str().unwrap())])
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        runtime.block_on(async {
+            let (scratch, child, _tail, _prompted) =
+                harness.spawn_agent(Some(work.path().to_str().unwrap()), false, &[], None, &env).await.unwrap();
+            assert!(scratch.is_none(), "{turn}: a temp root was made for the run");
+            let seen = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Ok(seen) = std::fs::read_to_string(&out) {
+                        return seen;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{turn}: the agent wrote nothing"));
+            let expected = format!("run={}\nTMPDIR={}\nTEMP=unset\nTMP=unset\n", program.display(), temp.display());
+            assert_eq!(seen, expected, "{turn}");
+            // The session's end, in its order.
+            drop(child);
+            drop(scratch);
+        });
+        // What the turn left running makes its next temp folder here.
+        tempfile::tempdir_in(temp).unwrap_or_else(|error| panic!("{turn}: {}: {error}", temp.display()));
+    }
+    let moved: Vec<_> = std::fs::read_dir(&inherited)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| name.to_string_lossy().starts_with("zeron-agy-acp-server-"))
+        .collect();
+    assert!(moved.is_empty(), "{moved:?}");
 }
 
 #[cfg(test)]
