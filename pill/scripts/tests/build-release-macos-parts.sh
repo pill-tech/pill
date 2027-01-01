@@ -101,7 +101,8 @@ body() { LC_ALL=C sed '/^@sig /d' "$p"; }
 case "$mode" in
   sign)
     keys=""
-    [ -z "$ents" ] || keys="$(grep -o '<key>[^<]*</key>' "$ents" | tr -d '\n')"
+    # What is in its <dict>, as it is, on one line.
+    [ -z "$ents" ] || keys="$(tr -d '\n\t' <"$ents" | sed -e 's:.*<dict>::' -e 's:</dict>.*::')"
     { body; echo "@sig id=${id:-$(basename "$f")} runtime=$runtime stamp=$stamp ents=$keys identity=$identity sum=$(body | cksum)"; } >"$p.signed"
     cat "$p.signed" >"$p"; rm -f "$p.signed"
     if [ -d "$f" ]; then
@@ -124,10 +125,12 @@ case "$mode" in
         echo "TeamIdentifier=$(sed -n 's/.*(\([A-Z0-9]*\))$/\1/p' <<<"$who")"
       fi
     } >&2 ;;
-  # A plist, as the real one's, and nothing at all for none.
+  # A plist, as the real one's, and nothing at all for none. FAKE_UNREAD names
+  # a program it cannot be read from.
   ents)
+    case "$f" in */"${FAKE_UNREAD:-/}") exit 1 ;; esac
     LC_ALL=C sed -n 's/^@sig .* ents=\(.*\) identity=.*/\1/p' "$p" \
-      | sed -e '/^$/d' -e 's:</key>:</key><true/>:g' -e 's:.*:<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>&</dict></plist>:' ;;
+      | sed -e '/^$/d' -e 's:.*:<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>&</dict></plist>:' ;;
 esac
 FAKE
 # The two halves, in the order given, without their signatures (lipo drops them).
@@ -317,8 +320,8 @@ for a in aarch64 x86_64 universal; do
   for f in "${vm[@]}"; do
     case "$a $f" in "x86_64 pill-vm-krun" | "x86_64 lib/"*) continue ;; esac
     case "$f" in
-      pill-vm-krun) want="id=dev.pill.vm-krun runtime=1 stamp=1 ents=<key>com.apple.security.hypervisor</key>" ;;
-      pill-vm-darwin) want="id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key>" ;;
+      pill-vm-krun) want="id=dev.pill.vm-krun runtime=1 stamp=1 ents=<key>com.apple.security.hypervisor</key><true/>" ;;
+      pill-vm-darwin) want="id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key><true/>" ;;
       pill-vm-net) want="id=dev.pill.vm-net runtime=1 stamp=1 ents=" ;;
       *) want="id=libkrun.1.dylib runtime=1 stamp=1 ents=" ;;
     esac
@@ -392,7 +395,7 @@ STAMPS
 exits "  ... PILL_VM_SIGN_IDENTITY names another" 0 vm_sign PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_TIMESTAMP=1 PILL_VM_SIGN_IDENTITY="$other"
 is "  ... taken" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-net")" "id=dev.pill.vm-net runtime=1 stamp=1 ents= identity=$other"
 exits "  ... never PILL_MACOS_SIGN_ENTITLEMENTS' plist" 0 vm_sign PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_TIMESTAMP=1 PILL_MACOS_SIGN_ENTITLEMENTS=none
-is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-darwin")" "id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key> identity=$devid"
+is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-darwin")" "id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key><true/> identity=$devid"
 
 # What the check would refuse at the end stops the build at the start.
 early() { # <name> <text> [VAR=value...]
@@ -439,6 +442,28 @@ checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.
 checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" codesign --timestamp --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
+# Held, but not as true; and named where it is no key.
+dict_of() { printf '<plist version="1.0"><dict>%s</dict></plist>\n' "$2" >"$1"; }
+resign() { codesign --options runtime --timestamp --entitlements "$tmp/dict.plist" --sign "$devid" "$1"; }
+hypervisor=com.apple.security.hypervisor virtualization=com.apple.security.virtualization
+for v in '<false/>' '<integer>1</integer>' '<string>true</string>'; do
+  dict_of "$tmp/dict.plist" "<key>$hypervisor</key>$v"
+  checked "its entitlement $v" aarch64 "pill-vm-krun holds the entitlement $hypervisor, but not as true" resign pill-vm-krun
+  checked "  ... in PillNode.app" aarch64 "PillNode.app/Contents/MacOS/pill-vm-krun holds the entitlement $hypervisor, but not as true" resign PillNode.app/Contents/MacOS/pill-vm-krun
+  dict_of "$tmp/dict.plist" "<key>$virtualization</key>$v"
+  checked "  ... in a universal one, each arch" universal "pill-vm-darwin (x86_64) holds the entitlement $virtualization, but not as true" resign pill-vm-darwin
+  dict_of "$tmp/dict.plist" "<key>com.apple.security.cs.disable-library-validation</key>$v"
+  checked "the dictation worker's $v" aarch64 "pill-dictation-worker holds the entitlement com.apple.security.cs.disable-library-validation, but not as true" resign pill-dictation-worker
+  checked "  ... which the hub may not hold either" aarch64 "pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" resign pill-hub
+done
+dict_of "$tmp/dict.plist" "<!-- <key>$hypervisor</key><true/> -->"
+checked "its entitlement in a comment alone" aarch64 "pill-vm-krun is missing the entitlement $hypervisor" resign pill-vm-krun
+dict_of "$tmp/dict.plist" "<key>$hypervisor</key><true/><key>"
+checked "entitlements that are no plist" aarch64 "pill-vm-krun has entitlements that are no plist of keys" resign pill-vm-krun
+checked "  ... of a program with none of its own" aarch64 "pill-hub has entitlements that are no plist of keys" resign pill-hub
+export FAKE_UNREAD=PillNode.app/Contents/MacOS/pill-vm-krun
+checked "entitlements codesign cannot read" aarch64 "PillNode.app/Contents/MacOS/pill-vm-krun's entitlements cannot be read" true
+unset FAKE_UNREAD
 checked "the dictation worker without its entitlement" universal "pill-dictation-worker (arm64) is missing the entitlement com.apple.security.cs.disable-library-validation" codesign --options runtime --timestamp --sign "$devid" pill-dictation-worker
 # With no entitlement but that one, whatever else is in the plist it is signed with.
 plist_of() { local f="$1"; shift; { printf '<plist version="1.0"><dict>'; printf '<key>%s</key><true/>' "$@"; printf '</dict></plist>\n'; } >"$f"; }

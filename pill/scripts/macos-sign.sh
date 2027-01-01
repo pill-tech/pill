@@ -67,8 +67,8 @@
 # hardened runtime denies them to a program without it, before macOS ever
 # asks), read back from the signature the same way. libkrun and the Isolated
 # VM's programs are signed again as the team's with an identity (each VM program with its
-# own entitlements); ad hoc they keep what their builds gave them, and only
-# one that came unsigned is signed. Ends with codesign --verify --strict
+# own entitlements, read back the same way); ad hoc they keep what their builds
+# gave them, and only one that came unsigned is signed. Ends with codesign --verify --strict
 # --deep.
 #
 #   pill/scripts/macos-sign.sh --vm-helpers <folder>
@@ -164,8 +164,16 @@ if [ "$1" = --node-app ]; then
   ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-none}"
   if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
   # With an identity, Cua Driver and the app each have entitlements to read
-  # back, unless told to have none.
-  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ "${PILL_MACOS_SIGN_ENTITLEMENTS:-}" != none ]; then can_read_back || exit 1; fi
+  # back, unless told to have none; the Isolated VM's programs have theirs
+  # whenever they are signed.
+  reads_back=0
+  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ "${PILL_MACOS_SIGN_ENTITLEMENTS:-}" != none ]; then reads_back=1; fi
+  for helper in pill-vm-krun pill-vm-darwin; do
+    f="$app/Contents/MacOS/$helper"
+    [ -f "$f" ] || continue
+    if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] || ! codesign --verify --strict "$f" 2>/dev/null; then reads_back=1; fi
+  done
+  [ "$reads_back" = 0 ] || can_read_back || exit 1
   bash "$0" --cua-in "$app"
   [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
@@ -193,11 +201,15 @@ if [ "$1" = --node-app ]; then
     f="$app/Contents/MacOS/$helper"
     [ -f "$f" ] || continue
     hflags=("${common[@]}" --identifier "${PILL_MACOS_SIGN_PREFIX:-dev.pill}.${helper#pill-}")
+    hents=""
     case "$helper" in
-      pill-vm-krun) hflags+=(--entitlements "$crates/node/vm/krun/pill-vm-krun.entitlements") ;;
-      pill-vm-darwin) hflags+=(--entitlements "$crates/node/vm/darwin/pill-vm-darwin.entitlements") ;;
+      pill-vm-krun) hents="$crates/node/vm/krun/pill-vm-krun.entitlements" ;;
+      pill-vm-darwin) hents="$crates/node/vm/darwin/pill-vm-darwin.entitlements" ;;
     esac
-    if [ "$identity" != "-" ] || ! codesign --verify --strict "$f" 2>/dev/null; then codesign "${hflags[@]}" "$f"; fi
+    [ -z "$hents" ] || hflags+=(--entitlements "$hents")
+    if [ "$identity" = "-" ] && codesign --verify --strict "$f" 2>/dev/null; then continue; fi
+    codesign "${hflags[@]}" "$f"
+    [ -z "$hents" ] || entitlements_held "$f" "$hents" >/dev/null || exit 1
   done
   bflags=("${common[@]}" --identifier "$id")
   ents=""

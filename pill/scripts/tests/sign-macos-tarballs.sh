@@ -81,7 +81,8 @@ mkdir -p "$fake"
 ln -s "$BASH" "$fake/bash"
 log="$tmp/log"
 export FAKE_LOG="$log"
-# FAKE_BAD names a file and FAKE_HOW what is wrong with its signature, in
+# FAKE_BAD names a file (for its entitlements, the end of its path will do: one
+# of two of a name) and FAKE_HOW what is wrong with its signature, in
 # FAKE_SLICE's arch alone when that is set. Without -a, arm64's is shown. With
 # FAKE_AT=audit its entitlements are right until the audit, which alone asks
 # who signed it with -dvv, has asked: macos-sign.sh reads them back before.
@@ -176,10 +177,11 @@ case "$mode" in
   ents)
     # A plist, as the real one's, each true, and nothing at all for none.
     held="$(sig | sed -n 's/^ent=//p' | sed 's:$:<true/>:')" end="</plist>"
-    if [ "$(basename "$f")" = "${FAKE_BAD:-}" ] && [ "${FAKE_SLICE:-$slice}" = "$slice" ] \
+    if [[ "$f" == */"${FAKE_BAD:-/}" ]] && [ "${FAKE_SLICE:-$slice}" = "$slice" ] \
       && { [ "${FAKE_AT:-}" != audit ] || grep -qxF "codesign -dvv $f" "$FAKE_LOG"; }; then
       case "$FAKE_HOW" in
         any-library) held="$held<key>com.apple.security.cs.disable-library-validation</key><true/>" ;;
+        any-library-false) held="$held<key>com.apple.security.cs.disable-library-validation</key><false/>" ;;
         one-more) held="$held<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>" ;;
         # Its key and value on lines of their own, as a plist may have them.
         one-more-apart) held="$held<key>
@@ -555,17 +557,27 @@ for c in "adhoc|pill-hub|pill-hub is ad hoc signed" "team|pill-hub|pill-hub is s
   "one-more|pill-dictation-worker|pill-dictation-worker holds an entitlement that is not its own (com.apple.security.cs.allow-dyld-environment-variables)" \
   "one-more-apart|pill-dictation-worker|pill-dictation-worker holds an entitlement that is not its own (" \
   "no-plist|pill-dictation-worker|pill-dictation-worker has entitlements that are no plist of keys" \
+  "any-library-false|pill-hub|pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" \
+  "no-plist|pill-hub|pill-hub has entitlements that are no plist of keys" "ents-unread|pill-hub|pill-hub's entitlements cannot be read" \
+  "any-library|pill-vm-krun|pill-vm-krun holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" \
+  "none|$top/pill-vm-krun|$top: pill-vm-krun is missing the entitlement com.apple.security.hypervisor" \
+  "false|$top/pill-vm-krun|$top: pill-vm-krun holds the entitlement com.apple.security.hypervisor, but not as true" \
+  "ents-one|$top/pill-vm-krun|$top: pill-vm-krun holds the entitlement com.apple.security.hypervisor, but not as true" \
+  "ents-string|$top/pill-vm-darwin|$top: pill-vm-darwin holds the entitlement com.apple.security.virtualization, but not as true" \
+  "ents-comment|$top/pill-vm-darwin|$top: pill-vm-darwin is missing the entitlement com.apple.security.virtualization" \
+  "false|PillNode.app/Contents/MacOS/pill-vm-krun|$top: PillNode.app/Contents/MacOS/pill-vm-krun holds the entitlement com.apple.security.hypervisor, but not as true" \
+  "ents-cut|PillNode.app/Contents/MacOS/pill-vm-darwin|$top: PillNode.app/Contents/MacOS/pill-vm-darwin has entitlements that are no plist of keys" \
   "broken|pill-hub|pill-hub does not verify" "adhoc|pill-shim|PillNode.app/Contents/MacOS/pill-shim is ad hoc signed" "no-timestamp|libkrun.1.dylib|libkrun.1.dylib has no secure timestamp"; do
   IFS='|' read -r how f text <<<"$c"
   refused "the audit: $how ($f)" 1 "$text" FAKE_BAD="$f" FAKE_HOW="$how" FAKE_AT=audit -- "${common[@]}"
-  [ "$f" != pill-dictation-worker ] || lacks "  ... by the audit, not as it was signed" "$tmp/err" "macos-sign.sh: "
+  case "$f" in pill-dictation-worker | *pill-vm-*) lacks "  ... by the audit, not as it was signed" "$tmp/err" "macos-sign.sh: " ;; esac
   lacks "  ... never sent to Apple" "$log" "notarytool"
 done
 refused "a dictation worker with one entitlement more is refused as it is signed" 1 "has the entitlement com.apple.security.cs.allow-dyld-environment-variables, which is not in " \
   FAKE_BAD=pill-dictation-worker FAKE_HOW=one-more -- "${common[@]}"
 lacks "  ... before the audit" "$log" "codesign -dvv"
 lacks "  ... never sent to Apple" "$log" "notarytool"
-universal=("${common[@]}" --in "$slim" --arches universal)
+universal=("${common[@]}" --in "$slim" --arches universal) n_universal="pill-v$version-macos-universal"
 for c in "adhoc|pill-hub (x86_64) is ad hoc signed" "team|pill-hub (x86_64) is signed by another team" "no-runtime|pill-hub (x86_64) has no hardened runtime" "no-timestamp|pill-hub (x86_64) has no secure timestamp"; do
   refused "the audit: ${c%%|*} in a universal program's other arch" 1 "${c#*|}" FAKE_BAD=pill-hub FAKE_SLICE=x86_64 FAKE_HOW="${c%%|*}" -- "${universal[@]}"
   lacks "  ... never sent to Apple" "$log" "notarytool"
@@ -573,6 +585,11 @@ done
 refused "the audit: one entitlement more in a universal dictation worker's other arch" 1 "pill-dictation-worker (x86_64) holds an entitlement that is not its own (com.apple.security.cs.allow-dyld-environment-variables)" \
   FAKE_BAD=pill-dictation-worker FAKE_SLICE=x86_64 FAKE_HOW=one-more -- "${universal[@]}"
 lacks "  ... never sent to Apple" "$log" "notarytool"
+for h in krun:hypervisor darwin:virtualization; do
+  refused "the audit: pill-vm-${h%%:*}'s entitlement false in a universal one's other arch" 1 "$n_universal: pill-vm-${h%%:*} (x86_64) holds the entitlement com.apple.security.${h#*:}, but not as true" \
+    FAKE_BAD="$n_universal/pill-vm-${h%%:*}" FAKE_SLICE=x86_64 FAKE_HOW=false -- "${universal[@]}"
+  lacks "  ... never sent to Apple" "$log" "notarytool"
+done
 refused "a program whose archs cannot be read" 1 "archs cannot be read" FAKE_LIPO=1 -- "${common[@]}"
 stray_helper() { macho aarch64 "$1/PillNode.app/Contents/MacOS/pill-new-helper" new-helper; }
 smalltar "$tmp/changed" stray_helper
@@ -692,8 +709,8 @@ done
 worker=pill-dictation-worker anylib=com.apple.security.cs.disable-library-validation
 plist="$here/../crates/dictation-worker/$worker.entitlements"
 is "$worker's plist holds that one key, and nothing else" "$(grep -o '<key>[^<]*</key>' "$plist" | tr '\n' ' ')" "<key>$anylib</key> "
-# Both audits hold the worker to it by one function, in each script.
-audits() { sed -n '/^worker_entitlements() {$/,/^}$/p' "$here/$1"; }
+# Both audits hold it, and every other program, to that by one function, in each script.
+audits() { sed -n '/^entitlements_wrong() {/,/^}$/p' "$here/$1"; }
 is "sign-macos-tarballs.sh and check-macos-signatures.sh check it alike" "$(audits sign-macos-tarballs.sh)" "$(audits check-macos-signatures.sh)"
 [ -n "$(audits sign-macos-tarballs.sh)" ] && ok "  ... and both do" || bad "  ... and both do"
 macho aarch64 "$tmp/m/$worker" "$worker"
@@ -739,6 +756,31 @@ read_back none "is missing the entitlement com.apple.security.device.audio-input
 read_back any-library "has the entitlement $anylib, which is not in "
 read_back ents-cut "are no plist: ExpatError"
 read_back ents-unread "failed to read entitlements from "
+# The Isolated VM's programs in PillNode.app, each against its own plist.
+vm_read_back() { # <program> <what is wrong> <what is said>
+  exits "macos-sign.sh: PillNode.app's $1, $2, is refused" 1 env FAKE_BAD="PillNode.app/Contents/MacOS/$1" FAKE_HOW="$2" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+  has "  ... saying so" "$tmp/err" "PillNode.app/Contents/MacOS/$1$3"
+  lacks "  ... and the app is not said to be signed" "$tmp/out" "signed $tmp/m/PillNode.app as "
+}
+for h in krun:hypervisor darwin:virtualization; do
+  n="pill-vm-${h%%:*}" ent="com.apple.security.${h#*:}"
+  for how in false ents-one ents-string; do vm_read_back "$n" "$how" " has the entitlement $ent, but it is not true (from "; done
+  for how in none ents-comment; do vm_read_back "$n" "$how" " is missing the entitlement $ent (from "; done
+  vm_read_back "$n" any-library " has the entitlement $anylib, which is not in "
+  vm_read_back "$n" ents-cut " are no plist: ExpatError"
+  vm_read_back "$n" ents-unread ": $tmp/m/PillNode.app/Contents/MacOS/$n: this signature cannot be read"
+done
+# Told to have no entitlements, the app has none; they keep theirs, read back.
+exits "macos-sign.sh: PillNode.app told to have no entitlements" 0 node_app none
+exits "  ... its pill-vm-krun without its own is refused" 1 env FAKE_BAD=PillNode.app/Contents/MacOS/pill-vm-krun FAKE_HOW=none PILL_MACOS_SIGN_ENTITLEMENTS=none PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+# Ad hoc: one that came signed is left alone; one that did not is signed, and read back.
+adhoc_app() { env PATH="$fake:$PATH" FAKE_BAD=PillNode.app/Contents/MacOS/pill-vm-krun FAKE_HOW=none PILL_MACOS_SIGN_IDENTITY=- "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"; }
+: >"$log"
+exits "macos-sign.sh: PillNode.app ad hoc keeps its pill-vm-krun as it came" 0 adhoc_app
+lacks "  ... its entitlements not asked for" "$log" "codesign -d --entitlements"
+macho aarch64 "$tmp/m/PillNode.app/Contents/MacOS/pill-vm-krun" pill-vm-krun
+exits "  ... unsigned, it is signed and read back" 1 adhoc_app
+has "  ... saying what is wrong" "$tmp/err" "pill-vm-krun is missing the entitlement com.apple.security.hypervisor"
 # Without a python3 that runs, nothing is signed.
 mkdir -p "$tmp/no-python"
 printf '#!/bin/bash\nexit 1\n' >"$tmp/no-python/python3"
@@ -758,7 +800,13 @@ has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
 lacks "  ... and nothing in it is signed" "$log" "--sign"
 # What has no entitlements to read back is signed without it.
 exits "macos-sign.sh: pill-hub alone needs no python3" 0 no_python "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"
-exits "macos-sign.sh: nor does PillNode.app told to have no entitlements" 0 no_python PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+# The Isolated VM's programs have theirs, whatever the app is told.
+: >"$log"
+exits "macos-sign.sh: PillNode.app told to have no entitlements, with the VM's programs, does" 1 no_python PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
+has "  ... saying why" "$tmp/err" "python3 is needed to read entitlements back"
+lacks "  ... and nothing in it is signed" "$log" "--sign"
+rm -f "$tmp/m/PillNode.app/Contents/MacOS/pill-vm-krun" "$tmp/m/PillNode.app/Contents/MacOS/pill-vm-darwin"
+exits "macos-sign.sh: nor does PillNode.app without them, told to have no entitlements" 0 no_python PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"
 
 # ------------------------------------------------------------ release.yml
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [^ #]/ { exit } f { print }' "$workflow"; }

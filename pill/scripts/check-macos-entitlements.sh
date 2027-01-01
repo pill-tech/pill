@@ -2,7 +2,11 @@
 # Checks that codesign takes every entitlements plist in the repo: each is
 # used to sign a scratch copy of /usr/bin/true ad hoc, with the hardened
 # runtime (`codesign --force --sign - --options runtime --entitlements`), and
-# every key in it must read back from the signature. codesign's own XML
+# what is in it must read back from the signature, as a plist (python3): every
+# key, with the value the file gives it, and no other. A macOS program's
+# entitlements must each be true, in the file too, not false, 1 or a string.
+# The iOS app's (pill/mobile/ios, signed by
+# Xcode) also hold strings and arrays. codesign's own XML
 # parser (AMFI) is stricter than plutil: a comment holding `--` passes
 # `plutil -lint` and fails here, and only a signed (Developer ID) release
 # build would otherwise ever pass these files to codesign.
@@ -11,7 +15,8 @@
 #
 # With no files: every *.entitlements git tracks. Without codesign (not
 # macOS) it says so and passes, unless --require (the release workflow's
-# macOS job). Exits 1 when a file does not sign or loses a key.
+# macOS job). Exits 1 when a file does not sign, its signature cannot be read,
+# or what it holds is not what the file says.
 set -euo pipefail
 export LC_ALL=C
 
@@ -22,12 +27,59 @@ if ! command -v codesign >/dev/null 2>&1; then
   echo "skip check-macos-entitlements: no codesign (not macOS)"
   exit 0
 fi
+python3 -I -c 'import plistlib' >/dev/null 2>&1 \
+  || { echo "check-macos-entitlements: python3 is needed to read entitlements back from a signature" >&2; exit 1; }
 files=("$@")
 if [ "${#files[@]}" = 0 ]; then
   repo="$(cd "$(dirname "$0")/../.." && pwd)"
   while IFS= read -r f; do files+=("$repo/$f"); done < <(git -C "$repo" ls-files '*.entitlements')
 fi
 [ "${#files[@]}" -gt 0 ] || { echo "check-macos-entitlements: no entitlements files" >&2; exit 1; }
+
+# A signed program's entitlements as XML: `-d --entitlements - --xml`, else the
+# older `:-` form for a codesign without --xml. Fails when both do, with
+# codesign's own words in $work/read.log.
+entitlements_xml() { # <program>
+  codesign -d --entitlements - --xml "$1" 2>"$work/read.log" || codesign -d --entitlements :- "$1" 2>"$work/read.log"
+}
+
+# How many keys a file's signature holds, from its plist on stdin; or, failing,
+# what is wrong with them. Nothing at all on stdin is a signature with none.
+entitlements_held() { # <file> <true: every value must be; any: what the file says>
+  python3 -I -c '
+import plistlib, sys
+path, values = sys.argv[1:]
+def die(why):
+    print(why)
+    sys.exit(1)
+def keys_of(what, data):
+    try:
+        read = plistlib.loads(data)
+    except Exception as err:
+        die(f"{what} no plist: {type(err).__name__}")
+    if not isinstance(read, dict):
+        die(f"{what} no plist of keys")
+    return read
+# By type too: to Python, 1 is True.
+def same(a, b):
+    return plistlib.dumps({"v": a}) == plistlib.dumps({"v": b})
+with open(path, "rb") as f:
+    want = keys_of("the file is", f.read())
+if not want:
+    die("no keys")
+wrong = [f"{k} is not true in the file" for k in want if want[k] is not True and (values == "true" or isinstance(want[k], bool))]
+if wrong:
+    die(", ".join(wrong))
+data = sys.stdin.buffer.read().strip()
+got = keys_of("signed, but what reads back is", data) if data else {}
+wrong = [f"lost {k}" for k in want if k not in got]
+wrong += [f"{k} reads back with another value" for k in want if k in got and not same(got[k], want[k])]
+wrong += [f"{k} reads back and is not in the file" for k in got if k not in want]
+if wrong:
+    die("signed, but " + ", ".join(wrong))
+print(len(want))
+' "$1" "$2"
+}
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/check-entitlements.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -42,21 +94,17 @@ for f in "${files[@]}"; do
     failed=1
     continue
   fi
-  embedded="$(codesign -d --entitlements - --xml "$prog" 2>/dev/null || codesign -d --entitlements :- "$prog" 2>/dev/null || true)"
-  n=0 lost=""
-  while IFS= read -r key; do
-    [ -n "$key" ] || continue
-    n=$((n + 1))
-    grep -qF "<key>$key</key>" <<<"$embedded" || lost="$lost $key"
-  done < <({ grep -o '<key>[^<]*</key>' "$f" || true; } | sed 's:</*key>::g')
-  if [ -n "$lost" ]; then
-    echo "FAIL $name: signed, but lost:$lost"
+  if ! embedded="$(entitlements_xml "$prog")"; then
+    echo "FAIL $name: signed, but its entitlements cannot be read: $({ grep -v '^Executable=' "$work/read.log" || true; } | tr '\n' ' ')"
     failed=1
-  elif [ "$n" = 0 ]; then
-    echo "FAIL $name: no keys"
-    failed=1
+    continue
+  fi
+  case "$f" in */pill/mobile/ios/*) values=any ;; *) values=true ;; esac
+  if held="$(entitlements_held "$f" "$values" <<<"$embedded")"; then
+    echo "ok   $name: codesign takes it, $held keys read back"
   else
-    echo "ok   $name: codesign takes it, $n keys read back"
+    echo "FAIL $name: ${held:-its entitlements cannot be checked}"
+    failed=1
   fi
 done
 [ "$failed" = 0 ]

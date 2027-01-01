@@ -26,7 +26,7 @@
 #      all with the hardened runtime and a secure timestamp;
 #   3. audited: every Mach-O file, in PillNode.app or out of it, must verify and
 #      be --team-id's Developer ID, hardened and timestamped, in every arch a
-#      universal one holds;
+#      universal one holds, and hold its own entitlement, true, if it has one;
 #   4. notarized: the signed code alone is sent; anything but Accepted fails,
 #      with Apple's log. PillNode.app is stapled, so Gatekeeper takes it
 #      offline. A bare program cannot carry a ticket: macOS asks Apple for it.
@@ -260,44 +260,54 @@ PY
 # Signed by the release's team, for notarization and for good: checked on what
 # codesign reads back, never taken from having signed it.
 audit() { # file
-  local f="$1" name="${1#"$root"/}" archs slice
+  local f="$1" name="${1#"$root"/}" ent archs slice
+  # The worker is the one at the top: a copy anywhere else is any other file.
+  case "/$name" in
+    /pill-dictation-worker) ent="$any_library" ;;
+    */pill-vm-krun) ent=com.apple.security.hypervisor ;;
+    */pill-vm-darwin) ent=com.apple.security.virtualization ;;
+    *) ent="" ;;
+  esac
   # Every arch of a universal file.
   codesign --verify --strict "$f" || fail "$top: $name does not verify"
   archs="$(lipo -archs "$f")" && [ -n "${archs// /}" ] || fail "$top: $name's archs cannot be read"
   # codesign shows one arch's signature, this Mac's, unless told which.
   case "${archs% }" in
-    *" "*) for slice in $archs; do audit_signature "$name ($slice)" -a "$slice" "$f"; done ;;
-    *) audit_signature "$name" "$f" ;;
+    *" "*) for slice in $archs; do audit_signature "$name ($slice)" "$ent" -a "$slice" "$f"; done ;;
+    *) audit_signature "$name" "$ent" "$f" ;;
   esac
 }
 any_library=com.apple.security.cs.disable-library-validation
-# What is wrong with pill-dictation-worker's entitlements, from their plist on
-# stdin: it holds $any_library, true, and nothing else. The same function as
+# What is wrong with a program's entitlements, from their plist on stdin: its
+# own must be there, and true, and $any_library is pill-dictation-worker's
+# alone, which holds nothing else. The same function as
 # check-macos-signatures.sh's, which says why.
-worker_entitlements() {
+entitlements_wrong() { # <its own entitlement, or ''>
   python3 -I -c '
 import plistlib, sys
-want = sys.argv[1]
+own, any_library = sys.argv[1:]
 try:
     data = sys.stdin.buffer.read().strip()
     got = plistlib.loads(data) if data else {}
-    extra = sorted(set(got.keys()) - {want})
+    extra = sorted(set(got.keys()) - {own})
 except Exception as err:
     print(f"has entitlements that are no plist of keys ({type(err).__name__})")
     sys.exit()
 wrong = []
-if want not in got:
-    wrong.append(f"is missing the entitlement {want}")
-elif got[want] is not True:
-    wrong.append(f"holds the entitlement {want}, but not as true")
-if extra:
+if own and own not in got:
+    wrong.append(f"is missing the entitlement {own}")
+elif own and got[own] is not True:
+    wrong.append(f"holds the entitlement {own}, but not as true")
+if own == any_library and extra:
     wrong.append("holds an entitlement that is not its own (" + ", ".join(extra) + ")")
+elif any_library in extra:
+    wrong.append(f"holds the entitlement {any_library}, which is pill-dictation-worker\x27s alone")
 print("; ".join(wrong))
-' "$any_library"
+' "$1" "$any_library"
 }
-audit_signature() { # name codesign's-arguments...
-  local name="$1" info ents wrong
-  shift
+audit_signature() { # name entitlement codesign's-arguments...
+  local name="$1" ent="$2" info ents wrong
+  shift 2
   info="$(codesign -dvv "$@" 2>&1)" || fail "$top: $name's signature cannot be read"
   if grep -q '^Signature=adhoc' <<<"$info"; then fail "$top: $name is ad hoc signed"; fi
   grep -q '^Authority=Developer ID Application:' <<<"$info" || fail "$top: $name is not signed with a Developer ID Application certificate"
@@ -305,16 +315,12 @@ audit_signature() { # name codesign's-arguments...
   grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "$top: $name is signed by another team than $team ($(sed -n 's/^TeamIdentifier=//p' <<<"$info"))"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<<"$info" || fail "$top: $name has no hardened runtime"
   grep -q '^Timestamp=' <<<"$info" || fail "$top: $name has no secure timestamp"
-  # Any library, whoever signed it: pill-dictation-worker's to load, with no
-  # other entitlement, and no other's, pill-hub's least of all.
+  # Its own entitlement, without which macOS starts the Isolated VM's programs
+  # no VM. Any library, whoever signed it: pill-dictation-worker's to load, with
+  # no other entitlement, and no other's, pill-hub's least of all.
   ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null)" || fail "$top: $name's entitlements cannot be read"
-  case "$name" in
-    pill-dictation-worker | "pill-dictation-worker ("*)
-      wrong="$(worker_entitlements <<<"$ents")" || fail "$top: $name's entitlements cannot be checked"
-      [ -z "$wrong" ] || fail "$top: $name $wrong"
-      ;;
-    *) if grep -qF "$any_library" <<<"$ents"; then fail "$top: $name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi ;;
-  esac
+  wrong="$(entitlements_wrong "$ent" <<<"$ents")" || fail "$top: $name's entitlements cannot be checked"
+  [ -z "$wrong" ] || fail "$top: $name $wrong"
 }
 
 verify_app() {
