@@ -3141,7 +3141,7 @@ fn lazy_first_reached_fit_the_opening() {
     // past 2,069 B evicts `job_start` and fails here at once; full, 22 in
     // 16,044 B (340 B left), every one of `HIVE_FULL` among them, but the six
     // after `wiki_index` are outside it, so growth past 340 B evicts
-    // one of them unseen (as `recall_ask`, 871 B, was by `thread_create`'s
+    // one of them unseen (as `job_output`, 871 B, was by `thread_create`'s
     // `worktree`: 855 B were left where it is tried), and
     // `HIVE_PREFIX_SPARE` is the first to fail (past 1,080 B). Either way
     // re-weigh `HIVE_FIRST_REACHED` or trim on purpose, never bump a
