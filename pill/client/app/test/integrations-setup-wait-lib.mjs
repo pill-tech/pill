@@ -216,9 +216,9 @@ const spot = async (app, re, ms) => {
 const click = async (app, at, clickCount = 1) => {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : clickCount });
 };
-/** "Stop waiting" does nothing for 500ms after the primary, as the other half of a double press: a member's comes later. */
+/** "Stop waiting" and Cancel do nothing for 500ms after the primary, as the other half of a double press: a member's comes later. */
 export async function press(app, re, ms = 10_000) {
-  if (re.source === "^Stop waiting$") await sleep(600);
+  if (["^Stop waiting$", "^Cancel$"].includes(re.source)) await sleep(600);
   await click(app, await spot(app, re, ms));
 }
 /** A double press on one spot, 150ms between its halves: what the second half lands on: a button's words, "outside", or "" for the sheet. */
@@ -232,6 +232,41 @@ export async function pressTwice(app, re, ms = 10_000) {
   })()`);
   await click(app, at, 2);
   return under;
+}
+
+/**
+ * A double press on one spot, 150ms between its halves, the page held up for `freeze` ms from the first: the second is
+ * heard only after. `on` as `pressTwice` says it; `made` and `heard`, ms between the two by when they were made (the
+ * events' own times) and by when the page came to them.
+ */
+export async function pressTwiceHeldUp(app, re, freeze = 800, ms = 10_000) {
+  const at = await spot(app, re, ms);
+  await app.run(`(() => {
+    globalThis.__twiceOff?.abort();
+    const off = (globalThis.__twiceOff = new AbortController());
+    const said = (globalThis.__twice = []);
+    const note = (e) => {
+      const el = e.target.closest?.('button, .u-sheet-in');
+      said.push({ type: e.type, made: e.timeStamp, heard: performance.now(), on: !el ? 'outside' : el.matches('button') ? el.textContent.trim() : '' });
+    };
+    for (const type of ['pointerdown', 'click']) addEventListener(type, note, { capture: true, signal: off.signal });
+    // Last of all to hear the first click: the sheet has begun, and is drawn so, by then.
+    addEventListener('click', () => { const until = performance.now() + ${freeze}; while (performance.now() < until); }, { once: true, signal: off.signal });
+    return true;
+  })()`);
+  const send = (type, clickCount) => app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount });
+  await send("mouseMoved", 0);
+  await send("mousePressed", 1);
+  // Not waited for: the page answers none of these until it is let go.
+  const sent = [send("mouseReleased", 1)];
+  await sleep(150);
+  sent.push(send("mousePressed", 2), send("mouseReleased", 2));
+  await Promise.all(sent);
+  const all = await app.run(`(__twiceOff.abort(), __twice)`);
+  const first = all.find((e) => e.type === "click");
+  const second = all.filter((e) => e.type === "pointerdown")[1];
+  if (!first || !second) throw new Error(`two presses: ${J(all)}`);
+  return { on: second.on, made: Math.round(all.at(-1).made - first.made), heard: Math.round(second.heard - first.heard) };
 }
 
 /** The sheet of `k` on `node`, what it asks for typed in, up to the press that begins it. */

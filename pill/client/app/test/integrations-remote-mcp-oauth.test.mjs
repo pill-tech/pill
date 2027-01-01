@@ -3462,6 +3462,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     "./setupEnd": setupEnd,
     "./madeRows": rowsMade,
     "./inFlight": creates,
+    "../../asks/focusQueue": await load("asks/focusQueue"),
     "./SetupKinds": { KindBody: "kind" },
     "../../thread/parked": { useParked: () => () => false, whileShown: (_, start) => void start() },
   }, h, (text) => {
@@ -3484,7 +3485,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     labels: () => buttons(frame.foot()).map((b) => (b.pri ? `*${b.label}` : b.label)),
     body: () => words(frame.Raise()).replace(/\s+/g, " "),
     can: () => words(frame.Can()),
-    press: (label) => buttons(frame.foot()).find((b) => b.label === label).press(),
+    press: (label, e) => buttons(frame.foot()).find((b) => b.label === label).press(e),
     end: () => {
       cleanups.forEach((f) => f());
       globalThis.document = was.document;
@@ -3559,16 +3560,22 @@ test("how it is set up waits for the raise too: said once it is agreed to, and o
 });
 
 test("a double press on Raise stops there: the sign-in that takes its place is started by a press of its own", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  let clock = 1_000_000;
+  t.mock.method(performance, "now", () => clock);
   await onRaise({ tier: "read_only" }, async (s) => {
     let started = 0;
     s.press("Raise to Standard");
     s.frame.makeSetup("").use({ act: () => ({ label: "Continue to Example", on: () => started++ }) });
     assert.deepEqual(s.labels(), ["Cancel", "*Continue to Example"]);
-    t.mock.timers.tick(200);
+    clock += 200;
     s.press("Continue to Example");
     assert.equal(started, 0, "the second half of a double press");
-    t.mock.timers.tick(400);
+    s.press("Cancel");
+    assert.equal(s.said.closed + s.said.cancelled, 0, "nor does it cancel");
+    clock += 400;
+    // Made 200 ms after Raise, and heard only now: the page was held up.
+    s.press("Continue to Example", { isTrusted: true, timeStamp: clock - 400 });
+    assert.equal(started, 0, "the second half still, heard late");
     s.press("Continue to Example");
     assert.equal(started, 1);
     s.press("Continue to Example");

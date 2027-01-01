@@ -7,7 +7,8 @@
 // - one that answers at once (the tool is there already) never flashes "may take a few minutes";
 // - Stop waiting, or Cancel, is there to press all along, and leaves nothing on the hub, nor on the sheet once the
 //   install it left behind answers;
-// - a double press on what begins it does not press Stop waiting, which stands in its place by the second half;
+// - a double press on what begins it does not press Stop waiting, nor Cancel, which stands in its place by the second
+//   half, even where the page is held up between the two and hears the second late;
 // - no machine is said to hold a code back while it is still installing (45s and more), nor by the try before it;
 // - a wait stays the one it was as the page hears of the machines again (a heartbeat, a harness's update read again).
 //
@@ -20,7 +21,7 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { liveNode, missing } from "./integrations-live-node.mjs";
 import { CODE, PHONE, field, offerInAppLogin, openSheet, press as pressIn, sheetText, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, pressTwice, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
+import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, pressTwice, pressTwiceHeldUp, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
 
 const why = missing();
 const J = JSON.stringify;
@@ -176,6 +177,74 @@ test("a double press on what begins a sign-in leaves it going, and Stop waiting 
         });
     // What the sheet's own guard is for. Telegram's, below, lands on Stop waiting too.
     assert.ok(landed.has("outside"), `one lands outside the sheet, shrunk from under it: ${J([...landed])}`);
+  } finally {
+    await app.close();
+  }
+});
+
+/** Still going after a double press on what began it, whose second half was on `on`; then Cancel, by itself, closes it. */
+async function goesOnThenCancels(app, k, on) {
+  await sleep(600);
+  assert.ok(await app.run(`!!document.querySelector('.u-sheet .u-setup')`), `still open and going, the second half on "${on}": ${await words(app)}`);
+  await press(app, /^Cancel$/);
+  assert.ok(await until(() => app.run(`!document.querySelector('.u-sheet')`), 5000), `Cancel closes it: ${await words(app)}`);
+  await sleep(500);
+  assert.deepEqual(left(app.hub, k.id), [], "nothing left on the hub");
+}
+
+test("a double press on what begins a tool's install, or a vault's sign-in, never presses the Cancel left in its place", { skip: why || false, timeout: 300_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  try {
+    const landed = new Set();
+    for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]])
+      for (const k of KINDS.filter((k) => ["helm", "bitwarden"].includes(k.id)))
+        await t.test(`${k.kind} (${k.id}), ${width}x${height}`, async () => {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+          unseed(app.hub, k.id);
+          await openKind(app, k, studio.id);
+          await hold(app, 5000);
+          const on = await pressTwice(app, k.press);
+          landed.add(on);
+          t.diagnostic(`${k.id} ${width}x${height}: the second half on "${on}"`);
+          await goesOnThenCancels(app, k, on);
+        });
+    assert.ok(landed.has("Cancel"), `one lands on Cancel, moved to where the primary stood: ${J([...landed])}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a double press whose second half the page hears late, held up by the first, is a double press still", { skip: why || false, timeout: 300_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  try {
+    const landed = new Set();
+    for (const [width, height] of [[1440, 900], [390, 844]])
+      for (const k of KINDS.filter((k) => ["helm", "bitwarden", "github"].includes(k.id)))
+        await t.test(`${k.kind} (${k.id}), ${width}x${height}`, async () => {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+          // A busy machine can stretch the 150ms past the 500 that make two presses one: such a try says nothing, and is made again.
+          for (let n = 0; n < 6; n++) {
+            unseed(app.hub, k.id);
+            await openKind(app, k, studio.id);
+            await hold(app, 5000);
+            const { on, made, heard } = await pressTwiceHeldUp(app, k.press);
+            t.diagnostic(`${k.id} ${width}x${height}: the second half on "${on}", made ${made}ms after the first, heard ${heard}ms after`);
+            if (made >= 500) {
+              await closeSheet(app);
+              continue;
+            }
+            assert.ok(heard >= 500, `heard late: ${heard}ms`);
+            landed.add(on);
+            if (!k.stops) return await goesOnThenCancels(app, k, on);
+            await sleep(600);
+            assert.ok(await button(app, /^Stop waiting$/), `still going, the second half on "${on}": ${await words(app)}`);
+            await press(app, /^Stop waiting$/);
+            assert.ok(await until(() => button(app, k.press), 5000), `stopped: ${await words(app)}`);
+            return await closeSheet(app);
+          }
+          assert.fail("this machine never pressed twice within 500ms");
+        });
+    assert.ok(landed.has("outside") && landed.has("Cancel"), `on Cancel, and outside the sheet: ${J([...landed])}`);
   } finally {
     await app.close();
   }

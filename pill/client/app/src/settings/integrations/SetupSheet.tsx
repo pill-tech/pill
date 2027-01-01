@@ -31,6 +31,7 @@ import { useModel } from "../../model";
 import { asSentence } from "./sentence";
 import { linePairsByNode, status } from "../../sync";
 import { Ic, str } from "../../ui";
+import { pressTime } from "../../asks/focusQueue";
 import { FaultNote, IntegrationIcon, LevelRoom, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { cleanDetails, copyAs, failureCopy } from "./failureCopy";
@@ -438,7 +439,7 @@ interface Slot {
   title: () => JSX.Element;
   foot: () => JSX.Element;
   close: () => void;
-  canPressOut: () => boolean;
+  canPressOut: (e?: Event) => boolean;
   /** The browser choice over the body, while nothing is begun; else none. */
   browser: () => BrowserPicking | null;
 }
@@ -827,7 +828,7 @@ function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.
     return x.id === child.id ? { ...x, name: DIA.name, ...(x.en ? { en: { ...x.en, name: DIA.name } } : {}) } : x;
   };
   return (
-    <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} canPressOut={() => slot()?.canPressOut() ?? true} foot={slot()?.foot() ?? null}>
+    <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} canPressOut={(e) => slot()?.canPressOut(e) ?? true} foot={slot()?.foot() ?? null}>
       <div class="um-int-uni">
         <Show when={slot()?.browser()}>{(b) => <BrowserChips x={b()} />}</Show>
         <For each={[body()]}>
@@ -839,7 +840,7 @@ function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.
 }
 
 /** The kit's sheet, marked as this pass's. */
-function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; onAway?: () => void; canDrag?: () => boolean; canPressOut?: () => boolean; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
+function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; onAway?: () => void; canDrag?: () => boolean; canPressOut?: (e?: Event) => boolean; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
   return (
     <KitSheet open={props.open} title={props.title} onClose={props.onClose} onAway={props.onAway} canDrag={props.canDrag} canPressOut={props.canPressOut} class={props.inPlace ? "um-int-sheet um-int-setup-sheet um-int-in-place" : "um-int-sheet um-int-setup-sheet"} foot={props.foot}>
       {props.children}
@@ -1919,12 +1920,12 @@ function Frame(props: FrameProps): JSX.Element {
   }
 
   // ---------------------------------------------------------------- the raise, asked before the sign-in (#64359)
-  /** When it was agreed to: the sign-in's own button then stands where Raise did (`btn`). */
-  let raisedAt = 0;
+  /** When it was agreed to (`pressTime`): the sign-in's own button then stands where Raise did (`btn`). */
+  let raisedAt = -Infinity;
   /** The member agrees to the raise: only now is the sheet at the new level, and only now is the kind drawn. */
-  const agreeRaise = () => {
+  const agreeRaise = (e?: MouseEvent) => {
     if (raiseSettled()) return;
-    raisedAt = Date.now();
+    raisedAt = primaryAt = pressTime(e);
     setLevel(raiseTarget);
     setRaiseConfirmed(true);
     say(t("settingsInline.setupSheet.canDo2", { levelWord: levelWord(raiseTarget) }));
@@ -2537,13 +2538,18 @@ function Frame(props: FrameProps): JSX.Element {
   let namedSave: ((access: boolean) => Promise<void>) | null = null;
 
   // ---------------------------------------------------------------- the foot
-  /** When the foot's primary was last pressed (`performance.now()`). */
+  /** When the foot's primary was last pressed (`pressTime`). */
   let primaryAt = -Infinity;
   /**
    * Whether a press now is the second half of a double press on the primary. That goes as a sign-in begins: "Stop waiting"
-   * moves to where it stood or, the sheet shorter and still centred, the page outside does.
+   * or Cancel moves to where it stood or, the sheet shorter and still centred, the page outside does. Told by when each
+   * press was made, not handled: a page held up between the two hears the second late. With no event, it is made now.
    */
-  const twice = () => performance.now() - primaryAt < DOUBLE_PRESS_MS;
+  const twice = (e?: Event) => pressTime(e) - primaryAt < DOUBLE_PRESS_MS;
+  /** Cancel, where it may stand under a primary just pressed. Escape and the sheet's own Close end it at once. */
+  const leave = (e?: MouseEvent) => {
+    if (!twice(e)) close();
+  };
   const btn = (a: Act | null | undefined, pri: boolean) =>
     a ? (
       <Btn
@@ -2552,11 +2558,11 @@ function Frame(props: FrameProps): JSX.Element {
         disabled={!!a.disabled}
         aria-busy={a.busy ? "true" : undefined}
         aria-disabled={a.busy ? "true" : undefined}
-        onClick={() => {
+        onClick={(e?: MouseEvent) => {
           // The second half of a double press on Raise: what now stands there was not read yet, so it is not pressed.
-          if (Date.now() - raisedAt < DOUBLE_PRESS_MS) return;
-          if (!pri && twice()) return;
-          if (pri) primaryAt = performance.now();
+          if (pressTime(e) - raisedAt < DOUBLE_PRESS_MS) return;
+          if (!pri && twice(e)) return;
+          if (pri) primaryAt = pressTime(e);
           if (a.busy) return;
           a.on();
         }}
@@ -2628,28 +2634,29 @@ function Frame(props: FrameProps): JSX.Element {
         </>
       );
     }
-    if (adopt.running()) return <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>;
+    if (adopt.running()) return <Btn onClick={leave}>{t("settingsInline.form.cancel")}</Btn>;
     // The kept level is not offered any more: the raise is agreed to before anything signs in.
     if (!raiseSettled()) {
       return (
         <>
-          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
+          <Btn onClick={leave}>{t("settingsInline.form.cancel")}</Btn>
           <Btn kind="pri" onClick={agreeRaise}>
             {t("settingsInline.setupSheet.raise", { levelWord: levelWord(raiseTarget) })}
           </Btn>
         </>
       );
     }
-    if (listing()) return <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>;
+    if (listing()) return <Btn onClick={leave}>{t("settingsInline.form.cancel")}</Btn>;
     // The owner's off did not save: the connection is made, the write is tried again from where it stopped.
     const retry = proxyRetry();
     if (retry && stage() === "failed") {
       return (
         <>
-          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
+          <Btn onClick={leave}>{t("settingsInline.form.cancel")}</Btn>
           <Btn
             kind="pri"
-            onClick={() => {
+            onClick={(e?: MouseEvent) => {
+              primaryAt = pressTime(e);
               to("working");
               void finish(retry);
             }}
@@ -2672,7 +2679,7 @@ function Frame(props: FrameProps): JSX.Element {
     return (
       <>
         {parts.status?.() ?? null}
-        {parts.replacesCancel?.() ? null : <Btn onClick={close}>{parts.onlyCloses?.() || diaWell() ? t("settingsInline.setupSheet.close") : t("settingsInline.form.cancel")}</Btn>}
+        {parts.replacesCancel?.() ? null : <Btn onClick={leave}>{parts.onlyCloses?.() || diaWell() ? t("settingsInline.setupSheet.close") : t("settingsInline.form.cancel")}</Btn>}
         {btn(parts.alt?.(), false)}
         {diaWell() ? null : btn(renamed(parts.act?.()), true)}
       </>
@@ -2772,7 +2779,7 @@ function Frame(props: FrameProps): JSX.Element {
         <Live text={said()} />
       </div>
   );
-  const canPressOut = () => !twice();
+  const canPressOut = (e?: Event) => !twice(e);
   // Inside Your Browser's sheet: its title, foot and close are the sheet's, which stays open as the bodies swap.
   if (props.embed) {
     props.embed({ title: sheetTitle, foot, close, canPressOut, browser: picking });

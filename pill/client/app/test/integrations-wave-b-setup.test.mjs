@@ -2140,6 +2140,8 @@ const FR = await loadTsx(
     "./profileWrites": await load(`${DIR}/profileWrites`),
     "./inFlight": await load(`${DIR}/inFlight`),
     "../../shell/refusals": await load("shell/refusals"),
+    // When a press was made (`pressTime`), for real: a double press is told by it.
+    "../../asks/focusQueue": await load("asks/focusQueue"),
     "./sentence": await load(`${DIR}/sentence`),
     "./failureCopy": await load(`${DIR}/failureCopy`),
     "./remoteWords": await load(`${DIR}/remoteWords`),
@@ -2227,6 +2229,7 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
   const request = { integration: e.id, remote: true, ...asks };
   did.request = request;
   const [open, setOpen] = createSignal(true);
+  r.open = open;
   createRoot((dispose) => {
     r.dispose = () => {
       dispose();
@@ -4692,7 +4695,9 @@ test("Telegram by phone number: nothing to press while the number is with Telegr
 
 /** The kinds whose foot is "Stop waiting" alone once begun (`useStoppable`), each with an integration that signs in so. */
 const STOPPABLE = { PasteKind: ["firebase", "oauth_pkce"], DeviceKind: ["github", "device_code"], QrKind: ["wacli", "qr_code"], TelegramKind: ["telegram", "qr_code"] };
-const KINDS_PRESSED = await loadTsx(`${DIR}/SetupKinds`, drawnWith, { tail: `export { ${Object.keys(STOPPABLE).join(", ")} };` });
+/** Those whose foot keeps Cancel, alone once begun. */
+const CANCELLED = { NoneKind: ["helm", "none"], VaultKind: ["bitwarden", "session_vault"] };
+const KINDS_PRESSED = await loadTsx(`${DIR}/SetupKinds`, drawnWith, { tail: `export { ${[...Object.keys(STOPPABLE), ...Object.keys(CANCELLED)].join(", ")} };` });
 
 test("the second half of a double press on the primary never presses Stop waiting, which moves to where it stood; a press after it does", async (t) => {
   let clock = 10_000;
@@ -4739,6 +4744,132 @@ test("the second half of a double press on the primary never presses Stop waitin
       // The tool stays on its way: the sign-in waits for as long as the test looks.
       { entry, hub: { install: () => new Promise(() => {}) } },
     );
+});
+
+/** A press as the browser hands it over, made at `timeStamp` (the page's clock). */
+const madeAt = (timeStamp) => ({ isTrusted: true, timeStamp });
+
+/**
+ * A fresh sheet of `kind`'s integration, its tool still on its way for as long as `fn` looks. `press`, a button of the foot
+ * by its words, handed an event or none; `words`, the foot's buttons; `begin`, its primary pressed, whatever it says.
+ */
+async function begunSheet(kind, [entry, flow], fn) {
+  await onFrame(
+    async (r) => {
+      const way = waysOf(r.entry).find((w) => S.kindOf(w) === flow);
+      assert.ok(way, `${entry} signs in by ${flow}`);
+      const drop = SOLID.createRoot((dispose) => (KINDS_PRESSED[kind]({ x: r.sheet.makeSetup(way.id ?? "") }), dispose));
+      const buttons = () => {
+        SOLID.flush();
+        r.seen.length = 0;
+        r.sheet.foot();
+        return r.seen.filter((s) => s.p.onClick && typeof s.kids[0] === "string").map((s) => ({ says: s.kids[0], ...s.p }));
+      };
+      const press = (says, e) => {
+        const b = buttons().find((x) => x.says === says);
+        assert.ok(b, `${entry}: ${says}, of ${JSON.stringify(buttons().map((x) => x.says))}`);
+        b.onClick(e);
+        SOLID.flush();
+      };
+      try {
+        await fn({
+          r,
+          press,
+          words: () => buttons().map((b) => b.says),
+          begin: (e) => press(buttons().find((b) => b.kind === "pri")?.says, e),
+          open: () => (SOLID.flush(), r.open()),
+          stage: () => (SOLID.flush(), r.sheet.stage()),
+        });
+      } finally {
+        drop();
+      }
+    },
+    { entry, hub: { install: () => new Promise(() => {}) } },
+  );
+}
+
+test("the second half of a double press on the primary never presses Cancel, where that moves to where it stood; a press after it does, and × and Escape at once", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  for (const [kind, at] of Object.entries(CANCELLED)) {
+    await begunSheet(kind, at, async (s) => {
+      s.begin();
+      assert.equal(s.stage(), "working", `${kind}: begun`);
+      assert.deepEqual(s.words(), ["Cancel"], `${kind}: alone, where the primary was`);
+      for (const ms of [120, 379]) {
+        clock += ms;
+        s.press("Cancel");
+        assert.deepEqual([s.open(), s.stage()], [true, "working"], `${kind}: still open and going`);
+      }
+      clock += 1;
+      s.press("Cancel");
+      assert.equal(s.open(), false, `${kind}: 500 ms after, it is a press of its own`);
+    });
+    // What × and Escape call (`onClose`), a moment after the primary.
+    await begunSheet(kind, at, async (s) => {
+      s.begin();
+      clock += 1;
+      s.r.sheet.close();
+      assert.equal(s.open(), false, `${kind}: × and Escape are never held back`);
+    });
+    // Nothing pressed yet: nothing to be the second half of.
+    await begunSheet(kind, at, async (s) => {
+      s.press("Cancel");
+      assert.equal(s.open(), false, `${kind}: Cancel before anything began`);
+    });
+  }
+  // × and Escape go to the sheet's own close (or back, where a step is over it), never by way of `leave`.
+  assert.ok(SHEET.includes("onClose={() => (over()?.back ?? close)()}"));
+});
+
+test("a double press is told by when its halves were made, however late a page held up between them hears the second", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const kinds = { ...CANCELLED, DeviceKind: STOPPABLE.DeviceKind };
+  for (const [kind, at] of Object.entries(kinds)) {
+    const ends = kind in CANCELLED ? "Cancel" : "Stop waiting";
+    const going = (s) => s.open() && s.stage() === "working";
+    await begunSheet(kind, at, async (s) => {
+      const first = clock;
+      s.begin(madeAt(first));
+      assert.ok(going(s), `${kind}: begun`);
+      // The page held up for 800 ms: the second half, made 150 ms after the first, is heard only then.
+      clock = first + 950;
+      for (const ms of [150, 499]) {
+        s.press(ends, madeAt(first + ms));
+        assert.ok(going(s), `${kind}: made ${ms} ms after, heard 950 ms after: the second half still`);
+        assert.equal(s.r.sheet.twice(madeAt(first + ms)), true, `${kind}: nor does one outside close it`);
+      }
+      assert.equal(s.r.sheet.twice(madeAt(first + 500)), false, `${kind}: a press made 500 ms after, outside, closes it`);
+      s.press(ends, madeAt(first + 500));
+      assert.ok(!going(s), `${kind}: a press made 500 ms after the first is its own`);
+    });
+    // The other way round: the primary heard late, the two heard 10 ms apart but made 600 ms apart.
+    clock += 60_000;
+    await begunSheet(kind, at, async (s) => {
+      const first = clock;
+      clock = first + 700;
+      s.begin(madeAt(first));
+      clock += 10;
+      s.press(ends, madeAt(first + 600));
+      assert.ok(!going(s), `${kind}: two presses made 600 ms apart are two`);
+    });
+    // No event, or one a script made (its time is not the member's): made as it is heard.
+    clock += 60_000;
+    await begunSheet(kind, at, async (s) => {
+      s.begin();
+      clock += 499;
+      for (const e of [undefined, { isTrusted: false, timeStamp: 1 }]) {
+        s.press(ends, e);
+        assert.ok(going(s), `${kind}: 499 ms after, ${e ? "a script's" : "no event"}`);
+        assert.equal(s.r.sheet.twice(e), true);
+      }
+      clock += 1;
+      s.press(ends);
+      assert.ok(!going(s), `${kind}: 500 ms after`);
+    });
+    clock += 60_000;
+  }
 });
 
 test("Telegram: a late phone number's note is not carried into the QR chosen instead, while that is set up", async () => {

@@ -222,8 +222,8 @@ export interface SheetProps {
   class?: string;
   /** On a phone, whether it may be pulled down now; not, it springs back. Left out, always. */
   canDrag?: () => boolean;
-  /** Whether a press outside may close it now: not, and the press does nothing. Escape and Close still do. Left out, always. */
-  canPressOut?: () => boolean;
+  /** Whether a press outside may close it now: not, and the press does nothing. Escape and Close still do. Handed the press. Left out, always. */
+  canPressOut?: (e?: Event) => boolean;
   /** Whether its Close is drawn now: not, while leaving would lose what is told once. Left out, always. */
   canClose?: () => boolean;
   children: JSX.Element;
@@ -243,9 +243,9 @@ export function Sheet(props: SheetProps): JSX.Element {
   );
   useOpener(isOpen, () => props.returnTo?.() ?? null);
   onAddressChange(() => isOpen() && (props.onAway ?? props.onClose)());
-  const changed = (o: boolean, why: { reason: string; cancel: () => void }) => {
+  const changed = (o: boolean, why: { reason: string; event?: Event; cancel: () => void }) => {
     if (o) return;
-    if (why.reason === "outside-press" && !(props.canPressOut?.() ?? true)) return why.cancel();
+    if (why.reason === "outside-press" && !(props.canPressOut?.(why.event) ?? true)) return why.cancel();
     props.onClose();
   };
   return (

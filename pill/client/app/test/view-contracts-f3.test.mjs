@@ -887,9 +887,9 @@ test("P1-1: Sheet: an address change says `onAway` where given, else `onClose`; 
     assert.deepEqual(said, ["away"], "Back or a route switch: onAway");
     const dialog = [...walk(a.tree)].find((n) => n.type === "Dialog");
     // As the library says it: why it closes, and a way to keep it open.
-    const closes = (d, reason) => {
+    const closes = (d, reason, event) => {
       let kept = false;
-      d.props.onOpenChange(false, { reason, cancel: () => void (kept = true) });
+      d.props.onOpenChange(false, { reason, event, cancel: () => void (kept = true) });
       return !kept;
     };
     for (const reason of ["escape-key", "outside-press", "close-press"]) assert.ok(closes(dialog, reason), reason);
@@ -900,9 +900,12 @@ test("P1-1: Sheet: an address change says `onAway` where given, else `onClose`; 
     a.dispose();
     said.length = 0;
     let out = false;
-    const held = draw({ onClose: () => said.push("close"), canPressOut: () => out });
+    const asked = [];
+    const held = draw({ onClose: () => said.push("close"), canPressOut: (e) => (asked.push(e), out) });
     const kept = [...walk(held.tree)].find((n) => n.type === "Dialog");
-    assert.equal(closes(kept, "outside-press"), false, "canPressOut says no: a press outside leaves it open");
+    const press = { type: "pointerdown", timeStamp: 1 };
+    assert.equal(closes(kept, "outside-press", press), false, "canPressOut says no: a press outside leaves it open");
+    assert.deepEqual(asked, [press], "handed the press itself: when it was made is the sheet's to read");
     assert.deepEqual(said, []);
     assert.ok(closes(kept, "escape-key") && closes(kept, "close-press"), "Escape and Close still close it");
     out = true;
