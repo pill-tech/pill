@@ -1355,7 +1355,7 @@ html[data-u-at="phone"] :is(.us-page,.plc,.pjp,.rlp) .fld > input:not(textarea){
 /* At a row's end its dots' ink ends on the column's end edge. Its circle hangs past it (`--u-more-out`, unified.css) and the
    dots go the rest of the way in it. A list that has one ends every value 28 in, whatever each of its rows ends with
    (Devices: this one's arrow, the others' More). A way to the hub (`.dcx-r`) ends its own way (connections.css). */
-:is(.us-rows,.u-list):has(>li.us-more-r:not(.dcx-r)>.us-more,>li>.us-row>.us-row-e>.us-more){--u-row-mark:28px}
+:is(.us-rows,.u-list):where(:not([data-models])):has(>li.us-more-r:not(.dcx-r)>.us-more,>li>.us-row>.us-row-e>.us-more){--u-row-mark:28px}
 html[data-u-at] :is(.us-rows,.u-list)>li.us-more-r:not(.dcx-r)>.us-more.u-ib{margin-inline:calc(24px + var(--u-more-out) - var(--u-tap)) calc(0px - var(--u-more-out))}
 html[data-u-at] .us-row>.us-row-e>.us-more.u-ib{margin-inline:calc(20px + var(--u-more-out) - var(--u-tap)) calc(0px - var(--u-more-out))}
 html[data-u-at] :is(:is(.us-rows,.u-list)>li.us-more-r:not(.dcx-r),.us-row>.us-row-e)>.us-more>.u-ic{translate:calc(var(--u-tap)/2 - var(--u-ic)*.3125 - var(--u-more-out))}

@@ -82,8 +82,9 @@ export const WIDE = 900;
  * takes what it is wide.
  */
 const [wide, setWide] = createSignal(false, { ownedWrite: true });
-/** That width; the bar's height (`--_ap-bar`), which the preview is pinned under: a phone's grows with Draft and larger
- *  text; and the preview's own (`--_ap-pv`), which grows as its words wrap. And a field Tab comes to, clear of both. */
+/** That the page holds the builder (`data-ap-build`) and has that width; the bar's height (`--_ap-bar`), which the preview
+ *  is pinned under: a phone's grows with Draft and larger text; and the preview's own (`--_ap-pv`), which grows as its
+ *  words wrap. And a field Tab comes to, clear of both. */
 function followPage(column: HTMLElement): () => void {
   const page = column.closest<HTMLElement>(".us-page");
   const bar = page?.querySelector<HTMLElement>(":scope > .u-bar");
@@ -96,6 +97,7 @@ function followPage(column: HTMLElement): () => void {
     if (bar) page!.style.setProperty("--_ap-bar", `${bar.getBoundingClientRect().height}px`);
     if (card) page?.style.setProperty("--_ap-pv", `${card.getBoundingClientRect().height}px`);
   };
+  page?.setAttribute("data-ap-build", "");
   look();
   const seen = new ResizeObserver(look);
   seen.observe(column);
@@ -118,6 +120,7 @@ function followPage(column: HTMLElement): () => void {
   return () => {
     seen.disconnect();
     off.abort();
+    page?.removeAttribute("data-ap-build");
     page?.removeAttribute("data-ap-wide");
     page?.style.removeProperty("--_ap-bar");
     page?.style.removeProperty("--_ap-pv");

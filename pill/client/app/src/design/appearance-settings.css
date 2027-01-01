@@ -150,7 +150,7 @@ html[data-u-at="desk"] .ap-pin {
   margin: -12px -8px 8px;
 }
 :is(.ap-pin, .ap-build-pv)::after,
-html[data-u-at="desk"] .us-page:has(> .u-body > .u-col > .ap-build) > .u-bar::after {
+html[data-u-at="desk"] .us-page.us-page.us-page[data-ap-build] > .u-bar::after {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -666,20 +666,22 @@ html[data-u-at="phone"] .ap-page .us-row.us-segrow > .us-row-e > .u-seg {
 }
 /* The page is long and its Save is in its bar: the bar stays, and the preview stands under it. `--_ap-bar` is the bar's
    height, as Builder.tsx `followPage` measures it (a phone's grows with its words); these are the first paint's.
-   `--_ap-top` is the column's own room over the preview (`.u-col`). */
-.us-page:has(> .u-body > .u-col > .ap-build) {
+   `--_ap-top` is the column's own room over the preview (`.u-col`). `data-ap-build` (Builder.tsx `followPage`) says the
+   page holds the builder: asked by `:has()`, every Settings page was asked it again at each row a list scrolled in. The
+   class said three times keeps the weight that had. */
+.us-page.us-page.us-page[data-ap-build] {
   --_ap-bar: 56px;
   --_ap-top: 20px;
 }
-html[data-u-at="phone"] .us-page:has(> .u-body > .u-col > .ap-build) {
+html[data-u-at="phone"] .us-page.us-page.us-page[data-ap-build] {
   --_ap-bar: calc(var(--u-bar) + var(--u-safe-t));
   --_ap-top: 8px;
 }
 /* The frame starts its pane under the notch, and its bar keeps no second share (sidebar-ux.css): nor does this. */
-html[data-u-at="phone"] .app.r27.phn .us-page:has(> .u-body > .u-col > .ap-build) {
+html[data-u-at="phone"] .app.r27.phn .us-page.us-page.us-page[data-ap-build] {
   --_ap-bar: var(--u-bar);
 }
-.us-page:has(> .u-body > .u-col > .ap-build) > .u-bar {
+.us-page.us-page.us-page[data-ap-build] > .u-bar {
   position: sticky;
   top: 0;
   z-index: 4;

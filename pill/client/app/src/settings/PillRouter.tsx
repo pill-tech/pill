@@ -510,7 +510,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
             <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: asked() })}</p>
           </Show>
           <Show when={models().length} fallback={<p class="u-set-none">{t("settings.pillRouter.noModelsSyncedYet")}</p>}>
-            <ul class="u-list acx-rows acx-ml" aria-labelledby={modelsId}>
+            <ul class="u-list acx-rows acx-ml" data-models aria-labelledby={modelsId}>
               <VirtualRows each={listed()} by={(m) => str(m.id)}>
                 {(m) => {
                   const said = uid("prm");

@@ -1370,7 +1370,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
       <Show when={asked() && !listed().length}>
         <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: asked() })}</p>
       </Show>
-      <ul class="u-list acx-rows acx-ml" aria-labelledby={props.labelledBy}>
+      <ul class="u-list acx-rows acx-ml" data-models aria-labelledby={props.labelledBy}>
         <VirtualRows each={listed()} by={(m) => m.name} keepKey={changing()}>
           {(m) => row(m)}
         </VirtualRows>

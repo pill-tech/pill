@@ -245,7 +245,7 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
                   <Show when={g().tier}>{(k) => <span class="u-chip">{kindWord(k() as Exclude<ReturnType<typeof k>, "">)}</span>}</Show>
                   <span class="ms-tok">{t("settings.multiSource.on", { n: switches.tally(new Map(g().rows.map((e) => [e.key, e.on] as const))) })}</span>
                 </h3>
-                <ul class="u-list" aria-label={t("settings.multiSource.models2", { from: g().from })}>
+                <ul class="u-list" data-models aria-label={t("settings.multiSource.models2", { from: g().from })}>
                   <VirtualRows each={g().rows} by={(e) => e.key}>
                     {(e) => {
                       const said = uid("mss");

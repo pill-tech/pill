@@ -1525,7 +1525,7 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
           </div>
         </Show>
         <Show when={shown().length} fallback={<p class="u-set-none">{asked() ? t("settings.harnesses.noModelCalled", { q: asked() }) : t("settings.harnesses.noModel")}</p>}>
-          <ul class="u-list" aria-labelledby={sid}>
+          <ul class="u-list" data-models aria-labelledby={sid}>
             <VirtualRows each={shown()} by={(m) => str(m.name)}>
               {(m) => {
                 const said = uid("hms");

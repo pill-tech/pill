@@ -20,11 +20,13 @@ html :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic:is([dir=rtl], [di
 html :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic[data-turns]:is([dir=rtl], [dir=rtl] *) {
   translate: -4.6px;
 }
-/* A list that has a More (settings2.css widens its `--u-row-mark`): said over any rule a page has for its own rows. */
-html[data-u-at] .us-page .u-set-col .u-list:has(> li.us-more-r > .us-more) > li:not(.us-more-r) > .u-row > .u-row-e > .u-ic {
+/* A list that has a More (settings2.css widens its `--u-row-mark`): said over any rule a page has for its own rows.
+   Neither this nor the next asks its `:has()` of a list of models (`data-models`): its rows end in a switch, never a
+   value, an arrow or a More, and each row scrolled in had the whole list styled anew. */
+html[data-u-at] .us-page .u-set-col .u-list:where(:not([data-models])):has(> li.us-more-r > .us-more) > li:not(.us-more-r) > .u-row > .u-row-e > .u-ic {
   margin-inline-start: calc(var(--u-row-mark) - 22px);
 }
-.us-page .u-set-col .u-list:has(> li > .u-row > .u-row-e > .u-ic, > li > .us-more) > li:not(.us-more-r) > .u-row > .u-row-e:has(> .u-set-v:last-child),
+.us-page .u-set-col .u-list:where(:not([data-models])):has(> li > .u-row > .u-row-e > .u-ic, > li > .us-more) > li:not(.us-more-r) > .u-row > .u-row-e:has(> .u-set-v:last-child),
 .u-page .pjs2:has(> .pjr > .pjr-e > .u-ic) > .pjr > .pjr-e:has(> .pjv:last-child) {
   margin-inline-end: var(--u-row-mark);
 }

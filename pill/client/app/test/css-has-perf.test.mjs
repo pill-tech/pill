@@ -252,6 +252,63 @@ test("no [aria-busy] left of a combinator unless the rule's rightmost compound n
   for (const s of ['.a[aria-busy="true"] > .b', ".a[aria-busy=true]", "span[aria-busy]::after", ".a[aria-busy] > span.b", ".a > span"]) assert.equal(busyUnkeyed(s), false, s);
 });
 
+/** The compounds of a selector that hold a `:has()` and stand left of a combinator: Blink marks each element one is asked
+ *  of, and a node put in or taken out anywhere under it restyles what any such rule could reach there. */
+const asksLeft = (sel) => compounds(sel).slice(0, -1).filter(holdsHas);
+
+test("no :has() left of a combinator is asked of a Settings page, or of a list of models in one", () => {
+  // A list of 460 models puts rows in and takes them out as it scrolls. Three such rules on its ancestors had 8,307 elements
+  // restyled over 40 steps, where 4,232 are with no `:has()` in the app at all.
+  const page = [], lists = [];
+  let asked = 0;
+  for (const file of sheets(SRC)) {
+    if (relative(SRC, file) === "sidebar-pages/kit.css") continue;
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
+      for (const c of asksLeft(sel)) {
+        const own = parts(c), at = `${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 200)}`;
+        if (own.some((p) => /^\.(us-page|us-main|u-page|u-body|u-col|u-set-col|acx|acx-models|acx-models-sec|acx-ml)$/.test(p))) page.push(at);
+        if (own.includes(".u-list") && /\.us-page\b/.test(sel)) {
+          asked++;
+          // Before the `:has()`: a browser reads a compound from its start, and is done with a list of models there.
+          const not = own.indexOf(":where(:not([data-models]))");
+          if (not < 0 || not > own.findIndex((p) => p.startsWith(":has("))) lists.push(at);
+        }
+      }
+    }
+  }
+  assert.ok(asked >= 2, `the scan finds the lists' rules: ${asked}`);
+  assert.deepEqual(page, [], "say it with an attribute on the page (`data-ap-build`)");
+  assert.deepEqual(lists, [], "hold it to `.u-list:where(:not([data-models]))`");
+  for (const s of [".us-page:has(> .a) > .b", ".x .us-page:has(.a) .b::after"]) assert.equal(asksLeft(s).length, 1, s);
+  for (const s of [".us-page:has(.a)", ".us-page > .b:has(.a)::after", ".us-page[data-a] > .b"]) assert.equal(asksLeft(s).length, 0, s);
+});
+
+test("a list of models says so, and no row of one ends as the rules that pass it by would have it", () => {
+  const at = (f) => asEnglish(readFileSync(join(SRC, "settings", f), "utf8"), { tr: "" });
+  const all = readdirSync(join(SRC, "settings"), { recursive: true }).filter((f) => f.endsWith(".tsx") && /<VirtualRows /.test(at(f))).sort();
+  assert.deepEqual(all, ["Auth.tsx", "Harnesses.tsx", "MultiSource.tsx", "PillRouter.tsx"]);
+  for (const f of all) {
+    const s = at(f);
+    const [, ul] = s.match(/(<ul [^\n]*>)\s*<VirtualRows /) ?? [];
+    assert.match(ul ?? "", /^<ul class="u-list[^"]*" data-models /, f);
+    assert.equal(s.split(" data-models ").length, 2, `${f}: no other list says it`);
+    // Auth.tsx draws its row apart, in `row`.
+    const drawn = f === "Auth.tsx" ? s.slice(s.indexOf("const row = (m: () => CatalogEntry) => {"), s.indexOf('<div class="acx-models"')) : s.slice(s.indexOf("<VirtualRows "), s.indexOf("</VirtualRows>"));
+    assert.match(drawn, /<RowSwitch|<Toggle/, f);
+    assert.doesNotMatch(drawn, /u-set-v|us-more|\bchevron\b|\bmore=|\bvalue=/, f);
+  }
+});
+
+test("the theme builder's page says so for as long as the builder is in it", () => {
+  const builder = src("settings/appearance/Builder.tsx");
+  assert.match(builder, /onSettled\(\(\) => followPage\(controls!\.parentElement!\)\);/);
+  assert.match(builder, /const page = column\.closest<HTMLElement>\("\.us-page"\);/);
+  // Before the bar is measured, which it is as its rules draw it.
+  assert.match(builder, /page\?\.setAttribute\("data-ap-build", ""\);\s*look\(\);/);
+  assert.match(builder, /return \(\) => \{[^}]*page\?\.removeAttribute\("data-ap-build"\);/);
+  assert.equal(readdirSync(SRC, { recursive: true }).filter((f) => f.endsWith(".tsx") && /class="[^"]*\bap-build[ "]/.test(readFileSync(join(SRC, f), "utf8"))).join(), "settings/appearance/Builder.tsx");
+});
+
 const KIT = join(SRC, "sidebar-pages/kit.css");
 /** The files that can load a sheet: every script extension Vite takes, and the sheets themselves. */
 const LOADERS = /\.(?:[cm]?[jt]s|[jt]sx|css)$/;
