@@ -867,8 +867,9 @@ function turnAfter(turns: Turn[], message: Turn): { last: number; over: boolean 
  * be an earlier message's of the same words, which this device never saw queued: it is that one's if its turn was over
  * by the time this one began, and this one's if its turn went on well after. Where both are in (the row behind the
  * transcript by a whole turn, the node's clock behind the hub's: the copy of the next message of these words may be
- * stamped after this turn began), the one that came here nearest to when the turn began is, but for one whose turn was
- * over by then. `sure`: known to be its copy, for good; else only as far as can be told yet.
+ * stamped after this turn began), the one that came here nearest to when the turn began is, but for one whose turn is
+ * known to have been over by then (one that wrote nothing is not). `sure`: known to be its copy, for good; else only as
+ * far as can be told yet.
  */
 function takenCopy(thread: string, turns: Turn[], id: string, began: number, is: (t: Turn) => boolean): { turn: Turn; sure: boolean } | undefined {
   const found = turns.slice(-RECENT).filter(is);
@@ -888,9 +889,10 @@ function takenCopy(thread: string, turns: Turn[], id: string, began: number, is:
     // the nearest of them. Seen at one moment (a phone woken), nothing but the clocks tells them apart. Never one whose
     // turn was done writing before this one began: that is an earlier message's, however late the real copy came here.
     const off = (t: Turn) => Math.abs(came(t) - began);
+    // One that ended with nothing written says not when: it is not known to be done, and the nearest is its copy.
     const done = (t: Turn) => {
-      const { last, over } = turnAfter(turns, t);
-      return last < began && (over || last > -Infinity);
+      const { last } = turnAfter(turns, t);
+      return last > -Infinity && last < began;
     };
     let own = since;
     for (const t of found.slice(0, found.indexOf(since))) if ((ofTaking(t) || cameSince(t)) && !done(t) && off(t) < off(own)) own = t;

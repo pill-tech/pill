@@ -2559,6 +2559,33 @@ test("lag: two of the same words, the row past the first's whole answer, the nod
   }
 });
 
+test("lag: two of the same words, the first's turn over with nothing written, the row past all of it: each keeps its own (#61866)", async () => {
+  // A node's clock a moment behind the hub's is enough: the first's copy is stamped just before its turn began.
+  for (const clock of [-100, -1_000, -3_000])
+    for (const device of [0, -300, 300]) {
+      const t = `t-lag-two-empty-${clock}-${device}`;
+      const S = Date.now();
+      const node = (ms) => S + ms + clock;
+      const h1 = byMe(`te1${clock}${device}`, "continue", S - 60);
+      const h2 = byMe(`te2${clock}${device}`, "continue", S - 40);
+      const look = (turns, queued, state, ms, more) => lookAt(t, turns, queued, state, S + device + ms, more);
+      await look([ag(1)], [h1, h2], "warm", -20, { takes: true });
+      const c1 = { ...at(2, "continue"), at: node(60) };
+      await look([ag(1), c1], [h1, h2], "warm", 100, { takes: true });
+      // Its turn says nothing: its end is on the part before its message (blocks.ts), with no time of its own.
+      const turns = [{ ...ag(1), live: false, ended: 3 }, c1];
+      await look(turns, [h1, h2], "warm", 4_100, { takes: true });
+      turns.push({ ...at(5, "continue"), at: node(4_260) });
+      await look(turns, [h1, h2], "warm", 4_300, { takes: true });
+      assert.deepEqual((await look(turns, [h1, h2], "running", 4_500, { taking: h1.id, since: S })).drawn, [], `${clock}/${device}: the first`);
+      turns.push(over(6, node(6_000)));
+      const second = { taking: h2.id, since: S + 4_200 };
+      for (const ms of [6_100, 11_000, 60_000]) assert.deepEqual(await look(turns, [h2], "running", ms, second), NOTHING, `${clock}/${device}: the second, at ${ms}`);
+      assert.deepEqual(await look(turns, [], "warm", 60_100, { takes: true }), NOTHING);
+      forget(t);
+    }
+});
+
 test("lag: an earlier message's copy, seen just before a turn began or along with its own, is never taken for the one it took", async () => {
   // The earlier one's, sent elsewhere and never seen queued here, answered at once: seen as it came, or all together.
   for (const together of [false, true]) {
