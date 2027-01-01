@@ -90,27 +90,34 @@ pub(crate) fn is_workspace_routine_thread(conn: &rusqlite::Connection, row: &Thr
 /// What a workspace routine's run acts on none of
 /// (`run::routine_kept_from_assistant`).
 ///
-/// `by`'s own line is never one: a thread under it, nor one it is under (a
-/// thread of his assistant's that a workspace routine's turn holds steers
-/// the helpers it started, and they write to it). The assistant thread
-/// itself is one even to a thread under it.
+/// `by` itself is never one, nor is a thread of its own line, under it or
+/// one it is under, that is held as it is
+/// ([`is_workspace_routine_thread`]): a thread of his assistant's that a
+/// workspace routine's turn holds steers the helpers it started, and they
+/// write to it. One `by` is under that nothing holds (a helper whose
+/// helper the routine posts into, or one a member's turn let go) is one:
+/// woken by `by`, it could write on a channel itself. The assistant thread
+/// is one even to a thread under it.
 pub(crate) fn is_assistants_beside(conn: &rusqlite::Connection, by: &Thread, row: &Thread) -> R<bool> {
     let Some(assistant) = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(false) };
     if row.id == assistant {
         return Ok(true);
     }
-    Ok(told_up_to(conn, row, &assistant, Some(&by.id))? && !told_up_to(conn, by, &row.id, None)?)
+    if row.id == by.id || !told_up_to(conn, row, &assistant)? {
+        return Ok(false);
+    }
+    let own_line = told_up_to(conn, row, &by.id)? || told_up_to(conn, by, &row.id)?;
+    Ok(!(own_line && is_workspace_routine_thread(conn, row)?))
 }
 
 /// Whether what `row` ends with is told, thread by thread, up to `to`
 /// ([`pill_proto::waited_parent_of`]: a helper's parent, the thread a
 /// handoff took over from, the thread that started one with no parent;
-/// never a fork's source), without passing through `but`. A thread begun in
-/// a project with no parent (a discussion there) is that project's work and
-/// ends the walk, as it does for [`is_workspace_routine_thread`]. So does a
-/// thread that is gone, which is told nothing, and a lineage that comes
-/// back on itself.
-fn told_up_to(conn: &rusqlite::Connection, row: &Thread, to: &ThreadId, but: Option<&ThreadId>) -> R<bool> {
+/// never a fork's source). A thread begun in a project with no parent (a
+/// discussion there) is that project's work and ends the walk, as it does
+/// for [`is_workspace_routine_thread`]. So does a thread that is gone,
+/// which is told nothing, and a lineage that comes back on itself.
+fn told_up_to(conn: &rusqlite::Connection, row: &Thread, to: &ThreadId) -> R<bool> {
     let mut seen = std::collections::HashSet::new();
     let mut at: std::borrow::Cow<'_, Thread> = std::borrow::Cow::Borrowed(row);
     loop {
@@ -121,7 +128,7 @@ fn told_up_to(conn: &rusqlite::Connection, row: &Thread, to: &ThreadId, but: Opt
         if &up == to {
             return Ok(true);
         }
-        if Some(&up) == but || !seen.insert(at.id.clone()) {
+        if !seen.insert(at.id.clone()) {
             return Ok(false);
         }
         match ctx::get::<Thread>(conn, up.as_str())? {

@@ -60,11 +60,11 @@ pub(crate) const WORKSPACE_ROUTINE_A2A_ONLY: &str =
 /// it found goes by `assistant.a2a.send` alone. Nor does it do any of that
 /// to a helper of his assistant's, or any other thread whose end is told up
 /// to it (`assistant::is_assistants_beside`): what it wrote there would
-/// come back into his assistant thread as that thread's report. Its own
-/// line, and a question one of them asked it, which it still answers
-/// (`thread.answer_peer`), are not held. A run the assistant holds
-/// that thread from is told it is not there before this
-/// (`assistant::holds_from`); a run of the owner's own routine (tagged
+/// come back into his assistant thread as that thread's report. Threads of
+/// its own line that are held as it is, and a question one of them asked
+/// it, which it still answers (`thread.answer_peer`), are not refused. A
+/// run the assistant holds that thread from is told it is not there before
+/// this (`assistant::holds_from`); a run of the owner's own routine (tagged
 /// his) sees it, and is told this.
 pub(crate) fn routine_kept_from_assistant(ctx: &Ctx, by: &Thread, row: &Thread) -> R<()> {
     if is_routine_kept_from_assistant(ctx, by, row)? {
@@ -76,7 +76,7 @@ pub(crate) fn routine_kept_from_assistant(ctx: &Ctx, by: &Thread, row: &Thread) 
 /// Whether [`routine_kept_from_assistant`] refuses `by` acting on `row`: a
 /// storage error is passed on, never read as either answer.
 fn is_routine_kept_from_assistant(ctx: &Ctx, by: &Thread, row: &Thread) -> R<bool> {
-    Ok(by.id != row.id && super::assistant::is_assistants_beside(ctx.conn, by, row)? && super::assistant::is_workspace_routine_thread(ctx.conn, by)?)
+    Ok(super::assistant::is_assistants_beside(ctx.conn, by, row)? && super::assistant::is_workspace_routine_thread(ctx.conn, by)?)
 }
 
 /// [`routine_kept_from_assistant`] for the thread acting now, if a thread

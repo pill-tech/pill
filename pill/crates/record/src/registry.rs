@@ -634,8 +634,8 @@ impl PeerAsker {
     /// (`run::routine_kept_from_assistant`).
     fn kept_from_assistant(&self, conn: &Connection, row: &Thread) -> R<bool> {
         match &self.routine {
-            Some(me) if me.id != row.id => crate::reduce::assistant::is_assistants_beside(conn, me, row),
-            _ => Ok(false),
+            Some(me) => crate::reduce::assistant::is_assistants_beside(conn, me, row),
+            None => Ok(false),
         }
     }
 }
