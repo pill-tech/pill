@@ -2394,6 +2394,35 @@ async fn a_card_that_does_not_read_is_never_changed_in_settings() {
     h.hub.stop().await;
 }
 
+/// Settings: nor is a login whose value does not read as one. Its notes and
+/// TOTP key may be in it still, so it is never taken for one with none;
+/// another kind is written over it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_that_does_not_read_is_never_changed_in_settings() {
+    let h = start_hub("vp-save-login-corrupt").await;
+    let save = |password: &str| json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"] }).to_string(), "replace": true });
+    h.send("secret.save", save("first-0123")).await.expect("kept");
+    sealed_beneath(&h, "BANK", r#"{"v":2,"kind":"password","password":"first-0123","notes":"PIN hint: cut sho"#);
+    let before = h.hub.keys.test_secret("BANK").unwrap();
+    let noted = h.hub.keys.secret_typed("BANK").unwrap();
+    let refused = h.send("secret.save", save("second-0123")).await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Invalid { .. }) && why(&refused).contains("the kept secret could not be read"), "{refused:?}");
+    assert!(!why(&refused).contains("0123") && !why(&refused).contains("PIN"), "no value is said back: {refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), before, "nothing was written, its version included");
+    assert_eq!(h.hub.keys.secret_typed("BANK").unwrap(), noted, "what is noted of it as it was");
+
+    // As the refusal says to: deleted, then added again.
+    h.output("secret.delete", json!({ "name": "BANK" })).await;
+    h.output("secret.save", save("second-0123")).await;
+    assert_eq!(sealed_as(&h, "BANK")["password"], "second-0123");
+
+    // Another kind has none of a login's fields to keep.
+    sealed_beneath(&h, "BANK", "cut sho");
+    h.output("secret.save", json!({ "name": "BANK", "kind": "api_key", "value": "sk-sample-0123", "replace": true })).await;
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap().0.as_str(), "sk-sample-0123");
+    h.hub.stop().await;
+}
+
 /// A login written over while what is noted of it cannot be read is
 /// refused as failed, never taken for one with nothing to carry over: its
 /// value, notes and TOTP key stay as they were, and the same save sent

@@ -469,9 +469,10 @@ pub(crate) fn normalize_for(item: &ExternalItem, mode: SyncMode) -> Result<Norma
 /// A login's change (`sealed`, checked) with what the owner's client
 /// never sees kept from the login it changes (`kept`): its notes and TOTP
 /// key, where the change leaves them out or blank. Sealed again with its
-/// metadata; None when there is nothing to keep.
+/// metadata; None when there is nothing to keep. Refused where what is kept
+/// does not read as a login: what it held is never lost unsaid.
 pub(crate) fn login_with_unshown_kept(sealed: &str, kept: &str) -> Result<Option<(Zeroizing<String>, serde_json::Value)>, String> {
-    let Ok(kept) = serde_json::from_str::<crate::vault::PasswordIn>(kept) else { return Ok(None) };
+    let kept: crate::vault::PasswordIn = serde_json::from_str(kept).map_err(|_| crate::vault::KEPT_UNREAD.to_owned())?;
     let mut merged: crate::vault::PasswordIn = serde_json::from_str(sealed).map_err(|_| "the changed login is no login".to_owned())?;
     let mut carried = false;
     if merged.totp_uri.trim().is_empty() && !kept.totp_uri.trim().is_empty() {

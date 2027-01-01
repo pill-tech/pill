@@ -1462,6 +1462,33 @@ async fn a_synced_login_not_read_is_changed_once_it_is() {
     assert_eq!(owed(&h, &id), [(name.clone(), 0)]);
 }
 
+/// A synced login whose value does not read as one is never changed here:
+/// its notes and TOTP key may be in it still, and would be blanked upstream.
+/// Nothing is written and nothing owed. Changed in its manager and synced, it
+/// reads again and is changed here as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_synced_login_that_does_not_read_is_never_changed_here() {
+    let h = Hub::start("corrupt-save").await;
+    let (id, names) = synced_vault(&h, "CorruptSave", &["Bank"]).await;
+    let name = &names[0];
+    let keys = &h.hub.way.keys;
+    let (typed, prov) = (keys.try_secret_typed(name).unwrap().unwrap(), keys.provenance(name).unwrap());
+    keys.put_synced_secret(name, r#"{"v":2,"kind":"password","password":"upstream","notes":"PIN hint: cut sho"#, h.hub.way.clock.now(), &typed, &prov).unwrap();
+    let before = keys.try_secret_raw(name).unwrap();
+    let refused = edit(&h, name, "ours").await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason == "the kept secret could not be read"), "{refused:?}");
+    assert_eq!(keys.try_secret_raw(name).unwrap(), before, "nothing was written");
+    assert_eq!((keys.provenance(name).unwrap(), owed(&h, &id)), (prov, vec![]), "synced still, and nothing owed");
+    sync(&h, &id, "both").await;
+    assert_eq!(upstream_password("CorruptSave", "Bank"), "upstream", "nothing was sent");
+
+    let salt = open_source(keys, &id).unwrap().salt;
+    adapters().onepassword.put_upstream(&salt, login("CorruptSave-Bank", "Bank", "mended there").with(|i| i.vault = Some("CorruptSave".into())));
+    sync(&h, &id, "pull").await;
+    edit(&h, name, "ours").await.unwrap();
+    assert_eq!(owed(&h, &id), [(name.clone(), 0)]);
+}
+
 /// A conflict is settled neither way while its item is not read: it stays
 /// one, both sides as they were, its edit owed, until it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

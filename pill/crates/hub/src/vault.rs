@@ -598,6 +598,20 @@ fn or_kept(its: &mut String, kept: &str) {
     }
 }
 
+/// What is kept does not read as its kind, so nothing is written over it. The
+/// app tells it by these words (`client/app/src/asks/refusal.ts`,
+/// `client/app/src/settings/vaultRefusal.ts`).
+pub(crate) const KEPT_UNREAD: &str = "the kept secret could not be read";
+
+/// `sealed`, made of what was given and what is kept: refused where the two
+/// do not fit in one secret, which is never cut.
+fn fits_with_kept(sealed: &str) -> Result<(), String> {
+    if sealed.len() > SECRET_VALUE_MOST {
+        return Err(format!("a secret is at most {} KiB, and with what is kept already this one is more", SECRET_VALUE_MOST / 1024));
+    }
+    Ok(())
+}
+
 /// An ask's answer over a kept secret of its own kind (`given` and `kept`,
 /// as they are sealed), with what its form never showed of the kept one: a
 /// field it leaves out or blank stays as it was. A login's addresses are not
@@ -609,8 +623,7 @@ fn or_kept(its: &mut String, kept: &str) {
 /// already"): nothing kept is ever left out unsaid.
 fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Zeroizing<String>, Value)>, String> {
     let unread = |_| "the answer is no secret of its kind".to_owned();
-    // The app tells it by "could not be read" (`client/app/src/asks/refusal.ts`).
-    let kept_unread = |_| "the kept secret could not be read".to_owned();
+    let kept_unread = |_| KEPT_UNREAD.to_owned();
     let (sealed, meta) = match kind {
         SecretKind::Password => {
             let kept: PasswordIn = serde_json::from_str(kept).map_err(kept_unread)?;
@@ -658,9 +671,7 @@ fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Ze
         }
         SecretKind::Generic | SecretKind::ApiKey => return Ok(None),
     };
-    if sealed.len() > SECRET_VALUE_MOST {
-        return Err(format!("a secret is at most {} KiB, and with what is kept already this one is more", SECRET_VALUE_MOST / 1024));
-    }
+    fits_with_kept(&sealed)?;
     Ok(Some((sealed, meta)))
 }
 
@@ -675,7 +686,8 @@ fn totp_named(given: &str, issuer: &str, account: &str) -> Result<(Zeroizing<Str
 
 /// [`totp_named`] over a key that is locked: its names from what is noted
 /// beside it (`meta`). None where one the answer leaves blank is not noted, so
-/// it may be lost; noted as blank, there is none to lose.
+/// it may be lost; noted as blank, there is none to lose. Refused where they
+/// do not fit in one secret, as an opened one's are ([`answered_over`]).
 fn totp_named_as_noted(given: &str, meta: Option<&Value>) -> Result<Option<(Zeroizing<String>, Value)>, String> {
     let key: TotpIn = serde_json::from_str(given).map_err(|_| "the answer is no secret of its kind".to_owned())?;
     let noted = |name: &str| meta.and_then(|meta| meta[name].as_str());
@@ -683,7 +695,9 @@ fn totp_named_as_noted(given: &str, meta: Option<&Value>) -> Result<Option<(Zero
     if (key.issuer.trim().is_empty() && issuer.is_none()) || (key.account.trim().is_empty() && account.is_none()) {
         return Ok(None);
     }
-    totp_named(given, issuer.unwrap_or_default(), account.unwrap_or_default()).map(Some)
+    let (sealed, meta) = totp_named(given, issuer.unwrap_or_default(), account.unwrap_or_default())?;
+    fits_with_kept(&sealed)?;
+    Ok(Some((sealed, meta)))
 }
 
 /// Whether a custom secret's answer (`given`, as it is sealed) fills every
@@ -2060,7 +2074,9 @@ impl WayIn {
         let merged = match kind {
             SecretKind::Password => crate::vault_sync::login_with_unshown_kept(&parsed.value, prior),
             // A card's form shows the same fields in Settings as in an ask.
-            _ => answered_over(kind, &parsed.value, prior),
+            SecretKind::Card => answered_over(kind, &parsed.value, prior),
+            // Settings shows every field of these (`hides_fields_in_settings`).
+            SecretKind::Custom | SecretKind::Totp | SecretKind::Generic | SecretKind::ApiKey => Ok(None),
         };
         if let Some((value, meta)) = merged.map_err(Rejected::invalid)? {
             parsed.value = value;
@@ -3799,6 +3815,34 @@ mod tests {
         assert!(parse(SecretKind::Totp, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", None, &[]).is_ok());
         assert!(parse(SecretKind::Totp, "otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", None, &[]).is_err());
         assert!(parse(SecretKind::Totp, "GEZDG", None, &[]).is_err(), "too short");
+    }
+
+    /// A locked TOTP key's answer, with the names noted beside it, is held to
+    /// what one secret holds as an opened one's is, and refused alike.
+    #[test]
+    fn a_totp_key_named_as_noted_is_held_to_a_secrets_size() {
+        let sealed = |seed: usize| totp(&json!({ "secret": "A".repeat(seed) }).to_string()).unwrap().0;
+        let most = sealed(SECRET_VALUE_MOST - (sealed(16).len() - 16));
+        assert_eq!(most.len(), SECRET_VALUE_MOST, "the premise: one that just fits");
+        let noted = |issuer: &str, account: &str| json!({ "issuer": issuer, "account": account });
+        let (kept, _) = totp_named_as_noted(&most, Some(&noted("", ""))).unwrap().expect("noted as blank");
+        assert_eq!(*kept, *most, "as large as one may be");
+        let locked = totp_named_as_noted(&most, Some(&noted("Bank", "me"))).expect_err("past it");
+        assert!(locked.contains("at most 64 KiB") && locked.contains("kept already"), "{locked}");
+        let opened = totp(&json!({ "secret": "A".repeat(16), "issuer": "Bank", "account": "me" }).to_string()).unwrap().0;
+        assert_eq!(answered_over(SecretKind::Totp, &most, &opened).expect_err("past it, opened"), locked);
+    }
+
+    /// A kept login that does not read is refused by the two ways it is
+    /// written over, alike: never taken for one with nothing to carry over.
+    #[test]
+    fn a_kept_login_that_does_not_read_is_refused_by_settings_and_an_ask_alike() {
+        let given = parse(SecretKind::Password, r#"{"username":"me","password":"new-0123"}"#, None, &[]).unwrap().value;
+        for kept in ["", "not json", r#"{"v":2,"kind":"password","notes":"cut sho"#, r#"{"password":7}"#] {
+            assert_eq!(crate::vault_sync::login_with_unshown_kept(&given, kept).expect_err(kept), KEPT_UNREAD);
+            assert_eq!(answered_over(SecretKind::Password, &given, kept).expect_err(kept), KEPT_UNREAD);
+        }
+        assert!(crate::vault_sync::login_with_unshown_kept(&given, r#"{"username":"me","password":"old-0123"}"#).unwrap().is_none(), "one with nothing unshown");
     }
 
     #[test]
