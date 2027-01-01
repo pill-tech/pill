@@ -273,6 +273,7 @@ impl Vendor {
                 allow_named_audiences: false,
                 allow_resource_origin_audiences: false,
                 allow_uuid_audiences: false,
+                sibling_audiences: Vec::new(),
                 registered_redirect: None,
                 registered_scopes: Vec::new(),
                 bundle_resources: Vec::new(),

@@ -44,7 +44,7 @@
 //! Finishing ([`trade`], then [`keep`]): the returned address checked
 //! ([`crate::remote_mcp::code_from_redirect`]: its `state` and `iss`), the
 //! code traded ([`crate::remote_mcp::exchange_code`]), the token's audience
-//! held to the server ([`crate::remote_mcp::verify_token_audience`]), a
+//! held to the server ([`crate::remote_mcp::verify_audience`]), a
 //! Read-only grant held by scopes refused where the server granted more
 //! ([`crate::remote_mcp::GrantedScope::within_required`]), and the server
 //! called once with the new token (`initialize`, `tools/list`) before
@@ -79,7 +79,7 @@ use serde_json::{json, Value};
 
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
-    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
+    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
     RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, SignInHosts, TokenClient, Tokens, Transport, VersionsNamed, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
@@ -1452,6 +1452,8 @@ async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, arg
         }
         plan => TokenClient::from_plan(&found.server, plan, audiences, subdomains, named, origin, uuids).map_err(|why| failed(why, &hidden))?,
     };
+    // However the client was made: an integration Pill ships alone has any.
+    let token_client = TokenClient { sibling_audiences: client.sibling_audiences.clone(), ..token_client };
     // Moved to a pasted return (a Client ID Metadata Document that does not
     // list the hub's callback, [`cimd_redirect`]): never a thread's.
     if thread.is_some() && mode != CallbackMode::Hub {
@@ -1799,7 +1801,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     way.keys.not_moving()?;
     let tokens: Tokens = exchange_code(&transport, &flow.token_client, &code, &flow.start.verifier, &flow.start.redirect_uri, &flow.start.resource).await.map_err(|why| failed(why, &hidden))?;
     hidden.extend([Some(tokens.access_token.clone()), tokens.refresh_token.clone()].into_iter().flatten());
-    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences, flow.token_client.allow_named_audiences, flow.token_client.allow_resource_origin_audiences, flow.token_client.allow_uuid_audiences).map_err(|why| failed(why, &hidden))?;
+    verify_audience(&tokens.access_token, &flow.start.resource, &flow.token_client).map_err(|why| failed(why, &hidden))?;
     held_to_level(flow, &tokens.scope)?;
     let now = way.clock.now();
     let kept = RemoteMcpTokens {
@@ -1821,6 +1823,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
         allow_named_audiences: flow.token_client.allow_named_audiences,
         allow_resource_origin_audiences: flow.token_client.allow_resource_origin_audiences,
         allow_uuid_audiences: flow.token_client.allow_uuid_audiences,
+        sibling_audiences: flow.token_client.sibling_audiences.clone(),
         registered_redirect: flow.registered_redirect.clone(),
         registered_scopes: flow.registered_scopes.clone(),
         bundle_resources: flow.bundle_resources.clone(),
@@ -3965,6 +3968,7 @@ pub(crate) mod tests {
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
             allow_uuid_audiences: false,
+            sibling_audiences: Vec::new(),
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -4031,6 +4035,7 @@ pub(crate) mod tests {
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
             allow_uuid_audiences: false,
+            sibling_audiences: Vec::new(),
             registered_redirect: Some(redirect.into()),
             registered_scopes: vec!["read".into()],
             bundle_resources: Vec::new(),

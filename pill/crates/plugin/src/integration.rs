@@ -3412,6 +3412,13 @@ pub struct RemoteMcpOauthSpec {
     /// origin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
+    /// The audiences on a host beside the server's own, each for one server
+    /// alone ([`SiblingAudience`]; Drata: a token for
+    /// `https://mcp.drata.com` names `https://mcp-us.drata.com`). Unlike
+    /// `token_audiences`, a built-in's alone, and one region's never counts
+    /// at another's server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sibling_audiences: Vec<SiblingAudience>,
     /// A Read-only grant held by scopes (`oauth_scopes` or `both`) is
     /// verified only where the server said what it granted: the token
     /// answer's `scope`, or a JWT access token's `scope` or `scp` claim.
@@ -3434,6 +3441,30 @@ impl RemoteMcpOauthSpec {
     pub fn read_only_enforcement(&self) -> ReadOnlyEnforcement {
         self.read_only_enforcement.unwrap_or_default()
     }
+}
+
+/// One `auth.remote_mcp_oauth.sibling_audiences` entry: the server it is
+/// for, and the audience on a sibling host that server's tokens name. Each
+/// address is written out whole ([`check_token_audience`]) on a host in
+/// `permissions.network`, and only an integration Pill ships may list one.
+///
+/// The hub takes `audience` only in a token for `resource`, where its host
+/// is under one registrable domain with the server's and the discovered
+/// issuer's, and the token's `iss` is that issuer or the pinned `issuer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiblingAudience {
+    /// The server's own `resource` (RFC 9728), as it declares it.
+    pub resource: String,
+    /// What its tokens name in `aud`.
+    pub audience: String,
+    /// The `iss` its tokens carry, byte for byte, where that is not the
+    /// discovered issuer (a proxied authorization server: the metadata names
+    /// the proxy, the tokens the server behind it). It counts only on the
+    /// discovered token endpoint's own origin, and widens no other rule. One
+    /// `resource` has one at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
 }
 
 /// One profile's remote-MCP OAuth client, as
@@ -3465,6 +3496,9 @@ pub struct RemoteMcpOauthClient {
     /// Whether one of them may stand for any UUID
     /// ([`is_uuid_token_audience`]): a built-in's alone, as above.
     pub allow_uuid_audiences: bool,
+    /// The manifest's `sibling_audiences`, as written: always empty for a
+    /// plugin of the owner's.
+    pub sibling_audiences: Vec<SiblingAudience>,
     /// The manifest's `require_granted_scope`: a Read-only grant held by
     /// scopes needs the server to have said what it granted.
     pub require_granted_scope: bool,
@@ -3487,6 +3521,7 @@ impl fmt::Debug for RemoteMcpOauthClient {
             .field("allow_named_audiences", &self.allow_named_audiences)
             .field("allow_resource_origin_audiences", &self.allow_resource_origin_audiences)
             .field("allow_uuid_audiences", &self.allow_uuid_audiences)
+            .field("sibling_audiences", &self.sibling_audiences)
             .field("require_granted_scope", &self.require_granted_scope)
             .field("extra_params", &self.extra_params)
             .finish()
@@ -3684,6 +3719,25 @@ pub fn check_token_audience(field: &str, audience: &str) -> Result<String, Strin
         return Err(format!("{field} {audience:?} names no host"));
     }
     Ok(host.to_ascii_lowercase())
+}
+
+/// An address [`check_token_audience`] takes, as the hub compares two: its
+/// host in lower case, port 443 dropped however it is written (`:0443`), an
+/// empty path read as `/`, any other path as written. One that is no such
+/// address is given back as it is (the check has refused it).
+fn canonical_audience(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("https://") else { return url.to_owned() };
+    let (authority, path) = rest.find('/').map_or((rest, "/"), |at| rest.split_at(at));
+    // `[::1]` ends in its bracket, never in a port.
+    let (host, port) = match authority.rsplit_once(':').filter(|(_, port)| !port.ends_with(']')) {
+        Some((host, port)) => match port.parse::<u16>() {
+            Ok(443) => (host, String::new()),
+            Ok(port) => (host, format!(":{port}")),
+            Err(_) => return url.to_owned(),
+        },
+        None => (authority, String::new()),
+    };
+    format!("https://{}{port}{path}", host.to_ascii_lowercase())
 }
 
 /// Whether a `token_audiences` entry is a name rather than an address (RFC
@@ -8740,6 +8794,7 @@ impl IntegrationManifest {
             allow_named_audiences: self.built_in,
             allow_resource_origin_audiences: self.built_in,
             allow_uuid_audiences: self.built_in,
+            sibling_audiences: if self.ships_with_pill() { spec.sibling_audiences.clone() } else { Vec::new() },
             require_granted_scope: spec.require_granted_scope,
             extra_params: spec.extra_params.clone(),
         })
@@ -9196,7 +9251,7 @@ impl IntegrationManifest {
             if spec.redirect_uri.is_some() {
                 wrong.push(format!("{here}.fallback_redirect_uri stands in for the hub's own callback, and {here}.redirect_uri is the only address used: name one"));
             }
-            if !self.built_in || self.tier == IntegrationTier::Custom {
+            if !self.ships_with_pill() {
                 wrong.push(format!("{here}.fallback_redirect_uri is a built-in's alone: leave it out, and http://127.0.0.1:51180/ stands in"));
             }
             if spec.client_id.is_none() {
@@ -9258,6 +9313,7 @@ impl IntegrationManifest {
                 Err(why) => wrong.push(why),
             }
         }
+        self.check_sibling_audiences(&format!("{here}.sibling_audiences"), &spec.sibling_audiences, wrong);
         if let Some(scope) = all_scopes.iter().find(|scope| !is_scope_token(scope)) {
             wrong.push(format!("{here}.scopes has {scope:?}, which is not one OAuth scope (printable, no space, quote or backslash)"));
         }
@@ -9272,6 +9328,49 @@ impl IntegrationManifest {
             }
             if !matches!(&spec.scopes, OauthScopes::Levels(levels) if levels.given(CapabilityTier::ReadOnly).is_some()) {
                 wrong.push(format!("{here}.read_only_enforcement {enforcement} needs scopes per level with read_only's own list"));
+            }
+        }
+    }
+
+    /// Whether this is an integration Pill ships: marked `built_in`, and of
+    /// a tier no plugin of the owner's wears.
+    fn ships_with_pill(&self) -> bool {
+        self.built_in && self.tier != IntegrationTier::Custom
+    }
+
+    /// `auth.remote_mcp_oauth.sibling_audiences`: a built-in's alone, each
+    /// address written out whole on a host `permissions.network` names, no
+    /// pair twice, and one pinned issuer at most for a server. Servers and
+    /// audiences are told apart as the hub compares them
+    /// ([`canonical_audience`]), so another spelling of one is no way past
+    /// either; a pinned issuer is told apart byte for byte, as the hub
+    /// matches it.
+    fn check_sibling_audiences(&self, field: &str, pairs: &[SiblingAudience], wrong: &mut Vec<String>) {
+        if pairs.is_empty() {
+            return;
+        }
+        if !self.ships_with_pill() {
+            wrong.push(format!("{field} is a built-in's alone: leave it out"));
+        }
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut pinned: BTreeMap<String, &str> = BTreeMap::new();
+        for pair in pairs {
+            for (name, url) in [("resource", Some(&pair.resource)), ("audience", Some(&pair.audience)), ("issuer", pair.issuer.as_ref())] {
+                let Some(url) = url else { continue };
+                match check_token_audience(&format!("{field}.{name}"), url) {
+                    Ok(host) if !self.permissions.allows(&host) => wrong.push(format!("{field}.{name} {url:?} is on {host}, which permissions.network does not name")),
+                    Ok(_) => {}
+                    Err(why) => wrong.push(why),
+                }
+            }
+            let resource = canonical_audience(&pair.resource);
+            if !seen.insert((resource.clone(), canonical_audience(&pair.audience))) {
+                wrong.push(format!("{field} lists {:?} for {:?} twice", pair.audience, pair.resource));
+            }
+            if let Some(issuer) = pair.issuer.as_deref() {
+                if *pinned.entry(resource).or_insert(issuer) != issuer {
+                    wrong.push(format!("{field} pins two issuers for {:?}: a server has one at most", pair.resource));
+                }
             }
         }
     }

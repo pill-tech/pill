@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{
-    check_cimd_url, check_remote_mcp_redirect_uri, CapabilityTier, IntegrationManifest, OauthScopes, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthSpec, TokenEndpointAuthMethod,
+    check_cimd_url, check_remote_mcp_redirect_uri, CapabilityTier, IntegrationManifest, OauthScopes, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthSpec, SiblingAudience, TokenEndpointAuthMethod,
 };
 use serde_json::{json, Value};
 
@@ -1184,6 +1184,136 @@ fn jira_and_confluence_list_their_sites_as_a_built_ins_alone() {
         assert_eq!((client.token_audiences.len(), client.allow_uuid_audiences), (2, false), "{folder}: never a plugin of the owner's");
         assert!(format!("{client:?}").contains("allow_uuid_audiences: false"));
     }
+}
+
+// ------------------------------------------------------ sibling_audiences
+
+/// A built-in's manifest with these `sibling_audiences`, on Example's hosts.
+fn with_siblings(pairs: Value) -> Value {
+    let mut manifest = with_oauth(json!({ "sibling_audiences": pairs }));
+    manifest["built_in"] = json!(true);
+    // A built-in says where it is set up.
+    manifest["setup_url"] = json!("https://example.com/docs");
+    manifest["permissions"]["network"] = json!(["mcp.example.com", "mcp-eu.example.com", "aud.example.com", "aud-eu.example.com", "tenant.auth0.com", "tenant.eu.auth0.com"]);
+    manifest
+}
+
+const SERVER: &str = "https://mcp.example.com/mcp";
+const AUDIENCE: &str = "https://aud.example.com";
+const PIN: &str = "https://tenant.auth0.com/";
+
+/// `sibling_audiences` are a built-in's alone: refused in any other plugin's
+/// manifest, one that only calls itself built in too, and never handed to
+/// its sign-in.
+#[test]
+fn sibling_audiences_are_a_built_ins_alone() {
+    let pairs = json!([{ "resource": SERVER, "audience": AUDIENCE, "issuer": PIN }]);
+    let resolved = |manifest: Value| parse(manifest).resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+    passes(with_siblings(pairs.clone()));
+    passes(with_siblings(json!([{ "resource": SERVER, "audience": AUDIENCE }])));
+    let client = resolved(with_siblings(pairs.clone()));
+    assert_eq!(client.sibling_audiences, [SiblingAudience { resource: SERVER.into(), audience: AUDIENCE.into(), issuer: Some(PIN.into()) }]);
+    assert!(client.token_audiences.is_empty(), "apart from token_audiences: {client:?}");
+    assert!(format!("{client:?}").contains("sibling_audiences: [SiblingAudience"), "{client:?}");
+
+    let mut left_out = with_siblings(pairs.clone());
+    left_out.as_object_mut().unwrap().remove("built_in");
+    let mut not_built_in = with_siblings(pairs.clone());
+    not_built_in["built_in"] = json!(false);
+    let mut custom = with_siblings(pairs);
+    custom["tier"] = json!("custom");
+    for (what, manifest) in [("left out", left_out), ("false", not_built_in), ("of the custom tier", custom)] {
+        refused(manifest.clone(), "sibling_audiences is a built-in's alone");
+        let wrong = parse(manifest.clone()).check(None, false).expect_err("refused as the owner's own too");
+        assert!(wrong.iter().any(|w| w.contains("sibling_audiences is a built-in's alone")), "{what}: {wrong:#?}");
+        // Held again as the sign-in is made, whatever the check came to say.
+        assert!(resolved(manifest).sibling_audiences.is_empty(), "built_in {what}");
+    }
+
+    // None listed is none written, and any plugin's.
+    let mut none = with_siblings(json!([]));
+    none["built_in"] = json!(false);
+    passes(none.clone());
+    let written = serde_json::to_value(parse(none)).unwrap();
+    assert!(written["auth"]["remote_mcp_oauth"].get("sibling_audiences").is_none(), "{written}");
+}
+
+/// Each address of a pair is written out whole, on a host the manifest
+/// declares; a pair says its server and its audience, and nothing else but a
+/// pinned issuer.
+#[test]
+fn a_sibling_audiences_addresses_are_whole_and_on_declared_hosts() {
+    let pair = |name: &str, url: &str| {
+        let mut pair = json!({ "resource": SERVER, "audience": AUDIENCE, "issuer": PIN });
+        pair[name] = json!(url);
+        with_siblings(json!([pair]))
+    };
+    for name in ["resource", "audience", "issuer"] {
+        for (url, words) in [
+            ("https://other.example.com", "is on other.example.com, which permissions.network does not name"),
+            ("https://aud.example.com.evil.com", "permissions.network does not name"),
+            ("https://*.example.com", "is a pattern"),
+            ("https://aud.example.com/*", "is a pattern"),
+            ("https://{region}.example.com", "has a placeholder"),
+            ("https://aud.example.com?x=1", "has a query or a fragment"),
+            ("https://aud.example.com/#x", "has a query or a fragment"),
+            ("https://u@aud.example.com", "carries a user name"),
+            ("http://aud.example.com", "is not an https:// address"),
+            ("aud.example.com", "is not an https:// address"),
+            ("elevenlabs-api", "is not an https:// address"),
+            ("ari:cloud:jira::site/{uuid}", "has a placeholder"),
+            ("https://127.0.0.1", "points at this machine"),
+            ("https://10.0.0.1", "points at a private, loopback or link-local address"),
+            ("", "is empty"),
+        ] {
+            let manifest = pair(name, url);
+            let wrong = parse(manifest).check(None, true).expect_err("refused");
+            assert!(wrong.iter().any(|w| w.contains(&format!("sibling_audiences.{name}")) && w.contains(words)), "{name} {url:?}: expected {words:?} in {wrong:#?}");
+        }
+    }
+    for bad in [json!({ "resource": SERVER }), json!({ "audience": AUDIENCE }), json!({ "resource": SERVER, "audience": AUDIENCE, "iss": PIN }), json!({ "resource": SERVER, "audience": [AUDIENCE] }), json!(AUDIENCE)] {
+        assert!(IntegrationManifest::from_value(with_siblings(json!([bad.clone()]))).is_err(), "{bad} does not read");
+    }
+}
+
+/// One pair is listed once and one server has one pinned issuer, however
+/// the addresses are spelled: as the hub compares them.
+#[test]
+fn a_sibling_audience_is_listed_once_and_pins_one_issuer_however_it_is_spelled() {
+    let pairs = |pairs: &[(&str, &str, Option<&str>)]| {
+        with_siblings(Value::Array(
+            pairs
+                .iter()
+                .map(|(resource, audience, issuer)| match issuer {
+                    Some(issuer) => json!({ "resource": resource, "audience": audience, "issuer": issuer }),
+                    None => json!({ "resource": resource, "audience": audience }),
+                })
+                .collect(),
+        ))
+    };
+    let root = "https://mcp.example.com";
+    let other_pin = "https://tenant.eu.auth0.com/";
+    let spellings = [root, "https://mcp.example.com/", "https://mcp.example.com:443", "https://mcp.example.com:443/", "https://mcp.example.com:0443", "https://MCP.Example.com"];
+    for again in spellings {
+        refused(pairs(&[(root, AUDIENCE, None), (again, AUDIENCE, None)]), "twice");
+        // A pin on one of the two makes them no less one pair.
+        refused(pairs(&[(root, AUDIENCE, None), (again, AUDIENCE, Some(PIN))]), "twice");
+        // Another audience of one server: one pin for both, never two.
+        refused(pairs(&[(root, AUDIENCE, Some(PIN)), (again, "https://aud-eu.example.com", Some(other_pin))]), "pins two issuers");
+        passes(pairs(&[(root, AUDIENCE, Some(PIN)), (again, "https://aud-eu.example.com", Some(PIN))]));
+        passes(pairs(&[(root, AUDIENCE, Some(PIN)), (again, "https://aud-eu.example.com", None)]));
+    }
+    for again in [AUDIENCE, "https://aud.example.com/", "https://aud.example.com:443", "https://aud.example.com:0443/", "https://AUD.example.COM"] {
+        refused(pairs(&[(root, AUDIENCE, None), (root, again, None)]), "twice");
+    }
+    // A pin is matched byte for byte, so another spelling is another pin.
+    refused(pairs(&[(root, AUDIENCE, Some(PIN)), (root, "https://aud-eu.example.com", Some("https://tenant.auth0.com"))]), "pins two issuers");
+    // Another path, its case or its slash, another port, and another region.
+    for (resource, audience) in [("https://mcp.example.com/mcp", AUDIENCE), ("https://mcp.example.com:8443", AUDIENCE), ("https://mcp-eu.example.com", AUDIENCE), (root, "https://aud.example.com/x")] {
+        passes(pairs(&[(root, AUDIENCE, None), (resource, audience, None)]));
+    }
+    passes(pairs(&[("https://mcp.example.com/mcp", AUDIENCE, None), ("https://mcp.example.com/MCP", AUDIENCE, None), ("https://mcp.example.com/mcp/", AUDIENCE, None)]));
+    passes(pairs(&[(root, AUDIENCE, Some(PIN)), ("https://mcp-eu.example.com", "https://aud-eu.example.com", Some(other_pin))]));
 }
 
 // -------------------------------------------------- require_granted_scope

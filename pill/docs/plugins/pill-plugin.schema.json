@@ -4229,6 +4229,7 @@
           "scopes",
           "read_only_enforcement",
           "token_audiences",
+          "sibling_audiences",
           "require_granted_scope",
           "extra_params"
         ]
@@ -4308,6 +4309,36 @@
             "pattern": "^(https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?|[A-Za-z0-9][A-Za-z0-9_-]{0,127}|[a-z][a-z0-9-]{1,31}:[a-z0-9]([a-z0-9:-]{0,85}[a-z0-9])?/\\{uuid\\})$"
           },
           "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port. An integration Pill ships may also list a name that is no address (ElevenLabs: `elevenlabs-api`): 1 to 128 letters, digits, `-` and `_`, the first a letter or digit. Or it may list the exact root of the server's own origin (Attio: `https://mcp.attio.com` for `https://mcp.attio.com/mcp`), never another path, host or port. The hub takes either only in a token whose `iss` is the discovered issuer, the two compared as addresses (the host in any case, `:443` dropped, an empty path read as `/`). Or it may list a URN-like name that ends in `/{uuid}`, which stands for any one UUID in lower case (Atlassian names the member's site: `ari:cloud:jira::site/{uuid}`), taken only in a token whose `iss` is the discovered issuer or the root of its origin. In any other plugin a name or a `{uuid}` is refused with the manifest, and the root of the server's origin is ignored at sign-in."
+        },
+        "sibling_audiences": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "resource",
+              "audience"
+            ],
+            "properties": {
+              "resource": {
+                "type": "string",
+                "pattern": "^https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?$",
+                "description": "The server the audience is for: its own address as its metadata writes it (RFC 9728 `resource`)."
+              },
+              "audience": {
+                "type": "string",
+                "pattern": "^https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?$",
+                "description": "What that server's tokens name in `aud`, on a sibling host."
+              },
+              "issuer": {
+                "type": "string",
+                "pattern": "^https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?$",
+                "description": "The `iss` the server's tokens carry where that is not the discovered issuer (a proxied authorization server). Matched byte for byte, and only where it is on the exact origin (scheme, host and port) of the discovered token endpoint. It counts for this entry alone: the discovered issuer still counts beside it, and no other audience rule is widened. One server has one at most."
+              }
+            }
+          },
+          "description": "Audiences on a host beside the server's own that a JWT access token may name in `aud`, each for one server alone (Drata: a token for `https://mcp.drata.com` names `https://mcp-us.drata.com`, its issuer `https://drata-prod.us.auth0.com/` pinned). Only an integration Pill ships may list any: in any other plugin one is refused with the manifest. Each address is written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes an entry's `audience` only at the server whose address is its `resource`, so one region's never counts at another's; only where the audience's host and port are beside both that server's and the discovered issuer's (another host under one registrable domain by the Public Suffix List, the same port, never an IP address); and only in a token whose `iss` is the discovered issuer or the entry's pinned `issuer`. All of it is held again at every refresh."
         },
         "require_granted_scope": {
           "type": "boolean",

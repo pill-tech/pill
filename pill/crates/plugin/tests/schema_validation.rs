@@ -1348,6 +1348,67 @@ fn a_token_audience_is_an_https_address_a_name_or_one_for_any_uuid() {
     cases.refused("one audience, not a list", remote(), with(json!("https://id.example.com/r")), "/auth/remote_mcp_oauth/token_audiences", "type");
 }
 
+/// A `sibling_audiences` entry names its server, its audience and, where it
+/// pins one, its issuer, each an address written out whole. That only a
+/// built-in lists any is the manifest's own check's alone to say: the schema
+/// cannot tell who ships one.
+#[test]
+fn a_sibling_audience_is_one_servers_and_its_addresses_are_written_out_whole() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let at = "/auth/remote_mcp_oauth/sibling_audiences";
+    let with = |pairs: Value| {
+        move |m: &mut Value| {
+            m["auth"]["remote_mcp_oauth"] = json!({ "sibling_audiences": pairs.clone() });
+            m["permissions"] = json!({ "network": ["mcp.example.com", "aud.example.com", "id.example.net"] });
+        }
+    };
+    let built_in = || {
+        let mut m = remote();
+        m["built_in"] = json!(true);
+        m["summary"] = json!("Files on Example's server");
+        m["setup_url"] = json!("https://example.com/docs");
+        m
+    };
+    let pair = json!({ "resource": "https://mcp.example.com/mcp", "audience": "https://aud.example.com" });
+    let mut pinned = pair.clone();
+    pinned["issuer"] = json!("https://id.example.net/");
+    for pairs in [json!([pair]), json!([pinned])] {
+        cases.valid("a built-in's sibling audience", built_in(), with(pairs.clone()));
+        let mut own = remote();
+        with(pairs)(&mut own);
+        assert!(cases.validator.validate(&own).is_empty());
+        let why = rust_verdict(&own).unwrap().unwrap_err();
+        assert!(why.contains("sibling_audiences is a built-in's alone"), "{why}");
+    }
+    cases.valid("no sibling audiences", remote(), with(json!([])));
+    for name in ["resource", "audience", "issuer"] {
+        for (what, url) in [
+            ("a wildcard host", "https://*.example.com"),
+            ("a wildcard path", "https://aud.example.com/*"),
+            ("plain HTTP", "http://aud.example.com"),
+            ("a bare host", "aud.example.com"),
+            ("a name that is no address", "elevenlabs-api"),
+            ("an audience for any UUID", "ari:cloud:jira::site/{uuid}"),
+            ("a user", "https://u@aud.example.com"),
+            ("a query", "https://aud.example.com?x=1"),
+            ("a fragment", "https://aud.example.com#f"),
+            ("a placeholder", "https://{host}"),
+            ("an empty address", ""),
+        ] {
+            let mut bad = pinned.clone();
+            bad[name] = json!(url);
+            cases.refused(&format!("{what} as its {name}"), built_in(), with(json!([bad])), &format!("{at}/0/{name}"), "pattern");
+        }
+    }
+    for (what, missing) in [("no server", json!({ "audience": "https://aud.example.com" })), ("no audience", json!({ "resource": "https://mcp.example.com/mcp" }))] {
+        cases.refused(what, built_in(), with(json!([missing])), &format!("{at}/0"), "required");
+    }
+    cases.refused("one pair listed twice", built_in(), with(json!([pair, pair])), at, "uniqueItems");
+    cases.refused("one pair, not a list", built_in(), with(pair.clone()), at, "type");
+    cases.refused("an audience alone", built_in(), with(json!(["https://aud.example.com"])), &format!("{at}/0"), "type");
+}
+
 /// A field for an app the member makes says what to tick by level, as a
 /// secret does.
 #[test]

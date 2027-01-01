@@ -34,6 +34,10 @@
 //! - ElevenLabs, as shipped: its access tokens name an audience that is a
 //!   name and no address (`elevenlabs-api`), taken at the sign-in and at every
 //!   renewal alike, only from its own issuer; its return names that issuer.
+//! - A built-in's `sibling_audiences` (Drata's shape) are kept with its
+//!   sign-in and held again at every renewal: one region's audience, from
+//!   its discovered or pinned issuer alone. A plugin of the owner's that
+//!   lists any is never signed in.
 //! - A server whose sign-in is on a host its manifest does not name is
 //!   refused before that host is asked for anything.
 //! - A sign-in at one company's subdomain (BambooHR) stays on it: metadata
@@ -393,6 +397,7 @@ async fn the_hub_signs_a_hosted_server_in_and_lets_the_sign_in_go_with_its_profi
         allow_named_audiences: false,
         allow_resource_origin_audiences: false,
         allow_uuid_audiences: false,
+        sibling_audiences: Vec::new(),
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -738,6 +743,7 @@ async fn a_byo_reconnect_with_another_client_id_asks_for_its_secret_again() {
         allow_named_audiences: false,
         allow_resource_origin_audiences: false,
         allow_uuid_audiences: false,
+        sibling_audiences: Vec::new(),
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),
@@ -913,7 +919,12 @@ fn keep_cimd_plugin(data: &std::path::Path) {
 
 /// [`keep_cimd_plugin`], its way in asking for `fields`.
 fn keep_cimd_plugin_asking(data: &std::path::Path, fields: Value) {
-    let manifest = json!({
+    keep_cimd_plugin_as(data, |manifest| manifest["auth"]["fields"] = fields);
+}
+
+/// [`keep_cimd_plugin`], its manifest changed first; gives its text.
+fn keep_cimd_plugin_as(data: &std::path::Path, change: impl FnOnce(&mut Value)) -> String {
+    let mut manifest = json!({
         "spec": 1,
         "id": CIMD_PLUGIN,
         "name": "Cimd Example",
@@ -928,11 +939,12 @@ fn keep_cimd_plugin_asking(data: &std::path::Path, fields: Value) {
         "license": "MIT",
         "runtime": { "mode": "remote_mcp", "remote_mcp_url": CIMD_MCP, "os_support": ["macos", "linux", "windows"], "execution_locality": "hub_direct", "capability_tiers": ["read_only", "standard"] },
         "profiles": { "multi_profile": true, "isolation": "oauth_token_set", "default_profile": "default" },
-        "auth": { "flow": "remote_mcp_oauth", "fields": fields, "remote_mcp_oauth": { "registration": "cimd", "cimd_url": CIMD_DOC } },
+        "auth": { "flow": "remote_mcp_oauth", "fields": [], "remote_mcp_oauth": { "registration": "cimd", "cimd_url": CIMD_DOC } },
         "agent_hints": { "summary_line": "Cimd Example: search and query." },
         "permissions": { "network": ["mcp.cimd.example", "auth.cimd.example", "clients.cimd.example"] }
-    })
-    .to_string();
+    });
+    change(&mut manifest);
+    let manifest = manifest.to_string();
     let stored = json!({
         "id": CIMD_PLUGIN,
         "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01",
@@ -940,13 +952,14 @@ fn keep_cimd_plugin_asking(data: &std::path::Path, fields: Value) {
         "state": "ok",
         "from": "file",
         "manifest_sha256": pill_hub::custom_plugins::sha256_of(&manifest),
-        "manifest_json": manifest,
+        "manifest_json": manifest.clone(),
         "added_at": 1,
         "approved_at": 2
     });
     let folder = data.join("integrations");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(pill_hub::custom_plugins::FILE), json!({ "version": 1, "plugins": [stored] }).to_string()).unwrap();
+    manifest
 }
 
 /// E1 P2-1: a sign-in through a Client ID Metadata Document, end to end
@@ -1777,6 +1790,179 @@ async fn attio_resource_origin_audience_is_taken_from_start_to_renewal() {
     run_out();
     assert_eq!(mcp.fresh_sign_in(&key, &[ATTIO_MCP], "attio", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT));
     assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()));
+}
+
+const DRATA_MCP: &str = "https://mcp.drata.com";
+const DRATA_ISSUER: &str = "https://mcp.drata.com/auth0-proxy";
+const DRATA_TOKEN: &str = "https://drata-prod.us.auth0.com/oauth/token";
+const DRATA_PIN: &str = "https://drata-prod.us.auth0.com/";
+const DRATA_AUDIENCE: &str = "https://mcp-us.drata.com";
+
+/// A token endpoint of Drata's shape: each refresh gives a JWT that says
+/// what it is told to.
+struct DrataTokens {
+    minted: AtomicU32,
+    /// The next token's claims, but for its `jti`.
+    says: Mutex<Value>,
+}
+
+impl Transport for DrataTokens {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        use base64::Engine as _;
+        if (request.method, request.url.as_str()) != ("POST", DRATA_TOKEN) {
+            return Ok(HttpResponse { status: 404, ..HttpResponse::default() });
+        }
+        let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut claims = self.says.lock().unwrap().clone();
+        claims["jti"] = json!(format!("j-{n}"));
+        let part = |value: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+        let token = format!("{}.{}.c2ln", part(json!({ "alg": "RS256", "typ": "JWT" })), part(claims));
+        Ok(Vendor::json(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 3600, "refresh_token": format!("rt-drata-{n}") }), &[]))
+    }
+}
+
+/// A built-in's `sibling_audiences` are kept with its sign-in and held again
+/// at every refresh of the hub's own: the region's audience from the
+/// discovered issuer or the pinned one renews, and nothing else does. One
+/// kept before the list was, renews with none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_sibling_audience_is_held_again_at_every_refresh() {
+    use pill_hub::{Config, Hub, ManualClock};
+    use pill_plugin::integration::SiblingAudience;
+    let scratch = Scratch::new("bridge2-siblings");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(DrataTokens { minted: AtomicU32::new(0), says: Mutex::new(Value::Null) });
+    let mcp = hub.way.mcp().expect("the hub's MCP servers").clone();
+    mcp.set_remote_transport(vendor.clone());
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let key = token_key("drata", None);
+    let pair = |resource: &str, audience: &str, issuer: &str| SiblingAudience { resource: resource.into(), audience: audience.into(), issuer: Some(issuer.into()) };
+    let signed_in = pill_hub::remote_mcp::RemoteMcpTokens {
+        access_token: "at-drata-0123456789".into(),
+        refresh_token: Some("rt-drata-0".into()),
+        expires_at_ms: Some(now_ms() - 1),
+        token_type: "Bearer".into(),
+        granted_scope: Default::default(),
+        signed_in_scopes: Vec::new(),
+        issuer: DRATA_ISSUER.into(),
+        token_endpoint: DRATA_TOKEN.into(),
+        revocation_endpoint: None,
+        client_id: "dcr-drata-1".into(),
+        client_secret: None,
+        auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
+        resource: DRATA_MCP.into(),
+        token_audiences: Vec::new(),
+        allow_issuer_subdomain_audiences: false,
+        allow_named_audiences: false,
+        allow_resource_origin_audiences: false,
+        allow_uuid_audiences: false,
+        sibling_audiences: vec![pair(DRATA_MCP, DRATA_AUDIENCE, DRATA_PIN), pair("https://mcp-euc1.drata.com", "https://mcp-eu.drata.com", "https://drata-prod.eu.auth0.com/")],
+        registered_redirect: None,
+        registered_scopes: Vec::new(),
+        bundle_resources: Vec::new(),
+        confidential: None,
+    };
+    let run_out = || {
+        let (mut tokens, _) = store.load(&key).unwrap();
+        tokens.expires_at_ms = Some(now_ms() - 1);
+        store.save(&key, &tokens, now_ms()).unwrap();
+    };
+    store.save(&key, &signed_in, now_ms()).unwrap();
+
+    // Twice over from each issuer that counts, each from what the one
+    // before kept.
+    let mut before = signed_in.access_token.clone();
+    for iss in [DRATA_PIN, DRATA_ISSUER, DRATA_PIN, DRATA_ISSUER] {
+        *vendor.says.lock().unwrap() = json!({ "iss": iss, "aud": [DRATA_AUDIENCE, "https://drata-prod.us.auth0.com/userinfo"] });
+        run_out();
+        let renewed = mcp.fresh_sign_in(&key, &[DRATA_MCP], "drata", None).await.unwrap_or_else(|why| panic!("{iss}: {why}")).access_token;
+        assert!(renewed != before && kept(&hub, &key).as_deref() == Some(renewed.as_str()), "{iss}: kept renewed");
+        assert_eq!(store.load(&key).unwrap().0.sibling_audiences, signed_in.sibling_audiences, "{iss}: and its list with it");
+        before = renewed;
+    }
+
+    // Another issuer's, its pin respelled, none at all, another region's
+    // audience or issuer, a host the list does not name: never kept.
+    for says in [
+        json!({ "iss": "https://evil.us.auth0.com/", "aud": DRATA_AUDIENCE }),
+        json!({ "iss": "https://drata-prod.us.auth0.com", "aud": DRATA_AUDIENCE }),
+        json!({ "iss": "https://drata-prod.eu.auth0.com/", "aud": DRATA_AUDIENCE }),
+        json!({ "aud": DRATA_AUDIENCE }),
+        json!({ "iss": DRATA_PIN, "aud": "https://mcp-eu.drata.com" }),
+        json!({ "iss": "https://drata-prod.eu.auth0.com/", "aud": "https://mcp-eu.drata.com" }),
+        json!({ "iss": DRATA_PIN, "aud": "https://app.drata.com" }),
+        json!({ "iss": DRATA_PIN, "aud": "https://mcp-us.drata.com.evil.com" }),
+    ] {
+        *vendor.says.lock().unwrap() = says.clone();
+        run_out();
+        assert_eq!(mcp.fresh_sign_in(&key, &[DRATA_MCP], "drata", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT), "{says}");
+        assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()), "{says}: never kept");
+    }
+
+    // The token endpoint no longer on the pin's origin: the pin counts for
+    // nothing, and a sign-in kept with no list takes no sibling.
+    let ours = json!({ "iss": DRATA_PIN, "aud": DRATA_AUDIENCE });
+    *vendor.says.lock().unwrap() = ours;
+    let moved = pill_hub::remote_mcp::RemoteMcpTokens { sibling_audiences: vec![pair(DRATA_MCP, DRATA_AUDIENCE, "https://other.us.auth0.com/")], ..signed_in.clone() };
+    let mut old = serde_json::to_value(&signed_in).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("sibling_audiences").is_some());
+    let old: pill_hub::remote_mcp::RemoteMcpTokens = serde_json::from_value(old).unwrap();
+    assert!(old.sibling_audiences.is_empty());
+    for tokens in [moved, old] {
+        store.save(&key, &tokens, now_ms()).unwrap();
+        assert_eq!(mcp.fresh_sign_in(&key, &[DRATA_MCP], "drata", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT), "{:?}", tokens.sibling_audiences);
+        assert_eq!(kept(&hub, &key).as_deref(), Some(tokens.access_token.as_str()));
+    }
+    // The list back, it renews: nothing else stood in its way.
+    store.save(&key, &signed_in, now_ms()).unwrap();
+    assert!(mcp.fresh_sign_in(&key, &[DRATA_MCP], "drata", None).await.is_ok());
+}
+
+/// A plugin of the owner's that lists `sibling_audiences` is never one the
+/// hub signs in, though it was kept as approved: the same plugin without
+/// them is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_of_the_owners_never_lists_a_sibling_audience() {
+    use pill_hub::{Config, Hub, ManualClock};
+    for (name, built_in, listed) in [("plain", false, false), ("listed", false, true), ("spoofed", true, true)] {
+        let scratch = Scratch::new(&format!("bridge2-sibling-{name}"));
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let text = keep_cimd_plugin_as(&data, |manifest| {
+            if built_in {
+                manifest["built_in"] = json!(true);
+                manifest["setup_url"] = json!("https://cimd.example/docs");
+            }
+            if listed {
+                manifest["auth"]["remote_mcp_oauth"]["sibling_audiences"] = json!([{ "resource": CIMD_MCP, "audience": "https://clients.cimd.example", "issuer": CIMD_ISSUER }]);
+            }
+        });
+        let read = pill_hub::custom_plugins::custom_entry(&text, pill_hub::integrations::catalog());
+        assert_eq!(read.is_ok(), !listed, "{name}");
+        if let Err(why) = read {
+            assert!(why.contains("sibling_audiences is a built-in's alone"), "{name}: {why}");
+        }
+
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let vendor = Arc::new(CimdVendor::listing(&[PASTE]));
+        let flows = hub.way.remote_mcp_oauth_flows().clone();
+        flows.set_transport(vendor.clone());
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        assert_eq!(member.cmd("integration.connect", json!({ "integration_id": CIMD_PLUGIN })).is_ok(), !listed, "{name}");
+        let started = member.cmd("integration.remote_mcp_oauth_start", json!({ "integration_id": CIMD_PLUGIN }));
+        assert_eq!(started.is_ok(), !listed, "{name}: {started:?}");
+        assert_eq!((flows.is_empty(), vendor.seen().is_empty()), (listed, listed), "{name}: no flow, and nothing asked of its server");
+    }
 }
 
 const ATLASSIAN_MCP: &str = "https://mcp.atlassian.com/v2/mcp";

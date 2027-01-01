@@ -55,8 +55,9 @@
 //!    access token that names an audience must name this server, or one of
 //!    the manifest's `token_audiences` on the issuer's own origin (a
 //!    built-in's may be on a subdomain of the issuer's host, or be a name
-//!    that is no address, in a token whose `iss` is that issuer)
-//!    ([`verify_token_audience`]). What was granted is the answer's `scope`
+//!    that is no address, in a token whose `iss` is that issuer), or one of
+//!    a built-in's `sibling_audiences` for this very server
+//!    ([`sibling_audiences`]) ([`verify_audience`]). What was granted is the answer's `scope`
 //!    together with a JWT access token's `scope` and `scp` claims (`scp`:
 //!    Entra ID and Okta), which are read whether or not the answer says
 //!    `scope` ([`GrantedScope::of`]); any one that can't be read verifies
@@ -106,9 +107,10 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, is_named_token_audience, remote_mcp_api_key_header, uuid_token_audience_prefix, ApiKeyAuthScheme, IntegrationPermissions, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
+use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, is_named_token_audience, remote_mcp_api_key_header, uuid_token_audience_prefix, ApiKeyAuthScheme, IntegrationPermissions, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, SiblingAudience, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::ip_is_public;
 use pill_proto::CapabilityTier;
+use pill_vault_sync::extract_etld_plus_one;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -1927,6 +1929,9 @@ pub struct TokenClient {
     /// Whether one may stand for any UUID ([`uuid_audience_prefixes`]): a
     /// built-in's alone.
     pub allow_uuid_audiences: bool,
+    /// The manifest's `sibling_audiences` ([`sibling_audiences`]): a
+    /// built-in's alone. Empty as made here; a sign-in and a refresh set it.
+    pub sibling_audiences: Vec<SiblingAudience>,
 }
 
 impl TokenClient {
@@ -1935,7 +1940,7 @@ impl TokenClient {
     /// token's audience is never checked against another server's issuer.
     #[allow(clippy::too_many_arguments)]
     pub fn from_authorization_server(server: &AuthorizationServer, client_id: impl Into<String>, client_secret: Option<String>, method: TokenEndpointAuthMethod, token_audiences: Vec<String>, allow_issuer_subdomain_audiences: bool, allow_named_audiences: bool, allow_resource_origin_audiences: bool, allow_uuid_audiences: bool) -> TokenClient {
-        TokenClient { token_endpoint: server.token_endpoint.clone(), client_id: client_id.into(), client_secret, method, issuer: server.issuer.clone(), token_audiences, allow_issuer_subdomain_audiences, allow_named_audiences, allow_resource_origin_audiences, allow_uuid_audiences }
+        TokenClient { token_endpoint: server.token_endpoint.clone(), client_id: client_id.into(), client_secret, method, issuer: server.issuer.clone(), token_audiences, allow_issuer_subdomain_audiences, allow_named_audiences, allow_resource_origin_audiences, allow_uuid_audiences, sibling_audiences: Vec::new() }
     }
 
     /// The token client a [`ClientPlan`] makes at `server`: the member's
@@ -1969,6 +1974,7 @@ impl std::fmt::Debug for TokenClient {
             .field("allow_named_audiences", &self.allow_named_audiences)
             .field("allow_resource_origin_audiences", &self.allow_resource_origin_audiences)
             .field("allow_uuid_audiences", &self.allow_uuid_audiences)
+            .field("sibling_audiences", &self.sibling_audiences)
             .finish()
     }
 }
@@ -2080,7 +2086,7 @@ async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: V
         expires_in: value.get("expires_in").and_then(Value::as_i64),
         scope: GrantedScope::of(value.get("scope"), access_token),
     };
-    match verify_token_audience(access_token, resource, &client.issuer, &client.token_audiences, client.allow_issuer_subdomain_audiences, client.allow_named_audiences, client.allow_resource_origin_audiences, client.allow_uuid_audiences) {
+    match verify_audience(access_token, resource, client) {
         Ok(()) => Ok(tokens),
         Err(why) => Err(TokenRefused { why, refresh_token: tokens.refresh_token, retry_after: None }),
     }
@@ -2099,7 +2105,7 @@ pub async fn exchange_code<T: Transport>(transport: &T, client: &TokenClient, co
 /// since a member may have granted only some of them, and a refresh naming one
 /// that was not granted is refused.
 ///
-/// The token it gives is for this server ([`verify_token_audience`]); one for
+/// The token it gives is for this server ([`verify_audience`]); one for
 /// another is refused, with the refresh token that came with it
 /// ([`TokenRefused::refresh_token`]) for the caller to keep.
 ///
@@ -2260,8 +2266,35 @@ pub(crate) async fn revoke_sign_in<T: Transport>(transport: &T, tokens: &RemoteM
 /// which the hub never knew. So it too counts only in a token of the
 /// issuer's own, whose `iss` is `issuer` or, for these alone, the root of
 /// its origin ([`same_issuer_or_origin_root`]).
+///
+/// No sibling host's audience counts here: [`verify_audience`] adds those.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer: &str, token_audiences: &[String], allow_issuer_subdomains: bool, allow_named_audiences: bool, allow_resource_origin: bool, allow_uuid_audiences: bool) -> Result<(), String> {
+    verify_audience_or(access_token, expected_resource, issuer, token_audiences, allow_issuer_subdomains, allow_named_audiences, allow_resource_origin, allow_uuid_audiences, |_| Vec::new())
+}
+
+/// An access token's audience as `client` takes it: what
+/// [`verify_token_audience`] takes, or one of `client`'s
+/// [`sibling_audiences`] for `expected_resource`. The check a sign-in and
+/// every refresh hold a token to.
+pub fn verify_audience(access_token: &str, expected_resource: &str, client: &TokenClient) -> Result<(), String> {
+    verify_audience_or(
+        access_token,
+        expected_resource,
+        &client.issuer,
+        &client.token_audiences,
+        client.allow_issuer_subdomain_audiences,
+        client.allow_named_audiences,
+        client.allow_resource_origin_audiences,
+        client.allow_uuid_audiences,
+        |iss| sibling_audiences(expected_resource, &client.issuer, iss, &client.token_endpoint, &client.sibling_audiences),
+    )
+}
+
+/// [`verify_token_audience`], and the canonical addresses `siblings` gives
+/// for the token's `iss`.
+#[allow(clippy::too_many_arguments)]
+fn verify_audience_or(access_token: &str, expected_resource: &str, issuer: &str, token_audiences: &[String], allow_issuer_subdomains: bool, allow_named_audiences: bool, allow_resource_origin: bool, allow_uuid_audiences: bool, siblings: impl FnOnce(Option<&str>) -> Vec<String>) -> Result<(), String> {
     let Some(claims) = jwt_claims(access_token) else { return Ok(()) };
     let named_none = |audience: &&Value| match audience {
         Value::Null => true,
@@ -2274,6 +2307,8 @@ pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer
     let mut accepted = issuer_audiences(issuer, token_audiences, allow_issuer_subdomains);
     accepted.push(expected.clone());
     let iss = claims.get("iss").and_then(Value::as_str);
+    accepted.extend(siblings(iss));
+    // Never a pinned issuer: a pin is its own pair's alone.
     let issued_here = iss.is_some_and(|iss| same_issuer(iss, issuer));
     let named = if issued_here { named_audiences(token_audiences, allow_named_audiences) } else { Vec::new() };
     if issued_here {
@@ -2407,6 +2442,66 @@ pub fn resource_origin_audiences(expected_resource: &str, token_audiences: &[Str
         .collect()
 }
 
+/// The `pairs`' audiences a token may name at `expected_resource`, each
+/// canonical ([`canonical_resource`]): only an integration Pill ships has
+/// any. A pair counts only where
+///
+/// - its `resource` is `expected_resource` itself ([`same_resource`]), so
+///   one region's never counts at another's server;
+/// - the token's `iss` is the discovered `issuer` ([`same_issuer`]) or the
+///   pair's pinned one ([`is_pinned_issuer`]): a token with no `iss`, or
+///   another's, takes none;
+/// - its `audience` is written out whole ([`check_token_audience`]), on a
+///   sibling host of both the server and the discovered issuer
+///   ([`on_sibling_host`]).
+///
+/// Drata's servers are one a region (`https://mcp.drata.com`,
+/// `https://mcp-euc1.drata.com`), and their access tokens name another host
+/// of the region's (`https://mcp-us.drata.com`, `https://mcp-eu.drata.com`).
+pub fn sibling_audiences(expected_resource: &str, issuer: &str, iss: Option<&str>, token_endpoint: &str, pairs: &[SiblingAudience]) -> Vec<String> {
+    let Some(iss) = iss else { return Vec::new() };
+    pairs
+        .iter()
+        .filter(|pair| same_resource(&pair.resource, expected_resource))
+        .filter(|pair| same_issuer(iss, issuer) || pair.issuer.as_deref().is_some_and(|pinned| is_pinned_issuer(iss, pinned, token_endpoint)))
+        .filter(|pair| check_token_audience("sibling_audiences", &pair.audience).is_ok())
+        .filter(|pair| on_sibling_host(&pair.audience, expected_resource) && on_sibling_host(&pair.audience, issuer))
+        .filter_map(|pair| canonical_resource(&pair.audience).ok())
+        .collect()
+}
+
+/// Whether a token's `iss` is the issuer a pair pins: byte for byte, written
+/// out whole ([`check_token_audience`]), and on the very origin of the
+/// discovered `token_endpoint`, the one server the token came from.
+fn is_pinned_issuer(iss: &str, pinned: &str, token_endpoint: &str) -> bool {
+    iss == pinned && check_token_audience("sibling_audiences", pinned).is_ok() && same_origin(pinned, token_endpoint)
+}
+
+/// Whether `audience`'s host is beside `other`'s: another host under one
+/// registrable domain (`mcp-us.drata.com`, `mcp.drata.com`: `drata.com`), by
+/// the Public Suffix List, both `https://` on the same port. Each host is
+/// normalized first ([`pill_vault_sync::domain::ascii_host`]) and is a DNS
+/// name ([`is_dns_name`]), never an IP address, which has no registrable
+/// domain. Never the same host, nor two customers of a shared suffix
+/// (`a.github.io`, `b.github.io`), nor a suffix the list does not know.
+fn on_sibling_host(audience: &str, other: &str) -> bool {
+    let (Ok(audience), Ok(other)) = (parse_https(audience), parse_https(other)) else { return false };
+    if audience.user || other.user || audience.port.unwrap_or(443) != other.port.unwrap_or(443) {
+        return false;
+    }
+    let host = |host: &str| pill_vault_sync::domain::ascii_host(host).filter(|host| is_dns_name(host));
+    let (Some(audience), Some(other)) = (host(&audience.host), host(&other.host)) else { return false };
+    audience != other && matches!((extract_etld_plus_one(&audience), extract_etld_plus_one(&other)), (Some(a), Some(b)) if a == b)
+}
+
+/// Whether `host` is a DNS name of two labels or more, its last with a
+/// letter in it: never an IP address, nor one with a dot at its end.
+fn is_dns_name(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    let label = |label: &&str| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    labels.len() >= 2 && labels.iter().all(label) && labels.last().is_some_and(|top| top.bytes().any(|b| b.is_ascii_alphabetic()))
+}
+
 /// Whether `audience`'s host is a subdomain of `issuer`'s: both `https://`
 /// on the same port, both DNS names of two labels or more (never an IP
 /// address), and the issuer's whole host after a dot at the end of the
@@ -2414,16 +2509,11 @@ pub fn resource_origin_audiences(expected_resource: &str, token_audiences: &[Str
 /// (`notzoom.us`).
 fn on_issuer_subdomain(audience: &str, issuer: &str) -> bool {
     let (Ok(audience), Ok(issuer)) = (parse_https(audience), parse_https(issuer)) else { return false };
-    let dns_name = |host: &str| {
-        let labels: Vec<&str> = host.split('.').collect();
-        let label = |label: &&str| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        labels.len() >= 2 && labels.iter().all(label) && labels.last().is_some_and(|top| top.bytes().any(|b| b.is_ascii_alphabetic()))
-    };
     !audience.user
         && !issuer.user
         && audience.port.unwrap_or(443) == issuer.port.unwrap_or(443)
-        && dns_name(&audience.host)
-        && dns_name(&issuer.host)
+        && is_dns_name(&audience.host)
+        && is_dns_name(&issuer.host)
         && audience.host.strip_suffix(issuer.host.as_str()).is_some_and(|below| below.ends_with('.'))
 }
 
@@ -2990,6 +3080,10 @@ pub struct RemoteMcpTokens {
     /// before it was there has none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_uuid_audiences: bool,
+    /// [`TokenClient::sibling_audiences`], for a refresh. A sign-in kept
+    /// before it was there has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sibling_audiences: Vec<SiblingAudience>,
     /// Where the client was registered (RFC 7591) to send the browser back,
     /// where the hub registered it: a sign-in again at the same server with
     /// the same redirect reuses that client rather than registering another.
@@ -3113,6 +3207,7 @@ impl RemoteMcpTokens {
             allow_named_audiences: self.allow_named_audiences,
             allow_resource_origin_audiences: self.allow_resource_origin_audiences,
             allow_uuid_audiences: self.allow_uuid_audiences,
+            sibling_audiences: self.sibling_audiences.clone(),
         }
     }
 
@@ -4758,6 +4853,7 @@ mod tests {
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
             allow_uuid_audiences: false,
+            sibling_audiences: Vec::new(),
             require_granted_scope: false,
             extra_params: BTreeMap::new(),
         }
@@ -5687,7 +5783,7 @@ mod tests {
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
         let answer = json!({ "access_token": "opaque-token", "refresh_token": "r1", "expires_in": 3600, "token_type": "Bearer", "scope": "simulators.read apps.read" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &answer);
-        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "dyn-1".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false };
+        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "dyn-1".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() };
         let tokens = block(exchange_code(&mock, &public, "the-code", "the-verifier", "http://127.0.0.1:51122/", resource)).unwrap();
         assert_eq!((tokens.access_token.as_str(), tokens.refresh_token.as_deref(), tokens.expires_in), ("opaque-token", Some("r1"), Some(3600)));
         assert!(!format!("{tokens:?}").contains("opaque-token") && !format!("{tokens:?}").contains("r1\""));
@@ -5958,7 +6054,7 @@ mod tests {
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
         let answer = json!({ "access_token": jwt(json!({ "aud": "https://other.example.com/" })), "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &answer);
-        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false };
+        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() };
         assert!(block(exchange_code(&mock, &public, "c", "v", "http://127.0.0.1:1/", resource)).unwrap_err().contains("audience"));
     }
 
@@ -6074,7 +6170,7 @@ mod tests {
         assert!(!format!("{client:?}").contains("hunter2"));
         let plan = ClientPlan::Byo { client_id: "c".into(), client_secret: Some("hunter2".into()), method: TokenEndpointAuthMethod::ClientSecretBasic };
         assert!(!format!("{plan:?}").contains("hunter2"));
-        let token = TokenClient { token_endpoint: "https://a.example.com/t?k=hunter2".into(), client_id: "c".into(), client_secret: Some("hunter2".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false };
+        let token = TokenClient { token_endpoint: "https://a.example.com/t?k=hunter2".into(), client_id: "c".into(), client_secret: Some("hunter2".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() };
         assert!(!format!("{token:?}").contains("hunter2"));
         assert_eq!(shown("https://user:pw@a.example.com/p?q=1#f"), "https://a.example.com/p");
     }
@@ -6806,7 +6902,7 @@ mod tests {
     fn a_refreshed_token_for_another_audience_is_refused() {
         let resource = "https://mcp.run.cloud/mcp";
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
-        let client = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false };
+        let client = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() };
         let elsewhere = json!({ "access_token": jwt(json!({ "aud": "https://other.example.com/mcp" })), "refresh_token": "r2", "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &elsewhere);
         let refused = block(refresh_tokens(&mock, &client, "r1", resource, &[])).unwrap_err();
@@ -6869,7 +6965,7 @@ mod tests {
     }
 
     fn xero_client() -> TokenClient {
-        TokenClient { token_endpoint: XERO_TOKEN.into(), client_id: "91E5715B1199038080D6D0296EBC1648".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: XERO_ISSUER.into(), token_audiences: vec![XERO_AUDIENCE.into()], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false }
+        TokenClient { token_endpoint: XERO_TOKEN.into(), client_id: "91E5715B1199038080D6D0296EBC1648".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: XERO_ISSUER.into(), token_audiences: vec![XERO_AUDIENCE.into()], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() }
     }
 
     #[test]
@@ -7036,7 +7132,7 @@ mod tests {
         let access = jwt(json!({ "aud": ZOOM_AUDIENCE, "iss": "zm:cid:abc" }));
         let answer = json!({ "access_token": access, "refresh_token": "r2", "token_type": "bearer", "expires_in": 3600, "scope": "meeting:read:search" }).to_string();
         let mock = Mock::default().on("POST", ZOOM_TOKEN, 200, &[], &answer);
-        let client = TokenClient { token_endpoint: ZOOM_TOKEN.into(), client_id: "public-id".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ZOOM_ISSUER.into(), token_audiences: vec![ZOOM_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false };
+        let client = TokenClient { token_endpoint: ZOOM_TOKEN.into(), client_id: "public-id".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ZOOM_ISSUER.into(), token_audiences: vec![ZOOM_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() };
         block(exchange_code(&mock, &client, "c", "v", "http://127.0.0.1:51138/callback", ZOOM)).unwrap();
         let sent = mock.seen().pop().unwrap();
         let body = String::from_utf8(sent.body.clone()).unwrap();
@@ -7060,7 +7156,7 @@ mod tests {
     const ELEVEN_AUDIENCE: &str = "elevenlabs-api";
 
     fn eleven_client() -> TokenClient {
-        TokenClient { token_endpoint: ELEVEN_TOKEN.into(), client_id: "https://pill.dev/oauth/client.json".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ELEVEN_ISSUER.into(), token_audiences: vec![ELEVEN_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, allow_named_audiences: true, allow_resource_origin_audiences: false, allow_uuid_audiences: false }
+        TokenClient { token_endpoint: ELEVEN_TOKEN.into(), client_id: "https://pill.dev/oauth/client.json".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ELEVEN_ISSUER.into(), token_audiences: vec![ELEVEN_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, allow_named_audiences: true, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() }
     }
 
     /// A built-in's audience that is a name, not an address (ElevenLabs's
@@ -7212,7 +7308,7 @@ mod tests {
     const ATTIO_AUDIENCE: &str = "https://mcp.attio.com";
 
     fn attio_client() -> TokenClient {
-        TokenClient { token_endpoint: ATTIO_TOKEN.into(), client_id: "dyn-1".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ATTIO_ISSUER.into(), token_audiences: vec![ATTIO_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, allow_named_audiences: true, allow_resource_origin_audiences: true, allow_uuid_audiences: false }
+        TokenClient { token_endpoint: ATTIO_TOKEN.into(), client_id: "dyn-1".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ATTIO_ISSUER.into(), token_audiences: vec![ATTIO_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, allow_named_audiences: true, allow_resource_origin_audiences: true, allow_uuid_audiences: false, sibling_audiences: Vec::new() }
     }
 
     /// A built-in's audience that is the root of the server's own origin
@@ -7395,7 +7491,7 @@ mod tests {
     }
 
     fn atlassian_client(product: &str) -> TokenClient {
-        TokenClient { token_endpoint: ATLASSIAN_TOKEN.into(), client_id: ATLASSIAN_CLIENT.into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ATLASSIAN_ISSUER.into(), token_audiences: atlassian_audiences(product), allow_issuer_subdomain_audiences: true, allow_named_audiences: true, allow_resource_origin_audiences: true, allow_uuid_audiences: true }
+        TokenClient { token_endpoint: ATLASSIAN_TOKEN.into(), client_id: ATLASSIAN_CLIENT.into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ATLASSIAN_ISSUER.into(), token_audiences: atlassian_audiences(product), allow_issuer_subdomain_audiences: true, allow_named_audiences: true, allow_resource_origin_audiences: true, allow_uuid_audiences: true, sibling_audiences: Vec::new() }
     }
 
     /// The sites an Atlassian token names (`ari:cloud:jira::site/<cloudId>`)
@@ -7584,6 +7680,332 @@ mod tests {
             let plan = ClientPlan::Cimd { client_id: client.client_id.clone() };
             assert_eq!(TokenClient::from_plan(&server, &plan, client.token_audiences.clone(), true, true, true, true).unwrap(), client);
             assert!(!TokenClient::from_plan(&server, &plan, client.token_audiences.clone(), true, true, true, false).unwrap().allow_uuid_audiences);
+        }
+    }
+
+    /// Drata's servers, one a region: the server's `resource`, the discovered
+    /// token endpoint, the audience its tokens name, and the `iss` a pair
+    /// pins. The discovered issuer is a proxy's, at the server's own host.
+    const DRATA: [[&str; 4]; 3] = [
+        ["https://mcp.drata.com", "https://drata-prod.us.auth0.com/oauth/token", "https://mcp-us.drata.com", "https://drata-prod.us.auth0.com/"],
+        ["https://mcp-euc1.drata.com", "https://drata-prod.eu.auth0.com/oauth/token", "https://mcp-eu.drata.com", "https://drata-prod.eu.auth0.com/"],
+        ["https://mcp-apse2.drata.com", "https://drata-prod.au.auth0.com/oauth/token", "https://mcp-apac.drata.com", "https://drata-prod.au.auth0.com/"],
+    ];
+
+    fn sibling(resource: &str, audience: &str, issuer: Option<&str>) -> SiblingAudience {
+        SiblingAudience { resource: resource.into(), audience: audience.into(), issuer: issuer.map(str::to_owned) }
+    }
+
+    /// The three regions' pairs in one list, as a shipped manifest has them.
+    fn drata_pairs(pinned: bool) -> Vec<SiblingAudience> {
+        DRATA.iter().map(|[resource, _, audience, pin]| sibling(resource, audience, pinned.then_some(*pin))).collect()
+    }
+
+    fn drata_issuer(resource: &str) -> String {
+        format!("{resource}/auth0-proxy")
+    }
+
+    /// A client signed in at one region, holding every region's pair.
+    fn drata_client(region: usize, pinned: bool) -> TokenClient {
+        let [resource, token_endpoint, _, _] = DRATA[region];
+        TokenClient {
+            token_endpoint: token_endpoint.into(),
+            client_id: "dyn-1".into(),
+            client_secret: None,
+            method: TokenEndpointAuthMethod::None,
+            issuer: drata_issuer(resource),
+            token_audiences: vec![],
+            allow_issuer_subdomain_audiences: true,
+            allow_named_audiences: true,
+            allow_resource_origin_audiences: true,
+            allow_uuid_audiences: true,
+            sibling_audiences: drata_pairs(pinned),
+        }
+    }
+
+    /// A sibling host's audience counts at its own region's server, in the
+    /// discovered issuer's token, and nowhere else.
+    #[test]
+    fn a_sibling_audience_counts_only_at_its_own_server_in_its_issuers_own_token() {
+        for (at, [resource, ..]) in DRATA.iter().enumerate() {
+            let client = drata_client(at, false);
+            let verify = |claims: Value| verify_audience(&jwt(claims), resource, &client);
+            for (of, [_, _, audience, _]) in DRATA.iter().enumerate() {
+                let taken = verify(json!({ "aud": audience, "iss": client.issuer }));
+                assert_eq!(taken.is_ok(), at == of, "{audience} at {resource}");
+                if let Err(why) = taken {
+                    assert!(why.contains("audience") && why.ends_with(": refused"), "{why}");
+                }
+            }
+            let [_, _, audience, pin] = DRATA[at];
+            // Another spelling of it, and one of a list.
+            for aud in [json!(format!("{audience}/")), json!(format!("{audience}:443")), json!(audience.to_uppercase().replace("HTTPS", "https")), json!([audience, "https://other.example.com/userinfo"])] {
+                assert_eq!(verify(json!({ "aud": aud, "iss": client.issuer })), Ok(()), "{aud}");
+            }
+            // Another path, port, host, or a list with what is no string.
+            for aud in [json!(format!("{audience}/mcp")), json!(format!("{audience}:8443")), json!("https://api.drata.com"), json!("https://drata.com"), json!("https://mcp-us.drata.com.evil.example.com"), json!([audience, 7]), json!("mcp-us.drata.com"), json!("*")] {
+                assert!(verify(json!({ "aud": aud, "iss": client.issuer })).is_err(), "{aud}");
+            }
+            // Another issuer's, the vendor's own behind the proxy too where
+            // no pair pins it, or none said.
+            for iss in [json!(pin), json!(resource), json!(format!("{resource}/auth0-proxy/")), json!("https://evil.example.com"), json!(""), json!(null), json!([client.issuer])] {
+                assert!(verify(json!({ "aud": audience, "iss": iss })).is_err(), "{iss}");
+            }
+            assert!(verify(json!({ "aud": audience })).is_err(), "no iss");
+            // Unlisted, and never by the check that is given no pairs.
+            let claims = json!({ "aud": audience, "iss": client.issuer });
+            assert!(verify_audience(&jwt(claims.clone()), resource, &TokenClient { sibling_audiences: vec![], ..client.clone() }).is_err());
+            assert!(verify_token_audience(&jwt(claims.clone()), resource, &client.issuer, &[audience.to_owned()], true, true, true, true).is_err(), "token_audiences never takes a sibling");
+            // A server at another path of the host is another server.
+            assert!(verify_audience(&jwt(claims), &format!("{resource}/other"), &client).is_err());
+            // The server's own address still counts, whatever `iss` says.
+            assert_eq!(verify(json!({ "aud": resource, "iss": "https://evil.example.com" })), Ok(()));
+        }
+        assert!(format!("{:?}", drata_client(0, false)).contains("mcp-us.drata.com"));
+    }
+
+    /// A pinned issuer, in every region at every other's server, in every
+    /// other's token, and from every other's token endpoint.
+    #[test]
+    fn a_pinned_issuer_counts_only_on_the_token_endpoints_origin_for_its_own_region() {
+        for (at, [resource, token_endpoint, audience, pin]) in DRATA.into_iter().enumerate() {
+            for [_, from, ..] in DRATA {
+                let client = TokenClient { token_endpoint: from.into(), ..drata_client(at, true) };
+                for [_, _, aud, _] in DRATA {
+                    for (by, [_, _, _, iss]) in DRATA.iter().enumerate() {
+                        let ours = from == token_endpoint && at == by && aud == audience;
+                        assert_eq!(verify_audience(&jwt(json!({ "aud": aud, "iss": iss })), resource, &client).is_ok(), ours, "{aud} by {iss} at {resource}, from {from}");
+                    }
+                    // Nor another region's proxy.
+                    for (by, [other, ..]) in DRATA.iter().enumerate().filter(|(by, _)| *by != at) {
+                        assert!(verify_audience(&jwt(json!({ "aud": aud, "iss": drata_issuer(other) })), resource, &client).is_err(), "{aud} by the proxy of {by} at {resource}");
+                    }
+                }
+            }
+            let client = drata_client(at, true);
+            let verify = |client: &TokenClient, claims: Value| verify_audience(&jwt(claims), resource, client);
+            // The discovered issuer still counts beside the pin.
+            assert_eq!(verify(&client, json!({ "aud": audience, "iss": client.issuer })), Ok(()));
+            // Byte for byte: no other spelling of it, and never none.
+            let host = pin.trim_start_matches("https://").trim_end_matches('/');
+            for iss in [
+                json!(format!("https://{host}")),
+                json!(format!("https://{host}//")),
+                json!(format!("https://{host}/x")),
+                json!(format!("https://{host}:443/")),
+                json!(format!("https://{}/", host.to_uppercase())),
+                json!(format!("http://{host}/")),
+                json!(format!("https://{host}/?x=1")),
+                json!(format!("https://{host}.evil.example.com/")),
+                json!(format!("https://evil.{host}/")),
+                json!("https://auth0.com/"),
+                json!("https://other-tenant.us.auth0.com/"),
+                json!(format!(" {pin}")),
+                json!([pin]),
+                json!(""),
+                json!(null),
+            ] {
+                assert!(verify(&client, json!({ "aud": audience, "iss": iss })).is_err(), "{iss}");
+            }
+            assert!(verify(&client, json!({ "aud": audience })).is_err(), "no iss");
+            // The token endpoint elsewhere: another host, port or scheme, or
+            // one that does not read.
+            for elsewhere in ["https://evil.example.com/oauth/token".to_owned(), format!("https://{host}:8443/oauth/token"), format!("http://{host}/oauth/token"), format!("https://u@{host}/oauth/token"), format!("{resource}/auth0-proxy/token"), String::new()] {
+                let moved = TokenClient { token_endpoint: elsewhere.clone(), ..client.clone() };
+                assert!(verify(&moved, json!({ "aud": audience, "iss": pin })).is_err(), "{elsewhere}");
+            }
+            // A pin that is no address written out whole never counts, the
+            // token's own `iss` though it is.
+            for bad in ["https://*.us.auth0.com/", "https://{region}.auth0.com/", "https://drata-prod.us.auth0.com/?x=1", ""] {
+                let pinned = TokenClient { sibling_audiences: vec![sibling(resource, audience, Some(bad))], ..client.clone() };
+                assert!(verify(&pinned, json!({ "aud": audience, "iss": bad })).is_err(), "{bad:?}");
+            }
+            // It widens no other rule: a name, the root of the server's own
+            // origin and a UUID still need the discovered issuer.
+            let mcp = format!("{resource}/mcp");
+            let listed = TokenClient { issuer: "https://auth.drata.com".into(), token_audiences: vec![ELEVEN_AUDIENCE.into(), resource.into(), "ari:cloud:rovo::site/{uuid}".into()], sibling_audiences: vec![sibling(&mcp, audience, Some(pin))], ..client.clone() };
+            for aud in [ELEVEN_AUDIENCE.to_owned(), resource.to_owned(), site("rovo")] {
+                let by = |iss: &str| verify_audience(&jwt(json!({ "aud": aud, "iss": iss })), &mcp, &listed);
+                assert_eq!(by(&listed.issuer), Ok(()), "{aud}");
+                assert!(by(pin).is_err(), "{aud}");
+            }
+            assert_eq!(verify_audience(&jwt(json!({ "aud": audience, "iss": pin })), &mcp, &listed), Ok(()));
+            // An audience beside the server alone, and not beside the
+            // discovered issuer too, never counts, whatever is pinned.
+            let elsewhere = TokenClient { issuer: token_endpoint.replace("/oauth/token", ""), ..client.clone() };
+            assert!(verify(&elsewhere, json!({ "aud": audience, "iss": pin })).is_err(), "the discovered issuer is on another domain");
+        }
+    }
+
+    /// A sibling host: another under one registrable domain, by the Public
+    /// Suffix List, on the same port, and a DNS name however it is written.
+    #[test]
+    fn a_sibling_host_is_another_dns_name_under_one_registrable_domain() {
+        for (a, b) in [
+            ("https://mcp-us.drata.com", "https://mcp.drata.com"),
+            ("https://mcp-us.drata.com", "https://drata.com"),
+            ("https://a.b.drata.com/x", "https://mcp.drata.com/y"),
+            ("https://MCP-US.Drata.com", "https://mcp.drata.com:443"),
+            ("https://mcp-us.drata.com:8443", "https://mcp.drata.com:8443"),
+            ("https://a.example.co.uk", "https://b.example.co.uk"),
+            ("https://a.b\u{fc}cher.example", "https://b.xn--bcher-kva.example"),
+            ("https://x.me.github.io", "https://y.me.github.io"),
+        ] {
+            // `.example` is no suffix the list knows.
+            let known = !a.contains("example") || a.contains("co.uk");
+            assert_eq!((on_sibling_host(a, b), on_sibling_host(b, a)), (known, known), "{a} {b}");
+        }
+        assert!(on_sibling_host("https://a.b\u{fc}cher.de", "https://b.xn--bcher-kva.de"), "one host's two spellings are one domain");
+        for (a, b) in [
+            // The same host, however it is written.
+            ("https://mcp.drata.com", "https://mcp.drata.com/mcp"),
+            ("https://MCP.drata.com", "https://mcp.drata.com"),
+            ("https://b\u{fc}cher.de", "https://xn--bcher-kva.de"),
+            // Another port, scheme, or a user.
+            ("https://mcp-us.drata.com:8443", "https://mcp.drata.com"),
+            ("http://mcp-us.drata.com", "https://mcp.drata.com"),
+            ("https://u@mcp-us.drata.com", "https://mcp.drata.com"),
+            // Another domain, or two people's under one suffix.
+            ("https://mcp-us.drata.com.evil.com", "https://mcp.drata.com"),
+            ("https://notdrata.com", "https://drata.com"),
+            ("https://a.co.uk", "https://b.co.uk"),
+            ("https://a.github.io", "https://b.github.io"),
+            // A suffix no list knows, and a bare one.
+            ("https://a.corp.internal", "https://b.corp.internal"),
+            ("https://co.uk", "https://a.co.uk"),
+            ("https://localhost", "https://a.localhost"),
+            // An IP address has no domain, in any of its forms.
+            ("https://10.0.0.1", "https://10.0.0.2"),
+            ("https://93.184.216.34", "https://94.184.216.34"),
+            ("https://1.93.184.216", "https://2.93.184.216"),
+            ("https://127.1", "https://127.2"),
+            ("https://0x7f.1", "https://0x7f.2"),
+            ("https://[2606:2800:220:1::1]", "https://[2606:2800:220:1::2]"),
+            ("https://93.184.216.34", "https://mcp.drata.com"),
+            // A dot at the end, an empty label, or no host.
+            ("https://mcp-us.drata.com.", "https://mcp.drata.com"),
+            ("https://mcp-us..drata.com", "https://mcp.drata.com"),
+            ("https://", "https://mcp.drata.com"),
+            ("", ""),
+        ] {
+            assert!(!on_sibling_host(a, b) && !on_sibling_host(b, a), "{a} {b}");
+        }
+        // Each of a pair's three hosts is held to it: an audience beside one
+        // of the server and the issuer alone never counts.
+        let at = |resource: &str, issuer: &str, audience: &str| sibling_audiences(resource, issuer, Some(issuer), "https://auth.example.com/token", &[sibling(resource, audience, None)]);
+        assert_eq!(at("https://mcp.drata.com", "https://auth.drata.com", "https://MCP-US.drata.com:443"), ["https://mcp-us.drata.com/"]);
+        assert!(at("https://mcp.drata.com", "https://auth.vendor.com", "https://mcp-us.drata.com").is_empty());
+        assert!(at("https://mcp.vendor.com", "https://auth.drata.com", "https://mcp-us.drata.com").is_empty());
+        assert!(at("https://mcp.drata.com", "https://auth.drata.com", "https://auth.drata.com").is_empty(), "the issuer's own host is no sibling of it");
+        for never in ["https://mcp-us.drata.com?x=1", "https://*.drata.com", "https://{region}.drata.com", "mcp-us.drata.com", "http://mcp-us.drata.com", ""] {
+            assert!(at("https://mcp.drata.com", "https://auth.drata.com", never).is_empty(), "{never:?}");
+        }
+    }
+
+    /// Drata's sign-in at its token endpoint: the region's audience is taken
+    /// at the exchange and at every refresh, from the sign-in as kept, and
+    /// another region's or another issuer's token is refused at both.
+    #[test]
+    fn sibling_audiences_are_taken_at_the_exchange_and_at_every_refresh() {
+        let answer = |claims: Value| json!({ "access_token": jwt(claims), "refresh_token": "r2", "token_type": "Bearer", "expires_in": 3600 }).to_string();
+        for (at, [resource, token_endpoint, audience, pin]) in DRATA.into_iter().enumerate() {
+            let client = drata_client(at, true);
+            let exchange = |mock: &Mock, client: &TokenClient| block(exchange_code(mock, client, "c", "v", "http://127.0.0.1:51180/", resource));
+            let kept = RemoteMcpTokens {
+                issuer: client.issuer.clone(),
+                token_endpoint: token_endpoint.into(),
+                client_id: client.client_id.clone(),
+                allow_issuer_subdomain_audiences: true,
+                allow_named_audiences: true,
+                allow_resource_origin_audiences: true,
+                allow_uuid_audiences: true,
+                sibling_audiences: client.sibling_audiences.clone(),
+                ..kept_for(resource)
+            };
+            // As the key store gives it back.
+            let kept: RemoteMcpTokens = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+            assert_eq!(kept.client(), client);
+            // A sign-in kept before the list was there reads as having none,
+            // and says nothing of it when written.
+            let mut before = serde_json::to_value(&kept).unwrap();
+            assert!(before.as_object_mut().unwrap().remove("sibling_audiences").is_some());
+            let before: RemoteMcpTokens = serde_json::from_value(before).unwrap();
+            assert!(before.sibling_audiences.is_empty());
+            assert!(!serde_json::to_string(&before).unwrap().contains("sibling_audiences"));
+
+            for iss in [pin.to_owned(), client.issuer.clone()] {
+                let mock = Mock::default().on("POST", token_endpoint, 200, &[], &answer(json!({ "aud": [audience, format!("{pin}userinfo")], "iss": iss })));
+                assert!(exchange(&mock, &client).is_ok(), "{iss}");
+                assert!(exchange(&mock, &TokenClient { sibling_audiences: vec![], ..client.clone() }).unwrap_err().contains("audience"));
+                let renewed = kept.renewed(block(refresh_tokens(&mock, &kept.client(), "r1", resource, &[])).unwrap(), 0);
+                assert_eq!(renewed.sibling_audiences, client.sibling_audiences, "kept for the next refresh");
+                assert!(block(refresh_tokens(&mock, &renewed.client(), "r2", resource, &[])).is_ok());
+                assert!(block(refresh_tokens(&mock, &before.client(), "r1", resource, &[])).unwrap_err().why.contains("audience"));
+            }
+
+            let next = DRATA[(at + 1) % DRATA.len()];
+            for claims in [json!({ "aud": next[2], "iss": pin }), json!({ "aud": audience, "iss": next[3] }), json!({ "aud": audience, "iss": drata_issuer(next[0]) }), json!({ "aud": audience, "iss": "https://evil.example.com" }), json!({ "aud": audience })] {
+                let elsewhere = Mock::default().on("POST", token_endpoint, 200, &[], &answer(claims.clone()));
+                assert!(exchange(&elsewhere, &client).unwrap_err().contains("audience"), "{claims}");
+                let refused = block(refresh_tokens(&elsewhere, &kept.client(), "r1", resource, &[])).unwrap_err();
+                assert!(refused.why.contains("audience") && refused.why.ends_with(": refused"), "{claims}: {}", refused.why);
+                assert_eq!(refused.refresh_token.as_deref(), Some("r2"), "{claims}: the one it came with is given back to keep");
+            }
+        }
+    }
+
+    /// Every `sibling_audiences` entry Pill ships is for one of the
+    /// manifest's own servers, on a sibling host of it, and a pinned issuer
+    /// is an address written out whole. What a manifest can't say is not
+    /// checked here: that the discovered issuer is beside the audience, and
+    /// that a pin is on the token endpoint's origin, both held at sign-in
+    /// and at every refresh ([`sibling_audiences`]).
+    #[test]
+    fn a_shipped_sibling_audience_is_for_one_of_its_manifests_own_servers() {
+        // Each server's address, as each choice of its selects fills it in.
+        let servers = |manifest: &pill_plugin::integration::IntegrationManifest| {
+            let mut out: HashSet<String> = HashSet::new();
+            let mut choices: Vec<std::collections::BTreeMap<String, String>> = vec![Default::default()];
+            for field in &manifest.auth.fields {
+                if !field.options.is_empty() {
+                    choices = choices.iter().flat_map(|chosen| field.options.iter().map(move |option| chosen.iter().map(|(k, v)| (k.clone(), v.clone())).chain([(field.name.clone(), option.value.clone())]).collect())).collect();
+                }
+            }
+            for chosen in &choices {
+                for endpoint in manifest.remote_mcp_endpoints(None, chosen).unwrap_or_default() {
+                    out.extend(canonical_resource(&endpoint.url));
+                    // The root a server may declare for its whole origin.
+                    out.extend(parse_https(&endpoint.url).map(|url| format!("{}/", url.origin())));
+                }
+            }
+            out
+        };
+        let wrong = |manifest: &pill_plugin::integration::IntegrationManifest| {
+            let pairs = manifest.auth.remote_mcp_oauth.as_ref().map(|spec| spec.sibling_audiences.as_slice()).unwrap_or_default();
+            let servers = if pairs.is_empty() { HashSet::new() } else { servers(manifest) };
+            let ok = |pair: &SiblingAudience| {
+                canonical_resource(&pair.resource).is_ok_and(|resource| servers.contains(&resource))
+                    && check_token_audience("sibling_audiences", &pair.audience).is_ok()
+                    && on_sibling_host(&pair.audience, &pair.resource)
+                    && pair.issuer.as_deref().is_none_or(|pinned| check_token_audience("sibling_audiences", pinned).is_ok())
+            };
+            pairs.iter().filter(|pair| !ok(pair)).cloned().collect::<Vec<_>>()
+        };
+        for entry in crate::integrations::catalog().iter() {
+            let bad = wrong(&entry.manifest);
+            assert!(bad.is_empty(), "{}: {bad:?}", entry.id);
+        }
+        // The check itself: a manifest of Drata's shape, none shipped yet.
+        let shaped = |pairs: Vec<SiblingAudience>| {
+            let mut manifest = crate::integrations::catalog().iter().find(|entry| entry.id == "attio").unwrap().manifest.clone();
+            manifest.runtime.remote_mcp_url = Some("https://mcp.drata.com".into());
+            manifest.auth.remote_mcp_oauth.as_mut().unwrap().sibling_audiences = pairs;
+            wrong(&manifest).len()
+        };
+        let [resource, _, audience, pin] = DRATA[0];
+        assert_eq!(shaped(vec![sibling(resource, audience, Some(pin))]), 0);
+        for bad in [sibling(DRATA[1][0], audience, None), sibling("https://mcp.drata.com/other", audience, None), sibling(resource, "https://mcp-us.example.com", None), sibling(resource, resource, None), sibling(resource, audience, Some("https://*.auth0.com/")), sibling(resource, audience, Some(""))] {
+            assert_eq!(shaped(vec![bad.clone()]), 1, "{bad:?}");
         }
     }
 
@@ -7961,6 +8383,7 @@ mod tests {
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
             allow_uuid_audiences: false,
+            sibling_audiences: Vec::new(),
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -8393,6 +8816,7 @@ mod tests {
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
             allow_uuid_audiences: false,
+            sibling_audiences: Vec::new(),
             require_granted_scope: true,
             extra_params: BTreeMap::new(),
         }
@@ -8726,7 +9150,7 @@ mod tests {
     /// Slack's Web API refuses with HTTP 200 and `ok: false`.
     #[test]
     fn a_200_answer_saying_ok_false_is_a_refusal() {
-        let client = TokenClient { token_endpoint: SLACK_TOKEN.into(), client_id: "c".into(), client_secret: Some("slack-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: "https://mcp.slack.com".into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false };
+        let client = TokenClient { token_endpoint: SLACK_TOKEN.into(), client_id: "c".into(), client_secret: Some("slack-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: "https://mcp.slack.com".into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false, allow_named_audiences: false, allow_resource_origin_audiences: false, allow_uuid_audiences: false, sibling_audiences: Vec::new() };
         let refused = Mock::default().on("POST", SLACK_TOKEN, 200, &[], r#"{"ok":false,"error":"invalid_code"}"#);
         let why = block(exchange_code(&refused, &client, "the-code", "the-verifier", "http://localhost:51125/callback", SLACK)).unwrap_err();
         assert!(why.contains("refused the code") && why.contains("invalid_code"), "{why}");
@@ -8808,6 +9232,7 @@ mod tests {
             allow_named_audiences: false,
             allow_resource_origin_audiences: false,
             allow_uuid_audiences: false,
+            sibling_audiences: Vec::new(),
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
