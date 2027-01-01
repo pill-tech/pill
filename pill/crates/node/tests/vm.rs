@@ -1640,23 +1640,26 @@ async fn opencode_in_the_vm_cannot_name_its_port_first_and_keeps_the_one_it_has(
             Some(waited)
         };
         #[cfg(not(target_os = "linux"))]
-        let waited = None;
-        for mut driver in [waited, Some(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("it is still there"))].into_iter().flatten() {
-            let server = async {
-                let (mut server, _) = w.guest.accept().await.unwrap();
-                assert_eq!(read_frame(&mut server).await.unwrap().unwrap().0, wire::TCP_CONNECT);
-                write_frame(&mut server, wire::TCP_CONNECTED, &[]).await.unwrap();
-                let mut asked = [0; 5];
-                server.read_exact(&mut asked).await.unwrap();
-                server.write_all(&asked).await.unwrap();
-            };
-            let asks = async {
-                driver.write_all(b"hello").await.unwrap();
-                let mut answer = [0; 5];
-                driver.read_exact(&mut answer).await.unwrap();
-                answer
-            };
-            assert_eq!(&tokio::join!(asks, server).0, b"hello");
+        let waited: Option<tokio::net::TcpStream> = None;
+        let now = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("it is still there");
+        let mut drivers: Vec<_> = [(waited, *b"first"), (Some(now), *b"other")].into_iter().filter_map(|(driver, asks)| Some((driver?, asks))).collect();
+        // Each goes on to the guest on its own, in no order: all have asked before
+        // any is answered.
+        for (driver, asks) in &mut drivers {
+            driver.write_all(asks).await.unwrap();
+        }
+        for _ in &drivers {
+            let (mut server, _) = w.guest.accept().await.unwrap();
+            assert_eq!(read_frame(&mut server).await.unwrap().unwrap().0, wire::TCP_CONNECT);
+            write_frame(&mut server, wire::TCP_CONNECTED, &[]).await.unwrap();
+            let mut asked = [0; 5];
+            server.read_exact(&mut asked).await.unwrap();
+            server.write_all(&asked).await.unwrap();
+        }
+        for (driver, asks) in &mut drivers {
+            let mut answer = [0; 5];
+            driver.read_exact(&mut answer).await.unwrap();
+            assert_eq!(answer, *asks, "its own answer");
         }
         write_frame(&mut guest, frames::EXIT, br#"{"code":0}"#).await.unwrap();
         assert!(run.wait().await.unwrap().success());
