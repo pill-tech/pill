@@ -14400,14 +14400,14 @@ mod silent_cut_tests {
     /// server's project: what was staged is dropped, never committed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_save_under_way_as_a_thread_leaves_the_servers_project_is_never_committed() {
-        use crate::file_save::{prepare, save, SaveError, Source, WholeSaves};
+        use crate::file_save::{prepare, save, SaveError, Source, WholeSaves, WholeTo};
         let world = World::start("server-save").await;
         let walled = Walled::start(&world).await;
         let mut sent = walled.up(&world, 1).await;
         let (way, files, thread) = (&world.hub.way, world.nodes.inner.files.clone(), &walled.straddler);
         let (dest, lease) = answering(&world, &walled.amn, &mut sent, prepare(way, &files, thread, "a.md")).await.expect("its project's still");
         walled.cross(&world).await;
-        let mut source = Source::whole(b"new words".to_vec(), WholeSaves::new(1).permit().await.unwrap());
+        let mut source = Source::whole(b"new words".to_vec(), WholeSaves::new(1).permit(WholeTo::Save).await.unwrap());
         let saved = answering(&world, &walled.amn, &mut sent, save(way, &files, thread, &dest, &lease, &mut source, None)).await;
         assert_eq!(saved, Err(SaveError::Failed(crate::deliverables::MACHINE_GONE.into())));
         world.end().await;

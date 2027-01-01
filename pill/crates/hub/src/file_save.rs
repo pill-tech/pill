@@ -472,9 +472,9 @@ impl<'a> NodeSource<'a> {
     }
 }
 
-/// The most saves at once that hold a file whole in the hub's memory
-/// ([`Source::Bytes`], up to [`SAVE_FILE_MOST`] each): a few, so a burst of
-/// them never holds more than a few hundred MiB at once.
+/// The most saves and sends at once that hold a file whole in the hub's
+/// memory ([`Source::Bytes`], up to [`SAVE_FILE_MOST`] each): a few, so a
+/// burst of them never holds more than a few hundred MiB at once.
 pub(crate) const WHOLE_SAVES_MOST: usize = 4;
 /// How long a save waits for one of [`WHOLE_SAVES_MOST`], then is told to
 /// try again: it holds its folder's lease as it waits. Well inside the
@@ -482,8 +482,18 @@ pub(crate) const WHOLE_SAVES_MOST: usize = 4;
 /// rest of it left for the read and the save.
 pub(crate) const WHOLE_SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The permits for saves of bytes held whole ([`Source::Bytes`]): one is
-/// taken ([`WholeSaves::permit`]) before the bytes are read, and held by
+/// What a file read whole is for, as said to a thread no permit came free
+/// for ([`WholeSaves::permit`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WholeTo {
+    /// Saved into the thread's own folder.
+    Save,
+    /// Sent to a machine (`files_send_to_node`).
+    Send,
+}
+
+/// The permits for saves and sends of bytes held whole ([`Source::Bytes`]):
+/// one is taken ([`WholeSaves::permit`]) before the bytes are read, held by
 /// the source they make ([`Source::whole`]) until it is dropped, the save
 /// done or failed; dropped at once if the read fails. A save waits for one
 /// while [`WHOLE_SAVES_MOST`] are held, [`WHOLE_SAVE_WAIT`] at most. Never a
@@ -502,12 +512,19 @@ impl WholeSaves {
     }
 
     /// A permit, once one is free; none within [`WHOLE_SAVE_WAIT`] is said,
-    /// its place in the line given up.
-    pub(crate) async fn permit(&self) -> Result<WholePermit, String> {
+    /// of the save or the send it was wanted for, its place in the line given
+    /// up.
+    pub(crate) async fn permit(&self, to: WholeTo) -> Result<WholePermit, String> {
         match tokio::time::timeout(WHOLE_SAVE_WAIT, self.0.clone().acquire_owned()).await {
             Ok(Ok(held)) => Ok(WholePermit { _held: held }),
             Ok(Err(_)) => Err("the hub is stopping".to_owned()),
-            Err(_) => Err(format!("the hub is busy with other saves: after {} s this one had not begun, and nothing was saved. Try again in a moment", WHOLE_SAVE_WAIT.as_secs())),
+            Err(_) => {
+                let (this, done) = match to {
+                    WholeTo::Save => ("save", "saved"),
+                    WholeTo::Send => ("send", "sent"),
+                };
+                Err(format!("the hub is busy with other saves and sends: after {} s this {this} had not begun, and nothing was {done}. Try again in a moment", WHOLE_SAVE_WAIT.as_secs()))
+            }
         }
     }
 
@@ -515,6 +532,13 @@ impl WholeSaves {
     #[cfg(test)]
     fn free(&self) -> usize {
         self.0.available_permits()
+    }
+
+    /// How many hold one or wait for one: each has the semaphore for as
+    /// long, as these permits themselves do.
+    #[cfg(test)]
+    pub(crate) fn at(&self) -> usize {
+        std::sync::Arc::strong_count(&self.0) - 1
     }
 }
 
@@ -837,10 +861,11 @@ pub(crate) async fn wiki_picture(way: &WayIn, thread: &ThreadId, asset: String, 
 
 /// `asset`'s bytes, held to the hash the record names as they are read
 /// ([`crate::wiki_assets::WikiAssets::get`]). Read whole, as its kind is
-/// found from its bytes: once one of the few saves held whole at once may.
-pub(crate) async fn wiki_picture_source(way: &WayIn, asset: &pill_proto::WikiAsset) -> Result<Source<'static>, String> {
+/// found from its bytes: once one of the few held whole at once may, `to`
+/// save or to send it.
+pub(crate) async fn wiki_picture_source(way: &WayIn, asset: &pill_proto::WikiAsset, to: WholeTo) -> Result<Source<'static>, String> {
     let deliverables = way.deliverables.get().ok_or("this hub saves no files yet")?;
-    let held = deliverables.whole_save().await?;
+    let held = deliverables.whole_save(to).await?;
     let (store, at) = (way.wiki_assets.clone(), asset.at.clone());
     let kept = tokio::task::spawn_blocking(move || store.get(&at)).await.map_err(|err| err.to_string())?;
     let kept = kept.filter(|kept| kept.media_type == asset.media_type).ok_or_else(|| crate::wiki::no_longer_kept(asset))?;
@@ -855,7 +880,7 @@ async fn wiki_asset_save(way: &WayIn, thread: &ThreadId, asked: WikiAssetSaveArg
     let asset = wiki_picture(way, thread, asset, project, contact).await?;
     let files = way.files.get().ok_or("this hub saves no files yet")?;
     let (dest, lease) = prepare(way, files, thread, &to).await?;
-    let mut source = wiki_picture_source(way, &asset).await?;
+    let mut source = wiki_picture_source(way, &asset, WholeTo::Save).await?;
     let saved = save(way, files, thread, &dest, &lease, &mut source, Some(asset.sha256())).await.map_err(|err| err.to_string())?;
     Ok(json!({
         "asset": asset.id,
@@ -954,7 +979,7 @@ mod tests {
         assert_eq!(got, data);
         assert_eq!(sizes, vec![STAGE_CHUNK_MOST as usize, STAGE_CHUNK_MOST as usize, 77]);
         let saves = WholeSaves::new(1);
-        let mut whole = Source::whole(data.clone(), saves.permit().await.unwrap());
+        let mut whole = Source::whole(data.clone(), saves.permit(WholeTo::Save).await.unwrap());
         let mut again = Vec::new();
         while let Some(chunk) = whole.next().await.unwrap() {
             assert!(chunk.len() as u64 <= STAGE_CHUNK_MOST);
@@ -962,7 +987,7 @@ mod tests {
         }
         assert_eq!(again, data);
         drop(whole);
-        assert!(Source::whole(Vec::new(), saves.permit().await.unwrap()).next().await.unwrap().is_none());
+        assert!(Source::whole(Vec::new(), saves.permit(WholeTo::Save).await.unwrap()).next().await.unwrap().is_none());
         // Outside the uploads folder: refused as one not kept.
         assert!(Source::kept(other.clone(), path.to_string_lossy().into_owned()).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -977,11 +1002,11 @@ mod tests {
     async fn saves_held_whole_wait_for_a_permit_and_give_it_back() {
         use futures_util::FutureExt;
         let saves = WholeSaves::new(2);
-        let mut done = Source::whole(vec![1; 10], saves.permit().await.unwrap());
-        let mut failed = Source::whole(vec![2; (STAGE_CHUNK_MOST as usize) + 1], saves.permit().await.unwrap());
+        let mut done = Source::whole(vec![1; 10], saves.permit(WholeTo::Save).await.unwrap());
+        let mut failed = Source::whole(vec![2; (STAGE_CHUNK_MOST as usize) + 1], saves.permit(WholeTo::Save).await.unwrap());
         assert_eq!(saves.free(), 0);
         // A third waits, while both are held, for as long as they are.
-        let mut third = Box::pin(saves.permit());
+        let mut third = Box::pin(saves.permit(WholeTo::Save));
         assert!((&mut third).now_or_never().is_none(), "a third is let in while two are held");
         tokio::task::yield_now().await;
         assert!((&mut third).now_or_never().is_none(), "a third is let in while two are held");
@@ -993,7 +1018,7 @@ mod tests {
         // One failed part way (its first chunk staged, the rest never
         // read): given back when its save drops it.
         assert!(failed.next().await.unwrap().is_some());
-        let mut fourth = Box::pin(saves.permit());
+        let mut fourth = Box::pin(saves.permit(WholeTo::Save));
         assert!((&mut fourth).now_or_never().is_none());
         drop(failed);
         let fourth = fourth.now_or_never().expect("let in once a failed one is dropped").unwrap();
@@ -1001,7 +1026,7 @@ mod tests {
         assert_eq!(saves.free(), 2, "every permit given back");
         // A read that fails once its permit is taken: given back at once.
         let read = |saves: WholeSaves, fails: bool| async move {
-            let held = saves.permit().await?;
+            let held = saves.permit(WholeTo::Save).await?;
             let bytes: Result<Vec<u8>, String> = if fails { Err("its bytes could not be read".into()) } else { Ok(vec![3; 10]) };
             Ok::<_, String>(Source::whole(bytes?, held))
         };
@@ -1021,16 +1046,19 @@ mod tests {
         let saves = WholeSaves::new(WHOLE_SAVES_MOST);
         let mut held = Vec::new();
         for _ in 0..WHOLE_SAVES_MOST {
-            held.push(saves.permit().await.unwrap());
+            held.push(saves.permit(WholeTo::Save).await.unwrap());
         }
         let began = tokio::time::Instant::now();
-        let why = saves.permit().await.err().expect("let in while every permit is held");
+        let why = saves.permit(WholeTo::Save).await.err().expect("let in while every permit is held");
         assert_eq!(began.elapsed(), WHOLE_SAVE_WAIT);
-        assert!(why.contains("busy") && why.contains("nothing was saved") && why.contains("Try again") && why.len() <= 160, "{why}");
+        assert!(why.contains("busy") && why.contains("this save ") && why.contains("nothing was saved") && why.contains("Try again") && why.len() <= 160, "{why}");
+        // A send is told of itself, never of a save.
+        let why = saves.permit(WholeTo::Send).await.err().expect("let in while every permit is held");
+        assert!(why.contains("busy") && why.contains("this send ") && why.contains("nothing was sent") && !why.contains("was saved") && why.contains("Try again") && why.len() <= 160, "{why}");
         // One given back before its time is up lets a waiting one in.
         let began = tokio::time::Instant::now();
         let last = held.pop();
-        let (let_in, ()) = tokio::join!(saves.permit(), async {
+        let (let_in, ()) = tokio::join!(saves.permit(WholeTo::Save), async {
             tokio::time::sleep(WHOLE_SAVE_WAIT / 2).await;
             drop(last);
         });

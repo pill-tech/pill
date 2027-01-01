@@ -85,6 +85,7 @@ use pill_proto::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::file_save::WholeTo;
 use crate::files::works_in_line;
 use crate::record::Record;
 use crate::tool_args::{clipped_escaped, clipped_plain};
@@ -3175,11 +3176,11 @@ impl Deliverables {
 
     // --------------------------------------------------------------- save
 
-    /// One of the few saves that hold a file whole at once, for a save not
-    /// a deliverable's (`crate::file_save`'s `wiki_asset_save`): the same
-    /// permits, so together they hold no more.
-    pub(crate) async fn whole_save(&self) -> Result<crate::file_save::WholePermit, String> {
-        self.whole_saves.permit().await
+    /// One of the few saves and sends that hold a file whole at once, for a
+    /// wiki's picture (`crate::file_save::wiki_picture_source`), not a
+    /// deliverable: the same permits, so together they hold no more.
+    pub(crate) async fn whole_save(&self, to: WholeTo) -> Result<crate::file_save::WholePermit, String> {
+        self.whole_saves.permit(to).await
     }
 
     /// The deliverable `thread` names for a save or a send, and the revision
@@ -3238,8 +3239,9 @@ impl Deliverables {
 
     /// `found` (of `picked`) opened, to be read a chunk at a time, and the
     /// hash the record names for it where that is still to be held to it
-    /// just before it is committed.
-    pub(crate) async fn opened<'a>(&self, record: &Record, thread: &ThreadId, picked: &Picked, found: Found<'a>) -> Result<(crate::file_save::Source<'a>, Option<String>), ToolError> {
+    /// just before it is committed. `to` is what it is opened for, as said
+    /// where none of the few held whole at once comes free in time.
+    pub(crate) async fn opened<'a>(&self, record: &Record, thread: &ThreadId, picked: &Picked, found: Found<'a>, to: WholeTo) -> Result<(crate::file_save::Source<'a>, Option<String>), ToolError> {
         match found {
             Found::Kept { kept, sha256 } => Ok((kept_source(kept).await?, sha256)),
             Found::Live(live) => Ok((crate::file_save::Source::Node(live), None)),
@@ -3247,11 +3249,11 @@ impl Deliverables {
             // standing in for its snapshot), or a source that gives it whole
             // alone: read whole (at most `BYTES_MOST`, a revision's hash
             // checked) as it is read for the thread, once one of the few
-            // saves held whole at once may (`whole_saves`), held until it is
-            // saved or fails.
+            // held whole at once may (`whole_saves`), held until it is saved
+            // or sent, or fails.
             Found::Whole => {
                 let actor = Actor::Thread { thread: thread.clone() };
-                let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why).with("retryable", true))?;
+                let held = self.whole_saves.permit(to).await.map_err(|why| ToolError::new("unavailable", why).with("retryable", true))?;
                 let whole = match &picked.revision {
                     Some(revision) => self.revision_bytes(&actor, record, &picked.deliverable, revision.clone(), 0).await?,
                     None => self.bytes().read_source(&reader_for(&actor, &picked.deliverable.created_by), &picked.deliverable).await.map_err(read_error)?,
@@ -3278,7 +3280,7 @@ impl Deliverables {
         if found.is_at(record, &dest.node, lease.path()).await {
             return Err(save_refused(format!("{} is the deliverable's own file: nothing was saved", lease.path())));
         }
-        let (mut source, expected) = self.opened(record, thread, &picked, found).await?;
+        let (mut source, expected) = self.opened(record, thread, &picked, found, WholeTo::Save).await?;
         let Picked { deliverable, revision } = picked;
         let saved = crate::file_save::save(way, files, thread, &dest, &lease, &mut source, expected.as_deref()).await.map_err(|err| {
             let said = err.to_string();
@@ -5731,17 +5733,20 @@ fn save_refused(why: String) -> ToolError {
 
 /// Whether `thread` may be told to save a file into its folder: one that
 /// only reads is refused every save ([`crate::tools::reads_only_refused`]),
-/// so is never pointed to one. Nor is one the record cannot be asked about,
-/// or no longer has.
+/// and so is one in an Isolated VM, whose folder no save reaches
+/// ([`crate::file_write::runs_in_vm`], as `crate::file_save` holds it), so
+/// neither is ever pointed to one. Nor is one the record cannot be asked
+/// about, or no longer has. A cloud sandbox's thread saves into its folder
+/// there.
 pub(crate) async fn may_save(record: &Record, thread: &ThreadId) -> bool {
     let id = thread.clone();
-    let only_reads = record
+    let refused = record
         .read_fast(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
-            Some(row) => crate::runner::reads_only_of(store, &row),
+            Some(row) => Ok(crate::runner::reads_only_of(store, &row)? || crate::file_write::runs_in_vm(store, &row)?),
             None => Ok(true),
         })
         .await;
-    matches!(only_reads, Ok(false))
+    matches!(refused, Ok(false))
 }
 
 /// A deliverable's file is larger than a save takes.
@@ -7487,7 +7492,7 @@ mod tests {
         assert!(budget.piece(until).now_or_never().is_none(), "small ones have a most too");
         let mut saves = Vec::new();
         for n in 0..crate::file_save::WHOLE_SAVES_MOST {
-            saves.push(engine.whole_save().now_or_never().unwrap_or_else(|| panic!("save {n} waits on commits")).unwrap());
+            saves.push(engine.whole_save(WholeTo::Save).now_or_never().unwrap_or_else(|| panic!("save {n} waits on commits")).unwrap());
         }
         large.pop();
         let next = next.now_or_never().expect("let in once there is room, every save's held").ok().unwrap();
@@ -9535,6 +9540,52 @@ mod commit_waits {
         assert_ne!(now, head, "{landed}");
         assert_eq!((w.orders("commit"), w.orders("abort")), (1, 0));
         w.nothing_held();
+    }
+
+    /// A deliverable read whole, saved or sent while every place among the
+    /// few held whole is taken: each waits so long, then is told to try
+    /// again, in words of what it was, having put nothing on the machine and
+    /// holding no place after.
+    #[tokio::test]
+    async fn a_save_and_a_send_held_whole_are_told_to_try_again() {
+        use crate::file_save::{WHOLE_SAVES_MOST, WHOLE_SAVE_WAIT};
+        let w = World::new("whole-busy").await;
+        let engine = w.engine();
+        // Its source gives a kept file whole alone.
+        engine.set_byte_source(MemoryByteSource::new());
+        w.hub.way.files.get().unwrap().note_features(&w.node, &[pill_proto::wire::FILE_WRITE_FEATURE.to_owned(), pill_proto::wire::FILES_AGENT_WRITES_FEATURE.to_owned()], false);
+        let kept = crate::attachments::keep_upload(&stores_of(&w.hub.way), b"# Notes", Some("notes.md"), Some("text/markdown"), 1).unwrap().id;
+        let made = w.send("deliverable.register", json!({ "project": w.project, "name": "notes.md", "media_type": "text/markdown", "source": { "kind": "artifact", "attachment": kept } })).await;
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = made else { panic!("{made:?}") };
+
+        let mut held = Vec::new();
+        for _ in 0..WHOLE_SAVES_MOST {
+            held.push(engine.whole_save(WholeTo::Save).await.unwrap());
+        }
+        let save = w.call("save", SAVE, json!({ "deliverable": deliverable, "to": "notes.md" }));
+        let send = w.call("send", crate::file_write::SEND_TOOL, json!({ "deliverable": deliverable, "node": w.node, "path": "/w/sent.md" }));
+        until("both wait for a place, or one was refused before it", || engine.whole_saves.at() == WHOLE_SAVES_MOST + 2 || save.is_finished() || send.is_finished()).await;
+        if save.is_finished() {
+            panic!("the save never waited: {:?}", save.await);
+        }
+        if send.is_finished() {
+            panic!("the send never waited: {:?}", send.await);
+        }
+        tokio::time::advance(WHOLE_SAVE_WAIT - MOMENT).await;
+        real_moment().await;
+        assert!(!save.is_finished() && !send.is_finished(), "given up on too soon");
+        tokio::time::advance(MOMENT * 2).await;
+
+        let save = ended("the save gives up", save).await.expect_err("saved while every place was held");
+        assert_eq!((&save["code"], &save["retryable"]), (&json!("unavailable"), &json!(true)), "{save}");
+        let said = save["message"].as_str().unwrap();
+        assert!(said.contains("this save ") && said.contains("nothing was saved") && said.contains("Try again"), "{save}");
+        let send = ended("the send gives up", send).await.expect_err("sent while every place was held").to_string();
+        assert!(send.contains("this send ") && send.contains("nothing was sent") && send.contains("Try again") && !send.contains("was saved"), "{send}");
+        assert_eq!((w.orders("stage"), w.orders("commit")), (0, 0), "nothing was put on the machine");
+        assert_eq!(engine.whole_saves.at(), WHOLE_SAVES_MOST, "neither waits on");
+        drop(held);
+        assert_eq!(engine.whole_saves.at(), 0, "every place given back");
     }
 
     /// The output of a render the hub ran waits its turn past where a tool

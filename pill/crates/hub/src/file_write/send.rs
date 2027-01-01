@@ -20,6 +20,11 @@
 //! 5. Where he was asked, for this or for the source, the source looked up
 //!    again and held to be the one he was asked about; then opened, before
 //!    any folder is made for it; the thread and the machine looked at again.
+//!    One read whole waits here for its place among the few held so at once,
+//!    and is told when none comes free in time. Sent again after that, it
+//!    asks the member again, as his yes is to one call alone: the place is
+//!    never taken before he is asked, or a question left unanswered would
+//!    keep it from every other save and send.
 //! 6. The folder made, the file there read and its lease minted.
 //! 7. Every chunk staged, its hash worked out as it goes and held to the
 //!    record's where it names one; the stage dropped on any failure.
@@ -33,7 +38,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::deliverables::{Deliverables, Found, Picked, ToolError};
-use crate::file_save::{kept_attachment, same_file_on, stage, too_large, wiki_picture, wiki_picture_source, SaveError, Source, SAVE_FILE_MOST};
+use crate::file_save::{kept_attachment, same_file_on, stage, too_large, wiki_picture, wiki_picture_source, SaveError, Source, WholeTo, SAVE_FILE_MOST};
 use crate::files::{AgentPieces, HostGrant};
 use crate::way_in::WayIn;
 
@@ -274,10 +279,10 @@ impl<'a> Looked<'a> {
         match self {
             Looked::Workspace { pieces, size } => Ok((Source::Own { pieces, size, read: 0 }, None)),
             Looked::Attachment { uploads, meta } => Ok((Source::kept(uploads, meta.path).await?, None)),
-            Looked::Wiki(asset) => Ok((wiki_picture_source(way, &asset).await?, Some(asset.sha256().to_owned()))),
+            Looked::Wiki(asset) => Ok((wiki_picture_source(way, &asset, WholeTo::Send).await?, Some(asset.sha256().to_owned()))),
             Looked::Deliverable { picked, found } => {
                 let engine = way.deliverables.get().ok_or("this hub sends no deliverables yet")?;
-                Box::pin(engine.opened(&way.record, thread, &picked, found)).await.map_err(said_plainly)
+                Box::pin(engine.opened(&way.record, thread, &picked, found, WholeTo::Send)).await.map_err(said_plainly)
             }
         }
     }

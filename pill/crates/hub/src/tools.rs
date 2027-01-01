@@ -10594,7 +10594,7 @@ fn bounded_result(frame: &ToolCallFrame, content: String, error: Option<String>,
 /// large names the save.
 fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, error: Option<String>, images: Vec<ToolResultImage>, saves: bool) -> (String, String, Option<String>, Vec<ToolResultImage>) {
     let mut pictured = !images.is_empty();
-    let mut png = images.iter().any(|image| image.media_type == "image/png");
+    let mut smaller = images.iter().any(|image| image.media_type == "image/png" && png_scales(&image.data));
     let whole = HubFrame::ToolResult(ToolResult { id: id.clone(), call: frame.call.clone(), thread: frame.thread.clone(), content, error, images });
     let size = match serde_json::to_string(&whole) {
         Ok(text) if text.len() <= MAX_TOOL_RESULT_FRAME_BYTES => {
@@ -10610,7 +10610,7 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
     if let HubFrame::ToolResult(ToolResult { content, error: None, .. }) = &whole {
         if !pictured && frame.tool == "wiki_asset_read" {
             pictured = true;
-            png = content.contains(r#""media_type":"image/png""#);
+            smaller = content.contains(r#""media_type":"image/png""#) && content.split_once(r#""bytes_b64":""#).is_some_and(|(_, data)| png_scales(data));
         }
     }
     drop(whole);
@@ -10624,7 +10624,7 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
     // its tool has to a smaller one or to the file itself, if any
     // ([`picture_over_cap`]).
     let error = Some(if pictured {
-        picture_over_cap(&frame.tool, &tool, size, png, saves)
+        picture_over_cap(&frame.tool, &tool, size, smaller, saves)
     } else {
         format!("tool `{tool}` returned {size} bytes, exceeding the {} MiB transport limit; narrow your query using limit/cursor/view/id or read a smaller slice", MAX_TOOL_RESULT_FRAME_BYTES >> 20)
     });
@@ -10641,16 +10641,27 @@ fn bounded_result_with_id(frame: &ToolCallFrame, id: String, content: String, er
 /// What a result whose picture is over [`MAX_TOOL_RESULT_FRAME_BYTES`]
 /// says instead, by the tool that gave it (`said` its name as told): for
 /// one with a save of its own ([`picture_save`]), the way to a smaller one
-/// (`max_px`, a PNG's alone) and, for a thread that `saves` files, to the
-/// file itself; for any other, the limit alone, never a way it does not
-/// have.
-fn picture_over_cap(called: &str, said: &str, size: usize, png: bool, saves: bool) -> String {
+/// (`max_px`, where it can be made `smaller`: [`png_scales`]) and, for a
+/// thread that `saves` files, to the file itself; for any other, the limit
+/// alone, never a way it does not have.
+fn picture_over_cap(called: &str, said: &str, size: usize, smaller: bool, saves: bool) -> String {
     let over = format!("tool `{said}` returned a picture of {size} bytes, exceeding the {} MiB transport limit", MAX_TOOL_RESULT_FRAME_BYTES >> 20);
-    let ways = picture_save(called).and_then(|save| picture_ways(png, saves.then_some(save)));
+    let ways = picture_save(called).and_then(|save| picture_ways(smaller, saves.then_some(save)));
     match ways {
         Some(ways) => format!("{over}; {ways}"),
         None => over,
     }
+}
+
+/// Whether the PNG whose base64 `data` begins with can be made smaller by
+/// `max_px`, as its header says: one of too many pixels is shown as kept
+/// whatever is asked ([`crate::visual_render::thumbnail_decodes`]), and so
+/// is one whose header cannot be read.
+fn png_scales(data: &str) -> bool {
+    /// The base64 of a PNG's first 24 bytes, its size their last eight.
+    const HEAD: usize = 32;
+    let head = data.get(..HEAD).and_then(|head| crate::pictures::base64_decode(head).ok());
+    head.and_then(|head| pill_files::sniff::image_dims(&head, "image/png")).is_some_and(|(width, height)| crate::visual_render::thumbnail_decodes(width, height))
 }
 
 /// The tool that saves into a folder what picture tool `called` shows, if
@@ -11501,21 +11512,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// A PNG of `bytes` bytes that says it is `width` by `height`: its
+    /// header, then filler no reader of its size looks at.
+    fn png_saying(width: u32, height: u32, bytes: usize) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend(width.to_be_bytes());
+        png.extend(height.to_be_bytes());
+        png.resize(bytes, 7);
+        png
+    }
+
     /// The 8 MiB cap holds a result whole, its pictures included: one over
     /// it goes as a small error, its pictures dropped, naming for
-    /// `attachment_picture` `max_px` (a PNG's alone) and `attachment_save`,
+    /// `attachment_picture` `max_px` (a PNG's alone, of few enough pixels)
+    /// and `attachment_save`,
     /// for `wiki_asset_read` and `deliverable_inspect` `max_px` (the same)
     /// and their own saves, and for `assistant_request_attachment` the limit
     /// alone; one under it keeps them.
     #[test]
     fn the_frame_cap_counts_a_results_pictures() {
         let call = result_call("attachment_picture");
+        // Over the cap once in base64: of few enough pixels to be made
+        // smaller (the very most), and of a row too many.
+        let of = |width: u32, height: u32| crate::pictures::base64_encode(&png_saying(width, height, MAX_TOOL_RESULT_FRAME_BYTES * 3 / 4));
+        let (scales, over) = (of(4096, 6144), of(4096, 6145));
+        assert!(png_scales(&scales) && !png_scales(&over), "the premise");
         let small = vec![ToolResultImage { media_type: "image/png".into(), data: "QUJD".into() }];
         let (text, kept, error, images) = bounded_result(&call, "{}".into(), None, small.clone());
         assert_eq!((kept.as_str(), error, images), ("{}", None, small));
         let HubFrame::ToolResult(sent) = serde_json::from_str::<HubFrame>(&text).unwrap() else { panic!("a tool result") };
         assert_eq!(sent.images.len(), 1);
-        let huge = vec![ToolResultImage { media_type: "image/png".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
+        let huge = vec![ToolResultImage { media_type: "image/png".into(), data: scales.clone() }];
         let (text, kept, said, images) = bounded_result(&call, "{}".into(), None, huge);
         assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{} B", text.len());
         let said = said.unwrap();
@@ -11526,11 +11553,18 @@ pub(crate) mod tests {
         let jpeg = vec![ToolResultImage { media_type: "image/jpeg".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
         let said = bounded_result(&call, "{}".into(), None, jpeg.clone()).2.unwrap();
         assert!(!said.contains("max_px") && said.contains("attachment_save") && said.contains("transport limit"), "{said}");
+        // A PNG of too many pixels, shown as kept whatever `max_px` asks, or
+        // one whose header is none: not told to ask it, its file saved still.
+        let vast = vec![ToolResultImage { media_type: "image/png".into(), data: over.clone() }];
+        for image in [vast.clone(), vec![ToolResultImage { media_type: "image/png".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }]] {
+            let said = bounded_result(&call, "{}".into(), None, image).2.unwrap();
+            assert!(said.ends_with("transport limit; save it to your folder with `attachment_save`"), "{said}");
+        }
         // A wiki's picture and an inspected deliverable: `max_px` for a PNG
-        // alone, and each its own save.
-        let png = vec![ToolResultImage { media_type: "image/png".into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
+        // alone, of few enough pixels, and each its own save.
+        let png = vec![ToolResultImage { media_type: "image/png".into(), data: scales.clone() }];
         for (tool, save) in [("wiki_asset_read", "wiki_asset_save"), (crate::deliverables::INSPECT, "deliverable_save")] {
-            for (image, scales) in [(png.clone(), true), (jpeg.clone(), false)] {
+            for (image, scales) in [(png.clone(), true), (vast.clone(), false), (jpeg.clone(), false)] {
                 let (text, kept, said, images) = bounded_result(&result_call(tool), "{}".into(), None, image);
                 assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{tool}: {} B", text.len());
                 let said = said.unwrap();
@@ -11542,22 +11576,22 @@ pub(crate) mod tests {
         // to any node, a PNG to one from before image blocks): the same
         // ways, never a narrower query. An error of its own is no picture.
         let read = result_call("wiki_asset_read");
-        for (media, scales) in [("image/avif", false), ("image/svg+xml", false), ("image/png", true)] {
-            let mut content = json!({ "id": "was_1", "media_type": media, "bytes_b64": "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }).to_string();
-            if !scales {
+        for (media, data, smaller) in [("image/avif", &scales, false), ("image/svg+xml", &scales, false), ("image/png", &scales, true), ("image/png", &over, false)] {
+            let mut content = json!({ "id": "was_1", "media_type": media, "bytes_b64": data }).to_string();
+            if media != "image/png" {
                 assert!(split_images("wiki_asset_read", &mut content).is_empty(), "{media} is no image block");
             }
             let (text, kept, said, _) = bounded_result(&read, content, None, Vec::new());
             assert!(text.len() < 2048 && kept.is_empty(), "{media}: {} B", text.len());
             let said = said.unwrap();
-            assert_eq!(said.contains("max_px"), scales, "{media}: {said}");
+            assert_eq!(said.contains("max_px"), smaller, "{media}: {said}");
             assert!(said.contains("`wiki_asset_save`") && said.contains("transport limit") && !said.contains("narrow your query"), "{media}: {said}");
         }
         let said = bounded_result(&read, String::new(), Some("e".repeat(MAX_TOOL_RESULT_FRAME_BYTES)), Vec::new()).2.unwrap();
         assert!(said.contains("narrow your query") && !said.contains("wiki_asset_save"), "{said}");
         // Another picture tool: the limit alone, never a way it lacks.
         let tool = "assistant_request_attachment";
-        let (text, kept, said, images) = bounded_result(&result_call(tool), "{}".into(), None, png);
+        let (text, kept, said, images) = bounded_result(&result_call(tool), "{}".into(), None, png.clone());
         assert!(text.len() < 2048 && kept.is_empty() && images.is_empty(), "{tool}: {} B", text.len());
         let said = said.unwrap();
         assert!(said.contains("transport limit") && said.contains(tool), "{said}");
@@ -11566,8 +11600,7 @@ pub(crate) mod tests {
         // still asked for smaller, and anything else the limit alone.
         for tool in ["attachment_picture", "wiki_asset_read", crate::deliverables::INSPECT] {
             let call = result_call(tool);
-            for (media, scales) in [("image/png", true), ("image/jpeg", false)] {
-                let image = vec![ToolResultImage { media_type: media.into(), data: "A".repeat(MAX_TOOL_RESULT_FRAME_BYTES) }];
+            for (image, scales) in [(png.clone(), true), (vast.clone(), false), (jpeg.clone(), false)] {
                 let said = bounded_result_with_id(&call, result_id(&call), "{}".into(), None, image, false).2.unwrap();
                 assert!(!said.contains("_save") && said.contains("transport limit"), "{tool}: {said}");
                 assert_eq!(said.ends_with("; ask a smaller one with `max_px`"), scales, "{tool}: {said}");
@@ -19069,6 +19102,69 @@ pub(crate) mod tests {
         let kept = hub.tools.kept().answers.keys().map(|(_, call)| call.clone()).collect::<HashSet<_>>();
         assert_eq!(kept, HashSet::from(["failed".to_owned(), "text".to_owned()]));
         assert!(hub.tools.kept().bytes > 0);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture too large to send, asked for by a thread of each kind
+    /// through all a node's call goes: one that only reads, by its role, and
+    /// one in an Isolated VM are never pointed to the save they are refused;
+    /// and none is told to ask smaller a PNG of too many pixels for that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_picture_too_large_names_a_save_only_to_a_thread_that_may() {
+        let (hub, dir, writer, _) = a_hub_with_a_wiki_and_a_board("picture-saves").await;
+        let (project, owner) = hub
+            .record
+            .read({
+                let writer = writer.clone();
+                move |store| Ok((store.find::<pill_proto::Thread>(writer.as_str())?.unwrap().project.unwrap(), Actor::Member { member: store.all::<pill_proto::Member>()?.remove(0).id }))
+            })
+            .await
+            .unwrap();
+        let apply = |id: &str, actor: Actor, name: &str, args: Value| {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let applied = hub.record.apply(pill_proto::Envelope::new(id.to_owned(), actor, command));
+            async move { applied.await.unwrap().output }
+        };
+        let made = |output: pill_proto::Output| match output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let role = made(apply("role", owner.clone(), "role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "reviewer", "reads_only": true })).await);
+        // Started by the project's Hive, as a member may name no role.
+        let reader: ThreadId = made(apply("reader", Actor::Thread { thread: writer.clone() }, "thread.create", json!({ "project": project, "title": "Reviews", "role": role })).await).parse().unwrap();
+        let in_vm: ThreadId = made(apply("in-vm", owner.clone(), "thread.create", json!({ "project": project, "title": "Apart" })).await).parse().unwrap();
+        let mac = made(apply("mac", owner.clone(), "node.pair", json!({ "name": "Mac", "public_key": format!("sha256:{}", "01".repeat(32)) })).await);
+        let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+        hub.record.hub("vm-said", pill_proto::Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: mac.parse().unwrap(), report })).await.unwrap();
+        apply("vm-set", owner, "thread.set_target", json!({ "thread": in_vm, "target": format!("vm:{mac}") })).await;
+        let missing: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+        for (thread, saves) in [(&writer, true), (&reader, false), (&in_vm, false), (&missing, false)] {
+            assert_eq!(crate::deliverables::may_save(&hub.record, thread).await, saves, "{thread}");
+        }
+
+        let stores = crate::attachments::Stores::under(&hub.config.data);
+        let keep = |width: u32, height: u32| {
+            let id = crate::attachments::keep_upload(&stores, &png_saying(width, height, MAX_TOOL_RESULT_FRAME_BYTES * 3 / 4), Some("shot.png"), Some("image/png"), 1).unwrap().id;
+            crate::attachments::carry(&stores.uploads, &id, &project);
+            id
+        };
+        let node = NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        for (picture, scales) in [(keep(1000, 1000), true), (keep(6000, 5000), false)] {
+            for (thread, saves) in [(&writer, true), (&reader, false), (&in_vm, false)] {
+                let call = format!("{picture}-{thread}");
+                let frame = ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: "attachment_picture".into(), arguments: json!({ "attachment": picture }), at: 1 };
+                Box::pin(hub.tools.answer(node.clone(), frame, Via::Direct, true, Arc::new(crate::record::CallTiming::new()), Arc::new(CallStart::default()), 1)).await;
+                let said = hub.tools.kept().answers.get(&(thread.clone(), call)).and_then(|(_, error, _)| error.clone()).expect("too large to send");
+                let ways = match (scales, saves) {
+                    (true, true) => "; ask a smaller one with `max_px`, or save it to your folder with `attachment_save`",
+                    (true, false) => "; ask a smaller one with `max_px`",
+                    (false, true) => "; save it to your folder with `attachment_save`",
+                    (false, false) => "",
+                };
+                assert!(said.ends_with(&format!("transport limit{ways}")), "scales: {scales}, saves: {saves}: {said}");
+            }
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
