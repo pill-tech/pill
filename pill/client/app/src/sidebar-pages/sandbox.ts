@@ -395,7 +395,11 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
   function onLoad() {
     loads += 1;
     if (loads > 2) return kill("the page loaded another document");
-    if (loads !== 2 || !bridge) return;
+    if (!bridge) return;
+    // From the first: a Page that hangs in its first task is never heard to say hello, nor anything else. One that missed
+    // its `pill.ready()` is told of sooner, but keeps its frame (it may yet be ready): this is what takes it away.
+    unload?.watch();
+    if (loads !== 2) return;
     const b = bridge;
     clearLoadedTimer();
     loadedTimer = clock.set(() => {
@@ -403,7 +407,6 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       if (!dead && bridge === b) kill("the frame loaded a document its page did not vouch for");
     }, o.loadedMs ?? LOADED_MS);
     b.vouch();
-    if (b.connected) unload?.watch();
   }
 
   const start = () => {
@@ -427,9 +430,6 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       host: o.host,
       clock,
       readyMs: o.readyMs,
-      onHello: () => {
-        if (bridge === b) unload?.watch();
-      },
       onReady: () => o.onReady?.(),
       onFault: (fault) => {
         if (!dead) o.onFault?.(fault);

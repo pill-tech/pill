@@ -14,8 +14,8 @@
 //
 // A page in a process of its own (Chromium's, for a sandboxed frame) can wipe itself, navigate and then never return
 // (`for (;;)`): its observer never runs, its leave guard is gone with the wipe, and a document that never finishes loading
-// fires no `load`. Nothing is said at all, so silence is what tells: from when a frame's port opens it is asked to vouch for
-// as long as it lives (`watchUnload`, its `watch`).
+// fires no `load`. Nothing is said at all, so silence is what tells: a frame is asked to vouch for as long as it lives
+// (`watchUnload`, its `watch`). One that hangs in its page's first task may not even be heard to open its port.
 
 /** What the guard says over the frame's port. */
 export type GuardWord = "loaded" | "reset";
@@ -247,7 +247,7 @@ export interface UnloadWatch {
   /** Whether a frame's `leave`, heard now, may be the app's own going: each of the app's events excuses one. */
   excuses(): boolean;
   /**
-   * The frame's port opened, or its second load came: from now on it is asked to vouch whether or not a `leave` of its was
+   * The frame loaded (or its port opened): from a second on it is asked to vouch whether or not a `leave` of its was
    * excused, its wait begun anew.
    */
   watch(): void;
@@ -382,7 +382,11 @@ export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeE
     watch() {
       if (done) return;
       watched = true;
-      if (!paused) ask();
+      if (paused) return;
+      // Not asked at once: its second load asks for itself (`watchLoads`).
+      out = false;
+      waited = 0;
+      checking.after(TICK_MS, tick);
     },
     heard() {
       if (!out) return;

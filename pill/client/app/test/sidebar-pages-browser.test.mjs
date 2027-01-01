@@ -1548,15 +1548,15 @@ test("17. a View that wipes itself, navigates and hangs in one go is ended for i
   const SILENT = "the page stopped answering: it hung, or its frame went to another document";
   const goes = (name) => `document.open(); location.href = "${base.replace("127.0.0.1", "localhost")}/endless?wait=400&as=${name}"; for (;;);`;
   const cases = {
-    // `pill.ready()` said first, so the wait for it ends nothing.
-    early: { script: `pill.ready(); queueMicrotask(() => { ${goes("early")} });`, loads: 1 },
+    // In its first task: nothing it said before it hung is heard, `pill.ready()` and its hello included.
+    early: { told: [{ kind: "timeout", errors: [] }], script: `pill.ready(); queueMicrotask(() => { ${goes("early")} });`, loads: 1 },
     late: { script: `pill.ready(); addEventListener("load", () => setTimeout(() => { ${goes("late")} }, 1000));`, loads: 2 },
     busy: { script: `pill.ready(); addEventListener("load", () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 12000); pill.call("worked", {}); }, 1000));` },
   };
   const beats = (name) => hits.as[name] ?? 0;
   const apart = await launchBrowser({ flags: ["--site-per-process", "--enable-features=IsolateSandboxedIframes"] });
   try {
-    await Promise.all(Object.entries(cases).map(async ([name, { script, loads }]) => {
+    await Promise.all(Object.entries(cases).map(async ([name, { script, loads, told = [] }]) => {
       // A context of its own shares no process with another's: one that hangs holds up no other.
       const own = await (await apart.newContext()).newPage();
       await own.goto(`${base}/open`);
@@ -1573,11 +1573,12 @@ test("17. a View that wipes itself, navigates and hangs in one go is ended for i
       await until(() => beats(name) > 0, 9000, `${name}: the other page to show`);
       const shown = Date.now();
       const then = await at();
-      assert.deepEqual([then.faults, then.alive, then.readies, then.loads], [[], true, 1, loads], `${name}: nothing told of it`);
-      await until(async () => (await at()).faults.length, 32000, `${name} to be ended`);
+      console.log(`  ${name}: the other page shows; loads=${then.loads} readies=${then.readies} faults=${JSON.stringify(then.faults)}`);
+      assert.deepEqual([then.faults, then.alive, then.loads], [[], true, loads], `${name}: nothing told of it`);
+      await until(async () => !(await at()).alive, 32000, `${name} to be ended`);
       console.log(`  ${name}: ended ${Date.now() - shown} ms after the other page showed`);
       const s = await at();
-      assert.deepEqual([s.faults, s.alive, s.framed, s.loads], [[{ kind: "navigation", detail: SILENT }], false, false, loads], name);
+      assert.deepEqual([s.faults, s.alive, s.framed, s.loads], [[...told, { kind: "navigation", detail: SILENT }], false, false, loads], name);
       await sleep(500);
       const had = beats(name);
       await sleep(1000);

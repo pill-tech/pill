@@ -705,7 +705,7 @@ test("8. html-view and diagram frame: one that wipes itself, navigates and hangs
   const goes = (name) => `document.open(); location.href = "${away(name)}"; for (;;);`;
   const M = 'window.mermaid = { initialize() {}, render: async () => ({ svg: "<svg xmlns=\\"http://www.w3.org/2000/svg\\"/>" }) };';
   const cases = {
-    "view-early": { view: `<p>v</p><script>queueMicrotask(() => { ${goes("view-early")} });</script>`, loads: 1 },
+    "view-early": { view: `<p>v</p><script>pill.send("ran", 1); queueMicrotask(() => { ${goes("view-early")} });</script>`, loads: 1 },
     "view-late": { view: `<p>v</p><script>addEventListener("load", () => setTimeout(() => { ${goes("view-late")} }, 1000));</script>`, loads: 2 },
     "diagram-late": { diagram: `${M} addEventListener("load", () => setTimeout(() => { ${goes("diagram-late")} }, 1000));`, loads: 2 },
     "view-busy": { view: `<p>v</p><script>addEventListener("load", () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 12000); pill.send("worked", 1); }, 1000));</script>` },
@@ -730,7 +730,9 @@ test("8. html-view and diagram frame: one that wipes itself, navigates and hangs
       }
       await until(() => beatsOf(name) > 0, 9000, `${name}: the other page to show`);
       const shown = Date.now();
-      assert.deepEqual([(await at()).ends, (await at()).loads], [[], loads], `${name}: nothing told of it`);
+      const then = await at();
+      console.log(`  ${name}: the other page shows; loads=${then.loads} ends=${JSON.stringify(then.ends)} ready=${then.ready} said=${JSON.stringify(then.said)}`);
+      assert.deepEqual([then.ends, then.loads], [[], loads], `${name}: nothing told of it`);
       await until(async () => (await at()).ends.length > 0, 32000, `${name} to be ended`);
       console.log(`  ${name}: ended ${Date.now() - shown} ms after the other page showed, ${Date.now() - t0} ms after it was mounted`);
       const s = await at();

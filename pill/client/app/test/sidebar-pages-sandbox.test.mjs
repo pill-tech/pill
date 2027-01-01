@@ -639,6 +639,15 @@ test("a mount is asked to vouch for as long as it lives; one that goes silent is
   seconds(a.clock, 60);
   assert.deepEqual([again.asked.length, a.faults, a.clock.pending], [last, [], 0]);
 
+  // Hung in its first task: not even its hello is heard. Told as not ready at 5 s, its frame kept; then ended.
+  const h = mounted();
+  h.frame.load();
+  h.from(h.frame.contentWindow, { type: "pill-frame-ready", channel: channelOf(h.frame) });
+  seconds(h.clock, 19);
+  assert.deepEqual([h.faults, h.m.alive], [[{ kind: "timeout", errors: [] }], true]);
+  seconds(h.clock, 1);
+  assert.deepEqual([h.faults.slice(1), h.m.alive, h.m.frame, h.clock.pending], [[{ kind: "navigation", detail: SILENT }], false, null, 0]);
+
   // Ready, then gone before its own load with nothing said: no second load ever comes to count.
   const b = mounted();
   b.frame.load();

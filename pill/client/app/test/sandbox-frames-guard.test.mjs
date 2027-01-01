@@ -499,11 +499,11 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
   seconds(none.clock, 60);
   assert.deepEqual([none.asks, none.clock.pending], [0, 0]);
 
-  // Answering: asked at once, then every 5 s, for as long as it lives.
+  // Answering: asked after a second, then every 5 s, for as long as it lives.
   const a = mk();
   a.w.watch();
-  seconds(a.clock, 600);
-  assert.deepEqual([a.asks, a.ends], [121, []]);
+  seconds(a.clock, 596);
+  assert.deepEqual([a.asks, a.ends], [120, []]);
   // Busy for 19 s, asked again each second meanwhile; then it answers, and is asked every 5 s as before.
   a.answers = false;
   seconds(a.clock, 5 + 19);
@@ -564,6 +564,7 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
   const z = mk();
   z.answers = false;
   z.w.watch();
+  seconds(z.clock, 1);
   z.clock.advance(3600_000);
   seconds(z.clock, 18);
   assert.deepEqual(z.ends, []);
@@ -587,10 +588,10 @@ test("watchUnload, watched: asked every 5 s with no leave excused; ended only af
   s.w.stop();
   s.w.watch();
   seconds(s.clock, 60);
-  assert.deepEqual([s.asks, s.ends, s.clock.pending], [1, [], 0], "stopped: asked no more");
+  assert.deepEqual([s.asks, s.ends, s.clock.pending], [0, [], 0], "stopped: asked no more");
 });
 
-test("linkView: asked to vouch from its hello on; a view that goes silent is ended, before its own load or after it", async () => {
+test("linkView: watched from its first load; a view that goes silent is ended, before its hello, before its own load or after it", async () => {
   const mk = (answers) => {
     const clock = fakeClock();
     const ear = new Target();
@@ -604,10 +605,18 @@ test("linkView: asked to vouch from its hello on; a view that goes silent is end
     s.load = () => frame.dispatchEvent(new FakeEvent("load"));
     return s;
   };
-  // Still on the host page, no hello: its caller's to time out.
+  // Hung in its first task, its hello never heard: nothing to ask, and ended all the same.
+  const mute = mk(true);
+  seconds(mute.clock, 60);
+  assert.deepEqual(mute.ends, [], "not loaded at all: its caller's to time out");
+  mute.load();
+  seconds(mute.clock, 19);
+  assert.deepEqual(mute.ends, []);
+  seconds(mute.clock, 1);
+  assert.deepEqual([mute.asks, mute.ends], [0, [G.SILENT]]);
   const early = mk(true);
   early.load();
-  seconds(early.clock, 60);
+  seconds(early.clock, 19);
   assert.deepEqual([early.asks, early.ends], [0, []]);
   early.hello();
   early.load();
