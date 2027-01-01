@@ -1709,6 +1709,92 @@ test("an answer that lands once something else is open says what was done, and l
         if (to) assert.equal(await app.run(`document.activeElement === window.__kept && window.__kept.isConnected`), true, `${at}: focus is on ${await app.run(FOCUSED)}`);
       }
     }
+    // One at a time, Back while the hub is slow puts the focus on the row it came from, and the answer takes that row away.
+    for (const [width, height] of [[834, 1112], [390, 844]]) {
+      for (const [tab, sel, words, ask, sends, told] of ASKS.filter(([, sel, words, , , , to]) => to && !(sel === asId("ctc", 2) && words === "Block"))) {
+        const at = `${words} at ${width}, then Back`;
+        step(at);
+        await fresh(app, { width, height, opts: { claim: true, slow: 2500 }, tab });
+        await app.run(`__pill.toasts.dismissAll()`);
+        await app.until(`!(${TOLD})`);
+        await app.run(`(() => { const r = document.querySelector('.asx .alp .ait[data-id="${sel}"]'); r.focus(); r.click(); })()`);
+        await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
+        assert.ok(await ask(), at);
+        await app.until(`__pill.assistant.sent().at(-1)?.name === ${J(sends)}`);
+        await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
+        await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === ${J("row:" + sel)}`);
+        assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
+        await app.until(`!!(${TOLD})`);
+        assert.match(await app.run(TOLD), told, at);
+        await sleep(250);
+        assert.equal(await app.run(`!!document.querySelector('.asx .alp .ait[data-id="${sel}"]')`), false, `${at}: its row stays`);
+        assert.match(await app.run(FOCUSED), /^row:/, `${at}: the focus went with the row`);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a channel removed once something else is open leaves that page open: another channel's, or Add a channel opened from the bare Channels tab", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  // A removal says nothing, so its answer is seen by the stand-in's own timer, told from any other by its length.
+  const SLOW = 2517;
+  const watch = () =>
+    app.run(`(() => {
+      const real = window.__timer ?? (window.__timer = window.setTimeout);
+      window.__answered = false;
+      window.setTimeout = (f, ms, ...rest) => real.call(window, ms === ${SLOW} ? () => (f(), (window.__answered = true)) : f, ms, ...rest);
+    })()`);
+  const answered = async () => {
+    await app.until(`window.__answered === true`, 15_000);
+    await sleep(250);
+  };
+  const ask = async (words, sure, at) => {
+    await app.until(`[...document.querySelectorAll('.asx .adp .lnrm button')].some((b) => b.textContent.trim() === ${J(words)})`);
+    await watch();
+    assert.ok(await press(app, ".asx .adp .lnrm", words), at);
+    await app.until(`!!document.querySelector('.u-confirm .u-sheet-f')`);
+    assert.ok(await press(app, ".u-confirm .u-sheet-f", sure), at);
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'channel.remove'`);
+  };
+  const early = (at) => app.run(`window.__answered`).then((v) => assert.equal(v, false, `${at}: answered before the move, so nothing is tried here`));
+  try {
+    for (const [width, height] of [[1440, 900], [834, 1112], [390, 844]]) {
+      const at = `In-app removed at ${width}, then Telegram`;
+      step(at);
+      await fresh(app, { width, height, opts: { inApp: true, slow: SLOW }, tab: "lines", sel: "line:In-app" });
+      await ask("Remove In-app", "Remove", at);
+      const hash = "#/assistant/lines/line:Telegram";
+      await app.run(`(location.hash = ${J(hash)}, true)`);
+      await app.until(`document.querySelector('.asx .adp .adh h2')?.textContent === 'Telegram'`);
+      await early(at);
+      await answered();
+      assert.equal(await app.run("location.hash"), hash, `${at}: pulled away`);
+      assert.equal(await app.run(`document.querySelector('.asx .adp .adh h2')?.textContent`), "Telegram", at);
+    }
+
+    step("In-app removed and nothing else opened: back to the list, without it");
+    await fresh(app, { opts: { inApp: true, slow: SLOW }, tab: "lines", sel: "line:In-app" });
+    await ask("Remove In-app", "Remove", "In-app");
+    await answered();
+    assert.equal(await app.run("location.hash"), "#/assistant/lines");
+    assert.equal(await app.run(`!!document.querySelector('.asx .alp .chrow[data-id="line:In-app"]')`), false, "its row stays");
+
+    // The bare Channels tab shows its first channel, and the setup names nothing either: two pages, told apart.
+    const at = "WhatsApp removed from the bare Channels tab, its question cancelled, then Add a channel";
+    step(at);
+    await fresh(app, { opts: { freeFirst: true, slow: SLOW }, tab: "lines" });
+    await app.until(`location.hash === '#/assistant/lines' && document.querySelector('.asx .adp .adh h2')?.textContent === 'WhatsApp'`);
+    await ask("Remove channel", "Remove channel", at);
+    assert.ok(await press(app, ".u-confirm .u-sheet-f", "Cancel"), at);
+    await app.until(`!document.querySelector('.u-confirm')`);
+    assert.ok(await press(app, ".asx .alp .lna", "Add a channel"), at);
+    await app.until(`location.hash === '#/assistant/lines/add' && !!document.querySelector('main.asx.asetup .uw')`);
+    await early(at);
+    await answered();
+    assert.equal(await app.run("location.hash"), "#/assistant/lines/add", `${at}: pulled away`);
+    assert.equal(await app.run(`!!document.querySelector('main.asx.asetup .uw')`), true, `${at}: the setup closed`);
   } finally {
     await app.close();
   }

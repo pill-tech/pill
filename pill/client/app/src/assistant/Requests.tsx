@@ -277,10 +277,11 @@ function Request(props: { r: Row }): JSX.Element {
    * The request leaves Waiting: what was done is said with Undo, which takes the focus. Whom it names is read before the
    * hub is asked: once answered the request is gone from the list, and `props.r` with it (one at a time, reading it
    * throws and nothing closes) or already the next one's (beside the list). `here`: it is still what is open
-   * (`ctx.stay`); with another opened meanwhile, what was done is said and nothing moves.
+   * (`ctx.stay`); with another opened meanwhile, what was done is said and nothing moves. Back on the list, the row that
+   * had the focus goes with the request: only then, the focus on nothing, does the list take it.
    */
   const leave = (here: boolean, text: string, entry: string | undefined) => {
-    if (!here) return say(text, entry);
+    if (!here) return say(text, entry), refocus(null, true);
     ctx.pick("requests", null);
     sayWithUndo(text, entry, () => refocus());
   };
@@ -834,7 +835,7 @@ function Preapproved(props: { p: Row }): JSX.Element {
     const out = await act("assistant.contact.revoke_preapproval", { preapproval: id() });
     if (!out.ok) return void setWhy(out.reason);
     const said = t("assistant.req.revoked", { name: whom });
-    if (!here()) return say(said, auditOf(out));
+    if (!here()) return say(said, auditOf(out)), refocus(null, true);
     ctx.pick("requests", null);
     sayWithUndo(said, auditOf(out), () => refocus());
   };

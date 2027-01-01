@@ -566,12 +566,13 @@ function InAppPage(props: { c: Row }): JSX.Element {
     if (!out.ok) say(out.reason);
   };
   const remove = async () => {
+    const here = ctx.stay();
     setBusy(true);
     const out = await act("channel.remove", { channel: name() });
     setBusy(false);
     setRemoving(false);
     if (!out.ok) return say(out.reason);
-    go({ project: null, screen: { kind: "assistant", tab: "lines" } }, { replace: true });
+    if (here()) go({ project: null, screen: { kind: "assistant", tab: "lines" } }, { replace: true });
   };
   return (
     <>

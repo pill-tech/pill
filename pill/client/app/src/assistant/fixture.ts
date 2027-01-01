@@ -84,6 +84,8 @@ export interface FixtureOptions {
   longEmail?: boolean;
   /** The member's In-app channel (`dev.pill.inapp`): texting the assistant inside Pill. */
   inApp?: boolean;
+  /** WhatsApp first: no contact or routine holds it, so the channel the bare Channels tab shows can be removed. */
+  freeFirst?: boolean;
 }
 
 /** Each held attachment's bytes read, in order: what Show photo asked the hub for. */
@@ -171,6 +173,7 @@ function build(asked: FixtureOptions): Fixture {
         ]
       : []),
   ];
+  if (opts.freeFirst) channels.unshift(...channels.splice(1, 1));
   const access = (tier: Tier, runs_at: string | null, extra: Row = {}): Row => ({ tier, caps: capsOf(tier, extra.caps), ...(runs_at ? { runs_at } : {}), approved_at: extra.approved_at ?? ago(20, 10, 0), ...extra });
   const contacts: Row[] = [
     {
@@ -839,6 +842,11 @@ function build(asked: FixtureOptions): Fixture {
         }
         if (a.paused !== undefined) line.paused = a.paused;
         ch.line = line;
+        return yes;
+      }
+      case "channel.remove": {
+        if (!find("channel", String(a.channel), "name")) return no("No such channel.");
+        rows.channel = rows.channel!.filter((x) => x.name !== a.channel);
         return yes;
       }
       case "channel.style_set": {

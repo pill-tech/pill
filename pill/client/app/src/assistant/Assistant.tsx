@@ -152,11 +152,14 @@ export function Assistant(): JSX.Element {
   let pendingFocus: { kind: "back"; row: string | null } | { kind: "detail" } | null = null;
   /** The open one is being closed from inside (`pick` with nothing to open, the bar's Back): it says where focus goes. */
   let ownClose = false;
-  /** What the address has open, the live one (a move under way counts as made); null off the Assistant. */
+  /**
+   * What the address has open, the live one (a move under way counts as made); null off the Assistant. The channel setup
+   * (`lines/add`) opens nothing by `sel`, as the bare Channels tab, so it is told apart by `add`.
+   */
   const openNow = () =>
     untrack(() => {
       const s = place().screen;
-      return s.kind === "assistant" ? `${s.tab ?? "approved"}:${s.sel ?? ""}` : null;
+      return s.kind === "assistant" ? `${s.tab ?? "approved"}:${s.add ? "add" : ""}:${s.sel ?? ""}` : null;
     });
   const ctx: Ctx = {
     d,

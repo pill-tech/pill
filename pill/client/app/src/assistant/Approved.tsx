@@ -344,7 +344,10 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     const [name, here] = [nameOf(props.c), ctx.stay()];
     const out = await act("contact.remove", { contact: id() });
     say(out.ok ? t("assistant.approved.removed", { name }) : out.reason);
-    if (out.ok && here()) (ctx.pick("approved", null), refocus());
+    if (!out.ok) return;
+    if (here()) (ctx.pick("approved", null), refocus());
+    // Back on the list, the row that had the focus went with the contact: only then does the list take it.
+    else refocus(null, true);
   };
   const openAgent = () => {
     setSrc("agent");
