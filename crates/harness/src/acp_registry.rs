@@ -1135,7 +1135,7 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), HarnessError> {
             std::fs::create_dir_all(parent)?;
         }
         let mut out = std::fs::File::create(&output)?;
-        std::io::copy(&mut entry, &mut out)?;
+        crate::archive_install::copy_zip_entry(&mut entry, &mut out)?;
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
@@ -1422,6 +1422,35 @@ mod tests {
                 std::fs::remove_dir_all(&dest).unwrap();
             }
         }
+    }
+
+    /// An entry is written no further than one byte past the size it declares,
+    /// and refused unless it is that size: a registry's checksum is optional.
+    #[test]
+    fn a_zips_entry_is_held_to_the_size_it_declares() {
+        use crate::archive_install::odd_zips::lying_zip;
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, dest) = (dir.path().join("lying.zip"), dir.path().join("into"));
+        let body = vec![0_u8; 256 * 1024];
+        let size = body.len() as u32;
+        for (declared, says, written) in
+            [(0, "holds more", 1), (1, "holds more", 2), (size - 1, "holds more", u64::from(size)), (size + 1, "holds fewer", u64::from(size))]
+        {
+            std::fs::write(&archive, lying_zip("agent", &body, declared)).unwrap();
+            let error = extract_zip(&archive, &dest).unwrap_err().to_string();
+            assert!(error.contains(says), "{declared}: {error}");
+            assert_eq!(std::fs::metadata(dest.join("agent")).unwrap().len(), written, "{declared}");
+            std::fs::remove_dir_all(&dest).unwrap();
+        }
+        // Past the limit by its own word: nothing is written.
+        std::fs::write(&archive, lying_zip("agent", &body, (MAX_EXTRACTED_BYTES + 1) as u32)).unwrap();
+        let error = extract_zip(&archive, &dest).unwrap_err().to_string();
+        assert!(error.contains("larger than Pill takes"), "{error}");
+        assert!(!dest.exists());
+        // Its true size.
+        std::fs::write(&archive, lying_zip("agent", &body, size)).unwrap();
+        extract_zip(&archive, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("agent")).unwrap(), body);
     }
 
     #[tokio::test]

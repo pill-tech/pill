@@ -531,6 +531,29 @@ pub(crate) fn zip_entry_is_dir<R: std::io::Read + ?Sized>(
     Ok(dir)
 }
 
+/// writes what a zip entry holds to `out`: no more than one byte past the size
+/// it declares, and refused unless it is that size. the zip reader itself
+/// inflates an entry to whatever its data comes to. (the byte past the size is
+/// also what has the reader reach the end and check the entry's CRC-32.)
+pub(crate) fn copy_zip_entry<R: std::io::Read>(
+    entry: &mut zip::read::ZipFile<'_, R>,
+    out: &mut impl std::io::Write,
+) -> Result<(), HarnessError> {
+    let declared = entry.size();
+    let copied = std::io::copy(
+        &mut std::io::Read::take(&mut *entry, declared.saturating_add(1)),
+        out,
+    )?;
+    if copied != declared {
+        let held = if copied > declared { "more" } else { "fewer" };
+        return Err(HarnessError::Install(format!(
+            "archive entry {} holds {held} than the {declared} bytes it declares",
+            entry.name()
+        )));
+    }
+    Ok(())
+}
+
 fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessError> {
     let file = std::fs::File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
@@ -578,14 +601,7 @@ fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessE
             std::fs::create_dir_all(parent)?;
         }
         let mut output_file = std::fs::File::create(&output)?;
-        let copied = std::io::copy(&mut entry, &mut output_file)?;
-        if copied != entry.size() {
-            return Err(HarnessError::Install(format!(
-                "archive entry {} extracted {copied} bytes but declared {}",
-                output.display(),
-                entry.size()
-            )));
-        }
+        copy_zip_entry(&mut entry, &mut output_file)?;
         output_file.flush()?;
     }
     Ok(())
@@ -748,6 +764,29 @@ pub(crate) mod odd_zips {
             .unwrap();
         bytes[central + 5] = made_by;
         bytes[central + 38..central + 42].copy_from_slice(&attributes.to_le_bytes());
+        bytes
+    }
+
+    /// a zip of `name` alone, `body` deflated, whose headers both say it
+    /// unpacks to `declared` bytes.
+    pub(crate) fn lying_zip(name: &str, body: &[u8], declared: u32) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zip.write_all(body).unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let central = bytes
+            .windows(4)
+            .rposition(|at| at == b"PK\x01\x02")
+            .unwrap();
+        for at in [22, central + 24] {
+            assert_eq!(bytes[at..at + 4], (body.len() as u32).to_le_bytes());
+            bytes[at..at + 4].copy_from_slice(&declared.to_le_bytes());
+        }
         bytes
     }
 }
@@ -941,6 +980,43 @@ mod tests {
                 std::fs::remove_dir_all(&dest).unwrap();
             }
         }
+    }
+
+    /// an entry is written no further than one byte past the size it declares,
+    /// and refused unless it is that size.
+    #[test]
+    fn a_zips_entry_is_held_to_the_size_it_declares() {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, dest) = (dir.path().join("lying.zip"), dir.path().join("into"));
+        let body = vec![0_u8; 256 * 1024];
+        let size = body.len() as u32;
+        for (declared, says, written) in [
+            (0, "holds more", 1),
+            (1, "holds more", 2),
+            (size - 1, "holds more", u64::from(size)),
+            (size + 1, "holds fewer", u64::from(size)),
+        ] {
+            std::fs::write(&archive, odd_zips::lying_zip("server", &body, declared)).unwrap();
+            let error = extract_zip_blocking(&archive, &dest)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(says), "{declared}: {error}");
+            let wrote = std::fs::metadata(dest.join("server")).unwrap().len();
+            assert_eq!(wrote, written, "{declared}");
+            std::fs::remove_dir_all(&dest).unwrap();
+        }
+        // past the limit by its own word: nothing is written.
+        let over = (MAX_EXTRACTED_BYTES + 1) as u32;
+        std::fs::write(&archive, odd_zips::lying_zip("server", &body, over)).unwrap();
+        let error = extract_zip_blocking(&archive, &dest)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("expands beyond"), "{error}");
+        assert!(!dest.exists());
+        // its true size.
+        std::fs::write(&archive, odd_zips::lying_zip("server", &body, size)).unwrap();
+        extract_zip_blocking(&archive, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("server")).unwrap(), body);
     }
 
     /// runs in a child process, since installs resolve through the

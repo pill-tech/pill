@@ -7076,8 +7076,12 @@ fn unpkg(bytes: &[u8], into: &Path, caps: UnpackCaps) -> Result<(), String> {
 
 /// Unpacks a zip ([`unpack_within`]): read from its central directory, each entry
 /// stored or deflated, never encrypted, never ZIP64; each checked against
-/// its local header's name and its size. A symbolic link (by its Unix
-/// mode, its body its target) is kept only as [`Links`] allows.
+/// its local header's name and its size. What an entry is, is settled before
+/// anything of it is made: a device, a FIFO, a socket or an unknown Unix type
+/// is refused whatever else calls it a folder; whatever its name, its type or
+/// its MS-DOS folder attribute calls a folder is one, and holds no bytes. A
+/// symbolic link (by its Unix mode, its body its target) is kept only as
+/// [`Links`] allows.
 fn unzip(bytes: &[u8], into: &Path, caps: UnpackCaps) -> Result<(), String> {
     use std::io::Read;
     let bad = |why: &str| format!("the release's zip does not unpack: {why}");
@@ -7104,7 +7108,8 @@ fn unzip(bytes: &[u8], into: &Path, caps: UnpackCaps) -> Result<(), String> {
         let (flags, method) = (u16_at(at + 8)?, u16_at(at + 10)?);
         let (packed, unpacked) = (u64::from(u32_at(at + 20)?), u64::from(u32_at(at + 24)?));
         let (name_len, extra_len, comment_len) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?);
-        let mode = u32_at(at + 38)? >> 16;
+        let attributes = u32_at(at + 38)?;
+        let mode = attributes >> 16;
         let local_at = u32_at(at + 42)?;
         let local = local_at as usize;
         let name_bytes = bytes.get(at + 46..at + 46 + name_len).ok_or_else(|| bad("it is cut short"))?;
@@ -7117,17 +7122,25 @@ fn unzip(bytes: &[u8], into: &Path, caps: UnpackCaps) -> Result<(), String> {
         if packed == u64::from(u32::MAX) || unpacked == u64::from(u32::MAX) || local_at == u32::MAX {
             return Err(bad("it is a ZIP64 archive"));
         }
-        let link = mode & 0o170_000 == 0o120_000;
+        let kind = mode & 0o170_000;
+        if !matches!(kind, 0 | 0o040_000 | 0o100_000 | 0o120_000) {
+            return Err(format!("the release holds {name}, which is not a plain file or folder"));
+        }
+        let link = kind == 0o120_000;
+        let folder = name.ends_with('/') || attributes & 0x10 != 0 || kind == 0o040_000;
+        if link && folder {
+            return Err(format!("the release holds {name}, a link marked as a folder"));
+        }
+        if folder && unpacked != 0 {
+            return Err(format!("the release holds {name}, a folder that holds bytes"));
+        }
         let Some(path) = entry_at(into, Path::new(&name))? else { continue };
-        if !link && (name.ends_with('/') || mode & 0o170_000 == 0o040_000) {
+        if folder {
             std::fs::create_dir_all(&path).map_err(|err| format!("{name}: {err}"))?;
             continue;
         }
         if link && unpacked > LINK_TARGET_MOST as u64 {
             return Err(format!("the release holds {name}, a link whose target is over {LINK_TARGET_MOST} bytes"));
-        }
-        if !link && mode != 0 && mode & 0o170_000 != 0o100_000 && mode & 0o170_000 != 0 {
-            return Err(format!("the release holds {name}, which is not a plain file or folder"));
         }
         total = total.saturating_add(unpacked);
         if unpacked > caps.entry || total > caps.total {
@@ -20462,6 +20475,67 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let into = fresh("multi");
         unpack(&members, &into).unwrap();
         assert_eq!(std::fs::read(into.join("a/two")).unwrap(), b"2", "the second member is read too");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A zip's entry is what its Unix type says before it is a folder by any
+    /// other mark: a special file is refused whatever else it is called, a
+    /// link marked as a folder is refused, and a folder holds no bytes.
+    /// Nothing of a refused one is made.
+    #[test]
+    fn a_zips_entry_is_a_plain_file_an_empty_folder_or_a_link() {
+        use crate::node_runtime::odd_zips;
+        let dir = scratch("odd-zips");
+        let into = dir.join("into");
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&into);
+            std::fs::create_dir_all(&into).unwrap();
+        };
+        let empty = || std::fs::read_dir(&into).unwrap().next().is_none();
+        for made_by in odd_zips::MADE_BY {
+            for (what, ending, attributes, body, says) in odd_zips::REFUSED {
+                // A link alone is kept, as `Links` allows.
+                if what == "a link" {
+                    continue;
+                }
+                let says = if says.contains("holds bytes") {
+                    "a folder that holds bytes"
+                } else if attributes >> 28 == 0o12 {
+                    "a link marked as a folder"
+                } else {
+                    "not a plain file or folder"
+                };
+                // `./`, the folder unpacked into, is no way round it.
+                for name in [format!("odd{ending}"), "./".to_owned()] {
+                    fresh();
+                    let err = unpack(&odd_zips::zip_of(&name, made_by, attributes, body), &into).expect_err(what);
+                    assert!(err.contains(says), "{what} ({name}), made by {made_by}: {err}");
+                    assert!(empty(), "{what} ({name}), made by {made_by}: something was made");
+                }
+            }
+            for attributes in odd_zips::FILES {
+                fresh();
+                unpack(&odd_zips::zip_of("tool", made_by, attributes, b"run"), &into).unwrap();
+                assert_eq!(std::fs::read(into.join("tool")).unwrap(), b"run", "{attributes:#x}, made by {made_by}");
+            }
+            for (ending, attributes) in odd_zips::FOLDERS {
+                fresh();
+                unpack(&odd_zips::zip_of(&format!("lib{ending}"), made_by, attributes, b""), &into).unwrap();
+                assert!(into.join("lib").is_dir(), "{attributes:#x}, made by {made_by}");
+            }
+        }
+        // A link that is only a link, beside what it leads to.
+        fresh();
+        unpack(&stored_zip(&[("bin/", b"", 0o040_755), ("bin/tool", b"run", 0o100_755), ("bin/also", b"tool", 0o120_777)]), &into).unwrap();
+        assert_eq!(std::fs::read(into.join("bin/also")).unwrap(), b"run");
+        // A deflated entry that is not of the size its directory says.
+        let body = vec![0u8; 64 * 1024];
+        for says in [0, 1, body.len() as u32 - 1, body.len() as u32 + 1] {
+            fresh();
+            let err = unpack(&odd_zips::deflated(&["tool"], &body, says), &into).unwrap_err();
+            assert!(err.contains("size is not the one it says"), "{says}: {err}");
+            assert!(empty(), "{says}: something was made");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

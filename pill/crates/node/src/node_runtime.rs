@@ -512,10 +512,10 @@ fn unpack_zip_within(archive: &Path, into: &Path, mut left: Left) -> anyhow::Res
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(archive)?))?;
     for at in 0..zip.len() {
         let mut entry = zip.by_index(at)?;
-        // What it unpacks to is counted below as it is written: its header may
-        // say less.
+        // What it says it unpacks to, which it is held to as it is written.
         left.take(0)?;
-        anyhow::ensure!(entry.size() <= left.bytes, "it is larger than Node.js ever is");
+        let size = entry.size();
+        anyhow::ensure!(size <= left.bytes, "it is larger than Node.js ever is");
         let name = entry.enclosed_name().ok_or_else(|| anyhow::anyhow!("an unsafe path ({})", entry.name()))?;
         let Some(to) = place(into, &name)? else { continue };
         if zip_entry_is_dir(&entry).map_err(|what| anyhow::anyhow!("{what} ({})", name.display()))? {
@@ -523,9 +523,11 @@ fn unpack_zip_within(archive: &Path, into: &Path, mut left: Left) -> anyhow::Res
             continue;
         }
         let mode = entry.unix_mode();
-        // One byte past what is left is enough to tell.
-        let written = write_out(&mut entry.by_ref().take(left.bytes.saturating_add(1)), &to, mode)?;
-        left.bytes = left.bytes.checked_sub(written).ok_or_else(|| anyhow::anyhow!("it is larger than Node.js ever is"))?;
+        // The zip reader inflates an entry to whatever its data comes to: one
+        // byte past the size it says is enough to tell.
+        let written = write_out(&mut entry.by_ref().take(size.saturating_add(1)), &to, mode)?;
+        anyhow::ensure!(written == size, "{} is not of the size it says", name.display());
+        left.bytes -= size;
     }
     Ok(())
 }
@@ -574,6 +576,24 @@ pub(crate) mod odd_zips {
         let central = bytes.windows(4).rposition(|at| at == b"PK\x01\x02").unwrap();
         bytes[central + 5] = made_by;
         bytes[central + 38..central + 42].copy_from_slice(&attributes.to_le_bytes());
+        bytes
+    }
+
+    /// A zip of `names`, each `body` deflated, whose directory says each
+    /// unpacks to `says` bytes.
+    pub(crate) fn deflated(names: &[&str], body: &[u8], says: u32) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in names {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+            zip.write_all(body).unwrap();
+        }
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let entries: Vec<usize> = bytes.windows(4).enumerate().filter(|(_, at)| *at == b"PK\x01\x02").map(|(at, _)| at).collect();
+        assert_eq!(entries.len(), names.len());
+        for at in entries {
+            assert_eq!(bytes[at + 24..at + 28], (body.len() as u32).to_le_bytes());
+            bytes[at + 24..at + 28].copy_from_slice(&says.to_le_bytes());
+        }
         bytes
     }
 }
@@ -913,33 +933,37 @@ mod tests {
         }
     }
 
-    /// A zip whose header says an entry is smaller than it unpacks to is
-    /// held to the bytes it writes.
+    /// A zip's entry is written no further than one byte past the size it
+    /// says, and refused unless it is that size; and what its entries say
+    /// together is held to what is left.
     #[test]
-    fn a_zip_is_counted_by_what_it_writes() {
-        use std::io::Write as _;
+    fn a_zip_is_held_to_the_sizes_it_says_and_to_what_is_left() {
         let root = Scratch::new("lying-zip");
         let (at, into) = (root.join("node.zip"), root.join("into"));
         let body = vec![0u8; 64 * 1024];
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        zip.start_file("node-v1/node.exe", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
-        zip.write_all(&body).unwrap();
-        let mut bytes = zip.finish().unwrap().into_inner();
-        let central = bytes.windows(4).rposition(|at| at == b"PK\x01\x02").unwrap();
-        assert_eq!(bytes[central + 24..central + 28], (body.len() as u32).to_le_bytes());
-        bytes[central + 24..central + 28].copy_from_slice(&1u32.to_le_bytes());
-        std::fs::write(&at, bytes).unwrap();
-        let unpack = |bytes: u64| {
+        let size = body.len() as u32;
+        let unpack = |zip: Vec<u8>, entries: usize, bytes: u64| {
+            std::fs::write(&at, zip).unwrap();
             let _ = std::fs::remove_dir_all(&into);
-            unpack_zip_within(&at, &into, Left { entries: 1, bytes })
+            unpack_zip_within(&at, &into, Left { entries, bytes }).map_err(|err| err.to_string())
         };
-        let err = unpack(1024).unwrap_err().to_string();
+        let lying = |says: u32| odd_zips::deflated(&["node-v1/node.exe"], &body, says);
+        let written = || std::fs::metadata(into.join("node.exe")).unwrap().len();
+        for (says, wrote) in [(0, 1), (1, 2), (size - 1, u64::from(size)), (size + 1, u64::from(size))] {
+            let err = unpack(lying(says), 1, u64::MAX).unwrap_err();
+            assert!(err.contains("not of the size it says"), "{says}: {err}");
+            assert_eq!(written(), wrote, "{says}: stopped there");
+        }
+        let err = unpack(lying(size), 1, u64::from(size) - 1).unwrap_err();
         assert!(err.contains("larger than Node.js"), "{err}");
-        assert_eq!(std::fs::metadata(into.join("node.exe")).unwrap().len(), 1025, "stopped there");
-        assert!(unpack(body.len() as u64 - 1).is_err());
-        unpack(body.len() as u64).unwrap();
+        assert!(!into.join("node.exe").exists(), "refused before it was written");
+        unpack(lying(size), 1, u64::from(size)).unwrap();
         assert_eq!(std::fs::read(into.join("node.exe")).unwrap(), body);
-        assert!(unpack_zip_within(&at, &root.join("none"), Left { entries: 0, bytes: u64::MAX }).is_err(), "nor more entries");
+        // Two of them, each within it alone.
+        let two = || odd_zips::deflated(&["node-v1/node.exe", "node-v1/other.exe"], &body, size);
+        assert!(unpack(two(), 2, 2 * u64::from(size) - 1).unwrap_err().contains("larger than Node.js"));
+        assert!(unpack(two(), 1, u64::MAX).is_err(), "nor more entries");
+        unpack(two(), 2, 2 * u64::from(size)).unwrap();
     }
 
     /// Links that each stay inside, but whose paths go through one another,
