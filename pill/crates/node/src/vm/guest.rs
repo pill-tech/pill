@@ -188,6 +188,7 @@ impl Opens {
 /// A harness that is a server on the guest's loopback (OpenCode).
 #[derive(Debug)]
 pub struct Serves {
+    /// Its driver's port on the machine: 0 for a free one, which it is then told.
     pub port: u16,
     /// Its port on the guest's own loopback: one of its own, as what is taken on
     /// the machine's says nothing of the guest's.
@@ -334,7 +335,7 @@ impl Run<'_> {
     /// (`OPENCODE_CONFIG_CONTENT`, its access's rules), which wins over it.
     fn opencode(&mut self) -> Result<(), String> {
         let at = self.guest.argv.iter().position(|arg| arg == "--port").map(|at| at + 1).filter(|at| *at < self.guest.argv.len());
-        let (at, port) = at.and_then(|at| Some((at, self.guest.argv[at].parse::<u16>().ok()?))).filter(|(_, port)| *port != 0).ok_or("OpenCode was started with no port to be reached at")?;
+        let (at, port) = at.and_then(|at| Some((at, self.guest.argv[at].parse::<u16>().ok()?))).ok_or("OpenCode was started with no port to be reached at")?;
         // One taken in the guest ends it, as on the machine: its driver tries again.
         let inside = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).and_then(|free| free.local_addr()).map_err(|err| err.to_string())?.port();
         self.guest.argv[at] = inside.to_string();

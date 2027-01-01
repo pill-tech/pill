@@ -67,7 +67,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -329,9 +329,8 @@ fn variant_to_level(id: &str) -> Option<ReasoningLevel> {
 }
 
 /// Startup retries for a server that exited on a transient fault (a locked
-/// database, a lost migration race, a port claimed between our release and
-/// its bind), backing off
-/// linearly from [`SPAWN_RETRY_DELAY`].
+/// database, a lost migration race, a port it tried and found taken), backing
+/// off linearly from [`SPAWN_RETRY_DELAY`].
 const SPAWN_RETRIES: u32 = 4;
 const SPAWN_RETRY_DELAY: Duration = Duration::from_millis(250);
 
@@ -421,7 +420,7 @@ impl MigrationRace {
     }
 }
 
-/// The port we picked was claimed before the server bound it.
+/// The server found the port it tried taken.
 fn is_address_in_use(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     text.contains("eaddrinuse")
@@ -431,12 +430,49 @@ fn is_address_in_use(text: &str) -> bool {
         || text.contains("only one usage of each socket address")
 }
 
-/// A kernel-assigned free localhost port, released for the child to claim.
-fn free_localhost_port() -> Option<u16> {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .ok()
+/// The most of one stdout line that is read whole: the listening line is far
+/// shorter, and a longer one is read past without being held.
+const STDOUT_LINE: u64 = 4096;
+
+/// The port in the line `opencode serve` prints once it has bound it (`server
+/// listening on http://127.0.0.1:4096`, 1.x with `opencode ` before it). None
+/// for any other line, or for another address than the one it was given.
+fn port_said(line: &str) -> Option<u16> {
+    let (_, url) = line.split_once("server listening on http://")?;
+    let address: std::net::SocketAddrV4 = url.trim().trim_end_matches('/').parse().ok()?;
+    (*address.ip() == std::net::Ipv4Addr::LOCALHOST && address.port() != 0)
+        .then_some(address.port())
+}
+
+/// Reads all the server prints for as long as it runs (a full pipe would block
+/// its next write). The first port it says it listens on is kept in `port`,
+/// and `said` is told; no later line changes it.
+async fn read_port(
+    stdout: impl tokio::io::AsyncRead + Unpin,
+    port: &OnceLock<u16>,
+    said: &tokio::sync::Notify,
+) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
+    let mut stdout = tokio::io::BufReader::new(stdout);
+    let mut piece = Vec::new();
+    // `piece` starts a line, rather than going on with one past the bound.
+    let mut starts = true;
+    while matches!((&mut stdout).take(STDOUT_LINE).read_until(b'\n', &mut piece).await, Ok(n) if n > 0)
+    {
+        let ends = piece.ends_with(b"\n");
+        let text = String::from_utf8_lossy(&piece);
+        tracing::debug!(target: "zeron_harness::opencode", "stdout: {}", text.trim_end());
+        // Only a whole line: one cut short may hold a port cut short.
+        if starts
+            && ends
+            && let Some(found) = port_said(&text)
+            && port.set(found).is_ok()
+        {
+            said.notify_one();
+        }
+        starts = ends;
+        piece.clear();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1271,8 +1307,11 @@ impl Server {
         Self::spawn_with_extras(exe, cwd, startup, mcp, &[], run_env, access).await
     }
 
-    /// Spawn `opencode serve` on a free loopback port with a per-run Basic
-    /// password, and wait for a version-bearing health answer. An OpenCode
+    /// Spawn `opencode serve` on a loopback port of its own choosing with a
+    /// per-run Basic password, read the port it bound from its stdout, and wait
+    /// for a version-bearing health answer. Nothing is sent before it has said
+    /// its port: one picked here could be another program's by the time the
+    /// server binds, and that program would be sent the password. An OpenCode
     /// 1.x is refused before it is launched ([`opencode_1_unsupported`]).
     /// `run_env` is the host-resolved run environment
     /// ([`RunRequest::env`]); `access` adds its permission
@@ -1283,9 +1322,8 @@ impl Server {
     /// while another migrates or checkpoints it can exit with "database is
     /// locked" (more often on Windows, whose file locks are mandatory and
     /// whose malware scan holds new WAL files), and concurrent first starts
-    /// race each other's schema migration ([`MigrationRace`]). Those exits
-    /// alone are retried, and on a fresh port, which also covers the port
-    /// race inherent in handing a released port to the child.
+    /// race each other's schema migration ([`MigrationRace`]). Those exits, and
+    /// one over a port it tried and found taken, alone are retried.
     async fn spawn_with_extras(
         exe: &std::path::Path,
         cwd: Option<&str>,
@@ -1347,16 +1385,11 @@ impl Server {
         version: Option<&semver::Version>,
     ) -> Result<Self, SpawnFailure> {
         let fatal = SpawnFailure::Fatal;
-        let port = free_localhost_port().ok_or_else(|| {
-            fatal(HarnessError::Protocol(
-                "no free localhost port for opencode serve".into(),
-            ))
-        })?;
         let password = uuid::Uuid::new_v4().to_string();
         let mut cmd = Command::new(exe);
         cmd.arg("serve")
             .arg("--port")
-            .arg(port.to_string())
+            .arg("0")
             .arg("--hostname")
             .arg("127.0.0.1");
         crate::compose_child_path(&mut cmd, exe);
@@ -1430,20 +1463,11 @@ impl Server {
                 tail.close();
             });
         }
-        // stdout announces the bound port; it is drained for the process's
-        // whole life, since a full pipe would block the server's next write.
+        let port = Arc::new(OnceLock::new());
         let listening = Arc::new(tokio::sync::Notify::new());
         if let Some(stdout) = child.stdout.take() {
-            let listening = listening.clone();
-            tokio::spawn(async move {
-                let mut lines = crate::lossy_lines::lossy_lines(stdout);
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::opencode", "stdout: {line}");
-                    if line.to_ascii_lowercase().contains("server listening on") {
-                        listening.notify_one();
-                    }
-                }
-            });
+            let (port, listening) = (port.clone(), listening.clone());
+            tokio::spawn(async move { read_port(stdout, &port, &listening).await });
         }
 
         use base64::Engine as _;
@@ -1453,12 +1477,13 @@ impl Server {
         );
         let mut server = Self {
             child: Some(child),
-            base: format!("http://127.0.0.1:{port}"),
+            // Known once it says its port.
+            base: String::new(),
             auth: Some(auth),
             client: http_client(),
             stderr_tail,
             version: tokio::sync::OnceCell::new(),
-            _port: Some(crate::agent_ports::reserve(port)),
+            _port: None,
         };
 
         // Readiness: the server binds a few seconds into the process's life
@@ -1481,7 +1506,18 @@ impl Server {
                     fatal(error)
                 });
             }
-            match Probe::run(&server, version.is_none()).await {
+            if server._port.is_none()
+                && let Some(&port) = port.get()
+            {
+                server.base = format!("http://127.0.0.1:{port}");
+                server._port = Some(crate::agent_ports::reserve(port));
+            }
+            let probed = if server._port.is_some() {
+                Probe::run(&server, version.is_none()).await
+            } else {
+                Ok(Probe::Booting)
+            };
+            match probed {
                 Ok(Probe::Ready(found)) => {
                     tracing::debug!(version = found.raw.as_str(), "opencode ready");
                     let _ = server.version.set(Some(found));
@@ -1496,8 +1532,13 @@ impl Server {
             if tokio::time::Instant::now() >= deadline {
                 server.shutdown(Duration::from_secs(1)).await;
                 let version = version.map_or_else(|| "unknown".to_owned(), |v| v.to_string());
+                let silent = if server._port.is_none() {
+                    " (it never said which port it listens on)"
+                } else {
+                    ""
+                };
                 return Err(fatal(HarnessError::Protocol(format!(
-                    "opencode serve (version {version}) did not become healthy within {}s. \
+                    "opencode serve (version {version}) did not become healthy within {}s{silent}. \
                      OpenCode 2.x is required (`{OPENCODE_2_INSTALL}`); otherwise raise {} \
                      if this machine's plugin load is genuinely slow",
                     startup.as_secs(),
@@ -6801,7 +6842,7 @@ http.createServer((req, res) => {
   if (req.url === '/config-probe') { res.end(JSON.stringify(server)); return; }
   if (req.url === '/api/info') { res.end(JSON.stringify({version})); return; }
   res.statusCode = 404; res.end('{}');
-}).listen(port, '127.0.0.1');
+}).listen(port, '127.0.0.1', function () { console.log(`server listening on http://127.0.0.1:${this.address().port}`); });
 "#,
         );
         let first = zeron_proto::McpServer {
@@ -6891,7 +6932,7 @@ http.createServer((req, res) => {
     res.end(JSON.stringify({healthy: true, version: '1.19.4'})); return;
   }
   res.statusCode = 404; res.end('{}');
-}).listen(port, '127.0.0.1');
+}).listen(port, '127.0.0.1', function () { console.log(`server listening on http://127.0.0.1:${this.address().port}`); });
 "#,
         );
         let error = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(5), None)
@@ -6946,11 +6987,143 @@ http.createServer((req, res) => {
         );
     }
 
+    #[test]
+    fn opencodes_port_is_read_from_the_line_it_prints_as_it_listens() {
+        for (line, port) in [
+            ("server listening on http://127.0.0.1:42695\n", 42695),
+            ("opencode server listening on http://127.0.0.1:4096/\r\n", 4096),
+        ] {
+            assert_eq!(port_said(line), Some(port), "{line:?}");
+        }
+        for line in [
+            "",
+            "4096",
+            "server listening on http://127.0.0.1",
+            "server listening on http://127.0.0.1:",
+            "server listening on http://127.0.0.1:0",
+            "server listening on http://127.0.0.1:70000",
+            "server listening on http://0.0.0.0:4096",
+            "server listening on http://192.168.1.4:4096",
+            "server listening on http://localhost:4096",
+            "server listening on http://[::1]:4096",
+            "server listening on https://127.0.0.1:4096",
+            "server listening on http://127.0.0.1:4096.example.com",
+            "server listening on http://127.0.0.1:4096@example.com",
+            "server listening on http://127.0.0.1:4096 or so",
+        ] {
+            assert_eq!(port_said(line), None, "{line:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_whole_line_says_the_port_and_the_first_is_kept() {
+        let read = async |printed: &[u8]| {
+            let port = OnceLock::new();
+            read_port(printed, &port, &tokio::sync::Notify::new()).await;
+            port.get().copied()
+        };
+        let line = "server listening on http://127.0.0.1:4096\n";
+        assert_eq!(read(line.as_bytes()).await, Some(4096));
+        // No end: it may go on (`40961`).
+        assert_eq!(read(line.trim_end().as_bytes()).await, None);
+        assert_eq!(read(format!("\u{1b}[0mhi\n{line}server listening on http://127.0.0.1:5000\n").as_bytes()).await, Some(4096));
+        assert_eq!(read(&[b"\xff\xfe\n", line.as_bytes()].concat()).await, Some(4096));
+        // One past the bound is no such line wherever it is cut, and the next is
+        // read as any other.
+        let bound = STDOUT_LINE as usize;
+        for before in [bound - 1, bound, bound + 1, 3 * bound] {
+            let long = format!("{}{line}", "x".repeat(before));
+            assert_eq!(read(long.as_bytes()).await, None, "{before}");
+            assert_eq!(read(format!("{long}{line}").as_bytes()).await, Some(4096), "{before}");
+        }
+    }
+
+    /// A pipe nobody reads would hold the server up at its next write.
+    #[tokio::test]
+    async fn stdout_is_read_to_its_end_after_the_port_is_known() {
+        use tokio::io::AsyncWriteExt as _;
+        let (mut server, stdout) = tokio::io::duplex(64);
+        let (port, said) = (Arc::new(OnceLock::new()), Arc::new(tokio::sync::Notify::new()));
+        let reader = tokio::spawn({
+            let (port, said) = (port.clone(), said.clone());
+            async move { read_port(stdout, &port, &said).await }
+        });
+        tokio::time::timeout(Duration::from_secs(30), async {
+            // In two writes, as a pipe may give it.
+            server.write_all(b"server listening on http://127.").await.unwrap();
+            server.write_all(b"0.0.1:4096\n").await.unwrap();
+            said.notified().await;
+            assert_eq!(port.get(), Some(&4096));
+            server.write_all(&vec![b'x'; 4 * STDOUT_LINE as usize]).await.unwrap();
+            drop(server);
+            reader.await.unwrap();
+        })
+        .await
+        .expect("what it prints is no longer read");
+    }
+
+    /// The server is left to choose its port, and is asked nothing, so sent no
+    /// password, until it says which it chose.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_is_sent_nothing_before_it_says_its_port() {
+        let fixture = tempfile::tempdir().unwrap();
+        let exe = script(
+            fixture.path(),
+            "opencode",
+            r#"#!/usr/bin/env node
+const http = require('node:http');
+if (process.argv.includes('--version')) { console.log('2.7.0'); process.exit(0); }
+const args = process.argv.slice(2);
+let said = false, early = 0;
+http.createServer((req, res) => {
+  if (!said) early++;
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify({version: '2.7.0', args, early}));
+}).listen(Number(args[args.indexOf('--port') + 1]), '127.0.0.1', function () {
+  setTimeout(() => {
+    said = true;
+    console.log(`server listening on http://127.0.0.1:${this.address().port}`);
+  }, 700);
+});
+"#,
+        );
+        let mut server = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(30), None)
+            .await
+            .unwrap();
+        let seen = server.get_json("/seen", None).await.unwrap();
+        let port: u16 = server.base.rsplit(':').next().unwrap().parse().unwrap();
+        assert!(crate::agent_ports::reserved().contains(&port));
+        server.shutdown(Duration::from_millis(100)).await;
+        assert_eq!(seen["args"], json!(["serve", "--port", "0", "--hostname", "127.0.0.1"]));
+        assert_eq!(seen["early"], 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_never_says_its_port_is_given_up_on() {
+        let fixture = tempfile::tempdir().unwrap();
+        let exe = script(
+            fixture.path(),
+            "opencode",
+            r#"#!/usr/bin/env node
+if (process.argv.includes('--version')) { console.log('2.7.0'); process.exit(0); }
+console.log('server listening on http://0.0.0.0:4096');
+setInterval(() => {}, 1000);
+"#,
+        );
+        let error = Server::spawn(&exe, fixture.path().to_str(), Duration::from_millis(500), None)
+            .await
+            .err()
+            .expect("it never said its port");
+        assert!(error.to_string().contains("never said which port"), "{error}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn startup_retries_a_port_taken_before_bind() {
         let fixture = tempfile::tempdir().unwrap();
-        // The first launch loses the port race the way Node reports it: the
+        // The first launch finds its port taken, the way Node reports it: the
         // EADDRINUSE line, then more stack than the stderr tail keeps.
         let exe = script(
             fixture.path(),
@@ -6970,7 +7143,7 @@ const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify({version: '2.0.20'}));
-}).listen(port, '127.0.0.1', () => console.log(`opencode server listening on http://127.0.0.1:${port}`));
+}).listen(port, '127.0.0.1', function () { console.log(`opencode server listening on http://127.0.0.1:${this.address().port}`); });
 "#,
         );
         let mut server = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(5), None)
@@ -7001,7 +7174,7 @@ http.createServer((req, res) => {
   if (req.url === '/config-probe') { res.end(JSON.stringify({config})); return; }
   if (req.url === '/api/info') { res.end(JSON.stringify({version: '2.0.20'})); return; }
   res.statusCode = 404; res.end('{}');
-}).listen(port, '127.0.0.1');
+}).listen(port, '127.0.0.1', function () { console.log(`server listening on http://127.0.0.1:${this.address().port}`); });
 "#,
         );
         let mcp = zeron_proto::McpServer {
@@ -7055,7 +7228,7 @@ http.createServer((req, res) => {
   if (req.url === '/config-probe') { res.end(JSON.stringify({config})); return; }
   if (req.url === '/api/info') { res.end(JSON.stringify({version: '2.1.2'})); return; }
   res.statusCode = 404; res.end('{}');
-}).listen(port, '127.0.0.1');
+}).listen(port, '127.0.0.1', function () { console.log(`server listening on http://127.0.0.1:${this.address().port}`); });
 "#,
         );
         let run_env = [(
@@ -7128,7 +7301,7 @@ if (process.argv.includes('--version')) {{
     }}
     if (req.url === '/api/info') {{ res.end(JSON.stringify({{version: '2.0.20'}})); return; }}
     res.statusCode = 404; res.end('{{}}');
-  }}).listen(port, '127.0.0.1');
+  }}).listen(port, '127.0.0.1', function () {{ console.log(`server listening on http://127.0.0.1:${{this.address().port}}`); }});
 }}
 "#
             ),

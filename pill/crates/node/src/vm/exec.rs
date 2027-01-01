@@ -2154,8 +2154,9 @@ fn through_the_proxy(env: &mut std::collections::BTreeMap<String, String>, certi
     env.insert("PILL_VM_EGRESS_CA".to_owned(), certificate.to_owned());
 }
 
-/// A harness that is a server on the guest's loopback, whose driver dials the
-/// port it chose on this machine's: each connection there goes on to the guest's.
+/// A harness that is a server on the guest's loopback, whose driver dials a port
+/// of this machine's (the one it asked for, or the free one it is told of): each
+/// connection there goes on to the guest's.
 struct Server {
     listener: std::net::TcpListener,
     socket: std::path::PathBuf,
@@ -2174,6 +2175,14 @@ impl Server {
         let _in = runtime.enter();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, told.port)).map_err(|err| format!("port {} of this machine, where its driver reaches it, is taken ({err})", told.port))?;
         listener.set_nonblocking(true).map_err(|err| err.to_string())?;
+        let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+        // As OpenCode says it, and before anything of the guest's is passed on: its
+        // driver dials the first port it is told (`zeron_harness::opencode`'s
+        // `read_port`). The guest's own line names a port of the guest's, and what
+        // runs there could name any of this machine's.
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "server listening on http://127.0.0.1:{port}").and_then(|()| out.flush());
+        drop(out);
         Ok(Self { listener, socket: socket.to_owned(), vm: vm.to_owned(), told, #[cfg(windows)] paths: None })
     }
 

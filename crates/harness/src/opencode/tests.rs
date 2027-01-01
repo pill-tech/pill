@@ -3768,7 +3768,7 @@ http.createServer((req, res) => {
     return;
   }
   json({});
-}).listen(port, '127.0.0.1', () => console.log(`opencode server listening on http://127.0.0.1:${port}`));
+}).listen(port, '127.0.0.1', function () { console.log(`opencode server listening on http://127.0.0.1:${this.address().port}`); });
 "#;
     crate::test_exec::exec_ready_source(&exe, script);
     let (steer_tx, steering) = mpsc::channel(1);
@@ -3867,7 +3867,7 @@ const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify({version: '2.0.20'}));
-}).listen(port, '127.0.0.1', () => console.log(`opencode server listening on http://127.0.0.1:${port}`));
+}).listen(port, '127.0.0.1', function () { console.log(`opencode server listening on http://127.0.0.1:${this.address().port}`); });
 "#;
     crate::test_exec::exec_ready_source(&exe, script);
     let mut server = Server::spawn(&exe, fixture.path().to_str(), Duration::from_secs(5), None)
@@ -3909,7 +3909,7 @@ http.createServer((req, res) => {{
   if (path.endsWith('/prompt')) {{ {on_prompt} return; }}
   if (path.endsWith('/interrupt')) {{ {on_abort} return; }}
   json({{}});
-}}).listen(port, '127.0.0.1', () => console.log(`opencode server listening on http://127.0.0.1:${{port}}`));
+}}).listen(port, '127.0.0.1', function () {{ console.log(`opencode server listening on http://127.0.0.1:${{this.address().port}}`); }});
 "#
     );
     crate::test_exec::exec_ready_source(&exe, script);

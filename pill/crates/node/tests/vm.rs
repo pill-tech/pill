@@ -1439,9 +1439,9 @@ async fn a_scans_cli_goes_on_with_the_scans_of_the_vm_before() {
     assert_eq!(run(&["app-server"]), (second, 3), "and what the CLI wrote since");
 }
 
-/// OpenCode is a server its driver dials on this machine's loopback: it is
-/// reached in the guest, and told its sign-in's stand-in before its driver is
-/// let in.
+/// OpenCode is a server its driver dials on this machine's loopback, at the port
+/// it is told first, whatever the guest says after: it is reached in the guest,
+/// and told its sign-in's stand-in before its driver is let in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opencode_in_the_vm_is_reached_by_its_driver_and_signed_in_first() {
     if std::process::Command::new("python3").arg("--version").output().is_err() {
@@ -1468,7 +1468,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out)
     do_GET = do_POST = do
     def log_message(self, *a): pass
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H)
+print("server listening on http://127.0.0.1:%d" % server.server_address[1], flush=True)
+server.serve_forever()
 "#;
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("server.py"), server).unwrap();
@@ -1476,23 +1478,28 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--por
     let home = w.scratch.0.join("home");
     let kind = kinds(&home, "http://127.0.0.1:9").into_iter().find(|kind| kind.name == "opencode" && kind.on == "its account").unwrap();
     let port: u16 = kind.args[2].parse().unwrap();
-    let command = || {
+    let command = |port: &str| {
         let at = bin.join(kind.name).to_string_lossy().into_owned();
-        let argv: Vec<&str> = std::iter::once(at.as_str()).chain(kind.args.iter().map(String::as_str)).collect();
+        let argv = [at.as_str(), "serve", "--port", port, "--hostname", "127.0.0.1"];
         let mut cmd = harness_cmd(&w.vm, key, &id, &[], &argv);
         cmd.envs(kind.env.iter().map(|(name, value)| (*name, value))).env("TMPDIR", &env["TMPDIR"]).env("PILL_VM_HARNESS_PATH", &bin);
         cmd
     };
     // Its driver's port taken by another: it does not start.
     let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-    let mut cmd = command();
+    let mut cmd = command(&port.to_string());
     let said = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();
     let why = String::from_utf8_lossy(&said.stderr);
-    assert!(said.status.code() == Some(127) && why.contains("is taken"), "{why}");
+    assert!(said.status.code() == Some(127) && why.contains("is taken") && said.stdout.is_empty(), "{why}");
     drop(taken);
-    let mut child = command().spawn().unwrap();
+    // Given none, it has one of its own, and its driver is told that one first.
+    let mut child = command("0").spawn().unwrap();
     let asked = tokio::task::spawn_blocking(move || {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, Read, Write};
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+        let mut told = || lines.next().and_then(|line| line.strip_prefix("server listening on http://127.0.0.1:")?.parse::<u16>().ok()).expect("it says a port");
+        let (port, guests) = (told(), told());
+        assert!(port != 0 && port != guests, "{port} {guests}");
         let ask = || {
             let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
             s.set_read_timeout(Some(std::time::Duration::from_secs(20))).ok()?;

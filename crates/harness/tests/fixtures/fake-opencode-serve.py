@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """`opencode` for the bare standby tests (opencode.rs): `--version` says a
-2.x, and `serve --port P --hostname H` listens on H:P and forwards every
-connection to the in-test fake server (FAKE_OPENCODE_UPSTREAM, host:port).
+2.x, and `serve --port P --hostname H` listens on H:P (0: any free port),
+says so, and forwards every connection to the in-test fake server
+(FAKE_OPENCODE_UPSTREAM, host:port).
 Says its argv (FAKE_OPENCODE_ARGV, JSON) and pid (FAKE_OPENCODE_PIDFILE)."""
 import json
 import os
@@ -48,7 +49,7 @@ listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind((host, port))
 listener.listen(64)
-print('opencode server listening on http://%s:%d' % (host, port), flush=True)
+print('opencode server listening on http://%s:%d' % listener.getsockname()[:2], flush=True)
 while True:
     conn, _ = listener.accept()
     upstream = socket.create_connection((up_host, int(up_port)))
