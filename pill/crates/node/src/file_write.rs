@@ -6534,6 +6534,8 @@ pub(crate) mod tests {
         let pills = [
             data.join("integrations/secrets/acme/default.json"),
             data.join("integrations/profiles/acme/default/login.json"),
+            data.join("integrations/left-behind/0123abcd/default/login.json"),
+            data.join("integrations/set-aside/acme-0123abcd/default/login.json"),
             data.join("homes/codex/auth.json"),
             state.history_dir().join("k").join("snapshots").join("1.bin"),
             threads.join(THREAD).join(pill_proto::node_files::THREAD_OVERLAYS).join("codex/auth.json"),

@@ -112,11 +112,12 @@ pub(crate) fn is_imagemagick(run: &IntegrationRunSpec, programs: Programs) -> bo
     is_itself(run, programs.program) || programs.chain.iter().chain(programs.helpers).any(|file| both_names(file).iter().any(|name| is_a_program(name)))
 }
 
-/// Whether the run's own program is ImageMagick: by its integration's id, or
+/// Whether the run's own program is ImageMagick: by its integration's id (the
+/// spaces around it left off, as its folder is found: `integration_ok`), or
 /// by the program's file name, as its manifest names it or as the file that
 /// leads to: a custom manifest's `im` that links to `magick` is ImageMagick.
 fn is_itself(run: &IntegrationRunSpec, program: &Path) -> bool {
-    IDS.iter().any(|id| run.integration_id.eq_ignore_ascii_case(id)) || names_of(run, program).iter().any(|name| is_a_program(name))
+    IDS.iter().any(|id| run.integration_id.trim().eq_ignore_ascii_case(id)) || names_of(run, program).iter().any(|name| is_a_program(name))
 }
 
 /// Whether a file's name is one of ImageMagick's [`PROGRAMS`]: any case,
@@ -426,6 +427,7 @@ mod tests {
         assert!(is_imagemagick(&run("imagemagick", "magick")));
         assert!(is_imagemagick(&run("dev.pill.imagemagick", "anything")));
         assert!(is_imagemagick(&run("DEV.PILL.IMAGEMAGICK", "anything")));
+        assert!(is_imagemagick(&run(" imagemagick ", "anything")), "its folder is found without the spaces");
         for program in [
             "magick",
             "convert",

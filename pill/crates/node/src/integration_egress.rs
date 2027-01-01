@@ -2073,7 +2073,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             && !kept.iter().any(|w| w.starts_with(dir))
             && !homes.iter().any(|home| home.starts_with(dir) || dir.parent() == Some(home.as_path()))
             && !datas.iter().any(|data| data.starts_with(dir))
-            && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::OUTPUTS, crate::integrations::INPUTS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
+            && !crate::integrations::WALLED_DIRS.iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
     };
     let mut dirs: Vec<PathBuf> = Vec::new();
     // Pill's own `pill-printenv` is its one file, whatever Pill itself was

@@ -384,11 +384,11 @@ async fn a_signed_release_is_staged_swapped_and_done_once_the_hub_welcomes_it() 
     assert_eq!(trial.boots, 1);
     assert!(update::take_outcome(&install.data).is_none());
     // What it clears once is not marked done until it is past its trial.
-    let cleared = install.data.join("integrations").join(".jupyter-profiles-cleared-v1");
+    let cleared = ["jupyter", "quarto", "duckdb"].map(|tool| install.data.join("integrations").join(format!(".{tool}-profiles-cleared-v1")));
     pill_node::integrations::start(&install.data);
-    assert!(!cleared.exists());
+    assert!(cleared.iter().all(|mark| !mark.exists()));
     let report = update::welcomed(&install.data, NEW, None).expect("done");
-    assert!(cleared.is_file());
+    assert!(cleared.iter().all(|mark| mark.is_file()));
     assert_eq!((report.id.as_str(), report.state), ("u1", NodeUpdateState::Done));
     assert!(update::read_pending(&install.data).is_none());
     // The next hello says so, and once welcomed it is gone.

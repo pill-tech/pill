@@ -1597,9 +1597,10 @@ pub const fn isolates_home() -> bool {
     !cfg!(target_os = "macos")
 }
 
-/// Git's global config, pointed at `config/gitconfig` in the profile's
-/// folder on every run: no tool's `git` reads or writes the person's own.
-pub const GIT_CONFIG_GLOBAL: (&str, &str) = ("GIT_CONFIG_GLOBAL", "config/gitconfig");
+/// Git's global config, pointed at this file in a folder made for each run
+/// alone, never the one it works in: no tool's `git` reads or writes the
+/// person's own, nor one an earlier run left or a repository brings.
+pub const GIT_CONFIG_GLOBAL: (&str, &str) = ("GIT_CONFIG_GLOBAL", ".pill-gitconfig");
 
 /// The only ambient variables a program inherits from the node.
 pub const PASSTHROUGH_ENV: &[&str] = &["PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"];

@@ -47,7 +47,9 @@ No triggers, but the shell itself can listen and run programs through flags and 
 
 ## Profiles
 
-Single profile. DuckDB keeps extensions and persistent secrets under `~/.duckdb`, shared with the node user.
+Single profile. DuckDB keeps extensions and persistent secrets under `~/.duckdb`: on macOS shared with the node user, on Linux and Windows in the profile's own home.
+
+A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run: a persistent secret it left could send a later local query's credentials or data to another endpoint. So it finds no secret or extension a local run kept, and keeps none. The node's first start that does this moves the profiles' folder to `integrations/set-aside/duckdb-<id>` in its data, never deleting it, since a local run may have kept secrets there: create again those you need, and delete the old folder. Removing the profile deletes its part of it too.
 
 ## Advisories
 

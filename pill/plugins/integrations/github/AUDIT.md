@@ -243,7 +243,7 @@ elsewhere). The two API branch rewrites above still work there, so the safety no
   has no `hosts.yml`, keeps no token there (a Keychain-only sign-in from before `--insecure-storage`), or whose
   `hosts.yml` is not in the plain block layout gh writes (users left as `{}` are skipped) runs as before, on gh's own
   lookup. On every gh run, a sign-in and sign-out included (gh writes the file then), a `hosts.yml` that is a link, a hard
-  link, a folder or a special file refuses the run, as the profile's Git config does; on a run that reads it, one over
+  link, a folder or a special file refuses the run; on a run that reads it, one over
   64 KiB or not UTF-8 refuses it too.
 - `auth.oauth` is given for a Pill-native device flow, but the schema can't say which env variable gh should read the
   resulting token from (gh reads `GH_TOKEN`). Until the hub maps it, setup should use `login_args`, where gh owns the token.

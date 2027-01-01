@@ -26,7 +26,10 @@
 //!   confined, and a browser one of them left running answers whoever
 //!   reaches its socket. Not where no short one can be made either: then both
 //!   are in the node's data ([`KEPT`]), beside the profiles and never in one,
-//!   as a call from elsewhere may write all of its profile's folder.
+//!   as a call from elsewhere may write all of its profile's folder. A call
+//!   kept from its profile's folder ([`KEPT_APART`]) has neither: its run has
+//!   its own, short for a tool that opens a browser alone, and gone with it
+//!   ([`make_once`]).
 //! - **Kept between runs**, as the profile's `tmp` was (Agent Browser's
 //!   browser outlives the call that opened it), and removed with the profile
 //!   ([`remove`]). What is left when Pill's data was deleted by hand, or a
@@ -264,25 +267,63 @@ pub(super) fn make(data: &Path, integration: &str, profile: &str, dir: &Path, wh
     }
 }
 
+/// One run's short folder, gone with it. One left by a node that did not stop
+/// goes at its next start, as no profile's is named so ([`sweep`]).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) struct Once(PathBuf);
+
+impl Drop for Once {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Err(err) = remove_one(&self.0) {
+            tracing::warn!(folder = %self.0.display(), "a run's short temporary folder could not be removed: tried again at the next start: {err}");
+        }
+    }
+}
+
+/// The folders of one run alone, of `integration`, nothing of which is its
+/// profile's: in `own`, the run's own folder, but short for a tool that opens a
+/// browser ([`OPENS_BROWSER`]), and then removed as [`Once`] is dropped.
+pub(super) fn make_once(data: &Path, integration: &str, own: &Path) -> Result<(Dirs, Option<Once>), String> {
+    #[cfg(unix)]
+    {
+        make_once_in(&base(), data, integration, own)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (data, integration);
+        Ok((in_own(own)?, None))
+    }
+}
+
+#[cfg(unix)]
+fn make_once_in(base: &Path, data: &Path, integration: &str, own: &Path) -> Result<(Dirs, Option<Once>), String> {
+    // Spaces around its id or not, as [`KEPT_APART`] finds it.
+    let integration = integration.trim();
+    if OPENS_BROWSER.contains(&integration) {
+        let name = uuid::Uuid::new_v4().simple().to_string().split_off(16);
+        if let Some(dirs) = short_in(base, data, integration, &name) {
+            let once = dirs.tmp.parent().map(|dir| Once(dir.to_path_buf()));
+            return Ok((dirs, once));
+        }
+        tracing::warn!(integration, "no short temporary folder could be made for a run: a browser it opens may not start");
+    }
+    Ok((in_own(own)?, None))
+}
+
+/// [`Dirs`] in `own`, a run's own folder.
+fn in_own(own: &Path) -> Result<Dirs, String> {
+    let dirs = Dirs { tmp: own.join("tmp"), sockets: own.join("s") };
+    private_dir(&dirs.tmp)?;
+    private_dir(&dirs.sockets)?;
+    Ok(dirs)
+}
+
 #[cfg(unix)]
 fn make_in(base: &Path, data: &Path, integration: &str, profile: &str, whose: For) -> Result<Dirs, String> {
     let name = name(data, integration, profile, whose);
-    if usable_base(base) && (OPENS_BROWSER.contains(&integration) || !noexec(base)) {
-        for parent in names_in(base) {
-            let dirs = Dirs { tmp: parent.join(&name).join("t"), sockets: parent.join(&name).join("s") };
-            if dirs.tmp.as_os_str().len() > SHORT_DIR_MOST {
-                break;
-            }
-            // Made, or there already: this user's own either way, looked at
-            // after. In a folder that keeps others' hands off it, what is
-            // this user's now stays so.
-            if private_dir_make(&parent).is_ok() && mine(&parent) && made_in(&parent, &name, &dirs).is_ok() {
-                if let Err(err) = say_owner(&parent.join(&name), data) {
-                    tracing::warn!(integration, "a short temporary folder does not say whose it is, so it is left behind if its profile's data is deleted by hand: {err}");
-                }
-                return Ok(dirs);
-            }
-        }
+    if let Some(dirs) = short_in(base, data, integration, &name) {
+        return Ok(dirs);
     }
     tracing::warn!(integration, "no short temporary folder could be made for a run: a tool that opens a Unix socket there may not start");
     let kept = data.join(DIR).join(KEPT);
@@ -290,6 +331,30 @@ fn make_in(base: &Path, data: &Path, integration: &str, profile: &str, whose: Fo
     let dirs = Dirs { tmp: kept.join(&name).join("t"), sockets: kept.join(&name).join("s") };
     made_in(&kept, &name, &dirs)?;
     Ok(dirs)
+}
+
+/// The short folders named `name`, for a run of `integration`, made where they
+/// are not there: none where none can be.
+#[cfg(unix)]
+fn short_in(base: &Path, data: &Path, integration: &str, name: &str) -> Option<Dirs> {
+    if usable_base(base) && (OPENS_BROWSER.contains(&integration) || !noexec(base)) {
+        for parent in names_in(base) {
+            let dirs = Dirs { tmp: parent.join(name).join("t"), sockets: parent.join(name).join("s") };
+            if dirs.tmp.as_os_str().len() > SHORT_DIR_MOST {
+                break;
+            }
+            // Made, or there already: this user's own either way, looked at
+            // after. In a folder that keeps others' hands off it, what is
+            // this user's now stays so.
+            if private_dir_make(&parent).is_ok() && mine(&parent) && made_in(&parent, name, &dirs).is_ok() {
+                if let Err(err) = say_owner(&parent.join(name), data) {
+                    tracing::warn!(integration, "a short temporary folder does not say whose it is, so it is left behind if its profile's data is deleted by hand: {err}");
+                }
+                return Some(dirs);
+            }
+        }
+    }
+    None
 }
 
 /// `parent`, the profile's folder `name` in it and `dirs` in that, each
@@ -587,6 +652,37 @@ pub(crate) mod tests {
         }
         remove(&deep, integration, profile).unwrap();
         assert!(made.iter().all(|dirs| !dirs.tmp.exists() && !dirs.sockets.exists()));
+    }
+
+    /// A tool that opens a browser has a short folder of one run's own, new each
+    /// time and gone with it; any other, or one with no short folder to be had,
+    /// has the run's own folder, and nothing is left in the node's data. One a
+    /// node that did not stop left goes at its next start.
+    #[test]
+    fn one_runs_own_folders_are_gone_with_it() {
+        let (base, data, own) = (base(), scratch("once-data"), scratch("once-own"));
+        for id in ["lighthouse", " excalidraw "] {
+            let (first, held) = make_once_in(&base, &data, id, &own).unwrap();
+            let (second, other) = make_once_in(&base, &data, id, &own).unwrap();
+            assert!(held.is_some() && other.is_some() && first != second, "{id}: {first:?}");
+            for dirs in [&first, &second] {
+                assert!(dirs.tmp.starts_with(&names_in(&base)[0]) && dirs.tmp.as_os_str().len() <= SHORT_DIR_MOST && mode(&dirs.tmp) == 0o700, "{id}: {dirs:?}");
+            }
+            std::fs::write(first.tmp.join("x"), "x").unwrap();
+            drop(held);
+            assert!(!first.tmp.parent().unwrap().exists() && second.tmp.is_dir(), "{id}: its own alone");
+            std::mem::forget(other);
+            assert_eq!(sweep_in(&base, &data), 1, "{id}");
+            assert!(!second.tmp.exists(), "{id}");
+        }
+        for (base, id) in [(&base, "pandoc"), (&base.join("absent"), "lighthouse")] {
+            let (dirs, once) = make_once_in(base, &data, id, &own).unwrap();
+            assert!(once.is_none() && dirs.tmp == own.join("tmp") && mode(&dirs.tmp) == 0o700, "{id}: {dirs:?}");
+        }
+        assert!(!data.join(DIR).exists(), "nothing in the node's data");
+        for dir in [base, data, own] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// The longest name any user's folder may have still fits.

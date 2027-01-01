@@ -863,9 +863,10 @@ Each variable is set by the first of these that names it:
 
 1. **The profile's isolation and secret variables**: its own XDG folders,
    `config_dir_env`, `profile_env_var`, `extra_dir_envs`, Git's global
-   config (`GIT_CONFIG_GLOBAL`, always the profile's own
-   `config/gitconfig`, so a tool's `git` never reads or writes the
-   person's), each field's `env` with the profile's own value, and each
+   config (`GIT_CONFIG_GLOBAL`, an empty file of that run's alone and not
+   in the folder it works in, so a tool's `git` never reads or writes the
+   person's or takes one from a repository it clones, and nothing it sets
+   there is kept for the next run), each field's `env` with the profile's own value, and each
    secret's `env` (for a `kind: "file"` secret, the path to a `0600` file
    made for that run alone and removed when it ends).
 2. **pill's zero-telemetry baseline**: `DO_NOT_TRACK=1`,
@@ -1983,8 +1984,8 @@ sheet.
   makes each folder one at a time from the profiles folder, opened from
   its parent and never through a link (`O_NOFOLLOW`), and makes it
   `0700` through that handle; on Windows the folders are made in one go.
-  The files a profile's variables name (its Git config, each
-  `profiles.file_envs` file) are plain files of the profile's own: never
+  The files a profile's variables name (each `profiles.file_envs`
+  file) are plain files of the profile's own: never
   links, folders, special files (a FIFO, a socket, a device) or, on macOS
   and Linux, a file with more than one hard link (a second name for a
   file elsewhere, such as `~/.gitconfig`). A run finding one, or one it

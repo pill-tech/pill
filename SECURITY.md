@@ -1083,16 +1083,39 @@ that keeps it runs every such call held in its OS's own sandbox, and refuses it 
 cannot hold it there (it never runs one unconfined, and the hub says which machines can).
 
 - **Its files.** It runs in an empty folder made for that call alone (MLflow, which keeps its store
-  where it starts, in one its profile keeps), writes only that folder, its profile's and a private
-  temporary one, and reads none of pill's data, your home folder or other volumes. The temporary
-  one (in `/var/tmp/pill-<your user id>`, yours alone) is never the one this machine's own runs of
-  the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
-  list, read, search or change anything in it, and no sandbox job takes it or writes there. Agent
-  Browser and Jupyter load programs or code from their profile's folder, so a call of theirs gets
-  empty folders of its own in place of it, and is refused if its manifest would lead it there or
-  have a file written there for it. What earlier calls could have left in Jupyter's is cleared once,
-  as the node starts, and what will not be deleted is moved to where no run looks. No word of the
-  caller's may name a path outside its folder.
+  where it starts, in one its profile keeps), with a second one beside it for what Pill points it at,
+  so nothing the caller gives it is taken for a setting. It writes only those two, its profile's and a
+  private temporary one, and reads none of pill's data, your home folder or other volumes. The
+  temporary one (in `/var/tmp/pill-<your user id>`, yours alone) is never the one this machine's own
+  runs of the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
+  list, read, search or change anything in it, and no sandbox job takes it or writes there. No word
+  of the caller's may name a path outside its folder.
+- **The profile's folder, kept from it.** A tool run later on the machine itself, where nothing
+  confines it, may load code, settings or templates from its profile's folder. So a call from
+  elsewhere of a CLI that has no sign-in and keeps nothing its calls need there gets empty folders
+  of its own in place of it, its temporary one too, all gone with the call, and is refused if its
+  manifest would lead it there or have a file written there for it. There are 42: actionlint, Agent
+  Browser, auto-editor, Beancount, Betterleaks, Bruno, CadQuery, CiteURL, Conftest, diff-pdf,
+  DuckDB, Excalidraw, FFmpeg, glTF Transform, ImageMagick, Jupyter, kubectl, Lean, Lighthouse,
+  marimo, MediaInfo, Mustang, NCBI Datasets, OCRmyPDF, OPA, OpenColorIO, Opengrep, OpenTimelineIO,
+  OpenTofu, Pandoc, qpdf, Quarto, samtools, ScanCode, SeqKit, Squawk, Tailscale, Tesseract, VHS,
+  whisper.cpp, YARA-X and zizmor. What earlier calls could have left in such a folder is moved out
+  of every run's way once, as the node first starts with the tool on this list (and again once an
+  update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in the
+  node's data, where no run looks. It is not deleted, as you may have kept something there (DuckDB's
+  persistent secrets, Quarto's publishing accounts, a credential plugin's sign-in under that home
+  folder): take back only what you know you made, and delete the rest. Removing the profile deletes
+  its part of it too. Jupyter's is deleted instead, and what will not be deleted is moved to
+  `integrations/left-behind`. Agent Browser's stays.
+- **What still shares it.** Every other CLI's call from elsewhere may write in its profile's folder:
+  those with a sign-in, which is kept there, and those with downloads or state their calls share
+  (Playwright's browsers, Foundry's compilers, Helm's repositories and the like). A program, plugin
+  or setting such a call managed to leave there could be used by a later run on the machine itself.
+  What holds it back is that the call runs only the tool's own program, with the words Pill checks.
+  To close it for one of these, turn off "Other machines and sandboxes" on its connection.
+- **Git's global config.** No run, from elsewhere or not, reads or writes yours, or one kept in its
+  profile's folder: each has an empty one of its own (`GIT_CONFIG_GLOBAL`), gone when it ends. It is
+  never in the folder the run works in, where a repository it clones could bring one.
 - **Its network.** It reaches only the hosts its manifest names (`permissions.network`) and the
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes

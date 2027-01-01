@@ -244,7 +244,7 @@ fn refused_batch(run: &IntegrationRunSpec, argv: &[String], stdin: Option<&[u8]>
 
 /// Points any run of Agent Browser that drives no held browser, this
 /// machine's own included, at empty settings of Pill's own in `folder` (its
-/// profile's, or its own where it is kept from that: [`keep_apart`]). On macOS
+/// profile's, or its own where it is kept from that: [`KEPT_APART`]). On macOS
 /// `HOME` is the person's, whose `~/.agent-browser/config.json` could name
 /// their Chrome's profile, a browser to attach to or a program to run: all that
 /// a caller's own words are refused. Said last, over whatever else says it.
