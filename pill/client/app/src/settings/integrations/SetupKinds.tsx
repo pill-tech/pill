@@ -383,7 +383,10 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
         can={(label, lines) => x.Can({ label, lines, always: true })}
         secrets={opts.secrets}
         busy={working(x)}
-        onEnter={opts.onEnter}
+        onEnter={(e) => {
+          x.pressed(e);
+          opts.onEnter();
+        }}
         ref={(h) => (form = h)}
       />
     </Show>
@@ -425,7 +428,7 @@ function ImportFrom(p: { x: Setup; onUse: (s: ImportSource) => void }): JSX.Elem
                 line={s.from.name}
                 value={s.machine ? <Chip>{s.machine}</Chip> : undefined}
                 end={
-                  <Btn aria-label={t("settingsInline.setupKinds.use", { account: s.account, name: s.from.name })} onClick={() => p.onUse(s)}>
+                  <Btn aria-label={t("settingsInline.setupKinds.use", { account: s.account, name: s.from.name })} onClick={(e?: MouseEvent) => (p.x.pressed(e), p.onUse(s))}>
                     {t("settingsInline.dictation.use")}
                   </Btn>
                 }
@@ -745,6 +748,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
             onKeyDown={(ev: KeyboardEvent) => {
               if (ev.key !== "Enter" || isImeComposing(ev)) return;
               ev.preventDefault();
+              x.pressed(ev);
               void finish();
             }}
           >
@@ -844,6 +848,7 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
               onKeyDown={(ev: KeyboardEvent) => {
                 if (ev.key !== "Enter" || isImeComposing(ev)) return;
                 ev.preventDefault();
+                x.pressed(ev);
                 void finish();
               }}
             >
@@ -2188,6 +2193,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         onKeyDown={(ev: KeyboardEvent) => {
           if (ev.key !== "Enter" || isImeComposing(ev)) return;
           ev.preventDefault();
+          x.pressed(ev);
           next(ev);
         }}
       >
@@ -2272,7 +2278,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           busy={sending()}
           onOpen={(e) => void openAgain(e)}
           openLabel={openSays()}
-          onFinish={() => void paste()}
+          onFinish={(e) => {
+            x.pressed(e);
+            void paste();
+          }}
           field={(el) => (field = el)}
         />
       </Show>
@@ -2870,6 +2879,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
             const k = ev as KeyboardEvent;
             if (k.key !== "Enter" || isImeComposing(k)) return;
             k.preventDefault();
+            x.pressed(k);
             if (prompt()) submit();
             else if (!working(x)) start();
           });
@@ -2970,6 +2980,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
               const k = ev as KeyboardEvent;
               if (k.key !== "Enter" || isImeComposing(k) || (k.target as HTMLElement).tagName !== "TEXTAREA") return;
               k.preventDefault();
+              x.pressed(k);
               submit();
             })
           }

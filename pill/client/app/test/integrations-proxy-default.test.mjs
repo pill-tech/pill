@@ -384,7 +384,7 @@ test("P2-5: an off that did not save keeps the sheet open, says why, and tries a
   // The foot: Try again picks up from the write, the connection already made; the other half of a double press on it
   // is told by when it was made, and never presses the Cancel that takes its place.
   assert.match(sheet, /const retry = proxyRetry\(\);\s*if \(retry && stage\(\) === "failed"\) \{/);
-  assert.match(sheet, /onClick=\{\(e\?: MouseEvent\) => \{\s*primaryAt = pressTime\(e\);\s*to\("working"\);\s*void finish\(retry\);\s*\}\}\s*>\s*Try again/);
+  assert.match(sheet, /onClick=\{\(e\?: MouseEvent\) => \{\s*pressed\(e\);\s*to\("working"\);\s*void finish\(retry\);\s*\}\}\s*>\s*Try again/);
   // `entryLetsIn` for every read of the gate: an MCP server is never held to a tool's sandbox, a gone machine never lets in.
   assert.match(sheet, /const letsIn = \(\) => entryLetsIn\(e, host\(\), props\.machines\(\), !!props\.machines\.loaded\?\.\(\), sandboxesIntegrations\);/);
   assert.match(sheet, /const proxyMeant = \(\) => proxyOn\(\) && letsIn\(\);/);

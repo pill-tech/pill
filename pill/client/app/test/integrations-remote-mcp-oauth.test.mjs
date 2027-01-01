@@ -1092,6 +1092,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   let parts = {};
   const finished = [];
   const kept = [];
+  const presses = [];
   const x = {
     vendor: "Zoho Cliq",
     who: "Zoho Cliq",
@@ -1120,6 +1121,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     words: (r, f) => plainWords(r, "") || f,
     saidAs: (r, said) => (kept.push([r, said]), said),
     use: (p) => redraw < 0 && (parts = p),
+    pressed: (e) => presses.push(e),
     settingUp: () => (installing = true),
     install: async () => {
       const mine = gen;
@@ -1214,6 +1216,8 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     hubCalls,
     finished,
     kept,
+    /** The presses the kind told the frame of (`Setup.pressed`), as they came. */
+    presses,
     stage: () => stage,
     installing: () => installing,
     why: () => why,
@@ -1667,7 +1671,7 @@ async function drawn(folder, { provider, origin = "https://hub.tail", bounce, ag
     },
     h,
   );
-  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", hostName: () => "Mac", say: () => {}, use: () => {}, imports: () => [], here: () => true, Can: () => null };
+  const x = { kind: way.flow, again, entry, way, ways: entry.setup.providers ?? null, provider: provider ?? "", vendor: entry.name, who: entry.name, stage: () => "idle", values: () => ({}), setValue: () => {}, level: () => "read_only", hostName: () => "Mac", say: () => {}, use: () => {}, pressed: () => {}, imports: () => [], here: () => true, Can: () => null };
   const walk = (n) => {
     if (Array.isArray(n)) return n.forEach(walk);
     if (!n || typeof n !== "object") return;
@@ -2316,7 +2320,10 @@ test("a double press on Open is told by when its halves were made, however late 
       const again = pressedAt(first + ms);
       sheet.act().on(again);
       sheet.alt().on(again);
-      if (sheet.drawn().field) sheet.enter(again);
+      if (sheet.drawn().field) {
+        sheet.enter(again);
+        assert.equal(sheet.presses.at(-1)?.timeStamp, first + ms, `${how}: Enter told to the frame, as it was made`);
+      }
       assert.deepEqual([sheet.stage(), sheet.tried.length, sheet.said, finishes(sheet)], ["working", 2, [], []], `${how}: made ${ms} ms after, heard 950 ms after: the second half still`);
     }
     // The page's own button under the address field. The kind drawn again keeps no press (`drawn`): both are on one drawing.
@@ -3203,7 +3210,9 @@ test("the link pasted there: what is plainly wrong said at once, the rest the hu
   assert.equal(sheet.said.at(-1), "That link is incomplete. Copy the whole link from the address bar.");
   assert.deepEqual(finishes(sheet), [], "none sent");
   body.onInput(BACK);
-  body.onFinish();
+  const enter = pressedAt(1);
+  body.onFinish(enter);
+  assert.equal(sheet.presses.at(-1), enter, "Enter told to the frame, for when it was made");
   assert.equal(sheet.act().busy, true);
   body.onFinish();
   await tick();

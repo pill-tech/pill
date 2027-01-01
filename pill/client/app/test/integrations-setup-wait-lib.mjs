@@ -298,6 +298,42 @@ export async function pressThenNext(app, re, next, there, ms = 10_000) {
   return { on: second.on, made: Math.round(all.at(-1).made - first.made) };
 }
 
+/**
+ * Enter in the sheet's first field and then, as soon as `next` stands in the foot, `next` itself (`there`), or Enter again
+ * wherever the focus is by then. `on` and `made` as `pressThenNext` says them.
+ */
+export async function enterThenNext(app, next, there, ms = 10_000) {
+  const begun = await app.run(`(() => {
+    const el = [...(${SHEET}?.querySelectorAll('input.u-input') ?? [])].find((el) => el.getClientRects().length && !el.disabled && !el.readOnly);
+    el?.focus();
+    globalThis.__thenOff?.abort();
+    const off = (globalThis.__thenOff = new AbortController());
+    const said = (globalThis.__then = []);
+    const note = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Enter') return;
+      const el = e.target.closest?.('button, input, .u-sheet-in');
+      said.push({ type: e.type, made: e.timeStamp, on: !el ? 'outside' : el.matches('button') ? el.textContent.trim() : el.matches('input') ? 'a field' : '' });
+    };
+    for (const type of ['keydown', 'click']) addEventListener(type, note, { capture: true, signal: off.signal });
+    return !!el && document.activeElement === el;
+  })()`);
+  if (!begun) throw new Error(`no field to press Enter in: ${await words(app)}`);
+  const enter = async () => {
+    const k = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    await app.send("Input.dispatchKeyEvent", { type: "keyDown", ...k, text: "\r" });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
+  };
+  await enter();
+  let to = null;
+  for (const until = Date.now() + ms; Date.now() < until && !(to = await button(app, next)); ) await sleep(10);
+  if (!to) throw new Error(`no ${next} after Enter: ${await words(app)}`);
+  await (there ? click(app, to) : enter());
+  const all = await app.run(`(__thenOff.abort(), __then)`);
+  const second = there ? all.find((e) => e.type === "click") : all.filter((e) => e.type === "keydown")[1];
+  if (all[0]?.type !== "keydown" || !second) throw new Error(`Enter, then another press: ${J(all)}`);
+  return { on: second.on, made: Math.round(second.made - all[0].made) };
+}
+
 /** The sheet of `k` on `node`, what it asks for typed in, up to the press that begins it. */
 export async function openKind(app, k, node) {
   if (k.id === "uber") unseed(app.hub, "agent-browser");

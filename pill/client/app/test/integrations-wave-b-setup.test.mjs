@@ -292,6 +292,7 @@ function localRig({ native = false, ids = ["automation"], os = "macOS", screen =
     here: () => here,
     say: (t) => r.said.push(t),
     use: (p) => (r.parts = p),
+    pressed: () => {},
     Can: () => null,
     install: () => new Promise((done) => r.installs.push({ node: host(), done })),
     words: (reason, fallback) => reason || fallback,
@@ -4371,7 +4372,7 @@ function sheetOf(entry, way, { stage = "idle", again } = {}) {
     stage: () => stage, why: () => "", to: () => {}, level: () => C.defaultLevel(entry), gen: () => 0, live: () => true,
     host: () => "m", hostName: () => "Mac Studio", machine: () => MAC, here: () => true,
     values: () => values, setValue: (k, v) => void (values[k] = v),
-    now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, goTo: () => {}, imports: () => [],
+    now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, pressed: () => {}, goTo: () => {}, imports: () => [],
     words: (r, f) => r || f, toolWords: (r, f) => r || f, detailsOf: () => "", run: async () => {}, install: async () => "",
     installing: () => false, settingUp: () => {}, installSlow: () => false, whileInstalling: async (_n, work) => work(),
     // As the sheet's own `Can` has it: nothing where no level is offered, nor on a second sign-in but in a key's own step.
@@ -4578,7 +4579,7 @@ async function telegramRig(run) {
     after: (ms, fn) => timers.push({ at: now + ms, fn }),
     host: () => "m", hostName: () => "Mac Studio", here: () => false, machine: () => MAC,
     installing: () => false, installSlow: () => false, answer: async (kind, value) => (answers.push([kind, value]), refusal),
-    run: async (f) => ((flow = f), to("working")), use: (p) => (parts = p), Can: () => null,
+    run: async (f) => ((flow = f), to("working")), use: (p) => (parts = p), pressed: () => {}, Can: () => null,
   };
   const draw = () => (SOLID.flush(), drawn(tree));
   const r = {
@@ -4753,14 +4754,15 @@ const madeAt = (timeStamp) => ({ isTrusted: true, timeStamp });
 /**
  * A fresh sheet of `kind`'s integration, its tool still on its way for as long as `fn` looks. `press`, a button of the foot
  * by its words, handed an event or none; `words`, the foot's buttons; `begin`, its primary pressed, whatever it says.
- * `more`, as `frameRig` takes it.
+ * `kind`: one of `KINDS_PRESSED` by name, or a stand-in for one. `more`, as `frameRig` takes it.
  */
 async function begunSheet(kind, [entry, flow], fn, more = {}) {
   await onFrame(
     async (r) => {
       const way = waysOf(r.entry).find((w) => S.kindOf(w) === flow);
       assert.ok(way, `${entry} signs in by ${flow}`);
-      const drop = SOLID.createRoot((dispose) => (KINDS_PRESSED[kind]({ x: r.sheet.makeSetup(way.id ?? "") }), dispose));
+      const drawKind = typeof kind === "function" ? kind : KINDS_PRESSED[kind];
+      const drop = SOLID.createRoot((dispose) => (drawKind({ x: r.sheet.makeSetup(way.id ?? "") }), dispose));
       const buttons = () => {
         SOLID.flush();
         r.seen.length = 0;
@@ -4788,6 +4790,20 @@ async function begunSheet(kind, [entry, flow], fn, more = {}) {
     },
     { entry, hub: { install: () => new Promise(() => {}) }, ...more },
   );
+}
+
+/** Signed in, and the last step drawn: what Enter in its name's field does, handed an event or none. */
+function atLastStep(s) {
+  s.r.sheet.setMade({ given: "Jane", account: "jane@example.com" });
+  s.r.sheet.to("done");
+  SOLID.flush();
+  s.r.seen.length = 0;
+  s.r.sheet.Named();
+  const box = s.r.seen.find((x) => x.p.ref && x.p.onInput && x.p.label === "Profile name");
+  assert.ok(box, `${s.r.entry.id}: its name's field`);
+  const keys = [];
+  box.p.ref({ setAttribute() {}, addEventListener: (type, hear) => type === "keydown" && keys.push(hear) });
+  return (e) => (keys.forEach((hear) => hear({ key: "Enter", preventDefault() {}, ...e })), SOLID.flush());
 }
 
 test("the second half of a double press on the primary never presses Cancel, where that moves to where it stood; a press after it does, and × and Escape at once", async (t) => {
@@ -4886,16 +4902,7 @@ test("the second half of a double press on the primary never presses Done or Set
       await begunSheet(kind, at, async (s) => {
         s.begin(madeAt(first));
         assert.equal(s.stage(), "working", `${kind}: begun`);
-        s.r.sheet.setMade({ given: "Jane", account: "jane@example.com" });
-        s.r.sheet.to("done");
-        SOLID.flush();
-        s.r.seen.length = 0;
-        s.r.sheet.Named();
-        const box = s.r.seen.find((x) => x.p.ref && x.p.onInput && x.p.label === "Profile name");
-        assert.ok(box, `${kind}: its name's field`);
-        const keys = [];
-        box.p.ref({ setAttribute() {}, addEventListener: (type, hear) => type === "keydown" && keys.push(hear) });
-        s.enter = (e) => (keys.forEach((hear) => hear({ key: "Enter", preventDefault() {}, ...e })), SOLID.flush());
+        s.enter = atLastStep(s);
         assert.deepEqual(s.words(), ["Set access", "Done"], `${kind}: the last step's foot`);
         did.calls = [];
         await fn(s, first);
@@ -4977,6 +4984,171 @@ test("the second half of a double press on the primary never presses Cancel wher
       assert.equal(s.open(), false, `${onward}: × and Escape are never held back`);
     });
   }
+});
+
+/**
+ * `end` handed a second press made 0, 150 and 499 ms after the one made at `first` changes nothing (`holds`), and one
+ * made 500 ms after does: each heard as it is made, or `late`, the page held up for 950 ms from the first.
+ */
+function onlyItsOwn(first, late, hear, end, holds, what) {
+  for (const ms of [0, 150, 499]) {
+    hear(first + (late ? 950 : ms));
+    end(madeAt(first + ms));
+    assert.equal(holds(), true, `${what}: made ${ms} ms after${late ? ", heard late" : ""}, the second half still`);
+  }
+  hear(first + (late ? 950 : 500));
+  end(madeAt(first + 500));
+  assert.equal(holds(), false, `${what}: made 500 ms after${late ? ", heard late" : ""}, a press of its own`);
+}
+
+test("Enter in a field begins a sign-in as the primary does: its second half never presses Cancel, Done or Set access, which it puts there", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const hear = (at) => (clock = at);
+  /** Begun by Enter in the kind's own field, pressed at `first`, while the sheet had nothing pressed in its foot. */
+  const entered = async (fn) => {
+    clock += 60_000;
+    const first = clock;
+    await begunSheet("VaultKind", CANCELLED.VaultKind, async (s) => {
+      const onEnter = s.r.seen.find((x) => x.p.onEnter)?.p.onEnter;
+      assert.ok(onEnter, "its fields hear Enter");
+      onEnter(madeAt(first));
+      assert.equal(s.stage(), "working", "Enter begins it");
+      await fn(s, first);
+    });
+  };
+  for (const late of [false, true]) {
+    await entered(async (s, first) => {
+      assert.deepEqual(s.words(), ["Cancel"]);
+      onlyItsOwn(first, late, hear, (e) => s.press("Cancel", e), s.open, "Cancel");
+    });
+    // A sign-in that answers at once: the last step is there before the second half.
+    for (const how of ["Done", "Set access", "Enter"])
+      await entered(async (s, first) => {
+        const enter = atLastStep(s);
+        assert.deepEqual(s.words(), ["Set access", "Done"]);
+        onlyItsOwn(first, late, hear, how === "Enter" ? enter : (e) => s.press(how, e), s.open, `the last step, ${how}`);
+      });
+  }
+  // × and Escape are never held back.
+  await entered(async (s) => {
+    s.r.sheet.close();
+    assert.equal(s.open(), false);
+  });
+});
+
+test("every Enter and button in a kind's body that begins or moves on a step tells the frame when it was pressed, before it does", () => {
+  const handlers = [...KINDS.matchAll(/\.key !== "Enter"[^\n]*return;\n([\s\S]{0,160})/g)].map((m) => m[1]);
+  assert.equal(handlers.length, 5, "the pasted link, a pasted code, the address asked for, Telegram's fields and its password");
+  for (const h of handlers) assert.match(h, /^\s*\w+\.preventDefault\(\);\s*x\.pressed\(\w+\);/, h);
+  assert.match(KINDS, /onEnter=\{\(e\) => \{\s*x\.pressed\(e\);\s*opts\.onEnter\(\);/, "the inputs every kind shares");
+  assert.match(KINDS, /onFinish=\{\(e\) => \{\s*x\.pressed\(e\);\s*void paste\(\);/, "the help's pasted link");
+  assert.match(KINDS, /\(p\.x\.pressed\(e\), p\.onUse\(s\)\)/, "a sign-in used from another integration");
+  assert.match(FIELDS, /props\.onEnter\?\.\(k\)/, "handed the press itself");
+  assert.match(source("settings/CaptureStatus.tsx"), /props\.onFinish\(ev\)/);
+});
+
+test("the second half of a double press on Keep waiting never presses the Stop waiting that takes its place, nor Stop waiting's the Cancel in its", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const hear = (at) => (clock = at);
+  /** A sign-in waited on, its help open over it: the foot of `RemoteKind`, whose press swaps the button it is on. */
+  const helped = async (fn) => {
+    clock += 60_000;
+    let setHelping;
+    const kind = ({ x }) => {
+      const [helping, set] = SOLID.createSignal(true, { ownedWrite: true });
+      setHelping = set;
+      const waits = () => x.stage() === "working";
+      x.use({
+        act: () => (!waits() ? { label: "Connect", on: () => {} } : helping() ? { label: "Finish", on: () => {} } : null),
+        alt: () => (!waits() ? null : helping() ? { label: "Keep waiting", on: () => void set(false) } : { label: "Stop waiting", on: () => x.to("idle") }),
+        replacesCancel: waits,
+      });
+    };
+    await begunSheet(kind, STOPPABLE.DeviceKind, async (s) => {
+      s.r.sheet.to("working");
+      assert.deepEqual(s.words(), ["Keep waiting", "Finish"]);
+      await fn(s, () => (setHelping(true), SOLID.flush()));
+    });
+  };
+  const going = (s) => () => s.stage() === "working";
+  for (const late of [false, true])
+    await helped(async (s) => {
+      const first = clock;
+      s.press("Keep waiting", madeAt(first));
+      assert.deepEqual(s.words(), ["Stop waiting"], "back to waiting, in its place");
+      assert.equal(s.r.sheet.twice(madeAt(first + 499)), true, "nor does one outside close it");
+      onlyItsOwn(first, late, hear, (e) => s.press("Stop waiting", e), going(s), "Stop waiting");
+      assert.deepEqual(s.words(), ["Cancel", "Connect"], "stopped");
+      onlyItsOwn(first + 500, late, hear, (e) => s.press("Cancel", e), s.open, "Cancel");
+    });
+  // Turned to the help and back again, slowly: no press of a member's is lost.
+  await helped(async (s, help) => {
+    for (let i = 0; i < 2; i++) {
+      clock += 500;
+      s.press("Keep waiting", madeAt(clock));
+      assert.deepEqual(s.words(), ["Stop waiting"]);
+      help();
+    }
+    clock += 500;
+    s.press("Keep waiting", madeAt(clock));
+    clock += 500;
+    s.press("Stop waiting", madeAt(clock));
+    assert.equal(s.stage(), "idle");
+  });
+});
+
+test("the second half of a double press on Use existing sign-in never presses Cancel, nor ends the last step it leads to", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const hear = (at) => (clock = at);
+  const panel = await loadTsx(`${DIR}/LocalAdoptPanel`, {
+    "solid-js": SOLID,
+    "../../features": { hasFeature: () => true },
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./api": {
+      nodeCapabilities: () => ({ local_signin_adopt: true, online: true }),
+      localSigninDetect: async () => ({ ok: true, output: { found: true, source_label: "GitHub CLI", account_hint: "octocat" } }),
+    },
+  });
+  let adopt;
+  adoptWith = (o) => (adopt = panel.useLocalAdopt(o));
+  /** Begun by the panel's own button, pressed at `first`; its tool on its way for as long as the test looks. */
+  const adopted = async (fn) => {
+    clock += 60_000;
+    const first = clock;
+    await begunSheet("DeviceKind", STOPPABLE.DeviceKind, async (s) => {
+      assert.equal(adopt.found()?.account, "octocat", "found on the machine");
+      adopt.press(madeAt(first));
+      assert.deepEqual([s.stage(), adopt.running(), s.words()], ["working", true, ["Cancel"]], "begun, Cancel alone");
+      await fn(s, first);
+    });
+  };
+  try {
+    for (const late of [false, true]) {
+      await adopted(async (s, first) => {
+        assert.equal(s.r.sheet.twice(madeAt(first + 499)), true, "nor does a press outside close it");
+        onlyItsOwn(first, late, hear, (e) => s.press("Cancel", e), s.open, "Cancel");
+      });
+      await adopted(async (s, first) => onlyItsOwn(first, late, hear, atLastStep(s), s.open, "the last step, Enter"));
+    }
+    await adopted(async (s) => {
+      s.r.sheet.close();
+      assert.equal(s.open(), false, "× and Escape are never held back");
+    });
+    // A press that begins nothing is no press: the one under way is not stamped anew by it.
+    await adopted(async (s, first) => {
+      clock = first + 400;
+      adopt.press(madeAt(clock));
+      clock = first + 500;
+      s.press("Cancel", madeAt(clock));
+      assert.equal(s.open(), false);
+    });
+  } finally {
+    adoptWith = NO_ADOPT.useLocalAdopt;
+  }
+  assert.match(source(`${DIR}/LocalAdoptPanel.tsx`), /class="um-int-adopt-go" onClick=\{press\}/);
 });
 
 test("Telegram: a late phone number's note is not carried into the QR chosen instead, while that is set up", async () => {

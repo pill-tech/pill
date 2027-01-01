@@ -9,7 +9,7 @@
 //   install it left behind answers;
 // - a double press on what begins it does not press Stop waiting, nor Cancel, which stands in its place by the second
 //   half, even where the page is held up between the two and hears the second late; nor Done or Set access, where the
-//   sign-in is through that soon;
+//   sign-in is through that soon; begun by Enter in a field, the same;
 // - no machine is said to hold a code back while it is still installing (45s and more), nor by the try before it;
 // - a wait stays the one it was as the page hears of the machines again (a heartbeat, a harness's update read again).
 //
@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { liveNode, missing } from "./integrations-live-node.mjs";
 import { CODE, PHONE, field, offerInAppLogin, openSheet, press as pressIn, sheetText, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, pressThenNext, pressTwice, pressTwiceHeldUp, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
+import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, enterThenNext, fill, left, load, openKind, press, pressThenNext, pressTwice, pressTwiceHeldUp, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
 
 const why = missing();
 const J = JSON.stringify;
@@ -289,6 +289,42 @@ test("a second press within 500ms of the primary presses none of what came in it
             }
             assert.fail("this machine never pressed twice within 500ms");
           });
+  } finally {
+    await app.close();
+  }
+});
+
+test("Enter in a field begins the sign-in as the primary does: a second press within 500ms leaves the last step open", { skip: why || false, timeout: 300_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  // Contabo: plain fields, where Enter begins it. Its tool is there and its keys pass at once.
+  const k = { id: "contabo", press: /^Test and connect$/, name: "Contabo" };
+  const next = /^Done$/;
+  try {
+    for (const [width, height] of [[390, 844], [1440, 900]])
+      for (const there of [false, true])
+        await t.test(`${there ? "Done itself" : "Enter again"}, ${width}x${height}`, async () => {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+          for (let n = 0; n < 6; n++) {
+            unseed(app.hub, k.id);
+            await openKind(app, k, studio.id);
+            await app.run(`(globalThis.__wbHold = { "integration.install": 0, "integration.profile_secret_set": 0, "integration.profile_test": 0 }, true)`);
+            const { on, made } = await enterThenNext(app, next, there);
+            t.diagnostic(`${width}x${height}: the second press on "${on}", ${made}ms after Enter`);
+            // As over: a busy machine's slower try says nothing, and is made again.
+            if (made >= 500) {
+              await closeSheet(app);
+              continue;
+            }
+            if (there) assert.match(on, next, "pressed itself");
+            await sleep(600);
+            assert.ok(await button(app, next), `still open, the second press on "${on}": ${await words(app)}`);
+            await press(app, next);
+            assert.ok(await until(() => app.run(`!document.querySelector('.u-sheet')`), 5000), `a press of its own closes it: ${await words(app)}`);
+            unseed(app.hub, k.id);
+            return;
+          }
+          assert.fail("this machine never pressed twice within 500ms");
+        });
   } finally {
     await app.close();
   }

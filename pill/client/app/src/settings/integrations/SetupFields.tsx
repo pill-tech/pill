@@ -281,7 +281,7 @@ export interface InputsProps {
   /** Read-only while a sign-in is tested. */
   busy?: boolean;
   /** Enter in a field does what the primary does. */
-  onEnter?: () => void;
+  onEnter?: (e: KeyboardEvent) => void;
   /** The way's steps at the vendor, drawn before what they give. */
   guide?: () => JSX.Element;
   /** The inputs drawn over `guide`, by name: the choices the pages it opens follow. */
@@ -342,7 +342,7 @@ export function Inputs(props: InputsProps): JSX.Element {
       const k = e as KeyboardEvent;
       if (k.key === "Enter" && !k.shiftKey && !isImeComposing(k) && el.tagName === "INPUT") {
         k.preventDefault();
-        props.onEnter?.();
+        props.onEnter?.(k);
       }
     });
 

@@ -24,7 +24,7 @@ export interface LocalAdopt {
   found: () => LocalSignin | null;
   /** A press is on its way: the ways in give way to it. */
   running: () => boolean;
-  press: () => void;
+  press: (e?: MouseEvent) => void;
   Panel: () => JSX.Element;
 }
 
@@ -42,6 +42,8 @@ export function useLocalAdopt(o: {
   /** Nothing waits and nothing is done: the only time a machine is looked on. */
   idle: () => boolean;
   wayOf: (id: string) => RawWay;
+  /** Told of the press that begins it, for when it was made (`Setup.pressed`). */
+  pressed: (e?: Event) => void;
   /** The frame's sign-in with it; `missed`, why it was not used. */
   run: (found: LocalSignin, phase: (p: AdoptPhase) => void, missed: (why: string, details: string) => void) => Promise<void>;
 }): LocalAdopt {
@@ -72,10 +74,11 @@ export function useLocalAdopt(o: {
     return f && f.node === o.host() && (o.idle() || running()) ? f : null;
   };
   let busy = false;
-  const press = () => {
+  const press = (e?: MouseEvent) => {
     const f = found();
     if (!f?.adopts || busy || !o.idle()) return;
     busy = true;
+    o.pressed(e);
     setMiss(null);
     setPhase("import");
     void o.run(f, setPhase, (why, details) => setMiss({ why, details })).finally(() => {

@@ -28,8 +28,11 @@ const PANEL = `(document.querySelector('.um-int-adopt')?.innerText ?? '')`;
 const sheetText = (app) => app.run(`document.querySelector('.u-sheet')?.innerText ?? ''`);
 const sent = async (app, name) => (await app.run("globalThis.__osSent ?? []")).filter((s) => !name || s.name === name);
 const profiles = (app) => rows(app.hub, "integration_profile").filter((p) => p.integration_id === "github");
-const press = (app, scope, words) =>
-  app.run(`(() => { const b = [...document.querySelectorAll(${J(`${scope} button`)})].find((b) => b.getClientRects().length && !b.disabled && b.textContent.trim() === ${J(words)}); if (!b) return false; b.click(); return true; })()`);
+/** The foot does nothing for 500ms after the press that began it, as the other half of a double press: a member's comes later. */
+const press = async (app, scope, words) => {
+  if (scope === ".u-sheet-f") await sleep(600);
+  return app.run(`(() => { const b = [...document.querySelectorAll(${J(`${scope} button`)})].find((b) => b.getClientRects().length && !b.disabled && b.textContent.trim() === ${J(words)}); if (!b) return false; b.click(); return true; })()`);
+};
 /** What the node keeps for GitHub's profiles: every file's path. */
 const kept = (live) => {
   const at = join(live.data, "integrations", "profiles", "github");
@@ -159,7 +162,17 @@ test("canceled while it is verified, a new profile is gone and one signed in aga
     const canceled = async (words) => {
       rmSync(mark("checking"), { force: true });
       writeFileSync(mark("hold"), "");
-      assert.ok(await press(app, ".um-int-adopt", words));
+      // Then the other half of a double press, on Cancel, which does not take it: in one script, so no busy machine parts them.
+      const both = await app.run(`(async () => {
+        const b = (scope, words) => [...document.querySelectorAll(scope + ' button')].find((b) => b.getClientRects().length && !b.disabled && b.textContent.trim() === words);
+        const first = performance.now();
+        b('.um-int-adopt', ${J(words)}).click();
+        await new Promise((r) => setTimeout(r, 50));
+        const cancel = b('.u-sheet-f', 'Cancel'), ms = performance.now() - first;
+        cancel?.click();
+        return { cancel: !!cancel, ms };
+      })()`);
+      assert.ok(both.cancel && both.ms < 500, J(both));
       await app.until(`${PANEL}.includes('Verifying with GitHub')`, 20_000);
       await until("the machine's check runs", () => existsSync(mark("checking")));
       assert.ok(await press(app, ".u-sheet-f", "Cancel"));

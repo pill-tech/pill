@@ -69,7 +69,8 @@ export function PasteHelp(props: {
   onOpen: (e?: MouseEvent) => void;
   /** What the button that opens the page says; left out, "Open the page again". */
   openLabel?: string;
-  onFinish: () => void;
+  /** Handed the press too. */
+  onFinish: (e?: KeyboardEvent) => void;
   field?: (el: HTMLElement) => void;
 }): JSX.Element {
   return (
@@ -95,7 +96,7 @@ export function PasteHelp(props: {
             onKeyDown={(ev: KeyboardEvent) => {
               if (ev.key !== "Enter" || isImeComposing(ev)) return;
               ev.preventDefault();
-              props.onFinish();
+              props.onFinish(ev);
             }}
           >
             <span>{t("settingsInline.captureStatus.pasteHere")}</span>

@@ -322,6 +322,11 @@ export interface Setup {
   after: (ms: number, fn: () => void) => void;
   every: (ms: number, fn: () => void) => void;
   use: (parts: KindParts) => void;
+  /**
+   * A press of the kind's own, not the foot's, begins or moves on a step (Enter in a field, a button in the body). Said
+   * before the step is: the press's other half is then held back from what the step puts in the foot, as the primary's is.
+   */
+  pressed: (e?: Event) => void;
   /** "Can do": the level and what it lets it do. `label` and `lines` for a key's permissions step; `note` under them. */
   Can: (p?: { label?: string; lines?: (l: Level) => string[]; always?: boolean; note?: LevelNote }) => JSX.Element;
   /** Adds the tool to the chosen machine: "" when it is there, else why not. */
@@ -1926,7 +1931,7 @@ function Frame(props: FrameProps): JSX.Element {
   /** The member agrees to the raise: only now is the sheet at the new level, and only now is the kind drawn. */
   const agreeRaise = (e?: MouseEvent) => {
     if (raiseSettled()) return;
-    raisedAt = primaryAt = pressTime(e);
+    raisedAt = pressed(e);
     setLevel(raiseTarget);
     setRaiseConfirmed(true);
     say(t("settingsInline.setupSheet.canDo2", { levelWord: levelWord(raiseTarget) }));
@@ -2028,6 +2033,7 @@ function Frame(props: FrameProps): JSX.Element {
           if (parts === p) parts = {};
         });
       },
+      pressed,
       Can,
       install,
       installing,
@@ -2096,6 +2102,7 @@ function Frame(props: FrameProps): JSX.Element {
     // Nor while a raise is waited on (`raiseSettled`): it signs in at the new level too, so it is offered once that is agreed to.
     idle: () => stage() !== "working" && stage() !== "done" && raiseSettled() && !nowhere() && !gone() && !wayGone(),
     wayOf,
+    pressed,
     run: (f, phase, missed) => {
       // The machine pressed for is the sheet's from here on: one that connects meanwhile never takes its place.
       setPicked(f.node);
@@ -2539,10 +2546,14 @@ function Frame(props: FrameProps): JSX.Element {
   let namedSave: ((access: boolean) => Promise<void>) | null = null;
 
   // ---------------------------------------------------------------- the foot
-  /** When the foot's primary was last pressed (`pressTime`). */
+  /** When what begins or swaps a step was last pressed (`pressTime`): the foot's primary, or what does as it does (`pressed`). */
   let primaryAt = -Infinity;
+  /** Such a press, and when it was made: the foot's own, Enter in a field, or a button in the body (`Setup.pressed`). */
+  function pressed(e?: Event): number {
+    return (primaryAt = pressTime(e));
+  }
   /**
-   * Whether a press now is the second half of a double press on the primary. That goes as a sign-in begins: "Stop waiting"
+   * Whether a press now is the second half of a double press on one of those. That goes as a sign-in begins: "Stop waiting"
    * or Cancel moves to where it stood or, the sheet shorter and still centred, the page outside does. Told by when each
    * press was made, not handled: a page held up between the two hears the second late. With no event, it is made now.
    */
@@ -2567,7 +2578,8 @@ function Frame(props: FrameProps): JSX.Element {
           // The second half of a double press on Raise: what now stands there was not read yet, so it is not pressed.
           if (pressTime(e) - raisedAt < DOUBLE_PRESS_MS) return;
           if (!pri && twice(e)) return;
-          if (pri) primaryAt = pressTime(e);
+          // The other button too: "Keep waiting" gives its place to "Stop waiting", and that to Cancel.
+          pressed(e);
           if (a.busy) return;
           a.on(e);
         }}
@@ -2661,7 +2673,7 @@ function Frame(props: FrameProps): JSX.Element {
           <Btn
             kind="pri"
             onClick={(e?: MouseEvent) => {
-              primaryAt = pressTime(e);
+              pressed(e);
               to("working");
               void finish(retry);
             }}
