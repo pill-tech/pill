@@ -836,33 +836,47 @@ pub(crate) struct Patience {
     most: Duration,
     /// What was last read beside the lock.
     said: Option<String>,
+    looked: Instant,
+    /// How long, since the holder got further, this process did not run.
+    paused: Duration,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Patience {
+    /// The most that one look after another counts for. Who waits looks every
+    /// half second: one that could not for longer did not run, and nor then, as
+    /// a rule, did the holder (a virtual machine whose host stopped it, a laptop
+    /// that slept). It would else be given up on as all go on again, before it
+    /// could get any further.
+    const AWAY: Duration = Duration::from_secs(2);
+
     /// `said`: what is beside the lock already, which may be of long ago.
     pub(crate) fn new(stall: Duration, most: Duration, now: Instant, said: Option<String>) -> Self {
-        Self { began: now, moved: now, stall, most, said }
+        Self { began: now, moved: now, stall, most, said, looked: now, paused: Duration::ZERO }
     }
 
     /// Takes in what is `said` beside the lock `now`: whether who holds it got
     /// further. Nothing there to read says nothing.
     pub(crate) fn heard(&mut self, now: Instant, said: Option<String>) -> bool {
+        self.paused += now.saturating_duration_since(self.looked).saturating_sub(Self::AWAY);
+        self.looked = now;
         let Some(said) = said.filter(|said| !said.is_empty() && self.said.as_ref() != Some(said)) else { return false };
         self.said = Some(said);
         self.moved = now;
+        self.paused = Duration::ZERO;
         true
     }
 
-    /// How much longer it waits.
+    /// How much longer it waits. `most` is by the clock, paused or not: so is
+    /// pill-node's.
     pub(crate) fn left(&self, now: Instant) -> Duration {
-        (self.moved + self.stall).min(self.began + self.most).saturating_duration_since(now)
+        (self.moved + self.stall + self.paused).min(self.began + self.most).saturating_duration_since(now)
     }
 
     /// Why it waits no longer: `what` holds the lock. The time is all it
     /// waited, whichever lock that was spent on.
     pub(crate) fn why(&self, now: Instant, what: &str) -> String {
-        let (waited, still) = (now.saturating_duration_since(self.began).as_secs(), now.saturating_duration_since(self.moved));
+        let (waited, still) = (now.saturating_duration_since(self.began).as_secs(), now.saturating_duration_since(self.moved).saturating_sub(self.paused));
         if waited == 0 {
             return format!("another {what} holds its lock");
         }
@@ -871,7 +885,8 @@ impl Patience {
         if still < self.stall {
             return format!("another {what}{who} held its lock for over {waited} s and still goes on: a very large folder is being given to a VM, or taken back");
         }
-        format!("another {what}{who} held its lock for over {waited} s, the last {} s without getting any further", still.as_secs())
+        let paused = if self.paused.as_secs() > 0 { format!(", not counting {} s in which this process did not run", self.paused.as_secs()) } else { String::new() };
+        format!("another {what}{who} held its lock for over {waited} s, the last {} s without getting any further{paused}", still.as_secs())
     }
 }
 
@@ -3312,7 +3327,9 @@ mod tests {
         let said = |said: &str| Some(said.to_owned());
         let mut waits = Patience::new(s(30), s(480), at, said("7 41"));
         // What was there before says nothing, nor does nothing there.
-        assert!(!waits.heard(at + s(10), said("7 41")) && !waits.heard(at + s(10), None) && !waits.heard(at + s(10), said("")));
+        for n in 1..=19 {
+            assert!(!waits.heard(at + s(n), [said("7 41"), None, said("")][n as usize % 3].clone()));
+        }
         assert_eq!((waits.left(at + s(10)), waits.left(at + s(30))), (s(20), s(0)));
         assert_eq!(waits.why(at + s(30), "DACL change"), "another DACL change held its lock for over 30 s, the last 30 s without getting any further");
         // It gets further, then hangs.
@@ -3320,7 +3337,7 @@ mod tests {
         assert_eq!((waits.left(at + s(20)), waits.left(at + s(51))), (s(30), s(0)));
         assert_eq!(waits.why(at + s(50), "DACL change"), "another DACL change (last process 7's) held its lock for over 50 s, the last 30 s without getting any further");
         // It gets further for ever.
-        for n in 21..=480 {
+        for n in 22..=480 {
             assert!(waits.heard(at + s(n), said(&format!("7 {}", 22 + n))));
         }
         assert_eq!((waits.left(at + s(470)), waits.left(at + s(480))), (s(10), s(0)));
@@ -3328,6 +3345,31 @@ mod tests {
         // One that does not wait at all.
         let once = Patience::new(s(0), s(0), at, None);
         assert_eq!((once.left(at), once.why(at, "sweep").as_str()), (s(0), "another sweep holds its lock"));
+    }
+
+    /// A machine that stands still for longer than one waits for a holder that
+    /// hangs: the holder had no chance to get further.
+    #[test]
+    fn a_pause_of_all_that_runs_is_not_held_against_who_holds_the_lock() {
+        let (at, s) = (Instant::now(), Duration::from_secs);
+        let said = |said: &str| Some(said.to_owned());
+        let mut waits = Patience::new(s(30), s(480), at, None);
+        assert!(waits.heard(at + s(1), said("7 1")));
+        // Nothing ran for 42 s: two of them count.
+        assert!(!waits.heard(at + s(43), said("7 1")));
+        assert_eq!(waits.left(at + s(43)), s(28));
+        // It hangs all the same: given up on once that long was looked at.
+        for n in 44..=71 {
+            assert!(!waits.left(at + s(n - 1)).is_zero() && !waits.heard(at + s(n), said("7 1")));
+        }
+        assert!(waits.left(at + s(71)).is_zero());
+        assert_eq!(waits.why(at + s(71), "DACL change"), "another DACL change (last process 7's) held its lock for over 71 s, the last 30 s without getting any further, not counting 40 s in which this process did not run");
+        // It gets further: what was before counts no more.
+        assert!(waits.heard(at + s(72), said("7 2")));
+        assert_eq!((waits.left(at + s(72)), waits.left(at + s(102))), (s(30), s(0)));
+        // Nor does it wait past the most there is, however long that was.
+        assert!(!waits.heard(at + s(479), said("7 2")));
+        assert_eq!((waits.left(at + s(479)), waits.left(at + s(480))), (s(1), s(0)));
     }
 
     #[test]
