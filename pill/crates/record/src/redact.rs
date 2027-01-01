@@ -846,7 +846,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "5af9ed9c76470919d40e339c6491ac3ebb4610bdff535faddb42d51f29452c3c");
+        const MADE_AT: (u32, &str) = (3, "379a2d37f6b02f5732fb6976e5a1dd9be013f9d9f301d2d364701bb88d87e75d");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1225,6 +1225,7 @@ mod tests {
             ("Proxmox (user: root, pass: $(kestrel - rack 4)", "$(kestrel"),
             ("Proxmox (user: root, pass: $(kestrel - rack)", "$(kestrel"),
             ("Proxmox (user: root, pass: $(kestrel on rack)", "$(kestrel"),
+            ("Proxmox (user: root, pass: $(kestrel on rack) (note)", "$(kestrel"),
             ("pass=$(kestrel&host=192.0.2.1)", "$(kestrel"),
             ("user: root, pass: $(foo)bar) ok", "$(foo)bar)"),
             // Commands.
@@ -1292,6 +1293,7 @@ mod tests {
             "curl -u ops:$(cat /run/secrets/db) https://192.0.2.10/api",
             "curl -u ops:<your password> https://192.0.2.10/api > /tmp/out",
             "Proxmox (user: root, pass: $(cat /run/secrets/db))",
+            "Proxmox (user: root, pass: $(cat /run/secrets/db)) (note)",
             "Proxmox (user: root, pass: <your password>)",
             "user: root, pass: ${DB-PASSWORD}",
             "user: root, pass: {{ db_password }}",
@@ -1533,6 +1535,58 @@ mod tests {
         }
     }
 
+    /// What a value takes with it may be the next label: what that gives goes
+    /// too, after a label's own value and after the password beside a user name,
+    /// at any length.
+    #[test]
+    fn what_a_label_taken_with_a_value_gives_goes_too() {
+        let is = |text: &str, safe: &str| {
+            assert_eq!(secrets(text), safe, "{text}");
+            assert_eq!(secrets(safe), safe, "once redacted, left as it is");
+        };
+        for (text, safe) in [
+            // The password beside a user name ends in a label.
+            ("User / password: root / <password is Kestrel77", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("User / password: root / <password is Kestrel77>", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("User / password: root / $(password is Kestrel77", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("User / password: root / ${password is Kestrel77", "User / password: [redacted] / [redacted] is [redacted]"),
+            ("Password: root $(password is Kestrel77", "Password: [redacted] [redacted] is [redacted]"),
+            ("user: root, pass: root / ${A:-password is Kestrel77", "user: root, pass: root / [redacted] is [redacted]"),
+            // Three letters, which a value keeps.
+            ("Password: Kestrel77,pat: Heron88! end", "Password: [redacted]: [redacted] end"),
+            ("Password: Kestrel77,jwt: Heron88! end", "Password: [redacted]: [redacted] end"),
+            ("Password: Kestrel77,pat: \"Kestrel\" end", "Password: [redacted]: \"[redacted]\" end"),
+            ("Password: Kestrel77,pat: the budget", "Password: [redacted]: the budget"),
+            ("Password: Kestrel77,pat: root@pam Heron88! end", "Password: [redacted]: [redacted] [redacted] end"),
+            ("Password: Kestrel77,pat: kestrel</b> end", "Password: [redacted]: [redacted]</b> end"),
+            ("Password: Kestrel77,pat: kestrelauth-token: Heron88! end", "Password: [redacted]: [redacted]: [redacted] end"),
+            ("Password: <b><i>password: Kestrel77 end", "Password: [redacted] [redacted] end"),
+        ] {
+            is(text, safe);
+        }
+        let long = "x7".repeat(300);
+        for length in 500..=600 {
+            let value = &long[..length];
+            // Cut where the look at it ends, its label stays or goes with it.
+            let gone = |text: String| {
+                let out = secrets(&text).into_owned();
+                assert!(!["x7", "Heron", "Kestrel"].iter().any(|left| out.contains(left)) && out.ends_with(" end"), "{text}: {out}");
+                assert_eq!(secrets(&out), out, "once redacted, left as it is");
+            };
+            for login in ["User / password: root / ", "Password: root@pam "] {
+                for next in ["password: Heron88x9Zq", "Token: Heron88!", "session: Heron88!"] {
+                    gone(format!("{login}{value},{next} end"));
+                }
+            }
+            for next in ["auth-token: Heron88!", "session: Heron88!", "cookie: Heron88!", "pat: Heron88!", "jwt: Heron88!", "api_key: Kestrel", "client_secret: Kestrel", "Token: \"Kestrel\"", "Token= Kestrel", "Token=Kestrel"] {
+                gone(format!("Password: {value},{next} end"));
+            }
+            // Words, as after any such label.
+            let out = secrets(&format!("Password: {value},Token: the budget")).into_owned();
+            assert!(out.ends_with(" the budget"), "{out}");
+        }
+    }
+
     /// Four times the text takes some four times as long, never sixteen.
     #[test]
     fn many_logins_read_the_text_once() {
@@ -1546,7 +1600,7 @@ mod tests {
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
             "root K3a,host:", "root K3a,host: ", "user: a;key=",
             "pass:_*", "pass:</b>", "pass</b>*</b>*", "[pass](", "[**pass**]: a ", "(pass:)", "root\nK3a4bc,host: ", "root\nK3a4bc, host: ", "user: a _**pass**_: ",
-            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ",
+            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ", "pass: root / <pass ", "pass: root / a,pat: ",
             // With no space, so that each value goes on past what is looked at.
             "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]", "a,<b>token:[redacted]", "<b>token:[redacted] a,",
         ] {

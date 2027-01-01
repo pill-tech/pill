@@ -339,9 +339,6 @@ impl<'a> Scan<'a> {
         // Where the last user name given ends: a password's label right
         // after it is part of the same login, whatever its value reads as.
         let mut user_end: Option<usize> = None;
-        // The label the last value took with it: `assignments`, after, finds
-        // it no more, so what it gives is read here.
-        let mut taken: Option<usize> = None;
         while at < bytes.len() {
             if !super::name_char(bytes[at] as char) || (at > 0 && super::name_char(bytes[at - 1] as char)) {
                 at += 1;
@@ -365,7 +362,7 @@ impl<'a> Scan<'a> {
                 // does it take a label left after it, as in `password`.
                 let given = self.given(at, end).filter(|(by, _)| *by != By::Space);
                 let given = given.map(|(by, value)| (by, self.left_after(value).unwrap_or(value)));
-                given.filter(|(by, value)| self.random(value) || (taken == Some(at) && matches!(by, By::Mark { .. }) && self.assigned(value))).map(|(_, value)| value)
+                given.map(|(_, value)| value).filter(|value| self.random(value))
             } else if raw == "-u" || raw == "--user" {
                 self.curl_user(at, end)
             } else {
@@ -381,6 +378,14 @@ impl<'a> Scan<'a> {
                 (ACCOUNTS.contains(&name) && self.starts_clean(at)).then(|| self.account(at, end)).flatten()
             });
             let Some(value) = value else {
+                // A label the last value took with it: `assignments`, after,
+                // finds it no more, so what it gives is hidden here, and read
+                // on from as there (`session: root@pam …`).
+                let taken = self.spans.last().map(|&(_, to)| to).filter(|&to| at < to);
+                if let Some(value) = taken.and_then(|to| self.assigned(name, at, end).filter(|value| value.from >= to)) {
+                    let value = self.whole(value, self.tight(&value));
+                    self.spans.push((value.from, value.to));
+                }
                 at = end;
                 continue;
             };
@@ -391,11 +396,11 @@ impl<'a> Scan<'a> {
             // One that ends in the next label (`<b>password …`) hides what that
             // label gives: it is read as well. One that goes on past what was
             // looked at is told by its own end, where the text is read on from.
-            let value = if user { value } else { self.whole(value, self.tight(&value)) };
-            let next = self.last_word(&value).filter(|&(from, _)| self.label(from).is_some());
+            let mut next = None;
             at = end;
             for value in (!user).then_some(value).into_iter().chain(login.map(|(password, _)| password)) {
                 let value = self.whole(value, self.tight(&value));
+                next = self.last_word(&value).filter(|&(from, _)| self.label(from).is_some());
                 match self.spans.last_mut() {
                     Some((_, to)) if *to > value.from => *to = value.to.max(*to),
                     _ => self.spans.push((value.from, value.to)),
@@ -403,15 +408,24 @@ impl<'a> Scan<'a> {
                 at = at.max(value.to);
             }
             at = next.map_or(at, |(from, _)| from.max(end));
-            taken = next.map(|_| at);
         }
         self.spans
     }
 
-    /// Whether `assignments` would take a value of a token's label.
-    fn assigned(&self, value: &Value) -> bool {
-        let said = self.of(value);
-        said.chars().count() >= 3 && !said.trim_start_matches(['"', '\'', '`']).starts_with("[redacted") && !super::prose(said) && !self.stands_in(value)
+    /// The value `assignments` would take of the label `name` from `at` to
+    /// `end`, as it tells one.
+    fn assigned(&self, name: &str, at: usize, end: usize) -> Option<Value> {
+        let long = super::names_secret(name)?;
+        let (By::Mark { spaced }, value) = self.given(at, end)? else { return None };
+        let value = self.left_after(value).unwrap_or(value);
+        let said = self.of(&value);
+        if said.trim_start_matches(['"', '\'', '`']).starts_with("[redacted") {
+            return None;
+        }
+        // A word with a tag on it is none, as there.
+        let run = &self.text[value.from..self.token(value.from, &['"', '\'', ',', ';', '`', '&'])];
+        let words = !long && spaced && self.byte(self.mark(end)) == Some(b':') && super::prose(run.trim_end_matches('.'));
+        (value.quoted || (said.chars().count() >= 3 && !words && !super::variable(said))).then_some(value)
     }
 
     /// Whether a value is one random word, no id and no code.
@@ -807,7 +821,8 @@ impl<'a> Scan<'a> {
         // `(pass: $(kestrel ok)`: it closes the bracket around them.
         let around = || {
             let before = self.text[self.back(value.from, HOST_WITHIN)..value.from].rsplit('\n').next().unwrap_or_default();
-            before.matches('(').count() > before.matches(')').count() && !line[end + 1..].contains(')')
+            let after = &line[end + 1..];
+            before.matches('(').count() > before.matches(')').count() && after.matches(')').count() <= after.matches('(').count()
         };
         // Each word by itself: `<64 hex>`.
         inside.split(' ').all(|word| reads(word) && word.contains(|c: char| c.is_ascii_alphanumeric())) && (close == '>' || !around())
@@ -1076,8 +1091,8 @@ impl<'a> Scan<'a> {
         let said = if self.last_word(&value).is_some_and(|(from, to)| to - from > 3) { said.trim_end_matches('=') } else { said };
         let Some((cut, mark)) = said.char_indices().rev().find(|&(_, c)| !super::name_char(c)) else { return value };
         let next = value.from + cut + mark.len_utf8();
-        // An opening tag alone is before it (`<strong>password`): no value.
-        let opens = open_tag(said) == Some(cut + mark.len_utf8());
+        // Opening tags alone are before it (`<b><i>password`): no value.
+        let opens = self.past_tags(&value) == next;
         if cut == 0 || opens || value.quoted || !self.label(next).is_some_and(|end| self.marked(end) && (!value.cut || self.ends_run(end))) {
             return value;
         }
