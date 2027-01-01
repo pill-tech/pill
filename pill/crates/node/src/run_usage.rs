@@ -53,6 +53,7 @@ use serde_json::Value;
 use crate::harness_tools::Paths;
 use crate::node::{Node, now_ms};
 use crate::store::{RunMode, Store, ThreadRow};
+use crate::vm::driver::aside;
 
 /// How often the harnesses' folders inside the node's are read.
 pub const EVERY: Duration = Duration::from_secs(30);
@@ -433,7 +434,7 @@ pub fn journal_event(node: &Node, row: &ThreadRow, seen: &mut Seen, seq: u64, ev
     let harness = pill_proto::api::harness_id(&row.harness);
     let thread = row.thread.to_string();
     if let Some(session) = take_session(seen, event)
-        && let Err(err) = node.store().note_run_session(&harness, &session, &thread, now_ms())
+        && let Err(err) = aside(|| node.store().note_run_session(&harness, &session, &thread, now_ms()))
     {
         tracing::warn!(%thread, error = %err, "a thread's session could not be noted: what it used may not be put under it");
     }
@@ -445,7 +446,7 @@ pub fn journal_event(node: &Node, row: &ThreadRow, seen: &mut Seen, seq: u64, ev
     if read_from_home {
         return;
     }
-    let runs = match Runs::read(node.store(), &harness) {
+    let runs = match aside(|| Runs::read(node.store(), &harness)) {
         Ok(runs) => runs,
         Err(err) => {
             tracing::warn!(%thread, error = %err, "how a run was signed in could not be read: what it used is not counted");
@@ -454,7 +455,7 @@ pub fn journal_event(node: &Node, row: &ThreadRow, seen: &mut Seen, seq: u64, ev
     };
     let at = now_ms();
     let Some(used) = run_usage(&harness, &thread, seen, row.model.as_deref(), seq, event, runs.mode_at(Some(&thread), at), at) else { return };
-    if let Err(err) = crate::usage::queue_events(node.sessions.db_mutex(), &node.sessions.usage_progress, &[used]) {
+    if let Err(err) = aside(|| crate::usage::queue_events(node.sessions.db_mutex(), &node.sessions.usage_progress, &[used])) {
         tracing::warn!(%thread, error = %err, "what a run used could not be queued for the hub");
     }
 }

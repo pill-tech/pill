@@ -60,6 +60,7 @@ use crate::engine;
 use crate::entries::{HubMessage, Merge, MergeState, Senders, StartOf};
 use crate::node::{Node, now_ms};
 use crate::store::{MessageRow, ThreadRow};
+use crate::vm::driver::aside;
 
 /// Streamed text is cut into a piece this long after its first word arrives.
 const TEXT_PIECE: Duration = Duration::from_millis(50);
@@ -1046,7 +1047,10 @@ fn start_follower(node: &Arc<Node>, thread: &ThreadId, rx: mpsc::UnboundedReceiv
         // Before `rx` goes, so no follower started for it meanwhile can be
         // marked followed and then have the mark taken here.
         if release {
-            release_live_on_exit(&node, &thread, &chat);
+            let (of, thread, chat) = (node.clone(), thread.clone(), chat.clone());
+            if let Err(err) = tokio::task::spawn_blocking(move || release_live_on_exit(&of, &thread, &chat)).await {
+                tracing::warn!(error = %err, "the task letting a thread's followed mark go stopped");
+            }
         }
         stranded |= held.left_unread(rx);
         // Nothing watches the thread now: a turn or work it last said it
@@ -1086,7 +1090,7 @@ async fn start_again(node: &Arc<Node>, thread: &ThreadId, held: HeldOver, ran: D
         if !closing && noted(node, thread, held_note(held.channel_bypass, false)) {
             return;
         }
-        if closing || matches!(node.store().thread_exists(thread), Ok(false)) {
+        if closing || matches!(aside(|| node.store().thread_exists(thread)), Ok(false)) {
             // None is started: nothing else would take its count out.
             node.threads.not_stranded_since(thread, failed);
             return;
@@ -1232,7 +1236,7 @@ fn tell(threads: &Threads, thread: &ThreadId, note: Note, claim: impl Fn() -> Op
 /// has it (a row read earlier may say otherwise). One the store cannot say
 /// is taken to be there: the message is then given as before.
 fn has_token(node: &Node, thread: &ThreadId) -> bool {
-    match node.store().thread(thread) {
+    match aside(|| node.store().thread(thread)) {
         Ok(row) => row.is_some_and(|row| row.token.is_some()),
         Err(err) => {
             tracing::warn!(%thread, error = %format!("{err:#}"), "the thread's token could not be read");
@@ -1264,7 +1268,7 @@ fn goes_into_its_chat(node: &Node, row: &ThreadRow) -> anyhow::Result<bool> {
         tracing::debug!(thread = %row.thread, chat = %row.chat, "the thread's foreground is about to leave this chat: what is held waits for the one it moves to");
         return Ok(false);
     }
-    let runs_here = node.store().thread_id_of_chat(&row.chat)?.is_some_and(|thread| thread == row.thread);
+    let runs_here = aside(|| node.store().thread_id_of_chat(&row.chat))?.is_some_and(|thread| thread == row.thread);
     if !runs_here {
         tracing::debug!(thread = %row.thread, chat = %row.chat, "the thread's foreground left this chat: what is held waits for the one it runs in");
         return Ok(false);
@@ -1536,7 +1540,7 @@ async fn give_steer_until(node: &Arc<Node>, row: &ThreadRow, message: &MessageRo
     }
     let noted = message.steer && node.engine.turn_running(&row.chat);
     let untaken = noted && how == SteerGive::PastAction;
-    if untaken && let Err(err) = node.store().note_untaken(&row.thread, &message.id, &message.prompt) {
+    if untaken && let Err(err) = aside(|| node.store().note_untaken(&row.thread, &message.id, &message.prompt)) {
         tracing::warn!(thread = %row.thread, message = %message.id, error = %err, "a message given past an action could not be kept as untaken: a restart before the agent takes it loses it");
     }
     if noted {
@@ -1853,7 +1857,7 @@ fn forget_untaken(node: &Node, thread: &ThreadId, id: &str) {
 
 /// [`forget_untaken`], in `store`.
 fn forget_untaken_in(store: &crate::store::Store, thread: &ThreadId, id: &str) {
-    if let Err(err) = store.forget_untaken(thread, id) {
+    if let Err(err) = aside(|| store.forget_untaken(thread, id)) {
         tracing::warn!(thread = %thread, message = %id, error = %err, "a message given past an action could not be noted taken: a restart holds it again");
     }
 }
@@ -1878,7 +1882,7 @@ fn untaken_confirmed_in(threads: &Threads, shared: &crate::node::Shared, thread:
         forget_untaken_in(&shared.store, thread, id);
     }
     let Some(id) = message_id.or(confirmed.as_ref().map(|(id, _)| id.as_str())) else { return };
-    crate::drive::steer_confirmed_lazy_note(shared, thread, id);
+    aside(|| crate::drive::steer_confirmed_lazy_note(shared, thread, id));
 }
 
 /// The steers given the thread's turn that the agent never said it took
@@ -1973,7 +1977,7 @@ async fn hold_untaken(node: &Arc<Node>, row: &ThreadRow) -> bool {
 /// gave it ([`steer_only_frame`]): nothing the agent did, so no progress of
 /// its turn's. The message rows are the node's own notes.
 fn is_steer_only_transcript(node: &Node, thread: &ThreadId, frame: &Value, usage_before: Option<&Value>) -> bool {
-    steer_only_frame(frame, usage_before, |id| node.store().message(thread, id).is_ok_and(|message| message.is_some_and(|message| message.steer)))
+    steer_only_frame(frame, usage_before, |id| aside(|| node.store().message(thread, id)).is_ok_and(|message| message.is_some_and(|message| message.steer)))
 }
 
 /// Whether a transcript frame (`WATCH_TRANSCRIPT`'s delta) only adds steers
@@ -2283,10 +2287,10 @@ fn missed_in(node: &Node, thread: &ThreadId, message: &MessageRow, why: &str) ->
     // the rest, or a node that stops between the two would answer it done
     // at its next start ([`crate::drive::put_back`]).
     let frame = node.threads.deferred_of(thread, &message.id).filter(|_| !is_ephemeral(thread, message));
-    let noted = match frame {
+    let noted = aside(|| match frame {
         Some(frame) => node.store().hand_back_steer(thread, &message.id, &frame, why),
         None => node.store().message_arrived(thread, &message.id),
-    };
+    });
     if let Err(err) = noted {
         tracing::warn!(thread = %thread, message = %message.id, error = %err, "a message that missed its turn could not be noted");
     }
@@ -2752,7 +2756,7 @@ async fn drop_from_engine_queue_for(
     if !node.threads.engine_has(chat) {
         return Vec::new();
     }
-    let take = |id: &str| match node.store().message(thread, id) {
+    let take = |id: &str| match aside(|| node.store().message(thread, id)) {
         Ok(message) => pick(message.as_ref()),
         Err(err) => {
             tracing::warn!(thread = %thread, message = %id, error = %err, "a queued row's message could not be read: left queued");
@@ -2762,7 +2766,7 @@ async fn drop_from_engine_queue_for(
     match node.engine.drop_queued(chat, take).await {
         Ok(taken) => {
             for id in &taken {
-                if let Err(err) = node.store().message_arrived(thread, id) {
+                if let Err(err) = aside(|| node.store().message_arrived(thread, id)) {
                     tracing::warn!(thread = %thread, message = %id, error = %err, "a dropped message could not be noted");
                 }
             }
@@ -3565,17 +3569,22 @@ pub fn watch_engine(node: &Arc<Node>) {
                             Value::Array(rows) => rows.clone(),
                             other => other.get("changed").and_then(Value::as_array).cloned().unwrap_or_default(),
                         };
-                        for row in rows {
-                            let working = row.get("status").and_then(Value::as_str) == Some("working");
-                            let Some(chat) = row.get("chatId").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            if !working {
-                                continue;
+                        let working = |row: &Value| row.get("status").and_then(Value::as_str) == Some("working");
+                        let chats: Vec<String> = rows.iter().filter(|row| working(row)).filter_map(|row| row.get("chatId").and_then(Value::as_str)).map(str::to_owned).collect();
+                        if chats.is_empty() {
+                            continue;
+                        }
+                        // Waited for, so the next frame is read after it.
+                        let of = sessions.clone();
+                        let looked = tokio::task::spawn_blocking(move || {
+                            for chat in &chats {
+                                if let Ok(Some(thread)) = of.store().thread_id_of_chat(chat) {
+                                    ensure(&of, &thread);
+                                }
                             }
-                            if let Ok(Some(thread)) = sessions.store().thread_id_of_chat(chat) {
-                                ensure(&sessions, &thread);
-                            }
+                        });
+                        if let Err(err) = looked.await {
+                            tracing::warn!(error = %err, "the task following the engine's working sessions stopped");
                         }
                     }
                 }
@@ -3597,6 +3606,11 @@ fn hub_message_of(row: MessageRow) -> Option<HubMessage> {
     Some(HubMessage { from, text: row.text, steer: row.steer, mentions, files, via: row.via, in_app: row.in_app, via_from, sender_name: row.sender_name, silent: row.silent, attached: row.attached, turn_id: row.turn_id })
 }
 
+/// What the merge asks as it goes. It asks in the middle of a step, where
+/// nothing can be awaited, so each look at the store is taken there and then
+/// with the worker's other tasks moved off it first ([`aside`]): the wait for
+/// the store holds up this thread's list alone, and nothing is read or
+/// merged in another order for it.
 struct Who<'a> {
     node: &'a Node,
     thread: &'a ThreadId,
@@ -3606,7 +3620,7 @@ struct Who<'a> {
 
 impl Senders for Who<'_> {
     fn hub_message(&self, id: &str) -> Option<HubMessage> {
-        hub_message_of(self.node.store().message(self.thread, id).ok()??)
+        hub_message_of(aside(|| self.node.store().message(self.thread, id)).ok()??)
     }
 
     fn between_threads(&self, text: &str) -> Option<(String, String)> {
@@ -3621,7 +3635,7 @@ impl Senders for Who<'_> {
         if engine_id.is_empty() {
             return None;
         }
-        self.node.store().thread_id_of_chat(engine_id).ok().flatten()
+        aside(|| self.node.store().thread_id_of_chat(engine_id)).ok().flatten()
     }
 
     fn starts_a_thread(&self, call: &Value) -> bool {
@@ -3639,7 +3653,7 @@ impl Senders for Who<'_> {
     fn tool_label(&self, call: &Value) -> Option<String> {
         engine::own_tool_label(call).map(str::to_owned).or_else(|| {
             let tool = crate::tools::tool_of(call)?;
-            Some(crate::tools::label_for(&self.node.store().tools(self.thread).unwrap_or_default(), &tool))
+            Some(crate::tools::label_for(&aside(|| self.node.store().tools(self.thread)).unwrap_or_default(), &tool))
         })
     }
 
@@ -3669,7 +3683,7 @@ impl Senders for Who<'_> {
     /// the thread's foreground is another chat by now (NH-3): a turn of the
     /// one it left is that harness's own.
     fn runs_on(&self) -> Option<crate::entries::RunsOn> {
-        let row = self.node.store().thread(self.thread).ok().flatten().filter(|row| row.chat == self.chat)?;
+        let row = aside(|| self.node.store().thread(self.thread)).ok().flatten().filter(|row| row.chat == self.chat)?;
         Some(crate::entries::RunsOn { harness: row.harness, model: row.model })
     }
 
@@ -3984,24 +3998,37 @@ async fn keep_pass(node: &Arc<Node>, thread: &ThreadId, chat: &str, pass: Pass) 
     .await?
 }
 
-/// One thread, for as long as it is live.
-/// Follows `row`'s chat until its thread settles, or its foreground moves to
-/// another chat ([`Note::Rechat`]): true then, for the caller to follow it
-/// there. `held`: what is held for the thread, as the follower of the chat
-/// before left it, and as this one does, failing included.
-async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedReceiver<Note>, held: &mut HeldOver) -> anyhow::Result<bool> {
-    let HeldOver { holding, channel_bypass } = held;
-    let thread = row.thread.clone();
-    let chat = row.chat.clone();
-    let who = Who { node, thread: &thread, chat: &chat };
-    let mut state: MergeState = serde_json::from_str(&row.merge).unwrap_or_default();
+/// Asks `ask` of the node's store on the runtime's blocking threads, the wait
+/// for the store included ([`keep_pass`] says why), and returns once it is
+/// answered. `Err` only where `ask` panicked: it ends the follower, as it
+/// would have on a worker.
+async fn on_store<T: Send + 'static>(node: &Arc<Node>, ask: impl FnOnce(&Node) -> T + Send + 'static) -> anyhow::Result<T> {
+    let node = node.clone();
+    Ok(tokio::task::spawn_blocking(move || ask(&node)).await?)
+}
+
+/// Takes out the token of a thread whose turn is over, unless a message of it
+/// is still to start a turn, the engine runs one (looked at again after the
+/// wait for the store), or a message is being given, or was a moment ago: it
+/// may begin a turn the engine does not show yet. Whether it was taken out.
+fn clear_token_at_rest(node: &Node, thread: &ThreadId, chat: &str) -> anyhow::Result<bool> {
+    if node.store().has_turn_to_run(thread)? || node.engine.turn_running(chat) {
+        return Ok(false);
+    }
+    node.threads.clear_token_unless_giving(thread, || node.store().clear_token(thread))
+}
+
+/// Where a thread's list stands as its follower starts, from its row's
+/// `merge`, told first of a journal removed since; and the messages in it.
+fn list_as_kept(node: &Node, thread: &ThreadId, chat: &str, merge: &str) -> anyhow::Result<(MergeState, HashSet<String>)> {
+    let mut state: MergeState = serde_json::from_str(merge).unwrap_or_default();
     // The retention sweep removed the journal and stopped before telling
     // the list (or the journal is gone altogether): its next events are
     // numbered from one again, and would be passed over as read. The list
     // reads it from its start, in a new era.
-    match journal_restart(state.journal, state.journal_restarting, node.engine.journal_tail(&chat)) {
+    match journal_restart(state.journal, state.journal_restarting, node.engine.journal_tail(chat)) {
         JournalStart::Read => {}
-        JournalStart::Restart => match node.store().restart_journal(&thread) {
+        JournalStart::Restart => match node.store().restart_journal(thread) {
             Ok(true) => {
                 tracing::warn!(%thread, read = state.journal, "the thread's journal was removed: it is read again from its start");
                 state.journal = 0;
@@ -4014,12 +4041,30 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         JournalStart::CutShort(last) => {
             tracing::warn!(%thread, read = state.journal, last, "the thread's journal ends before what its list read (a crash cut it): read on from where the list was");
         }
-        JournalStart::Unmark => match node.store().cancel_journal_restart(&thread) {
+        JournalStart::Unmark => match node.store().cancel_journal_restart(thread) {
             Ok(()) => state.journal_restarting = false,
             Err(err) => tracing::warn!(%thread, error = %err, "a journal removal that never happened could not be unmarked"),
         },
     }
-    let mut merge = Merge::new(thread.clone(), row.parent.clone(), state, node.store().seen(&thread)?);
+    Ok((state, node.store().seen(thread)?))
+}
+
+/// One thread, for as long as it is live.
+/// Follows `row`'s chat until its thread settles, or its foreground moves to
+/// another chat ([`Note::Rechat`]): true then, for the caller to follow it
+/// there. `held`: what is held for the thread, as the follower of the chat
+/// before left it, and as this one does, failing included.
+async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedReceiver<Note>, held: &mut HeldOver) -> anyhow::Result<bool> {
+    let HeldOver { holding, channel_bypass } = held;
+    let thread = row.thread.clone();
+    let chat = row.chat.clone();
+    let who = Who { node, thread: &thread, chat: &chat };
+    let (state, seen) = on_store(node, {
+        let (thread, chat, merge) = (thread.clone(), chat.clone(), row.merge.clone());
+        move |node| list_as_kept(node, &thread, &chat, &merge)
+    })
+    .await??;
+    let mut merge = Merge::new(thread.clone(), row.parent.clone(), state, seen);
 
     let mut transcript = node.engine.watch(engine::WATCH_TRANSCRIPT, json!({ "chatId": chat })).await?;
     // The transcript is read first, so a message that started a turn is in
@@ -4054,7 +4099,11 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         unmerged.frame(&mut frame, journal.fresh_at());
         merge.transcript(&frame, now_ms(), &who);
     }
-    node.store().set_live(&thread, true)?;
+    on_store(node, {
+        let thread = thread.clone();
+        move |node| node.store().set_live(&thread, true)
+    })
+    .await??;
     // What the thread's runs used outside the gateway, and its sessions.
     let mut run_seen = crate::run_usage::Seen::in_era(merge.state().journal_era);
 
@@ -4201,7 +4250,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                                 // so yet; or it is cut by itself still
                                 // ([`crate::drive::StartsUnderway`]).
                                 None => {
-                                    let to_end = |asked: &str| node.store().turn_to_end(&thread, asked).unwrap_or(false);
+                                    let to_end = |asked: &str| aside(|| node.store().turn_to_end(&thread, asked)).unwrap_or(false);
                                     let starts = &node.shared.starts_underway;
                                     let coming = starts.comes_after(&thread, &message, turn_id.as_ref(), || to_end(&message));
                                     merge.cut_unbegun(&message, NEVER_BEGAN, now_ms(), &who, turn_id, |asked| if asked == message { coming } else { starts.on_its_way(&thread, asked, || to_end(asked)) })
@@ -4237,7 +4286,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             // after its end is: every end read so far is kept.
                             if hold_until.is_some() || !unmerged.events.is_empty() || node.engine.turn_running(&chat) {
                                 merge.ends_for(&message, Some(now));
-                            } else if node.store().may_run_again(&thread, &message).unwrap_or(false) {
+                            } else if aside(|| node.store().may_run_again(&thread, &message)).unwrap_or(false) {
                                 merge.cut_already(&message, NEVER_BEGAN, now_ms(), Some(now));
                             } else {
                                 merge.answered_already(&message, now_ms(), Some(now));
@@ -4289,7 +4338,11 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         // the thread's: a note left from before is passed
                         // over. What it holds is flushed and committed below
                         // with this pass, before it lets go (Review 1 M5).
-                        if node.store().thread(&thread).ok().flatten().is_some_and(|now| now.chat != chat) {
+                        let moved = on_store(node, {
+                            let (thread, chat) = (thread.clone(), chat.clone());
+                            move |node| node.store().thread(&thread).ok().flatten().is_some_and(|now| now.chat != chat)
+                        });
+                        if moved.await? {
                             merge.flush_due_traces(now_ms());
                             merge.flush_text();
                             rechat = true;
@@ -4361,15 +4414,14 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 // The turn is done and nothing is bringing it back: the
                 // token is kept no longer.
                 if token_check.is_some_and(|at| Instant::now() >= at) {
-                    if *holding || merge.turn_open() || node.engine.turn_running(&chat) || node.store().has_turn_to_run(&thread)? {
-                        token_check = Some(Instant::now() + TOKEN_KEPT);
-                    } else if node.threads.clear_token_unless_giving(&thread, || node.store().clear_token(&thread))? {
-                        token_check = None;
-                    } else {
-                        // A message is being given, or was a moment ago: it
-                        // may begin a turn the engine does not show yet.
-                        token_check = Some(Instant::now() + TOKEN_KEPT);
-                    }
+                    let at_rest = !*holding && !merge.turn_open() && !node.engine.turn_running(&chat);
+                    let cleared = at_rest
+                        && on_store(node, {
+                            let (thread, chat) = (thread.clone(), chat.clone());
+                            move |node| clear_token_at_rest(node, &thread, &chat)
+                        })
+                        .await??;
+                    token_check = (!cleared).then(|| Instant::now() + TOKEN_KEPT);
                 }
                 let limit = node.threads.quiet_after(&thread).or(row.quiet_after_ms).or(node.shared.settings().quiet_after_ms);
                 if let (true, Some(limit)) = (merge.turn_open(), limit.filter(|ms| *ms > 0)) {
@@ -4643,7 +4695,11 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         );
         if now_state == LiveState::Asleep && settled {
             if asleep_since.get_or_insert_with(Instant::now).elapsed() >= WATCH_AFTER_SLEEP {
-                node.store().set_live(&thread, false)?;
+                on_store(node, {
+                    let thread = thread.clone();
+                    move |node| node.store().set_live(&thread, false)
+                })
+                .await??;
                 break;
             }
         } else {
@@ -8274,6 +8330,46 @@ mod kept_off_the_workers {
         until("the runtime goes on while the store is held", || ticks.load(Ordering::Relaxed) >= from + 40);
     }
 
+    /// Whether the runtime stands still: what [`goes_on`] fails on, told, so
+    /// one run names everything that stalls it.
+    fn stalls(ticks: &AtomicU64) -> bool {
+        let (from, by) = (ticks.load(Ordering::Relaxed), std::time::Instant::now() + Duration::from_secs(10));
+        while ticks.load(Ordering::Relaxed) < from + 40 {
+            if std::time::Instant::now() >= by {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// Stalls the store's `nth` commit from now, as a slow disk does: inside
+    /// the write, which holds the store meanwhile. Told as it is reached, and
+    /// over once the sender is dropped.
+    fn stall_commit(node: &Node, nth: usize) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (let_go, wait) = std::sync::mpsc::channel::<()>();
+        let mut commits = 0;
+        node.store().hold_db_for_test().commit_hook(Some(move || {
+            commits += 1;
+            if commits == nth {
+                let _ = reached_tx.send(());
+                let _ = wait.recv();
+            }
+            false
+        }));
+        (reached, let_go)
+    }
+
+    /// One number of the node's file as last committed, read past the store.
+    fn committed(place: &Place, sql: &str) -> i64 {
+        rusqlite::Connection::open(place.data().join("node.sqlite3")).unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    fn message(id: &str, steer: bool) -> MessageRow {
+        MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
+    }
+
     /// The follower itself: what it is told while the store is held is kept
     /// once it is let go, in the order it was told.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -8311,8 +8407,7 @@ mod kept_off_the_workers {
         let node = place.node().await;
         let row = place.thread(node.store(), "cut", None);
         for id in ["m1", "m2"] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
-            node.store().add_message(&row.thread, &message).unwrap();
+            node.store().add_message(&row.thread, &message(id, false)).unwrap();
         }
         let pass = |id: &str, cut| Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec![id.into()], state: "{}".into(), cut };
         let ticks = ticking();
@@ -8335,5 +8430,136 @@ mod kept_off_the_workers {
         }
         assert!(node.store().may_run_again(&row.thread, "m1").unwrap(), "cut: run again when asked for");
         assert!(!node.store().may_run_again(&row.thread, "m2").unwrap(), "ended: never");
+    }
+
+    /// The mark itself ([`crate::store::Store::turn_cut`]), a write of its own
+    /// after the pass is kept: it stalls with the pass kept already, and the
+    /// runtime goes on all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_cut_turns_mark_alone_stalls_off_the_runtime() {
+        let place = Place::new("mark-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "cut", None);
+        node.store().add_message(&row.thread, &message("m1", false)).unwrap();
+        let ticks = ticking();
+
+        let (reached, let_go) = stall_commit(&node, 2);
+        let keeping = tokio::spawn({
+            let (node, row) = (node.clone(), row.clone());
+            let pass = Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec!["m1".into()], state: "{}".into(), cut: true };
+            async move { keep_pass(&node, &row.thread, &row.chat, pass).await.unwrap() }
+        });
+        reached.recv_timeout(Duration::from_secs(20)).expect("the mark is written");
+        assert_eq!(committed(&place, "SELECT answered * 10 + again FROM messages WHERE id = 'm1'"), 10, "the pass is kept, the mark is not: the mark is what stalls");
+        goes_on(&ticks);
+        assert!(!keeping.is_finished(), "it waits for the mark");
+
+        drop(let_go);
+        keeping.await.unwrap();
+        assert!(node.store().may_run_again(&row.thread, "m1").unwrap());
+    }
+
+    /// What the follower asks of the store where it cannot wait for it in
+    /// turn: as it merges, and as it weighs what is held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_step_asks_of_a_held_store_stalls_nothing_else() {
+        let place = Place::new("asks-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "asks", None);
+        node.store().add_message(&row.thread, &message("m1", false)).unwrap();
+        let ticks = ticking();
+
+        type Ask = fn(&Arc<Node>, &ThreadRow);
+        fn who<'a>(node: &'a Arc<Node>, row: &'a ThreadRow) -> Who<'a> {
+            Who { node, thread: &row.thread, chat: &row.chat }
+        }
+        fn event(node: &Arc<Node>, row: &ThreadRow, event: Value) {
+            crate::run_usage::journal_event(node, row, &mut crate::run_usage::Seen::in_era(0), 1, &event);
+        }
+        let asks: [(&str, Ask); 11] = [
+            ("hub_message", |node, row| drop(who(node, row).hub_message("m1"))),
+            ("thread_of", |node, row| assert_eq!(who(node, row).thread_of(&row.chat).as_ref(), Some(&row.thread))),
+            ("tool_label", |node, row| assert_eq!(who(node, row).tool_label(&json!({ "kind": "mcp", "server": crate::tools::SERVER, "tool": "no_such_tool" })).as_deref(), Some("no_such_tool"))),
+            ("runs_on", |node, row| assert_eq!(who(node, row).runs_on().unwrap().harness, row.harness)),
+            ("has_token", |node, row| assert!(has_token(node, &row.thread))),
+            ("goes_into_its_chat", |node, row| assert!(goes_into_its_chat(node, row).is_ok())),
+            ("is_steer_only_transcript", |node, row| assert!(!is_steer_only_transcript(node, &row.thread, &json!({ "upsert": [{ "entry": { "id": "m1", "role": "user" } }] }), None))),
+            ("forget_untaken", |node, row| forget_untaken(node, &row.thread, "m1")),
+            ("missed", |node, row| drop(missed(node, row, &message("m1", true), "its turn is over"))),
+            ("note_run_session", |node, row| event(node, row, json!({ "type": "sessionStarted", "sessionId": "s1" }))),
+            ("run_modes", |node, row| event(node, row, json!({ "type": "usage", "inputTokens": 1 }))),
+        ];
+        let mut stalled = Vec::new();
+        for (what, ask) in asks {
+            let held = hold_store(&node);
+            let asked = tokio::spawn({
+                let (node, row) = (node.clone(), row.clone());
+                async move { ask(&node, &row) }
+            });
+            if stalls(&ticks) {
+                stalled.push(what);
+            }
+            assert!(!asked.is_finished(), "{what} asks the store");
+            drop(held);
+            asked.await.unwrap();
+        }
+        assert!(stalled.is_empty(), "these hold up the runtime: {stalled:?}");
+    }
+
+    /// The follower as it starts, as it lets a token go and as it is told
+    /// what it looks in the store for: each waits off the runtime.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_followers_own_looks_at_a_held_store_stall_nothing_else() {
+        let place = Place::new("looks-off-workers");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "looks", None);
+        node.store().add_message(&row.thread, &message("m1", false)).unwrap();
+        chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        node.threads.note_created(&row.chat);
+        let ticks = ticking();
+        let mut stalled = Vec::new();
+        let mut look = |what: &'static str| {
+            if stalls(&ticks) {
+                stalled.push(what);
+            }
+        };
+
+        // Where its list stands is read first; its first write marks it followed.
+        let (reached, let_go) = stall_commit(&node, 1);
+        let held = hold_store(&node);
+        let rx = claim_follower(&node.threads, &row.thread, || Ok(true)).unwrap();
+        start_follower(&node, &row.thread, rx);
+        look("seen");
+        drop(held);
+        reached.recv_timeout(Duration::from_secs(20)).expect("it is marked followed");
+        assert_eq!(committed(&place, "SELECT live FROM threads"), 0, "the mark is what stalls");
+        look("set_live");
+        drop(let_go);
+        until("the thread is followed", || node.store().live_thread_ids().unwrap().contains(&row.thread));
+
+        let notes = [
+            ("thread, for a move", Note::Rechat { from: "another".into(), to: row.chat.clone(), drains: false }),
+            ("turn_to_end", Note::NeverBegan { message: "m1".into(), why: None, turn_id: None, let_go: false, marked: Vec::new() }),
+        ];
+        for (what, told) in notes {
+            let held = hold_store(&node);
+            note(&node, &row.thread, told);
+            look(what);
+            drop(held);
+            // Told after it, so read after it.
+            note(&node, &row.thread, Note::Cua { key: what.into(), open: false, entry: Box::new(EntryBody::Text { text: what.into() }) });
+            until("it goes on", || node.store().kept_after(0, 100).unwrap().iter().any(|(_, _, frame)| frame.contains(&format!("\"{what}\""))));
+        }
+
+        // With nothing left to run, its token goes.
+        let turn = Pass { pieces: Vec::new(), seen: Vec::new(), arrived: Vec::new(), answered: vec!["m1".into()], state: node.store().thread(&row.thread).unwrap().unwrap().merge, cut: false };
+        let (reached, let_go) = stall_commit(&node, 2);
+        keep_pass(&node, &row.thread, &row.chat, turn).await.unwrap();
+        reached.recv_timeout(TOKEN_KEPT * 4).expect("its token goes");
+        assert_eq!(committed(&place, "SELECT token IS NOT NULL FROM threads"), 1, "the token's going is what stalls");
+        look("clear_token");
+        drop(let_go);
+        until("its token is gone", || node.store().thread(&row.thread).unwrap().unwrap().token.is_none());
+        assert!(stalled.is_empty(), "these hold up the runtime: {stalled:?}");
     }
 }
