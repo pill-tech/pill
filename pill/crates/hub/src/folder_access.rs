@@ -46,8 +46,9 @@ pub(crate) fn fine_on(store: &SqliteStore, project: Option<&Project>, node: &Nod
 /// The folders `thread` may use on `node`, or `None` where it is held to
 /// none ([`FolderAccessMode::AllFolders`]). Those the member gave it
 /// ([`pill_proto::folders_granted_on`]), and the folder it works in where
-/// it runs on that very machine (`in_sandbox`: it helps in another thread's
-/// cloud sandbox, whatever machine its row names) and was given it
+/// it runs on that very machine, or its place is there
+/// ([`crate::file_write::machine_of`]; `in_sandbox`: it helps in another
+/// thread's cloud sandbox, whatever machine its row names), and was given it
 /// ([`crate::file_write::writable_roots`]: a thread names a folder for one
 /// it starts, which is no word of the member's). A cloud sandbox's
 /// `/workspace` is never a machine's. With `given`, the same folders where
@@ -64,7 +65,7 @@ pub(crate) fn allowed_on(store: &SqliteStore, thread: &ThreadId, node: &NodeId, 
     let line = crate::files::seen_workspace_lineage(store, &row)?;
     let line: Vec<&str> = line.iter().map(String::as_str).collect();
     let mut roots = pill_proto::folders_granted_on(&row, project.as_ref().map(|project| &project.settings), node, &line);
-    if row.node.as_ref() == Some(node) && !in_sandbox && crate::file_write::isolated_kind(store, &row)? != Some(TargetKind::Sandbox) {
+    if !in_sandbox && crate::file_write::machine_of(store, &row)?.as_ref() == Some(node) && crate::file_write::isolated_kind(store, &row)? != Some(TargetKind::Sandbox) {
         for folder in crate::file_write::writable_roots(store, &row)? {
             if !roots.contains(&folder) {
                 roots.push(folder);
@@ -132,17 +133,19 @@ impl Held {
     /// Whether `path` (full, or under `~`) lies in one of the folders, as
     /// both are written, the machine's home put in for `~` where it is known.
     pub(crate) fn in_folders(&self, path: &str) -> bool {
+        self.folders_over(path).next().is_some()
+    }
+
+    /// Those of the folders `path` lies in, as [`Held::in_folders`] weighs
+    /// it.
+    fn folders_over<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a String> + 'a {
         let bare = path.replace('\\', "/");
-        if path_within(&bare, &self.roots) {
-            return true;
-        }
-        let Some(home) = &self.home else { return false };
-        let full = |path: &str| match path.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        let full = |path: &str| match (&self.home, path.strip_prefix('~')) {
+            (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
             _ => path.to_owned(),
         };
-        let roots: Vec<String> = self.roots.iter().map(|root| full(root)).collect();
-        path_within(&full(&bare), &roots)
+        let at_home = full(&bare);
+        self.roots.iter().filter(move |root| path_within(&bare, std::slice::from_ref(*root)) || path_within(&at_home, &[full(root)]))
     }
 
     /// Why a call names `path` in vain, and what to do about it.
@@ -369,9 +372,14 @@ impl Files {
     /// ([`Job::folder_in`]). Given `roots`, those its thread may write, it
     /// says which of them still count: the machine lands nothing by way of a
     /// link but inside one of those
-    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]).
+    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]). With no folder
+    /// named, the machine weighs the one it runs in by them too, so what
+    /// lets its thread work there is among them: that folder itself where it
+    /// is held to none, else the allowed ones it lies in. One only a member
+    /// let it land in is not: that is for the very folder he was asked about,
+    /// never where a link in its place leads.
     pub async fn pull_held(&self, record: &Record, node: &NodeId, job: &Job, lands_in: Option<&str>, roots: &[String]) -> Result<Vec<String>, String> {
-        let Some(held) = self.held_as(record, &job.thread, node, false).await? else { return Ok(roots.to_vec()) };
+        let held = self.held_as(record, &job.thread, node, false).await?;
         let (id, on) = (job.thread.clone(), node.clone());
         let (works_in, threads_dir) = record
             .read(move |store| {
@@ -380,9 +388,24 @@ impl Files {
             })
             .await
             .map_err(|err| err.to_string())?;
+        let works_in = works_in.filter(|folder| !folder.trim().is_empty());
+        let and = |mut roots: Vec<String>, more: Vec<String>| {
+            for root in more {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            roots
+        };
+        let Some(held) = held else {
+            return Ok(and(roots.to_vec(), if lands_in.is_none() { works_in.into_iter().collect() } else { Vec::new() }));
+        };
         let still: Vec<String> = roots.iter().filter(|root| held.in_folders(root)).cloned().collect();
         // None: its thread's own in Pill's state, which the machine knows.
-        let Some(folder) = lands_in.map(str::to_owned).or(works_in).filter(|folder| !folder.trim().is_empty()) else { return Ok(still) };
+        let Some(folder) = lands_in.map(str::to_owned).or(works_in) else { return Ok(still) };
+        if lands_in.is_none() && held.in_folders(&folder) {
+            return Ok(and(still, held.folders_over(&folder).cloned().collect()));
+        }
         if held.in_folders(&folder)
             || pill_proto::own_thread_workspace_path_under(&folder, job.thread.as_str(), threads_dir.as_deref())
             || job.folder_in.as_deref().is_some_and(|said| said.trim() == folder.trim())
@@ -443,5 +466,27 @@ mod tests {
         }
         home.member(json!({ "name": "thread.allow_paths", "args": { "thread": given, "paths": [Home::FOLDER], "node": studio } }));
         assert_eq!(allowed(&home, false), Some(vec![Home::FOLDER.to_owned()]), "the member's to give");
+    }
+
+    /// A thread kept at a place, on no node of its own yet, works on that
+    /// place's machine: the folder it was given there is among those it may
+    /// use on it, as the record weighs it, and on no other.
+    #[test]
+    fn a_folder_given_a_thread_at_a_place_counts_on_that_places_machine() {
+        let mut home = Home::new("allowed-at-place", true);
+        let (studio, laptop) = (home.machine("Studio", 1), home.machine("Laptop", 2));
+        let thread = home.member(json!({ "name": "thread.create", "args": { "title": "Cut", "folder": "/srv/cut" } }));
+        let place = home.member(json!({ "name": "place.add", "args": { "name": "the studio", "where": "away", "at_once": 1, "when_full": { "then": "queue" } } }));
+        home.set("r_place", &place, "node", json!(studio));
+        home.set("r_thread", &thread, "place", json!(place));
+        home.set("r_thread", &thread, "node", json!(null));
+        home.member(json!({ "name": "workspace.set_folder_access", "args": { "mode": "fine_grained" } }));
+        let (id, studio, laptop): (ThreadId, NodeId, NodeId) = (thread.parse().unwrap(), studio.parse().unwrap(), laptop.parse().unwrap());
+        let row = home.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+        assert!(row.node.is_none() && row.place.is_some(), "the premise");
+        let allowed = |node: &NodeId, in_sandbox: bool| allowed_on(&home.store, &id, node, in_sandbox, false).unwrap();
+        assert_eq!(allowed(&studio, false), Some(vec!["/srv/cut".to_owned()]));
+        assert_eq!(allowed(&laptop, false), Some(Vec::new()), "another machine");
+        assert_eq!(allowed(&studio, true), Some(Vec::new()), "in a cloud sandbox");
     }
 }

@@ -353,6 +353,15 @@ fn on_machine(w: &mut World, project: &ProjectId, title: &str, folder: Option<&s
     made(&w.ok(World::agent(&hive), Command::ThreadCreate(create)))
 }
 
+/// The job of `ask` as the hub starts it on the member's own yes.
+fn on_his_yes(w: &mut World, ask: &Ask) -> Job {
+    w.ok(w.member(), yes(ask));
+    let ask = w.ask(&ask.id);
+    let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &ask.parts[0].spec else { panic!("{ask:?}") };
+    let Output::Created { row } = w.store.apply(&Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), w.member(), (**command).clone()), w.now).unwrap().output else { panic!("no job") };
+    w.store.find::<Job>(&row.id).unwrap().unwrap()
+}
+
 /// Off a machine where the job's thread is held to folders, a sandbox job
 /// takes only one of those unasked: a Hive's for its worker too. With every
 /// folder allowed, any a task may name, as before.
@@ -428,6 +437,15 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
         assert!(asked(&mut w, by, None), "the folder it worked in there, no longer its to use there");
         assert!(!asked(&mut w, by, Some("/srv/film/day-1")), "one its project sends");
     }
+    // Nor are files brought back to the folder it worked in there unasked:
+    // his own yes alone lets them, as the hub weighs it as they land.
+    let back = Command::JobStart(serde_json::from_value(serde_json::json!({ "thread": worker, "command": "ls", "sandbox": { "upload": false, "pull": { "paths": ["dist"], "to": "/srv/cuts/out" } } })).unwrap());
+    for by in [&hive, &worker] {
+        let ask = raised(&w.ok(World::agent(by), back.clone()));
+        assert_eq!(ask.for_hive, None, "{by}: never its Hive's to let in");
+        let job = on_his_yes(&mut w, &ask);
+        assert_eq!(job.folder_in.as_deref(), Some("/srv/cuts/out"), "{by}");
+    }
     // A thread in a cloud sandbox sends from there, off no machine.
     let cloud = w.thread(Some(&p), "In the cloud");
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: cloud.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
@@ -475,11 +493,38 @@ fn a_job_says_where_a_member_himself_let_its_files_land() {
     }
     // Asked for, and his own yes.
     let ask = raised(&w.ok(World::agent(&worker), pull(Some("/srv/private/out"))));
-    w.ok(w.member(), yes(&ask));
-    let ask = w.ask(&ask.id);
-    let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &ask.parts[0].spec else { panic!("{ask:?}") };
-    let started = w.store.apply(&Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), w.member(), (**command).clone()), w.now).unwrap();
-    assert_eq!(kept(&w, &started).as_deref(), Some("/srv/private/out"));
+    assert_eq!(on_his_yes(&mut w, &ask).folder_in.as_deref(), Some("/srv/private/out"));
+}
+
+/// The member's direct word on a turn names no folder for files to land in:
+/// a job that brings them back outside where its thread may write is asked
+/// still, in a folder it was allowed only to read and in any other, with
+/// every folder allowed or held to folders. His own yes then lets them land
+/// there, and the job says so.
+#[test]
+fn his_word_on_a_turn_lands_no_files_outside_where_its_thread_may_write() {
+    for mode in [AllFolders, FineGrained] {
+        let mut w = World::new();
+        w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+        let studio = pair(&mut w, "Studio", 1);
+        let p = w.project("Film");
+        let worker = on_machine(&mut w, &p, "Cut the trailer", Some("/srv/cuts"), &studio);
+        w.ok(w.member(), allow(&worker, "/srv/luts", Some(&studio)));
+        w.ok(w.member(), on_node(&studio, Some(mode)));
+        // His turn.
+        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Render it".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+        w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false }));
+        assert!(row(&w, &worker).directed_by.is_some(), "the premise: his word");
+        let pull = |to: &str| Command::JobStart(serde_json::from_value(serde_json::json!({ "thread": worker, "command": "ls", "sandbox": { "upload": false, "pull": { "paths": ["dist"], "to": to } } })).unwrap());
+        for to in ["/srv/luts/out", "/srv/private/out"] {
+            let jobs = w.store.all::<Job>().unwrap().len();
+            let ask = raised(&w.ok(World::agent(&worker), pull(to)));
+            assert_eq!(w.store.all::<Job>().unwrap().len(), jobs, "{mode:?} {to}: nothing started");
+            assert_eq!(on_his_yes(&mut w, &ask).folder_in.as_deref(), Some(to), "{mode:?}");
+        }
+        let Output::Created { row } = w.ok(World::agent(&worker), pull("/srv/cuts/out")).output else { panic!("{mode:?}: asked") };
+        assert_eq!(w.store.find::<Job>(&row.id).unwrap().unwrap().folder_in, None, "{mode:?}: where it may write, on its own word");
+    }
 }
 
 /// Where a machine said it keeps its threads' own folders, a wide folder

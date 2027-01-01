@@ -1343,10 +1343,13 @@ fn pack_locate(folder: Option<&str>) -> String {
 /// stand in that part); a name on the way that is there and no folder (a
 /// file, or a link to nothing) is refused. The folder is made only once
 /// every refusal has passed ([`pull_unpack_line`]). `lx` is the folder as
-/// named (none: the folder the line runs in), to tell a link on the way.
-fn pull_locate(folder: Option<&str>) -> String {
+/// named, to tell a link on the way; for the folder the line runs in
+/// (`folder` none), the one a member let it land in (`let_in`), which is
+/// never gone to: nothing where he let it in none.
+fn pull_locate(folder: Option<&str>, let_in: Option<&str>) -> String {
     let Some(at) = folder_expr(folder) else {
-        return format!("lx=; p=$(rp && printf x) || exit {PACK_NO_FOLDER}; p=${{p%x}}; ");
+        let let_in = folder_expr(let_in).unwrap_or_default();
+        return format!("lx={let_in}; p=$(rp && printf x) || exit {PACK_NO_FOLDER}; p=${{p%x}}; ");
     };
     format!(
         "lx={at}; t=\"$lx\"; x=; while [ ! -d \"$t\" ]; do if [ -e \"$t\" ] || [ -L \"$t\" ]; then pe \"pull: $t is not a folder\"; exit {PULL_REFUSED}; fi; \
@@ -1905,9 +1908,13 @@ printf %s {b64} | $b > \"$t\" && mv -f \"$t\" \"$o\"/{archive}.{n}.part",
 pub const PULLED_SAID: &str = "pill-pulled";
 
 /// The line a thread's machine runs to unpack what a job pulled back, in
-/// the folder `to` (the thread's own where it is none). Nothing is made or
-/// written until every refusal has passed:
+/// the folder `to` (none: the one it runs in, which the node alone knows).
+/// Nothing is made or written until every refusal has passed:
 ///
+/// - the folder, by its real path, is inside one of `roots` or the thread's
+///   own in the node's state; or is the very folder a member said yes to,
+///   reached through no link: `to`, or `let_in` where the line lands in the
+///   folder it runs in;
 /// - the folder is found by its real path without making it
 ///   ([`pull_locate`]) and refused as a pack refuses one ([`folder_guard`])
 ///   or where nothing is ever written ([`write_never_patterns`]); only then
@@ -1930,7 +1937,8 @@ pub const PULLED_SAID: &str = "pill-pulled";
 /// What it unpacks is the hub's own archive, made again from what the
 /// sandbox sent with regular files alone, each name checked (the hub's
 /// `remake_pulled`): these checks hold however it was made.
-pub fn pull_unpack_line(to: Option<&str>, thread: &str, archive: &str, parts: u64, size: u64, sha: &str, roots: &[String]) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn pull_unpack_line(to: Option<&str>, let_in: Option<&str>, thread: &str, archive: &str, parts: u64, size: u64, sha: &str, roots: &[String]) -> String {
     let fail = |why: &str| format!("{{ pe \"pull: {why}\"; exit {PULL_REFUSED}; }}");
     // The folders the thread may write (`roots`, as the hub named them; and
     // its own folder in the node's state): the folder it lands in must be
@@ -1938,7 +1946,9 @@ pub fn pull_unpack_line(to: Option<&str>, thread: &str, archive: &str, parts: u6
     // through no link: one the member said yes to, outside them. The line
     // cannot tell that one from any other: the hub weighs the folder named
     // against folder access right before it sends this line
-    // (`hub::folder_access`'s `pull_held`).
+    // (`hub::folder_access`'s `pull_held`). The folder it runs in, where
+    // none is named, is held the same: what it is called on the record may
+    // be a link, so it is never taken as it is found.
     let mut within: Vec<String> = roots.iter().filter_map(|r| folder_expr(Some(r))).collect();
     within.push(format!("\"${THREAD_STATE_VAR}\""));
     let within = within.join(" ");
@@ -1946,7 +1956,7 @@ pub fn pull_unpack_line(to: Option<&str>, thread: &str, archive: &str, parts: u6
     let never = write_never_patterns();
     format!(
         "{dir}; {guard}\
-ok=; [ -z \"$lx\" ] && ok=1; [ \"$p\" = \"$lx\" ] && ok=1; \
+ok=; [ \"$p\" = \"$lx\" ] && ok=1; \
 for r in {within}; do [ -n \"$r\" ] || continue; rr=$(cd \"$r\" 2>/dev/null && rp && printf x) || continue; rr=${{rr%x}}; [ -n \"$rr\" ] || continue; case \"$p\" in \"$rr\"|\"$rr\"/*) ok=1;; esac; done; \
 [ -n \"$ok\" ] || {linked_out}; \
 mkdir -p -- \"$p\" && cd \"$p\" || exit 1; [ \"$(rp && printf x)\" = \"${{p}}x\" ] || {moved}; \
@@ -1969,9 +1979,12 @@ if [ -d \"$p/$r\" ]; then pe \"pull: $p/$r is a folder, and a file is never writ
 n=0; while IFS= read -r r; do case \"$r\" in */*) mkdir -p \"$p/${{r%/*}}\" || exit 1;; esac; mv -f \"$u/$r\" \"$p/$r\" || exit 1; n=$((n+1)); done < \"$a.files\"; \
 printf '{PULLED_SAID} %s %s\\n' \"$n\" \"$p\"",
         dir = pack_dir_or_refuse(PULL_NO_STATE_SAID),
-        guard = folder_guard(&pull_locate(to), thread, &format!("case \"$l/\" in {never}) {never_dest};; esac; ")),
+        guard = folder_guard(&pull_locate(to, let_in), thread, &format!("case \"$l/\" in {never}) {never_dest};; esac; ")),
         moved = fail("the folder $p is not where it was found once made"),
-        linked_out = fail("the folder named leads, through a link, to $p, outside where this thread may write: name the folder itself"),
+        linked_out = fail(match folder_expr(to) {
+            Some(_) => "the folder named leads, through a link, to $p, outside where this thread may write: name the folder itself",
+            None => "the folder it runs in is $p, outside where this thread may write: name the folder to land in, and the owner is asked",
+        }),
         archive = sh_quote(archive),
         missing = fail("a piece of it never reached this machine"),
         size_off = fail(&format!("it came to $z bytes here, not the {size} the hub sent")),
@@ -4381,7 +4394,7 @@ mod tests {
             pack_line(None, SELF, "a.tgz"),
             pack_clean_line("a.tgz"),
             pull_piece_line("a.tgz", 0, "eA=="),
-            pull_unpack_line(None, SELF, "a.tgz", 1, 1, "00", &[]),
+            pull_unpack_line(None, None, SELF, "a.tgz", 1, 1, "00", &[]),
             pull_clean_line("a.tgz"),
         ] {
             assert!(line.starts_with(ABSOLUTE_PATH), "{line}");
@@ -4814,7 +4827,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
                     assert!(err.contains("holds pill's own state"), "{shell}: {to:?}: {err}");
                 }
                 let (size, sha) = pull.archive("src", 1);
-                let line = pull_unpack_line(Some(&to), SELF, "sandbox-job_P.pull.tgz", 1, size, &sha, &[]);
+                let line = pull_unpack_line(Some(&to), None, SELF, "sandbox-job_P.pull.tgz", 1, size, &sha, &[]);
                 let (code, _, err) = run_pack_with(shell, &line, &pull.state, &pull.home, Some(&pull.state), Some(&pull.packs));
                 assert_eq!(code, Some(PACK_REFUSED), "{shell}: {to:?}: {err}");
                 assert!(err.contains("holds pill's own state"), "{shell}: {to:?}: {err}");
@@ -4877,7 +4890,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
                 let src = format!("src{n}");
                 pull.dir.write(&format!("{src}/{file}"), b"x");
                 let (size, sha) = pull.archive(&src, 1);
-                let line = pull_unpack_line(Some(&to.to_string_lossy()), SELF, "sandbox-job_P.pull.tgz", 1, size, &sha, &[]);
+                let line = pull_unpack_line(Some(&to.to_string_lossy()), None, SELF, "sandbox-job_P.pull.tgz", 1, size, &sha, &[]);
                 let (code, _, err) = run_pack_with(shell, &line, &pull.state, &pull.home, Some(&pull.state), Some(&pull.packs));
                 plain(code, want, why, &err);
                 let _ = std::fs::remove_dir_all(&pull.packs);
@@ -5400,7 +5413,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
             }
             // A pulled archive's pieces and its unpack stage beside the packs
             // too: refused alike, writing nothing where it runs.
-            for line in [pull_piece_line("sandbox-job_CWD.pull.tgz", 0, "eA=="), pull_unpack_line(None, SELF, "sandbox-job_CWD.pull.tgz", 1, 1, "ab", &[])] {
+            for line in [pull_piece_line("sandbox-job_CWD.pull.tgz", 0, "eA=="), pull_unpack_line(None, None, SELF, "sandbox-job_CWD.pull.tgz", 1, 1, "ab", &[])] {
                 let (code, out, err) = run_pack_with(shell, &line, &work, &home, None, Some(&packs));
                 assert_eq!(code, Some(PACK_REFUSED), "{shell}: {out} {err}");
                 assert_eq!(err.trim(), PULL_NO_STATE_SAID, "{shell}: a pull says it cannot bring files back, never that it packs");
@@ -5507,7 +5520,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         for shell in &under {
             for (signal, code) in [("HUP", PACK_SIGNALLED_HUP), ("INT", PACK_SIGNALLED_INT), ("TERM", PACK_SIGNALLED_TERM)] {
                 let (size, sha) = pull.archive("src", 2);
-                for (what, line) in [("pack", pack_line(None, SELF, "sandbox-job_S.tgz")), ("unpack", pull_unpack_line(None, SELF, "sandbox-job_P.pull.tgz", 2, size, &sha, &[]))] {
+                for (what, line) in [("pack", pack_line(None, SELF, "sandbox-job_S.tgz")), ("unpack", pull_unpack_line(None, None, SELF, "sandbox-job_P.pull.tgz", 2, size, &sha, &[]))] {
                     // Sent from one `$(...)` of a word, so that it waits as
                     // the shell comes to the next. Bash heeds an INT only
                     // while it reads what the first says, hence the sleep.
@@ -6721,7 +6734,15 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
 
         /// As [`Pulling::unpack`], the thread let write in `roots`.
         fn unpack_within(&self, to: Option<&str>, parts: u64, size: u64, sha: &str, roots: &[String]) -> (Option<i32>, String, String) {
-            run_pack_with("sh", &pull_unpack_line(to, SELF, "sandbox-job_P.pull.tgz", parts, size, sha, roots), &self.state, &self.home, Some(&self.state), Some(&self.packs))
+            run_pack_with("sh", &pull_unpack_line(to, None, SELF, "sandbox-job_P.pull.tgz", parts, size, sha, roots), &self.state, &self.home, Some(&self.state), Some(&self.packs))
+        }
+
+        /// The archive of `src` unpacked with no folder named, by a line
+        /// that runs in `cwd`, the thread let write in `roots` and a member
+        /// having let it land in `let_in`.
+        fn unpack_in(&self, cwd: &std::path::Path, let_in: Option<&str>, roots: &[String]) -> (Option<i32>, String, String) {
+            let (size, sha) = self.archive("src", 1);
+            run_pack_with("sh", &pull_unpack_line(None, let_in, SELF, "sandbox-job_P.pull.tgz", 1, size, &sha, roots), cwd, &self.home, Some(&self.state), Some(&self.packs))
         }
 
         /// Nothing of the pull is left beside the packs.
@@ -6757,6 +6778,59 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert_eq!(code, Some(0), "{err}");
         assert!(pull.state.join("reports/junit.xml").is_file(), "{said}");
         assert!(pull.left().is_empty(), "left: {:?}", pull.left());
+    }
+
+    /// With no folder named, files land in the one the line runs in only
+    /// where that truly is inside a folder its thread may write or its own
+    /// in the node's state (its worktree too), or is the very folder a
+    /// member let them land in: one that leads elsewhere by a link, or is
+    /// no longer its thread's to write, gets nothing.
+    #[test]
+    #[cfg(unix)] // std::os::unix::fs::symlink
+    fn a_pull_naming_no_folder_lands_in_the_one_it_runs_in_only_where_its_thread_may_write() {
+        let pull = Pulling::new("pull-cwd");
+        pull.dir.write("src/a.txt", b"a");
+        let at = |rel: &str| pull.dir.0.join(rel);
+        let said = |rel: &str| at(rel).to_string_lossy().into_owned();
+        for made in ["film/day-1", "private/day-1"] {
+            std::fs::create_dir_all(at(made)).unwrap();
+        }
+        let tree = pull.state.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        // Its working folder on the record, a link to one it may not write.
+        std::os::unix::fs::symlink(at("private"), at("work")).unwrap();
+        let landed = |folder: &std::path::Path| {
+            let there = folder.join("a.txt").is_file();
+            let _ = std::fs::remove_file(folder.join("a.txt"));
+            there
+        };
+        let refused = |cwd: &str, let_in: Option<&str>, roots: &[String]| {
+            let (code, _, err) = pull.unpack_in(&at(cwd), let_in, roots);
+            assert_eq!(code, Some(PULL_REFUSED), "{cwd} {let_in:?} {roots:?}: {err}");
+            assert!(err.contains("the folder it runs in is") && err.contains("outside where this thread may write"), "{err}");
+            assert!(!landed(&at(cwd)), "{cwd}: nothing landed");
+        };
+        refused("work", None, &[]);
+        refused("work", None, &[said("film")]);
+        refused("work", Some(&said("work")), &[said("film")]);
+        refused("private", None, &[said("film")]);
+        // Let in one folder is let in no other, nor in one inside it.
+        refused("private", Some(&said("film")), &[]);
+        refused("private/day-1", Some(&said("private")), &[]);
+        for (cwd, let_in, roots) in [
+            (at("film"), None, vec![said("film")]),
+            (at("film/day-1"), None, vec![said("film")]),
+            (at("private"), Some(said("private")), vec![said("film")]),
+            // A folder its thread may write that is a link itself counts as
+            // where it leads.
+            (at("work"), None, vec![said("work")]),
+            (pull.state.clone(), None, Vec::new()),
+            (tree, None, Vec::new()),
+        ] {
+            let (code, _, err) = pull.unpack_in(&cwd, let_in.as_deref(), &roots);
+            assert_eq!(code, Some(0), "{}: {err}", cwd.display());
+            assert!(landed(&cwd), "{}", cwd.display());
+        }
     }
 
     #[test]

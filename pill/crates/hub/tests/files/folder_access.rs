@@ -563,11 +563,16 @@ async fn a_job_packs_no_folder_that_leads_out_of_the_allowed_ones() {
 /// Where a sandbox job of the worker's may land what it brings back, in
 /// `lands_in` on `node`: `folder_in` as its row says a member let it land.
 fn lands_as(w: &World, node: &NodeId, lands_in: Option<&str>, folder_in: Option<&str>) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {
+    lands_for(w, &w.worker, node, lands_in, folder_in, &["/srv/film", "/srv/private"])
+}
+
+/// [`lands_as`], for a job of `thread`'s, which may write in `roots`.
+fn lands_for(w: &World, thread: &ThreadId, node: &NodeId, lands_in: Option<&str>, folder_in: Option<&str>, roots: &[&str]) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {
     let (record, files, node, lands_in) = (w.hub.record.clone(), w.hub.nodes.files(), node.clone(), lands_in.map(str::to_owned));
-    let by = Actor::Thread { thread: w.worker.clone() };
+    let by = Actor::Thread { thread: thread.clone() };
     let id: pill_proto::JobId = IdGen::new().id(8);
-    let job: pill_proto::Job = serde_json::from_value(json!({ "id": id, "thread": w.worker, "command": "ls", "sandbox": { "upload": false, "pull": { "paths": ["dist"], "to": lands_in } }, "state": "running", "by": by, "folder_in": folder_in, "rev": 1, "created_rev": 1 })).unwrap();
-    let roots = ["/srv/film", "/srv/private"].map(str::to_owned);
+    let job: pill_proto::Job = serde_json::from_value(json!({ "id": id, "thread": thread, "command": "ls", "sandbox": { "upload": false, "pull": { "paths": ["dist"], "to": lands_in } }, "state": "running", "by": by, "folder_in": folder_in, "rev": 1, "created_rev": 1 })).unwrap();
+    let roots: Vec<String> = roots.iter().map(|root| (*root).to_owned()).collect();
     tokio::spawn(async move { files.pull_held(&record, &node, &job, lands_in.as_deref(), &roots).await })
 }
 
@@ -605,6 +610,45 @@ async fn a_job_in_flight_lands_nothing_outside_the_folders_allowed_since() {
     assert_eq!(lands_as(&w, &studio, Some("/srv/private/out"), None).await.unwrap(), both);
 }
 
+/// With no folder named, files land where the thread works, weighed as it
+/// stands now too: refused once that is allowed it no longer; and, for the
+/// machine to weigh the folder it truly runs in, what lets the thread work
+/// there is among the folders that count. One only the member let it land
+/// in is not, so no link in its place leads anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_that_names_no_folder_lands_where_its_thread_may_still_work() {
+    let mut w = world("folders-job-works-in").await;
+    let studio = w.studio_id.clone();
+    // Given its folder by the worker, no word of the member's: none it may
+    // write.
+    let helper = |w: &mut World, n: u64, folder: &str| {
+        let create = serde_json::from_value(json!({ "project": w.project, "title": "Cut", "folder": folder, "origin": { "kind": "thread", "thread": w.worker } })).unwrap();
+        let (record, id) = (w.hub.record.clone(), format!("helper-{n}"));
+        async move {
+            match record.apply(pill_proto::Envelope::new(id, Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.expect("the thread is made").output {
+                pill_proto::Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let (film, private) = (helper(&mut w, 1, "/srv/film/day-1").await, helper(&mut w, 2, "/srv/private/day-1").await);
+    let lands = |w: &World, thread: &ThreadId, folder_in: Option<&str>| lands_for(w, thread, &studio, None, folder_in, &[]);
+    assert_eq!(lands(&w, &film, None).await.unwrap(), Ok(vec!["/srv/film/day-1".to_owned()]), "every folder allowed");
+    assert_eq!(lands(&w, &private, None).await.unwrap(), Ok(vec!["/srv/private/day-1".to_owned()]), "every folder allowed");
+    w.member.done("workspace.set_folder_access", json!({ "mode": "fine_grained" }));
+    let pending = lands(&w, &film, None);
+    says_home(&mut w.studio).await;
+    assert_eq!(pending.await.unwrap(), Ok(vec!["/srv/film".to_owned()]), "the project's folder it lies in");
+    for folder_in in [None, Some("/srv/private"), Some("/srv/film")] {
+        let why = lands(&w, &private, folder_in).await.unwrap().unwrap_err();
+        assert!(why.contains("/srv/private/day-1 on studio is not in the folders") && why.contains("start the job again"), "{folder_in:?}: {why}");
+    }
+    assert_eq!(lands(&w, &private, Some("/srv/private/day-1")).await.unwrap(), Ok(Vec::new()), "let in by him, that very folder alone");
+    w.member.done("thread.allow_paths", json!({ "thread": private, "paths": ["/srv/private"], "node": studio }));
+    assert_eq!(lands(&w, &private, None).await.unwrap(), Ok(vec!["/srv/private".to_owned()]), "allowed since");
+    nothing_asked(&mut w.studio).await;
+}
+
 /// A machine gone as it is weighed is waited for, its home unknown: never a
 /// refusal the job would end on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -614,5 +658,5 @@ async fn a_job_lands_once_its_machine_is_back_to_be_weighed() {
     let away: NodeId = IdGen::new().id(3);
     w.member.done("node.pair", json!({ "id": away, "name": "laptop", "public_key": pill_hub::keys::digest("the-key-the-laptop-was-given") }));
     let why = lands_as(&w, &away, Some("/srv/private/out"), None).await.unwrap().unwrap_err();
-    assert!(!why.contains("is not in the folders"), "{why}");
+    assert_eq!(why, pill_hub::files::MACHINE_WENT_AWAY);
 }

@@ -134,7 +134,10 @@ fn job_for_hive_kept(ctx: &Ctx, asker: &Thread, job: &JobStart, kept: Option<&Hi
                 None => None,
             },
         };
-        if !super::job::pull_lands_unasked_in(ctx, &target, sandbox, workspace)? {
+        // And only those folder access lets land there, on a machine: past
+        // it the hub takes the member's own yes alone (`Job::folder_in`).
+        let in_workspace = sandbox.pull_to().zip(workspace.as_ref()).is_some_and(|(to, workspace)| pill_proto::path_within(to, std::slice::from_ref(workspace)));
+        if !super::job::pull_lands_unasked_in(ctx, &target, sandbox, workspace)? || !(in_workspace || super::folder_access::lands_allowed(ctx, &target, sandbox)?) {
             return Ok(false);
         }
     }
@@ -5050,8 +5053,9 @@ pub(crate) fn would_apply_directly(ctx: &Ctx, row: &Thread, command: &Command) -
 /// What a thread's own checks refuse it that running as the member on his
 /// direct word would skip, since the reducer weighs them for a thread
 /// caller alone: a job in a thread it does not answer for (`job::check`,
-/// `registry::answers_for`), on a kept sandbox not its own, or sending a
-/// folder not its target's; and, from a thread that runs isolated, any
+/// `registry::answers_for`), on a kept sandbox not its own, sending a
+/// folder not its target's, or bringing files back where its target may not
+/// write or past the folders it was allowed; and, from a thread that runs isolated, any
 /// change of where threads run (`targets::thread_set_target` keeps a
 /// thread from taking itself out of isolation), any role's target
 /// included. And what the word never carries, wherever the thread is: a
@@ -5101,7 +5105,17 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
                 }
             }
             let Some(target) = ctx.get::<Thread>(a.thread.as_str())? else { return Ok(false) };
-            super::job::upload_unasked(ctx, row, &target, sandbox)
+            if !super::job::upload_unasked(ctx, row, &target, sandbox)? {
+                return Ok(false);
+            }
+            // Nor do files land on it outside where its target may write, or
+            // past the folders it was allowed there: his word named no such
+            // folder, and the hub lands nothing there but on his own yes
+            // (`Job::folder_in`).
+            if sandbox.pull.is_some() && (!super::job::pull_lands_unasked(ctx, &target, sandbox)? || !super::folder_access::lands_allowed(ctx, &target, sandbox)?) {
+                return Ok(false);
+            }
+            Ok(true)
         }
         Command::WorkspaceSetTarget(_)
         | Command::ProjectSetTarget(_)

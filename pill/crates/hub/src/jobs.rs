@@ -3119,8 +3119,8 @@ struct PullLanding {
     /// else the folder the thread works in.
     dest: Option<String>,
     /// The folders the thread may write: its machine lands nothing outside
-    /// them but the very folder named, which folder access is asked about
-    /// first ([`Jobs::landing_held`]).
+    /// them but the very folder named, or a member let it land in, which
+    /// folder access is asked about first ([`Jobs::landing_held`]).
     roots: Vec<String>,
 }
 
@@ -8621,14 +8621,21 @@ impl Jobs {
     /// The folders what a job brought back (`handing`) may land in on `node`
     /// by way of a link, or why it may not land where it is going: as folder
     /// access stands now ([`NodeReads::pull_held`]), however long ago the job
-    /// was let start, or its last try made. `Err(None)` when the job was
-    /// stopped.
+    /// was let start, or its last try made. With no folder named, a thread in
+    /// a cloud sandbox of its own over `node` has its files land where it
+    /// works there, whatever folder its row names
+    /// ([`Jobs::sandbox_workspace`]): one of them too. `Err(None)` when the
+    /// job was stopped.
     async fn landing_held(&self, row: &Job, node: &NodeId, handing: &Handing<'_>, stop: &mut watch::Receiver<bool>) -> Result<Vec<String>, Option<String>> {
         let Some(reads) = self.reads.get().and_then(std::sync::Weak::upgrade) else { return Err(Some("this hub reads no files on nodes".into())) };
-        tokio::select! {
-            held = reads.pull_held(&self.record, node, row, handing.lands_in, handing.roots) => held.map_err(Some),
-            _ = crate::sandboxes::stop_asked(stop) => Err(None),
+        let mut roots = tokio::select! {
+            held = reads.pull_held(&self.record, node, row, handing.lands_in, handing.roots) => held.map_err(Some)?,
+            _ = crate::sandboxes::stop_asked(stop) => return Err(None),
+        };
+        if handing.lands_in.is_none() {
+            roots.extend(self.sandbox_workspace(&row.thread, node).filter(|workspace| !roots.contains(workspace)));
         }
+        Ok(roots)
     }
 
     /// One try at handing what a job brought back (`handing`) to its
@@ -8736,7 +8743,7 @@ impl Jobs {
             self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: unpacking pulled files on {machine}\n")));
         }
         handing.unpacking.store(true, Ordering::Release);
-        match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, &roots), isolated, PULL_UNPACK_WITHIN, stop).await {
+        match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.folder_in.as_deref(), row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, &roots), isolated, PULL_UNPACK_WITHIN, stop).await {
             Ok((out, _, Some(0))) => match pulled_said(&out) {
                 Some((files, at)) => Ok(format!("brought back {files} file{} to {at}", if files == 1 { "" } else { "s" })),
                 None => Err(Some("its machine unpacked it and did not say where".into())),
@@ -12624,8 +12631,13 @@ esac
 
         /// A thread on the node.
         async fn thread_on_the_node(&mut self) -> ThreadId {
+            self.thread_on_the_node_in(None).await
+        }
+
+        /// A thread on the node, its row naming `folder`.
+        async fn thread_on_the_node_in(&mut self, folder: Option<&str>) -> ThreadId {
             let thread: ThreadId = IdGen::new().id(9);
-            let create: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "id": thread, "title": "Build" } })).unwrap();
+            let create: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "id": thread, "title": "Build", "folder": folder } })).unwrap();
             self.member(create).await;
             let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(EntryBody::Text { text: "hi".into() }), detail: None, turn: None, ask: None, retract: false };
             let _ = self.transcripts.take(&self.node, &piece);
@@ -13170,6 +13182,33 @@ esac
         assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {ran:?}");
         assert_eq!(std::fs::read_to_string(workspace.join("dist/app.txt")).unwrap(), "built\n", "{text}");
         assert!(text.contains("brought back 1 file to "), "{text}");
+    }
+
+    /// A job that names no folder has its files land in the one its
+    /// thread's machine runs it in only where that truly is one the thread
+    /// may write: the workspace of its cloud sandbox, though its row names a
+    /// folder on a machine, and never one a link of its name leads to.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_naming_no_folder_lands_only_where_its_thread_truly_works() {
+        for in_workspace in [true, false] {
+            let mut w = World::new(&format!("sandbox-pull-works-in-{in_workspace}")).await;
+            let (jobs, _plugin, machine) = w.sandboxed().await;
+            let folder = machine.folder.clone();
+            let (link, at) = (w.node.clone(), folder.display().to_string());
+            let seam: WorkspaceSeam = Box::new(move |_: &ThreadId, node: &NodeId| (in_workspace && node == &link).then(|| at.clone()));
+            assert!(jobs.workspace_seam.set(seam).is_ok());
+            let thread = w.thread_on_the_node_in(Some("/srv/film")).await;
+            let job = w.sandbox_job_of(&thread, "mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"] } })).await;
+            jobs.start(job.clone()).await;
+            let ran = answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert!(ran.iter().any(|c| c.contains("pill-pulled")), "the machine was asked to land it: {ran:?}");
+            let state = if in_workspace { JobState::Done } else { JobState::Failed };
+            assert_eq!((row.state, folder.join("dist/app.txt").exists()), (state, in_workspace), "{text}");
+            assert_eq!(row.log.unwrap_or_default().contains("outside where this thread may write"), !in_workspace, "{text}");
+        }
     }
 
     /// Where a pull lands ([`pull_landing`]): the sandbox's workspace only

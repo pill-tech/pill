@@ -1343,7 +1343,7 @@ fn his_turn(w: &mut World, thread: &ThreadId) {
 }
 
 /// A thread on the member's direct word, whose job would be asked else (it
-/// brings files back where it may not write), starts it at once as him:
+/// is for a helper it started), starts it at once as him:
 /// resolved as that thread, its own kept sandbox pinned to the provider it
 /// is on; another compartment's never seen, so one id both keep resolves
 /// to its own, and one only another keeps is asked, naming no provider of
@@ -1358,21 +1358,28 @@ fn a_job_on_the_members_direct_word_resolves_as_the_thread_it_acts_for() {
     kept_on(&mut w, &worker_a, &lab, "sb-overflow", JobState::Done);
     kept_on(&mut w, &worker_a, &lab, "sb-same", JobState::Done);
     kept_on(&mut w, &worker_b, &boat_id, "sb-same", JobState::Done);
-    let pulled = |id: &str| JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running(id) };
+    let helper = |w: &mut World, of: &ThreadId| -> ThreadId {
+        let project = w.store.find::<Thread>(of.as_str()).unwrap().unwrap().project;
+        made(&w.ok(World::agent(of), Command::ThreadCreate(new_thread(project.as_ref(), "Look there"))))
+    };
+    let (helper_a, helper_b) = (helper(&mut w, &worker_a), helper(&mut w, &worker_b));
+    for (worker, helper, id) in [(&worker_a, &helper_a, "sb-overflow"), (&worker_b, &helper_b, "sb-same")] {
+        assert_eq!(outcome(&w.ok(World::agent(worker), in_sandbox(helper, running(id)))), "asked", "the premise: asked on no word of his");
+    }
     his_turn(&mut w, &worker_a);
     his_turn(&mut w, &worker_b);
-    let own = ran_job(&mut w, &worker_a, &worker_a, pulled("sb-overflow"));
+    let own = ran_job(&mut w, &worker_a, &helper_a, running("sb-overflow"));
     assert!(own.directed_by.is_some(), "the premise: on his direct word");
     assert_eq!(own.sandbox.and_then(|s| s.provider), Some(lab.clone()));
     // An id both keep: each its own, never ambiguous as the member's own
     // word would find it.
-    let a = ran_job(&mut w, &worker_a, &worker_a, pulled("sb-same"));
+    let a = ran_job(&mut w, &worker_a, &helper_a, running("sb-same"));
     assert_eq!(a.sandbox.and_then(|s| s.provider), Some(lab));
-    let b = ran_job(&mut w, &worker_b, &worker_b, pulled("sb-same"));
+    let b = ran_job(&mut w, &worker_b, &helper_b, running("sb-same"));
     assert!(b.directed_by.is_some());
     assert_eq!(b.sandbox.and_then(|s| s.provider), Some(boat_id));
     // Another compartment's alone: asked, naming no provider of theirs.
-    let ask = raised_ask(&w.ok(World::agent(&worker_b), in_sandbox(&worker_b, pulled("sb-overflow"))));
+    let ask = raised_ask(&w.ok(World::agent(&worker_b), in_sandbox(&helper_b, running("sb-overflow"))));
     assert!(!asked_words(&ask).contains("Lab"), "{}", asked_words(&ask));
 }
 

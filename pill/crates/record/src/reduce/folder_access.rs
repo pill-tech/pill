@@ -382,7 +382,7 @@ pub(crate) fn leaves_unasked(ctx: &Ctx, caller: &Thread, target: &Thread, folder
 /// folders: weighed as a folder it sends is ([`leaves_unasked`]), by its own
 /// folders alone, its own in Pill's state wherever its machine said it keeps
 /// them.
-fn lands_allowed(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox) -> R<bool> {
+pub(crate) fn lands_allowed(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox) -> R<bool> {
     let Some(folder) = super::job::folder_landed_in(target, sandbox) else { return Ok(true) };
     Ok(pill_proto::own_thread_workspace_path_under(folder, target.id.as_str(), super::item::threads_dir_of(ctx, target)?.as_deref())
         || leaves_unasked(ctx, target, target, folder)?)

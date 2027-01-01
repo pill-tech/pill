@@ -357,14 +357,20 @@ fn gave_at_home(store: &pill_record::SqliteStore, at_home: Option<&Thread>, row:
 fn fine_held_for_home(store: &pill_record::SqliteStore, row: &Thread) -> Result<bool, pill_record::StoreError> {
     let workspace = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|row| row.folder_access).unwrap_or_default();
     let fine = |node: &pill_proto::Node| pill_proto::effective_folder_access(workspace, node, None) == pill_proto::FolderAccessMode::FineGrained;
-    let machine = match (&row.node, &row.place) {
+    Ok(match machine_of(store, row)? {
+        Some(node) => store.find::<pill_proto::Node>(node.as_str())?.map_or(workspace == pill_proto::FolderAccessMode::FineGrained, |node| fine(&node)),
+        None => workspace == pill_proto::FolderAccessMode::FineGrained || store.all::<pill_proto::Node>()?.iter().any(|node| node.is_machine() && fine(node)),
+    })
+}
+
+/// The machine `row` runs on, else the one its place is on: none yet for one
+/// that runs anywhere. The hub's side of
+/// `record::reduce::folder_access::machine_of`.
+pub(crate) fn machine_of(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<NodeId>, pill_record::StoreError> {
+    Ok(match (&row.node, &row.place) {
         (Some(node), _) => Some(node.clone()),
         (None, Some(place)) => store.find::<Place>(place.as_str())?.and_then(|place| place.node),
         (None, None) => None,
-    };
-    Ok(match machine {
-        Some(node) => store.find::<pill_proto::Node>(node.as_str())?.map_or(workspace == pill_proto::FolderAccessMode::FineGrained, |node| fine(&node)),
-        None => workspace == pill_proto::FolderAccessMode::FineGrained || store.all::<pill_proto::Node>()?.iter().any(|node| node.is_machine() && fine(node)),
     })
 }
 

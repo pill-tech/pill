@@ -299,7 +299,7 @@ async fn a_job_naming_no_folder_packs_and_unpacks_where_the_node_runs_its_thread
 
             let (_, err, code) = run(&hub, &child, pull_piece_line("pulled.tgz", 0, &pill_proto::sandbox_tunnel::b64_encode(&bytes))).await;
             assert_eq!(code, Some(0), "{kept}: {what}, its piece staged: {err}");
-            let (out, err, code) = run(&hub, &child, pull_unpack_line(None, child.as_str(), "pulled.tgz", 1, bytes.len() as u64, &sha, &[])).await;
+            let (out, err, code) = run(&hub, &child, pull_unpack_line(None, None, child.as_str(), "pulled.tgz", 1, bytes.len() as u64, &sha, &[])).await;
             if works_in_its_own {
                 assert_eq!(code, Some(0), "{kept}: {what}, unpacked: {err}");
                 assert!(out.contains(&format!("{PULLED_SAID} 1 {}", real.display())), "{kept}: {what}, in its own tree: {out}");

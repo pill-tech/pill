@@ -1114,6 +1114,12 @@ pub(crate) fn sandbox_unasked_reason(ctx: &Ctx, caller: &Thread, a: &JobStart, s
         }
         return Ok(Some(pull_asked_reason(ctx, &target, sandbox)?));
     }
+    // And only where folder access lets it, as the hub weighs it again once
+    // they land: a thread moved to a sandbox is no longer given the folder
+    // it worked in on its machine.
+    if !super::folder_access::lands_allowed(ctx, &target, sandbox)? {
+        return asked(if own { "pull destination is outside the folders this thread is allowed on its machine" } else { "pull destination is outside the folders the target thread is allowed on its machine" });
+    }
     if !asks_nothing_first(ctx, caller)? {
         return asked("this thread's approval policy requires asking before running sandbox jobs");
     }
@@ -1949,8 +1955,9 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         _ => directing.as_ref().map(|(thread, _)| thread.clone()),
     };
     // Whose word lets its folder off a machine, and the folder its files
-    // come back to where that word is the member's own.
-    let asked_by = started_on_word_of(ctx, a, &thread, caller.as_ref(), approved.as_ref())?;
+    // come back to where that word is the member's own: never for what is
+    // applied as him on a thread's turn.
+    let asked_by = started_on_word_of(ctx, a, &thread, caller.as_ref().or(ctx.in_turn.as_ref()), approved.as_ref())?;
     let folder_in = a.sandbox.as_ref().filter(|_| asked_by.is_none()).and_then(|sandbox| folder_landed_in(&thread, sandbox)).map(str::to_owned);
     let folder_out = a.sandbox.as_ref().and_then(|sandbox| folder_sent(&thread, sandbox)).map(|folder| FolderOut { folder: folder.to_owned(), asker: asked_by });
     let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
@@ -3653,11 +3660,21 @@ mod tests {
                 .map_err(Stop::into_rejected)
         }
 
-        /// A job `by` sends for `of` in `sandbox`, bringing files back
-        /// where it may not write: applied as the member on his direct
-        /// word, and asked of him on any other turn.
+        /// A thread of `hive`'s project that only reads: a job the Hive
+        /// sends for it is asked ([`Walls::sends`]).
+        fn reader_beside(&mut self, hive: &ThreadId) -> ThreadId {
+            let member = self.member.clone();
+            let project = self.store.find::<Thread>(hive.as_str()).unwrap().unwrap().project.unwrap();
+            let Output::Created { row: role } = self.apply(&member, "role.create", serde_json::json!({ "scope": { "kind": "project", "project": project }, "name": "Reader", "reads_only": true })) else { panic!("no role") };
+            let Output::Created { row } = self.apply(&Actor::Thread { thread: hive.clone() }, "thread.create", serde_json::json!({ "project": project, "title": "Reads", "role": role.id })) else { panic!("no thread") };
+            row.id.parse().unwrap()
+        }
+
+        /// A job `by` sends for `of`, one of its project's that only reads,
+        /// in `sandbox`: applied as the member on his direct word, and asked
+        /// of him on any other turn.
         fn sends(&mut self, by: &ThreadId, of: &ThreadId, sandbox: &str, notify: Option<bool>) -> Result<Output, Rejected> {
-            let asked = serde_json::json!({ "sandbox": sandbox, "upload": false, "pull": { "paths": ["out"], "to": "/srv/out" } });
+            let asked = serde_json::json!({ "sandbox": sandbox, "upload": false });
             self.tried(&Actor::Thread { thread: by.clone() }, "job.start", serde_json::json!({ "thread": of, "command": "make test", "sandbox": asked, "notify_on_end": notify }))
         }
 
@@ -4221,11 +4238,12 @@ mod tests {
             // As it is sent: on his turn asked, on his direct word applied
             // (from sealed work, asked still), neither telling it of the
             // other's.
+            let reader = w.reader_beside(&hive);
             w.on_the_members_turn(&hive, false);
-            let Ok(Output::Raised { ask }) = w.sends(&hive, &hive, sandbox, None) else { panic!("not asked") };
+            let Ok(Output::Raised { ask }) = w.sends(&hive, &reader, sandbox, None) else { panic!("not asked") };
             assert!(matches!(&ask.parts[0].spec, PartSpec::Change { after, .. } if after.contains(&format!("Runs in the Lab sandbox {sandbox}"))), "{:?}", ask.parts[0].spec);
             w.on_the_members_turn(&hive, true);
-            match w.sends(&hive, &hive, sandbox, None) {
+            match w.sends(&hive, &reader, sandbox, None) {
                 Ok(Output::Created { row }) if sandbox == "sb-web" => assert_eq!(w.row(&row.id.parse().unwrap()).sandbox.and_then(|s| s.provider), Some(lab.clone())),
                 Ok(Output::Raised { .. }) if sandbox == "sb-client" => {}
                 other => panic!("{sandbox}: {other:?}"),
@@ -4235,6 +4253,28 @@ mod tests {
             w.kept(&hive, &rack, sandbox, 7_200);
             assert_eq!(w.applied_in_turn(&hive, sandbox).unwrap_err(), two);
         }
+    }
+
+    /// A job applied as the member on the turn he started is the thread's
+    /// word for where its files go, out or in: the hub takes it for no
+    /// folder he let them land in himself. His own says it.
+    #[test]
+    fn on_the_members_turn_a_jobs_folders_are_on_the_threads_word() {
+        let mut w = Walls::new();
+        let (worker, member) = (w.web_worker.clone(), w.member.clone());
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": "job.start", "args": { "thread": worker, "command": "make test", "sandbox": { "folder": "/srv/work/app", "pull": { "paths": ["out"], "to": "/srv/out" } } } })).unwrap();
+        let mut folders = |in_turn: Option<&ThreadId>| {
+            w.store
+                .in_test_ctx(member.clone(), |ctx| {
+                    ctx.in_turn = in_turn.cloned();
+                    let Output::Created { row } = super::super::run(ctx, &command)? else { panic!("no job") };
+                    let job = ctx.need::<Job>(&row.id)?;
+                    Ok((job.folder_in, job.folder_out.unwrap().asker, job.notify_thread))
+                })
+                .unwrap()
+        };
+        assert_eq!(folders(Some(&worker)), (None, Some(worker.clone()), None), "the thread's word, waking nobody as before");
+        assert_eq!(folders(None), (Some("/srv/out".to_owned()), None, None), "his own");
     }
 
     /// A yes weighs the time left of a kept sandbox on the provider its job
@@ -4275,11 +4315,12 @@ mod tests {
         };
         let out = w.apply(&Actor::Thread { thread: hive.clone() }, "job.start", serde_json::json!({ "thread": hive, "command": "make test", "sandbox": { "sandbox": "sb-1", "upload": false } }));
         let own = created(&w, out);
-        let Ok(Output::Raised { ask }) = w.sends(&hive, &hive, "sb-1", Some(false)) else { panic!("not asked") };
+        let reader = w.reader_beside(&hive);
+        let Ok(Output::Raised { ask }) = w.sends(&hive, &reader, "sb-1", Some(false)) else { panic!("not asked") };
         w.says_yes(&ask);
         let on_a_yes = w.on_the_yes(&ask).unwrap();
         w.on_the_members_turn(&hive, true);
-        let out = w.sends(&hive, &hive, "sb-1", Some(false)).unwrap();
+        let out = w.sends(&hive, &reader, "sb-1", Some(false)).unwrap();
         let on_his_word = created(&w, out);
         let members = w.members_own(&hive, "sb-1");
         for job in [&on_a_yes, &on_his_word, &members] {
