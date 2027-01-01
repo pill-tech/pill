@@ -189,7 +189,7 @@ of "nor another prerelease's" "pill-hub.exe: says its ProductVersion is '1.2.3-r
 says "  ... Pill.exe neither" "Pill.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3-redpill.2'"
 shell 1.2.3 1.2.3
 sidecar 0.0.1.0 1.2.3
-of "a FileVersion left from another build" "pill-hub.exe: says its FileVersion is '0.0.1.0', not '1.2.3.0'" 1.2.3
+of "a FileVersion left from another build" "pill-hub.exe: says its FileVersion is '0.0.1.0', not '1.2.3.0' or '1.2.3': it is not of version 1.2.3" 1.2.3
 exits "  ... and not asked for, passes" 0 --check-versioninfo "$e"
 sidecar 1.2.3.0 0.0.1
 of "a ProductVersion left from another build" "pill-hub.exe: says its ProductVersion is '0.0.1', not '1.2.3'" 1.2.3
@@ -199,7 +199,7 @@ pe "$e/pill-hub.exe" "${whole[@]}" KERNEL32.dll
 of "no ProductVersion" "pill-hub.exe: says its ProductVersion is None, not '1.2.3'" 1.2.3
 sidecar 1.2.3.0 1.2.3
 shell 0.0.1 0.0.1
-of "a Pill.exe left from another build" "Pill.exe: says its FileVersion is '0.0.1', not '1.2.3.0'" 1.2.3
+of "a Pill.exe left from another build" "Pill.exe: says its FileVersion is '0.0.1', not '1.2.3.0' or '1.2.3': it is not of version 1.2.3" 1.2.3
 shell 1.2.3 1.2.3
 for no in "" v 1.2 1.2.3.0 1.2.3- 1.2.3+abc "1.2.3 " 01.2.3 1.2.70000 x --check-versioninfo; do
   exits "--expected-version '$no' is no version" 1 --check-versioninfo --expected-version "$no" "$e"

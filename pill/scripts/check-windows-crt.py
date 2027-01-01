@@ -217,7 +217,7 @@ def wrong_versioninfo(name, said, version=None):
     if version:
         numbers = version.split("-")[0] + ".0"
         if said.get("FileVersion") and said["FileVersion"] not in (numbers, version):
-            bad.append(f"says its FileVersion is {said['FileVersion']!r}, not {numbers!r}: it is not of version {version}")
+            bad.append(f"says its FileVersion is {said['FileVersion']!r}, not {numbers!r} or {version!r}: it is not of version {version}")
         if said.get("ProductVersion") != version:
             bad.append(f"says its ProductVersion is {said.get('ProductVersion')!r}, not {version!r}")
     file = said.get("OriginalFilename")

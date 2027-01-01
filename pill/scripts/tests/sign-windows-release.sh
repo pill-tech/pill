@@ -485,14 +485,25 @@ done
 mkdir -p "$tmp/bin/cua" "$tmp/bin/lib" "$tmp/app/assets" "$tmp/shell"
 echo '<html>' >"$tmp/app/index.html"; echo js >"$tmp/app/assets/a.js"
 sidecars=()
-while IFS= read -r name; do
-  sidecars+=("$name")
-  to="$tmp/bin/$name.exe"; [ "$name" != cua-driver ] || to="$tmp/bin/cua/$name.exe"
-  pe "$to" KERNEL32.dll; echo "$name" >>"$to"
-done < <(jq -r '.bundle.externalBin[] | ltrimstr("binaries/")' "$repo/pill/desktop/tauri.windows.conf.json")
-for n in pill.exe krun.dll libkrunfw.dll; do pe "$tmp/bin/$n" KERNEL32.dll; echo "$n" >>"$tmp/bin/$n"; done
+while IFS= read -r name; do sidecars+=("$name"); done < <(jq -r '.bundle.externalBin[] | ltrimstr("binaries/")' "$repo/pill/desktop/tauri.windows.conf.json")
+program() { # file what-it-is FileVersion ProductVersion: as the real ones, it says it is Pill's and of a release
+  pe "$1" --says "CompanyName=Pill Technologies OÜ" --says ProductName=Pill --says "FileDescription=$2" --says "FileVersion=$3" --says "ProductVersion=$4" \
+    --says "OriginalFilename=${1##*/}" KERNEL32.dll
+  echo "$2" >>"$1"
+}
+built_for=""
+build() { # version: every program of it, but Cua's own, which says nothing of itself
+  local name
+  built_for="$1"
+  for name in pill "${sidecars[@]}"; do
+    if [ "$name" = cua-driver ]; then pe "$tmp/bin/cua/$name.exe" KERNEL32.dll; echo "$name" >>"$tmp/bin/cua/$name.exe"
+    else program "$tmp/bin/$name.exe" "Pill $name" "${1%%-*}.0" "$1"; fi
+  done
+  program "$tmp/shell/Pill.exe" Pill "$1" "$1" # Tauri's has the version whole
+}
+build 1.2.3
+for n in krun.dll libkrunfw.dll; do pe "$tmp/bin/$n" KERNEL32.dll; echo "$n" >>"$tmp/bin/$n"; done
 for n in lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do echo "text of $n" >"$tmp/bin/$n"; done
-pe "$tmp/shell/Pill.exe" KERNEL32.dll; echo shell >>"$tmp/shell/Pill.exe"
 printf "# Installs pill\nexit 0\n" >"$tmp/install.ps1"
 state() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2); }
 state "$repo" >"$tmp/repo.before"; state "$tmp/bin" >"$tmp/bin.before"
@@ -507,6 +518,7 @@ release() { # name exit-code [VAR=value]... -- argument...
   shift 2
   while [ "$1" != -- ]; do set+=("$1"); shift; done
   shift
+  [ "$built_for" = "$v" ] || build "$v"
   rm -rf "$tmp/dist"; mkdir -p "$tmp/dist/out" "$tmp/work"; rm -f "$fake/signed" "$fake/cargo.args" "$fake/cargo.env" "$fake/transient"
   printf '{"commit":null,"app_version":"%s"}\n' "${built-$v+0123456789ab}" >"$tmp/app/pill-build.json"
   sums_of "$v" "${feed-https://releases.pill.dev}" >"$tmp/build.sums"
@@ -521,6 +533,11 @@ out="$tmp/dist/out" cli="pill-v$v-windows-x86_64" app="pill-desktop-v$v-windows-
 
 if [ "$part" = release ]; then
 release "a release" 0 -- --defender-scan
+# Each held to its version but Cua's own, NSIS's and the installer itself: as built, with pill.exe and Pill.exe;
+# then the tarball's, which has no Pill.exe, and each installer's, which has no pill.exe.
+of_ours() { grep -cxF "  check-windows-crt.py: $1 programs say Pill made them, what they are and their version, $v" "$tmp/out"; }
+holds "  ... every program of Pill's of this version, as built" test "$(of_ours $((${#sidecars[@]} + 1)))" = 1
+holds "  ... and in the tarball and both installers" test "$(of_ours ${#sidecars[@]})" = 3
 holds "  ... every file of it, and no other" test "$(ls "$out" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.sums $cli.tar.gz"
 holds "  ... its sums right" bash -c "cd '$out' && sha256sum --quiet -c '$cli.sums'"
 holds "  ... of every file but themselves" test "$(sed '1d; s/^[^ ]*  //' "$out/$cli.sums" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.tar.gz"
@@ -748,6 +765,12 @@ without "no web app" "no index.html in the web app" "$tmp/app/index.html" 'rm "$
 without "a sidecar that is a link" "pill-hub.exe is a link" "$tmp/bin/pill-hub.exe" 'ln -sf /bin/true "$at"'
 without "a link in the web app" "assets/a.js is a link" "$tmp/app/assets/a.js" 'ln -sf /etc/hosts "$at"'
 without "a program that needs the C runtime's DLLs" "needs the C runtime's DLLs (VCRUNTIME140.dll)" "$tmp/bin/pill-hub.exe" 'pe "$at" VCRUNTIME140.dll'
+# Left from an earlier build, or saying nothing of itself.
+without "a Pill.exe of an earlier version" "Pill.exe: says its FileVersion is '1.2.2', not '1.2.3.0' or '1.2.3': it is not of version 1.2.3" "$tmp/shell/Pill.exe" 'program "$at" Pill 1.2.2 1.2.2'
+without "one of this version's pre-release" "Pill.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3'" "$tmp/shell/Pill.exe" 'program "$at" Pill 1.2.3-redpill.1 1.2.3-redpill.1'
+without "one that does not say who made it" "Pill.exe: has no version resource" "$tmp/shell/Pill.exe" 'pe "$at" KERNEL32.dll'
+without "a sidecar of an earlier version" "pill-hub.exe: says its FileVersion is '1.2.2.0', not '1.2.3.0' or '1.2.3': it is not of version 1.2.3" "$tmp/bin/pill-hub.exe" 'program "$at" "Pill Hub" 1.2.2.0 1.2.2'
+without "a CLI of an earlier version" "pill.exe: says its ProductVersion is '1.2.2', not '1.2.3'" "$tmp/bin/pill.exe" 'program "$at" Pill 1.2.2.0 1.2.2'
 without "no written offer" "no pill/packaging/WRITTEN_OFFER.txt: it is needed" "$repo/pill/packaging/WRITTEN_OFFER.txt" 'rm "$at"'
 without "one with no place for the release" "names no release" "$repo/pill/packaging/WRITTEN_OFFER.txt" 'echo offer >"$at"'
 without "a checkout with Windows' line ends" "LICENSE has Windows' line ends" "$repo/LICENSE" 'printf "a\r\n" >"$at"'

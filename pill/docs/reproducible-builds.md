@@ -358,7 +358,9 @@ built for Redpill releases alone, never the public stable. Every program Pill bu
 byte the same from any checkout path and any Cargo home, and so is the CLI tarball beside it
 (`pill-v<ver>-windows-x86_64.tar.gz`). The installer around them is not, not even twice on one machine: Tauri's
 NSIS bundler writes the folders to create in the order of an unsorted `HashSet`, and each file with the time it was
-last written. To compare two, unpack both (`7z x`) and compare the files.
+last written. To compare two, unpack both (`7z x`) and compare the files, leaving out the two that
+NSIS and 7-Zip make: `uninstall.exe` and the installer's script, `[NSIS].nsi`. They follow that order and those
+times, so they can differ where every installed program is the same.
 
 ## Reporting a problem
 

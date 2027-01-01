@@ -285,6 +285,15 @@ export CARGO_PROFILE_RELEASE_DEBUG=0
 # A path's trailing / would keep a map from matching (/root/.cargo/ is no
 # prefix of /root/.cargo/registry/...): taken off, / alone kept.
 trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done; printf '%s' "$p"; }
+# A folder's path with every link in it resolved, though the end of it may not
+# be there yet.
+physical() {
+  local p rest=""
+  p="$(trim_slash "$1")"
+  while [ ! -d "$p" ]; do rest="/$(basename "$p")$rest"; p="$(dirname "$p")"; done
+  p="$(cd "$p" && pwd -P)" || return 1
+  printf '%s' "$(trim_slash "${p%/}$rest/")"
+}
 repo="$(trim_slash "$repo")"
 cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
 rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
@@ -406,8 +415,9 @@ else
   # cargo-xwin writes CFLAGS_<target> and CXXFLAGS_<target> itself, over any
   # that are set: its own flags, then CL_FLAGS, which it alone reads. Its
   # compiler is clang-cl, which hands on to Clang what /clang: is before. And
-  # the folder Microsoft's headers are unpacked in, as __FILE__ names them.
-  xwin_cache="$(trim_slash "${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}")"
+  # the folder Microsoft's headers are unpacked in, as __FILE__ names them:
+  # with its links resolved, as cargo-xwin does before it names them.
+  xwin_cache="$(physical "${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}")"
   export CL_FLAGS="${CL_FLAGS:+$CL_FLAGS }/clang:${c_prefix_maps// -ffile/ /clang:-ffile} /clang:-ffile-prefix-map=$xwin_cache=/xwin"
 fi
 

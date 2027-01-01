@@ -22,8 +22,9 @@ since the .msi's tools (WiX 3) run nowhere else. In this order, for an installed
 Pill takes itself for whole only when each file has the size its list says
 (pill/desktop/src/shipped.rs), and a signature changes that:
 
-  1. everything needed is there, plain files alone, and no program needs a C
-     runtime DLL (check-windows-crt.py);
+  1. everything needed is there, plain files alone, no program needs a C
+     runtime DLL, and every one of Pill's says it is this release's: none left
+     from an earlier build is signed (check-windows-crt.py);
   2. the SHA-256 of each program and library as built is kept, in
      pill-v<ver>-windows-x86_64-unsigned.sha256: what a rebuild from source gives
      (named as in --bin-dir; the desktop app's own is desktop/Pill.exe);
@@ -236,10 +237,13 @@ class Release:
                 say("  " + said.strip().replace("\n", "\n  "))
             raise Refused(f"{what} (exit {code})")
 
-    def crt(self, *paths):
+    def crt(self, *paths, ours=True):
+        """No program at `paths` needs a C runtime DLL, and, but for an installer itself
+        (not `ours`: its stub is Tauri's), each of Pill's says it is of this version."""
         readobj = os.environ.get("PILL_READOBJ")
+        says = ["--check-versioninfo", "--expected-version", self.version] if ours else []
         self.run(
-            [sys.executable, "-I", os.path.join(HERE, "check-windows-crt.py"), *(["--readobj", readobj] if readobj else []), *paths],
+            [sys.executable, "-I", os.path.join(HERE, "check-windows-crt.py"), *(["--readobj", readobj] if readobj else []), *says, *paths],
             "a program cannot ship (above)",
         )
 
@@ -562,7 +566,9 @@ class Release:
                 wrong.append("no uninstall.exe")
         wrong += self.unsigned_in(files, made_there)
         self.wrong(wrong, os.path.basename(path))
-        self.crt(*([path] if nsis else []), root)
+        if nsis:
+            self.crt(path, ours=False)
+        self.crt(root)
         say(f"{NAME}: {os.path.basename(path)}: {len(want)} files as made, and every program in it signed")
 
     def list_wrong(self, files, expected, nsis):

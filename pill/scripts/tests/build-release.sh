@@ -251,6 +251,14 @@ says "  ... the host's rustc, through the wrapper" "$tmp/out" "host rustc: the s
 says "  ... cargo through the link at one fixed path" "$tmp/out" "cargo runs through: /tmp/pill-release-src (a link to the checkout)"
 exits "CL_FLAGS already set" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_XWIN_CACHE=/xw CL_FLAGS=/W0 -- 0.1.1 windows
 says "  ... kept, the maps after them" "$tmp/out" "CL_FLAGS=/W0 $cl_maps"
+# cargo-xwin resolves the links in the cache's path, so the map names what they lead to.
+xw="$(mkdir -p "$tmp/xwin/real" && cd "$tmp/xwin" && pwd -P)"
+ln -s real "$tmp/xwin/link"
+for to in "" /not/yet; do
+  exits "an xwin cache through a link${to:+, its end not made yet}" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_XWIN_CACHE="$tmp/xwin/link$to/" -- 0.1.1 windows
+  says "  ... mapped as cargo-xwin names it" "$tmp/out" "CL_FLAGS=${cl_maps%/xw=/xwin}$xw/real$to=/xwin"
+done
+check "  ... and no folder made by a plan" test ! -e "$tmp/xwin/real/not"
 # Both of Windows' cargo builds and the desktop app's go through the link, and
 # it is checked once more after the last.
 check "windows' cargo builds go through the link" test "$(grep -c 'cargo xwin build .*--manifest-path "$src/pill/' "$script")" = 2 -a "$(grep -c 'cargo xwin build' "$script")" = 2
