@@ -546,6 +546,15 @@ fn session_drift(label: &str, want: &Value, got: &Value) -> Vec<String> {
     shape::diff(&required(want), &required(got))
 }
 
+/// What the report says of `label`'s [`optional_modes`] in a live session
+/// shape, as [`session_drift`] passes over them: `None` when it offers none.
+fn optional_modes_note(label: &str, got: &Value) -> Option<String> {
+    let options = got["configOptions"].as_array().into_iter().flatten().filter(|o| o["category"] == "mode");
+    let values: Vec<&Value> = options.filter_map(|o| o["values"].as_array()).flatten().collect();
+    let offered: Vec<&str> = optional_modes(label).iter().copied().filter(|m| values.iter().any(|v| *v == m)).collect();
+    (!offered.is_empty()).then(|| format!("{label}: optional mode {} offered", offered.join(", ")))
+}
+
 #[test]
 fn only_antigravity_clis_auto_mode_is_optional() {
     let path = repo_root().join("crates/harness/tests/fixtures/contracts/antigravity.json");
@@ -579,7 +588,14 @@ fn only_antigravity_clis_auto_mode_is_optional() {
     // not for another agent.
     assert_eq!(session_drift("antigravity-cli", cli, &with(cli, "model", "auto")).len(), 1);
     let server = &fixture["session_new"];
-    assert_eq!(session_drift("agy_acp_server", server, &with(server, "mode", "auto")).len(), 1);
+    let server_auto = with(server, "mode", "auto");
+    assert_eq!(session_drift("agy_acp_server", server, &server_auto).len(), 1);
+
+    // The report says when it was offered, and only then.
+    assert_eq!(optional_modes_note("antigravity-cli", &cli_auto).as_deref(), Some("antigravity-cli: optional mode auto offered"));
+    for (label, got) in [("antigravity-cli", cli), ("antigravity-cli", &with(cli, "model", "auto")), ("agy_acp_server", &server_auto)] {
+        assert_eq!(optional_modes_note(label, got), None);
+    }
 }
 
 /// `initialize` and `session/new` on a raw client, each compared with the
@@ -620,6 +636,7 @@ async fn acp_contract(
             let got = shape::session_shape(&result);
             s.capture(label, "session_new", &got);
             s.capture(label, "session_new_raw", &result);
+            row.notes.extend(optional_modes_note(label, &got));
             drift.extend(session_drift(label, &fixture["session_new"], &got).into_iter().map(|d| format!("session/new{d}")));
             Some(result)
         }

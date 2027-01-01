@@ -38,7 +38,8 @@
 #   (PILL_BUILD_VERSION) sends, which no other build here can tell.
 # - harness-contracts: zeron-harness's library unit tests, then the
 #   harnesses' pins and session contracts, offline (its harness_contracts
-#   test; harness-smoke.yml is the live half).
+#   test, and harness_smoke_live's own unit tests; harness-smoke.yml is the
+#   live half).
 # - web: the sync client and the web app built (the app's build is its
 #   typecheck, then vite), the sync client's tear property and model
 #   tests, the app's unit tests that need no browser, the Office deck
@@ -488,8 +489,9 @@ jobs:
   # well formed and drift caught, and the model/effort selection rules run on
   # those snapshots (Antigravity 1.5.2's thinking_level split among them).
   # zeron-harness's library unit tests (crates/harness/src) run first in the
-  # same build: nothing else in CI tests the root workspace's crates. The
-  # live half is harness-smoke.yml.
+  # same build: nothing else in CI tests the root workspace's crates. Of
+  # harness_smoke_live only its unit tests run here: the live smoke in it is
+  # ignored, and harness-smoke.yml runs that.
   harness-contracts:
     name: Harness contracts (offline)
     runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
@@ -507,7 +509,7 @@ jobs:
           key: harness-contracts
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Unit tests and contracts
-        run: cargo test --manifest-path Cargo.toml --locked -p zeron-harness --lib --test harness_contracts --no-fail-fast
+        run: cargo test --manifest-path Cargo.toml --locked -p zeron-harness --lib --test harness_contracts --test harness_smoke_live --no-fail-fast
 
   web:
     name: Web app and sync client
