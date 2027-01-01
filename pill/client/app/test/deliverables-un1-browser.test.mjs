@@ -661,7 +661,7 @@ function mount(o: any) {
         verdict
         part={o.part}
         extraNotes={extra()}
-        composer={o.part ? (p: any) => <textarea class="t-changes" value={p.text} ref={(f: any) => p.area(f, true)} /> : undefined}
+        composer={o.part ? (p: any) => <textarea class="t-changes" value={p.text} ref={(f: any) => p.area(f, true)} onInput={(e: any) => p.onText(e.currentTarget.value, false)} /> : undefined}
         onAnswer={(_e: MouseEvent, v: "yes" | "no") => void carry?.run(v).then((ok: boolean) => log.carried.push({ v, ok, at: performance.now() }))}
         onCarry={(c: any) => (carry = c)}
       />
@@ -971,7 +971,7 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
   });
 
   // waves/active #63605 Minor: the reply that stays back is still counted, and every sync closed the prompt just opened.
-  test("the empty What changes? stays open as the ask's row syncs, and closes only as notes arrive where none were", async () => {
+  test("the empty What changes? stays open as the ask's row syncs, and closes only as a note arrives", async () => {
     const open = () => page.run(`!!document.querySelector(".akp-answers .t-changes")`);
     const settle = () => page.run(`new Promise((r) => setTimeout(r, 60))`);
     const sync = async () => {
@@ -986,6 +986,21 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
       await sync();
       assert.equal(await open(), true, `open and empty after sync ${i + 1}`);
     }
+    const buttons = () => page.run(`[...document.querySelectorAll(".akp-answers .btn")].map((b) => b.textContent.trim())`);
+    // The reply counted already (1), a note that can go arrives (2): it takes over all the same.
+    await page.run(`(__m.extra(1), true)`);
+    await settle();
+    assert.equal(await open(), false, "a note arrived over the one counted: Send notes, one tap");
+    assert.deepEqual(await buttons(), ["Send notes (2)", "Approve"]);
+
+    // The same with words in it: it stays, its words kept.
+    const w = await answer({ ...o, replies: [["del_a", "dnt_d", "Waits"]], drafts: ["dnt_d"] });
+    assert.deepEqual(w.carried.map((c) => c.ok), ["prompted"]);
+    await page.run(`((f) => { f.value = "Shorter"; f.dispatchEvent(new InputEvent("input", { bubbles: true })); return true; })(document.querySelector(".akp-answers .t-changes"))`);
+    await settle();
+    await page.run(`(__m.extra(1), true)`);
+    await settle();
+    assert.equal(await page.run(`document.querySelector(".akp-answers .t-changes")?.value ?? null`), "Shorter", "its words stay");
 
     // None counted, the prompt opened at the press: a sync leaves it, and a note arriving takes over from it.
     await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J(o)}), true)`);
@@ -998,7 +1013,7 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     await page.run(`(__m.extra(1), true)`);
     await settle();
     assert.equal(await open(), false, "a note arrived: Send notes, one tap");
-    assert.deepEqual(await page.run(`[...document.querySelectorAll(".akp-answers .btn")].map((b) => b.textContent.trim())`), ["Send notes", "Approve"]);
+    assert.deepEqual(await buttons(), ["Send notes", "Approve"]);
   });
 
   test("a reply the send skips for its stand-in is never counted: Request changes asks what to change at the press", async () => {

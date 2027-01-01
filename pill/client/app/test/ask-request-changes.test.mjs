@@ -105,7 +105,7 @@ test("the wiring: AskView hands the pin its part, AskPin asks first, the bar and
   // A request too old to open again takes its words, still held as sent, with it: before notes take over, too.
   const letGo = pin.indexOf('if (recalled && "letGo" in recalled) hold(ask, part, { note: undefined, dictated: undefined });');
   assert.ok(letGo > 0 && letGo < pin.indexOf("if (noted) {", letGo - 400), "let go before Send notes can carry them");
-  assert.match(pin, /if \(untrack\(requesting\) && !untrack\(reqText\)\.trim\(\)\) dropRequest\(ask, part\);/, "notes take over only an empty composer");
+  assert.match(pin, /if \(arrived && untrack\(requesting\) && !untrack\(reqText\)\.trim\(\)\) dropRequest\(ask, part\);/, "notes arriving take over only an empty composer");
   assert.match(pin, /shouldPromptForChanges\(\{ notes: totalNotes\(\), hasComment: commentHeld\(heldOf\(props\.ask, props\.part\)\), composerOpen: requesting\(\) \}\)/);
   // The field above its buttons: a stray second tap lands in it.
   const bar = read("asks/Questions.tsx");

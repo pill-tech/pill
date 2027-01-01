@@ -653,13 +653,13 @@ export function AskPin(props: {
   // the caret in it. Only a change request sent from here brings it back (`recallRequest`), never a comment written
   // elsewhere (a thread's card). Another ask (or part) starts closed. Notes arriving take over (Send notes, one tap)
   // only while it holds nothing; with words in it, it stays, and its send carries the words and the notes.
-  // Arriving is none to some, never the same ones told again by a sync: the prompt may have been opened over a reply
-  // counted that its send keeps back (on a note still a draft), and then it stays for the words.
+  // Arriving is more than were counted, never the same ones told again by a sync: the prompt may have been opened over a
+  // reply counted that its send keeps back (on a note still a draft), and then it stays for the words until another comes.
   let reqFor = "";
-  let wasNoted = false;
+  let wasNotes = 0;
   createEffect(
-    () => [props.ask, props.part ?? "", props.answerable && props.verdict, totalNotes() > 0] as const,
-    ([ask, part, can, noted]) => {
+    () => [props.ask, props.part ?? "", props.answerable && props.verdict, totalNotes()] as const,
+    ([ask, part, can, notes]) => {
       const k = `${ask}\0${part}`;
       if (k !== reqFor) {
         reqFor = k;
@@ -668,8 +668,9 @@ export function AskPin(props: {
         setReqText("");
         setReqDictated(false);
       }
-      const arrived = noted && !wasNoted;
-      wasNoted = noted;
+      const noted = notes > 0;
+      const arrived = notes > wasNotes;
+      wasNotes = notes;
       if (!part) return;
       // The part's own words win over the copy (edited on a thread's card since the Undo); a request too old to open
       // again takes its words, still held as sent, with it (`recallRequest`).
