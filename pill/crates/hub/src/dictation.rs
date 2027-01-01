@@ -3785,8 +3785,7 @@ impl RunnerBackend {
     fn locate(&self, runtime: LocalRuntime) -> Option<Runner> {
         if let Some((own, version)) = self.data.as_deref().and_then(|data| runners::installed_runner_version(data, runtime)) {
             return Some(match runtime {
-                // One installed before may be older, and refuses an option it
-                // does not know.
+                // One of another version is asked first, as the PATH's is.
                 LocalRuntime::ParakeetOnnx => Runner::Sherpa { path: own, searches: version.strip_prefix('v') == Some(crate::dictation_worker::ABI_VERSION) },
                 LocalRuntime::WhisperGgml => Runner::Whisper(own),
             });
@@ -4269,12 +4268,18 @@ async fn heard_in_halves(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, whole
 /// The program a local model is run with.
 #[derive(Clone)]
 enum Runner {
-    /// `searches`: it takes the worker's own search
-    /// ([`crate::dictation_worker::SEARCH`]) and its options.
+    /// `searches`: it is known to take the worker's own search
+    /// ([`crate::dictation_worker::SEARCH`]) and its options
+    /// ([`SEARCH_OPTIONS`]). Any other is asked ([`runners::takes`]) before it
+    /// is given them: one that does not know an option refuses to run.
     Sherpa { path: PathBuf, searches: bool },
     Mlx(PathBuf),
     Whisper(PathBuf),
 }
+
+/// The options of `sherpa-onnx-offline` the worker's search is asked for with.
+/// The last came with 2.0.2; those before refuse it.
+const SEARCH_OPTIONS: [&str; 3] = ["--decoding-method", "--max-active-paths", "--length-reward"];
 
 /// What is said when no runner for a Parakeet model is on the hub's machine.
 pub const NO_PARAKEET_RUNNER: &str = "no Parakeet runner is installed on the hub's machine: install sherpa-onnx (`sherpa-onnx-offline`) or parakeet-mlx, or set PILL_LOCAL_STT_CMD";
@@ -4324,7 +4329,8 @@ fn runner_command(runner: Runner, job: &LocalJob<'_>, wav: &Path, samples: u64, 
             // searches by itself, which lost no short one its words.
             if searches && crate::dictation_worker::rewarded(samples, WAV_RATE) {
                 use crate::dictation_worker::{SEARCH, SEARCH_PATHS, TOKEN_REWARD};
-                c.arg(format!("--decoding-method={SEARCH}")).arg(format!("--max-active-paths={SEARCH_PATHS}")).arg(format!("--length-reward={TOKEN_REWARD}"));
+                let [method, paths, reward] = SEARCH_OPTIONS;
+                c.arg(format!("{method}={SEARCH}")).arg(format!("{paths}={SEARCH_PATHS}")).arg(format!("{reward}={TOKEN_REWARD}"));
             }
             c.arg(wav);
             c
@@ -4463,7 +4469,7 @@ impl LocalSttBackend for RunnerBackend {
             } else {
                 // The runner first: with none, what is missing is said,
                 // whatever the recording is.
-                let runner = self.locate(job.model.runtime).ok_or_else(|| no_runner(job.model.runtime))?;
+                let mut runner = self.locate(job.model.runtime).ok_or_else(|| no_runner(job.model.runtime))?;
                 // The model kept loaded, where it can be: once it fails
                 // (to start, or on this recording), the runner run once.
                 let mut made: Option<PathBuf> = None;
@@ -4508,7 +4514,12 @@ impl LocalSttBackend for RunnerBackend {
                 let path = wav.clone();
                 let pcm = tokio::task::spawn_blocking(move || PcmFile::open(&path)).await.ok().and_then(Result::ok).flatten();
                 let samples = pcm.as_ref().map_or(u64::MAX, |pcm| pcm.samples);
-                if matches!(runner, Runner::Sherpa { .. }) {
+                if let Runner::Sherpa { path, searches } = &mut runner {
+                    // Asked each time, as it may be changed for another at any
+                    // time, and only where the answer is used.
+                    if !*searches && crate::dictation_worker::rewarded(samples, WAV_RATE) {
+                        *searches = runners::takes(path, &SEARCH_OPTIONS, deadline.into()).await;
+                    }
                     again = pcm.map(|pcm| (runner.clone(), pcm));
                 }
                 let command = runner_command(runner, &job, &wav, samples, local_stt_threads())?;
@@ -6231,8 +6242,7 @@ pub(crate) mod tests {
         let found = path_only.runners();
         assert_eq!(found.get("parakeet_onnx").map(PathBuf::from), Some(own.clone()));
         // The hub's own, of the pinned version, searches as the worker does.
-        // The PATH's, or one installed before, is given no option it may not
-        // know.
+        // The PATH's, or one of another version, is not known to.
         let searches = |backend: &RunnerBackend| match backend.locate(LocalRuntime::ParakeetOnnx) {
             Some(Runner::Sherpa { searches, .. }) => searches,
             _ => panic!("no sherpa-onnx"),
@@ -6408,6 +6418,71 @@ pub(crate) mod tests {
                 assert_eq!(given.contains(flag), searched, "{samples} at {rate} Hz, {flag}: {given}");
             }
         }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A runner that is not the hub's own of the pinned version is asked what
+    /// it takes before 30 s or more is searched as the worker does. One that
+    /// does not name every option, or does not say, is given none of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runner_of_another_version_searches_so_only_where_it_says_it_can() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = std::env::temp_dir().join(format!("pill-run-once-asked-{}", std::process::id()));
+        let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
+        let all = "echo '  --decoding-method : how (string)\n  --max-active-paths : how many (int)\n  --length-reward : what (float)'";
+        let (long, short) = (480_000, 479_999);
+        for (case, help, samples, asked, searched) in [
+            ("2.0.2 or later", format!("{all} >&2"), long, 1, true),
+            ("on its standard output, failing", format!("{all}; exit 1"), long, 1, true),
+            ("under 30 s", format!("{all} >&2"), short, 0, false),
+            ("before 2.0.2", "echo '  --decoding-method\n  --max-active-paths' >&2".to_owned(), long, 1, false),
+            ("another option that begins the same", "echo '--decoding-method --max-active-paths --length-reward-scale' >&2".to_owned(), long, 1, false),
+            ("it says nothing", "exit 255".to_owned(), long, 1, false),
+        ] {
+            // Its words are the flags it was given; it refuses any it does not
+            // name, as the real one does.
+            let refuses = if searched { "" } else { "case \"$*\" in *--length-reward*) exit 255;; esac\n" };
+            let script = format!("#!/bin/sh\nif [ \"$1\" = --help ]; then echo >> '{}'; {help}; exit; fi\n{refuses}echo \"$*\"\n", data.join("asked").display());
+            for own in [true, false] {
+                own_sherpa(&data, &script);
+                let backend = if own {
+                    let manifest = runners::runner_dir(&data, LocalRuntime::ParakeetOnnx).join(runners::MANIFEST);
+                    let mut other: runners::RunnerManifest = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+                    other.version = "v2.0.1".into();
+                    std::fs::write(&manifest, serde_json::to_vec(&other).unwrap()).unwrap();
+                    RunnerBackend::new(None, Some(data.clone()), |_| None)
+                } else {
+                    // A `find` takes no folder of the test's: the PATH's is
+                    // kept where this process alone looks.
+                    fn on_the_path(name: &str) -> Option<PathBuf> {
+                        Some(std::env::temp_dir().join(format!("pill-run-once-asked-path-{}", std::process::id())).join(name))
+                    }
+                    let path = on_the_path("sherpa-onnx-offline").unwrap();
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, &script).unwrap();
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    RunnerBackend::new(None, None, on_the_path)
+                };
+                let audio = data.join("speech.wav");
+                std::fs::write(&audio, wav_of(16_000, &vec![0.1; samples])).unwrap();
+                let job = LocalJob { model: &model, dir: &data, audio: &audio, mime: "audio/wav", language: "", hint: "", wav_prep_ms: &AtomicU64::new(0), audio_bytes: None, stt_backend: &OnceLock::new() };
+                let given = backend.transcribe(job).await.unwrap();
+                assert!(given.contains("--model-type=nemo_transducer"), "{case}: {given}");
+                for flag in ["--decoding-method=modified_beam_search", "--max-active-paths=3", "--length-reward=0.3"] {
+                    assert_eq!(given.contains(flag), searched, "{case}, the hub's own {own}, {flag}: {given}");
+                }
+                assert_eq!(std::fs::read_to_string(data.join("asked")).unwrap_or_default().lines().count(), asked, "{case}, the hub's own {own}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("pill-run-once-asked-path-{}", std::process::id())));
+        // One that never answers holds a recording up no longer than its time.
+        own_sherpa(&data, &format!("#!/bin/sh\n{all}\nexec sleep 60\n"));
+        let (own, _) = runners::installed_runner_version(&data, LocalRuntime::ParakeetOnnx).unwrap();
+        let asked = Instant::now();
+        assert!(!runners::takes(&own, &SEARCH_OPTIONS, (asked + Duration::from_millis(300)).into()).await);
+        assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
         let _ = std::fs::remove_dir_all(&data);
     }
 

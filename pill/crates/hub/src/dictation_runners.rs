@@ -707,6 +707,9 @@ pub(crate) async fn retrying_busy(mut spawn: impl FnMut() -> std::io::Result<tok
 
 /// How long a runner may take to say how it is used.
 const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long it may take while a recording waits on it: a release's own answers
+/// in milliseconds, one wrapped in a script within a second or two.
+const TAKES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What a loader says when a program cannot start: a library missing, one
 /// too old (glibc, libstdc++), a symbol not found, or a file not for this
@@ -726,8 +729,7 @@ const LOADER_SAYS: &[&str] = &[
 /// code signature refused, an instruction this CPU lacks). How it answers
 /// is not read otherwise.
 pub async fn starts(binary: &Path) -> Result<(), String> {
-    let mut command = tokio::process::Command::new(binary);
-    command.arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let mut command = help_command(binary);
     // Spawned before the wait below begins: a runner that never started is
     // an error, never taken for one still running when its time is up.
     let child = spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("the runner does not start on this machine: {err}"))?;
@@ -748,6 +750,26 @@ pub async fn starts(binary: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `binary --help`, what it says read, stopped once no longer waited on.
+fn help_command(binary: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(binary);
+    command.arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    command
+}
+
+/// Whether the runner `binary` names every one of `options` in its `--help`:
+/// one that does not know an option it is given writes nothing down. A no
+/// where it does not say so in time ([`TAKES_WITHIN`], and by `deadline`).
+pub async fn takes(binary: &Path, options: &[&str], deadline: tokio::time::Instant) -> bool {
+    let deadline = deadline.min(tokio::time::Instant::now() + TAKES_WITHIN);
+    let mut command = help_command(binary);
+    let run = async { spawn_retrying_busy(&mut command, Some(deadline)).await?.wait_with_output().await };
+    let Ok(Ok(ran)) = tokio::time::timeout_at(deadline, run).await else { return false };
+    let said = format!("{}\n{}", String::from_utf8_lossy(&ran.stderr), String::from_utf8_lossy(&ran.stdout));
+    let named: std::collections::HashSet<&str> = said.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).collect();
+    options.iter().all(|option| named.contains(option))
 }
 
 /// Whether Parakeet's resident library at `lib` loads in `worker`
