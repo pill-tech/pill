@@ -2309,9 +2309,10 @@ async fn left_alone(s: &mut Setup, thread: &ThreadId, what: &str) {
 }
 
 /// A setup whose thread's first message (`Go`) failed as its sandbox could
-/// not be started, its provider answering `refusal`, not known to pass and
-/// told as `said`. The thread and that turn. A start has longer than the provider takes to say so, so the
-/// failure itself ends the turn.
+/// not be started, its provider answering `refusal`, not known to pass (or
+/// let go after a few tries) and told as `said`. The thread and that turn.
+/// A start has longer than the provider takes to say so, so the failure
+/// itself ends the turn.
 async fn unstartable(name: &str, refusal: &str, said: &str) -> (Setup, tokio::task::JoinHandle<()>, ThreadId, serde_json::Value) {
     let mut s = setup(name, |config| {
         quick(config);
@@ -2323,7 +2324,7 @@ async fn unstartable(name: &str, refusal: &str, said: &str) -> (Setup, tokio::ta
     s.refuse(refusal);
     s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
     let failed = failed_after(&mut s, &thread, &serde_json::Value::Null).await;
-    assert!(!parked_unstarted(&s, &thread), "not known to pass: never parked");
+    assert!(!parked_unstarted(&s, &thread), "not known to pass: not parked");
     left_alone(&mut s, &thread, "as it failed").await;
     let notices = s.notices();
     assert_eq!(notices.matches("could not start:").count(), 1, "one note: {notices}");
@@ -2346,6 +2347,59 @@ async fn a_message_whose_sandbox_could_not_be_started_is_left_by_another_link_an
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_whose_sandbox_was_refused_for_good_is_left_by_another_link_and_a_hub_line() {
     left_by_another_link_and_a_hub_line("sbx-refused-held", KEY_REFUSED, "401 unauthorized").await;
+}
+
+/// What the hub says of a repository whose clone is past its own time, the
+/// repository named for a word of a refusal.
+const SLOW_CLONE: &str = r#"{"error":{"code":"failed","message":"https://github.com/acme/billing.git could not be seeded: its clone took longer than 180 s (timed out)"}}"#;
+
+/// A message whose repository's clone is too slow for its sandbox waits
+/// parked and is tried again, a slow forge passing, but only a few times: a
+/// repository that never clones in time is then said once, with why, never
+/// a fresh sandbox made for it again and again until its time to live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_whose_repository_clones_too_slowly_is_tried_a_few_times_then_said() {
+    let (mut s, _tick, _, _) = unstartable("sbx-slow-clone", SLOW_CLONE, "its clone took longer than 180 s").await;
+    assert_eq!(s.creates(), 4, "its first try and three more");
+    assert!(!s.notices().contains("stayed away"), "{}", s.notices());
+}
+
+/// Only slow clones count towards those few tries: a provider not reached
+/// for as many tries first leaves a slow clone all of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_clone_after_other_passing_failures_still_has_all_its_own_tries() {
+    let mut s = setup("sbx-slow-clone-after", |config| {
+        quick(config);
+        config.sandbox_wake_ms = 10_000;
+    })
+    .await;
+    let _tick = ticking(&s.clock);
+    let thread = s.thread("Slow after");
+    let pending = |s: &Setup| s.hub.transcripts.view(&thread).and_then(|v| v.pending_recovery).filter(|p| p.parked && p.unstarted);
+    s.refuse(UNREACHED);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    wait_for("three wakes spent on a provider not reached", || pending(&s).is_some_and(|p| p.wakes >= 3)).await;
+    assert_eq!(pending(&s).map(|p| p.slow_clones), Some(0), "no clone was slow yet");
+
+    s.refuse(SLOW_CLONE);
+    wait_for("the first slow clone parked again", || pending(&s).is_some_and(|p| p.slow_clones == 1)).await;
+    let first = s.creates();
+    assert!(!s.notices().contains("could not start"), "nothing said yet: {}", s.notices());
+
+    failed_after(&mut s, &thread, &serde_json::Value::Null).await;
+    assert_eq!(s.creates(), first + 3, "three more tries after its first slow clone");
+    assert!(!parked_unstarted(&s, &thread), "let go");
+    left_alone(&mut s, &thread, "its slow clones spent").await;
+    let notices = s.notices();
+    assert_eq!(notices.matches("could not start:").count(), 1, "one note: {notices}");
+    assert!(notices.contains("its clone took longer than 180 s"), "{notices}");
+}
+
+/// Let go so, it is left as one refused for good is: another link coming up
+/// makes no clone faster, and would have it tried a few times over again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_whose_repository_cloned_too_slowly_is_left_by_another_link_and_a_hub_line() {
+    left_by_another_link_and_a_hub_line("sbx-slow-clone-held", SLOW_CLONE, "its clone took longer than 180 s").await;
 }
 
 async fn left_by_another_link_and_a_hub_line(name: &str, refusal: &str, said: &str) {

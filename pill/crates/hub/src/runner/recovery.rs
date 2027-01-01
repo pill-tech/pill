@@ -979,6 +979,25 @@ pub(super) fn is_transient_sandbox_start_error(why: &str) -> bool {
     sandbox_start_reasons(why).iter().any(|said| sandbox_reason_transient(said))
 }
 
+/// How many times a message is parked again for its sandbox after its
+/// repository's clone was too slow: each try makes a fresh sandbox and may
+/// spend the whole time a clone may take, so a repository that never clones
+/// in time is said after a few (about a quarter of an hour of them, most of
+/// it the clones'), not tried until its message's time to live. Only slow
+/// clones count: tries that failed for something else passing (a provider
+/// full, not reached) leave it all of these.
+const SLOW_CLONE_RETRIES: u8 = 3;
+
+/// Whether a thread's cloud sandbox could not be made ready (`why`) for
+/// nothing passing but a repository's clone too slow
+/// ([`crate::sandbox_git::says_clone_too_slow`]): tried again only
+/// [`SLOW_CLONE_RETRIES`] times. Beside another provider's passing failure
+/// (full, not reached) that one is waited out.
+pub(super) fn is_slow_clone_start_error(why: &str) -> bool {
+    let mut passing = sandbox_start_reasons(why).into_iter().filter(|said| sandbox_reason_transient(said)).peekable();
+    passing.peek().is_some() && passing.all(|said| crate::sandbox_git::says_clone_too_slow(&said))
+}
+
 /// Whether a thread's cloud sandbox that could not be made ready (`why`)
 /// was refused for good by every provider tried: no try again changes it,
 /// so a message parked for its sandbox is let go and said, once per message,
@@ -2671,7 +2690,10 @@ impl Runner {
     /// [`ParkUnstarted::Parked`] when it waits, [`ParkUnstarted::Expired`]
     /// when it was let go and said so: either way its caller says nothing
     /// more, but only one that waits ended for now, not for good.
-    pub(super) async fn park_unstarted(&mut self, thread: &ThreadId, row: &Thread, fresh: bool) -> ParkUnstarted {
+    /// `slow_clone`: it failed as its repository's clone was too slow
+    /// ([`is_slow_clone_start_error`]), counted for
+    /// [`Runner::slow_clones_spent`].
+    pub(super) async fn park_unstarted(&mut self, thread: &ThreadId, row: &Thread, fresh: bool, slow_clone: bool) -> ParkUnstarted {
         let Some(first) = row.queued.first() else { return ParkUnstarted::NotParked };
         let before = self.transcripts.view(thread).and_then(|view| view.pending_recovery).filter(|pending| pending.parked && pending.unstarted && pending.queued.as_deref() == Some(first.id.as_str()));
         // `fresh` false parks again only the very message parked before,
@@ -2695,6 +2717,7 @@ impl Runner {
             unstarted: true,
             queued: Some(first.id.clone()),
             wakes: before.as_ref().map_or(0, |before| before.wakes),
+            slow_clones: before.as_ref().map_or(0, |before| before.slow_clones).saturating_add(u8::from(slow_clone)),
             ..Default::default()
         };
         self.transcripts.set_durable(thread, Meta::PendingRecovery(Some(Box::new(pending.clone())))).await;
@@ -2706,19 +2729,32 @@ impl Runner {
         ParkUnstarted::Parked
     }
 
+    /// Whether `thread`'s head message, parked for its sandbox (F3), was
+    /// parked for its repository's clone too slow as often as it may be
+    /// ([`SLOW_CLONE_RETRIES`]; tries that failed for anything else do not
+    /// count): that again lets it go, as one refused for good is
+    /// ([`Runner::let_go_unstarted`]).
+    pub(super) fn slow_clones_spent(&self, thread: &ThreadId, row: &Thread) -> bool {
+        let Some(first) = row.queued.first() else { return false };
+        self.transcripts.view(thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.parked && pending.unstarted && pending.queued.as_deref() == Some(first.id.as_str()) && pending.slow_clones >= SLOW_CLONE_RETRIES)
+    }
+
     /// A message of `thread` parked for its sandbox (F3) whose start was
-    /// just refused for good ([`is_permanent_sandbox_start_error`]): no
-    /// longer waited for, so its start's failure is said now, unless it was
-    /// for this message before (one notice per message,
-    /// [`Runner::on_no_node`]), rather than tried again until its time to
-    /// live. It stays queued, refused. True when one was parked.
-    pub(super) async fn let_go_unstarted(&mut self, thread: &ThreadId, row: &Thread) -> bool {
+    /// just refused for good ([`is_permanent_sandbox_start_error`]), or
+    /// whose repository's clone was too slow once too often (`slow_clone`,
+    /// [`Runner::slow_clones_spent`]): no longer waited for, so its start's
+    /// failure is said now, unless it was for this message before (one
+    /// notice per message, [`Runner::on_no_node`]), rather than tried again
+    /// until its time to live. It stays queued, refused. True when one was
+    /// parked.
+    pub(super) async fn let_go_unstarted(&mut self, thread: &ThreadId, row: &Thread, slow_clone: bool) -> bool {
         let Some(first) = row.queued.first() else { return false };
         let parked = self.transcripts.view(thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.parked && pending.unstarted && pending.queued.as_deref() == Some(first.id.as_str()));
         if parked {
             self.sandbox_parked.remove(thread);
             self.transcripts.set_durable(thread, Meta::PendingRecovery(None)).await;
-            eprintln!("pill-hub: thread {thread}'s message no longer waits for its sandbox: its start was refused for good");
+            let why = if slow_clone { "its repository's clone was too slow too often" } else { "its start was refused for good" };
+            eprintln!("pill-hub: thread {thread}'s message no longer waits for its sandbox: {why}");
         }
         parked
     }
@@ -3710,8 +3746,8 @@ mod tests {
             ("wake_parked", two::<&ThreadId, u8, _, _>(Runner::wake_parked)),
             ("give_up_last_turn", three::<&ThreadId, &Thread, String, _, _>(Runner::give_up_last_turn)),
             ("park_pickup", four::<&ThreadId, &Thread, u64, bool, _, _>(Runner::park_pickup)),
-            ("park_unstarted", three::<&ThreadId, &Thread, bool, _, _>(Runner::park_unstarted)),
-            ("let_go_unstarted", two::<&ThreadId, &Thread, _, _>(Runner::let_go_unstarted)),
+            ("park_unstarted", four::<&ThreadId, &Thread, bool, bool, _, _>(Runner::park_unstarted)),
+            ("let_go_unstarted", three::<&ThreadId, &Thread, bool, _, _>(Runner::let_go_unstarted)),
             ("take_up_in_sandbox", four::<&ThreadId, &PendingRecovery, u8, Option<PickupCheck>, _, _>(Runner::take_up_in_sandbox)),
             ("fence_pickup", two::<&ThreadId, &str, _, _>(Runner::fence_pickup)),
             ("restore_held", three::<&Thread, &ThreadView, bool, _, _>(Runner::restore_held)),
@@ -4016,6 +4052,36 @@ mod tests {
         assert!(!says_transient("https://github.com/acme/timeout.git could not be seeded: no space left on device"));
     }
 
+    /// A repository's clone too slow is waited out as a passing failure is,
+    /// told apart so it is tried only a few times; beside another provider's
+    /// passing failure, that one is waited out.
+    #[test]
+    fn a_clone_too_slow_is_told_from_what_is_waited_out_for_as_long_as_it_takes() {
+        for why in [
+            "https://github.com/acme/billing.git could not be seeded: its clone took longer than 180 s (timed out)",
+            "https://github.com/acme/site.git could not be seeded: its fetch took longer than 180 s (timed out)",
+            "https://github.com/acme/site.git could not be seeded: packing its clone took longer than 120 s (timed out)",
+            "no sandbox provider could make this thread's sandbox: Lab Sandbox: invalid_input: create: no such size; Mock Cloud: https://github.com/acme/site.git could not be seeded: its clone took longer than 180 s (timed out)",
+        ] {
+            assert!(is_transient_sandbox_start_error(why) && is_slow_clone_start_error(why), "a few tries: {why}");
+            assert!(!is_permanent_sandbox_start_error(why), "never for good: {why}");
+        }
+        // A check of `HEAD` takes no longer for a large repository: the
+        // forge is slow, which passes.
+        let head = "https://github.com/acme/site.git could not be seeded: its check of HEAD took longer than 10 s (timed out)";
+        assert!(is_transient_sandbox_start_error(head) && !is_slow_clone_start_error(head), "waited out: {head}");
+        for why in [
+            "https://github.com/acme/site.git could not be seeded: seeding ran out of time (timed out)",
+            "https://github.com/acme/site.git could not be seeded: its clone was not done in the 29 s its last try had left (timed out)",
+            "https://github.com/acme/site.git could not be seeded: it is larger than 1024 MiB",
+            "no sandbox provider could make this thread's sandbox: Home Sandbox: capacity_exhausted: create: full; Mock Cloud: https://github.com/acme/site.git could not be seeded: its clone took longer than 180 s (timed out)",
+            "create: 401 unauthorized: its clone took longer than 180 s (timed out)",
+            "",
+        ] {
+            assert!(!is_slow_clone_start_error(why), "no slow clone alone: {why}");
+        }
+    }
+
     /// #itm_01MAQ61WGTNREDX574SESXPS4A: a repository not cloned as the
     /// machine holding its token was away (reconnecting after the hub
     /// restarted) or slow failed only for now, for all Git's `terminal
@@ -4313,9 +4379,9 @@ mod tests {
     #[test]
     fn a_pickup_kept_before_the_parked_and_kept_holds_reads_as_it_was() {
         let old: PendingRecovery = serde_json::from_str(r#"{"turn":"t","seq":3,"at":5,"why":"w","held":true,"text":"Continue"}"#).unwrap();
-        assert!(old.held && !old.parked && !old.kept && old.queued.is_none() && old.by.is_none() && old.wakes == 0, "{old:?}");
+        assert!(old.held && !old.parked && !old.kept && old.queued.is_none() && old.by.is_none() && old.wakes == 0 && old.slow_clones == 0, "{old:?}");
         assert_eq!(old.claims, None, "kept before claims were: none known, {old:?}");
-        let parked = PendingRecovery { parked: true, queued: Some("folded-1".into()), by: Some(Actor::Member { member: pill_proto::IdGen::new().id(1) }), wakes: 2, claims: Some(vec![(pill_proto::IdGen::new().id(1), 3)]), ..Default::default() };
+        let parked = PendingRecovery { parked: true, queued: Some("folded-1".into()), by: Some(Actor::Member { member: pill_proto::IdGen::new().id(1) }), wakes: 2, slow_clones: 1, claims: Some(vec![(pill_proto::IdGen::new().id(1), 3)]), ..Default::default() };
         let back: PendingRecovery = serde_json::from_str(&serde_json::to_string(&parked).unwrap()).unwrap();
         assert_eq!(back, parked);
         // Held none is kept as that, never read back as none known.
@@ -4324,7 +4390,7 @@ mod tests {
         assert_eq!(written["claims"], serde_json::json!([]), "{written}");
         assert_eq!(serde_json::from_value::<PendingRecovery>(written).unwrap(), none_held);
         let held = serde_json::to_value(PendingRecovery { held: true, ..Default::default() }).unwrap();
-        for unset in ["parked", "kept", "queued", "by", "wakes", "folded", "unstarted", "claims"] {
+        for unset in ["parked", "kept", "queued", "by", "wakes", "slow_clones", "folded", "unstarted", "claims"] {
             assert!(held.get(unset).is_none(), "{unset} is written only when set: {held}");
         }
     }

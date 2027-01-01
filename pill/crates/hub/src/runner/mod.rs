@@ -842,7 +842,8 @@ pub(crate) struct Runner {
     /// Of `refused`, the messages refused as their thread's cloud sandbox
     /// could not be started ([`WaitWhy::start_failed`]), for a reason not
     /// known to pass ([`Runner::on_no_node`]; a key refused, a sandbox
-    /// server that stops as it starts, say), with no wake of it armed. Never
+    /// server that stops as it starts, a repository's clone too slow too
+    /// often, say), with no wake of it armed. Never
     /// one that only waited for a machine or a provider's pool to connect,
     /// which that one coming up lets go. Held through a hub's own
     /// line and another node or sandbox link coming back, which would only

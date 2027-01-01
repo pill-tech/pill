@@ -2703,6 +2703,25 @@ fn out_of_time(what: &str, within: Duration, spell: Spell) -> String {
     }
 }
 
+/// What the hub says of a clone, or of the fetch that brings a kept one
+/// forward, past a limit of its own ([`Spell::Limit`]), lowercase; packing
+/// a clone past its own says the first too. Never the check of its forge's
+/// `HEAD`, which takes no longer for a large repository: past its limit the
+/// forge is slow or hangs, waited out as its other failures for now are.
+const CLONE_TOO_SLOW: &[&str] = &["its clone took longer than", "its fetch took longer than"];
+
+/// Whether `said` (lowercase) is a repository's clone past a limit of its
+/// own ([`SeedLimits::clone`]). It cannot be told whether the forge is slow
+/// for now or the repository always too slow to clone: so a sandbox start
+/// that failed so is tried again, but only a few times (`crate::runner`'s
+/// recovery), never until its message's time to live as one that ran out of
+/// what its seeding had left is ([`Spell::Left`], [`SEEDING_TIMED_OUT`]). It
+/// stays the hub's failure ([`SeedFailKind::Hub`]): the hub clones, so no
+/// other provider would be any faster.
+pub(crate) fn says_clone_too_slow(said: &str) -> bool {
+    CLONE_TOO_SLOW.iter().any(|words| said.contains(words))
+}
+
 /// Runs a command on the hub in a process group of its own, for at most
 /// `within` (`spell`: what that is): every process it started (Git's
 /// helpers, `tar`'s) is killed when it ends, runs out of time or is let go,
@@ -4140,9 +4159,12 @@ async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &
     let mut guest = match (code, Guest::said(&out, times, into)) {
         (Some(0), Some(guest)) => guest,
         (Some(0), None) => {
-            let said: String = redact_token(out.trim()).chars().take(300).collect();
-            let said = if said.is_empty() { said } else { format!(" (stdout: {said})") };
-            return Err(SeedError::sandbox(format!("its workspace could not be made: it printed no workspace path{said}")));
+            let beside = |name: &str, text: &str| {
+                let said: String = redact_token(text.trim()).chars().take(300).collect();
+                if said.is_empty() { said } else { format!(" ({name}: {said})") }
+            };
+            let (out, err) = (beside("stdout", &out), beside("stderr", &err));
+            return Err(SeedError::sandbox(format!("its workspace could not be made: it printed no workspace path{out}{err}")));
         }
         _ => return Err(SeedError::sandbox(format!("its workspace could not be made: {}", with_cut_exit(exec_failed(code, &out, &err), code, &out)))),
     };
@@ -6152,6 +6174,7 @@ exit $rc
             let why = out_of_time("its clone", within, spell);
             assert_eq!(why, said);
             assert!(is_transient_git_error(&why) && crate::runner::sandbox_says_transient(&why), "{why}");
+            assert_eq!(says_clone_too_slow(&why), spell == Spell::Limit, "slow only past a limit: {why}");
         }
     }
 
@@ -6286,6 +6309,7 @@ exit $rc
         for got in all {
             let why = got.err().unwrap();
             assert!(why.starts_with("its clone took longer than") && why.ends_with(" (timed out)"), "{why}");
+            assert!(says_clone_too_slow(&why), "{why}");
         }
         assert_eq!(f.calls(), ["clone"]);
         f.let_go("clone");
@@ -7180,6 +7204,7 @@ exit $rc
                 assert!(why.starts_with("its fetch took longer than"), "{why}");
             }
             assert!(crate::runner::sandbox_says_transient(&why), "tried again: {why}");
+            assert_eq!(says_clone_too_slow(&why), !failed_first, "slow only past a limit: {why}");
             let calls = f.calls();
             assert_eq!(calls, if failed_first { vec!["ls-remote", "fetch", "fetch"] } else { vec!["ls-remote", "fetch"] });
             assert_eq!(f.entry(&seed).load().unwrap().head.oid, first, "kept");
@@ -7190,7 +7215,8 @@ exit $rc
         // forge either.
         std::fs::write(f.ctl.join("ls-remote.sleep"), "30").unwrap();
         let why = clone_on_hub_with(&seed, &within(1), Duration::from_secs(30), FAST).await.err().expect("never the commit before");
-        assert!(why.starts_with("its check of HEAD took longer than"), "{why}");
+        assert!(why.starts_with("its check of HEAD took longer than") && !says_clone_too_slow(&why.to_lowercase()), "{why}");
+        assert!(crate::runner::sandbox_says_transient(&why), "tried again: {why}");
         std::fs::remove_file(f.ctl.join("ls-remote.sleep")).unwrap();
 
         // The forge failing the clone itself: what is cached, as before.
@@ -8094,17 +8120,20 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
     }
 
     /// So is a workspace's that could not be made; one said made with no
-    /// path to it says so, with what it printed.
+    /// path to it says so, with what it printed on either.
     #[tokio::test]
     async fn a_workspace_that_cannot_be_made_says_the_plugins_error_or_that_no_path_came() {
-        for (name, exit, says, why) in [
-            ("plugin", 1, r#"{"error":{"code":"unavailable","message":"502 from the provider"}}"#, "its workspace could not be made: unavailable: 502 from the provider"),
-            ("silent", 1, "", "its workspace could not be made: it exited 1"),
-            ("no-path", 0, "", "its workspace could not be made: it printed no workspace path"),
-            ("no-path-said", 0, "ready ?_token=abc123\n", "its workspace could not be made: it printed no workspace path (stdout: ready ?_token=[redacted])"),
+        for (name, exit, says, errs, why) in [
+            ("plugin", 1, r#"{"error":{"code":"unavailable","message":"502 from the provider"}}"#, "", "its workspace could not be made: unavailable: 502 from the provider"),
+            ("silent", 1, "", "", "its workspace could not be made: it exited 1"),
+            ("no-path", 0, "", " \n", "its workspace could not be made: it printed no workspace path"),
+            ("no-path-said", 0, "ready ?_token=abc123\n", "", "its workspace could not be made: it printed no workspace path (stdout: ready ?_token=[redacted])"),
+            ("no-path-erred", 0, "", "pwd: gone ?_token=abc123\n", "its workspace could not be made: it printed no workspace path (stderr: pwd: gone ?_token=[redacted])"),
+            ("no-path-both", 0, "ready\n", "pwd: gone\n", "its workspace could not be made: it printed no workspace path (stdout: ready) (stderr: pwd: gone)"),
         ] {
             let s = Seeding::new(&format!("seed-prepare-{name}"));
             s.answer("prepare", 1, exit, says);
+            std::fs::write(s.here.join("prepare.errs"), errs).unwrap();
             assert_eq!(s.seed(&[required(URL, ".", None)]).await.unwrap_err(), SeedError::sandbox(why.into()), "{name}");
         }
     }

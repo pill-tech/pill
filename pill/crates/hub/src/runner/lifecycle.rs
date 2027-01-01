@@ -3641,7 +3641,7 @@ impl Runner {
             // member's, a job's end told) waits in its queue for the
             // sandbox too, woken for now and then, rather than refused for
             // good (HC-R2 FU-2 F3).
-            let unstarted = if parked || link_helper || view.turn_open { ParkUnstarted::NotParked } else { Box::pin(self.park_unstarted(&thread, &row, true)).await };
+            let unstarted = if parked || link_helper || view.turn_open { ParkUnstarted::NotParked } else { Box::pin(self.park_unstarted(&thread, &row, true, false)).await };
             // Waits in its queue to be tried again; or, past its time to
             // live, let go with its one note said already.
             let parked_for_retry = parked || unstarted == ParkUnstarted::Parked;

@@ -423,7 +423,9 @@ fn deserialize_resume_kind_lossy<'de, D: serde::Deserializer<'de>>(from: D) -> R
 /// with `parked`, what waits at the head of the queue (`queued`) is no
 /// carry-on but a message a cloud sandbox dropped before its turn began
 /// (a member's, a job's end told): woken for as a parked carry-on is, and
-/// past its time only refused, with one note, never dropped.
+/// past its time only refused, with one note, never dropped. `slow_clones`:
+/// how many of its starts failed for nothing passing but its repository's
+/// clone too slow, counted apart from `wakes`, which every failure adds to.
 ///
 /// `parked` false, `held` false (HC-R2 FU-2 F3): a turn cut mid-flight
 /// when its node went away. On a cloud sandbox, which only a dispatch
@@ -463,6 +465,8 @@ pub struct PendingRecovery {
     pub by: Option<pill_proto::Actor>,
     #[serde(default, skip_serializing_if = "no_wakes")]
     pub wakes: u8,
+    #[serde(default, skip_serializing_if = "no_wakes")]
+    pub slow_clones: u8,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

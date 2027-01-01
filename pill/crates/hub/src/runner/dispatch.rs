@@ -8068,13 +8068,16 @@ impl Runner {
         // back send no `NodeUp`, so refused it would wait for good. One
         // refused for good (a key, a bill, what was asked) never parks, and
         // one parked before is let go, so the failure is said, once per
-        // message.
+        // message; so is one whose repository's clone was too slow a few
+        // times over.
         let transient = !handed && said.as_deref().is_some_and(is_transient_sandbox_start_error);
         let permanent = !handed && said.as_deref().is_some_and(is_permanent_sandbox_start_error);
-        if permanent && !parked && probe.is_none() {
-            Box::pin(self.let_go_unstarted(&thread, &row)).await;
+        let slow = !handed && said.as_deref().is_some_and(is_slow_clone_start_error);
+        let slow_spent = slow && self.slow_clones_spent(&thread, &row);
+        if (permanent || slow_spent) && !parked && probe.is_none() {
+            Box::pin(self.let_go_unstarted(&thread, &row, slow_spent)).await;
         }
-        let unstarted = if parked || probe.is_some() || permanent { ParkUnstarted::NotParked } else { Box::pin(self.park_unstarted(&thread, &row, handed || transient)).await };
+        let unstarted = if parked || probe.is_some() || permanent || slow_spent { ParkUnstarted::NotParked } else { Box::pin(self.park_unstarted(&thread, &row, handed || transient, slow)).await };
         // Waiting in its queue to be tried again (a pickup, or a message
         // its sandbox never began): its turn ended for now, interrupted as
         // when its node goes away ([`Runner::on_away`]), never failed, so
@@ -8084,11 +8087,11 @@ impl Runner {
         let parked_for_retry = parked || unstarted == ParkUnstarted::Parked;
         let quiet = parked_for_retry || unstarted == ParkUnstarted::Expired;
         // Its sandbox could not be started, for a reason not known to pass
-        // (one for good among them): marked so, or each node of the
-        // workspace coming up would start it to fail again. Never one that
-        // waited for a machine, or its provider's pool, to connect: that
-        // coming up is what runs it.
-        let lasts = start_failed && said.as_deref().is_some_and(|why| !is_transient_sandbox_start_error(why));
+        // (one for good, or a clone too slow too often, among them): marked
+        // so, or each node of the workspace coming up would start it to fail
+        // again. Never one that waited for a machine, or its provider's
+        // pool, to connect: that coming up is what runs it.
+        let lasts = start_failed && said.as_deref().is_some_and(|why| slow_spent || !is_transient_sandbox_start_error(why));
         if lasts && !quiet && probe.is_none() && self.sandbox_held(&thread, &row).await {
             if let Some(head) = self.refused.get(&thread).cloned() {
                 self.sandbox_start_refused.insert(thread.clone(), head);
