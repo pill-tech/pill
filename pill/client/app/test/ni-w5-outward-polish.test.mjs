@@ -250,6 +250,21 @@ async function told(app, ask) {
   assert.ok(said.ok, J(said));
 }
 const inThread = (app, w, ask) => app.run(`(__pill.go(${J({ project: w.project, screen: { kind: "thread", id: ask.thread } })}), true)`);
+/**
+ * The line brought to the middle of the screen as a reader brings it. A thread opens at its newest turn and draws only
+ * the turns near the screen, and the demo's agent goes on answering: the line may be above all that is drawn.
+ */
+async function readUp(app) {
+  const pane = `[...document.querySelectorAll('.th .msgs')].find((e) => e.getClientRects().length > 0)`;
+  await app.until(`!!${pane}?.querySelector('[data-k]')`, 15_000);
+  for (let n = 0; n < 40; n++) {
+    const at = await app.run(`(() => { const t = ${pane}.getBoundingClientRect(), r = ${ARC}?.getBoundingClientRect(); return { x: t.left + t.width / 2, y: t.top + t.height / 2, top: r ? r.top - t.top : null, h: t.height, up: ${pane}.scrollTop }; })()`);
+    if (at.top !== null && (at.up <= 0 || at.top >= at.h * 0.2) && at.top < at.h * 0.8) return;
+    const by = at.top === null ? -400 : Math.round(at.top - at.h * 0.4);
+    await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: by });
+    await sleep(120);
+  }
+}
 
 test("a draft's line in its thread says how the send went, as it settles and when it is opened later", { skip, timeout: 300_000 }, async (t) => {
   const app = await appOn(t, "outward_email_cal_drafts,asks_notices_ux_v2", DESK);
@@ -327,6 +342,7 @@ test("the question and the thread's line at every frame, Dark and Light", { skip
           await app.until(`!${SHOWN}`, 10_000);
           for (const { ask, end } of ended) {
             await inThread(app, w, ask);
+            await readUp(app);
             await says(app, end.as);
             await shoot(app, `${f.name}-${m}-thread-${end.as.toLowerCase().replace(" ", "-")}`);
           }
