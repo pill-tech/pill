@@ -1425,7 +1425,8 @@ pub fn mcp_names(vars: &BTreeMap<String, String>) -> Vec<String> {
 /// through the proxy (`<endpoint>/mcp/<id>`, this run's placeholder its
 /// bearer), and no host's address or secret: Codex, its own copy of
 /// `config.toml` (`codex`, from [`plan_with`]) with an `[mcp_servers.<name>]`
-/// for each, reading the placeholder from [`GUEST_MCP_TOKEN_VAR`]; Claude
+/// for each, reading the placeholder from [`GUEST_MCP_TOKEN_VAR`], and
+/// Pill's own alone marked as taking calls side by side; Claude
 /// Code, a config of its own (`--mcp-config`) in the VM's scratch folder
 /// `tmp`, under a folder of this run's own. Returns what to write, and the
 /// arguments to add.
@@ -1441,6 +1442,12 @@ pub fn guest_mcp_files(route: &McpRoute, endpoint: &str, harness: &str, codex: O
             server["url"] = toml_edit::value(url(&asked));
             server["bearer_token_env_var"] = toml_edit::value(GUEST_MCP_TOKEN_VAR);
             server["tool_timeout_sec"] = toml_edit::value(TOOL_TIMEOUT_SECS);
+            // Codex runs no other tool beside a call of a server without
+            // this, so one long wait would hold up every other call. Pill's
+            // own answers its calls side by side; no other is known to.
+            if asked == crate::tools::SERVER {
+                server["supports_parallel_tool_calls"] = toml_edit::value(true);
+            }
             table[name.as_str()] = toml_edit::Item::Table(server);
         }
         doc["mcp_servers"] = toml_edit::Item::Table(table);
@@ -2820,6 +2827,10 @@ mod tests {
         assert_eq!(doc["mcp_servers"]["docs"]["bearer_token_env_var"].as_str(), Some(GUEST_MCP_TOKEN_VAR));
         assert_eq!(doc["mcp_servers"]["pill"]["url"].as_str(), Some(format!("{GUEST_ENDPOINT}/mcp/pill").as_str()));
         assert_eq!(doc["mcp_servers"]["pill"]["tool_timeout_sec"].as_integer(), Some(TOOL_TIMEOUT_SECS));
+        // Pill's own takes calls side by side; a server the hub passes on is
+        // never said to.
+        let parallel: Vec<(&str, Option<bool>)> = doc["mcp_servers"].as_table().unwrap().iter().map(|(name, server)| (name, server.get("supports_parallel_tool_calls").map(|value| value.as_bool().unwrap()))).collect();
+        assert_eq!(parallel, [("pill", Some(true)), ("docs", None)]);
         let (files, args) = guest_mcp_files(&route, GUEST_ENDPOINT, "/usr/local/bin/claude", None, tmp).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(args, ["--mcp-config".to_owned(), files[0].path().to_string_lossy().into_owned()]);
@@ -2834,8 +2845,66 @@ mod tests {
             let scrubbed = file.replace(&guest[GUEST_MCP_TOKEN_VAR], "");
             assert!(!scrubbed.contains("4711"), "nothing of the machine's: {file}");
         }
+        assert!(!files[0].body.contains("supports_parallel_tool_calls"), "Codex's key alone: {}", files[0].body);
         let (files, args) = guest_mcp_files(&route, GUEST_ENDPOINT, "gemini", None, tmp).unwrap();
         assert!(files.is_empty() && args.is_empty(), "a harness of no known config is given none");
+    }
+
+    /// What `supports_parallel_tool_calls` promises Codex: a call of Pill's
+    /// own server is answered through the proxy while an earlier one waits.
+    #[tokio::test]
+    async fn a_vms_call_of_pills_own_tools_is_answered_while_an_earlier_one_waits() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+        // The node's tool server: a call for "slow" is answered once released.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap().to_string();
+        let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let held = release.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (arrived, held) = (arrived.clone(), held.clone());
+                tokio::spawn(async move {
+                    let service = hyper::service::service_fn(move |request: Request<Incoming>| {
+                        let (arrived, held) = (arrived.clone(), held.clone());
+                        async move {
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            let call = String::from_utf8_lossy(&body).into_owned();
+                            let _ = arrived.send(call.clone());
+                            if call == "slow" {
+                                held.notified().await;
+                            }
+                            Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from(format!("answered {call}")))))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
+                });
+            }
+        });
+        let (route, guest) = mcp_plan(&vars(&[(MCP_AT_VAR, &at), (MCP_KEY_VAR, "thread-tools-key"), (MCP_PILL_VAR, "1")]), GUEST_ENDPOINT).unwrap();
+        let dir = std::env::temp_dir().join(format!("pill-egress-par-{}", std::process::id()));
+        let path = dir.join("egress").join("proxy.sock");
+        let (listener, _hold) = bind(&path).unwrap();
+        tokio::spawn(Arc::new(Proxy::new(Vec::new()).unwrap().with_mcp(Some(route))).serve(listener));
+        let send = async |call: &str| {
+            let mut stream = super::super::af_unix::connect(&path).await.unwrap();
+            let request = format!("POST /mcp/pill HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{call}", guest[GUEST_MCP_TOKEN_VAR], call.len());
+            stream.write_all(request.as_bytes()).await.unwrap();
+            stream
+        };
+        let mut slow = send("slow").await;
+        assert_eq!(tokio::time::timeout(SOON, arrivals.recv()).await.unwrap().as_deref(), Some("slow"));
+        let (mut quick, mut answer) = (send("quick").await, String::new());
+        tokio::time::timeout(SOON, quick.read_to_string(&mut answer)).await.expect("answered while the earlier call waits").unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("answered quick"), "{answer}");
+        // The earlier one is still answered, and with its own answer.
+        release.notify_one();
+        let mut answer = String::new();
+        tokio::time::timeout(SOON, slow.read_to_string(&mut answer)).await.unwrap().unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("answered slow"), "{answer}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
