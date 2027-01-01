@@ -12187,7 +12187,7 @@ mod silent_cut_tests {
             let frames: Vec<NodeFrame> = seqs.map(says).collect();
             tokio::spawn(async move {
                 for frame in frames {
-                    assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), frame, false).await, None);
+                    assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), frame, false, false).await, None);
                 }
             })
         };

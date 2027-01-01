@@ -6513,8 +6513,9 @@ struct Writer {
     forgotten_kept: HashSet<ThreadId>,
     /// The threads whose nodes were told to send again from what is held
     /// ([`Writer::send_again`]), until a piece of them is next written.
-    /// Those of their pieces taken before that are still to come here, and
-    /// are left out: they follow one that was lost.
+    /// Until then a piece past the next is left out with no more said to
+    /// its node: it is thought one taken before the node was told, still on
+    /// its way here behind the one that was lost.
     lost: HashSet<ThreadId>,
 }
 
@@ -7429,12 +7430,16 @@ impl Writer {
                 Write::Piece { node, piece, .. } if piece.seq <= self.held(&wrote, &piece.thread) => wrote.ack(node, &piece.thread, piece.seq),
                 // Past the next its thread waits for: written, it would
                 // acknowledge the missing one with it, for good. So it is
-                // neither kept, told of nor acknowledged, and its node sends
-                // both again. Pieces are handed in as they are taken, in
-                // order, so the missing one was in a write that failed, and
-                // the node was told then. Should one ever come so with no
-                // failed write behind it, its node is told now: the thread
-                // would otherwise take every later piece and write none.
+                // neither kept, told of nor acknowledged. Pieces are handed
+                // in as they are taken, in order, so the missing one was in
+                // a write that failed, and the node was told then to send
+                // both again. Should one ever come so in a thread not
+                // waiting for that ([`Writer::lost`]), its node is told now:
+                // the thread would otherwise take every later piece and
+                // write none. One out of order in a thread that does wait
+                // is not told apart from those the failed write left
+                // behind: its node hears of it only as a later piece, past
+                // the gap it leaves, comes here.
                 Write::Piece { node, piece, .. } if piece.seq - self.held(&wrote, &piece.thread) > 1 => {
                     wrote.left_out += 1;
                     if wrote.derived.contains_key(&piece.thread) || !self.lost.contains(&piece.thread) {
@@ -17387,9 +17392,14 @@ mod tests {
         assert_eq!(acks(&mut out), [(thread.clone(), 1)]);
 
         // The write that held it fails; it is sent again, and once more
-        // before that is written.
+        // before that is written. Both pieces are taken before either is
+        // handed in: once the write fails, the third would be a gap.
         let raw = refusing(&dir, two.at);
-        hand(&store, &node, vec![two.clone(), three.clone()]).await;
+        for piece in [&two, &three] {
+            assert_eq!(store.take(&node, piece), Taken::Next);
+        }
+        store.write(&node, two.clone()).await;
+        store.write(&node, three.clone()).await;
         failed_writes(&store, 1).await;
         raw.execute_batch("DROP TRIGGER refused").unwrap();
         drop(raw);
