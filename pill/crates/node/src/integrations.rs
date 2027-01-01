@@ -7460,8 +7460,10 @@ fn finished(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[String],
 /// is redacted (`link`, `redact`) is so only as text: valid UTF-8 is
 /// redacted as [`finished`] redacts it, and bytes that are no UTF-8 fail
 /// closed, never written unredacted. `bytes` are given up for it, and each
-/// step's go as the next has its own: two copies at most are held at once,
-/// one where nothing in them is to be scrubbed.
+/// step's go as the next has its own: one copy is held where nothing in them
+/// is to be scrubbed, two at most while secrets and links are, and up to
+/// five for a moment where cards are redacted ([`Redact::apply`]: the text,
+/// and the copy each pass of [`redact_output`] makes of it).
 fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: &[String], link: Option<&regex::Regex>, redact: Option<&Redact>) -> Result<(Vec<u8>, bool), String> {
     let read_short = !eof || total > bytes.len();
     let as_text = link.is_some() || redact.is_some();
@@ -7480,7 +7482,11 @@ fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: 
         let Ok(text) = String::from_utf8(scrubbed) else {
             return Err(RAN_NOT_TEXT.into());
         };
-        let text = if link.is_some_and(|link| link.is_match(&text)) { scrub_links(&text, link) } else { text };
+        // As [`scrub_links`], but never copied where there is no link.
+        let text = match link {
+            Some(link) if link.is_match(&text) => link.replace_all(&text, REDACTED).into_owned(),
+            _ => text,
+        };
         match redact {
             Some(redact) => {
                 trimmed |= read_short && trim_cut_edges(&text, false, true).len() < text.len();
@@ -7691,7 +7697,7 @@ fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> R
 
 /// Why a started program is ended for want of one of its pipes (`which`: its
 /// standard `input`, `output` or `error`), in words that say it had started.
-fn unopened(which: &str) -> String {
+pub(crate) fn unopened(which: &str) -> String {
     started_then(&format!("its standard {which} could not be opened"))
 }
 
@@ -7889,7 +7895,8 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     .await
     .map_err(|_| format!("{} could not start: its start was cut short", prepared.program.display()))?;
     let w0::Started { run, stdin: pipe, stdout, stderr } = match begun {
-        Err(_) if prepared.called_off() => return Err(owner_step::REMOVED_BEFORE.into()),
+        // One that had started before it failed is never said not to have run.
+        Err(why) if prepared.called_off() => return Err(if refused_after_start(&why) { prepared.removed_while() } else { owner_step::REMOVED_BEFORE.into() }),
         begun => begun?,
     };
     // Killed and torn down, off the runtime's threads, on every way out: an

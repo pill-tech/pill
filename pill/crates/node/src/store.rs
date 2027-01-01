@@ -5019,8 +5019,25 @@ pub(crate) fn free_bytes(dir: &Path) -> std::io::Result<u128> {
     Ok(u128::from(stat.f_bavail as u64) * u128::from(stat.f_frsize as u64))
 }
 
+#[cfg(windows)]
+pub(crate) fn free_bytes(dir: &Path) -> std::io::Result<u128> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0u64;
+    // SAFETY: a NUL-ended path that outlives the call and a number of our
+    // own to fill; the two left out may be null.
+    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u128::from(available))
+}
+
 /// Elsewhere the room is not read: as good as enough.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn free_bytes(_dir: &Path) -> std::io::Result<u128> {
     Ok(u128::MAX)
 }
@@ -5353,6 +5370,16 @@ mod tests {
     fn store() -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
         (Store::open(&dir.join("node.sqlite3")).unwrap(), dir)
+    }
+
+    /// The room on a folder's disk is read, and one that is not there is an
+    /// error, never as good as enough.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn free_bytes_reads_the_disk_a_folder_is_on() {
+        let dir = std::env::temp_dir();
+        assert!((1..u128::from(u64::MAX)).contains(&free_bytes(&dir).unwrap()));
+        assert!(free_bytes(&dir.join(format!("pill-node-gone-{}", uuid::Uuid::new_v4()))).is_err());
     }
 
     /// The background work a stop cut is kept across the restart and read
