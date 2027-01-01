@@ -14,9 +14,11 @@ const require = createRequire(import.meta.url);
 const solidUrl = pathToFileURL(join(dirname(require.resolve("solid-js/package.json")), "dist/solid.js")).href;
 const { createRoot, createSignal, flush } = await import(solidUrl);
 
-const clock = (globalThis.__clock = { now: 1_000, every: new Set() });
+// `slept`: what the wall clock has gone beyond the other, which may stand while the device sleeps. `soon`: what waits a moment.
+const clock = (globalThis.__clock = { now: 1_000, slept: 0, every: new Set(), soon: new Set() });
 const [link, setLink] = createSignal(1);
-globalThis.__line = { link, lineReady: () => true, workingSetActive: () => true };
+const [lineReady, setReady] = createSignal(true);
+globalThis.__line = { link, lineReady, workingSetActive: () => true };
 const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
 globalThis.window = new EventTarget();
 globalThis.document = page;
@@ -26,7 +28,7 @@ const [{ useCounts }, { due }, L] = await loadMany(
     "../sync": "const { link, lineReady, workingSetActive } = globalThis.__line;",
     "solid-js": `import { createEffect, createSignal, onCleanup, untrack } from "${solidUrl}";`,
   },
-  "const performance = { now: () => globalThis.__clock.now }, setInterval = (f) => (globalThis.__clock.every.add(f), f), clearInterval = (f) => void globalThis.__clock.every.delete(f);",
+  "const performance = { now: () => globalThis.__clock.now }, Date = { now: () => globalThis.__clock.now + globalThis.__clock.slept }, setTimeout = (f) => (globalThis.__clock.soon.add(f), f), clearTimeout = (f) => void globalThis.__clock.soon.delete(f), setInterval = (f) => (globalThis.__clock.every.add(f), f), clearInterval = (f) => void globalThis.__clock.every.delete(f);",
 );
 
 const settle = async () => {
@@ -36,16 +38,23 @@ const settle = async () => {
   }
 };
 const names = (n) => Array.from({ length: n }, (_, i) => `o${i}`);
-/** The hook on `n` lists, its first reading done. `asks`: the lists asked for since last looked. `takes`: ms a page takes. */
-async function counting(n, { fails = () => false, takes = 0 } = {}) {
+/** What the device holds: one row of each of `lists`. */
+const holding = (...lists) => new Map(lists.map((l) => [l, new Map([[`row of ${l}`, 0]])]));
+/**
+ * The hook on `n` lists, its first reading done. `asks`: the lists asked for since last looked. `takes`: ms a page takes.
+ * `holds`: what the device holds at first. `waits`: what a page waits for.
+ */
+async function counting(n, { fails = () => false, takes = 0, holds = new Map(), waits = () => null } = {}) {
   let asks = [], rev = 0, at = clock.now;
-  const [lists] = createSignal(names(n));
-  const [held] = createSignal(new Map());
+  const [lists, setLists] = createSignal(names(n));
+  const [held, setHeld] = createSignal(holds);
   let counts;
   const dispose = createRoot((d) => {
     counts = useCounts(lists, held, async (list) => {
       asks.push(list);
       clock.now += takes;
+      const wait = waits(list);
+      if (wait) await wait;
       if (fails(list)) throw new Error("busy");
       return { rows: [], total: 5, rev: ++rev, hasMore: false };
     });
@@ -66,6 +75,21 @@ async function counting(n, { fails = () => false, takes = 0 } = {}) {
       await settle();
       return taken();
     },
+    /** The device holds `now`, and the moment a change waits for more of them is over. */
+    async holds(now) {
+      setHeld(now);
+      await settle();
+      pass(800);
+      for (const f of [...clock.soon]) clock.soon.delete(f), f();
+      await settle();
+      return taken();
+    },
+    async lists(now) {
+      setLists(now);
+      await settle();
+      return taken();
+    },
+    taken,
     dispose,
   };
 }
@@ -77,6 +101,7 @@ test("which lists are due: the longest unread first, those never read before the
   assert.deepEqual(due(["a", "b", "c", "d", "e"], at, 100, all, 3), ["d", "e", "b"]);
   assert.deepEqual(due(["a", "b", "c"], at, 100, (l) => (l === "b" ? 91 : 10)), ["c", "a"], "each by its own time");
   assert.deepEqual(due([], at, 100, all), []);
+  assert.deepEqual(due(["a", "b", "c"], at, 30, () => 10, 2), ["a", "c"], "a time yet to come, the clock set back, is as never");
 });
 
 test("a project of a few outcomes is read whole once a minute, and on a look back at the window half a minute on", async () => {
@@ -217,5 +242,52 @@ test("on a slow line that goes while lists are read again, those it took with it
     assert.deepEqual(await c.after(10_000, "line"), []);
     assert.deepEqual(await c.after(50_000), ["o0", "o1"], "its page came too late, or never");
     assert.deepEqual(await c.after(60_000), []);
+    c.dispose();
+  }));
+
+test("on a slow line a list whose row went while the line was not ready is read as it is ready again, and no other", () =>
+  slowly(async () => {
+    const c = await counting(3, { holds: holding("o0", "o1") });
+    await c.after(40_000, "focus");
+    setReady(false);
+    assert.deepEqual(await c.holds(holding("o0")), [], "no line to ask on");
+    assert.equal(c.counts().get("o1").total, 4, "one fewer, as far as is seen here");
+    setReady(true);
+    assert.deepEqual(await c.after(1_000, "line"), ["o1"]);
+    assert.equal(c.counts().get("o1").total, 5, "opened again meanwhile: the hub's number");
+    assert.deepEqual(await c.after(1_000, "line"), [], "read: nothing more is wanted");
+    c.dispose();
+  }));
+
+test("after the device slept, a slow line's lists are read by the time that went, though the page's own clock stood", () =>
+  slowly(async () => {
+    try {
+      const c = await counting(3);
+      assert.deepEqual(await c.after(1_000, "line"), []);
+      clock.slept += 2 * 3_600_000;
+      assert.deepEqual(await c.after(1_000, "line"), names(3), "on the new line");
+      clock.slept += 2 * 3_600_000;
+      assert.deepEqual(await c.after(1_000, "focus"), names(3), "on a look back");
+      clock.slept -= 3_600_000;
+      assert.deepEqual(await c.after(1_000), names(3), "the clock set back an hour does not hold them for one");
+      assert.deepEqual(await c.after(60_000), []);
+      c.dispose();
+    } finally {
+      clock.slept = 0;
+    }
+  }));
+
+test("on a slow line a list waiting to be read again is still read where the lists change first", () =>
+  slowly(async () => {
+    let open = null, wait = null;
+    const c = await counting(3, { holds: holding("o0", "o1", "o2"), waits: () => wait });
+    wait = new Promise((r) => (open = r));
+    assert.deepEqual(await c.holds(holding("o1", "o2")), ["o0"]);
+    assert.deepEqual(await c.holds(holding()), [], "they wait for the page asked for");
+    assert.deepEqual(await c.lists(["o0", "o1", "o3"]), []);
+    wait = null;
+    open();
+    await settle();
+    assert.deepEqual(c.taken(), ["o3", "o1"], "the new one and the one that waited, not the one that is gone");
     c.dispose();
   }));

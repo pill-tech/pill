@@ -38,7 +38,7 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
    * be read: wanted again, or its page never came.
    */
   const asked = new Map<string, number>();
-  /** When each list was last asked for, its page come or not. */
+  /** When each list was last asked for, its page come or not: by the wall clock, as the other may stand while the device sleeps. */
   const askedAt = new Map<string, number>();
   /** How many reads of each list failed since it was last wanted. */
   const failed = new Map<string, number>();
@@ -68,7 +68,7 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
         [...new Set(left)].filter((list) => asked.get(list) !== line && (failed.get(list) ?? 0) < TRIES),
         async (list) => {
           asked.set(list, line);
-          askedAt.set(list, performance.now());
+          askedAt.set(list, Date.now());
           const missed = () => {
             failed.set(list, (failed.get(list) ?? 0) + 1);
             if (asked.get(list) === line) asked.delete(list);
@@ -103,19 +103,25 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
   /** What is read on a new line, or as the lists change, of those not read on this line yet: all, and on a slow one those due. */
   const toRead = () => {
     const all = untrack(lists);
-    return untrack(lowBandwidth) ? due(all, askedAt, performance.now(), (list) => leastSlow(list, 0)) : all;
+    return untrack(lowBandwidth) ? due(all, askedAt, Date.now(), (list) => leastSlow(list, 0)) : all;
   };
 
   const on = () => lineReady() && workingSetActive();
   createEffect(
     () => (on() ? { line: link(), key: lists().join() } : null),
-    (at, was) => void (at && !(was && was.line === at.line && was.key === at.key) && read(toRead())),
+    (at, was) => {
+      if (!at || (was && was.line === at.line && was.key === at.key)) return;
+      // What the run before was still to read on this line stays wanted, though a slow line has it not due.
+      const now = new Set(untrack(lists));
+      read(toRead(), reading?.line === at.line ? left.filter((list) => now.has(list)) : []);
+    },
   );
 
   const again = (want: readonly string[]) => {
-    if (!here || !untrack(on)) return;
+    if (!here) return;
     for (const list of want) asked.delete(list);
-    read(want, left);
+    // With the line not ready they stay wanted, and are read as it is (`toRead`).
+    if (untrack(on)) read(want, left);
   };
   /** The lists a row came to or left here, with the rows that came, until they are read again. */
   let moved: Array<{ list: string; came: string | null }> = [];
@@ -135,7 +141,7 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
   const all = (most?: number) => {
     if (document.visibilityState === "hidden") return;
     const slow = untrack(lowBandwidth);
-    const want = due(untrack(lists), askedAt, performance.now(), (list) => (slow ? leastSlow(list, LEAST_MS) : LEAST_MS), most);
+    const want = due(untrack(lists), askedAt, Date.now(), (list) => (slow ? leastSlow(list, LEAST_MS) : LEAST_MS), most);
     if (want.length) again(want);
   };
   const back = () => all();
