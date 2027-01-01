@@ -6663,6 +6663,7 @@ impl<'a> Seer<'a> {
         fields.remove("secrets");
         fields.remove("secret_ask");
         fields.remove("folder_out");
+        fields.remove("folder_in");
         if by_unseen {
             fields.remove("by");
         }
@@ -17614,6 +17615,7 @@ mod tp2_collections {
                 "secrets": { "API_KEY": "deploy-key" },
                 "secret_ask": "ask_01JD0000000000000000000001",
                 "folder_out": { "folder": "/srv/film", "asker": w.sealed_thread },
+                "folder_in": "/srv/film/out",
                 "state": "done",
                 "by": { "kind": "member", "member": w.member },
                 "at": AT,
@@ -17633,7 +17635,7 @@ mod tp2_collections {
         assert_eq!(ids(&sealed), ["job_01JD0000000000000000000002"]);
         assert!(ids(&contact_sight(&w.store, &w.open_thread)).is_empty());
         let told = Seer::new(&open, &about).see(RowCollection::Jobs, open_job.clone()).unwrap();
-        assert!(told.get("secrets").is_none() && told.get("secret_ask").is_none() && told.get("folder_out").is_none(), "{told}");
+        assert!(told.get("secrets").is_none() && told.get("secret_ask").is_none() && told.get("folder_out").is_none() && told.get("folder_in").is_none(), "{told}");
         assert!(!told.to_string().contains(TOKEN) && !told.to_string().contains("deploy-key"), "{told}");
         assert!(told["command"].as_str().unwrap().contains("example.com/repo.git"), "{told}");
         // The member: every job, whole.

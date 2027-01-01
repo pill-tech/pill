@@ -1307,6 +1307,44 @@ fn his_assistant_lets_no_folder_out() {
     }
 }
 
+/// Nor one for a job that brings files back into a folder outside those
+/// allowed: his own yes lets them land there, and the job says so.
+#[test]
+fn his_assistant_lets_no_files_land_outside_the_folders_allowed() {
+    let mut w = World::new();
+    w.place("The office machine", 16);
+    imessage(&mut w);
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "ab".repeat(32)) })));
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&studio)).unwrap().id;
+    w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key", "use_for_heavy_jobs": true })));
+    let film = w.project("Film");
+    w.ok(w.member(), command("workspace.set_folder_access", serde_json::json!({ "mode": "fine_grained" })));
+    w.ok(w.member(), command("project.set_sent", serde_json::json!({ "project": film, "sent": { "folders": ["/srv/film"] } })));
+    let mut create = new_thread(Some(&film), "Cut the trailer");
+    create.place = Some(place);
+    let worker: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    for (to, his_alone) in [("/srv/private", true), ("/srv/film/day-1", false)] {
+        let job: JobStart = serde_json::from_value(serde_json::json!({ "thread": worker, "command": "ls", "sandbox": { "upload": false, "keep": true, "pull": { "paths": ["dist"], "to": to } } })).unwrap();
+        let ask = raised(&w.ok(World::agent(&worker), Command::JobStart(job)));
+        let mine = he_writes(&mut w, "yes, go ahead");
+        let yes = first_part(&w, &ask, AnswerValue::Yes);
+        if his_alone {
+            let refused = w.refused(World::agent(&mine), yes.clone());
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("the member's own to approve")), "{refused:?}");
+            w.ok(w.member(), yes);
+        } else {
+            w.ok(World::agent(&mine), yes);
+        }
+        ended(&mut w, &mine);
+        let kept = w.ask(&ask);
+        let PartSpec::Change { of: Some(ChangeOf::Setting { command: asked }), .. } = &kept.parts[0].spec else { panic!("{kept:?}") };
+        let started = w.store.apply(&Envelope::new(format!("setting-approved:{ask}:{}", kept.parts[0].id), w.member(), (**asked).clone()), w.now).unwrap();
+        let job: JobId = made(&started);
+        let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+        assert_eq!(row.folder_in.as_deref(), his_alone.then_some(to));
+    }
+}
+
 /// Nor one that gives a thread or a project folders to use on his machines.
 #[test]
 fn his_assistant_answers_no_ask_that_gives_folders() {

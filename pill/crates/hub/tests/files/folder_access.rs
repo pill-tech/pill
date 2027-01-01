@@ -559,3 +559,60 @@ async fn a_job_packs_no_folder_that_leads_out_of_the_allowed_ones() {
     assert!(pending.await.unwrap().unwrap_err().contains("update pill.dev"));
     nothing_asked(&mut w.old).await;
 }
+
+/// Where a sandbox job of the worker's may land what it brings back, in
+/// `lands_in` on `node`: `folder_in` as its row says a member let it land.
+fn lands_as(w: &World, node: &NodeId, lands_in: Option<&str>, folder_in: Option<&str>) -> tokio::task::JoinHandle<Result<Vec<String>, String>> {
+    let (record, files, node, lands_in) = (w.hub.record.clone(), w.hub.nodes.files(), node.clone(), lands_in.map(str::to_owned));
+    let by = Actor::Thread { thread: w.worker.clone() };
+    let id: pill_proto::JobId = IdGen::new().id(8);
+    let job: pill_proto::Job = serde_json::from_value(json!({ "id": id, "thread": w.worker, "command": "ls", "sandbox": { "upload": false, "pull": { "paths": ["dist"], "to": lands_in } }, "state": "running", "by": by, "folder_in": folder_in, "rev": 1, "created_rev": 1 })).unwrap();
+    let roots = ["/srv/film", "/srv/private"].map(str::to_owned);
+    tokio::spawn(async move { files.pull_held(&record, &node, &job, lands_in.as_deref(), &roots).await })
+}
+
+/// What a sandbox job brings back is weighed as it lands, whatever folder
+/// access was as the job was started: once the owner holds the machine to
+/// folders, only in those its thread is allowed, its own, or the very
+/// folder a member let it land in himself; and no folder it may no longer
+/// write counts. With every folder allowed it lands as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_in_flight_lands_nothing_outside_the_folders_allowed_since() {
+    let mut w = world("folders-job-lands").await;
+    let studio = w.studio_id.clone();
+    let both = Ok(vec!["/srv/film".to_owned(), "/srv/private".to_owned()]);
+    for lands_in in [Some("/srv/private/out"), Some("/srv/film"), None] {
+        assert_eq!(lands_as(&w, &studio, lands_in, None).await.unwrap(), both, "every folder allowed: {lands_in:?}");
+    }
+    w.member.done("workspace.set_folder_access", json!({ "mode": "fine_grained" }));
+    let still = Ok(vec!["/srv/film".to_owned()]);
+    let pending = lands_as(&w, &studio, Some("/Users/ana/cuts/day-1"), None);
+    says_home(&mut w.studio).await;
+    assert_eq!(pending.await.unwrap(), still, "one under its home, told by the machine");
+    let own = format!("~/.pill/node/threads/{}/out", w.worker);
+    for lands_in in ["/srv/film", "/srv/film/day-1", "~/cuts", "/srv/luts", own.as_str()] {
+        assert_eq!(lands_as(&w, &studio, Some(lands_in), None).await.unwrap(), still, "{lands_in}");
+    }
+    // The member's own word is for the folder he was asked about alone.
+    assert_eq!(lands_as(&w, &studio, Some("/srv/private/out"), Some("/srv/private/out")).await.unwrap(), still, "let in by him");
+    for (lands_in, folder_in) in [("/srv/private/out", None), ("/srv/private/out", Some("/srv/private")), ("/srv/private/out", Some("/srv/film")), ("/srv/filmed", None), ("/srv/film/../private", None)] {
+        let why = lands_as(&w, &studio, Some(lands_in), folder_in).await.unwrap().unwrap_err();
+        assert!(why.contains(&format!("{lands_in} on studio is not in the folders")) && why.contains("start the job again"), "{folder_in:?}: {why}");
+    }
+    nothing_asked(&mut w.studio).await;
+    // Allowed since, it lands.
+    w.member.done("thread.allow_paths", json!({ "thread": w.worker, "paths": ["/srv/private"], "node": studio }));
+    assert_eq!(lands_as(&w, &studio, Some("/srv/private/out"), None).await.unwrap(), both);
+}
+
+/// A machine gone as it is weighed is waited for, its home unknown: never a
+/// refusal the job would end on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_lands_once_its_machine_is_back_to_be_weighed() {
+    let mut w = world("folders-job-away").await;
+    w.member.done("workspace.set_folder_access", json!({ "mode": "fine_grained" }));
+    let away: NodeId = IdGen::new().id(3);
+    w.member.done("node.pair", json!({ "id": away, "name": "laptop", "public_key": pill_hub::keys::digest("the-key-the-laptop-was-given") }));
+    let why = lands_as(&w, &away, Some("/srv/private/out"), None).await.unwrap().unwrap_err();
+    assert!(!why.contains("is not in the folders"), "{why}");
+}

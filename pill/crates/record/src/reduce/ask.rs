@@ -1351,7 +1351,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     for part in &ask.parts {
         alone = alone || changes_standing_rule(ctx, part)?;
         if let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &part.spec {
-            alone = alone || super::folder_access::lets_folder_out(ctx, ask.asked_by(), command)?;
+            alone = alone || super::folder_access::passes_folder_access(ctx, ask.asked_by(), command)?;
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
@@ -4253,12 +4253,13 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     // Whatever else is the member's alone (`pill_proto::member_answers_alone`),
     // and work a thread would put on another machine where its approvals ask
     // everything first (`setting::exec_by_thread`).
-    // A job that takes a folder past those allowed off a machine is too.
-    let folder_out = match setting {
-        Some(command) => super::folder_access::lets_folder_out(ctx, ask.asked_by(), command)?,
+    // A job that takes a folder past those allowed off a machine, or brings
+    // files back into one, is too.
+    let past_folders = match setting {
+        Some(command) => super::folder_access::passes_folder_access(ctx, ask.asked_by(), command)?,
         None => false,
     };
-    if folder_out || setting.is_some_and(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) {
+    if past_folders || setting.is_some_and(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) {
         return not_allowed("this change is the member's own to approve: the owner answers this himself, in the app");
     }
     Ok(())

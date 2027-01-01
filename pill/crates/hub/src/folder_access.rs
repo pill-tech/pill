@@ -360,6 +360,42 @@ impl Files {
         Err(format!("{folder} on {} leads to a folder outside those this thread is allowed there: name the folder it leads to instead, and the owner is asked", first.machine))
     }
 
+    /// Whether what `job`, a sandbox one, brings back may land on `node`, as
+    /// far as folder access goes where its thread is held to folders there:
+    /// in `lands_in`, the folder named, else the one its thread works in.
+    /// Weighed as things stand now, whatever they were as the job was
+    /// started. Only inside the folders its thread is allowed there, in its
+    /// own, or in the very folder a member let it land in himself
+    /// ([`Job::folder_in`]). Given `roots`, those its thread may write, it
+    /// says which of them still count: the machine lands nothing by way of a
+    /// link but inside one of those
+    /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]).
+    pub async fn pull_held(&self, record: &Record, node: &NodeId, job: &Job, lands_in: Option<&str>, roots: &[String]) -> Result<Vec<String>, String> {
+        let Some(held) = self.held_as(record, &job.thread, node, false).await? else { return Ok(roots.to_vec()) };
+        let (id, on) = (job.thread.clone(), node.clone());
+        let (works_in, threads_dir) = record
+            .read(move |store| {
+                let works_in = store.find::<Thread>(id.as_str())?.and_then(|row| row.folder);
+                Ok((works_in, store.find::<Node>(on.as_str())?.filter(|node| !node.revoked).and_then(|node| node.threads_dir)))
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        let still: Vec<String> = roots.iter().filter(|root| held.in_folders(root)).cloned().collect();
+        // None: its thread's own in Pill's state, which the machine knows.
+        let Some(folder) = lands_in.map(str::to_owned).or(works_in).filter(|folder| !folder.trim().is_empty()) else { return Ok(still) };
+        if held.in_folders(&folder)
+            || pill_proto::own_thread_workspace_path_under(&folder, job.thread.as_str(), threads_dir.as_deref())
+            || job.folder_in.as_deref().is_some_and(|said| said.trim() == folder.trim())
+        {
+            return Ok(still);
+        }
+        // Its home may not have been told: weighed again once back.
+        if !self.line_open(node) {
+            return Err(crate::files::MACHINE_WENT_AWAY.into());
+        }
+        Err(format!("{folder} on {} is not in the folders this thread is allowed there now: start the job again, and the owner is asked", self.name_of(node)))
+    }
+
     /// The home folder of `node`'s user, as the machine last said it since
     /// its welcome: asked once, never for one that does not say its volumes.
     async fn home_of(&self, node: &NodeId) -> Option<String> {

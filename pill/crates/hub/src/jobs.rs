@@ -2981,9 +2981,19 @@ pub trait NodeReads: Send + Sync {
     /// may not: folder access keeps it there
     /// ([`crate::files::Files::upload_held`]).
     fn upload_held<'a>(&'a self, record: &'a Record, node: &'a NodeId, job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+
+    /// Which of `roots`, the folders its thread may write, count as `job`, a
+    /// sandbox one, lands what it brings back in `lands_in` on `node` (none:
+    /// the folder its thread works in), or why it may not land there: folder
+    /// access keeps it out ([`crate::files::Files::pull_held`]).
+    fn pull_held<'a>(&'a self, record: &'a Record, node: &'a NodeId, job: &'a Job, lands_in: Option<&'a str>, roots: &'a [String]) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, String>> + Send + 'a>>;
 }
 
 impl NodeReads for crate::files::Files {
+    fn pull_held<'a>(&'a self, record: &'a Record, node: &'a NodeId, job: &'a Job, lands_in: Option<&'a str>, roots: &'a [String]) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
+        Box::pin(crate::files::Files::pull_held(self, record, node, job, lands_in, roots))
+    }
+
     fn upload_held<'a>(&'a self, record: &'a Record, node: &'a NodeId, job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(crate::files::Files::upload_held(self, record, node, job))
     }
@@ -3109,7 +3119,8 @@ struct PullLanding {
     /// else the folder the thread works in.
     dest: Option<String>,
     /// The folders the thread may write: its machine lands nothing outside
-    /// them but the very folder named.
+    /// them but the very folder named, which folder access is asked about
+    /// first ([`Jobs::landing_held`]).
     roots: Vec<String>,
 }
 
@@ -3153,6 +3164,8 @@ struct Handing<'a> {
     sha: &'a str,
     /// Where it lands ([`PullLanding::lands_in`]).
     lands_in: Option<&'a str>,
+    /// As its first try read them ([`PullLanding::roots`]): folder access
+    /// says which still count ([`Jobs::landing_held`]).
     roots: &'a [String],
     isolated: bool,
     /// Whether its start is said (a large one's): not again at each try of
@@ -8451,7 +8464,8 @@ impl Jobs {
                             sent = Some((at.clone(), sent_on));
                             let got = self.hand_over(row, &at, &handing, hide, stop).await;
                             made = Some((landing.dest, archived));
-                            let went_away = matches!(&got, Err(Some(why)) if self.link_went_away(&at, sent_on, why));
+                            // Or as folder access was asked where it may land.
+                            let went_away = matches!(&got, Err(Some(why)) if why == crate::files::MACHINE_WENT_AWAY || self.link_went_away(&at, sent_on, why));
                             last = Some((at, pin));
                             match got {
                                 Ok(said) => break Ok(said),
@@ -8553,7 +8567,9 @@ impl Jobs {
     /// which its machine checks). With the folders the thread may write, as
     /// a save of a file is held (`file_write::writable_roots`): its machine
     /// lands nothing outside them but the very folder named, reached through
-    /// no link. Err: neither known, for good or (the record not read) now.
+    /// no link, and only where folder access still lets it land as it is
+    /// handed over ([`Jobs::landing_held`]). Err: neither known, for good or
+    /// (the record not read) now.
     async fn pull_setting(&self, thread: &ThreadId, node: &NodeId) -> Result<(LinkRoute, PullFor), String> {
         let route = self.pull_route(thread, node).await?;
         let thread = thread.clone();
@@ -8602,6 +8618,19 @@ impl Jobs {
         row.ok().flatten().map(|row| row.name).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "its machine".into())
     }
 
+    /// The folders what a job brought back (`handing`) may land in on `node`
+    /// by way of a link, or why it may not land where it is going: as folder
+    /// access stands now ([`NodeReads::pull_held`]), however long ago the job
+    /// was let start, or its last try made. `Err(None)` when the job was
+    /// stopped.
+    async fn landing_held(&self, row: &Job, node: &NodeId, handing: &Handing<'_>, stop: &mut watch::Receiver<bool>) -> Result<Vec<String>, Option<String>> {
+        let Some(reads) = self.reads.get().and_then(std::sync::Weak::upgrade) else { return Err(Some("this hub reads no files on nodes".into())) };
+        tokio::select! {
+            held = reads.pull_held(&self.record, node, row, handing.lands_in, handing.roots) => held.map_err(Some),
+            _ = crate::sandboxes::stop_asked(stop) => Err(None),
+        }
+    }
+
     /// One try at handing what a job brought back (`handing`) to its
     /// thread's machine over `node`, under its turn there
     /// ([`Jobs::deliver_turn`], taken here, after any wake or wait for
@@ -8612,8 +8641,10 @@ impl Jobs {
     /// there, checked again by its size and SHA-256 and unpacked where it
     /// lands
     /// ([`pill_proto::sandbox_jobs::pull_unpack_line`]), saying how far it
-    /// got as it goes. Leaves the clean-up to its caller. `Err(None)` when
-    /// the job was stopped.
+    /// got as it goes. Folder access is asked whether it may land there
+    /// before anything is sent, and again right before it is unpacked
+    /// ([`Jobs::landing_held`]). Leaves the clean-up to its caller.
+    /// `Err(None)` when the job was stopped.
     async fn hand_over(self: &Arc<Self>, row: &Job, node: &NodeId, handing: &Handing<'_>, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<String, Option<String>> {
         use futures_util::stream::{self, StreamExt};
         use pill_proto::sandbox_jobs::{pull_piece_line, pull_unpack_line, pulled_said, PACK_REFUSED, PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM, PULL_PIECE, PULL_REFUSED};
@@ -8624,6 +8655,8 @@ impl Jobs {
         if crate::runner::server_refuses(&self.record, &row.thread, node).await {
             return Err(Some(ON_NO_MACHINE.into()));
         }
+        // Nothing is sent that may not land.
+        self.landing_held(row, node, handing, stop).await?;
         // The connection its pieces go on: one is sent again only while it
         // is up. Gone, its caller reaches the machine again first.
         let piece_conn = self.outbox.connection(node);
@@ -8696,11 +8729,14 @@ impl Jobs {
             let taken = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
             return Err(why.map(|why| if says_sent(&why) { format!("{why} ({} / {})", sized(taken), sized(handing.size)) } else { why }));
         }
+        // Sending it may have taken long: asked again, and its unpack held
+        // to what is said now.
+        let roots = self.landing_held(row, node, handing, stop).await?;
         if large {
             self.printed(&row.id, JobStream::Stderr, hide(&format!("sandbox: unpacking pulled files on {machine}\n")));
         }
         handing.unpacking.store(true, Ordering::Release);
-        match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, handing.roots), isolated, PULL_UNPACK_WITHIN, stop).await {
+        match self.node_command(&row.thread, node, pull_unpack_line(handing.lands_in, row.thread.as_str(), handing.archive, handing.parts, handing.size, handing.sha, &roots), isolated, PULL_UNPACK_WITHIN, stop).await {
             Ok((out, _, Some(0))) => match pulled_said(&out) {
                 Some((files, at)) => Ok(format!("brought back {files} file{} to {at}", if files == 1 { "" } else { "s" })),
                 None => Err(Some("its machine unpacked it and did not say where".into())),
@@ -12439,11 +12475,24 @@ esac
         ids: Mutex<Vec<String>>,
         /// Why folder access keeps its folders on it, if it does.
         kept_in: Mutex<Option<String>>,
+        /// What folder access says, each time it is asked whether a job's
+        /// files may land on it: they may, once it has no more to say.
+        lands: Mutex<VecDeque<Result<Vec<String>, String>>>,
+        /// Where each was to land, and the folders its thread may write, as
+        /// it was asked.
+        lands_asked: Mutex<Vec<(Option<String>, Vec<String>)>>,
     }
 
     impl NodeReads for Machine {
         fn upload_held<'a>(&'a self, _record: &'a Record, _node: &'a NodeId, _job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
             Box::pin(async { self.kept_in.lock().unwrap().clone().map_or(Ok(()), Err) })
+        }
+
+        fn pull_held<'a>(&'a self, _record: &'a Record, _node: &'a NodeId, _job: &'a Job, lands_in: Option<&'a str>, roots: &'a [String]) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.lands_asked.lock().unwrap().push((lands_in.map(str::to_owned), roots.to_vec()));
+                self.lands.lock().unwrap().pop_front().unwrap_or_else(|| Ok(roots.to_vec()))
+            })
         }
 
         fn piece(&self, _node: &NodeId, mut order: ReadFile) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FilePiece, String>> + Send + '_>> {
@@ -12531,7 +12580,7 @@ esac
             jobs.use_sandboxes_with(keys, &self.dir.join("data"), &self.dir.join("state").to_string_lossy(), pace, self.clock.clone());
             let folder = self.dir.join("thread");
             std::fs::create_dir_all(&folder).unwrap();
-            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default() });
+            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default(), lands: Mutex::default(), lands_asked: Mutex::default() });
             let weak: std::sync::Weak<Machine> = Arc::downgrade(&machine);
             let reads: std::sync::Weak<dyn NodeReads> = weak;
             jobs.use_reads(reads);
@@ -12962,6 +13011,69 @@ esac
         assert!(names_in(&packs).is_empty(), "left on the machine: {:?}", names_in(&packs));
         assert!(!folder.join(".pill").exists(), "nothing is written in the thread's folder");
         assert_eq!(lines(&plugin.join("destroyed")).len(), 2, "both sandboxes destroyed");
+    }
+
+    #[cfg(unix)]
+    /// Folder access is asked whether a job's files may land before anything
+    /// is sent, and again right before they are unpacked. Kept out at either,
+    /// though the job was let start, nothing lands: it fails with its exit
+    /// code 0 kept, saying why, never tried again, and what was sent is
+    /// removed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_folder_access_keeps_out_lands_nothing() {
+        let mut w = World::new("sandbox-pull-kept-out").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let folder = machine.folder.clone();
+        let why = "it is not in the folders this thread is allowed there now";
+        for asks in [1, 2] {
+            let to = folder.join(format!("landed-{asks}"));
+            // Let land until the last time it is asked.
+            let roots = vec![folder.to_string_lossy().into_owned()];
+            *machine.lands.lock().unwrap() = (1..asks).map(|_| Ok(roots.clone())).chain([Err(why.to_owned())]).collect();
+            machine.lands_asked.lock().unwrap().clear();
+            let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+            jobs.start(job.clone()).await;
+            let ran = answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+            let row = w.ended(&job).await;
+            let log = row.log.clone().unwrap_or_default();
+            assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(0)), "{log}");
+            assert!(log.contains(&format!("could not be brought back to its machine: {why}")), "{log}");
+            assert!(!all_text(&jobs, &job).contains("trying again"), "a refusal is final: {log}");
+            let asked: Vec<Option<String>> = machine.lands_asked.lock().unwrap().iter().map(|(to, _)| to.clone()).collect();
+            assert_eq!(asked, vec![Some(to.to_string_lossy().into_owned()); asks], "asked of the folder it names, each time");
+            assert_eq!(ran.iter().any(|c| is_piece(c)), asks == 2, "nothing is sent once kept out: {ran:?}");
+            assert!(!ran.iter().any(|c| is_unpack(c)), "never unpacked: {ran:?}");
+            assert!(!to.exists(), "nothing landed");
+            assert!(names_in(&w.machine_packs(&row.thread)).is_empty(), "left on the machine: {:?}", names_in(&w.machine_packs(&row.thread)));
+        }
+        assert_eq!(lines(&plugin.join("destroyed")).len(), 2, "both sandboxes destroyed");
+    }
+
+    #[cfg(unix)]
+    /// The unpack is held to the folders folder access says still count, not
+    /// those read as the hand-over began; and where the machine went away as
+    /// it was asked, the hand-over is tried again, as for any other.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pulls_unpack_is_held_to_the_folders_that_still_count() {
+        let mut w = World::new("sandbox-pull-still-counts").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.set_deliver_pace(Duration::from_secs(5), Duration::from_millis(20));
+        let folder = machine.folder.clone();
+        let to = folder.join("landed");
+        let counts = "/srv/still-counts".to_owned();
+        *machine.lands.lock().unwrap() = [Err(crate::files::MACHINE_WENT_AWAY.to_owned()), Ok(Vec::new()), Ok(vec![counts.clone()])].into();
+        let job = w.sandbox_job("mkdir -p dist && echo built > dist/app.txt", json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } })).await;
+        jobs.start(job.clone()).await;
+        let ran = answer_until_pulled(&mut w, &jobs, &job, &folder).await;
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+        assert!(text.contains("trying again (2 of 3)"), "{text}");
+        assert_eq!(std::fs::read_to_string(to.join("dist/app.txt")).unwrap(), "built\n", "the very folder named, let in");
+        let unpacks: Vec<&String> = ran.iter().filter(|c| is_unpack(c)).collect();
+        assert!(unpacks.len() == 1 && unpacks[0].contains(&counts), "held to what was said last: {unpacks:?}");
     }
 
     #[cfg(unix)]
@@ -14680,7 +14792,7 @@ esac
         jobs.use_sandboxes_with_shared(sandboxes.clone(), keys, &w.dir.join("data"), &w.dir.join("state").to_string_lossy(), test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY), w.clock.clone());
         let folder = w.dir.join("thread");
         std::fs::create_dir_all(&folder).unwrap();
-        let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: w.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default() });
+        let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: w.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default(), lands: Mutex::default(), lands_asked: Mutex::default() });
         let weak: std::sync::Weak<Machine> = Arc::downgrade(&machine);
         let reads: std::sync::Weak<dyn NodeReads> = weak;
         jobs.use_reads(reads);
@@ -15068,7 +15180,7 @@ esac
             jobs.use_sandboxes_with_shared(Arc::new(Sandboxes::new(keys.clone()).with_pause_ttl(pause_ttl)), keys, &self.dir.join("data"), &self.dir.join("state").to_string_lossy(), pace, self.clock.clone());
             let folder = self.dir.join("thread");
             std::fs::create_dir_all(&folder).unwrap();
-            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default() });
+            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default(), lands: Mutex::default(), lands_asked: Mutex::default() });
             let weak: std::sync::Weak<Machine> = Arc::downgrade(&machine);
             let reads: std::sync::Weak<dyn NodeReads> = weak;
             jobs.use_reads(reads);
@@ -19573,6 +19685,10 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 self.let_out_asked.fetch_add(1, Ordering::SeqCst);
                 self.let_out.lock().unwrap().pop_front().unwrap_or(Ok(()))
             })
+        }
+
+        fn pull_held<'a>(&'a self, _record: &'a Record, _node: &'a NodeId, _job: &'a Job, _lands_in: Option<&'a str>, roots: &'a [String]) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
+            Box::pin(async move { Ok(roots.to_vec()) })
         }
 
         fn piece(&self, node: &NodeId, order: ReadFile) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FilePiece, String>> + Send + '_>> {

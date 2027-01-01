@@ -9734,6 +9734,14 @@ pub struct Job {
     /// it sends none, or an older hub wrote the row. Never told a thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_out: Option<FolderOut>,
+    /// The folder a sandbox job's `pull` lands in, as the job was started
+    /// (the one it names, else the one its thread worked in), where a member
+    /// himself let it land there, starting the job or saying yes to it: the
+    /// hub weighs it right before anything is written there. None: it brings
+    /// nothing back, only the folders its thread is allowed count, or an
+    /// older hub wrote the row. Never told a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_in: Option<String>,
     /// The provider a sandbox job runs on and why it went there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::sandbox_jobs::JobPlacement>,

@@ -1935,7 +1935,10 @@ pub fn pull_unpack_line(to: Option<&str>, thread: &str, archive: &str, parts: u6
     // The folders the thread may write (`roots`, as the hub named them; and
     // its own folder in the node's state): the folder it lands in must be
     // inside one by its real path, or be the very folder named, reached
-    // through no link (one the member said yes to, outside them).
+    // through no link: one the member said yes to, outside them. The line
+    // cannot tell that one from any other: the hub weighs the folder named
+    // against folder access right before it sends this line
+    // (`hub::folder_access`'s `pull_held`).
     let mut within: Vec<String> = roots.iter().filter_map(|r| folder_expr(Some(r))).collect();
     within.push(format!("\"${THREAD_STATE_VAR}\""));
     let within = within.join(" ");

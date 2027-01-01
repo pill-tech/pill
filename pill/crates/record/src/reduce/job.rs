@@ -1705,20 +1705,27 @@ pub(crate) fn folder_sent<'a>(target: &'a Thread, sandbox: &'a JobSandbox) -> Op
     sandbox.folder.as_deref().or_else(|| target.folder.as_deref().filter(|folder| !folder.trim().is_empty()))
 }
 
-/// Whose word lets a job of `target`'s, as it is started, take its folder
-/// off a machine ([`FolderOut`]): the member's own where he started it or
-/// said its yes himself, else that of the thread that asked for it
-/// (`caller`: the one whose call it is, applied on his direct word or not).
-/// The Hive's yes, or the owner's assistant's for him, is never his.
-fn folder_out(ctx: &Ctx, a: &JobStart, target: &Thread, caller: Option<&ThreadId>, approved: Option<&AskId>) -> R<Option<FolderOut>> {
-    let Some(folder) = a.sandbox.as_ref().and_then(|sandbox| folder_sent(target, sandbox)) else { return Ok(None) };
+/// The folder a sandbox job of `target`'s brings files back to: the one it
+/// names ([`JobSandbox::pull_to`]), else the one `target` works in. None: it
+/// brings nothing back, or to `target`'s own in Pill's state, whose path the
+/// machine alone knows.
+pub(crate) fn folder_landed_in<'a>(target: &'a Thread, sandbox: &'a JobSandbox) -> Option<&'a str> {
+    sandbox.pull.as_ref()?;
+    sandbox.pull_to().or(target.folder.as_deref()).filter(|folder| !folder.trim().is_empty())
+}
+
+/// Whose word starts a job of `target`'s: none where it is the member's own,
+/// as he started it or said its yes himself, else the thread that asked for
+/// it (`caller`: the one whose call it is, applied on his direct word or
+/// not). The Hive's yes, or the owner's assistant's for him, is never his.
+fn started_on_word_of(ctx: &Ctx, a: &JobStart, target: &Thread, caller: Option<&ThreadId>, approved: Option<&AskId>) -> R<Option<ThreadId>> {
     let asker = match approved.map(|ask| ctx.get::<Ask>(ask.as_str())).transpose()?.flatten() {
         Some(ask) if super::direct::said_himself(&ask, a).is_some() => None,
         Some(ask) => Some(ask.asked_by().cloned()),
         None if caller.is_none() && matches!(ctx.actor, Actor::Member { .. }) && ctx.acting_for.is_none() => None,
         None => Some(caller.cloned()),
     };
-    Ok(Some(FolderOut { folder: folder.to_owned(), asker: asker.map(|asker| asker.unwrap_or_else(|| target.id.clone())) }))
+    Ok(asker.map(|asker| asker.unwrap_or_else(|| target.id.clone())))
 }
 
 /// A thread's own folders, which it sends without asking whatever they
@@ -1941,7 +1948,11 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         Actor::Thread { thread } => Some(thread.clone()),
         _ => directing.as_ref().map(|(thread, _)| thread.clone()),
     };
-    let folder_out = folder_out(ctx, a, &thread, caller.as_ref(), approved.as_ref())?;
+    // Whose word lets its folder off a machine, and the folder its files
+    // come back to where that word is the member's own.
+    let asked_by = started_on_word_of(ctx, a, &thread, caller.as_ref(), approved.as_ref())?;
+    let folder_in = a.sandbox.as_ref().filter(|_| asked_by.is_none()).and_then(|sandbox| folder_landed_in(&thread, sandbox)).map(str::to_owned);
+    let folder_out = a.sandbox.as_ref().and_then(|sandbox| folder_sent(&thread, sandbox)).map(|folder| FolderOut { folder: folder.to_owned(), asker: asked_by });
     let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
     let notify_thread = notify_on_end.then(|| asker.or(caller).unwrap_or_else(|| thread.id.clone()));
     let place = kept_place(a, &thread);
@@ -1993,6 +2004,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         folder,
         run_next: None,
         folder_out,
+        folder_in,
         placement: None,
         secrets: a.secrets.clone(),
         secret_ask: a.secret_ask.clone(),

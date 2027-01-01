@@ -7,6 +7,7 @@
 //! (`pill_proto::members_own_change`).
 
 use pill_proto::command::{JobStart, NodeSetFolderAccess, ProjectSetFolderAccess, SetFolderAccess};
+use pill_proto::sandbox_jobs::JobSandbox;
 use pill_proto::targets::{ExecTarget, TargetKind};
 use pill_proto::{effective_folder_access, path_within, Command, EventKind, FolderAccessMode, Node, NodeId, Output, Project, ProjectId, ProjectMachineFolderAccess, ProjectSettings, Place, Rejected, RowKind, RowRef, SidebarPageAllowPaths, Thread, ThreadAllowPaths, ThreadId, ThreadOrigin, Workspace, WORKSPACE_KEY};
 use serde_json::json;
@@ -376,12 +377,29 @@ pub(crate) fn leaves_unasked(ctx: &Ctx, caller: &Thread, target: &Thread, folder
     Ok(true)
 }
 
+/// Whether what a job of `target`'s brings back lands, as far as folder
+/// access goes, in a folder `target` was allowed where it is held to
+/// folders: weighed as a folder it sends is ([`leaves_unasked`]), by its own
+/// folders alone, its own in Pill's state wherever its machine said it keeps
+/// them.
+fn lands_allowed(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox) -> R<bool> {
+    let Some(folder) = super::job::folder_landed_in(target, sandbox) else { return Ok(true) };
+    Ok(pill_proto::own_thread_workspace_path_under(folder, target.id.as_str(), super::item::threads_dir_of(ctx, target)?.as_deref())
+        || leaves_unasked(ctx, target, target, folder)?)
+}
+
 /// Whether `command`, asked for by `asker`, is a job that would take a
 /// folder off a machine past those folder access allows
-/// ([`leaves_unasked`]): the member's alone to let out.
-pub(crate) fn lets_folder_out(ctx: &Ctx, asker: Option<&ThreadId>, command: &Command) -> R<bool> {
+/// ([`leaves_unasked`]), or bring files back into one past them
+/// ([`lands_allowed`]): the member's alone to let out, or in. The hub takes
+/// no other word for it as the job runs (`hub::folder_access`'s
+/// `upload_held` and `pull_held`).
+pub(crate) fn passes_folder_access(ctx: &Ctx, asker: Option<&ThreadId>, command: &Command) -> R<bool> {
     let Command::JobStart(JobStart { thread, sandbox: Some(sandbox), .. }) = command else { return Ok(false) };
     let Some(target) = ctx.get::<Thread>(thread.as_str())? else { return Ok(false) };
+    if !lands_allowed(ctx, &target, sandbox)? {
+        return Ok(true);
+    }
     let Some(folder) = super::job::folder_sent(&target, sandbox) else { return Ok(false) };
     let asker = asker.map(|asker| ctx.get::<Thread>(asker.as_str())).transpose()?.flatten();
     Ok(!leaves_unasked(ctx, asker.as_ref().unwrap_or(&target), &target, folder)?)

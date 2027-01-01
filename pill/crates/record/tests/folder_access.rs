@@ -10,6 +10,7 @@ mod common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 use FolderAccessMode::{AllFolders, FineGrained};
 
 fn pair(w: &mut World, name: &str, n: u8) -> NodeId {
@@ -432,6 +433,53 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: cloud.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
     let sent = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: cloud.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some("/workspace/film".into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false });
     assert!(!matches!(w.ok(World::agent(&cloud), sent).output, Output::Raised { .. }));
+}
+
+/// A job that brings files back says the folder they land in only where a
+/// member himself let them land there, starting it or saying yes to it: the
+/// hub takes no other word for one outside the folders allowed as they land.
+#[test]
+fn a_job_says_where_a_member_himself_let_its_files_land() {
+    let mut w = World::new();
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+    let studio = pair(&mut w, "Studio", 1);
+    let p = w.project("Film");
+    let hive = w.hive(&p);
+    let worker = on_machine(&mut w, &p, "Cut the trailer", Some("/srv/cuts"), &studio);
+    w.ok(w.member(), allow(&worker, "/srv/luts", Some(&studio)));
+    let job = |sandbox: serde_json::Value| {
+        let job: JobStart = serde_json::from_value(serde_json::json!({ "thread": worker, "command": "ls", "sandbox": sandbox })).unwrap();
+        Command::JobStart(job)
+    };
+    let pull = |to: Option<&str>| job(serde_json::json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } }));
+    let kept = |w: &World, applied: &Applied| {
+        let Output::Created { row } = &applied.output else { panic!("asked: {applied:?}") };
+        w.store.find::<Job>(&row.id).unwrap().unwrap().folder_in
+    };
+    for mode in [AllFolders, FineGrained] {
+        w.ok(w.member(), on_node(&studio, Some(mode)));
+        for (command, lands) in [
+            (pull(Some("/srv/private/out")), Some("/srv/private/out")),
+            (pull(None), Some("/srv/cuts")),
+            (job(serde_json::json!({ "folder": "/srv/luts", "pull": { "paths": ["dist"] } })), Some("/srv/luts")),
+            (job(serde_json::json!({ "folder": "/srv/luts" })), None),
+        ] {
+            let done = w.ok(w.member(), command);
+            assert_eq!(kept(&w, &done).as_deref(), lands, "{mode:?}: started by him");
+        }
+        // A thread's word, or its Hive's, is never his.
+        for by in [&worker, &hive] {
+            let done = w.ok(World::agent(by), pull(Some("/srv/cuts/out")));
+            assert_eq!(kept(&w, &done), None, "{mode:?}");
+        }
+    }
+    // Asked for, and his own yes.
+    let ask = raised(&w.ok(World::agent(&worker), pull(Some("/srv/private/out"))));
+    w.ok(w.member(), yes(&ask));
+    let ask = w.ask(&ask.id);
+    let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &ask.parts[0].spec else { panic!("{ask:?}") };
+    let started = w.store.apply(&Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), w.member(), (**command).clone()), w.now).unwrap();
+    assert_eq!(kept(&w, &started).as_deref(), Some("/srv/private/out"));
 }
 
 /// Where a machine said it keeps its threads' own folders, a wide folder
