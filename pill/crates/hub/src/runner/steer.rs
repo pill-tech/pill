@@ -1328,9 +1328,20 @@ impl Runner {
         }
     }
 
-    /// Whether an order kept for `thread` was never sent.
+    /// Whether an order kept for `thread` is still to go to the node that
+    /// runs it now ([`Runner::still_to_go`]).
     fn keeps_unsent(&self, thread: &ThreadId) -> bool {
-        self.kept.get(thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent))
+        let Some(kept) = self.kept.get(thread) else { return false };
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner());
+        kept.iter().any(|kept| self.still_to_go(kept, runner.as_ref()))
+    }
+
+    /// Whether `kept` is still to go to `runner`, the node that runs its
+    /// thread now: it was never sent, or it is a durable steer sent to a
+    /// node the thread has since left ([`Runner::went_elsewhere`]), which
+    /// goes as one never sent.
+    fn still_to_go(&self, kept: &crate::orders::KeptOrder, runner: Option<&NodeId>) -> bool {
+        !kept.sent || (is_durable_steer(&kept.order) && self.went_elsewhere(kept, runner))
     }
 
     /// Whether the `NodeUp` of `node`'s present connection is taken
@@ -1861,20 +1872,10 @@ impl Runner {
                 // since left (a cloud sandbox on a link let go): this node
                 // never saw it, so it is never sent here again as one sent,
                 // which this node would hand back to be folded behind what
-                // came after it. Folded now, in its place; behind one sent
-                // again ahead of it, it goes as one never sent, behind that
-                // one, never overtaking it.
+                // came after it. It goes as one never sent, in its place: to
+                // the turn that runs here, or behind one sent again ahead of
+                // it, else folded. So nothing kept behind it overtakes it.
                 if kept.sent && is_durable_steer(&kept.order) && self.went_elsewhere(&kept, Some(node)) {
-                    if !behind_resent {
-                        let done = crate::orders::frame_id(&kept.order);
-                        self.sent_on.remove(&done);
-                        self.steers.remove(&done);
-                        self.orders.done(&done);
-                        if let Some(steer) = Late::of(kept.order) {
-                            late.push(steer);
-                        }
-                        continue;
-                    }
                     self.unsend(&mut kept);
                 }
                 if unanswered.is_some() && matches!(kept.order, Order::Interrupt { .. }) && (kept.turn.is_none() || kept.turn == running) {
@@ -2111,11 +2112,10 @@ impl Runner {
     /// the node where [`Runner::on_order`] would send it: the one ahead was
     /// given (`answered_ok`), and the turn it was for still runs there,
     /// handed, and takes it (a compaction there takes a stop, never a
-    /// steer). One whose node is away while its turn runs waits for it. Else
-    /// a durable
-    /// steer goes into the thread's next message, right after the one just
-    /// answered (folded first when it was handed back, so never overtaken by
-    /// what came after it), and the rest is dropped. So it is with every
+    /// steer). One whose node is away while its turn runs waits for it. Else a
+    /// durable steer goes into the thread's next message, right after the one
+    /// just answered (folded first when it was handed back, so never overtaken
+    /// by what came after it), and the rest is dropped. So it is with every
     /// steer once a stop of that turn went past them ([`Runner::on_order`]):
     /// none follows it into the turn it ends. One its node has answered
     /// already is kept no longer: `answered_ok` is false then too
@@ -2129,7 +2129,7 @@ impl Runner {
         let Some(kept) = self.kept.get(thread) else { return };
         let runner = self.transcripts.view(thread).and_then(|view| view.runner());
         let ahead = kept.iter().position(|kept| kept.sent && is_durable_steer(&kept.order) && !self.went_elsewhere(kept, runner.as_ref())).unwrap_or(kept.len());
-        if !kept[..ahead].iter().any(|kept| !kept.sent) {
+        if !kept[..ahead].iter().any(|kept| self.still_to_go(kept, runner.as_ref())) {
             return;
         }
         let running = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
