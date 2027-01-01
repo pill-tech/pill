@@ -779,6 +779,15 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     doc.addEventListener("click", stop, { capture: true });
   };
 
+  /** The touch held is let go of: its moves are listened for no more, but for a swipe's own. */
+  const unguard = () => {
+    guard = null;
+    if (!mode) moves.want(false);
+  };
+  /** The same, as its finger lifts or is taken. */
+  const lifted = (e: TouchEvent) => {
+    if (guard && Array.from(e.changedTouches).some((t) => t.identifier === guard?.id)) unguard();
+  };
   /** Holds a sideways move from the browser's own Back, while it is one and nothing under the finger moves by it. */
   const hold = (e: TouchEvent) => {
     const g = guard;
@@ -793,16 +802,16 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       // Rightward is a browser's Back; in a page that reads right to left leftward is held too, as the app's own is there.
       const back = way > 0 || g.rtl;
       const picking = () => e.timeStamp - g.t > HELD_PRESS_MS && doc.getSelection?.()?.isCollapsed === false;
-      if (!back || read === "scroll" || picking() || takesSideways(g.chain, way, g.rtl, doc, view)) return void (guard = null);
+      if (!back || read === "scroll" || picking() || takesSideways(g.chain, way, g.rtl, doc, view)) return unguard();
       g.on = true;
     }
     // A scroll begun askew: the page's again.
-    if (aslant(across, down)) return void (guard = null);
+    if (aslant(across, down)) return unguard();
     if (e.cancelable) e.preventDefault();
   };
 
   const start = (e: TouchEvent) => {
-    guard = null;
+    unguard();
     // A swipe whose finger is gone with no end heard (its target taken out of the page under it): let go now, or no
     // touch would ever begin another.
     // Android's web view numbers each first finger 0 again, so a new touch with the swipe's own id is that one gone too.
@@ -818,6 +827,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       if (!opts.browserBack || opts.can()) return;
       const chain = touchedChain(e.target as Element | null, typeof e.composedPath === "function" ? e.composedPath() : null);
       guard = { id: t.identifier, x: t.clientX, y: t.clientY, t: e.timeStamp, rtl: isRtl(doc), chain, on: false };
+      moves.want(true);
     };
     // Near neither edge: never a swipe back, and no style read for which way the page reads.
     if (t.clientX > EDGE_PX && width() - t.clientX > EDGE_PX) return guarded();
@@ -874,6 +884,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     draw();
   };
   const end = (e: TouchEvent) => {
+    lifted(e);
     const lift = id === null ? null : touchOf(e);
     if (!lift) return;
     const was = mode;
@@ -898,6 +909,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     else spring(t, false, springDuration(gone, v, false));
   };
   const cancel = (e: TouchEvent) => {
+    lifted(e);
     if (id !== null && touchOf(e)) release();
   };
 
