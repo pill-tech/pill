@@ -2060,7 +2060,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       redline: () => false,
     };
     env.flow = new F.OfficeSaveFlow({ session: () => session, saveNow: async () => true, confirmDrop: async () => false });
-    const view = closureOf("OfficeView.tsx", "let asks = 0;", "/** Open drafts, the save by itself", env, ["stage", "history", "asked", "refused"]);
+    const view = closureOf("OfficeView.tsx", "let asks = 0;", "/** Open drafts, the save by itself", env, ["stage", "takeBack", "history", "asked", "refused"]);
     /** The words of an open box; `keep`: refused, they are back in it (a paragraph's `keepDraft`), else the box closes. */
     const box = { cell: null, keep: false };
     env.flow.onFlush(async () => {
@@ -3456,7 +3456,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
     const shape = () => ({ text: v.applied().at(-1), shape_id: 7, shape_index: 0 });
     const pauses = { n: 0 };
     const env = {
-      props: { api: { busy: () => false, draft: (on) => (v.env.draftOpen = on) } },
+      props: { api: { busy: () => false, draft: (on) => (v.env.draftOpen = on), takeBack: v.takeBack } },
       stage: v.stage,
       commitChain: Idle.commitChain,
       idleStage: (o) => rooted(() => Idle.idleStage({ ...o, ms: PAUSE, stage: () => (pauses.n++, o.stage()) })).out,
@@ -3477,6 +3477,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       pendingKeyOf: () => "k",
       pending: () => ({}),
       heldLook: () => undefined,
+      emptiedLook: () => undefined,
       shapeById: (id) => id,
       textCommitOps: (_i, _id, _shape, _was, after) => [setOp(after)],
       multi: () => many,

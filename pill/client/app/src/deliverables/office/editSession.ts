@@ -436,16 +436,38 @@ export class OfficeEditSession {
       if (this.held) return { ok: false, message: SESSION_WORDS.held };
       const to = way === "undo" ? this.cursor - 1 : this.cursor + 1;
       if (to < 0 || to > this.history.length) return { ok: true } as StageResult;
-      try {
-        this.view = await this.rebuild(this.history.slice(0, to));
-      } catch (e) {
-        // The cursor stays where it was: the view still matches the steps done.
-        return { ok: false, message: failureWords(e, "edit") };
-      }
-      this.cursor = to;
-      this.persist();
-      this.emit();
-      return { ok: true } as StageResult;
+      return this.walk(to);
+    });
+  }
+
+  /** The view as the first `to` steps make it, and the cursor there. */
+  private async walk(to: number): Promise<StageResult> {
+    try {
+      this.view = await this.rebuild(this.history.slice(0, to));
+    } catch (e) {
+      // The cursor stays where it was: the view still matches the steps done.
+      return { ok: false, message: failureWords(e, "edit") };
+    }
+    this.cursor = to;
+    this.persist();
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * Undoes the newest steps, all at once, when they are exactly these (`steps`: each one's operations as staged, oldest
+   * first): what they changed comes back whole, its formatting too, and Redo brings them back. False, and nothing
+   * changed, when they are not (another edit since, one undone, or folded into the origin) or the engine failed.
+   */
+  takeBack(steps: readonly (readonly OfficePatch[])[]): Promise<boolean> {
+    return this.serial(async () => {
+      const to = this.cursor - steps.length;
+      if (this.held || !steps.length || to < 0) return false;
+      const same = steps.every((ops, i) => {
+        const done = this.history[to + i]!.ops;
+        return done.length === ops.length && done.every((op, k) => op === ops[k]);
+      });
+      return same && (await this.walk(to)).ok;
     });
   }
 

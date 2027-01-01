@@ -33,6 +33,11 @@ export interface OfficeEditorApi {
    */
   stage: (label: string, ops: OfficePatch[], at?: number, cell?: CellWrite | null) => Promise<boolean>;
   /**
+   * Undoes this editor's own newest edits at once (`steps`: each one's `ops` as handed to `stage`, oldest first): an open
+   * box's pause-saves, as Escape drops its words. False, nothing changed or said, when they are not the newest ones done.
+   */
+  takeBack: (steps: readonly (readonly OfficePatch[])[]) => Promise<boolean>;
+  /**
    * Undo (`redo` false) or Redo, the same one wherever it is asked (the bar, a menu, a key): an open box's words are
    * staged first, and are what Undo undoes; refused, nothing is undone. Resolves once it has run, never rejects.
    */

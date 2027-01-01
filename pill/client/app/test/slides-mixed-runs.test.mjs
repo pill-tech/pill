@@ -1,0 +1,301 @@
+// A slide's text box keeps the look of the words it did not touch (itm_01MB6DZZJATTMV1YNMKKF60634), on the real engine
+// (the prebuilt `pill_office_wasm_bg.wasm`) and the real session: the editor's own lines run here (its open, commit,
+// pause-save and Escape, `closureOfAll`) and the slide's XML says what came out, run by run.
+
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadMany } from "./ts.mjs";
+import { closureOf, closureOfAll } from "./office-closure.mjs";
+import { rooted, S as Idle } from "./office-commit-race.mjs";
+import { zipEntries, zipOf } from "./zip.mjs";
+
+const OFFICE = resolve(dirname(fileURLToPath(import.meta.url)), "../src/deliverables/office");
+const WASM = resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm");
+const [W, JR, S, O, D] = await loadMany(["deliverables/office/wasmClient", "deliverables/office/opJournal", "deliverables/office/editSession", "deliverables/office/officeOps", "deliverables/office/deckModel"]);
+
+const SLIDE = "ppt/slides/slide1.xml";
+const PAUSE = 15;
+const settle = (ms = PAUSE * 6) => new Promise((r) => setTimeout(r, ms));
+
+const run = (text, rPr = "") => `<a:r><a:rPr lang="en-US"${rPr}/><a:t>${text}</a:t></a:r>`;
+const br = '<a:br><a:rPr lang="en-US"/></a:br>';
+const p = (...runs) => `<a:p>${runs.join("")}</a:p>`;
+const BOLD = ' b="1"';
+const REVENUE = p(run("Revenue", BOLD), run(" by region"));
+const TITLE = p(run("Plan", ' sz="2400" b="1"'));
+
+async function engineOf() {
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(WASM) });
+  const call = async (f) => {
+    try {
+      return f();
+    } catch (e) {
+      throw typeof e === "object" && e && "code" in e ? new W.OfficeRefusal(e) : e;
+    }
+  };
+  return {
+    glue,
+    engine: {
+      inspectDocument: (bytes) => call(() => glue.inspect_document(bytes)),
+      applyOperationsDetailed: (bytes, batch) => call(() => glue.apply_operations_detailed(bytes, JSON.stringify(batch))),
+    },
+  };
+}
+
+/** The title's paragraphs in the slide's XML. */
+const bodyOf = (bytes) => {
+  const xml = zipEntries(bytes).find((e) => e.name === SLIDE).data.toString("utf8");
+  const tx = xml.slice(xml.indexOf("<p:txBody>"), xml.indexOf("</p:txBody>"));
+  return tx.slice(tx.indexOf("<a:p>"));
+};
+
+/** A blank deck whose title holds `paragraphs`, open in the editor's text box lines. */
+async function deckOf(paragraphs) {
+  const { glue, engine } = await engineOf();
+  const bytes = zipOf(
+    zipEntries(Buffer.from(glue.create_blank("pptx"))).map((e) => {
+      if (e.name !== SLIDE) return e;
+      const xml = e.data.toString("utf8");
+      const from = xml.indexOf("<a:p", xml.indexOf("<p:txBody>"));
+      return { name: e.name, data: Buffer.from(xml.slice(0, from) + paragraphs + xml.slice(xml.indexOf("</p:txBody>"))) };
+    }),
+  );
+  const m = new Map();
+  const storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+  const { session } = await S.OfficeEditSession.open(bytes, engine, new JR.OpJournal({ deliverableId: "del_runs", baseRevisionId: "rev_1", baseSha256: "ab".repeat(32) }, storage));
+  const said = [];
+  const view = {
+    live: session,
+    disposed: false,
+    saveFailed: false,
+    draftOpen: false,
+    SESSION_WORDS: {},
+    untrack: (f) => f(),
+    canEdit: () => true,
+    markFailed: () => undefined,
+    setInFlight: () => undefined,
+    say: (t) => said.push(t),
+    notice: () => null,
+    setNotice: () => undefined,
+    redline: () => false,
+  };
+  const api = closureOf("OfficeView.tsx", "let asks = 0;", "/** Open drafts, the save by itself", view, ["stage", "takeBack"]);
+  const slide = () => session.view.inspection.deck.slides[0];
+  const title = () => slide().shapes[0];
+  let pending = {};
+  const env = {
+    props: { api: { busy: () => false, draft: () => undefined, takeBack: api.takeBack } },
+    stage: api.stage,
+    commitChain: Idle.commitChain,
+    idleStage: (o) => rooted(() => Idle.idleStage({ ...o, ms: PAUSE })).out,
+    untrack: (f) => f(),
+    editingNow: false,
+    draftNow: "",
+    notesDraft: null,
+    formatting: 0,
+    setEditing: () => undefined,
+    setDraft: () => undefined,
+    releaseHold: () => undefined,
+    cancelGesture: () => undefined,
+    editable: () => true,
+    pick: () => undefined,
+    stageEl: null,
+    requestAnimationFrame: () => 0,
+    slide,
+    slides: () => [slide()],
+    freshSlide: slide,
+    sel: () => ({ shapeId: title().shape_id }),
+    selShape: title,
+    refOf: (slideId, s) => ({ slideId, shapeId: s.shape_id, shapeIndex: s.shape_index }),
+    resolveRef: title,
+    shapeKey: () => "k",
+    shapeById: O.shapeById,
+    editorText: D.editorText,
+    textCommitOps: D.textCommitOps,
+    heldLook: D.heldLook,
+    emptiedLook: D.emptiedLook,
+    pendingKeyOf: D.pendingKeyOf,
+    runLook: D.runLook,
+    // Pruned on each new view, as the editor's effect does.
+    pending: () => (pending = D.prunePending(pending, [slide()])),
+    setPending: (f) => (pending = f(pending)),
+    dropPending: (k) => delete pending[k],
+    setFormats: () => undefined,
+  };
+  const box = closureOfAll(
+    "PresentationEditor.tsx",
+    [
+      ["const startEdit = (shape: ShapeSummary) => {", "/** Of a style, the parts a shape takes"],
+      ["const boxStage = idleStage({", "/** The same for speaker notes being typed"],
+    ],
+    env,
+    ["startEdit", "commit", "dropEdit", "syncDraft", "boxStage"],
+  );
+  const type = (text) => {
+    env.draftNow = text;
+    box.syncDraft();
+    box.boxStage.poke();
+  };
+  return {
+    session,
+    said,
+    title,
+    stage: api.stage,
+    body: () => bodyOf(session.view.bytes),
+    open: () => box.startEdit(title()),
+    type,
+    /** Typed, and the pause's save landed. */
+    pause: async (text) => (type(text), await settle()),
+    commit: () => box.commit(),
+    escape: async () => (box.dropEdit(), await box.commit()),
+  };
+}
+
+/** A body's runs, paragraph by paragraph: the words, and `*` for bold; runs side by side in one look read as one. */
+const looks = (body) =>
+  body
+    .split("</a:p>")
+    .slice(0, -1)
+    .map((para) => {
+      const out = [];
+      for (const [, br, attrs, text] of para.matchAll(/<a:(?:(br)\b|r>(?:<a:rPr([^>]*)>)?[\s\S]*?<a:t>([^<]*))/g)) {
+        const look = br ? "|" : / b="1"/.test(attrs ?? "") ? "*" : "";
+        const last = out.at(-1);
+        if (!br && last && last[0] === look) last[1] += text;
+        else out.push([look, br ? "" : text]);
+      }
+      return out.map(([look, text]) => look + text);
+    });
+
+describe("Slides: a text box's edit keeps the look of the words it did not touch", { skip: existsSync(WASM) ? false : "no prebuilt pill-office-wasm in the tree" }, () => {
+  test("words typed after a bold one: by a pause, by more after it and by the commit", async () => {
+    const d = await deckOf(REVENUE);
+    d.open();
+    await d.pause("Revenue by region, 2027");
+    assert.deepEqual(looks(d.body()), [["*Revenue", " by region, 2027"]], "the pause's save");
+    await d.pause("Revenue by region, 2027 and on");
+    d.type("Revenue by region, 2027 and on.");
+    await d.commit();
+    assert.deepEqual(looks(d.body()), [["*Revenue", " by region, 2027 and on."]]);
+
+    const once = await deckOf(REVENUE);
+    once.open();
+    once.type("Revenues by region");
+    await once.commit();
+    assert.deepEqual(looks(once.body()), [["*Revenues", " by region"]], "inside the bold word: in its look");
+    assert.equal(once.session.state.staged, 1);
+    assert.deepEqual([...d.said, ...once.said], []);
+  });
+
+  test("Escape after pause-saves leaves the shape's XML as it was, even where the bold word had been deleted", async () => {
+    for (const typed of [["Revenue by region, more"], [" by region"], ["", "Costs"], ["Revenue by region\nand line"], ["Costs", "Costs by", "Costs by team"]]) {
+      const d = await deckOf(REVENUE);
+      const was = d.body();
+      d.open();
+      for (const t of typed) await d.pause(t);
+      assert.notEqual(d.body(), was, "the pause saved");
+      await d.escape();
+      assert.equal(d.body(), was, JSON.stringify(typed));
+      assert.equal(d.session.dirty, false, "nothing to save");
+      assert.equal(d.session.state.staged, 0);
+    }
+  });
+
+  test("Escape with another edit landed since the pause's save writes the words back, that edit kept", async () => {
+    const d = await deckOf(REVENUE);
+    d.open();
+    await d.pause("Revenue by region, more");
+    await d.stage("Shape style", O.shapeStyleOps(0, 256, O.shapeById(d.title().shape_id, 0), { fill: "3A6DB8" }));
+    await d.escape();
+    assert.deepEqual(looks(d.body()), [["*Revenue", " by region"]]);
+    assert.equal(d.title().fill, "3A6DB8");
+  });
+
+  test("a bold 24 pt title emptied, then given words again, is bold and 24 pt: in one box, and opened again", async () => {
+    const look = (d) => [d.title().text, d.title().bold, d.title().font_size_pt];
+    const one = await deckOf(TITLE);
+    one.open();
+    await one.pause("");
+    assert.equal(one.title().text, "", "emptied by the pause");
+    await one.pause("Roadmap");
+    await one.commit();
+    assert.deepEqual(look(one), ["Roadmap", true, 24]);
+
+    const again = await deckOf(TITLE);
+    again.open();
+    again.type("");
+    await again.commit();
+    assert.equal(again.title().text, "");
+    again.open();
+    again.type("Roadmap");
+    await again.commit();
+    assert.deepEqual(look(again), ["Roadmap", true, 24]);
+    // Undone to its first words: the look held for an empty shape goes with them.
+    await again.session.undo();
+    await again.session.undo();
+    assert.equal(again.body(), TITLE);
+    assert.deepEqual([...one.said, ...again.said], []);
+  });
+
+  test("several paragraphs: only the changed ones are written", async () => {
+    const d = await deckOf(REVENUE + p(run("Costs")) + p(run("Mar"), run("gin", BOLD)));
+    d.open();
+    d.type("Revenue by area\nCosts\nMargins");
+    await d.commit();
+    assert.deepEqual(looks(d.body()), [["*Revenue", " by area"], ["Costs"], ["Mar", "*gins"]]);
+  });
+
+  test("words beside a soft break, where no run is, go in with the look of those before it (else after it)", async () => {
+    for (const [body, typed, want] of [
+      [p(run("Plan", BOLD), br), "Plan\u000bB", ["*Plan", "|", "*B"]],
+      [p(run("Plan", BOLD), br, br, run("end")), "Plan\u000bB\u000bend", ["*Plan", "|", "*B", "|", "end"]],
+      [p(br, run("Plan", BOLD)), "B\u000bPlan", ["*B", "|", "*Plan"]],
+      [p(run("Plan", BOLD), br, run("end")), "Plan\u000bBend", ["*Plan", "|", "Bend"]],
+      [p(br), "\u000bB", ["|", "B"]],
+    ]) {
+      const d = await deckOf(body);
+      d.open();
+      d.type(typed);
+      await d.commit();
+      assert.deepEqual(d.said, [], JSON.stringify(typed));
+      assert.equal(d.title().text, typed);
+      assert.deepEqual(looks(d.body()), [want]);
+    }
+  });
+
+  test("a line added, taken away or first given words still goes in whole, in the first run's look", async () => {
+    for (const [body, typed] of [
+      [TITLE, "Plan\nB"],
+      [TITLE + TITLE, "Plan"],
+      [TITLE + p(), "Plan\nB"],
+    ]) {
+      const d = await deckOf(body);
+      d.open();
+      d.type(typed);
+      await d.commit();
+      assert.deepEqual([d.title().text, d.title().bold, d.title().font_size_pt, d.said], [typed, true, 24, []]);
+    }
+  });
+});
+
+describe("textCommitOps, with no engine", () => {
+  const sel = { id: 7 };
+  const range = (paragraph_index, start, end, expect_text, new_text) => ({ op: "pptx_replace_text_range", slide_index: 0, slide_id: 256, shape: sel, paragraph_index, start, end, expect_text, new_text });
+  test("a range for each changed paragraph, in code points; a paragraph's own carriage return is left alone", () => {
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "a\nb", "a\nb"), []);
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "\u{1F680} go\nb", "\u{1F680} gone\nc"), [range(0, 4, 4, "", "ne"), range(1, 0, 1, "b", "c")]);
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "a\r\nb", "a\nbc"), [range(1, 1, 1, "", "c")]);
+    assert.deepEqual(D.textCommitOps(0, 256, sel, "Hi", ""), [range(0, 0, 2, "Hi", "")]);
+  });
+  test("the look an emptied shape holds is its text's run styles alone, and only once it has none", () => {
+    const shape = { text: "Hi", bold: true, font_size_pt: 24, fill: "3A6DB8", alignment: "ctr" };
+    assert.deepEqual(D.emptiedLook(shape, ""), { bold: true, size_pt: 24 });
+    assert.equal(D.emptiedLook(shape, "H"), undefined);
+    assert.equal(D.emptiedLook({ ...shape, text: "" }, ""), undefined);
+    assert.equal(D.emptiedLook({ text: "Hi" }, ""), undefined);
+  });
+});

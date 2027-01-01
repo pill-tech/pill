@@ -78,6 +78,7 @@ import {
   canEngineDuplicate,
   canReorder,
   clipHeld,
+  emptiedLook,
   heldLook,
   pendingKeyOf,
   prunePending,
@@ -655,7 +656,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     draftNow = editorText(shape.text);
     setDraft(draftNow);
     const s = slide();
-    editOpened = s ? { ref: refOf(s.slide_id, shape), text: draftNow, staged: false } : null;
+    editOpened = s ? { ref: refOf(s.slide_id, shape), text: draftNow, staged: false, saves: [] } : null;
     editingNow = true;
     setEditing(true);
     const focusEditor = () => {
@@ -670,8 +671,16 @@ export default function PresentationEditor(props: OfficeEditorProps) {
 
   /** The text box commit being staged: a flush or a second commit waits for it rather than racing it. */
   let commitRun: Promise<void> = Promise.resolve();
-  /** The open text box's shape and the words it held as it opened; `staged`: a pause saved newer ones (Escape puts these back). */
-  let editOpened: { ref: ShapeRef; text: string; staged: boolean } | null = null;
+  /**
+   * The open text box's shape and the words it held as it opened; `staged`: a pause saved newer ones (Escape puts these
+   * back), `saves`: each such save's operations, once it landed.
+   */
+  let editOpened: { ref: ShapeRef; text: string; staged: boolean; saves: OfficePatch[][] } | null = null;
+  /** A shape just emptied keeps its text's look for its next words, as PowerPoint does (`emptiedLook`). */
+  const holdEmptied = (slideId: number, shape: ShapeSummary, after: string) => {
+    const look = emptiedLook(shape, after);
+    if (look) setPending((m) => ({ ...m, [pendingKeyOf(slideId, shape)]: look }));
+  };
   /** A closed box's commit (text box or notes) still being staged: the draft flag stays up until it lands (`#48240` m-a). */
   const commits = commitChain(() => syncDraft());
   function commit(): Promise<void> {
@@ -700,7 +709,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       const pkey = pendingKeyOf(s.slide_id, shape);
       const held = heldLook(shape, untrack(pending)[pkey]);
       const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, after, held);
-      if (!held) return stage("Edit text", ops).then(() => undefined);
+      if (!held) return stage("Edit text", ops).then((ok) => void (ok && holdEmptied(slideId, shape, after)));
       // The look written here is this editor's own: the view change keeps it, and the controls stay as they were.
       formatting++;
       return stage("Edit text", ops).then((ok) => {
@@ -716,8 +725,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
 
   /**
    * Escape in the text box, or its shape deleted (`restore` false): it closes and its words go, their pause-save too, and
-   * the view is told it holds none. On Escape, words a pause had saved are written back to what the shape held as the
-   * box opened: one undo step, behind that save if it is still being applied.
+   * the view is told it holds none. On Escape, what a pause had saved is undone, behind that save if it is still being
+   * applied, so the shape is as it was, its formatting too; where another edit has landed since, the words it held are
+   * written back instead, one undo step.
    */
   function dropEdit(restore = true): void {
     boxStage.cancel();
@@ -726,13 +736,15 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     editOpened = null;
     setEditing(false);
     if (restore && opened?.staged) {
-      commitRun = commits.after<void>(commitRun, () => {
+      commitRun = commits.after<void>(commitRun, async () => {
+        if (await props.api.takeBack(opened.saves)) return;
         const s = freshSlide(opened.ref.slideId);
         const shape = s ? resolveRef(s, opened.ref) : null;
         // The save was refused, or the shape is gone: nothing to put back.
         if (!s || !shape || opened.text === editorText(shape.text)) return;
-        const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, opened.text, undefined);
-        return stage("Edit text", ops).then(() => undefined);
+        const held = heldLook(shape, untrack(pending)[pendingKeyOf(s.slide_id, shape)]);
+        const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, opened.text, held);
+        await stage("Edit text", ops);
       });
     }
     syncDraft();
@@ -1566,8 +1578,15 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           // The first words of a shape holding back a look wait for the box's own commit, which writes both.
           if (heldLook(shape, untrack(pending)[pendingKeyOf(s.slide_id, shape)])) return;
           const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, after, undefined);
-          if (editOpened) editOpened.staged = true;
-          return stage("Edit text", ops).then(() => syncDraft());
+          const box = editOpened;
+          if (box) box.staged = true;
+          return stage("Edit text", ops).then((ok) => {
+            if (ok) {
+              box?.saves.push(ops);
+              holdEmptied(slideId, shape, after);
+            }
+            syncDraft();
+          });
         });
       commitRun = run;
       return run;

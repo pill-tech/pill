@@ -589,21 +589,30 @@ const CODE = (p) =>
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
-/** One slide's text shape and notes, and the engine's two ops on them. */
+/** A shape's text as the engine leaves it after one text op, or null where it refuses it. */
+function textAfter(text, op) {
+  if (op.op === "pptx_replace_shape_text") return text === op.expect_text ? op.new_text : null;
+  if (op.op !== "pptx_replace_text_range") throw new Error(`no such op here: ${op.op}`);
+  const all = text.split("\n");
+  const chars = [...(all[op.paragraph_index] ?? "")];
+  if (chars.slice(op.start, op.end).join("") !== op.expect_text) return null;
+  all[op.paragraph_index] = [...chars.slice(0, op.start), op.new_text, ...chars.slice(op.end)].join("");
+  return all.join("\n");
+}
+
+/** One slide's text shape and notes, and the engine's ops on them. */
 function deckSession() {
   const deck = { slide_id: 256, slide_index: 0, text: "Plan", notes: "Say hi" };
   const s = R.deferredSession((op) => {
-    if (op.op === "pptx_replace_shape_text") {
-      if (deck.text !== op.expect_text) return false;
-      deck.text = op.new_text;
-      return true;
-    }
     if (op.op === "pptx_set_speaker_notes") {
       if ((deck.notes ?? "") !== op.expect_text) return false;
       deck.notes = op.new_text;
       return true;
     }
-    throw new Error(`no such op here: ${op.op}`);
+    const text = textAfter(deck.text, op);
+    if (text === null) return false;
+    deck.text = text;
+    return true;
   });
   s.deck = deck;
   return s;
@@ -713,7 +722,7 @@ for (const which of ["text box", "notes"]) {
     const ed = deckBoxes(s);
     const notes = which === "notes";
     const type = (t) => (notes ? ed.typeNotes(t) : ed.type(t));
-    const [half, whole, op] = notes ? ["Say hi to", "Say hi to all", "pptx_set_speaker_notes"] : ["Plan Q", "Plan Q4", "pptx_replace_shape_text"];
+    const [half, whole, op] = notes ? ["Say hi to", "Say hi to all", "pptx_set_speaker_notes"] : ["Plan Q", "Plan Q4", "pptx_replace_text_range"];
     type(half);
     assert.equal(ed.flag(), true);
     await ed.pause();
@@ -727,7 +736,8 @@ for (const which of ["text box", "notes"]) {
     assert.equal(s.staged.length, 2, "then the commit stages");
     const next = s.staged[1].ops[0];
     assert.equal(next.op, op);
-    assert.deepEqual([next.expect_text, next.new_text], [half, whole], "against the slide as the pause left it");
+    if (notes) assert.deepEqual([next.expect_text, next.new_text], [half, whole], "against the slide as the pause left it");
+    else assert.deepEqual([next.start, next.end, next.expect_text, next.new_text], [6, 6, "", "4"], "only what came after the pause's own");
     assert.equal(ed.flag(), true, "its own stage still applying: still a draft");
     await s.land();
     await done;
@@ -870,26 +880,37 @@ test("m1: driven, an unchanged-view save landing never re-opens the deck; a new 
 const PAUSE = 15;
 const settle = (ms = PAUSE * 5) => new Promise((r) => setTimeout(r, ms));
 
-function textBox({ text = "Before", held, refuse = () => false } = {}) {
+function textBox({ text = "Before", held, refuse = () => false, takes = true } = {}) {
   const shapes = [shape({ shape_id: 7, shape_index: 0, text }), shape({ shape_id: 8, shape_index: 1, text: "Other" })];
   const deck = { slide_id: 256, slide_index: 0, shapes };
   /** What was staged, in order; `gate.held` keeps each on its way until `land`. */
   const staged = [];
+  /** The steps done: each one's operations, and the shapes before it (`takes`: whether the session can take them back). */
+  const steps = [];
+  const takeBack = async (saves) => {
+    const tail = steps.slice(-saves.length);
+    if (!takes || !saves.length || tail.length !== saves.length || !tail.every((s, i) => s.ops === saves[i])) return false;
+    shapes.splice(0, shapes.length, ...tail[0].was);
+    steps.length -= saves.length;
+    return true;
+  };
   const gate = { held: false, waiting: [], land: async () => (gate.waiting.shift()(), await settle(0)) };
   const at = { ref: null };
   const env = {
-    props: { api: { busy: () => false, draft: (on) => (env.draftOpen = on) } },
+    props: { api: { busy: () => false, draft: (on) => (env.draftOpen = on), takeBack } },
     draftOpen: false,
     stage: async (label, ops) => {
       if (gate.held) await new Promise((r) => gate.waiting.push(r));
       if (refuse(ops)) return false;
       staged.push(label);
+      steps.push({ ops, was: [...shapes] });
       for (const op of ops) {
         const i = shapes.findIndex((s) => s.shape_id === op.shape.id);
         if (op.op === "delete") shapes.splice(i, 1);
         else {
-          assert.equal(op.expect_text, shapes[i].text, "written over the words the shape holds");
-          shapes[i] = { ...shapes[i], text: op.new_text };
+          const text = textAfter(shapes[i].text, op);
+          assert.notEqual(text, null, "written over the words the shape holds");
+          shapes[i] = { ...shapes[i], text };
         }
       }
       return true;
@@ -926,6 +947,8 @@ function textBox({ text = "Before", held, refuse = () => false } = {}) {
     pendingKeyOf: () => "k",
     pending: () => ({}),
     heldLook: (s) => (s.text === "" ? held : undefined),
+    emptiedLook: D.emptiedLook,
+    setPending: () => undefined,
     runLook: () => ({}),
     setFormats: () => undefined,
     dropPending: () => undefined,
@@ -961,22 +984,22 @@ function textBox({ text = "Before", held, refuse = () => false } = {}) {
   };
 }
 
-test("Escape after a pause saved puts back what the shape held as its box opened, in one step", async () => {
-  const d = textBox({ text: "Before\r\nit" });
+for (const takes of [true, false]) test(`Escape after a pause saved puts back what the shape held as its box opened, ${takes ? "its saves undone" : "written back in one step where they can't be"}`, async () => {
+  const d = textBox({ text: "Before\r\nit", takes });
   d.open();
   for (const v of ["Before\nit, one", "Before\nit, one two"]) {
     d.type(v);
     await settle();
-    assert.equal(d.words(), v, "the pause saved, the box still open");
+    assert.equal(D.editorText(d.words()), v, "the pause saved, the box still open");
   }
   assert.equal(d.staged.length, 2);
   d.type("Before\nit, one two three");
   d.box.dropEdit();
   assert.deepEqual([d.env.editingNow, d.env.draftOpen], [false, true], "closed; a draft until what it held is back");
   await d.box.commit();
-  assert.equal(d.words(), "Before\nit", "a flush waits for it");
+  assert.equal(d.words(), "Before\r\nit", "a flush waits for it");
   await settle();
-  assert.deepEqual([d.words(), d.staged.length, d.env.draftOpen], ["Before\nit", 3, false]);
+  assert.deepEqual([d.words(), d.staged.length, d.env.draftOpen], ["Before\r\nit", takes ? 2 : 3, false]);
 });
 
 test("Escape before any pause saved, or with nothing left to put back, stages nothing", async () => {
@@ -1017,7 +1040,7 @@ test("Escape before any pause saved, or with nothing left to put back, stages no
 });
 
 test("Escape while the pause's save is still being applied waits for it, then puts the words back", async () => {
-  const d = textBox();
+  const d = textBox({ takes: false });
   d.gate.held = true;
   d.open();
   d.type("Saving");

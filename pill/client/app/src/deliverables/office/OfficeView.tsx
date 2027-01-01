@@ -409,6 +409,22 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     }
   };
 
+  /** An open box's own saves undone as its words are dropped (`OfficeEditorApi.takeBack`). */
+  const takeBack = async (steps: readonly (readonly OfficePatch[])[]): Promise<boolean> => {
+    const s = live;
+    if (disposed || !s || !steps.length || !untrack(canEdit)) return false;
+    if (saveFailed) markFailed(false);
+    setInFlight((n) => n + 1);
+    try {
+      const ok = await s.takeBack(steps);
+      // An Undo that waited for it finds nothing new written: it undoes the edit before the box.
+      if (ok) empty += 1;
+      return ok;
+    } finally {
+      setInFlight((n) => n - 1);
+    }
+  };
+
   /** One step back or forward, now. */
   const step = async (s: OfficeEditSession, redo: boolean) => {
     if (disposed || live !== s || !untrack(canEdit)) return;
@@ -691,6 +707,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     // Only edits being applied hold the next one back: a save landing in the background never does.
     busy: () => inFlight() > 0,
     stage,
+    takeBack,
     history,
     asked,
     refused,
