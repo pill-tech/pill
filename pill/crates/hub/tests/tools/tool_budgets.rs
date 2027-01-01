@@ -3109,20 +3109,20 @@ fn lazy_first_reached_fit_the_opening() {
     const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
     // Golden: what a tiered Hive's opening says (Hill-Climb 17B took the
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
-    // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
-    // purpose.
-    // Headroom (`LAZY-TRACE`, 2026-12-30): tiered, 19 tools in 14,765 B
-    // (1,619 B left), `job_start` (slim, 1,525 B) the last taken, so growth
-    // past 1,619 B evicts `job_start` and fails here at once; full, 23 in
-    // 16,289 B (95 B left), every one said before among them, but the seven
-    // after `wiki_index` are outside `HIVE_FULL`, so growth past 95 B evicts
+    // `item_hold` in; 31A took `item_stuck` and `outcome_propose` out);
+    // `HIVE_FULL` is the full surface's. Edited only on purpose.
+    // Headroom (`LAZY-TRACE`, 2027-01-01): tiered, 17 tools in 14,276 B
+    // (2,108 B left), `job_start` (slim, 1,589 B) the last taken, so growth
+    // past 2,108 B evicts `job_start` and fails here at once; full, 21 in
+    // 16,361 B (23 B left), every one of `HIVE_FULL` among them, but the five
+    // after `wiki_index` are outside it, so growth past 23 B evicts
     // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
     // 1,119 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
     // never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "item_hold", "outcome_propose",
-        // Said slim (1.3 KB and 1.5 KB), beside every one of them.
+        "thread_answer_peer", "item_hold",
+        // Said slim (1.3 KB and 1.6 KB), beside every one of them.
         "item_file", "job_start",
     ];
     const WORKER_FULL: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "item_claim", "item_close", "board_post", "board_reply"];
@@ -3179,27 +3179,31 @@ fn lazy_first_reached_fit_the_opening() {
     }
 }
 
-/// Hill-Climb 25A: a Hive's check-in, listed `CHECK_IN_LISTED` on the tiered
-/// surface, is told the schemas of the three it reads first
+/// Hill-Climb 25A and 31A: a Hive's check-in, listed `CHECK_IN_LISTED` on the
+/// tiered surface, is told the schemas of the two it reads first
 /// (`HIVE_CHECK_IN_FIRST_REACHED`), each whole, within the budget: they take
 /// the room `job_start` is given in any other Hive's opening, and every
 /// other tool that one says is still said. So too with a command-line
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// What room is left (429 B after 15,955 B) goes to its smallest unranked
-/// tools (`node::lazy_tools::note_rank`): `integration_catalog` where listed,
-/// and `hold_release`; `integration_exec` and, in a cloud sandbox, its preview
-/// and file tools are too large for it and stay lazy. Growth in a schema said
-/// drops those first, then `item_file`, the last ranked one, and fails here:
-/// trim on purpose, never bump a constant.
+/// What room is left (1,266 B after 15,118 B, 2027-01-01) goes to its
+/// unranked tools (`node::lazy_tools::note_rank`): with a command-line
+/// integration, `integration_exec` first (799 B as a check-in is served it,
+/// without `CHECK_IN_CLI_OMITTED`), whole, then `integration_catalog` (88 B)
+/// and `hold_release` (118 B), which leaves 261 B, 7 B too few for
+/// `outcome_hand_over`, and too few for a cloud sandbox's preview and file
+/// tools; with none, the smallest of its own. Growth past those 261 B drops
+/// `hold_release`, past 467 B `integration_exec`, and fails here: trim on
+/// purpose, never bump a constant.
 #[test]
-fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
+fn a_check_ins_opening_says_its_ledger_state_and_integration_exec_whole() {
     use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED, HIVE_NOTE_LAZY};
-    let trio: Vec<String> = HIVE_CHECK_IN_FIRST_REACHED.iter().map(|name| pill_hub::tools::tool_name(name)).collect();
-    assert_eq!(trio, ["project_set_check_in_ledger", "project_check_in_state", "outcome_hand_over"]);
+    let pair: Vec<String> = HIVE_CHECK_IN_FIRST_REACHED.iter().map(|name| pill_hub::tools::tool_name(name)).collect();
+    assert_eq!(pair, ["project_set_check_in_ledger", "project_check_in_state"]);
+    assert!(CHECK_IN_LISTED.contains(&"outcome_hand_over"), "left lazy, and still listed");
     // Drift: each is one a check-in is listed, and ranked nowhere else.
-    for (declared, name) in HIVE_CHECK_IN_FIRST_REACHED.iter().zip(&trio) {
+    for (declared, name) in HIVE_CHECK_IN_FIRST_REACHED.iter().zip(&pair) {
         assert!(CHECK_IN_LISTED.contains(&name.as_str()), "`{name}` is not listed to a check-in");
         assert!(!HIVE_FIRST_REACHED.contains(declared) && !HIVE_NOTE_LAZY.contains(declared), "`{declared}` is ranked twice, or left lazy");
         assert_eq!(lazy_rank(name, Core::Hive), None, "`{name}` is ranked for every opening");
@@ -3208,16 +3212,19 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
 
     let hive = AssistantCaller::Hive;
     let (plain, _) = lazy_opening(&tiered(&hive), Core::Hive);
-    assert!(plain.iter().any(|name| name == "job_start") && !plain.iter().any(|name| trio.contains(name)), "{plain:?}");
+    assert!(plain.iter().any(|name| name == "job_start") && !plain.iter().any(|name| pair.contains(name)), "{plain:?}");
     let mut wanted: Vec<String> = plain.into_iter().filter(|name| name != "job_start").collect();
-    let before = wanted.iter().position(|name| *name == pill_hub::tools::tool_name(HIVE_CHECK_IN_BEFORE)).unwrap();
-    wanted.splice(before..before, trio.iter().cloned());
+    // Where `HIVE_CHECK_IN_BEFORE`, itself left lazy, is ranked: before the
+    // first tool said that is ranked after it.
+    let place = lazy_rank(&pill_hub::tools::tool_name(HIVE_CHECK_IN_BEFORE), Core::Hive);
+    let before = wanted.iter().position(|name| lazy_rank(name, Core::Hive) > place).unwrap();
+    wanted.splice(before..before, pair.iter().cloned());
 
-    let (alone, with_cli): (&[&str], &[&str]) = (&["hold_release"], &["integration_catalog", "hold_release"]);
+    let (alone, with_cli): (&[&str], &[&str]) = (&["hold_release", "outcome_hand_over", "thread_member_messages"], &["integration_exec", "integration_catalog", "hold_release"]);
     for (kind, promoted, runs_a_cli) in [
         ("check-in", CHECK_IN_LISTED.to_vec(), false),
         ("check-in with a CLI integration", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
-        ("check-in in a cloud sandbox", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, &[SANDBOX_PREVIEW], SANDBOX_FILES_LISTED].concat(), true),
+        ("check-in in a cloud sandbox with a CLI integration", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, &[SANDBOX_PREVIEW], SANDBOX_FILES_LISTED].concat(), true),
     ] {
         let listing = Listing { promoted, omitted: if runs_a_cli { CHECK_IN_CLI_OMITTED } else { &[] }, ..Listing::default() };
         let list = listed_for_as(held_with_sandboxes(&hive), &hive, ToolSurface::Tiered, &listing);
@@ -3232,16 +3239,18 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
         let wanted: Vec<&str> = wanted.iter().map(String::as_str).chain(fill.iter().copied()).collect();
         assert_eq!(said, wanted, "{kind}: {used} B");
         assert!(used <= LAZY_BUDGET, "{kind}: {used}");
-        for name in &trio {
-            let tool = list.iter().find(|tool| tool.name == *name).unwrap();
+        // Said, and whole: never slimmed.
+        for name in pair.iter().map(String::as_str).chain(runs_a_cli.then_some("integration_exec")) {
+            assert!(said.iter().any(|said| said == name), "{kind}: `{name}` is not said in {used} B: {}", said.join(", "));
+            let tool = list.iter().find(|tool| tool.name == name).unwrap();
             assert_eq!(lazy_said(tool, Core::Hive), lazy_input(tool), "{kind}: `{name}` is said whole");
         }
     }
 
     let full = listed_for_with(held_to(every_tool(), &hive), &hive, ToolSurface::Full, CHECK_IN_LISTED);
-    assert!(trio.iter().all(|name| full.iter().any(|tool| tool.name == *name)), "every Hive holds them there");
+    assert!(pair.iter().all(|name| full.iter().any(|tool| tool.name == *name)), "every Hive holds them there");
     let (said, _) = lazy_opening(&full, Core::Hive);
-    assert!(!said.iter().any(|name| trio.contains(name)), "{said:?}");
+    assert!(!said.iter().any(|name| pair.contains(name)), "{said:?}");
 }
 
 /// Hill-Climb 26A+27: a project's tiered opening fills the room its ranked

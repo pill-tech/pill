@@ -1039,22 +1039,23 @@ mod tests {
 
     /// What a Hive's opening says at least: a golden set, edited only on
     /// purpose. Hill-Climb 17B took the outward edits out of it,
-    /// `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put `item_hold` in.
+    /// `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put `item_hold` in; 31A
+    /// took `item_stuck` and `outcome_propose` out.
     ///
     /// The tripwire's headroom on this fixture (as the hub's own list, held
-    /// by `hub/tests/tools/tool_budgets.rs`): the tiered Hive says 19 tools
-    /// in 14,781 B of [`BUDGET`] (1,603 B left), `job_start` (slim, 1,525 B)
-    /// the last taken, so a schema there that grows by more than 1,603 B
-    /// evicts `job_start` and fails here at once. The full Hive says 23 in
-    /// 16,321 B (63 B left), every one it said before among them; those
-    /// ranked after `wiki_index` are not in its golden set, so growth past
-    /// 63 B evicts one of them first, and `wiki_index`, with 2,111 B left
+    /// by `hub/tests/tools/tool_budgets.rs`): the tiered Hive says 17 tools
+    /// in 14,228 B of [`BUDGET`] (2,156 B left), `job_start` (slim, 1,525 B)
+    /// the last taken, so a schema there that grows by more than 2,156 B
+    /// evicts `job_start` and fails here at once. The full Hive says 22 in
+    /// 15,869 B (515 B left), every one of its golden set among them; those
+    /// ranked after `wiki_index` are not in that set, so growth past
+    /// 515 B evicts one of them first, and `wiki_index`, with 2,111 B left
     /// after it, is the first golden tool to trip. Either way: re-weigh
     /// [`HIVE_FIRST_REACHED`](pill_proto::command::HIVE_FIRST_REACHED) or
     /// trim the schema on purpose, never just add to a set or a constant.
     const HIVE_TIERED_SAID: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "item_hold", "outcome_propose", "item_file", "job_start",
+        "thread_answer_peer", "item_hold", "item_file", "job_start",
     ];
     const HIVE_FULL_SAID: &[&str] = &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"];
 
@@ -1113,23 +1114,28 @@ mod tests {
         assert_eq!(
             names_said(&tiered),
             [
-                "tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_file", "item_hold", "item_renew", "item_stuck", "job_start", "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer",
+                "tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_file", "item_hold", "item_renew", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer",
                 "thread_create", "thread_send", "wiki_read",
             ]
         );
-        assert_eq!(schemas_said(&tiered), 14_781);
+        assert_eq!(schemas_said(&tiered), 14_228);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
-        assert_eq!((names_said(&full).len(), schemas_said(&full)), (23, 16_321), "every one said before 5B, and more");
-        for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send"] {
+        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 15_869), "every one said before 5B, and more");
+        let marker = pill_proto::command::HIVE_TIER_MARKER.replace('.', "_");
+        for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send", "item_stuck", "outcome_propose"] {
             assert!(tools.iter().any(|tool| tool.name == name), "{name} is offered");
             assert!(pill_proto::command::HIVE_NOTE_LAZY.iter().any(|declared| declared.replace('.', "_") == name), "{name}");
             for said in [&tiered, &full] {
                 assert!(!said.contains(&format!("- `{name}`: ")), "{name}: {said}");
             }
-            // With all the room there is, too.
-            let marker = pill_proto::command::HIVE_TIER_MARKER.replace('.', "_");
-            let alone = note("antigravity", "pill", true, &[sized(name, 100), sized(&marker, 100)]).unwrap();
-            assert_eq!(names_said(&alone), [marker.as_str()], "{name}");
+            // With all the room there is, too: the marker, itself left lazy,
+            // still makes the list a Hive's.
+            let mut few = vec![sized("board_read", 100), sized(&marker, 100)];
+            if name != marker {
+                few.push(sized(name, 100));
+            }
+            assert_eq!(tier(true, &few), Core::Hive, "{name}");
+            assert_eq!(names_said(&note("antigravity", "pill", true, &few).unwrap()), ["board_read"], "{name}");
         }
     }
 
@@ -1188,35 +1194,44 @@ mod tests {
         pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.iter().map(|name| name.replace('.', "_")).collect()
     }
 
-    /// Hill-Climb 25A: a tiered Hive's check-in is told the schemas it read
-    /// first, whole: its ledger, its state and an outcome handed over. They
-    /// take the room `job_start` is given in any other Hive's opening, which
-    /// says everything else it did. The 429 B left at these sizes hold one of
-    /// its unranked tools, the smallest ([`note_rank`]); the hub's
-    /// `a_check_ins_opening_says_its_ledger_state_and_hand_over_whole` weighs
-    /// the schemas served now.
+    /// Hill-Climb 25A and 31A: a tiered Hive's check-in is told the schemas
+    /// it reads first, whole: its ledger and its state. They take the room
+    /// `job_start` is given in any other Hive's opening, which says everything
+    /// else it did. The 1,250 B left at these sizes hold `integration_exec`
+    /// first where it is listed, then the smallest of its unranked tools
+    /// ([`note_rank`]). The hub's
+    /// `a_check_ins_opening_says_its_ledger_state_and_integration_exec_whole`
+    /// weighs the schemas served now.
     #[test]
-    fn a_check_in_is_told_its_ledger_state_and_hand_over_whole() {
+    fn a_check_in_is_told_its_ledger_state_and_integration_exec_whole() {
         let tools = with_check_in(live_tiered(Core::Hive));
         let said = note("antigravity", "pill", true, &tools).unwrap();
-        let trio = check_in_first();
-        assert_eq!(trio, ["project_set_check_in_ledger", "project_check_in_state", "outcome_hand_over"]);
-        for name in &trio {
-            let served = serde_json::to_string(&crate::tools::input_schema(tools.iter().find(|tool| tool.name == *name).unwrap())).unwrap();
-            assert!(said.lines().any(|line| line == format!("- `{name}`: {served}")), "`{name}` is said whole: {said}");
+        let pair = check_in_first();
+        assert_eq!(pair, ["project_set_check_in_ledger", "project_check_in_state"]);
+        // The two that run a command-line integration, at the sizes the hub
+        // serves a check-in (`hub::tools::CHECK_IN_CLI_OMITTED` left out).
+        let mut with_cli = tools.clone();
+        with_cli.extend([tool("integration_catalog", padded(88)), tool("integration_exec", padded(799))]);
+        with_cli.sort_by_key(|tool| (!PI_HUB_META.contains(&tool.name.as_str()), tool.name.clone()));
+        let said_with_cli = note("antigravity", "pill", true, &with_cli).unwrap();
+        for (said, tools, fill, filled) in [(&said, &tools, &["hold_release", "outcome_hand_over", "thread_member_messages"][..], 118 + 268 + 545), (&said_with_cli, &with_cli, &["integration_exec", "integration_catalog", "hold_release"][..], 799 + 88 + 118)] {
+            for name in pair.iter().map(String::as_str).chain(fill.iter().copied()) {
+                let served = serde_json::to_string(&crate::tools::input_schema(tools.iter().find(|tool| tool.name == name).unwrap())).unwrap();
+                assert!(said.lines().any(|line| line == format!("- `{name}`: {served}")), "`{name}` is said whole: {said}");
+            }
+            let mut wanted: Vec<&str> = HIVE_TIERED_SAID.iter().copied().filter(|name| *name != "job_start").chain(pair.iter().map(String::as_str)).chain(fill.iter().copied()).collect();
+            wanted.sort_unstable();
+            let mut names = names_said(said);
+            names.sort_unstable();
+            assert_eq!(names, wanted);
+            assert_eq!(schemas_said(said), 15_134 + filled);
+            assert!(schemas_said(said) <= BUDGET);
         }
-        let mut wanted: Vec<&str> = HIVE_TIERED_SAID.iter().copied().filter(|name| *name != "job_start").chain(trio.iter().map(String::as_str)).chain(["hold_release"]).collect();
-        wanted.sort_unstable();
-        let mut names = names_said(&said);
-        names.sort_unstable();
-        assert_eq!(names, wanted);
-        assert_eq!(schemas_said(&said), 15_955 + 118);
-        assert!(schemas_said(&said) <= BUDGET);
 
-        // In their order, just before `item_stuck`, after all before it.
+        // In their order, ranked just before `item_stuck`, after all before it.
         let first = pill_proto::command::HIVE_FIRST_REACHED;
         let stuck = first.iter().position(|name| *name == pill_proto::command::HIVE_CHECK_IN_BEFORE).expect("ranked itself");
-        let ranks: Vec<_> = [first[stuck - 1].replace('.', "_")].into_iter().chain(trio).chain([first[stuck].replace('.', "_")]).map(|name| note_rank(&name, Core::Hive, true).unwrap()).collect();
+        let ranks: Vec<_> = [first[stuck - 1].replace('.', "_")].into_iter().chain(pair).chain([first[stuck].replace('.', "_")]).map(|name| note_rank(&name, Core::Hive, true).unwrap()).collect();
         assert!(ranks.is_sorted_by(|a, b| a < b), "{ranks:?}");
     }
 
