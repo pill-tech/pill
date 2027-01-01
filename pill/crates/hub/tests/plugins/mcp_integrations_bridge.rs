@@ -330,6 +330,68 @@ async fn a_bound_integrations_call_keeps_the_servers_name_with_its_threads_taint
     assert_eq!(kept(&hub.data), [(profiles[0].clone(), format!("mcp:{name}")), (profiles[0].clone(), "search".to_owned())]);
 }
 
+/// `itm_01MAJW7NGCZFEYCWD19MHVDKM3`: a machine's own server a running turn was
+/// given to run in place at Standard is closed there as soon as the thread may
+/// only read through the hub, or not use it at all: by its project's access
+/// coming down, or by the thread moving to another project. A turn beside it
+/// whose access is as it was keeps it, and the next turn has what it may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_run_in_place_is_closed_as_a_running_turns_access_comes_down() {
+    let scratch = Scratch::new("mcp-bridge1-downgrade");
+    let plugins = plugins(&scratch.dir);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", plugins.to_str().unwrap())]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let [docs, kept, reads, other] = ["Docs", "Kept", "Reads", "Other"].map(|name| client.created("project.create", json!({ "name": name })));
+    let (studio_id, mut studio) = machine(&hub, "Studio", MCP_FEATURES).await;
+    let local = client.created("integration.connect", json!({ "integration_id": "ex-local", "default_node": studio_id }));
+    grant(&mut client, "ex-local", &kept, "standard");
+    grant(&mut client, "ex-local", &reads, "read_only");
+    hosting(&mut studio, "ex-local").await;
+    let id = integration_server_id("ex-local", &local);
+    let (beside, turn) = running(&mut client, &mut studio, &studio_id, &kept).await;
+    assert!(turn.mcp_servers.iter().any(|s| s.id == id && s.local), "the premise: {:?}", turn.mcp_servers);
+
+    let access = |project: &str, tier: Option<&str>| json!({ "place": { "kind": "project", "project": project }, "integration_id": "ex-local", "all_profiles": tier.is_some(), "max_capability_tier": tier.unwrap_or("read_only") });
+    // The turns of Docs given it through the hub: once Docs may not use it at
+    // all it is closed for them too, in any order.
+    let mut through = Vec::new();
+    for (what, moved, left) in [
+        ("held to Read-only", None, Some("read_only")),
+        ("taken away", None, None),
+        ("moved to where it may only read", Some(&reads), Some("read_only")),
+        ("moved to where it may not use it", Some(&other), None),
+    ] {
+        grant(&mut client, "ex-local", &docs, "standard");
+        let (thread, turn) = running(&mut client, &mut studio, &studio_id, &docs).await;
+        assert!(turn.mcp_servers.iter().any(|s| s.id == id && s.local), "the premise: {what}: {:?}", turn.mcp_servers);
+        match moved {
+            Some(project) => client.done("thread.move", json!({ "thread": thread, "project": project })),
+            None => client.done("integration.set_access", access(&docs, left)),
+        };
+        let mut due = vec![thread];
+        if moved.is_none() && left.is_none() {
+            due.append(&mut through);
+        }
+        while !due.is_empty() {
+            let closed = studio.until(&format!("a close: {what}"), |f| if let HubFrame::McpProxyClose(close) = f { Some(close.clone()) } else { None }).await;
+            assert_eq!((&closed.server, closed.session_id.as_deref()), (&id, None), "{what}");
+            let at = due.iter().position(|thread| *thread == closed.thread).unwrap_or_else(|| panic!("{what}: {} closed, not one of {due:?}", closed.thread));
+            due.remove(at);
+        }
+
+        if moved.is_none() {
+            let (after, next) = running(&mut client, &mut studio, &studio_id, &docs).await;
+            let given = next.mcp_servers.iter().find(|s| s.id == id).map(|s| s.local);
+            assert_eq!(given, left.map(|_| false), "{what}: through the hub from then on, or not at all");
+            through.extend(given.map(|_| after));
+        }
+    }
+    // The turn beside them was never closed: each close above was another's.
+    let more = tokio::time::timeout(Duration::from_secs(3), studio.until("no more closes", |f| matches!(f, HubFrame::McpProxyClose(_)).then_some(()))).await;
+    assert!(more.is_err(), "{beside} keeps it, and each is closed once");
+}
+
 /// The next order of an integration `node` is sent, answered with `result`.
 async fn ordered(node: &mut StandIn, result: impl FnOnce(&IntegrationOp) -> IntegrationResult) -> IntegrationOp {
     let order = node.until("an integration order", |f| if let HubFrame::Integration(order) = f { Some(order.clone()) } else { None }).await;

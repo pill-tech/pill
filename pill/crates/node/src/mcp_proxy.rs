@@ -28,7 +28,7 @@
 //! back to it waits in a bounded queue, a server's own messages dropped
 //! when it is full.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -86,6 +86,10 @@ pub type SendTo = Box<dyn Fn(NodeFrame) -> bool + Send + Sync>;
 pub struct McpProxy {
     pub host: Arc<McpHost>,
     turns: Mutex<HashMap<ThreadId, Vec<ResolvedMcpServer>>>,
+    /// The turns' starts that arrived and have not begun, oldest first, with
+    /// what was closed for each since ([`McpProxy::start_arrived`]). Locked
+    /// before `turns` where both are.
+    starts: Mutex<VecDeque<OnItsWay>>,
     pending: Mutex<HashMap<String, oneshot::Sender<McpProxyReply>>>,
     sinks: Mutex<HashMap<Key, mpsc::Sender<Value>>>,
     send_to: OnceLock<SendTo>,
@@ -106,6 +110,21 @@ pub struct McpProxy {
     /// hub's without its lock ([`Self::note_hub_alive`]).
     any_timed_out_remote: AtomicBool,
 }
+
+/// A turn's start between its arrival and its turn: it may wait behind its
+/// thread's line, for files it copies, or for the node to put back what its
+/// last run left, while a close is taken as it comes.
+struct OnItsWay {
+    /// The id of its frame.
+    id: String,
+    thread: ThreadId,
+    /// The servers the hub closed for its thread since it arrived.
+    closed: HashSet<McpServerId>,
+}
+
+/// How many starts on their way are remembered; the oldest go first (one
+/// that never comes to its turn is let go as it is answered).
+const STARTS_REMEMBERED: usize = 1024;
 
 /// Whether a thread may call a tool now: as the node's own tool server
 /// gates its calls (`crate::tools`), its turn running, or its harness
@@ -128,6 +147,7 @@ impl Default for McpProxy {
         McpProxy {
             host: McpHost::new(),
             turns: Mutex::default(),
+            starts: Mutex::default(),
             pending: Mutex::default(),
             sinks: Mutex::default(),
             send_to: OnceLock::new(),
@@ -159,6 +179,43 @@ impl McpProxy {
         } else {
             turns.insert(thread.clone(), servers);
         }
+    }
+
+    /// The start `id` of a turn of `thread` arrived: a server the hub closes
+    /// for the thread from now on is not given to its turn, which that start
+    /// named it to ([`Self::begin_turn`]). The same one sent again while the
+    /// first is on its way keeps what was closed since the first.
+    pub fn start_arrived(&self, id: &str, thread: &ThreadId) {
+        let mut starts = self.starts();
+        if starts.iter().any(|start| start.id == id) {
+            return;
+        }
+        if starts.len() >= STARTS_REMEMBERED {
+            starts.pop_front();
+        }
+        starts.push_back(OnItsWay { id: id.to_owned(), thread: thread.clone(), closed: HashSet::new() });
+    }
+
+    /// The turn the start `id` names `servers` to begins: [`Self::set_turn`]
+    /// with those the hub has not closed since that start arrived, which are
+    /// what it is given. A close is either seen here or takes the server
+    /// from what is set here, never neither.
+    pub fn begin_turn(&self, id: &str, thread: &ThreadId, mut servers: Vec<ResolvedMcpServer>) -> Vec<ResolvedMcpServer> {
+        let starts = self.starts();
+        if let Some(start) = starts.iter().find(|start| start.id == id) {
+            servers.retain(|server| !start.closed.contains(&server.id));
+        }
+        self.set_turn(thread, servers.clone());
+        servers
+    }
+
+    /// The start `id` is done with, its turn begun or not.
+    pub fn start_over(&self, id: &str) {
+        self.starts().retain(|start| start.id != id);
+    }
+
+    fn starts(&self) -> std::sync::MutexGuard<'_, VecDeque<OnItsWay>> {
+        self.starts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `server` is no longer `thread`'s (the hub closed it for the thread):
@@ -269,7 +326,8 @@ impl McpProxy {
     /// answer or a server's message for a session of this node's. A
     /// catalog is never taken in a sandbox: it hosts none. A close with no
     /// session is every session of the thread with the server, here and as
-    /// a caller: the server is no longer the thread's.
+    /// a caller: the server is no longer the thread's, nor that of a turn of
+    /// it whose start is here and has not begun.
     pub fn take(self: &Arc<Self>, frame: HubFrame, in_sandbox: bool) {
         match frame {
             HubFrame::McpHostCatalog(catalog) => {
@@ -306,6 +364,9 @@ impl McpProxy {
                 // Taken away first: an opening the close stops is not made
                 // again ([`Self::send_one`]).
                 if close.session_id.is_none() {
+                    for start in self.starts().iter_mut().filter(|start| start.thread == close.thread) {
+                        start.closed.insert(close.server.clone());
+                    }
                     self.revoke(&close.thread, &close.server);
                 }
                 self.host.close(&close.thread, &close.server, close.session_id.as_deref());
@@ -949,6 +1010,54 @@ mod tests {
         session.await.unwrap().unwrap();
         assert!(sent.lock().unwrap().iter().all(|frame| !matches!(frame, NodeFrame::McpProxyReq(_))), "nothing asked of the hub");
         assert!(proxy.pending.lock().unwrap().is_empty());
+    }
+
+    /// A close of a thread's server that comes once a turn's start arrived
+    /// and before that turn begins holds for that turn, whichever copy of the
+    /// start came first; not for a start that came after it, another
+    /// thread's, or one of its sessions alone. A start done with is
+    /// forgotten, and so are the oldest past [`STARTS_REMEMBERED`].
+    #[test]
+    fn a_close_that_overtakes_a_turns_start_holds_for_that_turn() {
+        let proxy = Arc::new(McpProxy::default());
+        let other = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5F02").unwrap();
+        let notes = McpServerId::parse("mcp_01ARZ3NDEKTSV4RRFFQ69G5F02").unwrap();
+        let named = |id: &McpServerId, name: &str| ResolvedMcpServer { id: id.clone(), name: name.into(), local: true, integration: None, safety_notes: Vec::new() };
+        let servers = || vec![named(&server_id(), "docs"), named(&notes, "notes")];
+        let close = |session: Option<&str>| proxy.take(HubFrame::McpProxyClose(McpProxyClose { thread: thread(), server: server_id(), session_id: session.map(str::to_owned) }), false);
+
+        // Nothing closed: given what its start names.
+        proxy.start_arrived("one", &thread());
+        assert_eq!(proxy.begin_turn("one", &thread(), servers()), servers());
+        proxy.start_over("one");
+
+        proxy.start_arrived("two", &thread());
+        proxy.start_arrived("other", &other);
+        close(Some("session-1"));
+        assert!(proxy.given(&thread(), &server_id()).is_some(), "one session's end takes nothing away");
+        close(None);
+        assert!(proxy.given(&thread(), &server_id()).is_none(), "the turn before loses it at once");
+        // Sent again meanwhile: the same start.
+        proxy.start_arrived("two", &thread());
+        proxy.start_arrived("three", &thread());
+        assert_eq!(proxy.begin_turn("two", &thread(), servers()), [named(&notes, "notes")]);
+        assert!(proxy.given(&thread(), &server_id()).is_none() && proxy.given(&thread(), &notes).is_some());
+        assert_eq!(proxy.servers_of(&thread()), [named(&notes, "notes")]);
+        proxy.start_over("two");
+        assert_eq!(proxy.begin_turn("other", &other, servers()), servers(), "another thread's");
+        proxy.start_over("other");
+        assert_eq!(proxy.begin_turn("three", &thread(), servers()), servers(), "one that came after the close");
+        // Begun, and not done with yet: taken from its turn.
+        close(None);
+        assert!(proxy.given(&thread(), &server_id()).is_none());
+        proxy.start_over("three");
+        assert!(proxy.starts().is_empty());
+
+        for n in 0..=STARTS_REMEMBERED {
+            proxy.start_arrived(&format!("start-{n}"), &thread());
+        }
+        let starts = proxy.starts();
+        assert_eq!((starts.len(), starts.front().unwrap().id.as_str()), (STARTS_REMEMBERED, "start-1"));
     }
 
     /// A server not given to the thread's turn is refused here, each

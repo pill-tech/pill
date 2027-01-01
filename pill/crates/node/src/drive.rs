@@ -1187,10 +1187,12 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         return;
     }
     // A turn's start or a steer stamped for stops as it arrived
-    // ([`take_from`]) and never started or given here: its stamp goes.
+    // ([`take_from`]) and never started or given here: its stamp goes, and
+    // what was closed for a start on its way.
     let unstamp = |node: &Arc<Node>, frame: &HubFrame| {
         if matches!(frame, HubFrame::StartTurn(_) | HubFrame::Steer(_)) {
             node.staging_stops.forget(&id);
+            node.shared.mcp.start_over(&id);
         }
     };
     // Never a grant's token in the node's file ([`inbox_payload`]).
@@ -3592,7 +3594,9 @@ async fn start(node: &Arc<Node>, order: StartTurn, enqueued: Option<u64>) -> any
     let (thread, message, asked_in) = (order.thread.clone(), order.message.id.clone(), order.turn_id());
     let underway = node.shared.starts_underway.enter(&thread, &message);
     let mut gave = false;
+    let id = order.id.clone();
     let started = start_noting(node, order, enqueued, &mut ungiven, &mut gave).await;
+    node.shared.mcp.start_over(&id);
     if let (Err(_), Some(Ungiven { thread, message, turn_id })) = (&started, ungiven) {
         never_ran(node, &thread, &message);
         turn_gone(node, &thread, &message, turn_id.as_ref());
@@ -4012,11 +4016,11 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // The hub's MCP servers the turn may use, by id and name alone: offered
     // to its run as tool servers of the node's own. Every turn, given none
     // too, so a server taken away is gone from the next; a change ends a
-    // process still up on the last ones, as a change of skills does.
+    // process still up on the last ones, as a change of skills does. One
+    // the hub closed since this start arrived is not given.
     let mcp_changed = {
         let before = node.shared.mcp.servers_of(&row.thread);
-        node.shared.mcp.set_turn(&row.thread, order.mcp_servers.clone());
-        before != order.mcp_servers
+        before != node.shared.mcp.begin_turn(&order.id, &row.thread, std::mem::take(&mut order.mcp_servers))
     };
     // Stopped since it arrived, its files copied or none to copy: the turn
     // never begins, as above.
@@ -7375,8 +7379,16 @@ pub async fn put_back_settled(most: std::time::Duration) -> bool {
 pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<ThreadId>) -> anyhow::Result<()> {
     // Before anything is given: a run of a frame done again below too.
     let cuts_due = node.shared.starts_underway.cuts_due();
-    node.threads.listed().await;
     let unfinished = node.store().unfinished()?;
+    // A start done again below names the servers its turn was given before
+    // the node went down: one the hub closes once the link is up, as it is
+    // welcomed, is not given to it again. Before anything is waited for.
+    for raw in &unfinished {
+        if let Ok(HubFrame::StartTurn(order)) = serde_json::from_str::<HubFrame>(raw) {
+            node.shared.mcp.start_arrived(&order.id, &order.thread);
+        }
+    }
+    node.threads.listed().await;
     // The steers whose frames were never answered (held for a turn when the
     // node went down), by thread and message: each one's frame, and whether
     // it was sent only for a running turn.
@@ -7507,7 +7519,10 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
             _ => false,
         };
         match (noted, id_of(&frame).map(str::to_owned)) {
-            (true, Some(id)) => finish(node, id, Ok(())),
+            (true, Some(id)) => {
+                node.shared.mcp.start_over(&id);
+                finish(node, id, Ok(()));
+            }
             _ => REPLAYING.scope((), apply(node, frame, raw)).await,
         }
     }

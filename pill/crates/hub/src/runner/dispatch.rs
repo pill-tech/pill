@@ -2864,28 +2864,33 @@ impl Runner {
     /// those alone ([`crate::mcp_proxy::McpHub::give`]). `judged`: how the
     /// thread's turns stood as this one was judged to be sent
     /// ([`Runner::dispatch_due`]), which its node may have begun, and ended,
-    /// since. A record that cannot be read gives none.
-    pub(super) async fn turn_mcp_servers(&self, row: &Thread, judged: Judged, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
+    /// since. `frame`: the id its start goes under, whose node's answer has
+    /// what it was given in place held to the record once more
+    /// ([`crate::mcp_proxy::McpHub::start_taken`]). A record that cannot be
+    /// read gives none.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn turn_mcp_servers(&self, row: &Thread, judged: Judged, frame: &str, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
         if !self.mcp_hub.speaks(node) {
-            self.mcp_hub.give(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), None, &[]);
+            self.mcp_hub.give_start(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), None, &[], Some((frame, self.mcp_hub.starting())));
             return Vec::new();
         }
         let provider = provider.filter(|_| in_sandbox);
         let runtime = crate::hub_skills::turn_runtime(node, in_sandbox, provider, vm);
         let in_place = !in_sandbox && !vm;
         // Integrations' MCP servers too (Bridge 1, `crate::mcp_proxy::Bridge`).
-        let servers = match self.mcp_hub.resolve_turn(row, runtime.as_ref(), node, in_place).await {
-            Ok(servers) => servers,
+        let before = self.mcp_hub.starting();
+        let (servers, starting) = match self.mcp_hub.resolve_start(row, runtime.as_ref(), node, in_place).await {
+            Ok(resolved) => resolved,
             Err(err) => {
                 eprintln!("pill-hub: the MCP servers for a turn of {} could not be read, so it is given none: {err}", row.id);
-                Vec::new()
+                (Vec::new(), before)
             }
         };
         #[cfg(test)]
         self.outbox.paused("mcp:giving").await;
         // With the turn it is for: its harness may reach them before the
         // turn's start is written (its first `initialize`).
-        self.mcp_hub.give(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), runtime.as_ref(), &servers);
+        self.mcp_hub.give_start(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), runtime.as_ref(), &servers, Some((frame, starting)));
         #[cfg(test)]
         self.outbox.paused("mcp:given").await;
         servers
@@ -5492,9 +5497,10 @@ impl Runner {
         // And the hub's MCP servers it may use there, by id and name alone.
         // Each reads the record as it is now for itself, neither waiting on
         // the other.
+        let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
         let (skills, mcp_servers) = tokio::join!(
             Box::pin(self.turn_skills(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
-            Box::pin(self.turn_mcp_servers(&row, judged, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
+            Box::pin(self.turn_mcp_servers(&row, judged, &frame_id, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
         );
         // Whether its harness may reach the whole host: read before
         // `isolated` moves into the frame.
@@ -5568,7 +5574,6 @@ impl Runner {
         // before its node took it) takes the place of what it counted before.
         // Each turn made, one made again too, ages what was given up before
         // it ([`inline::SessionInline::next_turn`]).
-        let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
         if let Some(held) = self.inline_spent.get_mut(thread) {
             let kept = self.kept.get(thread);
             held.next_turn(&frame_id, |steer| kept.is_some_and(|kept| kept.iter().any(|kept| kept.sent && crate::orders::frame_id(&kept.order) == steer)));
@@ -8089,6 +8094,11 @@ impl Runner {
             self.host_end_answered(node, &thread, &applied);
             return;
         }
+        // Its node has the start now, or never will: what it gave the turn in
+        // place that was taken away as it was on its way is closed behind it.
+        if kind == "turn" {
+            self.mcp_hub.start_taken(node, &thread, &applied.id);
+        }
         // A turn frame names its turn before its message.
         let (frame_turn, rest) = if kind == "turn" { turn_frame_parts(rest) } else { (None, rest) };
         // A stop a member or an agent asked for, carried out: the turn it
@@ -9324,10 +9334,11 @@ impl Runner {
             token
         };
         let skills = self.turn_skills(row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
-        let mcp_servers = self.turn_mcp_servers(row, judged, &node, in_sandbox, sandbox_provider, isolated.is_some()).await;
+        let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message);
+        let mcp_servers = self.turn_mcp_servers(row, judged, &frame_id, &node, in_sandbox, sandbox_provider, isolated.is_some()).await;
         let from = if speaks.system_message { MessageFrom::System { summary: None } } else { MessageFrom::Thread { thread: thread.clone() } };
         let mut start = StartTurn {
-            id: turn_frame_id(thread, turn_key.as_deref(), &message),
+            id: frame_id,
             thread: thread.clone(),
             message: TurnMessage { id: message.clone(), from, text: "/compact".into(), attachment_notes: None, files: Vec::new(), attachments: Vec::new(), mentions: Vec::new(), context: None, staged: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: Some(false), silent: false },
             opening: None,

@@ -3027,6 +3027,12 @@ where
                     Ok(HubFrame::HeldReturned(taken)) => crate::threads::returned_taken(&node, taken),
                     Ok(HubFrame::Welcome(_)) | Ok(HubFrame::Unknown) => {}
                     Ok(frame) => {
+                        // Noted before it waits its turn: a server the hub
+                        // closes from here on, taken above as it comes, is
+                        // not given to this turn either.
+                        if let HubFrame::StartTurn(order) = &frame {
+                            node.shared.mcp.start_arrived(&order.id, &order.thread);
+                        }
                         if orders_tx.send((frame, text)).is_err() {
                             break ReaderEnd::OrdersClosed;
                         }

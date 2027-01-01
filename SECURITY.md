@@ -1111,6 +1111,39 @@ where it starts. Two things of the machine's own are given to a few Pill has che
 - **Your kubeconfig.** On Linux, `kubectl` and Helm read the one `KUBECONFIG` names where the node has
   it, else `~/.kube/config`; on macOS, `~/.kube/config`, as `HOME` is yours there. No other integration is told of it, and no manifest can ask.
 
+## MCP servers run on a turn's own machine
+
+An integration that is an MCP server a machine starts itself (`stdio_mcp`) is run by the turn's own
+machine where the thread's access is `Standard` or `Admin` and the machine keeps it. Its calls then
+never pass the hub, so the hub cannot hold one back. Where the hub must hold each call (`Read-only`, and
+whatever else it alone keeps a thread to), the calls go through the hub instead.
+
+Access that comes down while a turn runs holds for that turn too. When it is lowered to a level the hub
+must hold, taken away, or runs out, or the thread is moved to where it may not use the server, the hub
+tells the machine to close it: its process is ended, and the turn can't call it again. A server that is
+still allowed, at the lower level, is given to the thread's next turn through the hub. A machine that is
+away is told when it is back, before it is sent anything new.
+
+A turn that is being started as the access comes down is held to the same. The machine keeps a close
+that arrives ahead of the turn it is for, and the hub sends it again once the machine has answered for
+that turn.
+
+**What is left.** Said plainly:
+
+- A machine that never answered a turn's start is sent that start again, and does it once, maybe as it
+  was first sent. The hub can't know which, so it closes every server the start was ever sent with to
+  run there and is not now. If the machine never had the first one, its turn loses a server it rightly
+  had through the hub, until the thread's next turn. The other way round, it would go on running one at
+  a level you took back.
+- A close is sent once over a connection that is up. One the connection took and then lost, as it broke,
+  is not sent again: that server may go on until the thread's next turn.
+- A hub that restarts while a turn runs forgets what the turn was given, so access lowered from then on
+  may not close what it already runs until the thread's next turn.
+- A machine whose Pill is from before this keeps no close that arrives ahead of its turn. It has the
+  hub's second one alone, so the server may run for the moment between the turn's start and its answer.
+- What makes a thread read-only without changing its access to the integration (its role or routine made
+  read-only, or a move to a Hive that only reads) does not close what its running turn has.
+
 ## Integrations called from another machine
 
 An integration a machine keeps (a CLI signed in on it) may be called by a thread on another machine

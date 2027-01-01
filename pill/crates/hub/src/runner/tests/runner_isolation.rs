@@ -8103,6 +8103,118 @@ async fn a_turn_over_as_it_is_sent_has_no_calls_passed_on() {
     stopped(hub, dir).await;
 }
 
+/// An Integration's server a turn on `node` runs in place at Standard, set
+/// up there, for every thread of no project. `node` holds calls itself, on
+/// connection `conn`.
+async fn runs_in_place(hub: &crate::Hub, owner: &Actor, node: &StandIn, conn: u64) {
+    holds_calls(hub, node, conn).await;
+    owner_does(hub, owner, "integration.connect", serde_json::json!({ "integration_id": "buildkite", "default_node": node.node })).await;
+    owner_does(hub, owner, "integration.profile_add", serde_json::json!({ "integration_id": "buildkite", "name": "Work", "slug": "work", "node": node.node, "capability_tier": "standard" })).await;
+    let profiles = hub.record.read(|store| store.all::<pill_proto::IntegrationProfileRow>()).await.unwrap();
+    let found = pill_proto::IntegrationProfileChecked::found(profiles.into_iter().next().expect("added").id, pill_proto::ProfileAuthState::Ok, None);
+    hub.record.hub("found-in-place", Command::HubIntegrationProfileChecked(found)).await.unwrap();
+}
+
+async fn holds_calls(hub: &crate::Hub, node: &StandIn, conn: u64) {
+    use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+    let says = [pill_proto::wire::HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].map(str::to_owned);
+    hub.way.mcp().unwrap().link_up(&node.node, conn, &says, false).await;
+}
+
+/// What threads of no project may do with that server from now on.
+async fn in_place_at(hub: &crate::Hub, owner: &Actor, tier: &str) {
+    owner_does(hub, owner, "integration.set_access", serde_json::json!({ "place": { "kind": "home" }, "integration_id": "buildkite", "all_profiles": true, "max_capability_tier": tier })).await;
+}
+
+/// `itm_01MAJW7NGCZFEYCWD19MHVDKM3`: a server a turn runs in place whose
+/// level comes down as the turn is sent (before what it is given is noted,
+/// before its start goes, before its node has answered that) is closed there
+/// once more behind the start, as its node answers it: the close the hub sent
+/// at once may have gone ahead of it. Its level as it was, nothing is closed.
+/// So for a compaction handed ahead of its message, and for a start its node
+/// came back without having answered, sent again under the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_taken_away_as_its_turn_is_sent_is_closed_behind_its_start() {
+    let (hub, owner, dir) = hub_that_runs_in("downgraded-as-sent", "claude-code").await;
+    let mut node = StandIn::connect(&hub, &owner, 1).await;
+    runs_in_place(&hub, &owner, &node, 1).await;
+    let mut conn = 1;
+    for (window, compacts, again) in [
+        ("never", false, false),
+        ("mcp:giving", false, false),
+        ("mcp:given", false, false),
+        ("sent", false, false),
+        ("mcp:giving", true, false),
+        ("mcp:given", true, false),
+        ("sent", false, true),
+    ] {
+        let what = format!("{window}, compacts first: {compacts}, sent again: {again}");
+        in_place_at(&hub, &owner, "standard").await;
+        let (thread, _, first) = taken_second(&hub, &owner, &node, &what).await;
+        marks(&hub, &node, &thread, 1, begun_of(&first)).await;
+        marks(&hub, &node, &thread, 2, ended_of(Some(&first), None)).await;
+        within("its first turn is over", || async { row_of(&hub, &thread).await.last_turn }).await;
+        hub.settle().await;
+        if compacts {
+            owner_does(&hub, &owner, "thread.compact", serde_json::json!({ "thread": thread })).await;
+            hub.settle().await;
+        }
+        // Every close of the thread's sessions of a server, by where it came
+        // among what its node was sent.
+        let closes = |node: &StandIn| -> Vec<usize> {
+            let frames = node.frames.lock().unwrap();
+            frames.iter().enumerate().filter(|(_, frame)| matches!(frame, HubFrame::McpProxyClose(close) if close.thread == thread && close.session_id.is_none())).map(|(at, _)| at).collect()
+        };
+        assert!(closes(&node).is_empty(), "the premise: {what}");
+
+        if window.starts_with("mcp:") {
+            let (reached, go) = hub.nodes.outbox().pause_at(window);
+            say(&hub, &owner, &thread, "Third").await;
+            tokio::time::timeout(SOON, reached.notified()).await.expect("it is being sent");
+            in_place_at(&hub, &owner, "read_only").await;
+            if window == "mcp:given" {
+                // The close goes ahead of the start it is for.
+                within(&format!("closed at once: {what}"), || async { (!closes(&node).is_empty()).then_some(()) }).await;
+                assert_eq!(node.starts(&thread).len(), 1, "the premise: {what}");
+            }
+            go.notify_one();
+        } else {
+            say(&hub, &owner, &thread, "Third").await;
+        }
+        let frame = node.started(&thread, 2).await;
+        assert_eq!(frame.contains(COMPACT_MESSAGE), compacts, "the premise: {what}: {frame}");
+        let start = node.last_start(&thread).unwrap();
+        let given = start.mcp_servers.iter().find(|server| server.integration.as_deref() == Some("buildkite")).unwrap_or_else(|| panic!("{what}: given: {:?}", start.mcp_servers));
+        assert!(given.local, "the premise: {what}: {given:?}");
+        if window == "sent" {
+            in_place_at(&hub, &owner, "read_only").await;
+        }
+        if window != "never" {
+            within(&format!("closed at once: {what}"), || async { (!closes(&node).is_empty()).then_some(()) }).await;
+        }
+
+        if again {
+            conn += 1;
+            let mut back = None;
+            reconciled(&hub, || back = Some(StandIn::attach(&hub, node.node.clone(), conn))).await;
+            node = back.unwrap();
+            holds_calls(&hub, &node, conn).await;
+            assert_eq!(node.started(&thread, 1).await, frame, "{what}: the same start");
+            let start = node.last_start(&thread).unwrap();
+            assert!(!start.mcp_servers.iter().any(|server| server.local), "the premise: {what}: {:?}", start.mcp_servers);
+        }
+        node.caught_up(&hub).await;
+        let before = closes(&node).len();
+        let sent = node.frames.lock().unwrap().len();
+        node.answers(&hub, &frame, None);
+        node.caught_up(&hub).await;
+        let after = closes(&node);
+        assert_eq!(after.len() - before, usize::from(window != "never"), "{what}: closed once more as it is answered: {after:?}");
+        assert!(after[before..].iter().all(|at| *at >= sent), "{what}: behind the start");
+    }
+    stopped(hub, dir).await;
+}
+
 /// A node comes back to every thread it ever ran: only one last handed a
 /// compaction is read from the record to be told lost, never each idle one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
