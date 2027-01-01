@@ -6864,8 +6864,9 @@ impl DocHost {
     }
 
     /// The commands that left the queue row `row`, as noted then or, once no
-    /// note is left (as after a restart), those whose outcome says they left
-    /// one under its id. Another's row under that id is none of theirs.
+    /// note is left (as after a restart), those that are over and may have left
+    /// it ([`Self::may_have_left`]), as a Stop's mark is kept for them. Another's
+    /// row under that id is none of theirs.
     fn left_by(&self, handle: &ChatDocHandle, row: &QueuedMessage) -> Vec<String> {
         let key = row.key();
         let noted: Vec<String> = lock(&handle.left_rows)
@@ -6877,17 +6878,15 @@ impl DocHost {
         if !noted.is_empty() {
             return noted;
         }
-        let by_agent = row_said(handle, row).by_agent;
         let commands = handle.doc.read_commands().unwrap_or_default();
         commands
-            .into_iter()
+            .iter()
             .filter(|sent| {
-                was_held(sent.resolution.as_deref())
-                    && sent.payload.message_id().unwrap_or(&sent.id) == row.id
-                    && command_said(sent).is_some_and(|said| said.by_agent == by_agent)
+                sent.payload.message_id().unwrap_or(&sent.id) == row.id
+                    && self.command_over(&commands, &sent.id)
                     && self.may_have_left(handle, row, &sent.id)
             })
-            .map(|sent| sent.id)
+            .map(|sent| sent.id.clone())
             .collect()
     }
 
@@ -6917,12 +6916,15 @@ impl DocHost {
             }
         }
         // Nothing noted of either, as after a restart. What a command leaves
-        // in the queue is put there by this host ([`Self::hold_until_turn_end`]).
+        // in the queue is put there by this host, an agent's as an agent's
+        // ([`Self::hold_until_turn_end`]).
         if row.issued_by != self.inner.config.device_id {
             return false;
         }
+        let by_agent = row_said(handle, row).by_agent;
         let commands = handle.doc.read_commands().unwrap_or_default();
         let sent_at = match commands.iter().find(|sent| sent.id == command_id) {
+            Some(sent) if command_said(sent).is_none_or(|said| said.by_agent != by_agent) => return false,
             Some(sent) if was_held(sent.resolution.as_deref()) => return true,
             Some(sent) if !may_have_held(sent) => return false,
             Some(sent) => Some(sent.issued_at),
@@ -6956,6 +6958,9 @@ impl DocHost {
         let mut entry = Cow::Borrowed(entry);
         let mut message_id = entry.payload.message_id().unwrap_or(&entry.id).to_owned();
         let mut under_way = lock(&handle.under_way);
+        // What an earlier delivery under this id left behind is not for this
+        // one, as in [`Self::take_row`]. (Its own mark stays: it is not over.)
+        self.forget_spent_marks(handle, under_way.row.as_ref(), &message_id);
         if said.by_agent {
             if id_taken(handle, &under_way, Some(&entry.id), &entry.payload)? {
                 return Ok(None);
@@ -8223,8 +8228,8 @@ impl DocHost {
             return;
         }
         if leaving {
-            // (With no runtime to wait on, the next row taken under that id
-            // finds the mark spent: [`Self::take_row`].)
+            // (With no runtime to wait on, what goes out next under that id
+            // finds the mark spent: [`Self::take_row`], [`Self::claim_id`].)
             let Some(runtime) = handle.runtime.clone() else {
                 return;
             };
@@ -12239,6 +12244,48 @@ mod sent_message_tests {
             }
         }
 
+        /// The agent's `c-1` left its `m-1` in the paused queue, and nothing
+        /// says so since a restart: no note, and no outcome. No command runs
+        /// while what this gives back is held, nor does a drain find `c-1` cut
+        /// short before [`Self::stop_first`].
+        async fn left_before_a_restart(&self) -> tokio::sync::MutexGuard<'_, ()> {
+            // (A run for the queue's rows to go by.)
+            self.says("by row", "c-0", "m-0", "before").await;
+            let held_back = self.handle.command_drain_lock.lock().await;
+            self.pause().await;
+            let first = Self::agents(Self::run("c-1", "m-1", "STOPPED"));
+            lock(&self.host().inner.executing).insert("c-1".into());
+            self.send(&first);
+            self.handle.doc.push_queued(&self.held(&first)).unwrap();
+            self.host().inner.store.mark_processed("c-1").unwrap();
+            held_back
+        }
+
+        /// A Stop finds `c-1` still pending, and no longer executing by the
+        /// time it looks whether to mark it. It may be found cut short then.
+        fn stop_first(&self, cut_short: bool) {
+            let host = self.host().clone();
+            *lock(&self.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam == CancelSeam::FoundPending {
+                    lock(&host.inner.executing).remove("c-1");
+                }
+            }));
+            assert!(self.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "still pending");
+            if cut_short {
+                self.host().resolve_command(&self.handle, "c-1", SessionCommandStatus::Rejected, Some(CUT_SHORT));
+            }
+        }
+
+        fn first_marked_on(&self) -> Option<String> {
+            self.core.sessions.cancelled_with_command(CHAT, "c-1")
+        }
+
+        async fn the_queue_goes_out(&self) {
+            self.handle.queue_paused.store(false, Ordering::Release);
+            self.host().drain_queue(&self.handle).await;
+            self.until("the queue is out", || self.handle.doc.queue_is_empty()).await;
+        }
+
         /// The ids of the person's side of the transcript.
         fn users(&self) -> Vec<String> {
             let entries = self.handle.doc.read_entries().unwrap();
@@ -13441,11 +13488,14 @@ mod sent_message_tests {
             let no_drain = rig.handle.command_drain_lock.lock().await;
             let shown = SessionMessageEntry { by_agent: !by_agent, ..rig.handle.user_entry("m-1", "SHOWN", now_ms()) };
             rig.handle.doc.push_message(&shown).unwrap();
-            for id in ["c-1", "c-2"] {
-                lock(&rig.host().inner.executing).insert(id.into());
-                rig.send(&Rig::agents(Rig::run(id, "m-1", "HELD")));
+            let first = Rig::agents(Rig::run("c-1", "m-1", "HELD"));
+            // (No earlier than the row, whose time does not tell them apart.)
+            let second = SessionCommandEntry { issued_at: first.issued_at, ..Rig::agents(Rig::run("c-2", "m-1", "HELD")) };
+            for sent in [&first, &second] {
+                lock(&rig.host().inner.executing).insert(sent.id.clone());
+                rig.send(sent);
             }
-            let row = QueuedMessage { by_agent, ..rig.held(&Rig::run("c-1", "m-1", "HELD")) };
+            let row = QueuedMessage { by_agent, ..rig.held(&first) };
             if left.starts_with("as noted") {
                 // (The agent's own, which a person's row is not.)
                 let by = LeftBy { command: "c-1".into(), row: QueuedRowKey { by_agent: true, ..row.key() } };
@@ -14158,6 +14208,8 @@ mod sent_message_tests {
                 let may_have_left = |row, command| rig.host().may_have_left(&rig.handle, row, command);
                 assert_eq!(may_have_left(&row, "c-1"), may, "{what}, {after} ms after");
                 assert!(!may_have_left(&theirs, "c-1"), "{what}, {after} ms after, another device's");
+                let agents = QueuedMessage { by_agent: true, ..row.clone() };
+                assert!(!may_have_left(&agents, "c-1"), "{what}, {after} ms after, an agent's");
                 assert!(may_have_left(&row, "c-unknown") && !may_have_left(&theirs, "c-unknown"), "nothing known");
                 // Noted as another command's, it is that one's alone.
                 let by = LeftBy { command: "c-2".into(), row: row.key() };
@@ -14294,6 +14346,89 @@ mod sent_message_tests {
         drop(drain);
         drop(held_back);
         rig.close().await;
+    }
+
+    /// Nor does the message sent again under that id, which waits for no drain.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_next_send_under_an_id_finds_no_mark_left_of_the_delivery_before() {
+        let rig = Rig::new();
+        let held_back = rig.handle.command_drain_lock.lock().await;
+        rig.pause().await;
+        let first = Rig::run("c-1", "m-1", "first");
+        rig.send(&first);
+        rig.handle.doc.push_queued(&rig.held(&first)).unwrap();
+        let drain = rig.handle.drain_lock.lock().await;
+        let delivering = rig.host().take_row(&rig.handle, &rig.key("m-1")).unwrap().unwrap();
+        assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "still pending");
+        rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+        drop(delivering);
+        assert!(rig.marked("c-1"), "the premise: the drain it was in goes on");
+        drop(held_back);
+        rig.send(&Rig::run("c-2", "m-1", "AGAIN"));
+        // (The chat's own worker may be waiting for that drain.)
+        rig.host().drain_commands(&rig.handle).await;
+        assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied);
+        rig.until("m-1 runs again", || rig.was_told("AGAIN") == 1).await;
+        assert!(!rig.marked("c-1"));
+        drop(drain);
+        rig.close().await;
+    }
+
+    /// Since a restart nothing notes who left a row. A stopped command's own,
+    /// where no outcome says that it was held either, still takes the mark
+    /// along, and is dropped by it: here, edited since, it says something else
+    /// than was sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_row_edited_since_a_restart_takes_its_mark_along() {
+        for cut_short in [false, true] {
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
+            rig.stop_first(cut_short);
+            assert_eq!(rig.first_marked_on().as_deref(), Some("m-1"), "the premise");
+            rig.the_queue_goes_out().await;
+            drop(held_back);
+            rig.never_told("STOPPED", &format!("cut short: {cut_short}")).await;
+            rig.close().await;
+        }
+    }
+
+    /// So too where it is parted from another's under its id, which goes out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_row_parted_since_a_restart_takes_its_mark_along() {
+        for cut_short in [false, true] {
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            // (Parted by no drain of the chat's own worker before the Stop.)
+            let drain = rig.handle.drain_lock.lock().await;
+            rig.handle.doc.push_queued(&Rig::row("m-1", "THEIRS", &[])).unwrap();
+            rig.stop_first(cut_short);
+            assert_eq!(rig.first_marked_on().as_deref(), Some("m-1"), "the premise");
+            drop(drain);
+            rig.the_queue_goes_out().await;
+            drop(held_back);
+            rig.never_told("STOPPED", &format!("cut short: {cut_short}")).await;
+            assert_eq!(rig.was_told("THEIRS"), 1, "cut short: {cut_short}: nobody stopped it: {}", rig.state());
+            rig.close().await;
+        }
+    }
+
+    /// And where, edited, it is on its way as the Stop comes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_row_on_its_way_since_a_restart_is_marked() {
+        for cut_short in [false, true] {
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
+            let drain = rig.handle.drain_lock.lock().await;
+            let delivering = rig.host().take_row(&rig.handle, &rig.key("m-1")).unwrap().unwrap();
+            rig.stop_first(cut_short);
+            assert_eq!(rig.first_marked_on().as_ref(), Some(&delivering.id), "cut short: {cut_short}: its dispatch's");
+            drop(delivering);
+            drop(drain);
+            drop(held_back);
+            rig.close().await;
+        }
     }
 }
 
