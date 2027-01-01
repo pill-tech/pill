@@ -156,6 +156,7 @@ pub use steer::{
     Order,
     SentSteer,
     ChannelSteer,
+    STEERS_AT_START_PAUSE,
 };
 pub(crate) use context::{
     reads_only_of,
@@ -858,6 +859,10 @@ pub(crate) struct Runner {
     /// The same orders on disk: what a hub that restarts loads into `kept`
     /// (see [`crate::orders`]).
     pub orders: Arc<crate::orders::PendingOrders>,
+    /// How far the record's steers were taken, kept on disk beside the
+    /// orders: what a hub that starts again takes of what the one before
+    /// never got to ([`Runner::steers_at_start`]).
+    pub steer_cursor: SteerCursor,
     /// Steers sent to a node and not yet taken, by the frame's id: one the
     /// node could not take goes into the thread's next message, unless it
     /// was only for its turn.
@@ -1925,6 +1930,11 @@ impl Runner {
         // taken up: never sent off ahead of its carry-on.
         step.switch("startup:wake_sandboxes");
         Box::pin(self.wake_sandboxes_at_start()).await;
+        // What the record accepted into a running turn that the hub before
+        // never got to (it stopped first): taken now, before anything is
+        // reconciled, as it would have been then.
+        step.switch("startup:steers_at_start");
+        Box::pin(self.steers_at_start()).await;
         step.switch("startup:reconcile");
         self.reconcile_on_heap(None).await;
         step.switch("startup:asks_at_start");
@@ -1971,6 +1981,7 @@ impl Runner {
                 Msg::Reseated { generation, every } => self.reseated(generation, every),
                 Msg::StaleWorkPrepared(prepared) => Box::pin(self.apply_stale_work(*prepared)).await,
                 Msg::Events(events) => {
+                    let last = events.last().map(|event| event.seq);
                     let mut sub = health.enter("msg:events:delegation", None);
                     Box::pin(self.delegation_events(&events)).await;
                     // A release of refusals the batch lifted looks at every
@@ -2013,6 +2024,7 @@ impl Runner {
                         Box::pin(self.wake_setups_held()).await;
                     }
                     drop(sub);
+                    self.events_taken(last);
                     // Taken in: the stale sweep may act on rows up to here.
                     if let Some(rev) = batch_rev {
                         self.seen_rev = self.seen_rev.max(rev);
@@ -3286,6 +3298,12 @@ impl Runner {
                     EventKind::ThreadArchived | EventKind::ThreadParked => Box::pin(self.let_go_of_prep(thread)).await,
                     _ => {}
                 }
+                // A steer the hub took already as it started
+                // ([`Runner::steers_at_start`]) is not taken twice.
+                let steered = (event.kind == EventKind::ThreadSteered).then_some(event.seq);
+                if steered.is_some_and(|seq| seq <= self.steer_cursor.replayed) {
+                    continue;
+                }
                 // What comes for a turn being prepared goes behind it, in
                 // its order: told before, it would find no turn on a node
                 // and wait for the next.
@@ -3293,7 +3311,12 @@ impl Runner {
                     true => match self.chunked.preps.hold(thread, event) {
                         Some(event) => event,
                         None => {
+                            // On disk before it is written down as taken: a
+                            // hub that stops meanwhile still has it.
                             Box::pin(self.keep_on_disk(thread)).await;
+                            if let Some(seq) = steered {
+                                self.steer_taken(seq);
+                            }
                             continue;
                         }
                     },
@@ -3684,7 +3707,13 @@ impl Runner {
                 // wakes; a running turn is told it now. What came back for a
                 // question this thread asked: into the call that waits for
                 // it, into its running turn, or as a message that wakes it.
-                (EventKind::ThreadSteered | EventKind::ThreadPeerAsked | EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered, Some(thread)) => Box::pin(self.told_running(&thread, &event)).await,
+                (EventKind::ThreadSteered | EventKind::ThreadPeerAsked | EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered, Some(thread)) => {
+                    Box::pin(self.told_running(&thread, &event)).await;
+                    // Taken: a hub that starts again never takes it twice.
+                    if event.kind == EventKind::ThreadSteered {
+                        self.steer_taken(event.seq);
+                    }
+                }
                 // A job ended (any way it can): those waiting on it
                 // (`op_wait`, a `job_start` with `wait_ms`) wake.
                 (EventKind::JobEnded, _) => {

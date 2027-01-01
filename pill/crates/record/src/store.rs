@@ -4639,6 +4639,25 @@ impl SqliteStore {
         Ok((upto.unwrap_or(now), changes, upto.is_some()))
     }
 
+    /// The events of `kind` after the event numbered `seq`, oldest first,
+    /// at most `limit` of them ([`EVENTS_OF_KIND_AFTER_SQL`]): what the hub
+    /// takes again as it starts of what the one before never got to.
+    pub fn events_of_kind_after(&self, kind: EventKind, seq: u64, limit: usize) -> Result<Vec<Event>, StoreError> {
+        let params = [Sql::Integer(seq.min(i64::MAX as u64) as i64), Sql::Text(kind.as_str().to_owned()), Sql::Integer(limit.min(i64::MAX as usize) as i64)];
+        Ok(collect_events(&self.conn, EVENTS_OF_KIND_AFTER_SQL, &params)?)
+    }
+
+    /// The SQL [`SqliteStore::events_of_kind_after`] reads with: for tests
+    /// of how SQLite reads it.
+    pub fn events_of_kind_after_sql() -> &'static str {
+        EVENTS_OF_KIND_AFTER_SQL
+    }
+
+    /// The number of the history's last event; 0 for none.
+    pub fn last_seq(&self) -> Result<u64, StoreError> {
+        Ok(last(&self.conn)?.1)
+    }
+
     /// The channels of these projects' boards made or posted in after
     /// `rev`, each with its project.
     pub fn board_touched(
@@ -6243,6 +6262,13 @@ fn write_events(conn: &Connection, events: &[Event]) -> R<()> {
 /// `ORDER BY seq` alone has SQLite scan every event in rowid order instead.
 pub(crate) const EVENTS_SINCE_SQL: &str =
     "SELECT seq, rev, at, actor, cause, kind, row_kind, row_id, detail FROM events WHERE rev > ?1 ORDER BY rev, seq";
+
+/// The events of one kind (`?2`) after an event's number (`?1`), oldest
+/// first, at most `?3`: walked along the history's own key from that number
+/// on, never a scan of the whole history nor a sort, so its cost is the
+/// events after it.
+pub(crate) const EVENTS_OF_KIND_AFTER_SQL: &str =
+    "SELECT seq, rev, at, actor, cause, kind, row_kind, row_id, detail FROM events WHERE seq > ?1 AND kind = ?2 ORDER BY seq LIMIT ?3";
 
 /// The events after revision `rev`, oldest first ([`EVENTS_SINCE_SQL`]).
 pub(crate) fn read_events_since(conn: &Connection, rev: Revision) -> R<Vec<Event>> {

@@ -540,6 +540,51 @@ pub(super) fn split_plain(steers: Vec<Late>) -> (Vec<Late>, Vec<Late>) {
     (plain, rest)
 }
 
+/// How many `thread.steered` events the hub reads at a time as it starts.
+const STEERS_AT_START_BATCH: usize = 256;
+
+/// Events taken with no steer among them, past what was written down of
+/// how far steers were taken, before that is written again: a hub that
+/// starts again then reads only a short tail of the history.
+const STEER_CURSOR_EVERY: u64 = 512;
+
+/// Tries a read of the record at start gets before it is given up on.
+const STEERS_AT_START_TRIES: u32 = 3;
+
+/// How far the runner took the record's `thread.steered` events, and what
+/// is written down of it ([`crate::orders::PendingOrders::steers_through`]).
+#[derive(Debug, Default)]
+pub(crate) struct SteerCursor {
+    /// Whether it is written down as steers are taken: only once the start
+    /// took what the hub before never got to, so it never moves past one
+    /// not taken yet. Never, for a run whose start could not read them.
+    pub writes: bool,
+    /// The last event the start took again: one heard as it happens at or
+    /// below it was taken there, and is not taken twice.
+    pub replayed: u64,
+    /// The last event's number written down.
+    pub written: u64,
+    /// While the start takes them again: no node has been welcomed by the
+    /// runner yet (what it reads is unknown), so nothing is sent; a steer
+    /// for a turn that runs is kept for its node's return.
+    pub replaying: bool,
+}
+
+/// Tests only (builds with debug assertions): while `path` exists, wait,
+/// at most 20 seconds, so a test can have a node welcomed while the hub
+/// starts. Nothing there, it returns at once.
+#[cfg(debug_assertions)]
+async fn paused_while_exists(path: &std::path::Path) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while path.exists() && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// In a hub's data folder, tests only: while it is there, the hub's start
+/// waits before it takes the steers the hub before never got to.
+pub const STEERS_AT_START_PAUSE: &str = "test-pause-steers-at-start";
+
 /// Whether a steer the record accepted is only for its turn. A record from
 /// before it said so marks only the registry's reminder that way.
 pub(super) fn ephemeral_of(detail: &serde_json::Value) -> bool {
@@ -883,6 +928,12 @@ pub(super) fn is_hub_durable_steer(order: &Order) -> bool {
     matches!(order, Order::Steer { by, thread, ephemeral: false, .. } if from_of(by, thread, "", false).is_hubs_own(thread))
 }
 
+/// Whether `order` is a durable steer a line brought in (its `via`),
+/// whoever sent it.
+pub(crate) fn is_line_steer(order: &Order) -> bool {
+    matches!(order, Order::Steer { ephemeral: false, channel, .. } if channel.via.is_some())
+}
+
 /// Whether `order` is a durable steer, whoever sent it: the hub, a routine,
 /// an outside caller, a member or an agent. Such a steer, sent and never
 /// answered, is kept until its node answers it, and is sent again to a
@@ -1030,6 +1081,131 @@ impl Runner {
         self.turn_input.insert(thread.clone(), input);
     }
 
+    /// The steers through the event numbered `seq` were taken: written
+    /// down, once the start took what the hub before never got to.
+    pub(super) fn steer_taken(&mut self, seq: u64) {
+        if !self.steer_cursor.writes || seq <= self.steer_cursor.written {
+            return;
+        }
+        self.orders.steered_through(seq);
+        self.steer_cursor.written = seq;
+    }
+
+    /// Every event through `last` was taken: written down too, now and
+    /// then, though none was a steer, so a hub that starts again reads
+    /// only a short tail of the history.
+    pub(super) fn events_taken(&mut self, last: Option<u64>) {
+        let Some(last) = last else { return };
+        if last >= self.steer_cursor.written.saturating_add(STEER_CURSOR_EVERY) {
+            self.steer_taken(last);
+        }
+    }
+
+    /// A read of the record at start, tried again a few times: one passing
+    /// fault never loses what was to be taken.
+    async fn read_at_start<T: Send + 'static>(&self, what: &str, read: impl Fn(&pill_record::SqliteStore) -> Result<T, pill_record::StoreError> + Clone + Send + 'static) -> Option<T> {
+        for attempt in 1..=STEERS_AT_START_TRIES {
+            match self.record.read(read.clone()).await {
+                Ok(value) => return Some(value),
+                Err(err) => {
+                    eprintln!("pill-hub: {what} could not be read as the hub started (try {attempt} of {STEERS_AT_START_TRIES}): {err}");
+                    if attempt < STEERS_AT_START_TRIES {
+                        tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt))).await;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The steers the record accepted that the hub before never got to:
+    /// it stopped between the record taking one and the runner keeping it
+    /// (`thread.steered` reaches the runner in memory). Each is taken now,
+    /// in order, as it would have been then ([`Runner::told_running`]), from
+    /// after the last one written down as taken: kept for its node, or
+    /// folded into the thread's next message if its turn is over, or
+    /// dropped if it was only for that turn. Never sent from here: no
+    /// node's welcome has been read yet, so a node's return sends it, in
+    /// order, as it reads steers ([`Runner::send_kept`]). One kept on disk
+    /// already (the hub stopped after keeping it, before writing it down
+    /// as taken) is not taken twice.
+    ///
+    /// A hub from before kept none: as it opens its record it writes down
+    /// the record's last event as taken (`lib.rs`), so it takes nothing of
+    /// the history, and every steer after it is taken again if need be. A
+    /// record whose history ends before what was written down (put back from
+    /// before, or made new) is taken from its end. If what was written down,
+    /// or the history, cannot be read, what is taken is never written down
+    /// while this hub runs, so the next start takes it.
+    pub(super) async fn steers_at_start(&mut self) {
+        #[cfg(debug_assertions)]
+        paused_while_exists(&self.config.data.join(STEERS_AT_START_PAUSE)).await;
+        let from = match self.orders.steers_through() {
+            Ok(from) => from,
+            Err(err) => {
+                eprintln!("pill-hub: how far steers were taken could not be read ({err}): none is taken again, and how far is not written while this hub runs");
+                return;
+            }
+        };
+        let Some(last) = self.read_at_start("the record's last event", |store| store.last_seq()).await else {
+            eprintln!("pill-hub: steers the hub before never took are not taken again, and how far steers were taken is not written while this hub runs");
+            return;
+        };
+        let Some(mut from) = from else {
+            // None written down even as the hub opened its record (that
+            // write failed): nothing of the history is taken again. Written
+            // down as steers are taken from here on.
+            self.steer_cursor.writes = true;
+            return;
+        };
+        if from > last {
+            eprintln!("pill-hub: steers were written down as taken through event {from}, past the record's last ({last}): the record was put back or made new; taken from its end");
+            self.orders.reset_steers_through(last);
+            self.steer_cursor.written = last;
+            from = last;
+        }
+        // Kept on disk, or sent and not answered, already.
+        let known: std::collections::HashSet<String> = self.kept.values().flatten().map(|kept| crate::orders::frame_id(&kept.order)).chain(self.steers.keys().cloned()).collect();
+        self.steer_cursor.replaying = true;
+        let (mut after, mut taken, mut known_already) = (from, 0_usize, 0_usize);
+        let mut whole = true;
+        loop {
+            let since = after;
+            let read = move |store: &pill_record::SqliteStore| store.events_of_kind_after(EventKind::ThreadSteered, since, STEERS_AT_START_BATCH);
+            let Some(batch) = self.read_at_start("the steers the hub before never took", read).await else {
+                whole = false;
+                break;
+            };
+            let full = batch.len() == STEERS_AT_START_BATCH;
+            for event in batch {
+                after = event.seq;
+                let Some(thread) = (event.row.kind == RowKind::Thread).then(|| ThreadId::parse(&event.row.id).ok()).flatten() else { continue };
+                let message = event.detail["message"].as_str().unwrap_or_default();
+                if known.contains(&format!("steer:{thread}:{message}")) {
+                    known_already += 1;
+                    continue;
+                }
+                Box::pin(self.told_running(&thread, &event)).await;
+                taken += 1;
+            }
+            if !full {
+                break;
+            }
+        }
+        self.steer_cursor.replaying = false;
+        // Heard again as it happens, each of these is passed over.
+        self.steer_cursor.replayed = after;
+        if taken > 0 || known_already > 0 {
+            eprintln!("pill-hub: {taken} steer(s) the record accepted after event {from} and no hub took were taken as it started ({known_already} kept already)");
+        }
+        if whole {
+            self.steer_cursor.writes = true;
+            self.steer_taken(after);
+        } else {
+            eprintln!("pill-hub: steers after event {after} could not be read as the hub started: how far steers were taken is not written while this hub runs, so the next start takes them");
+        }
+    }
+
     /// Tells a running turn's node what the record accepted: a message into
     /// the turn, or a stop. A turn that has ended, or whose node is away,
     /// is not told: the record has it.
@@ -1085,12 +1261,15 @@ impl Runner {
         }
         // Its node with the connection it has now, and what that one reads:
         // what is decided below is decided, and sent, for that one alone.
-        // One whose `NodeUp` is still to come counts as away.
-        let node = assigned.and_then(|node| self.taken_link(&thread, &node).map(|link| (node, link)));
+        // One whose `NodeUp` is still to come counts as away; so does any as
+        // the hub starts and takes again what the one before never got to
+        // ([`Runner::steers_at_start`]): no node's welcome is read yet.
+        let starting = self.steer_cursor.replaying;
+        let node = assigned.filter(|_| !starting).and_then(|node| self.taken_link(&thread, &node).map(|link| (node, link)));
         // Kept in order when the node is away, or when something kept
         // before and not sent yet is still to go first.
         let waiting = self.kept.get(&thread).is_some_and(|kept| kept.iter().any(|kept| !kept.sent));
-        if node.is_none() || waiting {
+        if (node.is_none() && !starting) || waiting {
             self.orders.keep(turn.as_deref(), &order);
             self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
             return;
@@ -1103,6 +1282,14 @@ impl Runner {
             if let Some(late) = Late::of(order) {
                 self.fold(&thread, vec![late]).await;
             }
+            return;
+        }
+        // Its turn still runs, as the hub starts: kept, and sent in order
+        // when its node is welcomed, as that node reads steers
+        // ([`Runner::send_kept`]).
+        if starting {
+            self.orders.keep(turn.as_deref(), &order);
+            self.kept.entry(thread).or_default().push(crate::orders::KeptOrder { turn, order, sent: false, node: None });
             return;
         }
         if let (Some((_, (_, speaks))), Order::Steer { .. }) = (&node, &order) {
@@ -1394,6 +1581,13 @@ impl Runner {
     /// the node's no longer: it stays kept as it is for the `NodeUp` still
     /// to come ([`Runner::send_kept`]), and so must whatever goes after it.
     pub(super) async fn send_order(&mut self, node: &NodeId, link: Link, order: Order, only_running: bool) -> bool {
+        // A durable steer a line brought, whoever sent it, goes only into a
+        // turn that runs on a node that reads `only_running`: one whose
+        // turn ended as it landed is handed back and folded into the
+        // thread's next turn, which shows typing on its line and answers
+        // there (`turn_via`), never begun by the node by itself with
+        // neither.
+        let only_running = only_running || (is_line_steer(&order) && link.1.steer_only_running);
         // A steer's files are routed by what the turn's model takes: worked
         // out as the turn started, or now, for a turn this hub did not
         // start (it restarted since, and sends what it kept).
@@ -2350,6 +2544,14 @@ impl Runner {
                     if let Some(queued) = queued_as(&applied) {
                         steered_put(&mut self.again_steered, thread, &queued, Steered { summary: folded_summary(&run), folded: run.folded.clone() });
                     }
+                }
+                // Folded already under this very id (named by the steers
+                // it holds): the hub stopped after the record took the fold
+                // and before it was written down as taken, and takes it
+                // again as it starts. Those steers are in the queue: never
+                // carried as well.
+                Err(Rejected::IdReused { .. }) => {
+                    eprintln!("pill-hub: messages that did not reach thread {thread}'s turn were queued already ({}); not again", run.ids.join("+"));
                 }
                 Err(err) => {
                     eprintln!("pill-hub: messages that did not reach thread {thread}'s turn could not be queued, kept for its next turn: {err}");

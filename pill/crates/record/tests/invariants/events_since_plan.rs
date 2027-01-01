@@ -140,3 +140,36 @@ fn events_since_is_the_history_in_its_own_order() {
     }
     assert!(w.store.events_since(last).unwrap().is_empty());
 }
+
+/// What a hub starting again reads of one kind after the last event it
+/// took (`events_of_kind_after`) walks the history's own key from that
+/// number: no scan of every event, and no sort after.
+#[test]
+fn events_of_kind_after_walks_the_history_key() {
+    let store = SqliteStore::in_memory().unwrap();
+    let sql = with_values(SqliteStore::events_of_kind_after_sql(), &["5", "'thread.steered'", "256"]);
+    let plan = store.explain(&sql).unwrap_or_else(|| panic!("a plan for {sql}"));
+    assert!(plan.contains("SEARCH events USING INTEGER PRIMARY KEY"), "{plan}");
+    assert!(!plan.contains("SCAN events"), "{plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+}
+
+/// Exactly that kind's events after the number, in the history's order,
+/// at most as many as asked; and the history's last number.
+#[test]
+fn events_of_kind_after_is_that_kind_in_order() {
+    let mut w = World::new();
+    history(&mut w);
+    let all = w.store.events_since(Revision::ZERO).unwrap();
+    assert_eq!(w.store.last_seq().unwrap(), all.last().unwrap().seq);
+    let kind = all.iter().map(|e| e.kind).find(|kind| all.iter().filter(|e| e.kind == *kind).count() >= 3).expect("a kind of several events");
+    let of_kind: Vec<u64> = all.iter().filter(|e| e.kind == kind).map(|e| e.seq).collect();
+    for from in [0, of_kind[0], of_kind[1], *of_kind.last().unwrap()] {
+        let read: Vec<u64> = w.store.events_of_kind_after(kind, from, 1_000).unwrap().iter().map(|e| e.seq).collect();
+        let want: Vec<u64> = of_kind.iter().copied().filter(|seq| *seq > from).collect();
+        assert_eq!(read, want, "{kind:?} after {from}");
+    }
+    let two: Vec<u64> = w.store.events_of_kind_after(kind, 0, 2).unwrap().iter().map(|e| e.seq).collect();
+    assert_eq!(two, of_kind[..2], "at most as many as asked");
+    assert_eq!(SqliteStore::in_memory().unwrap().last_seq().unwrap(), 0, "none: 0");
+}

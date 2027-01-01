@@ -165,7 +165,45 @@ impl PendingOrders {
             conn.execute_batch("ALTER TABLE pending_node_order ADD COLUMN sent_node TEXT")
                 .map_err(|err| format!("{}: {err}", path.display()))?;
         }
+        // How far the record's `thread.steered` events were taken: one row,
+        // its event's number ([`PendingOrders::steers_through`]).
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS steer_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL);")
+            .map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(PendingOrders { conn: Mutex::new(conn) })
+    }
+
+    /// The number of the last `thread.steered` event of the record's taken
+    /// by the runner (kept, sent, folded or dropped, as [`crate::runner`]
+    /// does each): a hub that starts again takes those after it, which the
+    /// one before accepted in the record but never got to. `None` for a
+    /// hub from before it was kept. An error is said as one: taken for
+    /// "none kept", it would skip what is to be taken.
+    pub fn steers_through(&self) -> Result<Option<u64>, String> {
+        self.conn()
+            .query_row("SELECT seq FROM steer_cursor WHERE id = 1", [], |row| row.get::<_, i64>(0))
+            .optional()
+            .map(|seq| seq.map(|seq| seq.max(0) as u64))
+            .map_err(|err| err.to_string())
+    }
+
+    /// The steers through the event numbered `seq` were taken. Never moves
+    /// back: a later number kept already stays.
+    pub fn steered_through(&self, seq: u64) {
+        let result = self.conn().execute(
+            "INSERT INTO steer_cursor (id, seq) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+            [seq as i64],
+        );
+        Self::log("noted as taken", result);
+    }
+
+    /// Sets how far steers were taken to `seq`, back as well: a record put
+    /// back from before (or made new) whose history ends before it.
+    pub fn reset_steers_through(&self, seq: u64) {
+        let result = self.conn().execute(
+            "INSERT INTO steer_cursor (id, seq) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET seq = excluded.seq",
+            [seq as i64],
+        );
+        Self::log("noted as taken", result);
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -582,6 +620,29 @@ mod tests {
             })
             .collect();
         assert_eq!(said, [("d".into(), false), ("n".into(), true), ("old-hub".into(), true), ("old-member".into(), false)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How far the record's steers were taken outlives the hub, never
+    /// moves back but when reset, and says none for a hub from before.
+    #[test]
+    fn how_far_steers_were_taken_outlives_the_hub_and_only_goes_forward() {
+        let dir = scratch();
+        let path = dir.join("transcripts.db");
+        {
+            let orders = PendingOrders::open(&path).unwrap();
+            assert_eq!(orders.steers_through().unwrap(), None, "none kept yet");
+            orders.steered_through(7);
+            orders.steered_through(3);
+            assert_eq!(orders.steers_through().unwrap(), Some(7), "never back");
+        }
+        let orders = PendingOrders::open(&path).unwrap();
+        assert_eq!(orders.steers_through().unwrap(), Some(7), "outlives the hub");
+        orders.steered_through(12);
+        assert_eq!(orders.steers_through().unwrap(), Some(12));
+        orders.reset_steers_through(4);
+        assert_eq!(orders.steers_through().unwrap(), Some(4), "a reset goes back");
+        assert_eq!(orders.count(), 0, "no order is written for it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

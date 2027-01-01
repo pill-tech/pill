@@ -598,6 +598,12 @@ impl Hub {
             runner_health.set_seen(seen_rev);
             record.watch_runner(runner_health.clone());
         }
+        // The record's last event as this hub opened it: what a hub that
+        // has no word yet of how far steers were taken (a new workspace, or
+        // one from before) takes as taken, so it takes none of the history
+        // again, yet every steer from here on is taken again if it stops
+        // before taking it ([`orders::PendingOrders::steers_through`]).
+        let opened_seq = record.read(|store| store.last_seq()).await.ok();
         // The transcripts of hidden hub workers the record removed while
         // no hub was there to drop them (it stopped before it heard), or
         // before hubs dropped them at all. Every one is forgotten, held or
@@ -1294,6 +1300,9 @@ impl Hub {
 
         // Steers and stops on their way to a node, kept across a restart.
         let orders = Arc::new(orders::PendingOrders::open(&config.transcripts_path())?);
+        if let (Ok(None), Some(seq)) = (orders.steers_through(), opened_seq) {
+            orders.reset_steers_through(seq);
+        }
         let kept = orders.load()?;
         // Every durable steer sent before the hub stopped and never
         // answered: a late answer that it missed its turn still folds it.
@@ -1591,6 +1600,7 @@ impl Hub {
             check_in_turns: Default::default(),
             stale_work: stale_work::ReactiveStaleWork::with_stood_down(way.stood_down.clone()).with_remembered(way.remembered.clone()),
             chunked: Default::default(),
+            steer_cursor: Default::default(),
         };
         if shadow {
             // Nothing is dispatched from a shadow: what the record and the
