@@ -56,6 +56,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::mpsc;
 
 use crate::clock::Clock;
+use crate::deliverables::OnHeap;
 use crate::keys::Keys;
 use crate::nodes::{Line, Nodes, Socket, StreamProgress};
 use crate::outbox::Outbox;
@@ -3172,7 +3173,12 @@ impl SandboxLinks {
     /// it is, its link never closed, and is upgraded at a later one. So it
     /// is too, its program never replaced, where something began over the
     /// link while it was sent ([`Replacing`]).
-    async fn upgrade_live(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider) -> Result<NodeId, String> {
+    fn upgrade_live<'a>(self: &'a Arc<Self>, b: &'a Binding, provider: &'a SandboxProvider) -> OnHeap<'a, Result<NodeId, String>> {
+        Box::pin(self.upgrade_live_unboxed(b, provider))
+    }
+
+    /// [`SandboxLinks::upgrade_live`], on the heap.
+    async fn upgrade_live_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider) -> Result<NodeId, String> {
         let had = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&b.thread).map(|l| shown_version(&l.version)).unwrap_or_default();
         let release = crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id);
         let replacing = Replacing { links: self, b, closed: AtomicBool::new(false), kept: Mutex::default() };
@@ -3238,7 +3244,12 @@ impl SandboxLinks {
     /// so `had` is no longer older than its sandboxes' release. The
     /// release to start and check for: what was put in, or the hub's own
     /// where `had` was kept. Its push is made as `push` says.
-    async fn put_in_for(&self, b: &Binding, provider: &SandboxProvider, release: &str, had: Option<&str>, push: Push<'_>) -> Result<String, EnsureError> {
+    fn put_in_for<'a, 'p: 'a>(&'a self, b: &'a Binding, provider: &'a SandboxProvider, release: &'a str, had: Option<&'a str>, push: Push<'p>) -> OnHeap<'a, Result<String, EnsureError>> {
+        Box::pin(self.put_in_for_unboxed(b, provider, release, had, push))
+    }
+
+    /// [`SandboxLinks::put_in_for`], on the heap.
+    async fn put_in_for_unboxed(&self, b: &Binding, provider: &SandboxProvider, release: &str, had: Option<&str>, push: Push<'_>) -> Result<String, EnsureError> {
         let hub = crate::sandbox_bin::hub_release();
         let keeps = had.is_some_and(|had| node_release(had, &hub) == NodeRelease::Newer);
         // Its wait for its turn to be sent one too; not where it takes a
@@ -3447,7 +3458,12 @@ impl SandboxLinks {
     /// ([`SandboxLinks::schedule_checkpoint_refresh`]) is cut short at once:
     /// what it noted is not kept again, and it notes nothing more once the
     /// sandbox no longer runs.
-    async fn checkpoint_before_sleep(&self, b: &Binding, note: &str, budget: Duration) {
+    fn checkpoint_before_sleep<'a>(&'a self, b: &'a Binding, note: &'a str, budget: Duration) -> OnHeap<'a, ()> {
+        Box::pin(self.checkpoint_before_sleep_unboxed(b, note, budget))
+    }
+
+    /// [`SandboxLinks::checkpoint_before_sleep`], on the heap.
+    async fn checkpoint_before_sleep_unboxed(&self, b: &Binding, note: &str, budget: Duration) {
         if b.sandbox_id.is_empty() || budget.is_zero() {
             return;
         }
@@ -4615,7 +4631,12 @@ impl SandboxLinks {
     /// for a dropped link's redial ([`SandboxLinks::redial`]), which makes
     /// a sandbox found gone again only for a turn of the thread's own
     /// ([`SandboxLinks::remake`]).
-    async fn ensure_ready_held(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, Unready> {
+    fn ensure_ready_held<'a>(self: &'a Arc<Self>, thread: &'a ThreadId, candidates: &'a [SandboxProvider], opts: EnsureOpts, from_drop: bool) -> OnHeap<'a, Result<NodeId, Unready>> {
+        Box::pin(self.ensure_ready_held_unboxed(thread, candidates, opts, from_drop))
+    }
+
+    /// [`SandboxLinks::ensure_ready_held`], on the heap.
+    async fn ensure_ready_held_unboxed(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, Unready> {
         let usable = self.usable_of(candidates, &opts)?;
         let ids: Vec<SandboxProvider> = usable.iter().map(|p| (*p).clone()).collect();
         if let Some(link) = self.live_at(thread, &ids).filter(|_| self.live_fits(thread, &ids, &opts)) {
@@ -4712,7 +4733,12 @@ impl SandboxLinks {
     /// see [`SandboxLinks::wedged_or`]). Err says whether why it could not
     /// is passing ([`Unwoken::transient`]: its provider out of room or busy
     /// for now).
-    async fn reach_said(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
+    fn reach_said<'a>(self: &'a Arc<Self>, b: &'a Binding, provider: &'a SandboxProvider, allow_wedged_expire: bool, line: InLine) -> OnHeap<'a, Result<Reached, Unwoken>> {
+        Box::pin(self.reach_said_unboxed(b, provider, allow_wedged_expire, line))
+    }
+
+    /// [`SandboxLinks::reach_said`], on the heap.
+    async fn reach_said_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
         let was_member_stopped = self.is_member_stopped(&b.thread);
         match b.state {
             BindingState::Running | BindingState::Creating => match self.connect(b, provider, self.start_of(b)).await {
@@ -4815,7 +4841,12 @@ impl SandboxLinks {
     /// not be stopped, or still no room, it stays asleep, never let go, and
     /// why is said. One rate limited or overloaded ([`ResumeOutcome::Busy`])
     /// stays asleep as well, and no other is put to sleep for it.
-    async fn resume(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
+    fn resume<'a>(self: &'a Arc<Self>, b: &'a Binding, provider: &'a SandboxProvider, allow_wedged_expire: bool, line: InLine) -> OnHeap<'a, Result<Reached, Unwoken>> {
+        Box::pin(self.resume_unboxed(b, provider, allow_wedged_expire, line))
+    }
+
+    /// [`SandboxLinks::resume`], on the heap.
+    async fn resume_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
         // Found asleep, should an update have been under way.
         self.say_readying(&b.thread, pill_proto::SandboxReadying::Waking);
         let never_welcomed = b.state == BindingState::Creating;
@@ -4941,7 +4972,12 @@ impl SandboxLinks {
 
     /// [`SandboxLinks::pause_idle_for`], at whichever of `among` has the
     /// sandbox idle longest: for room under a limit across them all.
-    async fn pause_idle(&self, thread: &ThreadId, among: &[&SandboxProvider]) -> Paused {
+    fn pause_idle<'a>(&'a self, thread: &'a ThreadId, among: &'a [&'a SandboxProvider]) -> OnHeap<'a, Paused> {
+        Box::pin(self.pause_idle_unboxed(thread, among))
+    }
+
+    /// [`SandboxLinks::pause_idle`], on the heap.
+    async fn pause_idle_unboxed(&self, thread: &ThreadId, among: &[&SandboxProvider]) -> Paused {
         let among: Vec<&SandboxProvider> = among.iter().copied().filter(|p| p.effective_capabilities().resume && p.fields.stop_action).collect();
         if among.is_empty() {
             return Paused::CannotStop;
@@ -5135,7 +5171,12 @@ impl SandboxLinks {
     /// it, it waits for their room ([`Unready::cap`]): that provider's
     /// where one alone is full, else any's, in line at each full one
     /// ([`Unready::full`]).
-    async fn provision_in_order(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, line: InLine) -> Result<NodeId, Unready> {
+    fn provision_in_order<'a>(self: &'a Arc<Self>, thread: &'a ThreadId, providers: &'a [&'a SandboxProvider], opts: &'a EnsureOpts, closed: bool, line: InLine) -> OnHeap<'a, Result<NodeId, Unready>> {
+        Box::pin(self.provision_in_order_unboxed(thread, providers, opts, closed, line))
+    }
+
+    /// [`SandboxLinks::provision_in_order`], on the heap.
+    async fn provision_in_order_unboxed(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, line: InLine) -> Result<NodeId, Unready> {
         // One that names a template: only at those that offer it, when any does.
         let offering = pill_proto::places::offering_template(opts.image.as_deref(), providers.to_vec());
         let mut ordered = unpaused_first(&offering, |p| self.sandboxes().provider_paused_reason(&p.id).is_some());
@@ -5371,7 +5412,12 @@ impl SandboxLinks {
     /// it. A sandbox made that never runs, or is never reached, is let go
     /// at once (nothing of the thread's is in it yet), and the next provider
     /// tried where there is one (`next`).
-    async fn provision(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool) -> Result<NodeId, Unmade> {
+    fn provision<'a>(self: &'a Arc<Self>, thread: &'a ThreadId, provider: &'a SandboxProvider, opts: &'a EnsureOpts, made: (bool, bool, &'a str), next: bool) -> OnHeap<'a, Result<NodeId, Unmade>> {
+        Box::pin(self.provision_unboxed(thread, provider, opts, made, next))
+    }
+
+    /// [`SandboxLinks::provision`], on the heap.
+    async fn provision_unboxed(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool) -> Result<NodeId, Unmade> {
         // Booted from a warm base where one is ready: the one with its
         // project's repositories in it, else the provider's own; where that
         // does not boot, or run, from the next of these, and cold last. A
@@ -5533,7 +5579,24 @@ impl SandboxLinks {
     /// [`SandboxLinks::provision_from`]; `fails`: what it is said to have
     /// come to, should it end as it is.
     #[allow(clippy::too_many_arguments)]
-    async fn provision_making(
+    fn provision_making<'a>(
+        self: &'a Arc<Self>,
+        thread: &'a ThreadId,
+        provider: &'a SandboxProvider,
+        opts: &'a EnsureOpts,
+        made: (bool, bool, &'a str),
+        next: bool,
+        from: Option<String>,
+        plan: Result<Vec<crate::sandbox_git::Seed>, String>,
+        making: Arc<Making>,
+        fails: &'a mut &'static str,
+    ) -> OnHeap<'a, Result<NodeId, Unmade>> {
+        Box::pin(self.provision_making_unboxed(thread, provider, opts, made, next, from, plan, making, fails))
+    }
+
+    /// [`SandboxLinks::provision_making`], on the heap.
+    #[allow(clippy::too_many_arguments)]
+    async fn provision_making_unboxed(
         self: &Arc<Self>,
         thread: &ThreadId,
         provider: &SandboxProvider,
@@ -5826,7 +5889,12 @@ impl SandboxLinks {
     /// A required one that cannot be seeded is an error, never a workspace
     /// without it. With none required, a workspace that could not be made
     /// is empty, and the thread works in a folder of its own.
-    async fn seed_workspace(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
+    fn seed_workspace<'a>(&'a self, provider: &'a SandboxProvider, sandbox: &'a str, seeds: Vec<crate::sandbox_git::Seed>, making: &'a Making) -> OnHeap<'a, Result<String, crate::sandbox_git::SeedError>> {
+        Box::pin(self.seed_workspace_unboxed(provider, sandbox, seeds, making))
+    }
+
+    /// [`SandboxLinks::seed_workspace`], on the heap.
+    async fn seed_workspace_unboxed(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
         let needs = seeds.iter().any(|seed| seed.required);
         let limits = self.with_keys(&mut seeds).await;
         let into = if making.on_repos { crate::sandbox_git::SeedInto::RepoBase } else { crate::sandbox_git::SeedInto::Thread };
@@ -5943,7 +6011,12 @@ impl SandboxLinks {
     /// ([`crate::sandbox_bin::PushTurn::Now`]), so it serves meanwhile
     /// rather than cut its turn. `tried` is told it ran, and whether what
     /// failed was the sandbox's own.
-    async fn bootstrap(&self, b: &Binding, provider: &SandboxProvider, secret: &str, release: &str, tried: &mut Tried) -> Result<(String, bool), String> {
+    fn bootstrap<'a>(&'a self, b: &'a Binding, provider: &'a SandboxProvider, secret: &'a str, release: &'a str, tried: &'a mut Tried) -> OnHeap<'a, Result<(String, bool), String>> {
+        Box::pin(self.bootstrap_unboxed(b, provider, secret, release, tried))
+    }
+
+    /// [`SandboxLinks::bootstrap`], on the heap.
+    async fn bootstrap_unboxed(&self, b: &Binding, provider: &SandboxProvider, secret: &str, release: &str, tried: &mut Tried) -> Result<(String, bool), String> {
         let port = self.config.port.to_string();
         let mut release = crate::sandbox_bin::release_of(release);
         let mut wanted = release.clone();
@@ -6161,7 +6234,12 @@ impl SandboxLinks {
     /// is, for no push has a turn to replace it now. `tried` says whether it
     /// started the sandbox's server (a bootstrap first, or one after a dial
     /// that found none), and how far it got.
-    async fn connect_once(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, start: Start, release: &str, serve_older: bool, tried: &mut Tried) -> Result<NodeId, String> {
+    fn connect_once<'a>(self: &'a Arc<Self>, b: &'a Binding, provider: &'a SandboxProvider, start: Start, release: &'a str, serve_older: bool, tried: &'a mut Tried) -> OnHeap<'a, Result<NodeId, String>> {
+        Box::pin(self.connect_once_unboxed(b, provider, start, release, serve_older, tried))
+    }
+
+    /// [`SandboxLinks::connect_once`], on the heap.
+    async fn connect_once_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, start: Start, release: &str, serve_older: bool, tried: &mut Tried) -> Result<NodeId, String> {
         // What its server is checked against: what a bootstrap started (the
         // hub's own, where `release` would not go in).
         let mut release = crate::sandbox_bin::release_of(release);
@@ -6286,7 +6364,12 @@ impl SandboxLinks {
     /// address again, gives none, or the new one is refused too, no server
     /// started in the sandbox would change that
     /// ([`DialError::skip_bootstrap`]).
-    async fn dial_or_refresh_endpoint(&self, provider: &SandboxProvider, sandbox_id: &str, endpoint: &mut SandboxEndpoint, secret: &str, within: Duration) -> Result<(Socket, StreamProgress), DialError> {
+    fn dial_or_refresh_endpoint<'a>(&'a self, provider: &'a SandboxProvider, sandbox_id: &'a str, endpoint: &'a mut SandboxEndpoint, secret: &'a str, within: Duration) -> OnHeap<'a, Result<(Socket, StreamProgress), DialError>> {
+        Box::pin(self.dial_or_refresh_endpoint_unboxed(provider, sandbox_id, endpoint, secret, within))
+    }
+
+    /// [`SandboxLinks::dial_or_refresh_endpoint`], on the heap.
+    async fn dial_or_refresh_endpoint_unboxed(&self, provider: &SandboxProvider, sandbox_id: &str, endpoint: &mut SandboxEndpoint, secret: &str, within: Duration) -> Result<(Socket, StreamProgress), DialError> {
         let refused = match dial_until_classified(endpoint, secret, within).await {
             Err(err) if err.status == Some(ENDPOINT_REFUSED) => err,
             other => return other,
@@ -6562,7 +6645,12 @@ impl SandboxLinks {
     /// Lets a sandbox go for good: closed, destroyed, its binding and secret
     /// dropped. Used for one that is gone, made for another provider, or
     /// more open than now asked.
-    async fn expire(&self, b: &Binding, provider: Option<&SandboxProvider>) {
+    fn expire<'a>(&'a self, b: &'a Binding, provider: Option<&'a SandboxProvider>) -> OnHeap<'a, ()> {
+        Box::pin(self.expire_unboxed(b, provider))
+    }
+
+    /// [`SandboxLinks::expire`], on the heap.
+    async fn expire_unboxed(&self, b: &Binding, provider: Option<&SandboxProvider>) {
         let why = "the thread's sandbox is let go";
         // Noted before its binding goes: a hub that stops in between still
         // knows.
@@ -6772,7 +6860,12 @@ impl SandboxLinks {
     }
 
     /// [`SandboxLinks::teardown_if`], the thread's lock held.
-    async fn teardown_held(&self, thread: &ThreadId, end_turn: Option<&str>, link: Option<&NodeId>) -> bool {
+    fn teardown_held<'a>(&'a self, thread: &'a ThreadId, end_turn: Option<&'a str>, link: Option<&'a NodeId>) -> OnHeap<'a, bool> {
+        Box::pin(self.teardown_held_unboxed(thread, end_turn, link))
+    }
+
+    /// [`SandboxLinks::teardown_held`], on the heap.
+    async fn teardown_held_unboxed(&self, thread: &ThreadId, end_turn: Option<&str>, link: Option<&NodeId>) -> bool {
         let Some(b) = self.binding(thread) else {
             // No sandbox (lost, and none made since): its checkpoints are
             // still let go with its thread, as one archived or removed
@@ -10779,8 +10872,16 @@ esac
             let _ = tx.send(said(JobOutKind::Ended { exit_code: out.status.code(), stopped: false }));
         }
 
-        /// `command` applied by the member.
-        async fn applied(hub: &crate::Hub, owner: &MemberId, id: &str, command: serde_json::Value) -> pill_proto::Output {
+        /// `command` applied by the member. On the heap, as
+        /// [`World::start_with`] is: every test here holds the worlds'
+        /// helpers in its own body's frame, which has a test thread's 2 MiB
+        /// alone.
+        fn applied<'a>(hub: &'a crate::Hub, owner: &'a MemberId, id: &'a str, command: serde_json::Value) -> OnHeap<'a, pill_proto::Output> {
+            Box::pin(applied_unboxed(hub, owner, id, command))
+        }
+
+        /// [`applied`], on the heap.
+        async fn applied_unboxed(hub: &crate::Hub, owner: &MemberId, id: &str, command: serde_json::Value) -> pill_proto::Output {
             let command: pill_proto::Command = serde_json::from_value(command).unwrap();
             let envelope = Envelope::new(id.to_owned(), Actor::Member { member: owner.clone() }, command);
             hub.record.apply(envelope).await.unwrap_or_else(|e| panic!("refused: {e:?}")).output
@@ -10820,7 +10921,13 @@ esac
                 World::start_with(name, clock, told, |_| {}).await
             }
 
-            async fn start_with(name: &str, clock: Arc<crate::ManualClock>, told: Arc<dyn crate::Clock>, tweak: impl FnOnce(&mut crate::Config)) -> World {
+            /// [`World::start_on`], its hub's config as `tweak` leaves it.
+            fn start_with<'a>(name: &'a str, clock: Arc<crate::ManualClock>, told: Arc<dyn crate::Clock>, tweak: impl FnOnce(&mut crate::Config) + Send + 'a) -> OnHeap<'a, World> {
+                Box::pin(World::start_with_unboxed(name, clock, told, tweak))
+            }
+
+            /// [`World::start_with`], on the heap.
+            async fn start_with_unboxed(name: &str, clock: Arc<crate::ManualClock>, told: Arc<dyn crate::Clock>, tweak: impl FnOnce(&mut crate::Config)) -> World {
                 let dir = std::env::temp_dir().join(format!("pill-sandbox-transfers-{name}-{}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir).unwrap();
@@ -13495,7 +13602,7 @@ esac
         /// the hub that moved is never cut for it.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_copy_the_hub_left_reaches_no_sandbox_again_as_it_starts() {
-            let mut w = World::start("recovering-moved").await;
+            let mut w = World::start("recovering-moved-again").await;
             std::fs::write(w.here.join("shells"), "open").unwrap();
             let (thread, _) = w.made("Build").await;
             assert_eq!(w.reaped().await, 0, "a shell is open");
@@ -15393,5 +15500,81 @@ mod shared_ids {
         assert!(a.as_str() < made && made < b.as_str(), "a link's id between the hub's: {a}, {link}, {b}");
         assert_eq!(link.made_at(), before, "made at the hub's clock: {link}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod future_sizes {
+    //! Reaching or making a thread's sandbox is a dozen calls deep, and an
+    //! unoptimised build (every test run, and CI's) gives each future a
+    //! call builds room in the frame that polls it: with each step's whole
+    //! future in the step before it, the frames together overflowed a 2 MiB
+    //! stack. The large steps are built on the heap (the functions with an
+    //! `_unboxed` beside them), so what leads to them stays small. Each size
+    //! is read off its function's type: nothing is called.
+
+    use super::*;
+
+    /// The most an entry to that chain may take: its own arguments and
+    /// state, and pointers to the steps it awaits.
+    const MOST: usize = 6 * 1024;
+
+    fn of_ready<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Arc<SandboxLinks>, &'a ThreadId, &'a [SandboxProvider], EnsureOpts) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_transfer<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Arc<SandboxLinks>, &'a ThreadId, Option<&'a NodeId>) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_pull<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Arc<SandboxLinks>, &'a ThreadId) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_remake<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Arc<SandboxLinks>, &'a ThreadId, &'a [&'a SandboxProvider], &'a EnsureOpts, bool, bool, InLine) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_connect<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Arc<SandboxLinks>, &'a Binding, &'a SandboxProvider, Start) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_teardown<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a SandboxLinks, &'a ThreadId, Option<&'a str>) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    /// A large step made `async` again, or a new one awaited in place,
+    /// would put its whole future in every frame that leads to it.
+    #[test]
+    fn what_leads_to_a_sandbox_holds_none_of_its_large_futures() {
+        let sizes = [
+            ("ensure_ready", of_ready(SandboxLinks::ensure_ready)),
+            ("ensure_connected_for_thread", of_transfer(SandboxLinks::ensure_connected_for_thread)),
+            ("ensure_connected_or_replaced_for_pull", of_pull(SandboxLinks::ensure_connected_or_replaced_for_pull)),
+            ("remake", of_remake(SandboxLinks::remake)),
+            ("connect", of_connect(SandboxLinks::connect)),
+            ("teardown", of_teardown(SandboxLinks::teardown)),
+        ];
+        for (name, size) in sizes {
+            assert!(size <= MOST, "`{name}` is {size} bytes, over {MOST}: build what it grew by on the heap");
+        }
     }
 }
