@@ -1240,15 +1240,18 @@ mod tests {
         assert!(forget(&dir.0, CONNECTED, Some(&store), &|l| said.say(l)).is_ok());
     }
 
-    /// What a test kept in the login keychain for a folder, deleted however
-    /// the test ends.
-    #[cfg(target_os = "macos")]
+    /// What a test kept in the login keychain, or the Credential Manager, for
+    /// a folder, deleted however the test ends.
+    #[cfg(any(target_os = "macos", windows))]
     struct Forgets<'a>(&'a Path);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     impl Drop for Forgets<'_> {
         fn drop(&mut self) {
+            #[cfg(target_os = "macos")]
             macos::forget(self.0);
+            #[cfg(windows)]
+            let _ = windows::CredentialManager(LOCAL).delete(self.0);
         }
     }
 
@@ -1308,12 +1311,13 @@ mod tests {
     /// run by hand or in a session of its own, since it writes to the key
     /// store of whoever runs it (`dbus-run-session` with an unlocked
     /// `gnome-keyring-daemon`, on Linux). Its token is made up and its item
-    /// is named after a folder of its own; on macOS it is deleted after.
+    /// is named after a folder of its own; on macOS and Windows it is deleted
+    /// after.
     #[test]
     #[ignore = "writes to the key store of whoever runs it"]
     fn the_systems_own_store_keeps_changes_and_moves_a_token() {
         let (dir, said) = (Scratch::new("native"), Said::default());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let _forgets = Forgets(&dir.0);
         std::env::set_var("PILL_KEYCHAIN", "1");
         let store = native(&dir.0, LOCAL).expect("this OS has a store");
