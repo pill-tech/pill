@@ -344,8 +344,9 @@ async fn an_older_hubs_asks_are_moved_into_the_record_once() {
     let ask = raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("{raised}")).to_owned();
     client.done("ask.answer", json!({ "ask": ask, "part": "which", "value": { "kind": "chosen", "options": [home] } }));
     // The answer told to the thread is taken off its queue: with a message
-    // waiting, a hub makes its whole list of tools before its socket is up,
-    // seconds on a machine under load, and none of that is looked at here.
+    // waiting, its turn due or still gathering, a hub makes its whole list of
+    // tools before its socket is up, seconds on a machine under load, and
+    // none of that is looked at here.
     let (row, _) = client.thread(&thread);
     let told: Vec<Value> = row["queued"].as_array().cloned().unwrap_or_default();
     assert_eq!(told.len(), 1, "{row}");

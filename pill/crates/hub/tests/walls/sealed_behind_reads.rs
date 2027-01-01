@@ -354,6 +354,9 @@ async fn a_threads_own_raised_ask_tells_no_count_behind() {
     config.tool_surface = ToolSurfaces::default();
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
+    // Its list of tools made now, seconds on a machine under load: left to
+    // the thread's first turn, the wait for that turn would hold it too.
+    hub.tools.digest();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     member.harness("a-harness");
     let node_id = NodeId::parse("nod_01JD0000000000000000000071").unwrap();

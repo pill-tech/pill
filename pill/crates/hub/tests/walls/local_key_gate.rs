@@ -1681,6 +1681,9 @@ async fn a_thread_on_the_local_keys_word_sets_no_integration_up() {
     }
     let scratch = Scratch::new("local-key-setup-tools");
     let (hub, mut client, [own, studio], [here, there]) = two_machines(&scratch.dir.join("hub")).await;
+    // Its list of tools made now, seconds on a machine under load: left to
+    // the thread's first turn, the wait for that turn would hold it too.
+    hub.tools.digest();
     is_the_hubs(&hub, &own).await;
     client.harness("claude-code");
     client.done("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
