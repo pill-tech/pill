@@ -15293,14 +15293,18 @@ mod tests {
         store.flush().await;
         assert_eq!((store.view(&thread).unwrap().started_seq, store.view(&thread).unwrap().starts), (3, 2));
 
-        // Its end, and the next's start behind it.
+        // Its end, and the next's start behind it: all taken before the
+        // write that fails, or the next would be a gap.
         let over = |what: &str| {
             let view = store.turn_view(&thread).unwrap();
             assert_eq!((view.turn_open, view.started_seq, view.ended_seq), (false, 3, 5), "{what}");
         };
         raw.execute_batch("CREATE TRIGGER refused BEFORE INSERT ON piece BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
-        for piece in [text(&thread, 4, 1, false, "done"), mark(&thread, 5, ended()), mark(&thread, 6, started())] {
-            assert_eq!(store.take(&node, &piece), Taken::Next);
+        let pieces = [text(&thread, 4, 1, false, "done"), mark(&thread, 5, ended()), mark(&thread, 6, started())];
+        for piece in &pieces {
+            assert_eq!(store.take(&node, piece), Taken::Next);
+        }
+        for piece in pieces {
             store.write(&node, piece).await;
         }
         store.flush().await;
@@ -15322,8 +15326,11 @@ mod tests {
         // Its end never sent again: a fresh sandbox numbers on from what is
         // written, and the turns it begins there are open.
         raw.execute_batch("CREATE TRIGGER refused BEFORE INSERT ON piece BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
-        for piece in [text(&thread, 7, 1, false, "done"), mark(&thread, 8, ended())] {
-            assert_eq!(store.take(&node, &piece), Taken::Next);
+        let pieces = [text(&thread, 7, 1, false, "done"), mark(&thread, 8, ended())];
+        for piece in &pieces {
+            assert_eq!(store.take(&node, piece), Taken::Next);
+        }
+        for piece in pieces {
             store.write(&node, piece).await;
         }
         store.flush().await;
