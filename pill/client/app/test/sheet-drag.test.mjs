@@ -763,6 +763,23 @@ test("a finger whose lift never came: whatever the next one does but drag it, th
   }
 });
 
+test("a finger whose lift never came: one down off the sheet is the page's, whatever its number, and moves nothing of the sheet's", () => {
+  for (const next of [7, 0]) {
+    const r = lost();
+    const was = held(r);
+    const move = (path) => {
+      const one = { clientX: 100, clientY: 700, identifier: next };
+      let refused = false;
+      r.listeners.get("touchmove").fn({ type: "touchmove", touches: [one], changedTouches: [one], target: path[0], composedPath: () => path, cancelable: true, preventDefault: () => (refused = true) });
+      return refused;
+    };
+    assert.equal(move([{}, {}]), false, `finger ${next}: the page scrolls under it`);
+    assert.equal(held(r), was, `finger ${next}: the sheet stands where it was left`);
+    touch(r, "touchstart", next, 600);
+    assert.equal(move([{}, r.el, {}]), true, `finger ${next}: on the sheet, it takes it`);
+  }
+});
+
 test("a finger whose lift never came, and fingers after it: each lands on a sheet that stands still, and the last one up frees it", () => {
   const r = lost();
   const was = held(r);

@@ -152,6 +152,7 @@ interface TouchEventLike {
   touches: ArrayLike<TouchLike>;
   changedTouches?: ArrayLike<TouchLike>;
   target: unknown;
+  composedPath?(): readonly unknown[];
   cancelable?: boolean;
   preventDefault(): void;
   type: string;
@@ -420,6 +421,9 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
   };
   const move = (e: TouchEventLike) => {
     if (state === "idle" || state === "gone") return;
+    // One that began off the sheet is heard on the document too: never the sheet's, though its own finger was lost with
+    // no end heard (`stuck`) and this one has its number.
+    if (e.composedPath && !e.composedPath().includes(el)) return;
     // A second finger on the sheet: not a drag any more. One held already goes back to where it stood.
     if (e.touches.length !== 1) return void (state === "drag" ? back() : (state = "idle"));
     const t = mine(e.touches) ?? (finger === undefined ? e.touches[0] : undefined);
