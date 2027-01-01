@@ -1646,6 +1646,61 @@ fn a_finish_with_the_same_fields_is_a_revision_once_and_then_a_confirmation() {
     assert_eq!(history(&w, &worker).iter().map(|r| r.reason).collect::<Vec<_>>(), [RegReason::Initial, RegReason::Finish, RegReason::Update, RegReason::Finish]);
 }
 
+/// What a finished thread that confirms its registration with its kept
+/// `focus_paths` left out is told.
+const STILL_FINISHED: &str = "still finished: pass focus_paths to hold them again";
+
+/// A finished thread woken for more edits that registers the same title and
+/// description without its `focus_paths` stays finished, its paths holding
+/// nothing: the answer says how to hold them again, and doing so reopens
+/// it. Nothing is said where it would be no news (not finished, or saying
+/// again that it is), no use (the hourly re-confirmation never reopens one)
+/// or about nothing (no paths kept, or just cleared).
+#[test]
+fn a_finished_thread_confirming_without_its_paths_is_told_how_to_hold_them_again() {
+    const PATH: &str = "crates/ledger/src/quokka.rs";
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Worker");
+    let me = World::agent(&worker);
+    let desc = "Reconciling the quokka ledger.";
+    let said = |w: &mut World, desc: &str, paths: Option<&[&str]>, reason: Option<RegReason>| {
+        let Command::ThreadRegister(a) = register(&worker, "Quokka ledger", desc, paths.unwrap_or_default()) else { unreachable!() };
+        let command = Command::ThreadRegister(ThreadRegister { focus_paths: paths.and(a.focus_paths.clone()), reason, ..a });
+        w.pass(MINUTE);
+        match w.ok(me.clone(), command).output {
+            Output::Registered { seq, changed, note, .. } => (seq, changed, note),
+            other => panic!("not a registration: {other:?}"),
+        }
+    };
+    let told = || Some(STILL_FINISHED.to_owned());
+
+    // Under way, its paths left out: they hold work back already.
+    assert_eq!(said(&mut w, desc, Some(&[PATH]), None), (1, true, None));
+    assert_eq!(said(&mut w, desc, None, None), (1, false, None), "not finished");
+
+    // Finished: told, but for a reason giving them would not reopen it under.
+    assert_eq!(said(&mut w, desc, None, Some(RegReason::Finish)), (2, true, None));
+    for (reason, note) in [(None, told()), (Some(RegReason::Update), told()), (Some(RegReason::Finish), None), (Some(RegReason::HourlyRefresh), None)] {
+        assert_eq!(said(&mut w, desc, None, reason), (2, false, note), "{reason:?}");
+    }
+
+    // Doing as told reopens it, and there is nothing more to say.
+    assert_eq!(said(&mut w, desc, Some(&[PATH]), None), (3, true, None));
+    assert_eq!(said(&mut w, desc, None, None), (3, false, None), "reopened");
+
+    // A description cut to fit, said again: the cut and the hint both.
+    let long = "quokka ".repeat(40);
+    let (_, changed, cut) = said(&mut w, &long, None, Some(RegReason::Finish));
+    let cut = cut.expect("the cut is said");
+    assert!(changed && !cut.contains(STILL_FINISHED), "{cut}");
+    assert_eq!(said(&mut w, &long, None, None), (4, false, Some(format!("{cut}; {STILL_FINISHED}"))));
+
+    // Its paths cleared, then finished: none kept to hold.
+    assert_eq!(said(&mut w, desc, Some(&[]), Some(RegReason::Finish)), (5, true, None));
+    assert_eq!(said(&mut w, desc, None, None), (5, false, None), "no paths kept");
+}
+
 /// HM-11b follow-up (Audit M4): a thread whose very first registration says
 /// it finished, naming no paths, is at revision 1 with `finish` its reason,
 /// not `initial`. A `lineage_note` changed alone is no revision, so it
@@ -1767,16 +1822,16 @@ fn the_hourly_check_in_names_the_registered_paths_and_that_leaving_them_out_keep
         let Command::ThreadRegister(a) = register(&worker, "Gateway pick", "Choosing the gateway.", &[]) else { unreachable!() };
         Command::ThreadRegister(ThreadRegister { focus_paths: None, reason, ..a })
     };
-    for (reason, seq, changed, latest) in [
-        (Some(RegReason::HourlyRefresh), 1, false, RegReason::Initial),
-        (Some(RegReason::Finish), 2, true, RegReason::Finish),
-        (Some(RegReason::HourlyRefresh), 2, false, RegReason::Finish),
-        (Some(RegReason::Update), 2, false, RegReason::Finish),
-        (None, 2, false, RegReason::Finish),
+    for (reason, seq, changed, latest, note) in [
+        (Some(RegReason::HourlyRefresh), 1, false, RegReason::Initial, None),
+        (Some(RegReason::Finish), 2, true, RegReason::Finish, None),
+        (Some(RegReason::HourlyRefresh), 2, false, RegReason::Finish, None),
+        (Some(RegReason::Update), 2, false, RegReason::Finish, Some(STILL_FINISHED)),
+        (None, 2, false, RegReason::Finish, Some(STILL_FINISHED)),
     ] {
         w.pass(MINUTE);
         let said = w.ok(me.clone(), reconfirm(reason));
-        assert_eq!(said.output, Output::Registered { thread: worker.clone(), seq, changed, note: None });
+        assert_eq!(said.output, Output::Registered { thread: worker.clone(), seq, changed, note: note.map(str::to_owned) });
         assert_eq!(reg(&w, &worker).focus_paths, ["crates/hub/src/gateway.rs", "crates/proto/src/lib.rs"]);
         assert_eq!(w.store.registration_summary(&worker).unwrap().latest_reason, Some(latest));
     }

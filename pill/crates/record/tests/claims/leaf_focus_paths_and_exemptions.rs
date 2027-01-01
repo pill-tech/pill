@@ -1864,7 +1864,8 @@ fn a_hub_summary_of_a_finished_thread_keeps_it_finished() {
 /// A finished thread registering again as under way with its paths given,
 /// even with every field the same, is a revision of its own: its paths hold
 /// work back again, named by the thread. With them left out, the same title
-/// and description only confirm it: finished still, holding nothing back.
+/// and description only confirm it: finished still, holding nothing back,
+/// and told how to hold its paths again.
 #[test]
 fn a_finished_thread_registering_again_holds_work_back_named_by_it() {
     let (mut w, project, outcome, workhorse, writer) = finished_then_woken();
@@ -1877,7 +1878,7 @@ fn a_finished_thread_registering_again_holds_work_back_named_by_it() {
             a.reason = reason;
         }
         let said = w.ok(World::agent(&writer), left_out);
-        assert_eq!(said.output, Output::Registered { thread: writer.clone(), seq: at, changed: false, note: None }, "{reason:?}: its paths left out");
+        assert_eq!(said.output, Output::Registered { thread: writer.clone(), seq: at, changed: false, note: Some("still finished: pass focus_paths to hold them again".into()) }, "{reason:?}: its paths left out");
         assert_eq!(latest_reason(&w, &writer), Some(RegReason::Finish), "{reason:?}");
         assert_eq!(conflict(&w, &project, &beside), None, "{reason:?}: a confirmation re-armed its paths");
     }

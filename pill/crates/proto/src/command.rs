@@ -3999,19 +3999,25 @@ pub struct ThreadRegister {
     /// Left out, it is `initial` for a first registration, else `update`.
     // `finish` persists (R1.2): the first `finish` over a registration
     // whose latest revision says otherwise is a revision of its own, even
-    // with the same fields; said again, it only confirms. A confirmation
-    // (same title, description and paths, whatever its reason) writes no
-    // revision, so the latest reason (`SqliteStore::registration_summary`)
-    // stays `finish`. `lineage_note` is no part of "same": changed alone it
-    // writes no revision either. What moves it on is a later revision that
-    // changes the title, description or paths: an explicit call's, or the
-    // hub's own summary of a Discussion (`discussion_refresh`, `update`).
+    // with the same fields; said again, it only confirms. What moves the
+    // latest reason (`SqliteStore::registration_summary`) on from it is the
+    // thread's (or the member's) own later revision under another reason:
+    // changed fields, or (but for `hourly_refresh`) `focus_paths` given,
+    // even with every field the same. The same title and description with
+    // `focus_paths` left out only confirm it, whatever the reason; where
+    // giving them would reopen it, the answer's `note` says so. A
+    // `lineage_note` changed alone writes no revision either. The hub's own
+    // summary of a Discussion (`discussion_refresh`) is a revision that
+    // keeps `finish`.
     //
-    // What it does: the hub's stale-work guard holds a finished thread at
-    // rest to a medium match, told of a change on its next turn and never
-    // woken for it. One still running is steered as any other. Duplicate
-    // detection (`ActiveWork`) and auto-dispatch (`Busy::of`) never read
-    // the reason, and `finish` lets go of no `focus_paths`: `[]` does.
+    // What it does: the thread keeps its `focus_paths` (`threads_index`
+    // still finds it by them; `[]` clears them), but auto-dispatch
+    // (`Busy::of`) holds nothing back by them until it registers again as
+    // under way, even woken again or claiming. The hub's stale-work guard
+    // holds a finished thread at rest to a medium match, told of a change
+    // on its next turn and never woken for it. One still running is steered
+    // as any other. Duplicate detection (`ActiveWork`) never reads the
+    // reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::registry::RegReason>,
     /// The hub's compare-and-set: the registration's revision count as it

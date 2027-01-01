@@ -813,6 +813,24 @@ fn fields_of(title: &str, desc: &str, paths: &[String], note: Option<&str>) -> R
     }
 }
 
+/// Said back to a finished thread that confirmed its registration as under
+/// way but left its `focus_paths` out: it stays finished.
+const STILL_FINISHED: &str = "still finished: pass focus_paths to hold them again";
+
+/// Whether a confirmation (nothing written) is told [`STILL_FINISHED`]: its
+/// latest revision says it finished, it left out `focus_paths` it still
+/// keeps, and giving them would reopen it (`reopening` in [`write_with`]:
+/// never under `finish` or the hourly re-confirmation). Kept paths that
+/// hold nothing back anyway (`hub::Busy::of`) are not worth giving again.
+fn still_finished(conn: &Connection, a: &ThreadRegister, reason: Option<RegReason>, before: Option<&ThreadRegistration>) -> R<bool> {
+    if a.focus_paths.is_some() || matches!(reason, Some(RegReason::Finish | RegReason::HourlyRefresh)) {
+        return Ok(false);
+    }
+    let Some(before) = before else { return Ok(false) };
+    Ok(before.focus_paths.iter().any(|path| pill_proto::registry::is_valid_focus_path(path))
+        && latest_reason(conn, before.thread.as_str())? == Some(RegReason::Finish))
+}
+
 pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
     let id = match (&a.thread, &ctx.actor) {
         (Some(thread), _) => thread.clone(),
@@ -867,7 +885,7 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
         }
         _ => fields_of(&title, &short_desc, a.focus_paths.as_deref().unwrap_or_default(), a.lineage_note.as_deref())?,
     };
-    let note = fields.cut.clone();
+    let mut note = fields.cut.clone();
     // The hub's summary of a thread that said it finished keeps it
     // finished, whatever reason it names (`discussion_refresh` names
     // `update`): copying its paths over, it never makes them hold work
@@ -882,6 +900,9 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
     // name for the thread, which nobody chose.
     let sync_title = !summary_only && (titled || (before.is_some() && has_non_hub_registration_title(ctx.conn, id.as_str())?));
     let (seq, changed) = write_with(ctx, &mut row, fields, reason, &by, sync_title, titled, a.focus_paths.is_some(), false)?;
+    if !changed && still_finished(ctx.conn, a, reason, before.as_ref())? {
+        note = Some(note.map_or_else(|| STILL_FINISHED.to_owned(), |cut| format!("{cut}; {STILL_FINISHED}")));
+    }
     Ok(Output::Registered { thread: id, seq, changed, note })
 }
 

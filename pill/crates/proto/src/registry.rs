@@ -58,12 +58,14 @@ pub enum RegReason {
     HourlyRefresh,
     // The thread's work is done. Persists: the first `finish` over a latest
     // revision that says otherwise is a revision of its own (same fields or
-    // not); said again, or confirmed with the same title, description and
-    // paths under any reason, it writes nothing, so it stays the latest
-    // reason until a later revision changes one of them (an explicit call,
-    // or the hub's own summary of a Discussion). At rest, a finished thread
-    // is told of a stale-work change on its next turn, never woken for it;
-    // running, it is steered as any other. It lets go of no focus paths.
+    // not); said again, it writes nothing. It stays the latest reason until
+    // the thread (or the member) registers again under another reason with
+    // changed fields or (but for `HourlyRefresh`) its focus paths given,
+    // the same or not. The same title and description with the paths left
+    // out only confirm it, and the hub's own summary of a Discussion keeps
+    // it. Its focus paths are kept, but hold no work back until then. At
+    // rest, a finished thread is told of a stale-work change on its next
+    // turn, never woken for it; running, it is steered as any other.
     Finish,
 }
 

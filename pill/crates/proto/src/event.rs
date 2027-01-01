@@ -1455,7 +1455,9 @@ pub enum Output {
         thread: ThreadId,
         seq: u32,
         changed: bool,
-        /// What was changed to fit (a short description cut at a word).
+        /// What the caller should know: what was changed to fit (a short
+        /// description cut at a word), or that the thread is still finished
+        /// and how to hold its kept focus paths again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
