@@ -93,8 +93,14 @@ const LOW_SPEED_BYTES: u32 = 1000;
 /// minutes as it packs or runs its hooks, and a push cut off then may have
 /// landed all the same. Those are bounded by their run's wait alone.
 const LS_REMOTE_STALL_SECS: u32 = 15;
-/// What a push cut off is told ([`push_failed`]).
+/// What a push cut off is told ([`push_failed`], [`may_have_landed`]).
 const PUSH_MAY_HAVE_LANDED: &str = " (it may still have landed: check origin with git_remote_refs before pushing again)";
+/// What a deletion cut off is told ([`deletion_failed`],
+/// [`may_have_landed`]).
+const DELETION_MAY_HAVE_LANDED: &str = " (it may still have landed: check origin with git_remote_refs before deleting again)";
+/// Git's own words for a ref sent whose outcome origin never said, its
+/// connection cut first.
+const NEVER_REPORTED: &str = "(remote failed to report status)";
 /// How often a wait before a try again looks for a cancel.
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 /// The least that must be left of a whole wait ([`Git::with_total_wait`])
@@ -420,13 +426,32 @@ fn push_said(ran: &Ran) -> String {
     format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)))
 }
 
-/// Why a push failed that origin did not refuse. One cut off (its
-/// connection dropped, a 5xx) may have landed before origin could say so:
-/// said, so it is looked for before it is sent again.
+/// Whether a push or deletion was cut off (its connection dropped, a 5xx):
+/// it may have landed before origin could say so.
+fn cut_off(ran: &Ran) -> bool {
+    let all = format!("{} {}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
+    all.contains(NEVER_REPORTED) || is_transient_remote_error(&all)
+}
+
+/// Why a push failed that origin did not refuse. One [`cut_off`] may have
+/// landed: said, so it is looked for before it is sent again.
 fn push_failed(ran: &Ran) -> String {
-    let why = push_said(ran);
-    let cut = is_transient_remote_error(&format!("{} {}", ran.stderr, String::from_utf8_lossy(&ran.stdout)));
-    format!("the push failed: {}{}", why.trim(), if cut { PUSH_MAY_HAVE_LANDED } else { "" })
+    format!("the push failed: {}{}", push_said(ran).trim(), if cut_off(ran) { PUSH_MAY_HAVE_LANDED } else { "" })
+}
+
+/// [`push_failed`], of a deletion.
+fn deletion_failed(ran: &Ran) -> String {
+    format!("the deletion failed: {}{}", push_said(ran).trim(), if cut_off(ran) { DELETION_MAY_HAVE_LANDED } else { "" })
+}
+
+/// Why a push or deletion did not run to its end, with `hint` when it ran
+/// out of its own time ([`timed_out`]): it may have landed all the same.
+fn may_have_landed(why: String, hint: &str) -> String {
+    if timed_out(&why) {
+        why + hint
+    } else {
+        why
+    }
 }
 
 /// What git said of each ref a push or deletion named, by its full name on
@@ -4432,25 +4457,39 @@ impl Git {
         // while, never once it refused it; one that landed before origin
         // failed to say so is found there after. Neither for one that failed
         // past the retry budget or ran out of its own time: what happened is
-        // said, and it may have landed ([`push_failed`]).
-        let (ran, tried) = self.with_remote_retried(cache, remote, &args, |ran| {
+        // said, and that it may have landed ([`push_failed`],
+        // [`may_have_landed`]).
+        let pushed = self.with_remote_retried(cache, remote, &args, |ran| {
             let Ok(ran) = ran else { return false };
             let all = format!("{} {}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
             !all.contains("non-fast-forward") && !all.contains("rejected") && !all.contains("fetch first") && is_transient_remote_error(&all)
-        })?;
-        if !ran.ok && tried > 0 && self.remote_head(cache, remote, remote_branch).ok().flatten().as_deref() == Some(commit) {
-            return Ok(Pushed { old, new: commit.to_owned(), pushed: true });
-        }
+        });
+        let (ran, tried) = pushed.map_err(|why| may_have_landed(why, PUSH_MAY_HAVE_LANDED))?;
         if !ran.ok {
-            let why = push_said(&ran);
-            return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
-                NotTaken::Moved if old.is_none() => {
-                    format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own")
+            // Why origin could not be read after an earlier try was cut off:
+            // whether that one landed is then not known, and never denied.
+            let mut unread = None;
+            if tried > 0 {
+                match self.remote_head(cache, remote, remote_branch) {
+                    Ok(head) if head.as_deref() == Some(commit) => return Ok(Pushed { old, new: commit.to_owned(), pushed: true }),
+                    Ok(_) => {}
+                    Err(why) => unread = Some(why),
                 }
+            }
+            let why = push_said(&ran);
+            let mut failed = match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
+                NotTaken::Moved if old.is_none() => match &unread {
+                    Some(unread) => format!("origin has `{remote_branch}` now (it was not there a moment ago), and could not be read to tell whether this push made it: {unread}"),
+                    None => format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own"),
+                },
                 NotTaken::Moved => format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim()),
                 NotTaken::Refused => format!("origin refused the push to `{remote_branch}`: {}", why.trim()),
                 NotTaken::Failed => push_failed(&ran),
-            });
+            };
+            if unread.is_some() && !failed.ends_with(PUSH_MAY_HAVE_LANDED) {
+                failed.push_str(PUSH_MAY_HAVE_LANDED);
+            }
+            return Err(failed);
         }
         Ok(Pushed { old, new: commit.to_owned(), pushed: true })
     }
@@ -4475,7 +4514,7 @@ impl Git {
         }
         let lease = format!("--force-with-lease=refs/heads/{remote_branch}:{expected}");
         let refspec = format!("{commit}:refs/heads/{remote_branch}");
-        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &lease, "--", &remote.url, &refspec])?;
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &lease, "--", &remote.url, &refspec]).map_err(|why| may_have_landed(why, PUSH_MAY_HAVE_LANDED))?;
         if !ran.ok {
             let why = push_said(&ran);
             return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
@@ -4538,13 +4577,13 @@ impl Git {
         }
         let leased = format!("--force-with-lease=refs/heads/{remote_branch}:{actual}");
         let refspec = format!(":refs/heads/{remote_branch}");
-        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec])?;
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec]).map_err(|why| may_have_landed(why, DELETION_MAY_HAVE_LANDED))?;
         if !ran.ok {
             let why = push_said(&ran);
             return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
                 NotTaken::Moved => format!("lease mismatch: origin refused the deletion (its `{remote_branch}` moved off {}): {}", &actual[..12], why.trim()),
                 NotTaken::Refused => format!("origin refused the deletion of `{remote_branch}`: {}", why.trim()),
-                NotTaken::Failed => format!("the deletion failed: {}", why.trim()),
+                NotTaken::Failed => deletion_failed(&ran),
             });
         }
         // The cache's copies of it go too (best effort).
@@ -4607,7 +4646,7 @@ impl Git {
         args.push(remote.url.clone());
         args.extend(planned.iter().map(|(branch, _)| format!(":refs/heads/{branch}")));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let ran = self.with_remote(cache, remote, &args)?;
+        let ran = self.with_remote(cache, remote, &args).map_err(|why| may_have_landed(why, DELETION_MAY_HAVE_LANDED))?;
         let answers = ref_answers(&ran);
         for (branch, actual) in planned {
             let remote_ref = format!("refs/heads/{branch}");
@@ -4618,9 +4657,10 @@ impl Git {
                     out.deleted.push((branch, actual));
                 }
                 Some((_, summary)) if ref_moved(summary, &ran.stderr, &remote_ref) => out.failed.push((branch.clone(), format!("lease mismatch: origin refused the deletion (its `{branch}` moved off {}): {}", &actual[..12], why(summary)))),
+                Some((_, summary)) if summary.contains(NEVER_REPORTED) => out.failed.push((branch.clone(), format!("the deletion failed: {}{DELETION_MAY_HAVE_LANDED}", why(summary)))),
                 Some((_, summary)) => out.failed.push((branch.clone(), format!("origin refused the deletion of `{branch}`: {}", why(summary)))),
                 None if ran.ok => out.failed.push((branch.clone(), format!("origin said nothing of `{branch}`: check it with git_remote_refs"))),
-                None => out.failed.push((branch.clone(), format!("the deletion failed: {}", push_said(&ran).trim()))),
+                None => out.failed.push((branch.clone(), deletion_failed(&ran))),
             }
         }
         Ok(out)
@@ -4972,7 +5012,7 @@ impl Git {
             }
         };
         let refspec = format!("{object}:{remote_ref}");
-        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", "--", &remote.url, &refspec])?;
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", "--", &remote.url, &refspec]).map_err(|why| may_have_landed(why, PUSH_MAY_HAVE_LANDED))?;
         if !ran.ok {
             let why = push_said(&ran);
             return Err(if why.contains("already exists") || why.contains("rejected") {
@@ -5064,13 +5104,13 @@ impl Git {
         }
         let leased = format!("--force-with-lease={remote_ref}:{}", there.sha);
         let refspec = format!(":{remote_ref}");
-        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec])?;
+        let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec]).map_err(|why| may_have_landed(why, DELETION_MAY_HAVE_LANDED))?;
         if !ran.ok {
             let why = push_said(&ran);
             return Err(match not_taken(&ran, &remote_ref) {
                 NotTaken::Moved => format!("lease mismatch: origin refused the deletion (its tag `{tag}` moved): {}", why.trim()),
                 NotTaken::Refused => format!("origin refused the deletion of tag `{tag}`: {}", why.trim()),
-                NotTaken::Failed => format!("the deletion failed: {}", why.trim()),
+                NotTaken::Failed => deletion_failed(&ran),
             });
         }
         self.forget_tag(cache, &tag, there.commit());

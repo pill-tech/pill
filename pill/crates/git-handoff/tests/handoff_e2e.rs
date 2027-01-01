@@ -3641,8 +3641,10 @@ if [ -n "$cmd" ]; then
   if [ "$left" -gt 0 ]; then
     echo $((left - 1)) > "$state/$cmd.fail"
     if [ -f "$state/$cmd.land" ]; then git "$@" >/dev/null 2>&1; fi
-    grep '^!' "$state/$cmd.said"
-    grep -v '^!' "$state/$cmd.said" >&2
+    said=$state/$cmd.said
+    if [ "$left" -eq 1 ] && [ -f "$state/$cmd.last" ]; then said=$state/$cmd.last; fi
+    grep '^!' "$said"
+    grep -v '^!' "$said" >&2
     exit 128
   fi
 fi
@@ -3677,7 +3679,15 @@ exec git "$@"
         } else {
             let _ = std::fs::remove_file(landed);
         }
-        let _ = std::fs::remove_file(self.dir.at(&format!("{cmd}.tries")));
+        for kept in ["tries", "last"] {
+            let _ = std::fs::remove_file(self.dir.at(&format!("{cmd}.{kept}")));
+        }
+    }
+
+    /// The last run of `cmd` that [`FlakyGit::fail`] has fail says `said`
+    /// instead.
+    fn last_says(&self, cmd: &str, said: &str) {
+        std::fs::write(self.dir.at(&format!("{cmd}.last")), said).unwrap();
     }
 
     /// The next `times` runs of `cmd` never answer.
@@ -3789,8 +3799,8 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
     assert_eq!((pushed.old.as_deref(), pushed.new.as_str(), pushed.pushed), (Some(b0.as_str()), c1.as_str(), true));
     assert_eq!(flaky.tries("push"), 2);
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), c1);
-    // A branch origin did not have, landed before the 504: its leased
-    // absence fails the try again, and origin holds it: taken as pushed.
+    // A branch origin did not have, landed before the 504: up to date by
+    // the try again, whatever its lease, and taken as pushed.
     flaky.fail("push", 1, landed, true);
     let pushed = git.push_fast_forward_seen(&cache, &remote, &c1, "wip/feat-a", None, PushOptions::default()).unwrap();
     assert_eq!((pushed.old, pushed.pushed), (None, true));
@@ -3834,6 +3844,77 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
     looks(git.clone().with_retry_budget(std::time::Duration::ZERO).push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err());
     assert_eq!(flaky.tries("push"), 1);
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), c3, "and it had landed");
+
+    // A new branch whose first try, answered 504, landed only as the second
+    // was at origin's lock: the second is told it was made meanwhile. Origin
+    // read after says whose it is; not to be read, never "nothing was
+    // pushed".
+    let hint = " (it may still have landed: check origin with git_remote_refs before pushing again)";
+    let raced = |name: &str| {
+        flaky.fail("push", 2, landed, true);
+        flaky.last_says("push", &format!("remote: error: cannot lock ref 'refs/heads/{name}': reference already exists\n!\tc3:refs/heads/{name}\t[remote rejected] (reference already exists)\nerror: failed to push some refs to 'x'"));
+    };
+    raced("wip/feat-b");
+    assert!(git.push_fast_forward_seen(&cache, &remote, &c3, "wip/feat-b", None, PushOptions::default()).unwrap().pushed);
+    assert_eq!(flaky.tries("push"), 2);
+    raced("wip/feat-d");
+    flaky.fail("ls-remote", 9, BUSY, false);
+    let why = git.push_fast_forward_seen(&cache, &remote, &c3, "wip/feat-d", None, PushOptions::default()).unwrap_err();
+    assert!(why.starts_with("origin has `wip/feat-d` now ") && why.contains("503") && why.ends_with(hint) && !why.contains("nothing was pushed"), "{why}");
+    assert_eq!((flaky.tries("push"), flaky.tries("ls-remote")), (2, 4));
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/wip/feat-d"]), c3, "and it had landed");
+    // Cut off on every try, and origin not to be read: said once.
+    flaky.fail("push", 9, BUSY, false);
+    flaky.fail("ls-remote", 9, BUSY, false);
+    let why = git.push_fast_forward_seen(&cache, &remote, &c3, "wip/feat-c", None, PushOptions::default()).unwrap_err();
+    assert_eq!(why.matches(hint).count(), 1, "{why}");
+    looks(why);
+    // Origin read, and the branch another's: nothing was pushed.
+    flaky.fail("ls-remote", 0, "", false);
+    flaky.fail("push", 1, BUSY, false);
+    let why = git.push_fast_forward_seen(&cache, &remote, &c3, "wip/feat-a", None, PushOptions::default()).unwrap_err();
+    assert!(why.contains("was made meanwhile") && why.contains("nothing was pushed") && !why.contains("may still have landed"), "{why}");
+}
+
+/// A deletion cut off before origin could say what came of it may have
+/// landed: said so, and never of one origin refused.
+#[test]
+fn a_deletion_cut_off_is_told_it_may_have_landed() {
+    let tmp = Dir::new("cut-delete");
+    let (bare, dev, b0) = origin(&tmp);
+    let cache = tmp.at("cache.git");
+    let flaky = FlakyGit::new();
+    let (git, remote) = (flaky.git(), local(&bare));
+    for name in ["heads/wip/a", "heads/wip/b", "heads/wip/c", "tags/nightly-a"] {
+        sh(&dev, &["push", "-q", "origin", &format!("HEAD:refs/{name}")]);
+    }
+    git.sync_cache(&cache, &remote).unwrap();
+    let hint = " (it may still have landed: check origin with git_remote_refs before deleting again)";
+    let looks = |why: &str| assert!(why.starts_with("the deletion failed: ") && why.ends_with(hint) && why.matches(hint).count() == 1, "{why}");
+    let batch = |names: &[&str]| names.iter().map(|name| ((*name).to_owned(), Some(b0.clone()))).collect::<Vec<_>>();
+
+    flaky.fail("push", 3, BUSY, false);
+    looks(&git.delete_branch(&cache, &remote, "wip/a", Some(&b0), false).unwrap_err());
+    looks(&git.delete_tag(&cache, &remote, "nightly-a", None).unwrap_err());
+    let done = git.delete_branches(&cache, &remote, &batch(&["wip/a", "wip/b"]), false).unwrap();
+    assert!(done.deleted.is_empty() && done.failed.len() == 2, "{:?}", done.failed);
+    done.failed.iter().for_each(|(_, why)| looks(why));
+    assert_eq!(flaky.tries("push"), 3, "never tried again");
+
+    // Cut off once sent: git says so of each ref. Another refused is not.
+    let unsaid = "!\t:refs/heads/wip/a\t[remote failure] (remote failed to report status)";
+    flaky.fail("push", 1, unsaid, true);
+    looks(&git.delete_branch(&cache, &remote, "wip/a", Some(&b0), false).unwrap_err());
+    assert!(git.remote_head(&cache, &remote, "wip/a").unwrap().is_none(), "and it had landed");
+    flaky.fail("push", 1, "!\t:refs/heads/wip/b\t[remote failure] (remote failed to report status)\n!\t:refs/heads/wip/c\t[remote rejected] (hook declined)", false);
+    let done = git.delete_branches(&cache, &remote, &batch(&["wip/b", "wip/c"]), false).unwrap();
+    let why = |name: &str| done.failed.iter().find(|(branch, _)| branch == name).map(|(_, why)| why.clone()).unwrap();
+    looks(&why("wip/b"));
+    assert!(why("wip/c").starts_with("origin refused the deletion of `wip/c`") && !why("wip/c").contains("landed"), "{}", why("wip/c"));
+
+    flaky.fail("push", 1, FORBIDDEN, false);
+    let why = git.delete_branch(&cache, &remote, "wip/b", Some(&b0), false).unwrap_err();
+    assert!(why.contains("403") && !why.contains("landed"), "{why}");
 }
 
 /// Curl is told to give a stalled listing of refs up, and never a fetch or
@@ -3918,23 +3999,34 @@ fn a_push_or_deletion_that_hangs_is_never_tried_again() {
     let cache = tmp.at("cache.git");
     let flaky = FlakyGit::new();
     let (git, remote) = (flaky.git(), local(&bare));
-    sh(&dev, &["push", "-q", "origin", "HEAD:refs/heads/wip/old"]);
+    sh(&dev, &["push", "-q", "origin", "HEAD:refs/heads/wip/old", "HEAD:refs/tags/nightly-a"]);
     let c1 = commit_file(&dev, "a.txt", "a\n", "C1");
     sh(&dev, &["push", "-q", "origin", "HEAD:refs/heads/wip/c1"]);
     git.sync_cache(&cache, &remote).unwrap();
     let git = git.with_wait(ms(3_000)).with_total_wait(ms(30_000));
 
+    let pushing = "git push took longer than 3 s (it may still have landed: check origin with git_remote_refs before pushing again)";
+    let deleting = "git push took longer than 3 s (it may still have landed: check origin with git_remote_refs before deleting again)";
+
     flaky.hang("push", 1);
     let why = git.push_fast_forward_seen(&cache, &remote, &c1, "main", Some(b0.clone()), PushOptions::default()).unwrap_err();
-    assert_eq!(why, "git push took longer than 3 s");
+    assert_eq!(why, pushing);
     assert_eq!(flaky.tries("push"), 1);
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), b0);
 
     flaky.hang("push", 1);
     let why = git.delete_branch(&cache, &remote, "wip/old", Some(&b0), false).unwrap_err();
-    assert!(why.contains("git push took longer than 3 s"), "{why}");
+    assert_eq!(why, deleting);
     assert_eq!(flaky.tries("push"), 1);
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/wip/old"]), b0);
+
+    // The others that send one push, each once.
+    flaky.hang("push", 4);
+    assert_eq!(git.push_with_lease(&cache, &remote, &c1, "wip/old", &b0, PushOptions::default()).unwrap_err(), pushing);
+    assert_eq!(git.push_tag(&cache, &remote, "nightly-b", &c1, None, PushOptions::default()).unwrap_err(), pushing);
+    assert_eq!(git.delete_tag(&cache, &remote, "nightly-a", None).unwrap_err(), deleting);
+    assert_eq!(git.delete_branches(&cache, &remote, &[("wip/old".to_owned(), Some(b0.clone()))], false).unwrap_err(), deleting);
+    assert_eq!(flaky.tries("push"), 4);
 }
 
 /// A cancel ends the git it runs with its helpers, or the wait before a

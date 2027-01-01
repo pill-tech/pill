@@ -2333,8 +2333,11 @@ pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.
 /// The hub's own tools that only read, by the names they are offered under:
 /// none but `integration_catalog` is in the list of reads ([`reads`]), so a
 /// node told of one its thread's list leaves out (the tiered surface) knows
-/// by this that a retry is safe. `git_fetch` is not among them: offered to a
-/// thread that only reads, yet it moves refs.
+/// by this that a retry is safe. `integration_suggest` writes one thing all
+/// the same: its suggestion's card in the thread's transcript, under a new
+/// key each call, so a retry after an answer that came late can show a
+/// second card. `git_fetch` is not among them: offered to a thread that only
+/// reads, yet it moves refs.
 pub const HUB_TOOL_READS: &[&str] = &[
     "op_wait",
     "integration_catalog",
