@@ -721,7 +721,7 @@ fn paid_at_link(status: &str) -> bool {
 }
 
 /// Link's last word on a request: it ended with no payment, or is paid. No
-/// cancel moves it after, so none is left to be confirmed.
+/// cancel moves it after, so none is remembered past it.
 fn links_last_word(status: &str) -> bool {
     spend_settles(status) == Some(false) || paid_at_link(status)
 }
@@ -1317,6 +1317,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // for itself, and until it could, nothing is told to anyone.
     let (mut looked, mut unseen) = (false, false);
     let printed_yes = request.went_through();
+    let printed_paid = paid_at_link(&request.status);
     // Nor by a yes that ran before the cancel it is told after, or while an end
     // is owed that no look has found yet (as in [`check_once`]).
     let late = printed_yes && (kept.as_ref().is_some_and(|w| w.owed > 0) || kept_ended(way, &request.id, open.as_ref().or(answered.as_ref())).await);
@@ -1643,12 +1644,15 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // what comes of it: the thread is told, or it would take the payment for
     // cancelled and make another. So it is by a look at the request after, while
     // that waits still and nobody is asked. Why a yes is none here, or that the
-    // member said no, says more, and is said alone.
+    // member said no, says more, and is said alone. That it is paid is no news to
+    // the thread only where its own run printed that: found by the hub's look
+    // alone, it is told as any cancel Link did not take.
     let unheard = match call {
         SpendCall::Cancel => !wakes,
         _ => matches!(told, None | Some(Told::Gone)) && !printed_yes && says_it_waits(&request),
     };
-    if called_off && unheard && !taken_back && held.is_none() && !links_last_word(&request.status) {
+    let heard = spend_settles(&request.status) == Some(false) || (printed_paid && paid_at_link(&request.status));
+    if called_off && unheard && !taken_back && held.is_none() && !heard {
         extra.insert("pill_hold".into(), json!(SPEND_CANCEL_UNCONFIRMED));
     }
     extra

@@ -6822,7 +6822,8 @@ async fn a_link_cancel_printed_waiting_whole_raises_no_ask() {
 /// A cancel that said nothing and was not taken, or could not be looked at, of
 /// a request nobody was asked about: the thread is told that it is not known to
 /// be cancelled, or it would take it so and make another. A payment Link let
-/// through is kept as one.
+/// through is kept as one. So it is of one the hub finds paid, which the cancel
+/// did not say: told once, as that cancel is then remembered no longer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silent_link_cancel_that_was_not_taken_is_said_to_the_thread() {
     let mut w = link_world("integrations-proxy-link-cancel-silent").await;
@@ -6848,6 +6849,48 @@ async fn a_silent_link_cancel_that_was_not_taken_is_said_to_the_thread() {
         assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume")), (Some("cancel_unconfirmed"), None), "{ran}");
     }
     assert_eq!((link_row(&mut w, "ask", &asked["pill_ask_id"]), link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"].clone()), (ask, json!("resolved")));
+
+    // A look that cannot be read goes by the cancel remembered alone: that of one
+    // only approved is, and that of one paid is not.
+    let unread = async |w: &mut World, id: &str| {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", id, "--format", "yaml"] })).await;
+        w.studio_runs_for(&call, &format!("- id: {id}\n")).await;
+        serde_json::from_str::<Value>(&w.result(&call).await.content).unwrap()
+    };
+    let ran = unread(&mut w, "lsrq_904").await;
+    assert_eq!(ran["pill_hold"], "cancel_unconfirmed", "{ran}");
+    for (n, status) in ["completed", "succeeded"].into_iter().enumerate() {
+        let paid = |id: &str| json!({ "id": id, "status": status, "amount": 2_500, "currency": "usd" });
+        // It said nothing, or that the request waits still: nobody was asked.
+        for (m, said) in [None, Some("pending_approval")].into_iter().enumerate() {
+            let id = &format!("lsrq_97{n}{m}");
+            let mut printed = json!({ "id": id });
+            if let Some(said) = said {
+                printed["status"] = json!(said);
+            }
+            let ran = link_call_looked_into(&mut w, "cancel", id, printed, paid(id)).await;
+            assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_ask_id"), ran.get("pill_auto_resume")), (Some("cancel_unconfirmed"), None, None), "{status}, printed {said:?}: {ran}");
+            assert_eq!(link_row(&mut w, "outward_action", &ran["pill_outward_id"])["status"], "resolved", "{status}, printed {said:?}: {ran}");
+            let ran = unread(&mut w, id).await;
+            assert_eq!(ran.get("pill_hold"), None, "{status}, printed {said:?}: a look after it: {ran}");
+        }
+
+        // Its ask answered by Link's yes before.
+        let id = &format!("lsrq_97{n}2");
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        link_call(&mut w, "retrieve", id, approved(id)).await;
+        let ran = link_call_looked_into(&mut w, "cancel", id, json!({ "id": id }), paid(id)).await;
+        assert_eq!((ran["pill_hold"].as_str(), ran.get("pill_auto_resume")), (Some("cancel_unconfirmed"), None), "{status}, once answered: {ran}");
+        assert_eq!((link_row(&mut w, "ask", &asked["pill_ask_id"])["state"].as_str(), link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"].as_str()), (Some("answered"), Some("resolved")), "{status}");
+        let ran = unread(&mut w, id).await;
+        assert_eq!(ran.get("pill_hold"), None, "{status}, once answered: a look after it: {ran}");
+
+        // One that printed it is paid, and is looked into for printing no more, has
+        // said so itself.
+        let id = &format!("lsrq_97{n}3");
+        let ran = link_call_looked_into(&mut w, "cancel", id, json!({ "id": id, "status": status }), paid(id)).await;
+        assert_eq!(ran.get("pill_hold"), None, "{status}, as it printed: {ran}");
+    }
 }
 
 /// An ask the record did not take is said to the thread: nobody was asked.
