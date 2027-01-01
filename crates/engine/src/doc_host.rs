@@ -6766,9 +6766,11 @@ impl DocHost {
 
     /// Whether what is on its way under `id`, or shown and maybe still to
     /// reach the agent, is another message than the one `command` sends, and
-    /// clashes with it. Not one shown where a row waits under `id` that may be
-    /// the command's own: that row is told apart as it is taken, and takes the
-    /// mark left here along ([`Self::take_row`]).
+    /// clashes with it. Not one shown where a row waits under `id`, or is on its
+    /// way, that may be the command's own: it was left by it, whatever it says
+    /// since it was edited, or it says the same. That row is told apart as it is
+    /// taken, and takes the mark left here along ([`Self::take_row`]); on its
+    /// way, it may be what is shown.
     fn another_under(&self, handle: &ChatDocHandle, under_way: &UnderWay, id: &str, command: &SessionCommandEntry) -> bool {
         let Some(said) = command_said(command) else {
             return false;
@@ -6781,7 +6783,10 @@ impl DocHost {
                 .is_some_and(|send| send.message_id == id && send.command != command.id && send.said.clashes(&said))
             || (shown_under(handle, id).is_ok_and(|shown| shown.is_some_and(|shown| shown.clashes(&said)))
                 && !handle.doc.read_queue().map_or(true, |rows| {
-                    rows.iter().any(|row| row.id == id && !row_said(handle, row).clashes(&said))
+                    rows.iter().chain(&under_way.row).any(|row| {
+                        let own = || self.left_by(handle, row).contains(&command.id);
+                        row.id == id && (own() || !row_said(handle, row).clashes(&said))
+                    })
                 }))
     }
 
@@ -12276,6 +12281,12 @@ mod sent_message_tests {
             }
         }
 
+        /// `c-1` is known to have left its row after all.
+        fn note_first(&self) {
+            let by = LeftBy { command: "c-1".into(), row: self.key("m-1") };
+            lock(&self.handle.left_rows).insert("m-1".into(), vec![by]);
+        }
+
         /// The rows under `m-1` are parted, `c-1` over since the restart: the
         /// id its row goes by then. Under `drain_lock`.
         fn part_first(&self) -> String {
@@ -14483,6 +14494,52 @@ mod sent_message_tests {
             let delivering = rig.host().take_row(&rig.handle, &rig.key(&goes_by)).unwrap().unwrap();
             rig.stop_first(cut_short);
             assert_eq!(rig.first_marked_on().as_ref(), Some(&delivering.id), "cut short: {cut_short}: its dispatch's");
+            drop(delivering);
+            drop(drain);
+            drop(held_back);
+            rig.close().await;
+        }
+    }
+
+    /// A stopped command's row that was edited is still its own where the
+    /// transcript shows another's message under its id: it takes the mark along
+    /// to a new one, and is dropped by it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_edited_row_is_dropped_though_anothers_is_shown_under_its_id() {
+        for (noted, cut_short) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("noted: {noted}, cut short: {cut_short}");
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            if noted {
+                rig.note_first();
+            }
+            assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
+            rig.handle.write_user_message("m-1", "SHOWN", now_ms()).unwrap();
+            rig.stop_first(cut_short);
+            rig.the_queue_goes_out().await;
+            drop(held_back);
+            rig.never_told("STOPPED", &what).await;
+            rig.close().await;
+        }
+    }
+
+    /// Nor is it another's where it is what the transcript shows: on its way,
+    /// its message is written before its dispatch last looks for a mark.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_commands_edited_row_on_its_way_is_marked_though_it_is_shown() {
+        for (noted, cut_short) in [(false, false), (false, true), (true, false), (true, true)] {
+            let rig = Rig::new();
+            let held_back = rig.left_before_a_restart().await;
+            if noted {
+                rig.note_first();
+            }
+            assert!(rig.host().update_queued_message(CHAT, "m-1", "STOPPED, edited").unwrap());
+            let drain = rig.handle.drain_lock.lock().await;
+            let delivering = rig.host().take_row(&rig.handle, &rig.key("m-1")).unwrap().unwrap();
+            rig.handle.write_user_message(&delivering.id, &delivering.text, delivering.issued_at).unwrap();
+            rig.stop_first(cut_short);
+            let marked = rig.first_marked_on();
+            assert_eq!(marked.as_ref(), Some(&delivering.id), "noted: {noted}, cut short: {cut_short}: its dispatch's");
             drop(delivering);
             drop(drain);
             drop(held_back);
