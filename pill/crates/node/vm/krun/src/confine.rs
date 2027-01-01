@@ -2402,27 +2402,27 @@ mod imp {
     /// How this process is confined: the worker checks before it touches
     /// anything (it must have been made by `spawn`).
     pub fn check_confined() -> Result<Mode, String> {
-        let mut token: HANDLE = std::ptr::null_mut();
-        // SAFETY: this process's token, closed below.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err(last_error("OpenProcessToken"));
-        }
+        // GetCurrentProcessToken() of the Windows SDK's headers, which
+        // windows-sys does not have: it stands for this process's token, to
+        // query alone, and is not closed. Nothing is opened, as
+        // OpenProcessToken would: the DACL of a restricted token names none of
+        // the SIDs that restrict it, so its own process may not open it.
+        let token = -4isize as HANDLE;
+        // One that cannot be told is no confinement: the worker ends.
         let query = |class| {
             let mut value = 0u32;
             let mut len = 0u32;
-            // SAFETY: a 4-byte answer for a token this process owns.
+            // SAFETY: a 4-byte answer, of this process's own token.
             let ok = unsafe { GetTokenInformation(token, class, (&raw mut value).cast(), 4, &mut len) } != 0;
-            ok && value != 0
+            if ok { Ok(value != 0) } else { Err(last_error("GetTokenInformation")) }
         };
-        let mode = if query(TokenIsAppContainer) {
+        let mode = if query(TokenIsAppContainer)? {
             Some(Mode::AppContainer)
-        } else if query(TokenIsRestricted) {
+        } else if query(TokenIsRestricted)? {
             Some(Mode::Restricted)
         } else {
             None
         };
-        // SAFETY: closing the token handle.
-        unsafe { CloseHandle(token) };
         mode.ok_or_else(|| "this process is neither in an AppContainer nor restricted: the VMM runs only as `serve` makes it".into())
     }
 
