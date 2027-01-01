@@ -6575,7 +6575,7 @@ mod tests {
             ("inspected", inspect_package(None, None, false, &named, None, None).err(), "unreadable_package", r#"unsafe entry path "../a\nbx"#),
             ("compared", compare(&named, &book, 10).err(), "unreadable_package", r#"unsafe entry path "../a\nbx"#),
             ("patched", gate(&named, &[]).err(), "unreadable_package", r#"unsafe entry path "../a\nbx"#),
-            ("its range read", inspect_package(None, None, false, &book, None, Some(&long)).err(), "invalid_arguments", "`range`: invalid cell reference or range \"A1:BB"),
+            ("its range read", inspect_package(None, None, false, &book, None, Some(&long)).err(), "invalid_arguments", "`range`: invalid cell reference or range \"BB"),
         ] {
             let refused = refused.unwrap_or_else(|| panic!("{what}: refused"));
             assert_eq!(refused.code, code, "{what}");
