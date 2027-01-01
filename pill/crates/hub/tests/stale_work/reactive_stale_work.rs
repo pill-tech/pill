@@ -1149,7 +1149,7 @@ async fn last_turn_at(world: &World, thread: &str, at: i64) {
         .change_thread(thread, move |row| {
             row.last_turn = Some(match row.last_turn.take() {
                 Some(own) => pill_proto::TurnOver { at, ..own },
-                None => pill_proto::TurnOver { turn: IdGen::new().id(at), how: pill_proto::HowEnded::Completed, reason: None, at },
+                None => pill_proto::TurnOver { turn: IdGen::new().id(at), how: pill_proto::HowEnded::Completed, reason: None, at, tried: Vec::new() },
             });
         })
         .await;
@@ -1279,7 +1279,7 @@ async fn failed_before_it_began(world: &World, thread: &str, at: i64) {
         .change_thread(thread, move |row| {
             row.last_seq = 0;
             row.last_at = None;
-            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(at), how: pill_proto::HowEnded::Failed, reason: Some("its sandbox could not be made ready".into()), at });
+            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(at), how: pill_proto::HowEnded::Failed, reason: Some("its sandbox could not be made ready".into()), at, tried: Vec::new() });
         })
         .await;
 }
@@ -1320,14 +1320,14 @@ async fn a_thread_whose_only_turn_failed_before_it_began_is_never_woken_and_one_
         .change_thread(&parked, move |row| {
             row.last_seq = 0;
             row.last_at = None;
-            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(now - MINUTE), how: pill_proto::HowEnded::Interrupted, reason: Some("the sandbox said no hello in time".into()), at: now - MINUTE });
+            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(now - MINUTE), how: pill_proto::HowEnded::Interrupted, reason: Some("the sandbox said no hello in time".into()), at: now - MINUTE, tried: Vec::new() });
         })
         .await;
     world
         .change_thread(&ran, move |row| {
             row.last_seq = 4;
             row.last_at = Some(now - 2 * MINUTE);
-            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(now - 3 * MINUTE), how: pill_proto::HowEnded::Failed, reason: Some("the harness crashed".into()), at: now - MINUTE });
+            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(now - 3 * MINUTE), how: pill_proto::HowEnded::Failed, reason: Some("the harness crashed".into()), at: now - MINUTE, tried: Vec::new() });
         })
         .await;
     queued_still(&world, &waiting, "refused-1", now - MINUTE).await;
@@ -3370,7 +3370,7 @@ async fn a_turn_end_wake_reads_its_thread_alone_as_the_project_view_classes_it()
         .change_thread(&ran, move |row| {
             row.last_seq = 4;
             row.last_at = Some(now - 2 * MINUTE);
-            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(now - 3 * MINUTE), how: pill_proto::HowEnded::Failed, reason: Some("the harness crashed".into()), at: now - MINUTE });
+            row.last_turn = Some(pill_proto::TurnOver { turn: IdGen::new().id(now - 3 * MINUTE), how: pill_proto::HowEnded::Failed, reason: Some("the harness crashed".into()), at: now - MINUTE, tried: Vec::new() });
         })
         .await;
     queued_still(&world, &waiting, "refused-1", now - MINUTE).await;

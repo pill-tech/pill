@@ -6911,6 +6911,16 @@ pub struct Thread {
     /// own node, never in the sandbox or Isolated VM of the thread it helps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_node: Option<NodeId>,
+    /// Where the turn running now may be tried: where its thread was to run as
+    /// the turn started, kept before the hub says where it placed it
+    /// (`hub.turn_started`), which it never does of one whose sandbox did not
+    /// start. A target moved, or a provider removed, while the turn runs
+    /// changes nothing of it. As the turn ends, it is kept with where the
+    /// thread runs then ([`TurnOver::tried`]); gone once no turn runs. It says
+    /// nothing of the turn before, whose own is in `last_turn`. Told to the
+    /// member alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_tried: Vec<crate::targets::ExecTarget>,
     /// The routine whose run the turn it runs now (or ran last) is: the
     /// message that turn took came from it, or a steer of it did
     /// ([`QueuedMessage::from_routine`]).
@@ -7686,6 +7696,14 @@ pub struct TurnOver {
     #[serde(default)]
     pub reason: Option<String>,
     pub at: Millis,
+    /// Where it ran, or may have been tried, as it started
+    /// ([`Thread::turn_tried`]) and as it ended: what who is told `reason` is
+    /// weighed by, beside where its thread runs now, which may have been moved
+    /// since, or a provider of it removed. Kept for a turn that did not
+    /// complete or says why; empty on one from before it was kept. Told to the
+    /// member alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<crate::targets::ExecTarget>,
 }
 
 /// The two steps of a turn that went quiet.

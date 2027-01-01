@@ -2737,7 +2737,7 @@ mod tests {
         // there, goes on; never outside a VM it was set to meanwhile.
         let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(20);
         let begun = Thread { state: ThreadState::Running, turn: Some(turn.clone()), turn_off_machines: Some(turn.clone()), ..direct.clone() };
-        let over = pill_proto::TurnOver { turn: turn.clone(), how: pill_proto::HowEnded::Completed, reason: None, at: now };
+        let over = pill_proto::TurnOver { turn: turn.clone(), how: pill_proto::HowEnded::Completed, reason: None, at: now, tried: Vec::new() };
         let works_on = Thread { state: ThreadState::Warm, turn: None, last_turn: Some(over), holds_work: true, ..begun.clone() };
         let marked = Thread { turn_in_sandbox: true, ..direct.clone() };
         for (what, off) in [("its turn", &begun), ("its work", &works_on), ("by the older mark", &marked)] {

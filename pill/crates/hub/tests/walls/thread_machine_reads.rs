@@ -321,7 +321,7 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
         connect_thread(&hub, &worker, t0).done("item.claim", json!({ "item": item, "lease": 3_600_000 }));
         let key = worker.to_string();
         let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
-        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(why.to_owned()), at: t0 });
+        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(why.to_owned()), at: t0, tried: Vec::new() });
         let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
         raw.busy_timeout(Duration::from_secs(10)).unwrap();
         raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![worker.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
@@ -508,7 +508,7 @@ async fn an_item_taken_back_names_no_machine_its_reader_is_not_told_of() {
     for worker in [&worker, &other] {
         let key = worker.to_string();
         let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
-        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(named.clone()), at: t0 });
+        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(named.clone()), at: t0, tried: Vec::new() });
         write("UPDATE r_thread SET body = ?2 WHERE id = ?1", worker.as_str(), &serde_json::to_string(&row).unwrap());
     }
 
@@ -610,6 +610,76 @@ async fn an_old_crash_spent_notice_never_says_why_to_a_thread() {
             assert_eq!(resolved.contains("SECRET"), told == old, "{resolved}");
             let answer = read_off(client, "record.rows", json!({ "collection": "notices", "id": ids[1], "view": "full" })).expect("record.rows");
             assert_eq!(answer["rows"][0]["text"], other);
+        }
+    }
+}
+
+/// Why a thread's last turn failed is told by where it was tried, as its row
+/// keeps it, whatever it is set to run on since: over the socket, a thread
+/// not told of that machine, or of a provider that is gone, reads that it is
+/// not told; and no thread reads where it was tried, the failed one neither.
+/// The member reads both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_turn_is_told_by_where_it_was_tried_and_where_is_told_to_no_thread() {
+    use pill_proto::targets::ExecTarget;
+    use pill_proto::{HowEnded, SandboxProviderId, Thread, TurnOver};
+
+    const FULL: &str = "its disk is full";
+    const UNTOLD: &str = "it ran, or was to run, where this thread is not told of";
+    let scratch = Scratch::new("thread-tried-readers");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": "SECRET Office Mac", "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let place = tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).map(|place| place["row"]["id"].clone())
+        })
+    });
+    let [launch, office] = ["Launch", "Office"].map(|name| member.created("project.create", json!({ "name": name })));
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } } }));
+    let [mut outside, mut inside] = [&launch, &office].map(|project| {
+        let thread = member.created("thread.create", json!({ "project": project, "title": "Work" }));
+        connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0)
+    });
+
+    // Its project runs nowhere in particular now.
+    let gone: SandboxProviderId = IdGen::new().id(2);
+    for (title, tried, to_outside, to_inside) in [
+        ("Nowhere kept", vec![], FULL, FULL),
+        ("The machine", vec![ExecTarget::Node { node: node.clone() }], UNTOLD, FULL),
+        ("A provider gone", vec![ExecTarget::Sandbox { provider: gone }], UNTOLD, UNTOLD),
+    ] {
+        let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": office, "title": title }))).unwrap();
+        let key = worker.to_string();
+        let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
+        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(FULL.to_owned()), at: t0, tried: tried.clone() });
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![worker.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+        drop(raw);
+        let mut own = connect_thread(&hub, &worker, t0);
+        for (who, client, told) in [("outside", &mut outside, to_outside), ("inside", &mut inside, to_inside), ("itself", &mut own, FULL), ("the member", &mut member, FULL)] {
+            for args in [
+                json!({ "collection": "threads", "id": worker, "view": "full" }),
+                json!({ "collection": "threads", "id": worker }),
+                json!({ "collection": "threads", "view": "full", "state": "all" }),
+                json!({ "collection": "threads", "id": worker, "fields": ["id", "last_turn"] }),
+            ] {
+                let answer = read_off(client, "record.rows", args.clone()).expect("record.rows");
+                let last = answer["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(worker)).unwrap_or_else(|| panic!("{title}, {who}, {args}: {answer}"))["last_turn"].clone();
+                assert_eq!(last["reason"], told, "{title}, {who}, {args}: {last}");
+                let kept = (who == "the member" && !tried.is_empty()).then(|| json!(tried));
+                assert_eq!(last.get("tried"), kept.as_ref(), "{title}, {who}, {args}: {last}");
+            }
         }
     }
 }

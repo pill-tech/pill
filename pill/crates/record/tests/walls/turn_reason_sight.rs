@@ -629,3 +629,390 @@ fn a_contacts_conversation_is_told_of_no_place() {
         assert!(said.contains(&format!("failed: {}. Check its thread", if contact { UNTOLD } else { "Anywhere is full" })), "contact {contact}: {said}");
     }
 }
+
+// --------------------------------- where the turn was tried, as it ended
+
+/// Where the thread's last turn was tried, as it is kept.
+fn tried(w: &World, thread: &ThreadId) -> Vec<ExecTarget> {
+    row(w, thread).last_turn.expect("its last turn").tried
+}
+
+fn sandbox(provider: &SandboxProviderId) -> ExecTarget {
+    ExecTarget::Sandbox { provider: provider.clone() }
+}
+
+fn project_runs_at(w: &mut World, project: &ProjectId, target: &ExecTarget) {
+    w.ok(w.member(), command("project.set_target", json!({ "project": project, "target": target })));
+}
+
+fn provider_removed(w: &mut World, provider: &SandboxProviderId) {
+    w.ok(w.member(), command("sandbox_provider.remove", json!({ "provider": provider })));
+}
+
+/// A parent in each of `parents`, waiting on nothing yet, and its helper in
+/// `project`.
+fn helped<const N: usize>(w: &mut World, parents: [&ProjectId; N], project: &ProjectId) -> [(ThreadId, ThreadId); N] {
+    parents.map(|parents| {
+        let parent = w.thread(Some(parents), "Parent");
+        let mut create = new_thread(Some(project), "Helper");
+        create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+        (parent, made(&w.ok(w.member(), Command::ThreadCreate(create))))
+    })
+}
+
+/// What the parent is told of its helper, done already, as it waits on it
+/// only now.
+fn reported(w: &mut World, (parent, helper): &(ThreadId, ThreadId)) -> String {
+    assert!(row(w, parent).queued.is_empty(), "the premise: told nothing as it ended");
+    w.ok(w.member(), command("thread.wait_helpers", json!({ "thread": parent, "helpers": [helper] })));
+    row(w, parent).queued.iter().map(|message| message.text.as_str()).collect()
+}
+
+/// The thread's turn, begun and not ended.
+fn turn_wanted(w: &mut World, thread: &ThreadId) -> TurnId {
+    if row(w, thread).state != ThreadState::Running {
+        let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    }
+    row(w, thread).turn.expect("its turn")
+}
+
+/// The thread's turn, cut short for now: it waits to go on.
+fn parks(w: &mut World, thread: &ThreadId) -> TurnId {
+    let turn = turn_wanted(w, thread);
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn.clone()), how: HowEnded::Interrupted, reason: Some("no sandbox yet".into()) })).unwrap();
+    turn
+}
+
+fn given_up(w: &mut World, thread: &ThreadId, turn: TurnId, why: &str) -> Applied {
+    let given = w.hub(Command::HubTurnAbandoned(TurnAbandoned { thread: thread.clone(), turn, reason: why.into() })).unwrap();
+    assert_eq!(given.output, Output::Done);
+    given
+}
+
+/// Why a turn failed that was tried at a provider removed since is told to
+/// nobody else, where another provider goes on serving the work: nothing
+/// says any more whom the one that is gone was kept for, and the words may
+/// name it. So too where a list that named it keeps the rest. The thread
+/// itself keeps its reason whole.
+#[test]
+fn why_a_turn_failed_is_not_told_once_a_provider_it_was_tried_at_is_removed() {
+    const BOTH: &str = "SECRET Lab and Everyone's are both full";
+    for listed in [false, true] {
+        for removed in [false, true] {
+            let Two { mut w, launch, office, .. } = two(&format!("removed-{listed}-{removed}"));
+            let ids = in_any_sandbox(&mut w, &office);
+            let list = ExecTarget::SandboxChain { providers: ids.clone() };
+            if listed {
+                project_runs_at(&mut w, &office, &list);
+            }
+            let pairs = helped(&mut w, [&launch, &office], &office);
+            for (_, helper) in &pairs {
+                fails(&mut w, helper, BOTH);
+            }
+            let at = if listed { vec![list.clone()] } else { ids.iter().map(sandbox).collect() };
+            provider_kept(&mut w, &ids[0], for_project(&office));
+            if removed {
+                provider_removed(&mut w, &ids[0]);
+                let target = w.store.find::<Project>(office.as_str()).unwrap().unwrap().target;
+                assert_eq!(target, Some(if listed { sandbox(&ids[1]) } else { ExecTarget::SandboxAuto }), "the premise: the other still serves it");
+            }
+            for (pair, told) in pairs.iter().zip([false, !removed]) {
+                assert_eq!(tried(&w, &pair.1), at, "listed {listed}, removed {removed}");
+                let said = reported(&mut w, pair);
+                let expected = if told { BOTH } else { UNTOLD };
+                assert!(said.contains(&format!("({}) failed: {expected}", pair.1)), "listed {listed}, removed {removed}, told {told}: {said}");
+                assert_eq!(said.contains("SECRET"), told, "{said}");
+                assert_eq!(row(&w, &pair.1).last_turn.unwrap().reason.as_deref(), Some(BOTH), "whole on its thread");
+            }
+        }
+    }
+}
+
+/// Why a turn failed stays told by where it was tried, wherever its thread
+/// is set to run since: a parent told of the new target alone is not told
+/// what went wrong at the old one, though the words name nothing. A parent
+/// told of both is.
+#[test]
+fn why_a_turn_failed_is_told_by_where_it_was_tried_though_its_thread_is_moved_since() {
+    for to_machine in [false, true] {
+        let Two { mut w, launch, office, .. } = two(&format!("moved-{to_machine}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+        let pairs = helped(&mut w, [&launch, &office], &office);
+        for (_, helper) in &pairs {
+            fails(&mut w, helper, FULL);
+        }
+        provider_kept(&mut w, &ids[0], for_project(&office));
+        project_runs_at(&mut w, &office, &if to_machine { ExecTarget::Node { node: shared } } else { sandbox(&ids[1]) });
+        for (pair, told) in pairs.iter().zip([false, true]) {
+            assert_eq!(tried(&w, &pair.1), [sandbox(&ids[0]), sandbox(&ids[1])]);
+            let said = reported(&mut w, pair);
+            assert!(said.contains(&format!("({}) failed: {}", pair.1, if told { FULL } else { UNTOLD })), "to a machine {to_machine}, told {told}: {said}");
+            assert_eq!(said.contains(FULL), told, "{said}");
+        }
+    }
+}
+
+/// The same of a project's Hive, as the periodic digest opens and as the dead
+/// claim is taken back, both after its project is set to run elsewhere.
+#[test]
+fn hive_is_told_why_a_claim_failed_by_where_it_was_tried_though_its_project_is_moved_since() {
+    for told in [false, true] {
+        for reclaimed in [false, true] {
+            let Two { mut w, office, .. } = two(&format!("moved-hive-{told}-{reclaimed}"));
+            let ids = in_any_sandbox(&mut w, &office);
+            let (worker, _) = worker(&mut w, &office);
+            let reach = if told { for_project(&office) } else { json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [worker] } }) };
+            provider_kept(&mut w, &ids[0], reach);
+            fails(&mut w, &worker, FULL);
+            for thread in w.store.all::<Thread>().unwrap().into_iter().filter(|thread| thread.project.as_ref() == Some(&office)) {
+                for message in &thread.queued {
+                    w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: thread.id.clone(), message: message.id.clone() }));
+                }
+            }
+            assert_eq!(waiting(&w, &office), "", "the premise");
+            project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+            w.pass(if reclaimed { 31 } else { 12 } * MINUTE);
+            let ticked = w.tick();
+            if reclaimed {
+                let back = hive_told(&ticked, "A dead claim was taken back");
+                assert!(back.ends_with(&format!(": {}", if told { FULL } else { UNTOLD })), "told {told}: {back}");
+            }
+            let hears = waiting(&w, &office);
+            assert!(hears.contains(if told { FULL } else { UNTOLD }), "told {told}, reclaimed {reclaimed}: {hears}");
+            assert_eq!(hears.contains(FULL), told, "reclaimed {reclaimed}: {hears}");
+        }
+    }
+}
+
+/// A turn that no provider served as it failed: nothing said whose the words
+/// were then, so one that serves the work since tells them to nobody.
+#[test]
+fn a_turn_no_provider_served_is_told_to_none_though_one_serves_its_work_since() {
+    let Two { mut w, launch, office, .. } = two("none-then-one");
+    let ids = in_any_sandbox(&mut w, &office);
+    for provider in &ids {
+        provider_kept(&mut w, provider, for_project(&launch));
+    }
+    let pairs = helped(&mut w, [&launch, &office], &office);
+    for (_, helper) in &pairs {
+        fails(&mut w, helper, FULL);
+    }
+    provider_kept(&mut w, &ids[1], json!({}));
+    for pair in &pairs {
+        assert_eq!(tried(&w, &pair.1), [ExecTarget::SandboxAuto]);
+        let said = reported(&mut w, pair);
+        assert!(said.contains(&format!("({}) failed: {UNTOLD}", pair.1)) && !said.contains(FULL), "{said}");
+    }
+}
+
+/// Each turn is kept with where it was tried itself, never with where an
+/// earlier one was; and one that completed with none, its row as it was
+/// before any was kept.
+#[test]
+fn a_later_turn_keeps_nothing_of_where_an_earlier_one_was_tried() {
+    let Two { mut w, office, .. } = two("not-sticky");
+    let ids = in_any_sandbox(&mut w, &office);
+    let (worker, _) = worker(&mut w, &office);
+    provider_kept(&mut w, &ids[0], json!({ "projects": { "kind": "none" }, "threads": { "kind": "only", "threads": [worker] } }));
+    let first = hive_told(&fails(&mut w, &worker, FULL).events, "A worker failed holding its claim");
+    assert!(first.ends_with(&format!(": {UNTOLD}")), "{first}");
+    assert_eq!(tried(&w, &worker), [sandbox(&ids[0]), sandbox(&ids[1])]);
+
+    project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+    let second = hive_told(&fails(&mut w, &worker, FULL).events, "A worker failed holding its claim");
+    assert_eq!(tried(&w, &worker), [sandbox(&ids[1])]);
+    assert!(second.ends_with(&format!(": {FULL}")), "{second}");
+
+    let turn = turn_wanted(&mut w, &worker);
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: worker.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None })).unwrap();
+    assert_eq!(tried(&w, &worker), []);
+    let kept = serde_json::to_value(row(&w, &worker).last_turn).unwrap();
+    assert!(kept.get("tried").is_none(), "{kept}");
+    // A row from before any was kept reads as one that says none.
+    assert_eq!(serde_json::from_value::<TurnOver>(kept).unwrap().tried, []);
+}
+
+/// A turn that waited for its sandbox and is given up is kept with where it
+/// was tried as it was cut, beside where it was to go on: neither a provider
+/// removed nor a project moved while it waited tells why to who was not told
+/// of the first, its parent or its routine's run.
+#[test]
+fn a_turn_given_up_keeps_where_it_was_tried_before_it_waited() {
+    for (change, told) in [("nothing", true), ("removed", false), ("moved", false)] {
+        let Two { mut w, launch, office, .. } = two(&format!("given-up-{change}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let [(parent, helper)] = helped(&mut w, [&office], &office);
+        w.ok(w.member(), command("thread.wait_helpers", json!({ "thread": parent, "indefinite": true })));
+        let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+        let turning = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+        let cut = [&helper, &turning].map(|thread| parks(&mut w, thread));
+        for thread in [&helper, &turning] {
+            assert_eq!(tried(&w, thread), [sandbox(&ids[0]), sandbox(&ids[1])], "as it was cut");
+        }
+        match change {
+            "removed" => provider_removed(&mut w, &ids[0]),
+            "moved" => {
+                provider_kept(&mut w, &ids[0], for_project(&launch));
+                project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+            }
+            _ => {}
+        }
+        for (thread, turn) in [&helper, &turning].into_iter().zip(cut) {
+            given_up(&mut w, thread, turn, FULL);
+            assert_eq!(tried(&w, thread), [sandbox(&ids[0]), sandbox(&ids[1])], "{change}: as it is given up");
+        }
+        let said: String = row(&w, &parent).queued.iter().map(|message| message.text.as_str()).collect();
+        assert!(said.contains(&format!("({helper}) failed: {}", if told { FULL } else { UNTOLD })), "{change}: {said}");
+        let error = kept(&w, &id);
+        assert_eq!(error == format!("its turn failed: {FULL}"), told, "{change}: {error}");
+        assert!(told || error.starts_with("its turn failed: no such sandbox provider reaches this work"), "{change}: {error}");
+    }
+}
+
+/// A turn ended by the hub, its node saying nothing (its thread archived, its
+/// project stopped), is kept with the provider it was in too, which its row
+/// says no more once it is over, though its thread was moved meanwhile. By
+/// what says so alone: the provider the hub placed it in, its thread living in
+/// none and the turn let in before where it started was kept; or, its sandbox
+/// still starting, where it started.
+#[test]
+fn a_turn_the_hub_ends_keeps_the_provider_it_was_in() {
+    for placed in [true, false] {
+        for how in ["ended", "archived", "stopped"] {
+            let case = format!("{how}, placed {placed}");
+            let Two { mut w, office, path, .. } = two(&format!("gone-{how}-{placed}"));
+            let ids = in_any_sandbox(&mut w, &office);
+            let thread = w.thread(Some(&office), "Work");
+            let turn = turn_wanted(&mut w, &thread);
+            if placed {
+                w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(ids[0].clone()), sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+                let raw = rusqlite::Connection::open(&path).unwrap();
+                assert_eq!(raw.execute("UPDATE r_thread SET body = json_remove(body, '$.sandbox_provider', '$.turn_tried') WHERE id = ?1", [thread.as_str()]).unwrap(), 1);
+            }
+            project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+            let runs = row(&w, &thread);
+            let said = (runs.sandbox_provider, runs.turn_sandbox_provider, runs.turn_tried);
+            let expected = if placed { (None, Some(ids[0].clone()), vec![]) } else { (None, None, vec![sandbox(&ids[0]), sandbox(&ids[1])]) };
+            assert_eq!(said, expected, "{case}: the premise: one thing says where it was");
+            match how {
+                "ended" => drop(parks(&mut w, &thread)),
+                "archived" => drop(w.ok(w.member(), command("thread.archive", json!({ "thread": thread })))),
+                _ => drop(w.ok(w.member(), command("project.stop", json!({ "project": office, "reason": "a test" })))),
+            }
+            let over = row(&w, &thread);
+            assert_eq!(over.last_turn.as_ref().map(|last| last.how), Some(HowEnded::Interrupted), "{case}: the premise");
+            assert_eq!((over.turn_sandbox_provider.as_ref(), over.turn_tried.as_slice()), (None, [].as_slice()), "{case}: gone with the turn");
+            let at = if placed { [&ids[1], &ids[0]] } else { [&ids[0], &ids[1]] };
+            assert_eq!(tried(&w, &thread), at.map(sandbox), "{case}");
+        }
+    }
+}
+
+// ----------------------------- changed while its sandbox was still starting
+
+/// The thread's turn, which runs already, failed for `why`. The hub never
+/// said where it placed it (`hub.turn_started`): its sandbox never started.
+fn fails_starting(w: &mut World, thread: &ThreadId, why: &str) {
+    let before = row(w, thread);
+    assert!(before.state == ThreadState::Running && !before.turn_in_sandbox && before.sandbox_providers().next().is_none(), "the premise: placed nowhere yet: {before:?}");
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: before.turn, how: HowEnded::Failed, reason: Some(why.into()) })).unwrap();
+}
+
+/// A project moved while its worker's sandbox was still starting at the
+/// provider it was set to, kept for that project alone since: the start goes
+/// on there, so its words are of that one though they name nothing, and a
+/// parent told of the new one alone is not told them. A parent told of both
+/// is.
+#[test]
+fn why_a_turn_failed_is_told_by_where_it_was_starting_though_its_project_is_moved_meanwhile() {
+    let Two { mut w, launch, office, .. } = two("moved-starting");
+    let ids = in_any_sandbox(&mut w, &office);
+    project_runs_at(&mut w, &office, &sandbox(&ids[0]));
+    let pairs = helped(&mut w, [&launch, &office], &office);
+    for (_, helper) in &pairs {
+        turn_wanted(&mut w, helper);
+        assert_eq!(row(&w, helper).turn_tried, [sandbox(&ids[0])], "kept as it starts");
+    }
+    provider_kept(&mut w, &ids[0], for_project(&office));
+    project_runs_at(&mut w, &office, &sandbox(&ids[1]));
+    for (pair, told) in pairs.iter().zip([false, true]) {
+        fails_starting(&mut w, &pair.1, FULL);
+        assert_eq!(tried(&w, &pair.1), [sandbox(&ids[0]), sandbox(&ids[1])]);
+        assert_eq!(row(&w, &pair.1).turn_tried, [], "no turn runs");
+        let said = reported(&mut w, pair);
+        assert!(said.contains(&format!("({}) failed: {}", pair.1, if told { FULL } else { UNTOLD })), "told {told}: {said}");
+        assert_eq!(said.contains(FULL), told, "{said}");
+    }
+}
+
+/// A provider kept for one project, or removed, while it was being tried, and
+/// the other failing after: the words name both, so they are told to whoever
+/// is told of both alone, and of one that is gone to nobody else, whoever was
+/// told of it while it was there. The thread keeps them whole.
+#[test]
+fn why_a_turn_failed_is_not_told_once_a_provider_is_removed_as_it_is_tried() {
+    const BOTH: &str = "no sandbox provider could make this thread's sandbox: SECRET Lab: it was removed; Everyone's: it is full";
+    for removed in [false, true] {
+        let Two { mut w, launch, office, .. } = two(&format!("removed-starting-{removed}"));
+        let ids = in_any_sandbox(&mut w, &office);
+        let pairs = helped(&mut w, [&launch, &office], &office);
+        for (_, helper) in &pairs {
+            turn_wanted(&mut w, helper);
+        }
+        provider_kept(&mut w, &ids[0], for_project(&office));
+        if removed {
+            provider_removed(&mut w, &ids[0]);
+        }
+        for (pair, told) in pairs.iter().zip([false, !removed]) {
+            fails_starting(&mut w, &pair.1, BOTH);
+            assert_eq!(tried(&w, &pair.1), [sandbox(&ids[0]), sandbox(&ids[1])], "removed {removed}");
+            let said = reported(&mut w, pair);
+            assert!(said.contains(&format!("({}) failed: {}", pair.1, if told { BOTH } else { UNTOLD })), "removed {removed}, told {told}: {said}");
+            assert_eq!(said.contains("SECRET"), told, "{said}");
+            assert_eq!(row(&w, &pair.1).last_turn.unwrap().reason.as_deref(), Some(BOTH), "whole on its thread");
+        }
+    }
+}
+
+/// However a turn comes to run, it is kept with where it may be tried as it
+/// starts: wanted with room for it, let in from the queue (by where it runs
+/// then, not where it was wanted), begun by its own node, or a helper's first.
+/// Kept as it is while the turn runs, and gone as it ends; one that completed
+/// keeps none of it.
+#[test]
+fn a_turn_keeps_where_it_may_be_tried_however_it_starts() {
+    for start in ["wanted", "let in", "begun", "a helper's"] {
+        let Two { mut w, office, .. } = two(&format!("starts-{}", start.replace([' ', '\''], "-")));
+        let ids = in_any_sandbox(&mut w, &office);
+        let [lab, open] = [0, 1].map(|n| sandbox(&ids[n]));
+        project_runs_at(&mut w, &office, &lab);
+        let mut thread = w.thread(Some(&office), "Work");
+        assert_eq!(row(&w, &thread).turn_tried, [], "{start}: no turn yet");
+        match start {
+            "wanted" => drop(turn_wanted(&mut w, &thread)),
+            "let in" => {
+                project_runs_at(&mut w, &office, &open);
+                w.ok(w.member(), command("project.pause", json!({ "project": office, "reason": "a test" })));
+                w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+                let waits = row(&w, &thread);
+                assert_eq!((waits.state, waits.turn_tried), (ThreadState::Queued, vec![]), "it waits");
+                project_runs_at(&mut w, &office, &lab);
+                w.ok(w.member(), command("project.resume", json!({ "project": office })));
+            }
+            "begun" => drop(w.hub(Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: None, sandbox_provider: Some(ids[0].clone()), sandbox_workspace: None, in_vm: false })).unwrap()),
+            _ => {
+                turn_wanted(&mut w, &thread);
+                thread = made(&w.hub(Command::HubHelperWanted(HelperWanted { id: None, parent: thread.clone(), title: "Scout".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap());
+            }
+        }
+        let runs = row(&w, &thread);
+        assert_eq!((runs.state, runs.turn_tried.as_slice()), (ThreadState::Running, [lab.clone()].as_slice()), "{start}");
+        project_runs_at(&mut w, &office, &open);
+        assert_eq!(row(&w, &thread).turn_tried, [lab], "{start}: moved as it runs");
+        w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: runs.turn, how: HowEnded::Completed, reason: None })).unwrap();
+        let over = serde_json::to_value(row(&w, &thread)).unwrap();
+        assert!(over.get("turn_tried").is_none() && over["last_turn"]["how"] == "completed" && over["last_turn"].get("tried").is_none(), "{start}: {over}");
+    }
+}

@@ -262,7 +262,7 @@ fn the_watchdog_kicks_only_what_never_ran_and_keeps_every_live_claim() {
     // Ran and stopped: its live claim is kept however long it rests, up to
     // the last millisecond of its lease, past every grace.
     let mut ran = thread.clone();
-    ran.last_turn = Some(TurnOver { turn: IdGen::new().id(now), how: HowEnded::Completed, reason: None, at: now + 10_000 });
+    ran.last_turn = Some(TurnOver { turn: IdGen::new().id(now), how: HowEnded::Completed, reason: None, at: now + 10_000, tried: Vec::new() });
     assert!(ran.rests(now + 310_000), "the premise: it rests");
     for at in [now + 120_000, now + 310_000, now + 1_800_000, now + 3_599_999] {
         assert_eq!(orphan_of(&item, &ran, None, at, started_at, &KNOBS), None, "a live claim of a thread that ran is kept at {at}");
@@ -311,7 +311,7 @@ fn the_watchdog_kicks_only_what_never_ran_and_keeps_every_live_claim() {
 fn a_claim_is_not_kicked_while_its_starter_runs_the_turn_that_made_it() {
     let (item, thread, now) = claimed();
     let claimed_at = item.claim.as_ref().and_then(|claim| claim.claimed_at).expect("claimed at");
-    let turn_over = |at| Some(TurnOver { turn: IdGen::new().id(at), how: HowEnded::Completed, reason: None, at });
+    let turn_over = |at| Some(TurnOver { turn: IdGen::new().id(at), how: HowEnded::Completed, reason: None, at, tried: Vec::new() });
     let mut starter = thread.clone();
     starter.state = ThreadState::Running;
     starter.turn = Some(IdGen::new().id(now - 5_000));
@@ -410,7 +410,7 @@ fn a_nudged_claim_of_a_thread_that_ran_is_kept_and_a_fresh_window_never_holds_ba
     claim.nudged_at = Some(now + 30_000);
     assert_eq!(claim.active_at, Some(now), "the premise: its clock is frozen at its claim");
     let mut ran = thread.clone();
-    ran.last_turn = Some(TurnOver { turn: IdGen::new().id(now), how: HowEnded::Completed, reason: None, at: now + 10_000 });
+    ran.last_turn = Some(TurnOver { turn: IdGen::new().id(now), how: HowEnded::Completed, reason: None, at: now + 10_000, tried: Vec::new() });
     let window = now + 1_200_000;
     ran.settle_after_at = Some(window);
     assert_eq!(orphan_of(&nudged, &ran, None, window + 3_000, 0, &KNOBS), None, "the seconds after its work ended");

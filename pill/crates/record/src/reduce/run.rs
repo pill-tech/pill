@@ -991,6 +991,7 @@ fn create_thread_minted(
         turn_vm_host: None,
         turn_vm_marked: false,
         turn_node: None,
+        turn_tried: Vec::new(),
         turn_routine: spawned_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -4592,7 +4593,7 @@ pub(crate) fn cancel_queued_turn_wait(ctx: &mut Ctx, row: &mut Thread, why: &str
         ctx.remove(RowKind::QueueEntry, &who.key())?;
         ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, who.key()), turn_routine_detail(routine.as_ref(), json!({ "who": who, "why": why })));
     }
-    let marked = turn_gone(row, ctx.now, why);
+    let marked = turn_gone(ctx, row, why)?;
     row.state = if row.last_turn.is_some() { ThreadState::Warm } else { ThreadState::Asleep };
     row.queued.clear();
     ctx.put(row)?;
@@ -4627,7 +4628,7 @@ pub(crate) fn end_waits(ctx: &mut Ctx, row: &mut Thread, why: &str) -> R<()> {
     };
     end_queue_wait(ctx, &who, routine.as_ref(), why)?;
     if was == ThreadState::Queued {
-        turn_gone(row, ctx.now, why);
+        turn_gone(ctx, row, why)?;
         row.state = ThreadState::Parked;
         ctx.put(row)?;
         ctx.emit(EventKind::ThreadParked, ctx::row_ref(&*row), json!({ "was": was, "why": why }));
@@ -4771,7 +4772,7 @@ pub(crate) fn thread_archive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
     }
     let_go(ctx, &row.id, "its thread was archived")?;
     let unmarked = unmarked_running_in_vm(ctx, &row)?;
-    let marked = turn_gone(&mut row, ctx.now, "its thread was archived");
+    let marked = turn_gone(ctx, &mut row, "its thread was archived")?;
     row.state = ThreadState::Archived;
     row.waiting_on = None;
     row.holds_work = false;
@@ -5989,7 +5990,7 @@ pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
             if row.state == ThreadState::Queued {
                 sync_queued_turn(ctx, &mut row)?;
                 cancelled_routine = row.turn_routine.clone();
-                turn_gone(&mut row, ctx.now, "its place in the queue was cancelled");
+                turn_gone(ctx, &mut row, "its place in the queue was cancelled")?;
                 // What it waited with stays queued and rests: the row says so
                 // (kept only while any of it is there, `ctx.rs`).
                 rests_from(&mut row, ctx.now);
@@ -7081,6 +7082,7 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
             Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
         }
     }
+    row.turn_tried = super::targets::current_runs_at(ctx, row)?;
     ctx.put(row)?;
     // What it asked for in the turn before is where that one was, wherever this
     // one is.
@@ -7336,6 +7338,7 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
             row.state = ThreadState::Running;
             runs.write(&mut row, ctx.now);
             hub::take_place(ctx, &mut row, place);
+            row.turn_tried = super::targets::current_runs_at(ctx, &row)?;
             ctx.put(&mut row)?;
             let mut detail = started_detail(&row, &turn, &runs, false);
             if origin != json!({}) {
@@ -8299,6 +8302,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         turn_vm_host: None,
         turn_vm_marked: matches!(from, AskedFrom::Vm(_)),
         turn_node: None,
+        turn_tried: Vec::new(),
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -8455,6 +8459,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     }
     let turn: TurnId = ctx.id();
     row.turn = Some(turn.clone());
+    row.turn_tried = super::targets::current_runs_at(ctx, &row)?;
     ctx.put(&mut row)?;
     ctx.emit(
         EventKind::ThreadCreated,
@@ -9483,7 +9488,7 @@ pub(crate) const HELPERS_OF_TURN: &str = "json_extract(body, '$.parent.thread') 
 /// interrupted with the reason, and a turn that only waited is let go. For a
 /// running one, the mark [`unplaced_vm_turn_over`] says it had: the caller
 /// gives it to [`marked_anew`] once `row` is written. None for any other.
-pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) -> Option<TurnId> {
+pub(crate) fn turn_gone(ctx: &Ctx, row: &mut Thread, why: &str) -> R<Option<TurnId>> {
     let mut marked = None;
     if let Some(turn) = row.turn.take() {
         if row.state == ThreadState::Running {
@@ -9492,7 +9497,8 @@ pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) -> Option<Turn
                 turn,
                 how: HowEnded::Interrupted,
                 reason: Some(why.to_owned()),
-                at: now,
+                at: ctx.now,
+                tried: super::targets::turn_tried_at(ctx, row)?,
             });
         }
     }
@@ -9501,7 +9507,7 @@ pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) -> Option<Turn
     row.cut_for = None;
     row.helper_of_turn = None;
     row.directed_by = None;
-    marked
+    Ok(marked)
 }
 
 /// A `thread.turn_started`'s or a `thread.queued`'s detail, or a
@@ -9690,11 +9696,15 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
     let mut marked = None;
     if let Some(turn) = &turn {
         marked = unplaced_vm_turn_over(row, turn);
+        // Read while the row still says where the turn started and which
+        // sandbox it was in: both go as the row is written.
+        let tried = if how != HowEnded::Completed || reason.is_some() { super::targets::turn_tried_at(ctx, row)? } else { Vec::new() };
         row.last_turn = Some(TurnOver {
             turn: turn.clone(),
             how,
             reason: reason.clone(),
             at: ctx.now,
+            tried,
         });
         // A member's turn that ended (not cut short) counts as their latest
         // word in it, so the periodic check-in that next opens names it
@@ -9776,7 +9786,10 @@ pub(crate) fn turn_abandoned(ctx: &mut Ctx, a: &TurnAbandoned) -> R<Output> {
     if !row.last_turn.as_ref().is_some_and(|last| last.turn == a.turn && last.how == HowEnded::Interrupted) {
         return Ok(Output::Skipped { reason: "that turn is not the thread's last, ended interrupted".into() });
     }
-    row.last_turn = Some(TurnOver { turn: a.turn.clone(), how: HowEnded::Failed, reason: Some(a.reason.clone()), at: ctx.now });
+    // Where it was tried as it was cut, and where it waited to go on since.
+    let mut tried = row.last_turn.take().map(|last| last.tried).unwrap_or_default();
+    super::targets::also(&mut tried, super::targets::current_runs_at(ctx, &row)?);
+    row.last_turn = Some(TurnOver { turn: a.turn.clone(), how: HowEnded::Failed, reason: Some(a.reason.clone()), at: ctx.now, tried });
     ctx.put(&mut row)?;
     let mut detail = json!({ "place": row.place, "turn": Some(&a.turn), "how": HowEnded::Failed, "reason": Some(&a.reason) });
     if row.origin.is_hidden_hub() {
@@ -10000,7 +10013,7 @@ pub(crate) fn peer_askers_sql() -> String {
 /// ([`check_in_holds`]) and that only the hub wrote what waits in it.
 pub(crate) fn archive_idle_check_in(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     let_go(ctx, &row.id, why)?;
-    let marked = turn_gone(&mut row, ctx.now, why);
+    let marked = turn_gone(ctx, &mut row, why)?;
     let unanswered = take_peer_questions(&mut row, false);
     let waited = std::mem::take(&mut row.queued).len();
     row.state = ThreadState::Archived;
@@ -10033,7 +10046,7 @@ pub(crate) const AUTO_SETTLED_WITH_PARENT: &str = "auto-settled with its parent"
 pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str) -> R<()> {
     let why = "its thread was auto-settled after inactivity";
     let_go(ctx, &row.id, why)?;
-    let marked = turn_gone(&mut row, ctx.now, why);
+    let marked = turn_gone(ctx, &mut row, why)?;
     row.state = ThreadState::Archived;
     row.waiting_on = None;
     row.holds_work = false;
@@ -11507,7 +11520,7 @@ fn remove_hidden_worker_inner(ctx: &mut Ctx, row: Thread, why: &str) -> R<()> {
 fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     let_go(ctx, &row.id, why)?;
     let turn = row.turn.clone();
-    turn_gone(&mut row, ctx.now, why);
+    turn_gone(ctx, &mut row, why)?;
     let unanswered = take_peer_questions(&mut row, false);
     peers_come_back(ctx, &row.id, unanswered, "it was removed")?;
     hub::forget_keeper(ctx, &row, "its keeper was removed")?;
@@ -12850,6 +12863,7 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         turn_vm_host: None,
         turn_vm_marked: false,
         turn_node: None,
+        turn_tried: Vec::new(),
         // A fork's harness session is its own, begun with its first turn.
         rotation: Default::default(),
         turn_routine: None,

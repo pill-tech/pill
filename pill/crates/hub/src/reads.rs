@@ -4515,11 +4515,13 @@ impl Machines {
     }
 
     /// Where a thread's turns run, as the record has it (`targets::runs_at`):
-    /// what it runs at, whoever set it (a contact's conversation by its pin
-    /// alone), the machine it lives on, and the provider of the cloud sandbox
-    /// it is or lives in; set to run in any sandbox, every one its work may
-    /// use now beside that provider, which may be an earlier turn's. Each
-    /// once.
+    /// where they run now, and where its last one ran, or may have been
+    /// tried, as it ended (`TurnOver::tried`), wherever it is set to run
+    /// since. Now: what it runs at, whoever set it (a contact's conversation
+    /// by its pin alone), the machine it lives on, and the provider of the
+    /// cloud sandbox it is or lives in; set to run in any sandbox, every one
+    /// its work may use now beside that provider, which may be an earlier
+    /// turn's. Each once.
     fn runs_at(&self, store: &SqliteStore, thread: &Thread) -> Result<Vec<ExecTarget>, StoreError> {
         let project = match &thread.project {
             Some(project) => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
@@ -4540,7 +4542,9 @@ impl Machines {
             Some(provider) => ExecTarget::Sandbox { provider },
             None => ExecTarget::Node { node: node.clone() },
         });
-        for target in lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })) {
+        let its_sandboxes = thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() });
+        let tried = thread.last_turn.iter().flat_map(|last| last.tried.iter().cloned());
+        for target in lives_on.into_iter().chain(its_sandboxes).chain(tried) {
             if !at.contains(&target) {
                 at.push(target);
             }
@@ -6761,8 +6765,19 @@ impl<'a> Seer<'a> {
 
     /// Why another thread's last turn failed or was interrupted, as
     /// [`UNTOLD_TURN`] where it ran, or was to run, on what the caller is not
-    /// told of ([`About::load_turn_ends`]). A thread's own is told whole.
+    /// told of ([`About::load_turn_ends`]). A thread's own is told whole. Where
+    /// the turn was tried (`TurnOver::tried`), which names machines and
+    /// providers by their ids, is told to no thread, its own neither; nor is
+    /// where the turn running now may be (`Thread::turn_tried`).
     fn scrub_last_turn(&self, row: &mut Value) {
+        if !self.member() {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("turn_tried");
+            }
+            if let Some(last) = row.get_mut("last_turn").and_then(Value::as_object_mut) {
+                last.remove("tried");
+            }
+        }
         let id = row["id"].as_str().unwrap_or_default();
         if self.sight.thread.as_ref().is_some_and(|me| me.id.as_str() == id) {
             return;
@@ -16434,8 +16449,20 @@ pub(crate) mod turn_reasons {
 
         /// The thread's turn, run and failed for `why`.
         pub(crate) fn failed(&mut self, thread: &ThreadId, why: &str) -> Thread {
+            self.starts(thread);
+            self.fails(thread, why)
+        }
+
+        /// The thread's turn, wanted and let in: nothing says yet where the
+        /// hub placed it.
+        pub(crate) fn starts(&mut self, thread: &ThreadId) -> Thread {
             let started = self.apply(Actor::Hub, serde_json::from_value(json!({ "name": "hub.turn_wanted", "args": { "thread": thread, "person_waiting": false } })).unwrap());
             assert_eq!(started, Output::Started);
+            self.row(thread)
+        }
+
+        /// The turn the thread runs, failed.
+        pub(crate) fn fails(&mut self, thread: &ThreadId, why: &str) -> Thread {
             let turn = self.row(thread).turn;
             self.apply(Actor::Hub, Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: pill_proto::HowEnded::Failed, reason: Some(why.to_owned()) }));
             self.row(thread)
@@ -16615,15 +16642,17 @@ pub(crate) mod turn_reasons {
 
         let mac: pill_proto::NodeId = two.mac.parse().unwrap();
         two.run("workspace.set_target", json!({ "target": "sandbox:auto" }));
-        let contact = contacts(Thread { project: None, runs_at: Some(pill_proto::RunsAt::Vm(mac.clone())), ..row });
+        // Its turn a conversation's own, never tried in the office's sandbox.
+        let last_turn = row.last_turn.clone().map(|last| pill_proto::TurnOver { tried: Vec::new(), ..last });
+        let contact = contacts(Thread { project: None, runs_at: Some(pill_proto::RunsAt::Vm(mac.clone())), last_turn, ..row });
         assert_eq!(runs_at(&two, &contact), [ExecTarget::Vm { node: mac }]);
         assert_eq!(last_turn_told(&two.store, &two.outside, &contact).as_deref(), Some(UNTOLD_TURN));
     }
 
     /// A turn set to run in any sandbox that failed before it was in one, by
     /// every provider its work may use: told only to who is told of each, and
-    /// to no other thread where there is none. One its work may not use
-    /// withholds nothing. So too a routine's that has had no thread yet.
+    /// to no other thread where there is none. One its work may not use as it
+    /// fails withholds nothing. So too a routine's that has had no thread yet.
     #[test]
     fn a_turn_in_no_sandbox_yet_is_weighed_by_every_provider_its_work_may_use() {
         let mut two = Two::new();
@@ -16646,7 +16675,9 @@ pub(crate) mod turn_reasons {
             "settings": { "ends": { "kind": "never" } },
         }))
         .unwrap();
-        let told = |two: &Two| {
+        // Each time a turn that fails as things stand then.
+        let told = |two: &mut Two| {
+            let row = two.failed(&worker, "its disk is full");
             let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
             about.routines = HashMap::from([(routine.id.to_string(), routine.clone())]);
             about.machines = Machines::read(&two.store, &about.routines).unwrap();
@@ -16659,13 +16690,13 @@ pub(crate) mod turn_reasons {
                 turn
             })
         };
-        assert_eq!(told(&two), [true, true], "both serve everyone");
+        assert_eq!(told(&mut two), [true, true], "both serve everyone");
         kept_for(&mut two, 0, &office);
-        assert_eq!(told(&two), [false, true], "it may have been the one kept for its project");
+        assert_eq!(told(&mut two), [false, true], "it may have been the one kept for its project");
         kept_for(&mut two, 0, &launch);
-        assert_eq!(told(&two), [true, true], "its work may use the other alone");
+        assert_eq!(told(&mut two), [true, true], "its work may use the other alone");
         kept_for(&mut two, 1, &launch);
-        assert_eq!(told(&two), [false, false], "nothing says whose words they are");
+        assert_eq!(told(&mut two), [false, false], "nothing says whose words they are");
     }
 
     /// The provider a thread lives in is kept as a turn ends, and says
@@ -16687,14 +16718,15 @@ pub(crate) mod turn_reasons {
         };
         two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
         let worker = two.thread(&office, "Worker");
-        let failed = two.failed(&worker, "its disk is full");
-        // It ran in everyone's before; so too where the turn's own is kept
-        // while work it started goes on.
-        let rows = [(true, false), (true, true)].map(|(lives_in, turn_in)| {
-            let ran_in = |is: bool| is.then(|| ids[1].clone());
-            Thread { sandbox_provider: ran_in(lives_in), turn_sandbox_provider: ran_in(turn_in), ..failed.clone() }
-        });
-        let check = |two: &Two, at: &[ExecTarget], told: [bool; 2], why: &str| {
+        // A turn that fails as things stand then. It ran in everyone's
+        // before; so too where the turn's own is kept while work it started
+        // goes on.
+        let check = |two: &mut Two, at: &[ExecTarget], told: [bool; 2], why: &str| {
+            let failed = two.failed(&worker, "its disk is full");
+            let rows = [(true, false), (true, true)].map(|(lives_in, turn_in)| {
+                let ran_in = |is: bool| is.then(|| ids[1].clone());
+                Thread { sandbox_provider: ran_in(lives_in), turn_sandbox_provider: ran_in(turn_in), ..failed.clone() }
+            });
             let mut machines = Machines::default();
             machines.load(&two.store).unwrap();
             for row in &rows {
@@ -16703,13 +16735,201 @@ pub(crate) mod turn_reasons {
                 assert_eq!(said, told.map(|told| if told { "its disk is full" } else { UNTOLD_TURN }), "{why}");
             }
         };
-        check(&two, &[lab.clone(), open.clone()], [true, true], "both serve everyone");
+        check(&mut two, &[lab.clone(), open.clone()], [true, true], "both serve everyone");
         kept_for(&mut two, 0, &office);
-        check(&two, &[lab, open.clone()], [false, true], "it may have been the one kept for its project");
+        check(&mut two, &[lab, open.clone()], [false, true], "it may have been the one kept for its project");
         kept_for(&mut two, 0, &launch);
-        check(&two, std::slice::from_ref(&open), [true, true], "its work may use everyone's alone");
+        check(&mut two, std::slice::from_ref(&open), [true, true], "its work may use everyone's alone");
         kept_for(&mut two, 1, &launch);
-        check(&two, &[ExecTarget::SandboxAuto, open], [false, false], "its work may use none now, whoever is told of the one it ran in");
+        check(&mut two, &[ExecTarget::SandboxAuto, open], [false, false], "its work may use none now, whoever is told of the one it ran in");
+    }
+
+    /// Two sandbox providers that serve everyone, the first of a name to keep,
+    /// and the office set to run in any sandbox.
+    fn in_any_sandbox(two: &mut Two) -> [pill_proto::SandboxProviderId; 2] {
+        for (plugin, name) in [("/opt/lab", "SECRET Lab"), ("/opt/open", "Everyone's")] {
+            two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } }));
+        }
+        let office = two.office.clone();
+        two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
+        let providers = two.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+        [0, 1].map(|n| providers[n].id.clone())
+    }
+
+    /// Why the worker's last turn failed, and a verdict on it kept as its
+    /// claim was taken back, each as the reader is told it.
+    fn told_both(two: &Two, reader: &ThreadId, worker: &ThreadId) -> [String; 2] {
+        const VERDICT: &str = "it waits on `make` in /srv/books, which hung";
+        let turn = last_turn_told(&two.store, reader, &two.row(worker)).expect("a reason, or that it is not told");
+        let item = json!({ "fenced": { "thread": worker, "epoch": 1, "why": VERDICT } });
+        let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+        about.load_fenced(&two.store, std::iter::once(&item)).unwrap();
+        let sight = sight_of(&two.store, two.row(reader)).unwrap();
+        let mut row = item.clone();
+        Seer::new(&sight, &about).scrub_fenced(&mut row);
+        let fenced = row["fenced"]["why"].as_str().expect("words").to_owned();
+        assert_eq!(fenced == VERDICT, turn != UNTOLD_TURN, "told of both or of neither: {turn}, {fenced}");
+        [turn, fenced]
+    }
+
+    fn now_at(two: &Two, thread: &ThreadId) -> Vec<ExecTarget> {
+        let mut machines = Machines::default();
+        machines.load(&two.store).unwrap();
+        machines.runs_at(&two.store, &two.row(thread)).unwrap()
+    }
+
+    /// A turn tried at a provider removed since, another still serving its
+    /// work: no other thread is told why it failed, which may name the one
+    /// that is gone. The thread itself reads it whole.
+    #[test]
+    fn a_turn_tried_at_a_provider_removed_since_is_told_to_no_other_thread() {
+        const BOTH: &str = "SECRET Lab and Everyone's are both full";
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let [lab, open] = in_any_sandbox(&mut two);
+        let worker = two.thread(&office, "Worker");
+        two.failed(&worker, BOTH);
+        two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+        assert_eq!(told_both(&two, &two.outside, &worker)[0], UNTOLD_TURN);
+        assert_eq!(told_both(&two, &two.inside, &worker)[0], BOTH, "the premise: told of both while they are there");
+        two.run("sandbox_provider.remove", json!({ "provider": lab }));
+        assert_eq!(now_at(&two, &worker), [open, lab].map(|provider| ExecTarget::Sandbox { provider }), "where it runs now, then where it was tried");
+        for reader in [&two.outside, &two.inside] {
+            assert_eq!(told_both(&two, reader, &worker), [UNTOLD_TURN, UNTOLD_FENCED], "{reader}");
+        }
+        assert_eq!(last_turn_told(&two.store, &worker, &two.row(&worker)).as_deref(), Some(BOTH));
+    }
+
+    /// A turn that failed where a reader is not told of, its project set to
+    /// run since where it is: told by both, so not to that reader, though the
+    /// words name nothing. Its next turn, tried at the new one alone, is.
+    #[test]
+    fn a_failed_turn_is_told_by_where_it_was_tried_though_its_project_is_moved_since() {
+        for from_machine in [false, true] {
+            for to_machine in [false, true] {
+                let case = format!("from a machine {from_machine}, to one {to_machine}");
+                let mut two = Two::new();
+                let office = two.office.clone();
+                let shared = two.made("node.pair", json!({ "name": "Shared Box", "public_key": crate::keys::digest("another key") }));
+                let [lab, open] = in_any_sandbox(&mut two);
+                if from_machine {
+                    two.run("project.set_target", json!({ "project": office, "target": format!("node:{}", two.mac) }));
+                }
+                let worker = two.thread(&office, "Worker");
+                two.failed(&worker, "its disk is full");
+                two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+                let to = if to_machine { format!("node:{shared}") } else { format!("sandbox:{open}") };
+                two.run("project.set_target", json!({ "project": office, "target": to }));
+                assert_eq!(now_at(&two, &worker)[0], to.parse().unwrap(), "{case}");
+                assert_eq!(told_both(&two, &two.outside, &worker), [UNTOLD_TURN, UNTOLD_FENCED], "{case}");
+                assert_eq!(told_both(&two, &two.inside, &worker)[0], "its disk is full", "{case}");
+                two.failed(&worker, "its disk is full");
+                assert_eq!(now_at(&two, &worker), [to.parse().unwrap()], "{case}");
+                assert_eq!(told_both(&two, &two.outside, &worker)[0], "its disk is full", "{case}");
+            }
+        }
+    }
+
+    /// A project moved, or a provider removed, while the turn's sandbox was
+    /// still starting, the hub having said nowhere yet that it placed it: the
+    /// turn is told by where it was starting too, so not to who is told of the
+    /// other provider alone, and of one that is gone to no other thread.
+    #[test]
+    fn a_failed_turn_is_told_by_where_it_was_starting_though_that_changed_meanwhile() {
+        for removed in [false, true] {
+            let mut two = Two::new();
+            let office = two.office.clone();
+            let [lab, open] = in_any_sandbox(&mut two);
+            two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+            if !removed {
+                two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{lab}") }));
+            }
+            let worker = two.thread(&office, "Worker");
+            two.starts(&worker);
+            let why = if removed {
+                two.run("sandbox_provider.remove", json!({ "provider": lab }));
+                "SECRET Lab was removed, and Everyone's is full"
+            } else {
+                two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{open}") }));
+                "its disk is full"
+            };
+            let failed = two.fails(&worker, why);
+            assert!(!failed.turn_in_sandbox && failed.sandbox_providers().next().is_none(), "the premise: never placed: {failed:?}");
+            assert_eq!(now_at(&two, &worker), [open, lab].map(|provider| ExecTarget::Sandbox { provider }), "where it runs now, then where it was tried");
+            assert_eq!(told_both(&two, &two.outside, &worker), [UNTOLD_TURN, UNTOLD_FENCED], "removed {removed}");
+            assert_eq!(told_both(&two, &two.inside, &worker)[0], if removed { UNTOLD_TURN } else { why }, "removed {removed}");
+        }
+    }
+
+    /// Where the turn running now may be tried says nothing of the turn before
+    /// it: why that one failed stays told by where it was tried itself, and
+    /// where the thread is set to run.
+    #[test]
+    fn a_turn_starting_elsewhere_withholds_nothing_of_the_one_before_it() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let [lab, open] = in_any_sandbox(&mut two);
+        two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+        let set = |two: &mut Two, to: &pill_proto::SandboxProviderId| two.run("project.set_target", json!({ "project": office, "target": format!("sandbox:{to}") }));
+        set(&mut two, &open);
+        let worker = two.thread(&office, "Worker");
+        two.failed(&worker, "its disk is full");
+        set(&mut two, &lab);
+        two.starts(&worker);
+        set(&mut two, &open);
+        assert_eq!(two.row(&worker).turn_tried, [ExecTarget::Sandbox { provider: lab }], "the premise: it starts where the reader is not told of");
+        assert_eq!(now_at(&two, &worker), [ExecTarget::Sandbox { provider: open }]);
+        assert_eq!(told_both(&two, &two.outside, &worker)[0], "its disk is full");
+    }
+
+    /// Where a turn was tried names machines and providers by their ids: a
+    /// thread's row is told without it to every thread, itself too, whether
+    /// or not it is told why the turn ended, and whole to the member.
+    #[test]
+    fn where_a_turn_was_tried_is_told_to_the_member_alone() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let [lab, _] = in_any_sandbox(&mut two);
+        let worker = two.thread(&office, "Worker");
+        let row = two.failed(&worker, "its disk is full");
+        let whole = serde_json::to_value(&row).unwrap();
+        assert!(whole["last_turn"]["tried"].to_string().contains(lab.as_str()), "the premise: {whole}");
+        for reader in [Some(&two.outside), Some(&two.inside), Some(&worker), None] {
+            let reading = reader.map(|reader| two.row(reader));
+            let sight = match &reading {
+                Some(reader) => sight_of(&two.store, reader.clone()).unwrap(),
+                None => Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap()),
+            };
+            let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+            about.load_turn_ends(&two.store, reading.as_ref(), [&row]).unwrap();
+            let told = Seer::new(&sight, &about).see(RowCollection::Threads, whole.clone()).expect("the row is seen");
+            let mut expected = whole["last_turn"].clone();
+            if reader.is_some() {
+                expected.as_object_mut().unwrap().remove("tried");
+            }
+            assert_eq!(told["last_turn"], expected, "{reader:?}");
+        }
+        // Nor of a conversation it was let read, told by what it is alone.
+        assert!(granted_summary(&whole).get("last_turn").is_none());
+
+        // So too where a turn running now may be, and nothing once it is over.
+        assert!(whole.get("turn_tried").is_none(), "{whole}");
+        let row = two.starts(&worker);
+        let whole = serde_json::to_value(&row).unwrap();
+        assert!(whole["turn_tried"].to_string().contains(lab.as_str()), "the premise: {whole}");
+        for reader in [Some(&two.outside), Some(&two.inside), Some(&worker), None] {
+            let reading = reader.map(|reader| two.row(reader));
+            let sight = match &reading {
+                Some(reader) => sight_of(&two.store, reader.clone()).unwrap(),
+                None => Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap()),
+            };
+            let about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+            let told = Seer::new(&sight, &about).see(RowCollection::Threads, whole.clone()).expect("the row is seen");
+            assert_eq!(told.get("turn_tried"), whole.get("turn_tried").filter(|_| reader.is_none()), "{reader:?}");
+            assert_eq!(told["turn"], whole["turn"], "{reader:?}: the rest of it is read");
+        }
+        assert!(granted_summary(&whole).get("turn_tried").is_none());
+        assert!(crate::projection::brief_row_keys(RowCollection::Threads).is_some_and(|keys| !keys.contains(&"turn_tried")));
     }
 
     /// `row` as a contact's own conversation.

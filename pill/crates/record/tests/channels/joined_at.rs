@@ -332,7 +332,7 @@ fn discussions_from_before_joined_at_whose_last_turn_was_a_members_are_given_it_
         conn.execute("UPDATE r_thread SET body = ?1 WHERE id = ?2", rusqlite::params![serde_json::to_string(&thread_row).unwrap(), thread.as_str()]).unwrap();
     };
     let member = w.member();
-    let ended = |at: Millis, n: usize| Some(TurnOver { turn: turns[n].clone(), how: HowEnded::Completed, reason: None, at });
+    let ended = |at: Millis, n: usize| Some(TurnOver { turn: turns[n].clone(), how: HowEnded::Completed, reason: None, at, tried: Vec::new() });
     let hub_origin: ThreadOrigin = serde_json::from_value(serde_json::json!({ "kind": "hub", "why": "Stale work" })).unwrap();
 
     // An agent's discussion the member wrote in, its turn ended: as an

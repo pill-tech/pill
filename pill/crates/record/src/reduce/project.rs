@@ -1120,7 +1120,7 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
         let was = thread.state;
         // A wait for a turn that is a routine's run's stays that run's.
         let routine = super::run::waiting_routine(ctx, &thread)?;
-        let was_marked = super::run::turn_gone(&mut thread, ctx.now, "its project was stopped");
+        let was_marked = super::run::turn_gone(ctx, &mut thread, "its project was stopped")?;
         thread.state = ThreadState::Parked;
         // Parked, it answers no peer question and waits on none: as when it
         // is archived or removed, what it was asked goes back with why, its

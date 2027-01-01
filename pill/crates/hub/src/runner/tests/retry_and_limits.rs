@@ -3167,10 +3167,10 @@ fn a_reconcile_runs_again_only_an_unhandled_transient_end_of_the_running_turn() 
     let fault = "Request contains an invalid argument.";
     let view = ThreadView { ended_seq: 5, started_seq: 3, outcome: Some(TurnOutcome::Failed), error: Some(fault.into()), sent: sent_value(Some(&turn), "m1"), ..ThreadView::default() };
     assert_eq!(unhandled_transient_end(&view, Some(&turn), None), Some(fault), "never handled: run again");
-    let earlier = pill_proto::TurnOver { turn: other.clone(), how: HowEnded::Completed, reason: None, at: 1 };
+    let earlier = pill_proto::TurnOver { turn: other.clone(), how: HowEnded::Completed, reason: None, at: 1, tried: Vec::new() };
     assert_eq!(unhandled_transient_end(&view, Some(&turn), Some(&earlier)), Some(fault), "an earlier turn's end says nothing of it");
     assert_eq!(unhandled_transient_end(&view, Some(&other), None), None, "another turn runs now: its message not handed yet");
-    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(fault.into()), at: 2 };
+    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(fault.into()), at: 2, tried: Vec::new() };
     assert_eq!(unhandled_transient_end(&view, Some(&other), Some(&told)), None, "the record ended it for good already");
     assert_eq!(unhandled_transient_end(&view, Some(&turn), Some(&told)), None, "told already");
     let resumed = ThreadView { resumed: Some(KeptResume { count: 1, seq: 5, ..Default::default() }), ..view.clone() };
@@ -3491,7 +3491,7 @@ fn a_reconcile_runs_again_an_unhandled_gateway_sign_in_refusal_of_the_running_tu
     assert_eq!(unhandled_gateway_auth_end(&view, Some(&turn), None), Some(refused));
     assert_eq!(unhandled_transient_end(&view, Some(&turn), None), None, "never a passing fault of every turn's");
     assert_eq!(unhandled_gateway_auth_end(&view, Some(&other), None), None, "another turn runs now");
-    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(refused.into()), at: 2 };
+    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(refused.into()), at: 2, tried: Vec::new() };
     assert_eq!(unhandled_gateway_auth_end(&view, Some(&turn), Some(&told)), None, "told already");
     let resumed = ThreadView { resumed: Some(KeptResume { count: 1, seq: 5, ..Default::default() }), ..view.clone() };
     assert_eq!(unhandled_gateway_auth_end(&resumed, Some(&turn), None), None, "run again from this end already");
@@ -3935,7 +3935,7 @@ fn a_start_over_clears_its_watches_only_after_their_anchor() {
 fn a_sign_in_s_run_once_more_is_known_by_its_turn() {
     let mut ids = IdGen::new();
     let (cut, again, later): (pill_proto::TurnId, pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2), ids.id(3));
-    let over = |turn: &pill_proto::TurnId, how: HowEnded, reason: &str| pill_proto::TurnOver { turn: turn.clone(), how, reason: Some(reason.into()), at: 1 };
+    let over = |turn: &pill_proto::TurnId, how: HowEnded, reason: &str| pill_proto::TurnOver { turn: turn.clone(), how, reason: Some(reason.into()), at: 1, tried: Vec::new() };
     let refused = format!("{SIGNIN_CUT}Authentication failed); it runs again on a fresh process");
     let cut_end = over(&cut, HowEnded::Interrupted, &refused);
     let is = SignInAgain::Is(again.clone());
@@ -3966,7 +3966,7 @@ fn a_sign_in_s_run_once_more_is_known_by_its_turn() {
 fn a_run_once_more_run_again_for_a_fault_stays_one() {
     let mut ids = IdGen::new();
     let (cut, again, later): (pill_proto::TurnId, pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2), ids.id(3));
-    let over = |turn: &pill_proto::TurnId, how: HowEnded, reason: &str| pill_proto::TurnOver { turn: turn.clone(), how, reason: Some(reason.into()), at: 1 };
+    let over = |turn: &pill_proto::TurnId, how: HowEnded, reason: &str| pill_proto::TurnOver { turn: turn.clone(), how, reason: Some(reason.into()), at: 1, tried: Vec::new() };
     let refused = format!("{SIGNIN_CUT}Authentication failed); it runs again on a fresh process");
     let cut_end = over(&cut, HowEnded::Interrupted, &refused);
     let fault_end = over(&again, HowEnded::Interrupted, "a passing error of its provider; it runs again");
@@ -4003,7 +4003,7 @@ fn a_run_once_more_run_again_for_a_fault_stays_one() {
 fn a_run_once_more_waiting_for_a_resource_keeps_its_guard_through_a_late_end() {
     let mut ids = IdGen::new();
     let (cut, again, later): (pill_proto::TurnId, pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2), ids.id(3));
-    let over = |turn: &pill_proto::TurnId, reason: &str| pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Interrupted, reason: Some(reason.into()), at: 1 };
+    let over = |turn: &pill_proto::TurnId, reason: &str| pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Interrupted, reason: Some(reason.into()), at: 1, tried: Vec::new() };
     let fault_end = over(&again, "its model's provider hit a passing error (502 Bad Gateway); it runs again on a fresh process (1 of 3)");
 
     // The reconcile ran it again first: nothing runs, so the record's
@@ -4067,7 +4067,7 @@ fn a_run_once_more_that_made_progress_runs_once_more_again_up_to_the_most() {
     // Still the record's fallback: a counted cut is a sign-in's cut.
     let mut ids = IdGen::new();
     let (cut, again): (pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2));
-    let cut_end = pill_proto::TurnOver { turn: cut, how: HowEnded::Interrupted, reason: Some(third), at: 1 };
+    let cut_end = pill_proto::TurnOver { turn: cut, how: HowEnded::Interrupted, reason: Some(third), at: 1, tried: Vec::new() };
     assert!(signed_in_again_runs(None, Some(&again), Some(&cut_end)));
 
     // Review 1 P2-2: the count known when the turn is a run once more:
@@ -4230,7 +4230,7 @@ fn fix4_row(w: &HiveWorld, id: &ThreadId, origin: pill_proto::ThreadOrigin, queu
 }
 
 fn fix4_last_turn(turn: &str) -> pill_proto::TurnOver {
-    pill_proto::TurnOver { turn: pill_proto::TurnId::parse(turn).unwrap(), how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at: 1_000 }
+    pill_proto::TurnOver { turn: pill_proto::TurnId::parse(turn).unwrap(), how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at: 1_000, tried: Vec::new() }
 }
 
 /// Repeated cuts and runs again (a passing fault, a refused sign-in, a
@@ -4841,7 +4841,7 @@ fn a_stopped_start_counts_as_parked_only_where_its_thread_waits_on_its_stopped_p
 fn a_late_stop_is_the_parks_only_for_the_turn_its_project_stop_ended() {
     let mut ids = IdGen::new();
     let (parked, other): (pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2));
-    let over = |turn: &pill_proto::TurnId, how: HowEnded, reason: Option<&str>| pill_proto::TurnOver { turn: turn.clone(), how, reason: reason.map(Into::into), at: 1 };
+    let over = |turn: &pill_proto::TurnId, how: HowEnded, reason: Option<&str>| pill_proto::TurnOver { turn: turn.clone(), how, reason: reason.map(Into::into), at: 1, tried: Vec::new() };
     let by_park = over(&parked, HowEnded::Interrupted, Some(PROJECT_STOPPED));
     let named = parked.to_string();
     assert!(ended_by_park(Some(&by_park), Some(&named)), "the turn its project's stop ended");
@@ -6037,7 +6037,7 @@ fn a_reconcile_runs_again_only_an_unhandled_file_decode_end_of_the_running_turn(
     assert_eq!(unhandled_transient_end(&view, Some(&turn), None), None, "never a passing fault of every harness's");
     assert_eq!(unhandled_crash_end(&view, Some(&turn), None), None);
     assert_eq!(unhandled_file_decode_end(&view, Some(&other), None), None, "another turn runs now");
-    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(refused.into()), at: 2 };
+    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(refused.into()), at: 2, tried: Vec::new() };
     assert_eq!(unhandled_file_decode_end(&view, Some(&turn), Some(&told)), None, "told already");
     let resumed = ThreadView { resumed: Some(KeptResume { count: 1, seq: 5, ..Default::default() }), ..view.clone() };
     assert_eq!(unhandled_file_decode_end(&resumed, Some(&turn), None), None, "run again from this end already");
@@ -6149,7 +6149,7 @@ fn a_reconcile_runs_again_only_an_unhandled_blocked_reply() {
     assert_eq!(unhandled_transient_end(&view, Some(&turn), None), None);
     assert_eq!(unhandled_file_decode_end(&view, Some(&turn), None), None);
     assert_eq!(unhandled_crash_end(&view, Some(&turn), None), None);
-    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(blocked.into()), at: 2 };
+    let told = pill_proto::TurnOver { turn: turn.clone(), how: HowEnded::Failed, reason: Some(blocked.into()), at: 2, tried: Vec::new() };
     assert_eq!(unhandled_content_blocked_end(&view, Some(&turn), Some(&told)), None, "told already");
     let resumed = ThreadView { resumed: Some(KeptResume { count: 1, seq: 5, ..Default::default() }), ..view.clone() };
     assert_eq!(unhandled_content_blocked_end(&resumed, Some(&turn), None), None, "run again from this end already");

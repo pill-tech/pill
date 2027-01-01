@@ -7302,7 +7302,7 @@ mod interrupted_claim_tests {
     }
 
     fn over(how: HowEnded, at: Millis) -> Option<TurnOver> {
-        Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how, reason: Some(WHY.into()), at })
+        Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how, reason: Some(WHY.into()), at, tried: Vec::new() })
     }
 
     /// Named before claims idle far longer, with how many messages wait and
@@ -8005,7 +8005,7 @@ mod ready_order_tests {
     fn settled(ctx: &mut crate::ctx::Ctx, thread: &ThreadId, workhorse: &RoleId) -> crate::ctx::R<Thread> {
         let mut thread: Thread = ctx.need(thread.as_str())?;
         (thread.role, thread.state, thread.last_member_at) = (Some(workhorse.clone()), ThreadState::Warm, Some(2_400));
-        thread.last_turn = Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how: HowEnded::Completed, reason: None, at: 2_500 });
+        thread.last_turn = Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how: HowEnded::Completed, reason: None, at: 2_500, tried: Vec::new() });
         ctx.put(&mut thread)?;
         Ok(thread)
     }

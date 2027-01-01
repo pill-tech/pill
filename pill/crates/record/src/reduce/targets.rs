@@ -64,14 +64,15 @@ const REVOKED: &str = "the machine set there is revoked";
 /// What `work` is told in place of the machine `target` names, where it may
 /// not be told of it: neither its name nor its id. None: it may be told (its
 /// machine, or that machine's Isolated VM, reaches it), or no machine is
-/// named, or none has that id. A provider's sandbox is no machine a target
-/// names, so no work is told of one, as `remote::told_of` has it. For what is
-/// said on the hub's behalf, which may itself be told of any
-/// (`remote::told_of`): a start it refuses is told to the project's Hive and
-/// kept on the task; one a routine's run refuses, on the run.
+/// named. One that is not there is told to no work: nothing says whom it was
+/// kept for. A provider's sandbox is no machine a target names, so no work is
+/// told of one, as `remote::told_of` has it. For what is said on the hub's
+/// behalf, which may itself be told of any (`remote::told_of`): a start it
+/// refuses is told to the project's Hive and kept on the task; one a
+/// routine's run refuses, on the run.
 fn untold(ctx: &Ctx, target: &ExecTarget, work: &Reaching) -> R<Option<&'static str>> {
     let Some(node) = target.node() else { return Ok(None) };
-    let Some(row) = ctx.get::<Node>(node.as_str())? else { return Ok(None) };
+    let Some(row) = ctx.get::<Node>(node.as_str())? else { return Ok(Some(NONE_REACHED)) };
     if row.revoked {
         return Ok(Some(REVOKED));
     }
@@ -188,16 +189,53 @@ pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>>
     Ok(None)
 }
 
-/// Where a thread's turns run, as who is told why one ended is weighed by:
-/// where it is set to run, whoever set it (itself, its role, its project, the
-/// workspace; a contact's pin); the machine it lives on, a provider's sandbox
-/// by its provider, which is all of it that is not its own to be told of; and
+/// Where a thread's turns run, as who is told why its last one ended is
+/// weighed by: where they run now ([`current_runs_at`]), and where that one
+/// ran, or may have been tried, as it ended (`TurnOver::tried`). Its words
+/// stay those of where it was then, though the thread, its role, its project
+/// or the workspace is set to run elsewhere since; and a provider removed
+/// since is one nobody is told of. Each once.
+pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
+    let mut at = current_runs_at(ctx, thread)?;
+    also(&mut at, thread.last_turn.iter().flat_map(|last| last.tried.iter().cloned()));
+    Ok(at)
+}
+
+/// Where the turn a thread runs is tried, for what is kept of it as it ends
+/// (`TurnOver::tried`): where it may have been as it started
+/// (`Thread::turn_tried`), and where the thread runs now
+/// ([`current_runs_at`]). The sandbox a turn waits for is started where it was
+/// set to run then: moved, or its provider removed, before the hub says where
+/// it is, its row says nothing else of that one, though its words are of it.
+/// Read before the row is written with no turn running, which takes the first
+/// and the provider the turn was in off it. Each once.
+pub(super) fn turn_tried_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
+    let mut at = thread.turn_tried.clone();
+    also(&mut at, current_runs_at(ctx, thread)?);
+    Ok(at)
+}
+
+/// Adds each of `more` that `at` does not hold yet.
+pub(super) fn also(at: &mut Vec<ExecTarget>, more: impl IntoIterator<Item = ExecTarget>) {
+    for target in more {
+        if !at.contains(&target) {
+            at.push(target);
+        }
+    }
+}
+
+/// Where a thread's turns run now, which is what a turn keeps as it starts
+/// (`Thread::turn_tried`) and as it ends ([`turn_tried_at`]), never with what
+/// an earlier one kept ([`runs_at`]), nor with what the one running now did,
+/// which says nothing of why the last one ended: where it is set to run,
+/// whoever set it (itself, its role, its project, the workspace; a contact's
+/// pin); the machine it lives on, a provider's sandbox by its provider, which is all of it that is not its own to be told of; and
 /// the provider it runs in a cloud sandbox of, or lives in one of, which a
 /// list of them does not say. Set to run in any sandbox (`sandbox:auto`), by
 /// every one its work may use now ([`any_sandbox`]) beside that provider,
 /// which is kept as a turn ends: a later turn that never started may have
 /// been tried at another. Each once.
-pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
+pub(crate) fn current_runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
     let mut at = match placed_target(ctx, thread)? {
         Some(target) => any_sandbox(ctx, target, || reach::reaching(ctx, thread))?,
         None => Vec::new(),
@@ -209,11 +247,7 @@ pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
         }),
         None => None,
     };
-    for target in lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })) {
-        if !at.contains(&target) {
-            at.push(target);
-        }
-    }
+    also(&mut at, lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })));
     Ok(at)
 }
 

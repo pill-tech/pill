@@ -5749,13 +5749,13 @@ fn a_dispatched_workers_first_turn_is_looked_up_for_its_items_words() {
     assert!(!dispatched_first_turn(&row, None, false, &none), "a harness holding its opening");
     let told = ProjectPulseSent { digest: 0, at: w.now, rev: pill_proto::Revision(0), project: Some(project.clone()), pulsed: false, relevance: Default::default(), assistant: None };
     assert!(!dispatched_first_turn(&row, Some(&told), true, &none), "told before");
-    let ended = |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Completed, reason: None, at: 1 });
+    let ended = |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Completed, reason: None, at: 1, tried: Vec::new() });
     assert!(!dispatched_first_turn(&row, None, true, &ended), "a carry-on or wake after its first turn");
     // HM-12 Step 4: a first turn that failed before a node took it (a
     // refusal, a limit, a sign-in) leaves its hand-off run again as its
     // real first turn: still looked up for its item. One that completed
     // or was interrupted never.
-    let ended_as = |how: pill_proto::HowEnded| move |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how, reason: None, at: 1 });
+    let ended_as = |how: pill_proto::HowEnded| move |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how, reason: None, at: 1, tried: Vec::new() });
     assert!(dispatched_first_turn(&row, None, true, &ended_as(pill_proto::HowEnded::Failed)), "its hand-off run again after a failed first try");
     assert!(!dispatched_first_turn(&row, None, false, &ended_as(pill_proto::HowEnded::Failed)), "never where its harness holds the opening");
     assert!(!dispatched_first_turn(&row, Some(&told), true, &ended_as(pill_proto::HowEnded::Failed)), "never once told");
@@ -5766,13 +5766,13 @@ fn a_dispatched_workers_first_turn_is_looked_up_for_its_items_words() {
     let interrupted_begun = |seen: &mut Thread| {
         seen.last_seq = 4;
         seen.last_at = Some(1);
-        seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Interrupted, reason: None, at: 1 });
+        seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Interrupted, reason: None, at: 1, tried: Vec::new() });
     };
     assert!(!dispatched_first_turn(&row, None, true, &interrupted_begun), "a turn interrupted once begun");
     let interrupted_unbegun = |seen: &mut Thread| {
         seen.last_seq = 0;
         seen.last_at = None;
-        seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Interrupted, reason: Some("the sandbox said no hello in time".into()), at: 1 });
+        seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Interrupted, reason: Some("the sandbox said no hello in time".into()), at: 1, tried: Vec::new() });
     };
     assert!(dispatched_first_turn(&row, None, true, &interrupted_unbegun), "its hand-off run again after a try cut before it began");
     assert!(!dispatched_first_turn(&row, Some(&told), true, &interrupted_unbegun), "never once told");
@@ -5808,7 +5808,7 @@ fn a_dispatched_workers_first_turn_is_told_what_its_item_finds() {
     assert!(opening_of(&w.store, &row, None, w.now).unwrap().rules.iter().all(|rule| !rule.contains(crate::recall::RELEVANCE_HEAD)), "never in the opening");
     // After its first turn ended: a fresh turn with no words is told
     // nothing new.
-    let ended = |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Completed, reason: None, at: 1 });
+    let ended = |seen: &mut Thread| seen.last_turn = Some(pill_proto::TurnOver { turn: pill_proto::IdGen::new().id(3), how: pill_proto::HowEnded::Completed, reason: None, at: 1, tried: Vec::new() });
     let later = project_turn_context(&w.store, &row, false, None, true, w.now, &ended, None, None);
     assert!(later.and_then(|turn| turn.text).is_none_or(|text| !text.contains(crate::recall::RELEVANCE_HEAD)), "never past its first turn");
     // A thread a member or another thread started is never looked up

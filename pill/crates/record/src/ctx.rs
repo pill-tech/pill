@@ -346,6 +346,7 @@ stored!(
         }
         if row.state != ThreadState::Running {
             row.running_since = None;
+            row.turn_tried.clear();
             row.turn_message = None;
             row.turn_unsaid = false;
             row.sandbox_status = None;

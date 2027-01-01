@@ -8065,6 +8065,7 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                     row.state = ThreadState::Running;
                     runs.write(&mut row, ctx.now);
                     take_place(ctx, &mut row, place);
+                    row.turn_tried = crate::reduce::targets::current_runs_at(ctx, &row)?;
                     ctx.put(&mut row)?;
                     ctx.remove(RowKind::QueueEntry, &key)?;
                     ctx.emit(
@@ -11487,6 +11488,7 @@ fn open_hub_thread(
         turn_vm_host: None,
         turn_vm_marked: false,
         turn_node: None,
+        turn_tried: Vec::new(),
         turn_routine: None,
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -19740,7 +19742,7 @@ mod claim_waits_tests {
     const WORK: (bool, bool) = (false, true);
 
     fn ended(how: HowEnded) -> Option<TurnOver> {
-        Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how, reason: None, at: NOW })
+        Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how, reason: None, at: NOW, tried: Vec::new() })
     }
 
     #[test]
@@ -25244,7 +25246,7 @@ mod unblock_flush_tests {
                         let mut done: Thread = ctx.need(opened.as_str())?;
                         done.queued.clear();
                         done.state = ThreadState::Asleep;
-                        done.last_turn = Some(TurnOver { turn: "trn_01JD00000000000000000000ZZ".parse().unwrap(), how: HowEnded::Completed, reason: None, at: ctx.now - HOUR / 2 });
+                        done.last_turn = Some(TurnOver { turn: "trn_01JD00000000000000000000ZZ".parse().unwrap(), how: HowEnded::Completed, reason: None, at: ctx.now - HOUR / 2, tried: Vec::new() });
                         done.last_at = Some(ctx.now - HOUR / 2);
                         done.running_since = None;
                         ctx.put(&mut done)?;

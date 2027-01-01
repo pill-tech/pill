@@ -197,7 +197,7 @@ fn a_drain_reads_only_the_scopes_of_the_check_ins_it_wakes() {
     let woken = [&older, &worker, &lone, &second_of_item, &first_of_item, &of_other].map(|id| {
         let mut row = w.row(id);
         let turn = pill_proto::TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
-        row.last_turn = Some(pill_proto::TurnOver { turn, how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at: id.made_at() });
+        row.last_turn = Some(pill_proto::TurnOver { turn, how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at: id.made_at(), tried: Vec::new() });
         row
     });
     let mut read: Vec<(WorkerScope, ThreadId)> = Vec::new();

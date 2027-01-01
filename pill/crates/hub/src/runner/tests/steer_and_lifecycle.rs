@@ -1773,7 +1773,7 @@ fn a_stop_takes_out_only_the_message_of_the_turn_it_stops() {
 
     // With nothing noted of the stop (a hub restarted since), a turn begun
     // as the last was cut may be its run again: its queue is left alone.
-    let over = |at: Millis, how: HowEnded| Some(pill_proto::TurnOver { turn: earlier.clone(), how, reason: Some("cut".into()), at });
+    let over = |at: Millis, how: HowEnded| Some(pill_proto::TurnOver { turn: earlier.clone(), how, reason: Some("cut".into()), at, tried: Vec::new() });
     let begun = |last: Option<pill_proto::TurnOver>, told: Option<&str>| Thread { running_since: Some(50), last_turn: last, ..row(running, &["q2"], told, told.is_none()) };
     assert!(head_may_be_anothers(&begun(over(50, HowEnded::Interrupted), None)));
     assert!(!head_may_be_anothers(&begun(over(50, HowEnded::Interrupted), Some("q2"))), "the record was told its message");
@@ -2736,7 +2736,7 @@ fn a_discussion_taken_after_its_first_turn_is_told_the_whole_pulse_next() {
 /// `row`, its last turn stopped at a limit at `at`.
 fn stopped_at(mut row: Thread, at: Millis) -> Thread {
     let turn = pill_proto::TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
-    row.last_turn = Some(pill_proto::TurnOver { turn, how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at });
+    row.last_turn = Some(pill_proto::TurnOver { turn, how: HowEnded::Failed, reason: Some("429 Too Many Requests".into()), at, tried: Vec::new() });
     row
 }
 

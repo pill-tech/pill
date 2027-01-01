@@ -465,6 +465,7 @@ mod tests {
         turn_vm_host: None,
         turn_vm_marked: false,
         turn_node: None,
+        turn_tried: Vec::new(),
         turn_routine: None,
         turn_routine_run: None,
         routine_runs: Default::default(),

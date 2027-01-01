@@ -1473,7 +1473,7 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
         let row = row_of(&answer, runner.as_str());
         (row["state"] == "running").then(|| row["turn"].as_str().and_then(|turn| TurnId::parse(turn).ok())).flatten()
     });
-    let placed = TurnStart { thread: runner.clone(), turn, node: Some(NodeId::parse(&node).unwrap()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false };
+    let placed = TurnStart { thread: runner.clone(), turn: turn.clone(), node: Some(NodeId::parse(&node).unwrap()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false };
     let started = apply(&hub, "runner-placed", Actor::Hub, Command::HubTurnStarted(placed)).await;
     assert!(matches!(started.output, Output::Done), "the hub's word of where it placed the turn is kept: {started:?}");
 
@@ -1481,7 +1481,7 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
     let member_fields = ["notification_prefs", "ui_prefs", "whats_new_seen"];
     // What a thread's own reads hold of it, and every field a View's never does.
     let thread_fields = ["node", "node_paths", "target", "turn_node"];
-    let thread_unsaid = ["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"];
+    let thread_unsaid = ["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node", "turn_tried"];
     let holds = |row: &Value, fields: &[&str]| fields.iter().all(|field| row.get(*field).is_some_and(|value| !value.is_null()));
     let holds_none = |row: &Value, fields: &[&str]| fields.iter().all(|field| row.get(*field).is_none());
 
@@ -1506,6 +1506,9 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
         assert!(row["node_paths"].to_string().contains("/srv/notes-f0b2"), "{who}: {row}");
         assert_eq!(row["target"], json!(format!("node:{node}")), "{who}: {row}");
         assert_eq!(row["turn_node"], json!(node), "{who}: {row}");
+        // Where its turn may be tried is the member's alone to read.
+        let tried = (who == "the member").then(|| json!([format!("node:{node}")]));
+        assert_eq!(row.get("turn_tried"), tried.as_ref(), "{who}: {row}");
     }
     // A thread's call through a View is its own read: as a thread's.
     let (mut home_client, errands) = home_view(&hub, &me, t0).await;
@@ -1552,9 +1555,9 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
     for args in [
         json!({ "collection": "threads" }),
         json!({ "collection": "threads", "view": "full" }),
-        json!({ "collection": "threads", "fields": ["id", "title", "place", "node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"] }),
+        json!({ "collection": "threads", "fields": ["id", "title", "place", "node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node", "turn_tried"] }),
         json!({ "id": runner, "view": "full" }),
-        json!({ "collection": "threads", "id": runner, "fields": ["id", "place", "node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"] }),
+        json!({ "collection": "threads", "id": runner, "fields": ["id", "place", "node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node", "turn_tried"] }),
     ] {
         let viewed = read(&mut member, "sidebar_page.call", call("record.rows", args.clone()));
         let row = row_of(&viewed["answer"], runner.as_str());
@@ -1567,6 +1570,24 @@ async fn a_views_places_and_members_rows_keep_no_indirect_fields_f0b2() {
     assert!(full.to_string().contains(worker.as_str()), "the View's other threads read as before: {full}");
     let row = row_of(&full["answer"], runner.as_str());
     assert_eq!((&row["place"], &row["title"]), (&json!(place), &json!("Runs on the studio")), "the rest of a thread is read: {row}");
+
+    // Its turn failed: how it ended is read through the View, and never the
+    // machine it was tried at, which the member's own read names.
+    let over = TurnEnd { thread: runner.clone(), turn: Some(turn), how: HowEnded::Failed, reason: Some("its disk is full".into()) };
+    apply(&hub, "runner-failed", Actor::Hub, Command::HubTurnEnd(over)).await;
+    let own = read(&mut member, "record.rows", json!({ "id": runner, "view": "full" }));
+    let tried = &row_of(&own, runner.as_str())["last_turn"]["tried"];
+    assert_eq!(tried, &json!([format!("node:{node}")]), "the member reads where it was tried: {own}");
+    for args in [
+        json!({ "collection": "threads", "view": "full" }),
+        json!({ "id": runner, "view": "full" }),
+        json!({ "collection": "threads", "id": runner, "fields": ["id", "last_turn"] }),
+    ] {
+        let viewed = read(&mut member, "sidebar_page.call", call("record.rows", args.clone()));
+        assert!(!viewed.to_string().contains(node.as_str()), "{args}: {viewed}");
+        let row = row_of(&viewed["answer"], runner.as_str());
+        assert!(row["last_turn"]["how"].is_string() && row["last_turn"].get("tried").is_none(), "{args}: {row}");
+    }
 }
 
 /// Every row of a `record.rows` read, its pages read on to the last

@@ -541,11 +541,12 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 /// harnesses it runs (its paired node, its MCP servers and skills), a
 /// member's own preferences (notifications, UI, What's New) and In-app read mark, and of a
 /// thread the machine it runs on, the one the hub placed its turn on
-/// (`turn_node`) or whose VM that turn is in (`turn_vm_host`), the folders
-/// it was let read there, and where it is pinned to run (`target`, and a
-/// contact's `runs_at`: written `node:<nod_…>` or `vm:<nod_…>` for a
-/// machine); and where an item's, a role's and a project's threads (and a
-/// project's new discussions) are pinned to run. Beside a `place`, any of
+/// (`turn_node`), those it may be tried at (`turn_tried`) or whose VM that
+/// turn is in (`turn_vm_host`), the folders it was let read there, and where
+/// it is pinned to run (`target`, and a contact's `runs_at`: written
+/// `node:<nod_…>` or `vm:<nod_…>` for a machine); and where an item's, a
+/// role's and a project's threads (and a project's new discussions) are
+/// pinned to run. Beside a `place`, any of
 /// these would give back each place's node. What a row holds deeper down is
 /// [`VIEW_UNSAID_NESTED_FIELDS`]'s, and what stays with its machine taken
 /// out [`VIEW_MACHINELESS_FIELDS`]'s.
@@ -571,7 +572,7 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Places, &["node", "mcp_servers", "skills"]),
     (RowCollection::Members, &["notification_prefs", "ui_prefs", "whats_new_seen", "in_app_read_at"]),
-    (RowCollection::Threads, &["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"]),
+    (RowCollection::Threads, &["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node", "turn_tried"]),
     (RowCollection::Items, &["target"]),
     (RowCollection::Roles, &["target"]),
     (RowCollection::Projects, &["target", "discussion_target"]),
@@ -590,7 +591,8 @@ pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
 ///   kept from before the hub left them out (which event, how many and what
 ///   set it off stay);
 /// - where a file sent with a thread's queued message is kept (`runs_at`,
-///   written as a thread's own is; the file's name, kind and size stay);
+///   written as a thread's own is; the file's name, kind and size stay),
+///   and where its last turn was tried (how it ended, why and when stay);
 /// - in an ask's parts, the machine computer use is asked for on, and the
 ///   command a setting's yes sends (any command, so any machine in it).
 ///
@@ -601,7 +603,7 @@ pub const VIEW_UNSAID_NESTED_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Projects, &["settings.folder_access_machines", "settings.sent.folders[].node"]),
     (RowCollection::Asks, &["parts[].spec.node", "parts[].spec.of.command"]),
     (RowCollection::Routines, &["settings.target", "watch.status.node", "pending.payloads"]),
-    (RowCollection::Threads, &["queued[].attachments[].runs_at"]),
+    (RowCollection::Threads, &["queued[].attachments[].runs_at", "last_turn.tried"]),
 ];
 
 /// The fields a View's `record.rows` does carry, with any machine they name
@@ -1339,9 +1341,13 @@ fn scrub_routine_row(row: &mut Map<String, Value>) {
     }
 }
 
-/// A thread's row without the machine a file of a queued message is on
-/// ([`VIEW_UNSAID_NESTED_FIELDS`]). A brief row holds no `queued`.
+/// A thread's row without the machine a file of a queued message is on, nor
+/// those its last turn was tried at ([`VIEW_UNSAID_NESTED_FIELDS`]). A brief
+/// row holds no `queued`.
 fn scrub_thread_row(row: &mut Map<String, Value>) {
+    if let Some(last) = object_in(row, "last_turn") {
+        last.remove("tried");
+    }
     for message in row.get_mut("queued").and_then(Value::as_array_mut).into_iter().flatten() {
         for file in message.get_mut("attachments").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
             file.remove("runs_at");
@@ -1888,7 +1894,7 @@ mod tests {
         // A thread's machine, the one its turn was placed on and the
         // folders it may read there go, with what a brief row says of one
         // cut short; its place, title and anything else of it stay.
-        let threads = json!({ "collection": "threads", "rows": [{ "id": "thr_1", "title": "Ships", "place": "plc_1", "node": "nod_1", "node_paths": [{ "node": "nod_1", "path": "/srv/notes" }], "granted_paths": ["/srv/notes"], "granted_paths_truncated": true, "target": "node:nod_1", "runs_at": "vm:nod_1", "turn_vm_host": { "on": "nod_1" }, "turn_node": "nod_1", "turn_node_truncated": true, "skills": ["x"] }] });
+        let threads = json!({ "collection": "threads", "rows": [{ "id": "thr_1", "title": "Ships", "place": "plc_1", "node": "nod_1", "node_paths": [{ "node": "nod_1", "path": "/srv/notes" }], "granted_paths": ["/srv/notes"], "granted_paths_truncated": true, "target": "node:nod_1", "runs_at": "vm:nod_1", "turn_vm_host": { "on": "nod_1" }, "turn_node": "nod_1", "turn_node_truncated": true, "turn_tried": ["node:nod_1"], "skills": ["x"] }] });
         assert_eq!(
             without_unsaid_fields(RowCollection::Threads, threads.clone()),
             json!({ "collection": "threads", "rows": [{ "id": "thr_1", "title": "Ships", "place": "plc_1", "skills": ["x"] }] })
@@ -2060,12 +2066,16 @@ mod tests {
         };
         let message = |id: &str, files: Vec<Value>| json!({ "id": id, "text": "Here", "by": { "kind": "hub" }, "at": 1, "via": "Line", "attachments": files });
         let bare = json!({ "id": "q3", "text": "No file", "by": { "kind": "hub" }, "at": 2 });
-        let thread = json!({ "id": "thr_1", "title": "Proofs", "queued": [message("q1", vec![file("a.png", json!(pinned)), file("b.png", json!("plc_1"))]), message("q2", vec![told("c.png")]), bare] });
+        // And where its last turn was tried, beside how it ended.
+        let over = json!({ "turn": "trn_1", "how": "failed", "reason": "its disk is full", "at": 3 });
+        let mut tried = over.clone();
+        tried["tried"] = json!([pinned, format!("vm:{NODE}"), "sandbox:auto"]);
+        let thread = json!({ "id": "thr_1", "title": "Proofs", "last_turn": tried, "queued": [message("q1", vec![file("a.png", json!(pinned)), file("b.png", json!("plc_1"))]), message("q2", vec![told("c.png")]), bare] });
         assert_eq!(
             one(RowCollection::Threads, &thread),
-            json!({ "id": "thr_1", "title": "Proofs", "queued": [message("q1", vec![told("a.png"), told("b.png")]), message("q2", vec![told("c.png")]), bare] })
+            json!({ "id": "thr_1", "title": "Proofs", "last_turn": over, "queued": [message("q1", vec![told("a.png"), told("b.png")]), message("q2", vec![told("c.png")]), bare] })
         );
-        for kept in [json!({ "id": "thr_2", "queued": [] }), json!({ "id": "thr_2", "title": "Brief" }), json!({ "id": "thr_2", "queued": 2 })] {
+        for kept in [json!({ "id": "thr_2", "last_turn": null }), json!({ "id": "thr_2", "last_turn": over }), json!({ "id": "thr_2", "queued": [] }), json!({ "id": "thr_2", "title": "Brief" }), json!({ "id": "thr_2", "queued": 2 })] {
             assert_eq!(one(RowCollection::Threads, &kept), kept);
         }
 
@@ -2554,7 +2564,7 @@ pub struct NeverClosed {
                 &[
                     "id", "project", "handle", "hue", "title", "named_by", "title_by_hub", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "sent_with", "context", "peer_turn",
                     "pinned", "no_auto_settle", "prompt_cache_ttl", "rank", "bumped_rev", "snoozed_until", "last_seq", "last_line", "last_at", "holds_work", "holds_work_drains", "session_started_at", "rotation_nudged_at", "rotation_pending", "session_generation", "started_by", "settle_after_at", "pinned_place",
-                    "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
+                    "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",
                     "wrote_to", "integration_choices", "vm_network", "assistant", "handoff", "versions", "forked_from_seq", "folder", "sandbox_status", "lease_wait", "sandbox_provider", "sandbox_image", "turn_in_sandbox", "turn_sandbox_provider", "turn_sandbox_workspace", "turn_in_vm", "turn_off_machines", "turn_placed_in_vm", "turn_vm_marked", "turn_routine", "turn_routine_run", "routine_runs",
                     "from_routine_turn", "routine_hold", "directed_by", "let_go_turn", "local_key", "granted_threads", "rev", "created_rev",
@@ -2574,7 +2584,7 @@ pub struct NeverClosed {
             (RowCollection::Routines, &["settings", "does", "when", "gate", "watch", "pending"]),
             (RowCollection::Asks, &["gate", "gates", "parts"]),
             (RowCollection::Rules, &["kind"]),
-            (RowCollection::Threads, &["queued"]),
+            (RowCollection::Threads, &["queued", "last_turn"]),
         ];
         let named = |list: &[(RowCollection, &[&str])]| -> BTreeSet<String> { list.iter().map(|(c, _)| collection_name(*c)).collect() };
         // Every collection a View reads is classified here, and only those.
