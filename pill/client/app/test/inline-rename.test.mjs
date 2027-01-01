@@ -255,7 +255,7 @@ test("the click after a rename's second press: swallowed once, never the next pr
 const live = !!process.env.CHROME;
 const { openApp } = live ? await import("./browser.mjs") : {};
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
-const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub]).toString());
+const cmd = (hub, name, args, by) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), ...(by ? ["--as-thread-id", by] : []), "--data", hub]).toString());
 const titleOf = (hub, id) => rows(hub, "thread").find((t) => t.id === id)?.title;
 async function eventually(f, what, ms = 10_000) {
   const end = Date.now() + ms;
@@ -1185,22 +1185,25 @@ const SIDES = `(() => { const r2 = (n) => Math.round(n * 10) / 10, rtl = getComp
 test("a finger's title field stands as clear of one side of the pane as of the other, or of the buttons beside it, a short name's where its words were: two phones and an iPad, left to right and right to left", { skip: !live && "CHROME is not set" }, async (t) => {
   const FULL = "Compare the autumn pricing pages with last quarter's, agree the tiers for every region and write the announcement before the rollout starts";
   const SHORT = "Venue deposit";
-  // On an iPad a project's discussion has its trail on the buttons' row and its title on one of its own, as a phone's has; a
-  // thread of Home's has no trail, and its title shares the buttons' row (`beside`).
-  for (const [width, height, phone, inProject] of [[390, 844, true, false], [360, 780, true, false], [834, 1194, false, true], [834, 1194, false, false]]) {
-    const beside = !phone && !inProject;
+  // On an iPad a thread under another has its trail on the buttons' row and its title on one of its own, as a phone's always
+  // has; one the sidebar beside it lists has no trail, and its title shares the buttons' row (`beside`).
+  for (const [width, height, phone, under] of [[390, 844, true, false], [360, 780, true, false], [834, 1194, false, true], [834, 1194, false, false]]) {
+    const beside = !phone && !under;
     const app = await openApp({ width, height, signal: t.signal });
     try {
       if (phone) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
       await touchScreen(app);
-      const project = inProject ? app.world.projects[0] : null;
-      const ids = [FULL, SHORT].map((title) => cmd(app.hub, "thread.create", { title, harness: "claude-code", ...(project ? { project } : {}) }).result.output.row.id);
+      const project = under ? app.world.projects[0] : null;
+      const make = (title, more, by) => (cmd(app.hub, "thread.create", { title, harness: "claude-code", ...more }, by), rows(app.hub, "thread").find((t) => t.title === title).id);
+      const up = under ? make("Autumn pricing", { project }) : null;
+      const ids = [FULL, SHORT].map((title) => (up ? make(title, { project, parent: { thread: up, as: "helper" } }, up) : make(title)));
       for (const rtl of [false, true]) {
         await app.run(`(${rtl ? "document.documentElement.dir = 'rtl'" : "document.documentElement.removeAttribute('dir')"}, true)`);
         for (const [i, title] of [FULL, SHORT].entries()) {
-          const at = `${width}px${inProject ? " in a project" : ""}, ${rtl ? "right to left" : "left to right"}, ${i ? "a short title" : "a title past its line"}`;
+          const at = `${width}px${under ? " under another thread" : ""}, ${rtl ? "right to left" : "left to right"}, ${i ? "a short title" : "a title past its line"}`;
           await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(ids[i])} } })`);
           await app.until(`!!${BTN} && ${TITLE}.textContent === ${J(title)}`, 15_000);
+          await app.until(`(${TITLE}.closest('.thh').dataset.trail ?? null) === ${J(beside ? null : "stacked")}`, 15_000);
           const press = await app.run(settledCentre(BTN));
           const rest = await app.run(SIDES);
           await tap(app, press);
