@@ -2060,6 +2060,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/hub/src/tools.rs", ["pill/crates/node"]],
   ["pill/crates/hub/tests/common/ports.rs", ["pill/crates/node"]],
   ["pill/crates/node/src/cua/discover.rs", ["pill/crates/watchdog"]],
+  ["pill/crates/node/src/vm/exec.rs", ["pill/crates/hub"]],
   ["pill/crates/node/tests/fixtures/usage_frame.json", ["pill/crates/hub"]],
   // What a Stripe Link spend may be, one table for the three that check it.
   ["pill/crates/proto/fixtures/link-spend-amounts.json", ["pill/crates/hub", "pill/crates/record"]],
