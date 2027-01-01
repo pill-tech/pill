@@ -1888,10 +1888,14 @@ mod ceilings {
     // Measured with them over main `00fe6e3b` (`job_01MB6QDHQ8YPHFVE7RP4MPH42A`):
     // Hive 563,753 B, home 556,682 B, owner 631,948 B, so each ceiling is the
     // next 500 B.
+    // `wiki_split`'s `overview_watch_paths` (+188 B, its schema alone over the
+    // owner's 52 B of room; `job_01MB7T78HN12MFXT9B1RZQW7BR`): Hive 563,941 B
+    // and home 556,870 B, within theirs, owner 632,136 B, to the next 500 B:
+    // 632_000 -> 632_500.
     pub const HOME_TOOLS: usize = 541;
     pub const HOME_BYTES: usize = 557_000;
     pub const OWNER_TOOLS: usize = 622;
-    pub const OWNER_BYTES: usize = 632_000;
+    pub const OWNER_BYTES: usize = 632_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

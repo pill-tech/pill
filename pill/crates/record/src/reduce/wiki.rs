@@ -1286,6 +1286,37 @@ pub(crate) fn move_pages(ctx: &mut Ctx, a: &WikiMove) -> R<Output> {
     Ok(Output::WikiMoved { moved, relinked: relinked_slugs })
 }
 
+/// Makes a page a split wrote unread watch `watch` in place of the paths it
+/// took from the split page, and keeps only the review marks those meet, as
+/// a check of them would (`project`: whose repositories they are read by).
+/// It is no check of the page: `verified_at` and a stale flag stay, and one
+/// flagged stale still needs review if it did.
+fn watch_instead(page: &mut WikiPage, watch: Vec<String>, project: Option<&Project>) {
+    page.watch_paths = watch;
+    if !page.needs_review {
+        return;
+    }
+    let known = project.map(known_repos).unwrap_or_default();
+    let only = project.and_then(only_repo);
+    // A full list keeps the newest marks alone: one these paths meet may
+    // have been pushed out, so a page still watching any is looked at all
+    // the same ([`clear_review`]).
+    let was_full = page.review_paths.len() >= WIKI_LIST_MOST;
+    let marks = std::mem::take(&mut page.review_paths);
+    page.review_paths = marks
+        .into_iter()
+        .filter(|mark| TouchedPath::read_among(mark, None, &known).is_some_and(|mark| !page.watches(&[mark.assumed_in(only.as_deref())]).is_empty()))
+        .collect();
+    page.review_paths_cut = (page.review_paths_cut || was_full) && !page.watch_paths.is_empty();
+    page.needs_review = !page.review_paths.is_empty() || page.review_paths_cut || page.stale_at.is_some();
+    if !page.needs_review {
+        // Nobody checked it for the commits behind the marks it dropped: a
+        // later check for one marks it again.
+        let unseen = std::mem::take(&mut page.review_commits);
+        page.source_commits.retain(|seen| !unseen.iter().any(|one| same_commit(seen, one)));
+    }
+}
+
 /// One subpage of a split, checked before anything is written.
 struct SplitPart {
     slug: String,
@@ -1294,7 +1325,8 @@ struct SplitPart {
     title: String,
     summary: String,
     body: String,
-    watch: Vec<String>,
+    /// The paths it was given to watch; None: the page's, its marks with them.
+    watch: Option<Vec<String>>,
     sources: Vec<ThreadId>,
     commits: Vec<String>,
 }
@@ -1638,9 +1670,9 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
             Some(summary) => summary,
             None => Some(wiki_summary_from(&body, &title)).filter(|s| !s.is_empty()).unwrap_or_else(|| title.clone()),
         };
-        // Its own watched paths, or the page's when it names none, so it
-        // is still flagged when what it describes changes.
-        let watch = if part.watch_paths.is_empty() { page.watch_paths.clone() } else { placed(paths(&part.watch_paths), || format!("part `{to}`"))? };
+        // Its own watched paths (`[]`: none), or the page's when left out,
+        // so it is still flagged when what it describes changes.
+        let watch = part.watch_paths.as_deref().map(|given| placed(paths(given), || format!("part `{to}`"))).transpose()?;
         let commits: Vec<String> = part.source_commits.iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
         if part.source_threads.len() > WIKI_LIST_MOST || commits.len() > WIKI_LIST_MOST {
             return invalid(format!("a part names at most {WIKI_LIST_MOST} source threads and commits"));
@@ -1657,6 +1689,7 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
         None => None,
     };
     let overview_summary = split_summary(a.overview_summary.as_deref(), "the overview's summary")?;
+    let overview_watch = a.overview_watch_paths.as_deref().map(|given| placed(paths(given), || "the overview".to_owned())).transpose()?;
     match &overview {
         // In place: the page's own slug, as old as it is.
         Some(to) if *to == slug => wiki_slug_known(to).or_else(|why| invalid(format!("`overview_slug` `{to}`: {why}")))?,
@@ -1669,8 +1702,8 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
                 return invalid(format!("the wiki has a page `{to}` already (archived pages count): pass a free `overview_slug`, or `{slug}` to split it in place"));
             }
         }
-        None if overview_title.is_some() || overview_summary.is_some() || a.overview_body.is_some() => {
-            return invalid("`overview_title`, `overview_summary` and `overview_body` describe the overview: pass `overview_slug` with them");
+        None if overview_title.is_some() || overview_summary.is_some() || a.overview_body.is_some() || overview_watch.is_some() => {
+            return invalid("`overview_title`, `overview_summary`, `overview_body` and `overview_watch_paths` describe the overview: pass `overview_slug` with them");
         }
         // Archived, the page takes out of the wiki whatever its parts leave:
         // only a split that leaves nothing but its title archives it.
@@ -1741,7 +1774,7 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
             body: part.body.clone(),
             version: 1,
             pinned: false,
-            watch_paths: part.watch.clone(),
+            watch_paths: page.watch_paths.clone(),
             source_threads: merged(&page.source_threads, &part.sources),
             source_commits: merged(&page.source_commits, &part.commits),
             created_at: ctx.now,
@@ -1762,6 +1795,9 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         };
+        if let Some(watch) = &part.watch {
+            watch_instead(&mut sub, watch.clone(), wiki.project());
+        }
         ctx.put(&mut sub)?;
         index(ctx, &sub)?;
         revision(ctx, &sub, WikiRevisionKind::Write, &change, None)?;
@@ -1842,6 +1878,10 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
     page.source_threads = merged(&page.source_threads, &own_sources);
     if authored {
         checked(&mut page, ctx.now);
+    }
+    // After the check, which leaves no mark to keep or drop.
+    if let Some(watch) = overview_watch {
+        watch_instead(&mut page, watch, wiki.project());
     }
     page.version += 1;
     page.updated_at = ctx.now;

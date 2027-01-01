@@ -1603,6 +1603,9 @@ pub struct WikiSplit {
     /// Left out: what the parts left, listing them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview_body: Option<String>,
+    /// `[]`: watches none (a pure TOC). Left out: the page's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview_watch_paths: Option<Vec<String>>,
     /// Why, in a line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_summary: Option<String>,
@@ -1628,9 +1631,9 @@ pub struct WikiSplitPart {
     /// Left out: from the section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Left out: the page's.
-    #[serde(default, deserialize_with = "crate::command::null_as_default", skip_serializing_if = "Vec::is_empty")]
-    pub watch_paths: Vec<String>,
+    /// `[]`: watches none (a past ledger). Left out: the page's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_paths: Option<Vec<String>>,
     #[serde(default, deserialize_with = "crate::command::null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub source_threads: Vec<ThreadId>,
     #[serde(default, deserialize_with = "crate::command::null_as_default", skip_serializing_if = "Vec::is_empty")]
@@ -5110,7 +5113,13 @@ After the fence [[old/slug]].";
         .unwrap();
         assert_eq!(split, serde_json::json!({ "slug": "guide", "expected_version": 3, "parts": [{ "section": "Payments", "slug": "guide/payments" }], "overview_slug": "guide/index" }));
         let back: WikiSplit = serde_json::from_value(serde_json::json!({ "slug": "guide", "expected_version": 3, "parts": [{ "section": "Payments", "slug": "guide/payments", "watch_paths": null }] })).unwrap();
-        assert!(back.parts[0].watch_paths.is_empty() && back.overview_slug.is_none());
+        assert!(back.parts[0].watch_paths.is_none() && back.overview_slug.is_none() && back.overview_watch_paths.is_none());
+        // `[]` is none watched, told from left out both ways.
+        let none = serde_json::json!({ "slug": "guide", "expected_version": 3, "parts": [{ "section": "Payments", "slug": "guide/payments", "watch_paths": [] }, { "section": "Shipping", "slug": "guide/shipping", "watch_paths": ["web/shipping"] }], "overview_slug": "guide/index", "overview_watch_paths": [] });
+        let back: WikiSplit = serde_json::from_value(none.clone()).unwrap();
+        assert_eq!((&back.parts[0].watch_paths, &back.parts[1].watch_paths), (&Some(vec![]), &Some(vec!["web/shipping".to_owned()])));
+        assert_eq!(back.overview_watch_paths, Some(vec![]));
+        assert_eq!(serde_json::to_value(&back).unwrap(), none);
         // What the hub stamps is never in a tool's schema.
         assert!(!serde_json::to_string(&schemars::schema_for!(WikiSplit)).unwrap().contains("retention_sources"));
     }
