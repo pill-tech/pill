@@ -2572,7 +2572,7 @@ for (const { v, name, modes, part } of apart(VIEWS, 2))
     }
   });
 
-for (const { v, name, modes } of apart(VIEWS))
+for (const { v, name, modes, part } of apart(VIEWS, 2))
   test(`in the app, ${name}: High Contrast tells the match Find stands on inside a file, a diff and a Word document; without it the mark draws nothing`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFollowup({ width: v.width, height: v.height, hover: !v.finger, signal: t.signal });
     try {
@@ -2581,7 +2581,7 @@ for (const { v, name, modes } of apart(VIEWS))
       for (const mode of modes)
         for (const forced of [false, true]) {
           const tag = `${v.view} ${mode} ${forced ? "forced" : "normal"}`;
-          for (const [which, all, on, attr, least] of [["notes", "dlv-find", "dlv-find-current", "data-dlv-find-current", 6], ["diff", "dlv-find", "dlv-find-current", "data-dlv-find-current", 3], ["office", "dlv-docfind", "dlv-docfind-on", "data-dlv-docfind-current", 4]]) {
+          for (const [which, all, on, attr, least] of dealt([["notes", "dlv-find", "dlv-find-current", "data-dlv-find-current", 6], ["diff", "dlv-find", "dlv-find-current", "data-dlv-find-current", 3], ["office", "dlv-docfind", "dlv-docfind-on", "data-dlv-docfind-current", 4]], part, 2)) {
             await atScene(app, { ...v, mode, forced }, mine.inFile(which));
             const sys = await app.run(HC), [field, count] = FILE_FIND[which === "office" ? "office" : "surface"];
             await app.run(PROBE);
@@ -2657,6 +2657,7 @@ for (const { v, name, modes } of apart(VIEWS))
             await fadesOver(app, 400);
             assert.equal(await app.run(`(() => { const deep = (r) => r.querySelectorAll('[${attr}]').length + [...r.querySelectorAll('*')].filter((e) => e.shadowRoot).reduce((n, e) => n + deep(e.shadowRoot), 0); return deep(document); })()`), 0, `${tag}: ${which}: Find closed, nothing is left marked`);
           }
+          if (part === 0) continue; // what is left is the last part's
           if (v.view !== "phone") {
             // A workbook's Find: the sheets it looks through are a choice, the one made the system's selection, as an option that is on is.
             await atScene(app, { ...v, mode, forced }, mine.inFile("sheet"));
