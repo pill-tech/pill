@@ -503,17 +503,12 @@ function commentsOf(html: string): Map<number, number> {
 /**
  * The comments from `from` to the end of `s`, which is no script's, put in `found`: its strings passed over. A string is
  * taken to end with its line at the latest, so an apostrophe in a Page's words hides no more than the rest of its line; the
- * `//` of an address is none, and any other ends at each of a script's line ends. The hub's `comments_between`.
+ * `//` of an address is none. A string's line and a `//`'s end at each of a script's line ends. The hub's `comments_between`.
  */
 function commentsBetween(found: Map<number, number>, s: string, from: number): void {
-  let eol = -1;
   let closes = true;
   for (let i = from; i < s.length; ) {
-    if (i > eol) {
-      eol = s.indexOf("\n", i);
-      if (eol < 0) eol = s.length;
-    }
-    if (isQuote(s[i])) i = stringEnd(s, i, eol);
+    if (isQuote(s[i])) i = stringOnLine(s, i);
     else if (s[i] === "\\") i += 2;
     else if (s[i] === "/" && s[i + 1] === "/" && s[i - 1] !== ":") {
       const end = lineEnd(s, i, s.length);
@@ -553,29 +548,61 @@ function* words(s: string, word: string, name: (c: string | undefined) => boolea
 /** How long the escape at `i` of a script's string is: its `\` and what that takes, a CRLF whole. The hub's `escape_len`. */
 const escapeLength = (s: string, i: number) => (s[i + 1] === "\r" && s[i + 2] === "\n" ? 3 : 2);
 
-/** Where the string a quote opens at `at` ends: past its closing quote, at the line's end where a `'` or `"` is left open, or at `stop`. */
-function stringEnd(s: string, at: number, stop: number): number {
-  for (let i = at + 1; i < stop; i++) {
-    if (s[i] === "\\") i += escapeLength(s, i) - 1;
-    else if (s[i] === s[at]) return i + 1;
-    else if (s[i] === "\n" && s[at] !== "`") return i;
+/** Before where no `'`, and no `"`, closes what one opened: their line was read to its end once. One pass keeps it, so as to take linear time. */
+type LeftOpen = { "'": number; '"': number };
+const leftOpen = (): LeftOpen => ({ "'": 0, '"': 0 });
+
+/**
+ * Where the string a quote opens at `at` ends, and whether its closing quote is what ends it: past that quote, at the line's
+ * end where a `'` or `"` is left open, or at `stop`. A U+2028 and a U+2029 may stand in a string that is closed, and end the
+ * line of one that is not. The hub's `string_end`.
+ */
+function stringEnd(s: string, at: number, stop: number, open: LeftOpen): { end: number; closed: boolean } {
+  const quote = s[at] as "'" | '"' | "`";
+  /** The first U+2028 or U+2029 in it. */
+  let wide = -1;
+  let i = at + 1;
+  for (; i < stop; i++) {
+    const c = s[i]!;
+    if (c === quote) return { end: i + 1, closed: true };
+    if (c === "\\") i += escapeLength(s, i) - 1;
+    else if (quote === "`" || !isLineEnd(c)) continue;
+    else if (c === "\n" || c === "\r") break;
+    else if (at < open[quote]) return { end: i, closed: false };
+    else if (wide < 0) wide = i;
   }
-  return stop;
+  // Nothing says what is past a `stop` short of the Page's end.
+  if (quote === "`" || (i >= stop && stop < s.length)) return { end: stop, closed: false };
+  const end = Math.min(i, stop);
+  open[quote] = end;
+  return { end: wide < 0 ? end : wide, closed: false };
+}
+
+/** Where the string a quote opens at `at` between a Page's scripts ends: past its closing quote, or with its line, whatever its quote. The hub's `string_on_line`. */
+function stringOnLine(s: string, at: number): number {
+  let i = at + 1;
+  while (i < s.length && !isLineEnd(s[i])) {
+    if (s[i] === s[at]) return i + 1;
+    i += s[i] === "\\" && !isLineEnd(s[i + 1]) ? 2 : 1;
+  }
+  return Math.min(i, s.length);
 }
 
 /**
  * Where the script expression from `from` ends, and whether that is its end: at the bracket that closes what it is in,
- * or a `;`; and, unless it is a call's (`args`), at a `,` or at the end of a line that the next does not go on with.
+ * or a `;`; and, unless it is a call's (`args`), at a `,` or at the end of a line, each of a script's own, that the next
+ * does not go on with.
  */
 function exprEnd(s: string, from: number, args: boolean): { end: number; whole: boolean } {
   const stop = Math.min(s.length, from + SIGN_LOOK_MOST);
   let depth = 0;
   let last = "";
+  const open = leftOpen();
   let i = from;
   while (i < stop) {
     const c = s[i]!;
     if (isQuote(c)) {
-      i = stringEnd(s, i, stop);
+      i = stringEnd(s, i, stop, open).end;
       last = c;
       continue;
     }
@@ -584,13 +611,13 @@ function exprEnd(s: string, from: number, args: boolean): { end: number; whole: 
       if (!depth) return { end: i, whole: true };
       depth--;
     } else if (!depth && (c === ";" || (c === "," && !args))) return { end: i, whole: true };
-    else if (c === "\n" && !depth && !args && last) {
+    else if (isLineEnd(c) && !depth && !args && last) {
       const next = past(s, i);
       if (!"=?:&|+>.!".includes(last) && !(next < s.length && "?:&|+.".includes(s[next]!))) return { end: i, whole: true };
       i = next;
       continue;
     }
-    if (!isSpace(c)) last = c;
+    if (!isJsSpace(c) && !isWide(c)) last = c;
     i++;
   }
   return { end: stop, whole: stop === s.length };
@@ -1156,11 +1183,34 @@ function external(url: string): boolean {
   return /^(?:https?:|wss?:|ftp:|\/\/)/i.test(head);
 }
 
+/** A string literal of a script: where it starts, inside its quotes, and its text. `sure`: whether {@link readJs} reads a string there too, and not what is after a template inside another. */
+type Literal = { text: string; at: number; sure: boolean };
+
 /**
- * The string literals of a script, each with where it starts inside its quotes. `js` has its comments blanked
- * ({@link blankJs}): an apostrophe in one opens no string. The hub's `literals` reads alike.
+ * The string literals of a script, in order: those its quotes make one after the other, its comments and regexes blanked,
+ * and those {@link readJs} tells that these pass over, which a template puts in. The first alone see a tag in a template
+ * inside another. The hub's `literals` reads alike.
  */
-function* literals(js: string): Generator<{ text: string; at: number }> {
+function literals({ text: js, module }: Script): Literal[] {
+  const sure: Literal[] = [];
+  readJs(js, module, (part, from, to) => {
+    // What follows a `${…}` in a template starts past its `}`, and only a template has a `${` right past what is told of it.
+    if (part === "string" && js[from - 1] !== "}") sure.push({ text: js.slice(from, js.startsWith("${", to) ? to + 2 : to), at: from, sure: true });
+  });
+  const out: Literal[] = [];
+  let k = 0;
+  for (const l of quoted(blankParts(js, module, (part) => part !== "string"))) {
+    while (k < sure.length && sure[k]!.at < l.at) out.push(sure[k++]!);
+    const same = sure[k]?.at === l.at;
+    if (same) k++;
+    out.push({ ...l, sure: same });
+  }
+  while (k < sure.length) out.push(sure[k++]!);
+  return out;
+}
+
+/** What is between the quotes of `js`, each taken with the next of its kind wherever they stand, and where it starts. */
+function* quoted(js: string): Generator<{ text: string; at: number }> {
   const n = js.length;
   for (let i = 0; i < n; i++) {
     const q = js[i];
@@ -1175,6 +1225,9 @@ function* literals(js: string): Generator<{ text: string; at: number }> {
     i = end;
   }
 }
+
+/** A string's text as its script reads it, the line ends it is written over (a `\` and the line end after it) left out: they are no part of it. The hub's `joined_lines`. */
+const joinedLines = (text: string) => (text.includes("\\") ? text.replace(/\\(\r\n|[^])/g, (all, c: string) => (isLineEnd(c[0]) ? "" : all)) : text);
 
 /** The words before a URL in a script that load or call it. An `open(` does too, but Pill's own ({@link loads}). */
 const LOADS = /fetch|websocket|eventsource|sendbeacon|xmlhttprequest|import\(|importscripts|src|href|url\(|action|location/i;
@@ -1353,12 +1406,113 @@ function loads({ text: js, module }: Script, code: string, at: number, own: bool
   return end >= 4 && /^open$/i.test(code.slice(end - 4, end)) && opens(js, code, end - 4, own);
 }
 
+/** What a call makes of an address it is given: it `loads` or calls it, it is one of `pill`'s own (`pill.open(`), which loads none, or its name says nothing. */
+type Call = "loads" | "pill" | "";
+
+/** What loads or calls an address of a script from another line than its own. The hub's `Calls`. */
+class Calls {
+  private readonly s: Script;
+  private readonly code: string;
+  private readonly own: boolean;
+  /** The quotes of the addresses, in order. */
+  private readonly ats: readonly number[];
+  /** The script with its comments, strings and regexes blanked, and what is round each of `ats`: worked out once, and only where one is needed. */
+  private nest: { bare: string; round: Map<number, number> } | null = null;
+  /** What each call looked at is, by its `(` or its first object's `{`. */
+  private readonly seen = new Map<number, Call>();
+
+  constructor(s: Script, code: string, own: boolean, ats: readonly number[]) {
+    this.s = s;
+    this.code = code;
+    this.own = own;
+    this.ats = ats;
+  }
+
+  /**
+   * Whether the address whose quote is at `at` is given to a call that loads it, wherever in its `(…)`, or one of
+   * {@link LOADS} stands just before it as if the lines its expression is written over were one.
+   */
+  load(at: number): boolean {
+    if (!this.nest) {
+      const bare = blankParts(this.s.text, this.s.module, () => true);
+      this.nest = { bare, round: nestOf(bare, this.ats).round };
+    }
+    const { bare, round } = this.nest;
+    const open = round.get(at);
+    let call: Call | undefined = "";
+    if (open !== undefined) {
+      call = this.seen.get(open);
+      if (call === undefined) this.seen.set(open, (call = this.round(bare, open)));
+    }
+    return call === "loads" || (!call && LOADS.test(expressionBefore(this.code, at, open !== undefined && bare[open] === "(" ? open : null)));
+  }
+
+  /** What the bracket at `open` makes of an address right in it. */
+  private round(bare: string, open: number): Call {
+    if (bare[open] === "(") return callOf(this.s.text, this.code, bare, open, this.own);
+    // An object a call is given first is the call's own (`pill.open({ … })`).
+    const before = backJs(bare, open) - 1;
+    return bare[open] === "{" && bare[before] === "(" && callOf(this.s.text, this.code, bare, before, this.own) === "pill" ? "pill" : "";
+  }
+}
+
+/** What the call whose `(` is at `paren` is, by the name before it: `a.b` of `a . b ?.(`. `bare`: the script with its comments, strings and regexes blanked. The hub's `call_of`. */
+function callOf(js: string, code: string, bare: string, paren: number, own: boolean): Call {
+  let end = backJs(bare, paren);
+  if (bare.slice(Math.max(0, end - 2), end) === "?.") end = backJs(bare, end - 2);
+  /** Its name, and what each is reached through. */
+  const names: string[] = [];
+  for (let to = end; ; ) {
+    let from = to;
+    while (from > 0 && inName(bare[from - 1])) from--;
+    names.push(bare.slice(from, to));
+    const dot = backJs(bare, from);
+    if (bare[dot - 1] !== ".") break;
+    to = backJs(bare, bare[dot - 2] === "?" ? dot - 2 : dot - 1);
+  }
+  const open = /^open$/i.test(names[0]!) && opens(js, code, end - 4, own);
+  names.reverse();
+  if (open || LOADS.test(`${names.join(".")}(`)) return "loads";
+  const ofPage = /^(?:window|globalThis|self)$/.test(names[0]!) ? 1 : 0;
+  return !own && names.length > ofPage + 1 && names[ofPage] === "pill" ? "pill" : "";
+}
+
+/**
+ * The code just before `at`, at most 80 bytes back, as the hub counts: back over a line's end too where what is before it
+ * goes on past it, every run of spaces as one. `paren`: the `(` `at` is right in, if it is in one. The hub's
+ * `expression_before`.
+ */
+function expressionBefore(code: string, at: number, paren: number | null): string {
+  let said = "";
+  let i = at;
+  for (let left = 80; left > 0 && i > 0; ) {
+    const from = backJs(code, i);
+    if (from < i) {
+      const last = from > 0 ? code[from - 1]! : " ";
+      const goesOn = "(=?:&|+>.!".includes(last) || "(=?:&|+.".includes(code[i]!) || (last === "," && paren !== null && paren < from) || (last === "{" && code[from - 2] === "$");
+      if (!goesOn && LINE_END.test(code.slice(from, i))) break;
+      said = ` ${said}`;
+      left--;
+      i = from;
+      continue;
+    }
+    const c = code.charCodeAt(i - 1);
+    const pair = c >= 0xdc00 && c <= 0xdfff && i > 1;
+    left -= c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+    if (left < 0) break;
+    const start = i - (pair ? 2 : 1);
+    said = code.slice(start, i) + said;
+    i = start;
+  }
+  return said;
+}
+
 /**
  * Whether a literal is a scheme and nothing after it, and nothing is joined to it (`url.protocol === "https:"`): it names no
  * address. One whose spaces and comments go on past {@link JOIN_MOST} is taken for joined. The hub's `bare_scheme`.
  */
-function bareScheme({ text: js, module }: Script, l: { text: string; at: number }): boolean {
-  if (!/^\p{White_Space}*https?:\p{White_Space}*$/iu.test(l.text)) return false;
+function bareScheme({ text: js, module }: Script, l: Literal): boolean {
+  if (!/^\p{White_Space}*https?:\p{White_Space}*$/iu.test(joinedLines(l.text))) return false;
   const from = l.at + l.text.length + 1;
   if (from > js.length) return true;
   // As many characters as bytes, unless one is past ASCII.
@@ -1554,9 +1708,11 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (ownLocation(s.text, m.index!)) add("external-url", s.at + m.index!, m[0]);
     }
     // An address the script loads or calls. One it shows, copies or hands to `pill.open` is words, as is a scheme alone.
-    for (const l of literals(code)) {
+    const urls = literals(s).filter((l) => external(joinedLines(l.text)));
+    const calls = new Calls(s, code, own, urls.filter((l) => l.sure).map((l) => l.at - 1));
+    for (const l of urls) {
       if (full("external-url")) break;
-      if (external(l.text) && !bareScheme(s, l) && loads(s, code, l.at, own)) add("external-url", s.at + l.at, l.text);
+      if (!bareScheme(s, l) && (loads(s, code, l.at, own) || (l.sure && calls.load(l.at - 1)))) add("external-url", s.at + l.at, joinedLines(l.text));
     }
   }
 
@@ -1606,6 +1762,7 @@ const BEFORE_REGEX = new Set(["await", "case", "const", "default", "delete", "do
 type Said = "" | "head" | "for" | "ends";
 const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["yield", "ends"]]);
 const LINE_END = /[\n\r\u2028\u2029]/;
+const isLineEnd = (c: string | undefined) => c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029";
 
 /** Where the line `from` is on ends, as a script's `//` reads it: at any of its line ends, or at `most`. */
 function lineEnd(js: string, from: number, most: number): number {
@@ -1633,23 +1790,30 @@ type Brace = "object" | "block" | "put";
  * script. `module`: the script is one. The hub's `blank_js` reads alike.
  */
 function blankJs(js: string, keepStrings: boolean, module: boolean): string {
+  return blankParts(js, module, (part) => part === "comment" || (part === "string" && !keepStrings));
+}
+
+/** The same, with the parts blanked that `blanks` says. */
+function blankParts(js: string, module: boolean, blanks: (part: JsPart) => boolean): string {
   let out = "";
   let done = 0;
   readJs(js, module, (part, from, to) => {
-    if (part === "string" && keepStrings) return;
+    if (!blanks(part)) return;
     out += js.slice(done, from) + js.slice(from, to).replace(/[^\n]/g, " ");
     done = to;
   });
   return out + js.slice(done);
 }
 
+/** What of a script is no code, as {@link readJs} tells it: of a template, a `string` is up to what it puts in; a `regex` is whole, but for its flags. */
+type JsPart = "comment" | "string" | "regex";
+
 /**
- * One pass over a script that tells `told` each comment and the inside of each string literal (of a template, up to what it
- * puts in) in order, by where it starts and ends. What a template puts in (`${…}`) is code again. A regex (`/[/*]/`) is
- * code, and no comment or string begins in one. `module`: the script is one, and has no HTML-like comments. The hub's
- * `read_js`.
+ * One pass over a script that tells `told` each comment, each regex and the inside of each string literal in order, by where
+ * it starts and ends. What a template puts in (`${…}`) is code again. No comment or string begins in a regex (`/[/*]/`).
+ * `module`: the script is one, and has no HTML-like comments. The hub's `read_js`.
  */
-function readJs(js: string, module: boolean, told: (part: "comment" | "string", from: number, to: number) => void): void {
+function readJs(js: string, module: boolean, told: (part: JsPart, from: number, to: number) => void): void {
   const n = js.length;
   // Whether what came last is a value, which a `/` after it divides; whether it is a `.` or a private name's `#`, so
   // that a word after it is a property's name; and which word it is.
@@ -1670,6 +1834,7 @@ function readJs(js: string, module: boolean, told: (part: "comment" | "string", 
   };
   /** No regex closes before here: its line was read to the end once. */
   let noRegex = 0;
+  const left = leftOpen();
   /** Whether nothing but spaces and comments came since a line's end, or the script's start. */
   let lineStart = true;
   let i = 0;
@@ -1701,12 +1866,19 @@ function readJs(js: string, module: boolean, told: (part: "comment" | "string", 
     lineStart = false;
     const putsEnd = c === "}" && braces[braces.length - 1]?.brace === "put";
     if (c === '"' || c === "'" || c === "`" || putsEnd) {
-      const quote = putsEnd ? "`" : c;
+      dot = statement = false;
+      said = "";
+      value = true;
+      if (c === '"' || c === "'") {
+        const { end, closed } = stringEnd(js, i, n, left);
+        told("string", i + 1, closed ? end - 1 : end);
+        i = end;
+        continue;
+      }
       if (putsEnd) asks = braces.pop()!.asks;
       const from = ++i;
-      value = true;
-      while (i < n && js[i] !== quote && (js[i] !== "\n" || quote === "`")) {
-        if (quote === "`" && js[i] === "$" && js[i + 1] === "{") {
+      while (i < n && js[i] !== "`") {
+        if (js[i] === "$" && js[i + 1] === "{") {
           open("put");
           value = false;
           break;
@@ -1716,13 +1888,12 @@ function readJs(js: string, module: boolean, told: (part: "comment" | "string", 
       i = Math.min(i, n);
       told("string", from, i);
       i += value ? 1 : 2;
-      dot = statement = false;
-      said = "";
       continue;
     }
     if (c === "/" && !value && i >= noRegex) {
       const r = regexEnd(js, i);
       if (r.closed) {
+        told("regex", i, r.end);
         value = true;
         dot = false;
         said = "";

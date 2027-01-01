@@ -360,6 +360,25 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "divisions": "<script>" + fill("a/") + "</script>",
     "templates in templates": "<script>" + fill("`${") + "</script>",
     "braces in templates": "<script>`${" + fill("{`}`}") + "</script>",
+    // Addresses on other lines than what calls them: many in one call, in one object and in one chain, each in a call of
+    // its own, and each after spaces that go on.
+    "addresses in one call": "<script>a(" + fill('\n"//a",') + "</script>",
+    "addresses in one object": "<script>a(" + " ".repeat(near / 2) + "{" + 'b:\n"//a",'.repeat(near / 18) + "</script>",
+    "addresses that go on": "<script>" + fill('?\n"//a"') + "</script>",
+    "addresses over lines": "<script>" + fill('a(\n"//a")\n') + "</script>",
+    "addresses after gaps": "<script>" + fill("a(" + "\n".repeat(1000) + '"//a")') + "</script>",
+    "a long name that calls": "<script>" + "a.".repeat(near / 4) + "(\n" + '"//a",\n'.repeat(near / 18) + "</script>",
+    "names that call in calls": "<script>" + fill('a.b?.(\n"//a",') + "</script>",
+    // Strings in what templates put in, those written over lines, and those that a U+2028 or a carriage return is in.
+    "addresses in templates": "<script>" + fill('`${\n"//a"}`') + "</script>",
+    "addresses in templates in templates": "<script>" + fill('`${"//a"+') + "</script>",
+    "an address over lines": '<script>fetch("' + fill("\\\n") + '//a")</script>',
+    "addresses over lines of their own": "<script>" + fill('fetch("ht\\\ntps://a")\n') + "</script>",
+    "strings ended by carriage returns": "<script>" + fill("'\r") + "</script>",
+    "strings ended by U+2028": "<script>" + fill("'\u2028") + "</script>",
+    "strings with no end past U+2028": "<script>" + fill("'\u2028\\") + "</script>",
+    "both quotes with no end past U+2028": "<script>" + fill("'\u2028\"\u2029a=") + "</script>",
+    "regexes that hold quotes": "<script>" + fill('a(/"/g,\n"//a")') + "</script>",
     // Sizes, each inside the one before, one after another, and a name that is none.
     "sizes with no end": "<style>.a{font:" + fill("calc(") + "}</style>",
     "sizes": "<style>.a{font:" + fill("max(1px,min(2px,3px))/") + " var(--u-sans)}</style>",

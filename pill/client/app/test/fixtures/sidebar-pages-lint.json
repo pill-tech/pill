@@ -2352,6 +2352,127 @@
       "name": "a menu, and a `-->` past code before an anchor",
       "kit": 2,
       "html": "<main class=\"u-page\"></main><script>const o = { items, n\n: n --> x,\nid: 1 }; const at = { id: 1, n --> x\nanchor: b }; pill.menu(o);</script>"
+    },
+    {
+      "name": "a handler over lines ended by a line feed, and a comment before an anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"><button class=\"u-btn\" onclick=\"pill.menu({ items,\n/* a */ anchor: b })\">Menu</button></main>"
+    },
+    {
+      "name": "a string left open up to a line feed, and a menu after it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>a = 'b\npill.menu({ items, /* a */ anchor: b });</script>"
+    },
+    {
+      "name": "a tone that ends at a line feed, and a word after it",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = way\nsay(\"ok\");</script>"
+    },
+    {
+      "name": "a tone that goes on past a line feed",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = a\n? \"ok\" : b;</script>"
+    },
+    {
+      "name": "a handler over lines ended by a carriage return, and a comment before an anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"><button class=\"u-btn\" onclick=\"pill.menu({ items,\r/* a */ anchor: b })\">Menu</button></main>"
+    },
+    {
+      "name": "a string left open up to a carriage return, and a menu after it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>a = 'b\rpill.menu({ items, /* a */ anchor: b });</script>"
+    },
+    {
+      "name": "a tone that ends at a carriage return, and a word after it",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = way\rsay(\"ok\");</script>"
+    },
+    {
+      "name": "a tone that goes on past a carriage return",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = a\r? \"ok\" : b;</script>"
+    },
+    {
+      "name": "a handler over lines ended by a CRLF, and a comment before an anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"><button class=\"u-btn\" onclick=\"pill.menu({ items,\r\n/* a */ anchor: b })\">Menu</button></main>"
+    },
+    {
+      "name": "a string left open up to a CRLF, and a menu after it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>a = 'b\r\npill.menu({ items, /* a */ anchor: b });</script>"
+    },
+    {
+      "name": "a tone that ends at a CRLF, and a word after it",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = way\r\nsay(\"ok\");</script>"
+    },
+    {
+      "name": "a tone that goes on past a CRLF",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = a\r\n? \"ok\" : b;</script>"
+    },
+    {
+      "name": "a handler over lines ended by U+2028, and a comment before an anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"><button class=\"u-btn\" onclick=\"pill.menu({ items,\u2028/* a */ anchor: b })\">Menu</button></main>"
+    },
+    {
+      "name": "a string left open up to U+2028, and a menu after it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>a = 'b\u2028pill.menu({ items, /* a */ anchor: b });</script>"
+    },
+    {
+      "name": "a tone that ends at U+2028, and a word after it",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = way\u2028say(\"ok\");</script>"
+    },
+    {
+      "name": "a tone that goes on past U+2028",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = a\u2028? \"ok\" : b;</script>"
+    },
+    {
+      "name": "a handler over lines ended by U+2029, and a comment before an anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"><button class=\"u-btn\" onclick=\"pill.menu({ items,\u2029/* a */ anchor: b })\">Menu</button></main>"
+    },
+    {
+      "name": "a string left open up to U+2029, and a menu after it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>a = 'b\u2029pill.menu({ items, /* a */ anchor: b });</script>"
+    },
+    {
+      "name": "a tone that ends at U+2029, and a word after it",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = way\u2029say(\"ok\");</script>"
+    },
+    {
+      "name": "a tone that goes on past U+2029",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.dataset.tone = a\u2029? \"ok\" : b;</script>"
+    },
+    {
+      "name": "a U+2028 in a string that is closed, and a menu after it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>a = 'b\u2028/*'; pill.menu({ items, /* a */ anchor: b });</script>"
     }
   ],
   "urls": [
@@ -3018,6 +3139,276 @@
     {
       "name": "an address called in a module, past an attribute named `=type`",
       "html": "<main>x</main><script =type=text type=module>if (a<!--b) fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a request whose address is on the next line",
+      "html": "<main>x</main><script>fetch(\n  \"https://example.com/x\",\n  { method: \"POST\" },\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, its lines ended by CRLF",
+      "html": "<main>x</main><script>fetch(\r\n  \"https://example.com/x\",\r\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, its lines ended by U+2028",
+      "html": "<main>x</main><script>fetch(\u2028  \"https://example.com/x\"\u2028);</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, a comment between",
+      "html": "<main>x</main><script>fetch( // the list\n  /* of it */\n  \"https://example.com/x\",\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a socket whose address is on the next line",
+      "html": "<main>x</main><script>const ws = new WebSocket(\n  \"wss://example.com/live\",\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a beacon whose address is lines below its call",
+      "html": "<main>x</main><script>navigator.sendBeacon(\n\n\n  'https://example.com/b',\n  data,\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a module asked for over lines",
+      "html": "<main>x</main><script>const lib = await import(\n  \"https://example.com/lib.js\"\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a picture's address on the line after its `=`",
+      "html": "<main>x</main><script>img.src =\n  \"https://example.com/a.png\";</script>",
+      "refused": true
+    },
+    {
+      "name": "one of two addresses, each on its line",
+      "html": "<main>x</main><script>img.src = dark\n  ? \"/a.png\"\n  : \"https://example.com/b.png\";</script>",
+      "refused": true
+    },
+    {
+      "name": "an address in a call, past the line of its choice",
+      "html": "<main>x</main><script>const res = await fetch(\n  live && ready && someVeryLongConditionThatPushesTheCallFarBack(state.current.selection)\n    ? \"https://example.com/x\"\n    : \"/x\",\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a request opened over lines",
+      "html": "<main>x</main><script>xhr.open(\n  \"GET\",\n  \"https://example.com/data\",\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "an attribute set over lines",
+      "html": "<main>x</main><script>img.setAttribute(\n  \"src\",\n  \"https://example.com/a.png\",\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a request whose name is a line up from its `(`",
+      "html": "<main>x</main><script>window\n  .fetch\n  (\"https://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a request asked for if it is there, over lines",
+      "html": "<main>x</main><script>self?.fetch?.(\n  `https://example.com/${id}`,\n);</script>",
+      "refused": true
+    },
+    {
+      "name": "a web page opened through Pill, over lines",
+      "html": "<main>x</main><script>const action = () =>\n  pill.open(\n    \"https://example.com\",\n  );</script>",
+      "refused": false
+    },
+    {
+      "name": "the same, in an object",
+      "html": "<main>x</main><script>const action = () =>\n  pill.open({\n    kind: \"url\",\n    id:\n      \"https://example.com\",\n  });</script>",
+      "refused": false
+    },
+    {
+      "name": "an address on the line after a request",
+      "html": "<main>x</main><script>fetch(\"/a\");\nconst page =\n  \"https://example.com\";</script>",
+      "refused": false
+    },
+    {
+      "name": "an address in an object, past the line of a `src`",
+      "html": "<main>x</main><script>const item = {\n  src: \"/a.png\",\n  docs: \"https://example.com\",\n};</script>",
+      "refused": false
+    },
+    {
+      "name": "an address in a list, past the line of a request",
+      "html": "<main>x</main><script>const list = [\n  fetch(\"/a\"),\n  \"https://example.com\",\n];</script>",
+      "refused": false
+    },
+    {
+      "name": "an address shown over lines",
+      "html": "<main>x</main><script>note.append(\n  \"See \",\n  \"https://example.com\",\n);</script>",
+      "refused": false
+    },
+    {
+      "name": "an address after a comment that says `src`",
+      "html": "<main>x</main><script>const page =\n  // not a src\n  \"https://example.com\";</script>",
+      "refused": false
+    },
+    {
+      "name": "an address after a line with no end",
+      "html": "<main>x</main><script>const location2 = src\nlet page = \"https://example.com\"</script>",
+      "refused": false
+    },
+    {
+      "name": "an address past a quote in a regex",
+      "html": "<main>x</main><script>const safe = (s) => s.replace(/\"/g, \"&quot;\"); fetch('https://example.com/x');</script>",
+      "refused": true
+    },
+    {
+      "name": "an address past an apostrophe in a regex",
+      "html": "<main>x</main><script>s = s.replace(/'/g, \"\"); fetch(\"https://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "an address past a quote in a regex's class",
+      "html": "<main>x</main><script>if (/[/\"]/.test(s)) fetch('https://example.com/x');</script>",
+      "refused": true
+    },
+    {
+      "name": "an address past a backtick in a regex",
+      "html": "<main>x</main><script>s = s.replace(/`/g, \"\"); fetch(\"https://example.com/x\"); t = ``;</script>",
+      "refused": true
+    },
+    {
+      "name": "an address past a quote after a division",
+      "html": "<main>x</main><script>const half = a / b; const q = '\"'; const c = d / e; fetch(\"https://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a web page opened through Pill past a quote in a regex",
+      "html": "<main>x</main><script>s.replace(/\"/g, \"\"); pill.open(\"https://example.com\");</script>",
+      "refused": false
+    },
+    {
+      "name": "an address in a regex",
+      "html": "<main>x</main><script>fetch(u.replace(/\"https:\\/\\/example.com\"/, \"\"));</script>",
+      "refused": false
+    },
+    {
+      "name": "a request a template puts in",
+      "html": "<main>x</main><script>const t = `${await fetch(\"https://example.com/x\")}`;</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, past an apostrophe in its words",
+      "html": "<main>x</main><script>const t = `it's ${name} ${await fetch('https://example.com/x')}`;</script>",
+      "refused": true
+    },
+    {
+      "name": "a request in a template in a template",
+      "html": "<main>x</main><script>const t = `a ${b ? `c ${fetch(\"https://example.com/x\")} d` : \"\"} e`;</script>",
+      "refused": true
+    },
+    {
+      "name": "a request in a template's object",
+      "html": "<main>x</main><script>const t = `a ${f({ a: { b: 1 } }, fetch(`https://example.com/${id}`))} e`;</script>",
+      "refused": true
+    },
+    {
+      "name": "a request past a template in a template",
+      "html": "<main>x</main><script>const t = `a ${b ? `c` : `d`}`; fetch(\"https://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a request a template puts in, over lines",
+      "html": "<main>x</main><script>const t = `a ${\n  fetch(\n    \"https://example.com/x\",\n  )\n}`;</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme a template goes on from",
+      "html": "<main>x</main><script>fetch(`https:${\"//example.com\"}`);</script>",
+      "refused": true
+    },
+    {
+      "name": "a web page opened through Pill in a template",
+      "html": "<main>x</main><script>const t = `${pill.open(\"https://example.com\")}`;</script>",
+      "refused": false
+    },
+    {
+      "name": "an address of Pill's own that a template puts a part in",
+      "html": "<main>x</main><script>fetch(`/list?u=${x}//y`);</script>",
+      "refused": false
+    },
+    {
+      "name": "an address in a template's words",
+      "html": "<main>x</main><script>const t = `see ${name} at https://example.com`;</script>",
+      "refused": false
+    },
+    {
+      "name": "a scheme compared in a template",
+      "html": "<main>x</main><script>const t = `${location.protocol === \"https:\" ? \"a\" : \"b\"}`;</script>",
+      "refused": false
+    },
+    {
+      "name": "an address written past a line's end",
+      "html": "<main>x</main><script>fetch(\"\\\nhttps://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, a CRLF",
+      "html": "<main>x</main><script>fetch(\"\\\r\nhttps://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, a CR",
+      "html": "<main>x</main><script>fetch(\"\\\rhttps://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, a U+2028",
+      "html": "<main>x</main><script>fetch(\"\\\u2028https://example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, a U+2029",
+      "html": "<main>x</main><script>fetch('\\\u2029https://example.com/x');</script>",
+      "refused": true
+    },
+    {
+      "name": "an address whose scheme is written over lines",
+      "html": "<main>x</main><script>fetch(\"ht\\\ntps:\\\u2028//example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "an address in a template, past its line's end",
+      "html": "<main>x</main><script>fetch(`\\\nhttps://example.com/x`);</script>",
+      "refused": true
+    },
+    {
+      "name": "a scheme written over lines, and nothing after it",
+      "html": "<main>x</main><script>if (location.protocol === \"htt\\\nps:\") go();</script>",
+      "refused": false
+    },
+    {
+      "name": "the same, joined to what follows",
+      "html": "<main>x</main><script>fetch(\"htt\\\nps:\" + \"//example.com/x\");</script>",
+      "refused": true
+    },
+    {
+      "name": "a path written past a line's end",
+      "html": "<main>x</main><script>fetch(\"/\\\nlist\");</script>",
+      "refused": false
+    },
+    {
+      "name": "a path written from a line's end",
+      "html": "<main>x</main><script>fetch(\"\\\n/list\");</script>",
+      "refused": false
+    },
+    {
+      "name": "an address past a string a CR leaves open",
+      "html": "<main>x</main><script>a = 'b\rfetch(\"https://example.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address past a string a U+2028 leaves open",
+      "html": "<main>x</main><script>a = 'b\u2028fetch(\"https://example.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "an address past a string with a U+2028 in it",
+      "html": "<main>x</main><script>a = 'b\u2028\"'; fetch(\"https://example.com/x\");</script>",
       "refused": true
     }
   ],

@@ -1657,20 +1657,69 @@ fn escape_len(bytes: &[u8], i: usize) -> usize {
     if bytes[i + 1..].starts_with(b"\r\n") { 3 } else { 2 }
 }
 
-/// Where the string a quote opens at `at` ends: past its closing quote, at
-/// the line's end where a `'` or `"` is left open, or at `stop`.
-fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
+/// How long the line end at `i` is, as a script reads one: a U+2028 and a
+/// U+2029 too. Nothing where there is none; a CRLF is two.
+fn line_end_len(bytes: &[u8], i: usize) -> usize {
+    match bytes.get(i) {
+        Some(b'\n' | b'\r') => 1,
+        Some(0xe2) if matches!(bytes.get(i + 1..i + 3), Some([0x80, 0xa8 | 0xa9])) => 3,
+        _ => 0,
+    }
+}
+
+/// Before where no `'`, and no `"`, closes what one opened: their line was
+/// read to its end once. One pass keeps it, so as to take linear time.
+type LeftOpen = [usize; 2];
+
+/// Where the string a quote opens at `at` ends, and whether its closing quote
+/// is what ends it: past that quote, at the line's end where a `'` or `"` is
+/// left open, or at `stop`. A U+2028 and a U+2029 may stand in a string that
+/// is closed, and end the line of one that is not. The app's `stringEnd`.
+fn string_end(bytes: &[u8], at: usize, stop: usize, open: &mut LeftOpen) -> (usize, bool) {
+    let quote = bytes[at];
+    let template = quote == b'`';
+    let open = &mut open[usize::from(quote == b'"')];
+    // The first U+2028 or U+2029 in it.
+    let mut wide = None;
     let mut i = at + 1;
     while i < stop {
-        match bytes[i] {
-            b'\\' => i += escape_len(bytes, i) - 1,
-            b if b == bytes[at] => return i + 1,
-            b'\n' if bytes[at] != b'`' => return i,
-            _ => {}
+        if bytes[i] == quote {
+            return (i + 1, true);
+        }
+        if bytes[i] == b'\\' {
+            i += escape_len(bytes, i);
+            continue;
+        }
+        match line_end_len(bytes, i) {
+            0 => {}
+            _ if template => {}
+            1 => break,
+            _ if at < *open => return (i, false),
+            _ => wide = wide.or(Some(i)),
         }
         i += 1;
     }
-    stop
+    // Nothing says what is past a `stop` short of the page's end.
+    if template || (i >= stop && stop < bytes.len()) {
+        return (stop, false);
+    }
+    let end = i.min(stop);
+    *open = end;
+    (wide.unwrap_or(end), false)
+}
+
+/// Where the string a quote opens at `at` between a page's scripts ends: past
+/// its closing quote, or with its line, whatever its quote. The app's
+/// `stringOnLine`.
+fn string_on_line(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    while i < bytes.len() && line_end_len(bytes, i) == 0 {
+        if bytes[i] == bytes[at] {
+            return i + 1;
+        }
+        i += if bytes[i] == b'\\' && line_end_len(bytes, i + 1) == 0 { 2 } else { 1 };
+    }
+    i.min(bytes.len())
 }
 
 /// The comments a page's scripts hold, in order, each by where it ends (its
@@ -1697,20 +1746,15 @@ fn comments_of(html: &str) -> Vec<(usize, usize)> {
 /// The comments from `from` to the end of `html`, which is no script's, put
 /// in `found`: its strings passed over. A string is taken to end with its
 /// line at the latest, so an apostrophe in a page's words hides no more than
-/// the rest of its line; the `//` of an address is none, and any other ends
-/// at each of a script's line ends.
+/// the rest of its line; the `//` of an address is none. A string's line and a
+/// `//`'s end at each of a script's line ends.
 fn comments_between(found: &mut Vec<(usize, usize)>, html: &str, from: usize) {
     let bytes = html.as_bytes();
-    let (mut i, mut eol, mut closes) = (from, None, true);
+    let (mut i, mut closes) = (from, true);
     while i < bytes.len() {
-        let end = match eol {
-            Some(end) if i <= end => end,
-            _ => bytes[i..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |at| i + at),
-        };
-        eol = Some(end);
         let next = bytes.get(i + 1);
         if is_quote(bytes.get(i)) {
-            i = string_end(bytes, i, end);
+            i = string_on_line(bytes, i);
         } else if bytes[i] == b'\\' {
             i += 2;
         } else if bytes[i] == b'/' && next == Some(&b'/') && !bytes[..i].ends_with(b":") {
@@ -1741,16 +1785,16 @@ fn behind(bytes: &[u8], comments: &[(usize, usize)], mut i: usize) -> usize {
 
 /// Where the script expression from `from` ends, and whether that is its
 /// end: at the bracket that closes what it is in, or a `;`; and, unless it is
-/// a call's (`args`), at a `,` or at the end of a line that the next does not
-/// go on with.
+/// a call's (`args`), at a `,` or at the end of a line, each of a script's
+/// own, that the next does not go on with.
 fn expr_end(bytes: &[u8], from: usize, args: bool) -> (usize, bool) {
     let stop = bytes.len().min(from + SIGN_LOOK_MOST);
-    let (mut i, mut depth, mut last) = (from, 0usize, 0u8);
+    let (mut i, mut depth, mut last, mut open) = (from, 0usize, 0u8, LeftOpen::default());
     while i < stop {
         let b = bytes[i];
         match b {
             b'"' | b'\'' | b'`' => {
-                i = string_end(bytes, i, stop);
+                i = string_end(bytes, i, stop, &mut open).0;
                 last = b;
                 continue;
             }
@@ -1759,7 +1803,7 @@ fn expr_end(bytes: &[u8], from: usize, args: bool) -> (usize, bool) {
             b')' | b']' | b'}' => depth -= 1,
             b';' if depth == 0 => return (i, true),
             b',' if depth == 0 && !args => return (i, true),
-            b'\n' if depth == 0 && !args && last != 0 => {
+            _ if depth == 0 && !args && last != 0 && line_end_len(bytes, i) > 0 => {
                 let next = past(bytes, i);
                 if !b"=?:&|+>.!".contains(&last) && !bytes.get(next).is_some_and(|b| b"?:&|+.".contains(b)) {
                     return (i, true);
@@ -1769,10 +1813,13 @@ fn expr_end(bytes: &[u8], from: usize, args: bool) -> (usize, bool) {
             }
             _ => {}
         }
-        if !b.is_ascii_whitespace() {
-            last = b;
+        match (1..=3).find(|len| bytes.get(i..i + len).is_some_and(a_space)) {
+            Some(space) => i += space,
+            None => {
+                last = b;
+                i += 1;
+            }
         }
-        i += 1;
     }
     (stop, stop == bytes.len())
 }
@@ -2530,10 +2577,54 @@ const SELECTS: &[&str] = &["queryselector(", "queryselectorall(", "closest(", "m
 /// The properties a color literal in a script paints with.
 const PAINTS: &[&str] = &["color", "fill", "stroke", "background", "fillstyle", "strokestyle", "bordercolor", "outlinecolor"];
 
-/// The string literals of a script: each one's text and offset (inside its
-/// quotes). `text` has its comments blanked ([`blank_js`]): an apostrophe in
-/// one opens no string.
-fn literals(text: &str) -> Vec<(usize, &str)> {
+/// A string literal of a script: where it starts, inside its quotes, and its
+/// text.
+struct Literal<'a> {
+    at: usize,
+    text: &'a str,
+    /// Whether [`read_js`] reads a string there too, and not what is after a
+    /// template inside another.
+    sure: bool,
+    /// Whether it is in what a template puts in (`${…}`).
+    put: bool,
+}
+
+/// The string literals of a script, in order: those its quotes make one after
+/// the other, in `plain` (its comments and regexes blanked), and those
+/// [`read_js`] tells that these pass over, which a template puts in. The first
+/// alone see a tag in a template inside another. The app's `literals` reads
+/// alike.
+fn literals<'a>(text: &'a str, plain: &'a str, module: bool) -> Vec<Literal<'a>> {
+    let mut sure: Vec<Literal> = Vec::new();
+    let mut puts = 0_usize;
+    read_js(text, module, |part, from, to| {
+        if part != Part::String {
+            return;
+        }
+        // Only a template has a `${` right past what is told of it, and only
+        // what follows one in it starts past a `}`.
+        let on = text[to..].starts_with("${");
+        if text[..from].ends_with('}') {
+            puts -= 1;
+        } else {
+            sure.push(Literal { at: from, text: &text[from..if on { to + 2 } else { to }], sure: true, put: puts > 0 });
+        }
+        puts += usize::from(on);
+    });
+    let mut sure = sure.into_iter().peekable();
+    let mut out = Vec::new();
+    for (at, text) in quoted(plain) {
+        out.extend(std::iter::from_fn(|| sure.next_if(|literal| literal.at < at)));
+        let same = sure.next_if(|literal| literal.at == at);
+        out.push(Literal { at, text, sure: same.is_some(), put: false });
+    }
+    out.extend(sure);
+    out
+}
+
+/// What is between the quotes of `text`, each taken with the next of its kind
+/// wherever they stand, and where it starts.
+fn quoted(text: &str) -> Vec<(usize, &str)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -2557,6 +2648,27 @@ fn literals(text: &str) -> Vec<(usize, &str)> {
         i += 1;
     }
     out
+}
+
+/// A string's text as its script reads it, the line ends it is written over
+/// (a `\` and the line end after it) left out: they are no part of it. The
+/// app's `joinedLines`.
+fn joined_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\\') {
+        return text.into();
+    }
+    let (mut out, mut from, mut i) = (String::new(), 0, 0);
+    while let Some(at) = text[i..].find('\\').map(|at| i + at) {
+        let rest = &text[at + 1..];
+        let escaped = rest.chars().next().map_or(0, char::len_utf8);
+        i = at + 1 + if rest.starts_with("\r\n") { 2 } else { escaped };
+        if rest.starts_with(line_end) {
+            out.push_str(&text[from..at]);
+            from = i;
+        }
+    }
+    out.push_str(&text[from..]);
+    out.into()
 }
 
 /// The text just before an offset on its line, lowercase, at most `most`
@@ -2793,6 +2905,123 @@ fn loads(text: &str, code: &str, at: usize, own: bool, module: bool) -> bool {
     call.get(open..).is_some_and(|name| name.eq_ignore_ascii_case("open")) && opens(text, code, open, own)
 }
 
+/// What a call makes of an address it is given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    /// It loads or calls it: one of [`LOADS`], or an `open(` ([`opens`]).
+    Loads,
+    /// It is one of Pill's own (`pill.open(`), which loads none.
+    Pills,
+    /// Its name says nothing.
+    Other,
+}
+
+/// What loads or calls an address of a script from another line than its own.
+/// The app's `Calls`.
+struct Calls<'a> {
+    text: &'a str,
+    code: &'a str,
+    own: bool,
+    module: bool,
+    /// The quotes of the addresses, in order.
+    ats: Vec<usize>,
+    /// The script with its comments, strings and regexes blanked, and its
+    /// brackets: worked out once, and only where one is needed.
+    nest: Option<(String, Nest)>,
+    /// What each call looked at is, by its `(` or its first object's `{`.
+    seen: std::collections::HashMap<usize, Call>,
+}
+
+impl Calls<'_> {
+    /// Whether the address whose quote is at `at` is given to a call that
+    /// loads it, wherever in its `(…)`, or one of [`LOADS`] stands just before
+    /// it as if the lines its expression is written over were one.
+    fn load(&mut self, at: usize) -> bool {
+        let (text, module, ats) = (self.text, self.module, &self.ats);
+        let (bare, nest) = self.nest.get_or_insert_with(|| {
+            let bare = blank_parts(text, module, |_| true);
+            let nest = nest_of(&bare, ats);
+            (bare, nest)
+        });
+        let (code, own) = (self.code, self.own);
+        let round = nest.round.get(&at).copied();
+        let call = round.map_or(Call::Other, |open| {
+            *self.seen.entry(open).or_insert_with(|| {
+                if bare[open..].starts_with('(') {
+                    return call_of(text, code, bare, open, own);
+                }
+                // An object a call is given first is the call's own
+                // (`pill.open({ … })`).
+                let given = upto(bare, open).strip_suffix('(').filter(|_| bare[open..].starts_with('{'));
+                given.map(|said| call_of(text, code, bare, said.len(), own)).filter(|call| *call == Call::Pills).unwrap_or(Call::Other)
+            })
+        });
+        let paren = round.filter(|open| bare[*open..].starts_with('('));
+        match call {
+            Call::Loads => true,
+            Call::Pills => false,
+            Call::Other => {
+                let said = expression_before(code, at, paren);
+                LOADS.iter().any(|word| said.contains(word))
+            }
+        }
+    }
+}
+
+/// What the call whose `(` is at `paren` is, by the name before it: `a.b` of
+/// `a . b ?.(`. `bare`: the script with its comments, strings and regexes
+/// blanked.
+fn call_of(text: &str, code: &str, bare: &str, paren: usize, own: bool) -> Call {
+    let called = upto(bare, paren);
+    let called = called.strip_suffix("?.").map_or(called, |called| called.trim_end_matches(js_space));
+    // Its name, and what each is reached through.
+    let mut names = Vec::new();
+    let mut said = Some(called);
+    while let Some(name) = said {
+        let rest = name.trim_end_matches(in_name);
+        names.push(&name[rest.len()..]);
+        said = before_dot(rest.trim_end_matches(js_space));
+    }
+    let open = names[0].eq_ignore_ascii_case("open") && opens(text, code, called.len() - "open".len(), own);
+    names.reverse();
+    let name = names.join(".").to_ascii_lowercase() + "(";
+    if open || LOADS.iter().any(|word| name.contains(word)) {
+        return Call::Loads;
+    }
+    let of_page = usize::from(matches!(names[0], "window" | "globalThis" | "self"));
+    if !own && names.len() > of_page + 1 && names[of_page] == "pill" {
+        return Call::Pills;
+    }
+    Call::Other
+}
+
+/// The code just before `at`, lowercase, at most 80 bytes back: back over a
+/// line's end too where what is before it goes on past it, every run of spaces
+/// as one. `paren`: the `(` `at` is right in, if it is in one.
+fn expression_before(code: &str, at: usize, paren: Option<usize>) -> String {
+    let bytes = code.as_bytes();
+    let (mut said, mut i, mut left) = (Vec::new(), at, 80_usize);
+    while left > 0 && i > 0 {
+        let from = back(bytes, i);
+        if from < i {
+            let last = from.checked_sub(1).map_or(b' ', |last| bytes[last]);
+            let goes_on = b"(=?:&|+>.!".contains(&last) || b"(=?:&|+.".contains(&bytes[i]) || (last == b',' && paren.is_some_and(|open| open < from)) || code[..from].ends_with("${");
+            if !goes_on && code[from..i].contains(line_end) {
+                break;
+            }
+            said.push(' ');
+            left -= 1;
+            i = from;
+            continue;
+        }
+        let Some(c) = code[..i].chars().next_back().filter(|c| c.len_utf8() <= left) else { break };
+        said.push(c.to_ascii_lowercase());
+        left -= c.len_utf8();
+        i -= c.len_utf8();
+    }
+    said.iter().rev().collect()
+}
+
 /// Whether a literal is a scheme and nothing after it, and nothing is joined
 /// to it in the script from `from` (`url.protocol === "https:"`): it names no
 /// address. One whose spaces and comments go on past [`JOIN_MOST`] is taken
@@ -2908,13 +3137,23 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool, module: bool) {
             found.at("h1", base + at, "createElement('h1')");
         }
     }
-    for (at, literal) in literals(&code) {
+    let plain = blank_parts(text, module, |part| part != Part::String);
+    let literals = literals(text, &plain, module);
+    let ats = literals.iter().filter(|literal| literal.sure && external(&joined_lines(literal.text))).map(|literal| literal.at - 1).collect();
+    let mut calls = Calls { text, code: &code, own, module, ats, nest: None, seen: std::collections::HashMap::new() };
+    for Literal { at, text: literal, sure, put } in literals {
+        // A URL the script loads or calls.
+        let address = joined_lines(literal);
+        let address = address.trim();
+        if external(address) && !bare_scheme(address, text, at + literal.len() + 1, module) && (loads(text, &code, at, own, module) || (sure && calls.load(at - 1))) {
+            found.at("external-url", base + at, address);
+        }
+        // The rules on what it writes read the template it is put in.
+        if put {
+            continue;
+        }
         let value = literal.trim();
         let lower_value = value.to_ascii_lowercase();
-        // A URL the script loads or calls.
-        if external(value) && loads(text, &code, at, own, module) && !bare_scheme(value, text, at + literal.len() + 1, module) {
-            found.at("external-url", base + at, value);
-        }
         // CSS the script writes, as a page's own.
         if lower_value.contains("position") && lower_value.contains("fixed") && (lower_value.contains("position:fixed") || lower_value.contains("position: fixed")) {
             found.at("position-fixed", base + at, value);
@@ -3025,9 +3264,14 @@ enum Brace {
 /// it is the same offset in the script. `module`: the script is one. The
 /// app's `blankJs` reads alike.
 fn blank_js(text: &str, keep_strings: bool, module: bool) -> String {
+    blank_parts(text, module, |part| part == Part::Comment || (part == Part::String && !keep_strings))
+}
+
+/// The same, with the parts blanked that `blanks` says.
+fn blank_parts(text: &str, module: bool, blanks: impl Fn(Part) -> bool) -> String {
     let mut out = Blanked::of(text);
     read_js(text, module, |part, from, to| {
-        if part == Part::Comment || !keep_strings {
+        if blanks(part) {
             out.blank(from, to);
         }
     });
@@ -3040,12 +3284,14 @@ enum Part {
     Comment,
     /// The inside of a string literal, or of a template up to what it puts in.
     String,
+    /// A regex whole, but for its flags.
+    Regex,
 }
 
-/// One pass over a script that tells `told` each comment and the inside of
-/// each string literal in order, by where it starts and ends. What a template
-/// puts in (`${…}`) is code again. A regex (`/[/*]/`) is code, and no comment
-/// or string begins in one. `module`: the script is one, and has no HTML-like
+/// One pass over a script that tells `told` each comment, each regex and the
+/// inside of each string literal in order, by where it starts and ends. What a
+/// template puts in (`${…}`) is code again. No comment or string begins in a
+/// regex (`/[/*]/`). `module`: the script is one, and has no HTML-like
 /// comments. The app's `readJs`.
 fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
     let bytes = text.as_bytes();
@@ -3063,6 +3309,7 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
     let mut braces: Vec<(Brace, usize)> = Vec::new();
     // No regex closes before here: its line was read to the end once.
     let mut no_regex = 0;
+    let mut open = LeftOpen::default();
     // Whether nothing but spaces and comments came since a line's end, or the
     // script's start.
     let mut line_start = true;
@@ -3099,15 +3346,21 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
         line_start = false;
         let puts_end = b == b'}' && matches!(braces.last(), Some((Brace::Put, _)));
         if matches!(b, b'"' | b'\'' | b'`') || puts_end {
-            let quote = if puts_end { b'`' } else { b };
+            (dot, said, statement) = (false, Said::Nothing, false);
+            value = true;
+            let from = i + 1;
+            if matches!(b, b'"' | b'\'') {
+                let (end, closed) = string_end(bytes, i, bytes.len(), &mut open);
+                told(Part::String, from, end - usize::from(closed));
+                i = end;
+                continue;
+            }
             if puts_end {
                 asks = braces.pop().map_or(0, |(_, around)| around);
             }
-            let from = i + 1;
             i = from;
-            value = true;
-            while i < bytes.len() && bytes[i] != quote && (bytes[i] != b'\n' || quote == b'`') {
-                if quote == b'`' && bytes[i..].starts_with(b"${") {
+            while i < bytes.len() && bytes[i] != b'`' {
+                if bytes[i..].starts_with(b"${") {
                     braces.push((Brace::Put, std::mem::take(&mut asks)));
                     value = false;
                     break;
@@ -3117,12 +3370,12 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             i = i.min(bytes.len());
             told(Part::String, from, i);
             i += if value { 1 } else { 2 };
-            (dot, said, statement) = (false, Said::Nothing, false);
             continue;
         }
         if b == b'/' && !value && i >= no_regex {
             match regex_end(text, i) {
                 Ok(end) => {
+                    told(Part::Regex, i, end);
                     (value, dot, said) = (true, false, Said::Nothing);
                     i = end;
                     continue;
@@ -4204,6 +4457,28 @@ mod tests {
         }
     }
 
+    /// A string's text is read with no line end it is written over, each `\`
+    /// with what it escapes.
+    #[test]
+    fn a_string_is_read_as_if_on_one_line() {
+        for (text, read) in [
+            ("", ""),
+            ("a\nb", "a\nb"),
+            ("ht\\\ntps:", "https:"),
+            ("ht\\\rtps:", "https:"),
+            ("ht\\\r\ntps:", "https:"),
+            ("ht\\\u{2028}tps:", "https:"),
+            ("ht\\\u{2029}tps:", "https:"),
+            ("\\\n\\\n//\u{e9}\\\n", "//\u{e9}"),
+            // The `\` before this line's end is one that is escaped.
+            ("a\\\\\nb", "a\\\\\nb"),
+            ("a\\\\\\\nb", "a\\\\b"),
+            ("a\\n\\\u{e9}\\", "a\\n\\\u{e9}\\"),
+        ] {
+            assert_eq!(joined_lines(text), read, "{text:?}");
+        }
+    }
+
     /// What is blanked keeps every offset and line break, and only a comment
     /// (or, unless kept, a string's inside) is.
     #[test]
@@ -4280,6 +4555,14 @@ mod tests {
             ("\"a\\\r\nb/*\"//c", "\"a\\\r\nb/*\"   ", "\"   \n   \"   "),
             ("'a\\\nb'//c", "'a\\\nb'   ", "'  \n '   "),
             ("'a\\\r\n", "'a\\\r\n", "'   \n"),
+            // Any line end but a U+2028 or a U+2029 ends a string left open; these
+            // may stand in one that is closed, and end the line of one that is not.
+            ("'a\rb//c", "'a\rb   ", "' \rb   "),
+            ("\"a\r\nb//c", "\"a\r\nb   ", "\" \r\nb   "),
+            ("'a\u{2028}b//c", "'a\u{2028}b   ", "' \u{2028}b   "),
+            ("'a\u{2029}b//c\n'/*'//d", "'a\u{2029}b   \n'/*'   ", "' \u{2029}b   \n'  '   "),
+            ("'a\u{2028}/*'//c", "'a\u{2028}/*'   ", "'      '   "),
+            ("'a\\\u{2029}/*'//c", "'a\\\u{2029}/*'   ", "'       '   "),
             // `of` is a name but where a `for (…)` has one.
             ("a\nof/2//'", "a\nof/2   ", "a\nof/2   "),
             ("for(const{a}of/'/.b);//c", "for(const{a}of/'/.b);   ", "for(const{a}of/'/.b);   "),
@@ -4639,6 +4922,27 @@ mod tests {
             ("divisions", format!("<script>{}</script>", "a/".repeat((most - 32) / 2))),
             ("templates in templates", format!("<script>{}</script>", "`${".repeat((most - 32) / 3))),
             ("braces in templates", format!("<script>`${{{}</script>", "{`}`}".repeat((most - 48) / 5))),
+            // Addresses on other lines than what calls them: many in one call,
+            // in one object and in one chain, each in a call of its own, and each
+            // after spaces that go on.
+            ("addresses in one call", format!("<script>a({}</script>", "\n\"//a\",".repeat((most - 32) / 7))),
+            ("addresses in one object", format!("<script>a({}{{{}</script>", " ".repeat(most / 2), "b:\n\"//a\",".repeat(most / 18))),
+            ("addresses that go on", format!("<script>{}</script>", "?\n\"//a\"".repeat((most - 32) / 7))),
+            ("addresses over lines", format!("<script>{}</script>", "a(\n\"//a\")\n".repeat((most - 32) / 10))),
+            ("addresses after gaps", format!("<script>{}</script>", format!("a({}\"//a\")", "\n".repeat(1000)).repeat((most - 32) / 1008))),
+            ("a long name that calls", format!("<script>{}(\n{}</script>", "a.".repeat(most / 4), "\"//a\",\n".repeat(most / 18))),
+            ("names that call in calls", format!("<script>{}</script>", "a.b?.(\n\"//a\",".repeat((most - 32) / 13))),
+            // Strings in what templates put in, those written over lines, and
+            // those that a U+2028 or a carriage return is in.
+            ("addresses in templates", format!("<script>{}</script>", "`${\n\"//a\"}`".repeat((most - 32) / 11))),
+            ("addresses in templates in templates", format!("<script>{}</script>", "`${\"//a\"+".repeat((most - 32) / 9))),
+            ("an address over lines", format!("<script>fetch(\"{}//a\")</script>", "\\\n".repeat((most - 48) / 2))),
+            ("addresses over lines of their own", format!("<script>{}</script>", "fetch(\"ht\\\ntps://a\")\n".repeat((most - 32) / 21))),
+            ("strings ended by carriage returns", format!("<script>{}</script>", "'\r".repeat((most - 32) / 2))),
+            ("strings ended by U+2028", format!("<script>{}</script>", "'\u{2028}".repeat((most - 32) / 4))),
+            ("strings with no end past U+2028", format!("<script>{}</script>", "'\u{2028}\\".repeat((most - 32) / 5))),
+            ("both quotes with no end past U+2028", format!("<script>{}</script>", "'\u{2028}\"\u{2029}a=".repeat((most - 32) / 10))),
+            ("regexes that hold quotes", format!("<script>{}</script>", "a(/\"/g,\n\"//a\")".repeat((most - 32) / 14))),
             // Sizes, and tokens put in, each inside the one before.
             ("sizes with no end", format!("<style>.a{{font:{}}}</style>", "calc(".repeat((most - 32) / 5))),
             ("sizes", format!("<style>.a{{font:{} var(--u-sans)}}</style>", "max(1px,min(2px,3px))/".repeat((most - 48) / 22))),
