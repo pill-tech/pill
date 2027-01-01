@@ -579,8 +579,11 @@ impl Setup {
         }
     }
 
+    /// Waits until the hub keeps the turn it cut, to take up again. A first
+    /// start slower than the hub's wait leaves its message kept too, as not
+    /// yet started, which may still stand as the link drops: not the cut.
     async fn waits_for_pickup(&self, thread: &ThreadId) {
-        wait_for("the cut turn kept to take up", || self.hub.transcripts.view(thread).is_some_and(|v| v.pending_recovery.is_some())).await;
+        wait_for("the cut turn kept to take up", || self.hub.transcripts.view(thread).and_then(|v| v.pending_recovery).is_some_and(|p| !p.unstarted)).await;
     }
 }
 
