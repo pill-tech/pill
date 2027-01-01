@@ -19,7 +19,7 @@ import type { Fact } from "../kit/Row";
 import { Ic, str } from "../ui";
 import { canSignOut, dismissBlockWords } from "./SignOutNewDevice";
 import { noticePreviewParts } from "./mobileInbox";
-import { UNNAMED, cameInAs, lessAdvice, newDeviceOf, newDeviceState, seenDevice, seenName } from "./newDevice";
+import { UNNAMED, cameInAs, isKeyReplaced, lessAdvice, newDeviceOf, newDeviceState, seenDevice, seenName } from "./newDevice";
 import type { NewDeviceBlock } from "./newDevice";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/fleet";
@@ -176,7 +176,7 @@ export function NewDeviceNote(props: { notice: Row; device: Row | null; block: N
       </Show>
       <Show when={props.block}>
         {(why) => (
-          <p class="ndv-note ndv-kept">
+          <p class={["ndv-note ndv-kept", { "ndv-bare": isKeyReplaced(props.notice) }]}>
             <Ic i="i-lock" class="u-ic" />
             <span>{dismissBlockWords(why())}</span>
           </p>

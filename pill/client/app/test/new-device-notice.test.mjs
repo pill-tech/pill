@@ -221,13 +221,20 @@ test("a device let in by the one whose key was replaced dismisses its notice onl
 
 test("why there is no Dismiss is said as it is, in every language", async () => {
   assert.match(read("asks/SignOutNewDevice.tsx"), /if \(block === "other-member"\) return t\("inbox\.notice\.otherMember"\);\s*return block === "another-device" \? t\("inbox\.notice\.anotherDevice"\) : t\("inbox\.notice\.earlierDevice"\);/);
-  assert.match(read("asks/NewDeviceCard.tsx"), /<Show when=\{props\.block\}>[\s\S]*?<p class="ndv-note ndv-kept">[\s\S]*?\{dismissBlockWords\(why\(\)\)\}/);
+  assert.match(read("asks/NewDeviceCard.tsx"), /<Show when=\{props\.block\}>[\s\S]*?<p class=\{\["ndv-note ndv-kept", \{ "ndv-bare": isKeyReplaced\(props\.notice\) \}\]\}>[\s\S]*?\{dismissBlockWords\(why\(\)\)\}/);
   for (const screen of ["NoticeView", "NoticeDetailSheet"]) assert.match(read(`asks/${screen}.tsx`), /<NewDeviceNote notice=\{\w\(\)\} device=\{newDevice\(\)\} block=\{kept\(\)\} past=\{past\(\)\} \/>/, screen);
   for (const lang of ["en", "zh-CN", "zh-TW"]) {
     const said = (key) => read(`i18n/catalogs/${lang}/inbox.ts`).match(new RegExp(`"notice\\.${key}": "([^"]+)"`))?.[1];
     const words = ["otherMember", "earlierDevice", "anotherDevice"].map(said);
     assert.ok(words.every(Boolean) && new Set(words).size === 3, lang);
   }
+});
+
+test("only a replaced key's notice, which never has a card, puts the lock at the edge on every screen", () => {
+  const css = read("asks/new-device.css");
+  assert.match(css, /\.ndv-note\.ndv-note\.ndv-bare,\s*html\[data-u-at="phone"\] \.ndv-note\.ndv-note \{\s*grid-template-columns: var\(--u-ic-s\) minmax\(0, 1fr\);\s*column-gap: 8px;\s*\}/);
+  // Never by the words beside it: a new device's notice shows those too until its card is drawn, and the lock would move.
+  assert.doesNotMatch(css, /-words\)? ~ \.ndv-note[^{]*\{[^}]*grid-template-columns/);
 });
 
 test("the sign-out is offered for a member's own device, and for one that names no member", async () => {

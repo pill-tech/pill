@@ -197,7 +197,7 @@ export const inbox: Translated<typeof en> = {
   "notice": "通知",
   "notice.notDismissed": "未忽略通知，请检查连接后重试。",
   "notice.earlierDevice": "只有更早配对的设备才能忽略此通知。",
-  "notice.anotherDevice": "请在此通知之前配对的其他设备上忽略此通知。",
+  "notice.anotherDevice": "只有在此通知之前配对的其他设备才能忽略此通知。",
   "notice.otherMember": "只有配对此设备的成员才能忽略此通知。",
   "notice.signOutDevice": "让设备退出登录",
   "notice.signOutName": "让{name}退出登录？",
