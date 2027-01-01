@@ -285,16 +285,66 @@ fn gaps(samples: &[f32], rate: u32, tokens: &[(String, f64)]) -> Vec<(usize, std
     found
 }
 
-/// Where in `text`, all of whose letters are those of `tokens`, what was heard
-/// after the first `before` of them goes: before the next word to begin. The
-/// two differ in their spaces alone (`'tis`).
-fn place(text: &str, tokens: &[(String, f64)], before: usize) -> usize {
-    let next = match before {
+/// Which of `tokens` begins the next word after the first `before` of them: as
+/// many as there are, where none does.
+fn next_word(tokens: &[(String, f64)], before: usize) -> usize {
+    match before {
         0 => 0,
         _ => tokens[before..].iter().position(|(token, _)| token.starts_with(char::is_whitespace)).map_or(tokens.len(), |i| before + i),
-    };
+    }
+}
+
+/// Where in `text`, all of whose letters are those of `tokens`, the word that
+/// the `next` of them begins is. The two differ in their spaces alone (`'tis`).
+fn place(text: &str, tokens: &[(String, f64)], next: usize) -> usize {
     let letters = tokens[..next].iter().flat_map(|(token, _)| token.chars()).filter(|c| !c.is_whitespace()).count();
     text.char_indices().filter(|(_, c)| !c.is_whitespace()).nth(letters).map_or(text.len(), |(at, _)| at)
+}
+
+/// The words of `text` next to `gap`, a stretch or a piece of one in a recording
+/// at `rate`, that may be heard in it again ([`unechoed`]): the one before it and
+/// the one after it, each only where it is within [`TOKEN_MS`] of that end of
+/// `gap`. One is further off where another piece of the stretch is between them,
+/// read or too quiet to be, or where only a mark was heard near that end. `gap`
+/// comes after the first `before` of `tokens`, and its words go `at` that byte
+/// of `text`, before the word that the `next` of `tokens` begins.
+fn beside<'a>(text: &'a str, at: usize, tokens: &[(String, f64)], (before, next): (usize, usize), gap: &std::ops::Range<usize>, rate: u32) -> (Option<&'a str>, Option<&'a str>) {
+    let (near, secs) = (TOKEN_MS as f64 / 1_000.0, |at: usize| at as f64 / f64::from(rate));
+    // A word is taken to sound for as long as its last token is.
+    let ends = tokens[..before].iter().rev().find(|(token, _)| token.contains(char::is_alphanumeric)).map(|(_, begins)| begins + near);
+    let begins = tokens.get(next).map(|(_, begins)| *begins);
+    (
+        text[..at].split_whitespace().next_back().filter(|_| ends.is_some_and(|ends| ends + near >= secs(gap.start))),
+        text[at..].split_whitespace().next().filter(|_| begins.is_some_and(|begins| begins <= secs(gap.end) + near)),
+    )
+}
+
+/// The words of a stretch of `secs`, read `again` amid [`quiet`], without an
+/// echo of the word heard just `before` it or just `after` it.
+///
+/// Where a word begins is known, not where it ends, nor how long before that
+/// its sound does: some of a word next to a stretch may be in it, and be heard
+/// there again. Only a word that begins within [`TOKEN_MS`] of that end of the
+/// stretch is taken for one: the same word further in is one said twice, and is
+/// kept. So is every word where their times are not known.
+fn unechoed<'a>(again: &'a Heard, secs: f64, before: Option<&str>, after: Option<&str>) -> &'a str {
+    let text = again.text.trim();
+    if again.tokens.is_empty() || again.tokens.len() != again.times.len() {
+        return text;
+    }
+    let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let same = |word: &str, other: Option<&str>| other.is_some_and(|other| !bare(word).is_empty() && bare(word) == bare(other));
+    let (quiet, near) = (f64::from(QUIET_MS.0) / 1_000.0, TOKEN_MS as f64 / 1_000.0);
+    let last = again.tokens.iter().rposition(|token| token.starts_with(char::is_whitespace)).unwrap_or(0);
+    let (first, last) = (again.times[0] - quiet, again.times[last] - quiet);
+    let text = match text.split_whitespace().next() {
+        Some(word) if first <= near && same(word, before) => text[word.len()..].trim_start(),
+        _ => text,
+    };
+    match text.split_whitespace().next_back() {
+        Some(word) if last >= secs - near && same(word, after) => text[..text.len() - word.len()].trim_end(),
+        _ => text,
+    }
 }
 
 /// The words of a recording, as they are answered.
@@ -936,7 +986,8 @@ fn in_time(more: usize, samples: usize, took: Duration, until: Instant) -> bool 
 
 /// What was `heard` in `samples` at `rate`, which `took` so long, with the words
 /// passed over in it put back: each of its [`gaps`] is read again amid quiet,
-/// and has what the model is not [`unsure`] of there.
+/// and has what the model is not [`unsure`] of there, but for an echo of the
+/// words next to it ([`unechoed`]).
 ///
 /// Only as many are, from the first on, as likely end [`GAP_SPARE`] before
 /// `until`, at the pace of the recording's own read; the first that could not
@@ -974,8 +1025,14 @@ fn filled(engine: &mut impl Engine, rate: u32, samples: &[f32], heard: Heard, to
         if again.text.trim().is_empty() || unsure(&again.scores) {
             continue;
         }
-        let at = place(&text, &tokens, *before);
-        parts.extend([text[done..at].trim().to_owned(), again.text.trim().to_owned()]);
+        let next = next_word(&tokens, *before);
+        let at = place(&text, &tokens, next);
+        let (word_before, word_after) = beside(&text, at, &tokens, (*before, next), gap, rate);
+        let again = unechoed(&again, gap.len() as f64 / f64::from(rate), word_before, word_after);
+        if again.is_empty() {
+            continue;
+        }
+        parts.extend([text[done..at].trim().to_owned(), again.to_owned()]);
         done = at;
     }
     if read < found.len() {
@@ -1663,6 +1720,74 @@ mod tests {
                 let (said, after) = read[4_000..].split_at(read.len() - 12_000);
                 assert!(read[..4_000].iter().chain(after).all(|s| *s == 0.0) && said.iter().all(|s| *s == 0.5), "quiet around it alone");
             }
+        }
+    }
+
+    /// A word next to a stretch that is heard again at that end of it is there
+    /// once; the same word further in, or any other, was said there.
+    #[test]
+    fn a_word_next_to_a_stretch_read_again_is_not_there_twice() {
+        let rate = 8_000;
+        // None from 2.3 to 10 s: 7.7 s, from 0.5 to 8.2 s amid its quiet.
+        let said = timed("It was very. Of gold, he said.", &[(" It", 1.0), (" was", 1.5), (" very", 2.0), (".", 2.0), (" Of", 10.0), (" gold", 10.5), (",", 10.7), (" he", 11.0), (" said", 11.5), (".", 39.5)]);
+        for (name, text, tokens, whole) in [
+            ("before it", "Very unusual.", &[(" Very", 0.4), (" un", 1.0), ("usual", 1.2), (".", 1.3)][..], "It was very. unusual. Of gold, he said."),
+            ("after it", "Cuffs of.", &[(" Cuff", 4.0), ("s", 4.2), (" of", 8.0), (".", 8.3)][..], "It was very. Cuffs Of gold, he said."),
+            ("both", "very wide of", &[(" very", 0.75), (" wide", 4.0), (" of", 7.95)][..], "It was very. wide Of gold, he said."),
+            ("nothing else", "Very.", &[(" Ver", 0.4), ("y", 0.6), (".", 0.7)][..], "It was very. Of gold, he said."),
+            ("further in", "Very, very wide of.", &[(" Very", 0.9), (",", 1.0), (" very", 1.3), (" wide", 4.0), (" of", 7.8), (".", 8.3)][..], "It was very. Very, very wide of. Of gold, he said."),
+            ("other words", "Every off", &[(" E", 0.4), ("very", 0.5), (" off", 8.0)][..], "It was very. Every off Of gold, he said."),
+            ("no times", "Very wide of.", &[][..], "It was very. Very wide of. Of gold, he said."),
+        ] {
+            let mut engine = Says(vec![Ok(said.clone()), Ok(timed(text, tokens)), Ok(Heard::default())], Vec::new());
+            let got = words(&mut engine, rate, &vec![0.5; 44 * 8_000], later(), &mut |_| Ok(()));
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0, notes: vec![] }), "{name}");
+        }
+        // Of a stretch read in two pieces, the first has no heard word after
+        // it, and the second none before.
+        let said = timed("So on.", &[(" So", 1.0), (" on", 45.0), (".", 45.2)]);
+        let mut samples = vec![0.5; 46 * 8_000];
+        samples[20 * 8_000..20 * 8_000 + 400].fill(0.0);
+        let first = timed("So on", &[(" So", 0.4), (" on", 19.1)]);
+        let second = timed("So on", &[(" So", 0.5), (" on", 25.4)]);
+        let mut engine = Says(vec![Ok(said), Ok(first), Ok(second)], Vec::new());
+        let got = words(&mut engine, rate, &samples, later(), &mut |_| Ok(()));
+        assert_eq!(got, Ok(Words { text: "So on So on.".into(), dropped: 0, notes: vec![] }));
+        assert_eq!(engine.1.len(), 3);
+    }
+
+    /// A word is next to a stretch only where it is near it in time: not across
+    /// a piece too quiet to be read, nor where only a mark was heard near it. A
+    /// word said at that end of what is read is then kept, whatever it is.
+    #[test]
+    fn a_word_far_from_what_is_read_again_is_not_taken_for_its_echo() {
+        let rate = 8_000;
+        // None from 1.3 to 45 s, cut at 20 s, with one piece too quiet.
+        let said = timed("So on.", &[(" So", 1.0), (" on", 45.0), (".", 45.2)]);
+        for (name, hushed, tokens, whole) in [
+            ("the first piece is quiet", 10_400..160_000, [(" So", 0.5), (" on", 25.4)], "So So on."),
+            ("the last piece is quiet", 160_400..360_000, [(" So", 0.5), (" on", 19.1)], "So on on."),
+        ] {
+            let mut samples = vec![0.5; 46 * 8_000];
+            samples[hushed].fill(0.05);
+            samples[160_000..160_400].fill(0.0);
+            let mut engine = Says(vec![Ok(said.clone()), Ok(timed("So on", &tokens))], Vec::new());
+            let got = words(&mut engine, rate, &samples, later(), &mut |_| Ok(()));
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0, notes: vec![] }), "{name}");
+            assert_eq!(engine.1.len(), 2, "{name}");
+        }
+        // Where a mark is between the word and the stretch, how far apart those
+        // two are tells, not how near the mark is.
+        for (name, mark, of, tokens, whole) in [
+            ("a mark near the word before", 2.2, 10.0, [(" very", 0.5), (" wide", 4.0), (" of", 7.9)], "It was very. wide Of gold."),
+            ("a mark far from the word before", 3.0, 10.0, [(" very", 0.5), (" wide", 4.0), (" of", 7.0)], "It was very. very wide Of gold."),
+            ("a mark near the word after", 10.0, 10.2, [(" very", 0.5), (" wide", 4.0), (" of", 8.0)], "It was very. wide Of gold."),
+            ("a mark far from the word after", 10.0, 11.0, [(" very", 0.5), (" wide", 4.0), (" of", 8.0)], "It was very. wide of Of gold."),
+        ] {
+            let said = timed("It was very. Of gold.", &[(" It", 1.0), (" was", 1.5), (" very", 2.0), (".", mark), (" Of", of), (" gold", 11.5), (".", 39.0)]);
+            let mut engine = Says(vec![Ok(said), Ok(timed("very wide of", &tokens)), Ok(Heard::default())], Vec::new());
+            let got = words(&mut engine, rate, &vec![0.5; 44 * 8_000], later(), &mut |_| Ok(()));
+            assert_eq!(got, Ok(Words { text: whole.into(), dropped: 0, notes: vec![] }), "{name}");
         }
     }
 
