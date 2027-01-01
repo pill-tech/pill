@@ -2333,7 +2333,7 @@ impl LocalSockets {
 
     /// `sockets` as they are now, each that [`unix_socket_literals`] names,
     /// whoever's data they are in.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn found(sockets: &[PathBuf]) -> LocalSockets {
         let mut out = LocalSockets::default();
         for socket in sockets {

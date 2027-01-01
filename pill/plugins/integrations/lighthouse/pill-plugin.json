@@ -111,7 +111,8 @@
     "block_dotted_flags": true,
     "os_support": [
       "macos",
-      "linux"
+      "linux",
+      "windows"
     ],
     "execution_locality": "any_node",
     "capability_tiers": [

@@ -61,3 +61,7 @@ Dotted flags: yargs dot-notation is on by default (@usebruno/cli 4.4.0 parses wi
 `bru run` works only at a collection's root, has no flag that names one, and a run started in an empty folder, so every call ended with exit 4 (`You can run only at the root of a collection`). It now starts in the thread's folder, or in the one inside it the call names (`folder`), on the thread's own machine. From elsewhere it starts in an empty folder as before: no collection is there.
 
 Traced on 2026-12-26 at a collection's root, 4.4.0: it read `bruno.json` and the `.bru` files, and looked for `opencollection.yml`, `collection.bru` and `.env`. Those are the collection it is asked to run: its scripts stay in the default safe sandbox (`--sandbox` is refused), and its requests go where the collection says, as before.
+
+## Windows (2027-01-01)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). `bru --version` ran on the machine itself and held in an AppContainer. No collection was run there.

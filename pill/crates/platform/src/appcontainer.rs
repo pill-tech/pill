@@ -1528,8 +1528,10 @@ impl Access {
 /// `SetNamedSecurityInfoW`) follow a reparse point **at `path` itself**: a
 /// junction or symbolic link there has its *target*'s access list changed.
 /// So grant only paths the node made itself and still holds (a run's
-/// folder, a profile's, a Pill-managed program), never one a run, a user or
-/// another process could have replaced with a link.
+/// folder, a profile's, a Pill-managed program), or the real path, its links
+/// followed just before, of a program this machine had already and the run
+/// starts (one on the `PATH`, such as `node.exe`); never one a run or
+/// another user could replace with a link.
 pub fn grant(path: &Path, sid: &Sid, access: Access) -> io::Result<()> {
     let inherit = if path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
     set_entry(path, sid, access.mask(), GRANT_ACCESS, inherit)
@@ -1539,7 +1541,8 @@ pub fn grant(path: &Path, sid: &Sid, access: Access) -> io::Result<()> {
 /// (`REVOKE_ACCESS`): what [`grant`] added there. Entries `path` inherits
 /// from a parent naming `sid` stay until they are revoked on that parent
 /// (inherited entries are the parent's to change). As [`grant`], it
-/// follows a reparse point at `path` itself: only for a path the node made.
+/// follows a reparse point at `path` itself: only for a path [`grant`] may
+/// be given.
 pub fn revoke(path: &Path, sid: &Sid) -> io::Result<()> {
     set_entry(path, sid, 0, REVOKE_ACCESS, NO_INHERITANCE)
 }

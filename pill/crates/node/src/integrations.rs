@@ -144,6 +144,7 @@ mod local_permission;
 mod local_import;
 mod local_signin;
 mod mcp_probe;
+mod npm_node;
 mod owner_step;
 mod output_spool;
 pub use output_spool::sweep_orphaned_outputs;
@@ -350,9 +351,6 @@ pub const SECRET_VALUE_MOST: usize = 64 * 1024;
 const INSTALL_WAIT: Duration = Duration::from_secs(15 * 60);
 /// How long a program has to say its version.
 const VERSION_WAIT: Duration = Duration::from_secs(30);
-/// What an npm install says on Windows, where Pill runs none yet: never that
-/// npm is missing, which it may not be.
-const NO_NPM_ON_WINDOWS: &str = "this installs with npm, which Pill cannot use on Windows yet: set it up on a Mac or Linux machine";
 /// The largest release artifact downloaded.
 const DOWNLOAD_MOST: u64 = 512 * 1024 * 1024;
 /// What a release archive may unpack to, at most: in all, per entry, and
@@ -868,10 +866,10 @@ fn thread_folder_here(folder: &str, thread: &str, data: &Path) -> Option<PathBuf
 /// gives `C:\...`), a share's `\\?\UNC\` kept as it is.
 fn plain_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        if !rest.starts_with("UNC\\") {
-            return PathBuf::from(rest);
-        }
+    if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && !rest.starts_with("UNC\\")
+    {
+        return PathBuf::from(rest);
     }
     path
 }
@@ -2057,8 +2055,8 @@ impl Runner {
                 if let Some(program) = &order.program
                     && install_files_match(&dir, files)
                     && let Ok(Some(found)) = self.find(program)
-                    && found.starts_with(crate::vm::paths::resolved(&dir))
-                    && let Ok(checked) = self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, &found).await
+                    && crate::vm::paths::below(&found, &crate::vm::paths::resolved(&dir)).is_some()
+                    && let Ok(checked) = self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, program, &found).await
                 {
                     if cfg!(unix) && npm_pkg.is_some() && bin_dir.is_some() {
                         self.relink_checked(program, &checked)?;
@@ -2156,23 +2154,35 @@ impl Runner {
                     (Some(program), Some(sub)) => {
                         install_relative(sub)?;
                         // As the system runs it: uv's `<program>.exe` on
-                        // Windows.
-                        let Some(built) = crate::setup::runnable_as(dir.join(sub).join(program)) else {
-                            return Ok((false, None, Some(format!("the install left no {program} where it should be"))));
+                        // Windows, where npm's are batch files and the
+                        // package's own file is what is run ([`npm_node`]).
+                        let npm_script = npm_pkg.filter(|_| cfg!(windows));
+                        let built = match npm_script {
+                            Some(package) => match npm_node::bin_program(&dir, package, expected_version, program) {
+                                Ok(built) => built,
+                                Err(why) => return Ok((false, None, Some(why))),
+                            },
+                            None => match crate::setup::runnable_as(dir.join(sub).join(program)) {
+                                Some(built) => built,
+                                None => return Ok((false, None, Some(format!("the install left no {program} where it should be")))),
+                            },
                         };
                         // `#23456` Minor 5b: linked to what was checked (for
                         // npm, the package's own file, canonical), never
                         // through `.bin`'s link again, which npm may change.
-                        let checked = match self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, &built).await {
+                        let checked = match self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, program, &built).await {
                             Ok(checked) => checked,
                             Err(why) => return Ok((false, None, Some(why))),
                         };
-                        self.link_install(program, &checked)?;
+                        match npm_script {
+                            Some(_) => self.link_as(program, &checked, Pointed::NodeScript)?,
+                            None => self.link_install(program, &checked)?,
+                        }
                         self.gc_installs(&order.plugin_id, version).await;
                     }
                     (Some(program), None) => {
                         let found = self.find(program)?.ok_or_else(|| format!("{program} is not found once installed"))?;
-                        if let Err(why) = self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, &found).await {
+                        if let Err(why) = self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, program, &found).await {
                             return Ok((false, None, Some(why)));
                         }
                     }
@@ -2321,13 +2331,15 @@ impl Runner {
         if !INSTALLERS.contains(&first.as_str()) {
             return Err(format!("{first} is not one of the package managers an install runs"));
         }
-        // npm is a batch file there, and so is what it links: neither is
-        // started ([`check_npm_program`]'s residual).
-        if cfg!(windows) && first == "npm" {
-            return Err(NO_NPM_ON_WINDOWS.to_owned());
-        }
-        let program = self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?;
-        let args: Vec<String> = rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text)).collect();
+        // npm is a batch file there, never started: its own script is, by
+        // the `node.exe` it came with ([`npm_node`]).
+        let (program, npm_cli) = if cfg!(windows) && first == "npm" {
+            let (node, cli) = self.npm_by_node(rest)?;
+            (node, Some(cli))
+        } else {
+            (self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?, None)
+        };
+        let args: Vec<String> = npm_cli.into_iter().chain(rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text))).collect();
         let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None, under_way: None };
         bounded(&prepared, wait, 16 * 1024, false).await
     }
@@ -2406,16 +2418,22 @@ impl Runner {
     /// by the installed package's own `package.json` for an npm install
     /// (`npm_pkg`, as [`resolve_npm_package`] settled it), its linked
     /// program resolving inside that package's own folder
-    /// ([`check_npm_install`]), else by the program's own `--version`.
+    /// ([`check_npm_install`]; on Windows the very file its `package.json`
+    /// names for `name`, [`npm_node::bin_program_is`]), else by the
+    /// program's own `--version`.
     /// Neither a uv tool's nor an npm package's program is asked: a stdio
     /// MCP server waits on its input whatever its arguments say.
     ///
     /// What to link: for npm the checked program's canonical file inside
     /// `node_modules/<package>`, else `program` as it was given.
-    async fn install_checked(&self, dir: &Path, env: &BTreeMap<String, String>, expected: &str, uv_package: Option<&str>, npm_pkg: Option<&str>, program: &Path) -> Result<PathBuf, String> {
+    #[allow(clippy::too_many_arguments)] // an install's own parts, each named once
+    async fn install_checked(&self, dir: &Path, env: &BTreeMap<String, String>, expected: &str, uv_package: Option<&str>, npm_pkg: Option<&str>, name: &str, program: &Path) -> Result<PathBuf, String> {
         if uv_package.is_none()
             && let Some(package) = npm_pkg
         {
+            if cfg!(windows) {
+                return npm_node::bin_program_is(dir, package, expected, name, program);
+            }
             return check_npm_install(dir, package, expected, program);
         }
         let Some(package) = uv_package else { return self.says_version(program, expected).await.map(|()| program.to_path_buf()) };
@@ -2459,6 +2477,13 @@ impl Runner {
     /// made new beside it and moved into place in one step: a file or link
     /// there before is replaced, a folder never.
     fn link_install(&self, program: &str, target: &Path) -> Result<(), String> {
+        self.link_as(program, target, if is_jar(program) { Pointed::Jar } else { Pointed::Program })
+    }
+
+    /// [`Self::link_install`], `target` being what `to` says: told apart only
+    /// where no link is made (Windows).
+    #[cfg_attr(unix, allow(unused_variables))]
+    fn link_as(&self, program: &str, target: &Path, to: Pointed) -> Result<(), String> {
         program_check(program)?;
         let root = self.data.join(DIR);
         private_dir(&root)?;
@@ -2484,7 +2509,6 @@ impl Runner {
         // Pill's installs, nor written over while a copy runs.
         #[cfg(not(unix))]
         {
-            let to = if is_jar(program) { Pointed::Jar } else { Pointed::Program };
             let pointer = format_pointer(to, &root.join(INSTALLS), target).map_err(|why| format!("{program} could not be linked: {why}"))?;
             // Pointed there already: left as it is, as a link is above. A
             // server hosted from it is told changed by when this was written
@@ -2607,7 +2631,7 @@ impl Runner {
             // A pointer, where no link was made (Windows): the version it
             // names, as written.
             if meta.is_file() && meta.len() <= POINTER_MOST {
-                for to in [Pointed::Jar, Pointed::Program] {
+                for to in [Pointed::Jar, Pointed::Program, Pointed::NodeScript] {
                     if let Ok(Some(text)) = read_pointer_file(to, &at, "")
                         && let Some([plugin, version, _, ..]) = pointer_parts(to, &text).as_deref()
                         && plugin_dir.file_name() == Some(std::ffi::OsStr::new(plugin))
@@ -3099,21 +3123,20 @@ impl Runner {
             return Ok(None);
         }
         // Told a pointer by its first bytes, before it must read as text: a
-        // small program copied there is none.
-        let prefix = Pointed::Program.prefix().as_bytes();
-        let mut head = Vec::with_capacity(prefix.len());
+        // small program copied there is none. What it points at is a program,
+        // or an npm package's script ([`npm_node`]).
+        let most = Pointed::NodeScript.prefix().len().max(Pointed::Program.prefix().len());
+        let mut head = Vec::with_capacity(most);
         std::fs::File::open(&at)
-            .and_then(|file| file.take(prefix.len() as u64).read_to_end(&mut head))
+            .and_then(|file| file.take(most as u64).read_to_end(&mut head))
             .map_err(|err| format!("{} {program} cannot be read: {}", Pointed::Program.looked_for(), err.kind()))?;
-        if head != prefix {
-            return Ok(None);
-        }
-        let Some(text) = read_pointer_file(Pointed::Program, &at, program)? else { return Ok(None) };
+        let Some(to) = [Pointed::Program, Pointed::NodeScript].into_iter().find(|to| head.starts_with(to.prefix().as_bytes())) else { return Ok(None) };
+        let Some(text) = read_pointer_file(to, &at, program)? else { return Ok(None) };
         if std::fs::symlink_metadata(self.data.join(DIR).join(INSTALLS)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
             return Ok(None);
         }
-        let installs = self.installs_real(Pointed::Program, program)?;
-        Ok(resolve_pointer(Pointed::Program, &installs, program, &text)?.map(|(_, real)| real))
+        let installs = self.installs_real(to, program)?;
+        Ok(resolve_pointer(to, &installs, program, &text)?.map(|(_, real)| real))
     }
 
     /// The `PATH` a run is given: the node's own, and last on it the folder
@@ -3152,7 +3175,13 @@ impl Runner {
         }
         let found = std::env::split_paths(&self.path).filter(|dir| dir.is_absolute()).find_map(|dir| crate::setup::runnable_as(dir.join(program)));
         let Some(found) = found else { return Ok(None) };
-        let real = std::fs::canonicalize(&found).map_err(|err| format!("{program}: {err}"))?;
+        self.interpreter_at(program, &found).map(Some)
+    }
+
+    /// The interpreter `program` found at `found`, its links followed, held
+    /// to what [`Self::find_interpreter`] refuses.
+    fn interpreter_at(&self, program: &str, found: &Path) -> Result<PathBuf, String> {
+        let real = std::fs::canonicalize(found).map_err(|err| format!("{program}: {err}"))?;
         let real_name = real.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         if always_refused(&real_name) {
             return Err(format!("{program} is {}, which runs other programs or code: it is never run as an integration", real.display()));
@@ -3161,12 +3190,15 @@ impl Runner {
             return Err(format!("{program} is {}, another interpreter than the manifest names: it is never run as an integration", real.display()));
         }
         let integrations = self.data.join(DIR);
-        let real_integrations = std::fs::canonicalize(&integrations).unwrap_or_else(|_| integrations.clone());
-        if [&found, &real].iter().any(|path| path.starts_with(&integrations) || path.starts_with(&real_integrations)) {
+        // As the `PATH` names it, by its real folder (which a link may lead
+        // to) and once its own links are followed.
+        let places = [found.to_path_buf(), found.parent().map(crate::vm::paths::resolved).unwrap_or_default(), real.clone()];
+        let walls = [crate::vm::paths::resolved(&integrations), integrations.clone()];
+        if places.iter().any(|place| walls.iter().any(|wall| crate::vm::paths::below(place, wall).is_some())) {
             return Err(format!("{program} lives in pill's integrations folder: an interpreter is never run from there"));
         }
-        check_apart(&found, &integrations.join(PROFILES))?;
-        Ok(Some(real))
+        check_apart(found, &integrations.join(PROFILES))?;
+        Ok(real)
     }
 
     /// Where a run's program is: [`Self::find_interpreter`] for an
@@ -3189,6 +3221,8 @@ impl Runner {
     fn locate(&self, run: &IntegrationRunSpec) -> Result<Located, String> {
         if !is_interpreter(&run.program) {
             return Ok(match self.find(&run.program)? {
+                // An npm program on Windows is run by `node`, missing alike.
+                Some(found) if self.is_npm_script(cfg!(windows), &found) && self.node_program()?.is_none() => Located::Missing("node".to_owned()),
                 Some(found) => Located::Found(found),
                 None => Located::Missing(run.program.clone()),
             });
@@ -3971,7 +4005,7 @@ impl Runner {
         let caller = if owner_step { argv.to_vec() } else { bind_args(&run.arg_bindings, &prefix, manifest_args, argv)? };
         let mut args = prefix;
         args.extend(config_words);
-        args.extend(manifest_args.iter().cloned());
+        args.extend(manifest_args.iter().map(|word| npm_node::null_device(cfg!(windows), word)));
         args.extend(caller);
         // Every run's own empty folder, made for it alone and its working
         // folder (but where `run_folder` says another): a call from here as
@@ -4201,7 +4235,12 @@ impl Runner {
             }
             uber_guard::wrap(&guard, &program, args, &self.path)?
         } else {
-            (program, args)
+            // An npm package's program on Windows starts as `node.exe` with
+            // its script ([`npm_node`]). Fails closed.
+            if self.is_npm_script(cfg!(windows), &program) {
+                npm_node::name_the_shell(&mut env);
+            }
+            self.through_node(cfg!(windows), program, args, confine.as_mut())?
         };
         let secret_forms = scrub_forms(&secrets);
         let secret_longest_form = longest_secret_form(&secret_forms);
@@ -6052,6 +6091,11 @@ fn npm_version_echo_ok(version: &str) -> bool {
 /// version it names is said back only when it is plainly one
 /// ([`npm_package_name_ok`], [`npm_version_echo_ok`]), never its text else.
 fn check_npm_package_json(dir: &Path, package: &str, expected: &str) -> Result<(), String> {
+    npm_package_json(dir, package, expected).map(drop)
+}
+
+/// [`check_npm_package_json`], and what that `package.json` says.
+fn npm_package_json(dir: &Path, package: &str, expected: &str) -> Result<Value, String> {
     use std::io::Read;
     let bare = |version: &str| version.strip_prefix('v').unwrap_or(version).to_owned();
     let expected = bare(expected);
@@ -6080,7 +6124,7 @@ fn check_npm_package_json(dir: &Path, package: &str, expected: &str) -> Result<(
     }
     let json: Value = serde_json::from_str(&text).map_err(|_| format!("{package}'s package.json is not JSON: it is not trusted to be {expected}"))?;
     match (json.get("name").and_then(Value::as_str), json.get("version").and_then(Value::as_str)) {
-        (Some(name), Some(found)) if name == package && bare(found) == expected => Ok(()),
+        (Some(name), Some(found)) if name == package && bare(found) == expected => Ok(json),
         (Some(name), _) if name != package && npm_package_name_ok(name) => Err(format!("npm installed {name}, not {package}")),
         (Some(name), _) if name != package => Err(format!("{package}'s package.json names another package: it is not trusted to be {expected}")),
         (None, _) => Err(format!("{package}'s package.json names no package: it is not trusted to be {expected}")),
@@ -6111,9 +6155,8 @@ fn check_npm_install(dir: &Path, package: &str, expected: &str, program: &Path) 
 /// be followed: it relies on [`check_npm_package_json`] having refused one
 /// first ([`check_npm_install`] keeps that order).
 ///
-/// Residual (`#23456` Minor 5a): on Windows npm's `.bin` holds cmd shims,
-/// not links, and the program would be read from `package.json`'s `bin`;
-/// npm installs are not run there yet.
+/// On Windows npm's `.bin` holds batch files, not links: what is checked
+/// there is the file `package.json`'s `bin` names ([`npm_node`]).
 fn check_npm_program(dir: &Path, package: &str, expected: &str, program: &Path) -> Result<PathBuf, String> {
     let expected = expected.strip_prefix('v').unwrap_or(expected);
     let mut pkg_dir = dir.join("node_modules");
@@ -6429,12 +6472,13 @@ fn is_jar(program: &str) -> bool {
     lower.len() > ".jar".len() && lower.ends_with(".jar")
 }
 
-/// What a pointer file in Pill's installs ([`BIN`]) names: a JAR, or a
-/// program.
+/// What a pointer file in Pill's installs ([`BIN`]) names: a JAR, a
+/// program, or an npm package's script, which `node` runs ([`npm_node`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pointed {
     Jar,
     Program,
+    NodeScript,
 }
 
 impl Pointed {
@@ -6443,6 +6487,7 @@ impl Pointed {
         match self {
             Pointed::Jar => "pill-jar-v1:",
             Pointed::Program => "pill-bin-v1:",
+            Pointed::NodeScript => "pill-node-v1:",
         }
     }
 
@@ -6451,6 +6496,7 @@ impl Pointed {
         match self {
             Pointed::Jar => "the JAR",
             Pointed::Program => "the program",
+            Pointed::NodeScript => "the npm program",
         }
     }
 
@@ -6459,6 +6505,7 @@ impl Pointed {
         match self {
             Pointed::Jar => "the pinned JAR",
             Pointed::Program => "the installed program",
+            Pointed::NodeScript => "the installed npm program",
         }
     }
 
@@ -6467,15 +6514,18 @@ impl Pointed {
         match self {
             Pointed::Jar => "a regular .jar file",
             Pointed::Program => "a regular .exe or .com file",
+            Pointed::NodeScript => "a regular script file",
         }
     }
 
     /// Whether a file of this name is of its kind: a program is one Windows
-    /// starts itself, never a batch file or a script.
+    /// starts itself, never a batch file or a script; a script is one
+    /// `node` reads as its own (`cli.js`, `cf`), never one Windows starts.
     fn is(self, file: &str) -> bool {
         match self {
             Pointed::Jar => is_jar(file),
             Pointed::Program => Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com")),
+            Pointed::NodeScript => Path::new(file).extension().is_none_or(|ext| ["js", "mjs", "cjs"].iter().any(|script| ext.eq_ignore_ascii_case(script))),
         }
     }
 }
@@ -6495,7 +6545,7 @@ fn pointer_part(part: &str) -> bool {
 /// Pill's link to a built-in's JAR or program where it can make no link
 /// (Windows): a small text file in its installs ([`BIN`]) naming it by its
 /// path in Pill's installs, `pill-jar-v1:<plugin>/<version>/<path>` (a
-/// program's starts `pill-bin-v1:`) and a line break, so it runs from its
+/// program's starts `pill-bin-v1:`, an npm script's `pill-node-v1:`) and a line break, so it runs from its
 /// version's folder as a linked one does ([`resolve_pointer`]), beside the
 /// files it came with, never a copy outside it. Refused unless
 /// `installs_at` is a real folder of its own and `target`, its real path,
@@ -7513,14 +7563,12 @@ fn now_ms() -> u64 {
 /// is, holds or sits inside the profiles' folder. `/` is never counted as
 /// a program's folder.
 fn check_apart(program: &Path, profiles: &Path) -> Result<(), String> {
-    let real_profiles = std::fs::canonicalize(profiles).unwrap_or_else(|_| profiles.to_path_buf());
-    let mut dirs: Vec<PathBuf> = program.parent().map(Path::to_path_buf).into_iter().collect();
-    if let Ok(real) = std::fs::canonicalize(program) {
-        dirs.extend(real.parent().map(Path::to_path_buf));
-    }
-    for dir in dirs.iter().filter(|dir| dir.parent().is_some()) {
+    use crate::vm::paths::{below, resolved};
+    let (real, real_profiles) = (resolved(program), resolved(profiles));
+    let dirs = [program.parent(), real.parent()];
+    for dir in dirs.into_iter().flatten().filter(|dir| dir.parent().is_some()) {
         for root in [profiles, real_profiles.as_path()] {
-            if dir.starts_with(root) || root.starts_with(dir) {
+            if below(dir, root).is_some() || below(root, dir).is_some() {
                 return Err(format!("{} lives where integration profiles are kept: installs and profiles are kept apart", program.display()));
             }
         }

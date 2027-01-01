@@ -223,3 +223,7 @@ Left to Standard on purpose:
 - `status:hooks`: addresses that act on their own.
 - `blobs:get`, `agents:*`, `database *`: a site's own data, or work started on it.
 - Every other `api` method: a new one could change something.
+
+## Windows (2027-01-01)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). `netlify --version` and, with a made-up token, `netlify api getCurrentUser` ran on the machine itself (Netlify answered `Unauthorized`). `NETLIFY_USE_LEGACY_AUTH_STORAGE=1` keeps the token out of Windows Credential Manager too. **API token alone:** `netlify login` needs a terminal, which the node gives a sign-in on macOS and Linux only, so the `browser` way's `os_support` leaves Windows out. Held in an AppContainer with no network, `--version` took about 40 seconds, most of it giving access to its install and taking it back, and the `api` call did not end in a minute. **Triggers** (`poll`) run held in an AppContainer on the PC that keeps the integration too, and need the network: on Windows that takes the one-time administrator setup (`pill-node setup-windows-confinement`), without which each poll is refused. No trigger was run there.

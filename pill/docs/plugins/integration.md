@@ -181,6 +181,40 @@ What each strategy checks:
 | `system_binary` | `package_spec` (optional) | **Unpinned.** Nothing is installed and nothing is checksummed: the program must already be on the node, at whatever version the node has. Given `version`, pill checks it is the one found. Never a package runner (`npx`, `pnpx`, `uvx`, `bunx`, `pipx`) nor a package manager (`npm`, `pnpm`, `yarn`, `yarnpkg`, `corepack`, `uv`, `pip`, `gem`, `go`): those fetch and run the newest code, or whatever package a call names (`npm exec`, `pnpm dlx`, `yarn dlx`, and any unique prefix npm takes), and pill and the schema refuse them as `command`. Run the package's own installed program instead. |
 | `remote_mcp` | none | Nothing to install. Only a `remote_mcp` runtime takes it, and it takes no other field. |
 
+**`npm` on Windows.** npm, and every program it links, is a batch file
+there, and none is ever started: `cmd.exe` would read its arguments in its
+own way. The node runs npm as `node.exe <npm-cli.js>`, the one beside the
+`node.exe` on its `PATH`, and refuses an install whose packages' own scripts
+are on. The program is the file the package's own `package.json` names in
+`bin`: plain names inside the package's folder, through no link or junction,
+its first line `#!/usr/bin/env node` (or `env -S node` with
+`--no-deprecation` or `--no-warnings` and nothing else); anything else is not
+installed. A run starts `node.exe <file>`, the manifest's and the caller's
+arguments after the file, where Node.js reads no option of its own. Install
+and run take the same `node.exe`, the first on the `PATH`; one Pill does not
+run is refused, not passed over for the next.
+
+Some runs are held in an AppContainer, let run that one `node.exe` besides the
+package: a call from another machine, and on the PC that keeps the integration
+too, its triggers (a `poll`) and a call given `input_files`. A held run that
+needs the network (`permissions.network`) takes the one-time administrator
+setup, `pill-node setup-windows-confinement`, and is refused without it. Three
+things differ in a held run: a program that reads a child's output through a
+pipe waits until the call's time is up (a child given the call's own output
+runs, held as its parent is); where Node.js's own folder is not open to app
+containers, the program cannot start `node.exe` again itself; and a large
+package (thousands of files) adds many seconds to each call, while access to
+it is given and taken back.
+
+An MCP server (`stdio_mcp`) cannot be held on Windows yet, npm's or another.
+A thread's session with one is held, on its own machine too, unless its
+manifest needs what is the machine's own (as a [trigger](#event-triggers) is),
+so every session of a held server is refused there: leave `windows` out of its
+`os_support`.
+
+A manifest's argument that is `/dev/null`, or a flag's whole value
+(`--env=/dev/null`), is given as Windows' own empty device, `\\.\NUL`.
+
 `package_spec` is the package's bare name as its package manager knows it,
 with no version and no options: `@scope/cli`, `tool`, `owner/tap/formula`.
 The version is only ever `version`, so a range can never ride in on the

@@ -83,7 +83,7 @@
       "cloudflare.config.cjs",
       "/package.json"
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "requires_socket_gate": false,
     "capability_tiers": ["read_only", "standard", "admin"],

@@ -46,7 +46,7 @@
       { "subcommand": ["test"], "flag": "--ui-port" },
       { "subcommand": ["install"], "flag": "--with-deps" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["standard"]
   },

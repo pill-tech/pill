@@ -69,7 +69,7 @@
       { "flag": "-y", "tier": "read_only" },
       { "flag": "--confirm", "tier": "read_only" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "tier_subcommands": {
       "read_only": [

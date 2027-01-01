@@ -72,3 +72,9 @@ Read from the source at the pinned version (`dist/tools.js`, `schemas.js`, `sear
 ## Re-audit
 
 On a new release: re-read `src/index.ts` (entry points and subcommands), `src/server.ts` and `src/tools.ts` (the write gate and annotations) and `src/search-console.ts` (scopes); re-run the install with `--ignore-scripts` and `tools/list` with writes off and on.
+
+## Windows (2027-01-01)
+
+**Not offered on Windows.** A thread's session with this server is always held in the system's sandbox, on the machine that keeps it as from any other, and Pill cannot hold an MCP server (`stdio_mcp`) on Windows yet: every thread, local or remote, would be refused. So `os_support` leaves Windows out until it can, which is separate work.
+
+The server itself was checked there, started outside any sandbox (as no thread's session is), on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). The server started and, with no sign-in, ended with its own `No credentials found`, as it does elsewhere. No sign-in was made there.

@@ -92,7 +92,7 @@
         "tier": "read_only"
       }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "proxy_allowed": true,
     "capability_tiers": ["read_only", "standard", "admin"],

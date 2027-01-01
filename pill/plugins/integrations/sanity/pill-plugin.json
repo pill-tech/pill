@@ -152,7 +152,8 @@
     ],
     "os_support": [
       "macos",
-      "linux"
+      "linux",
+      "windows"
     ],
     "execution_locality": "any_node",
     "proxy_allowed": true,

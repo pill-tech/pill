@@ -68,3 +68,7 @@ On a new release: re-read `cli/cli-flags.js` for options that load code, read fl
 ## Temporary files (2026-12-26)
 
 Chrome's profile goes in `TMPDIR`, and its `SingletonSocket` with it: under the profile's own folder that path was past the 107 bytes a Unix socket's holds on Linux, and Lighthouse waited for ever (`waiting for dynamic debugging port`). `TMPDIR` is now a short private folder of the profile's (`/var/tmp/pill-<uid>/<hash>/t`, `0700`).
+
+## Windows (2027-01-01)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). In a signed-in desktop session, an audit of `https://example.com` with this manifest's arguments ended in about 10 seconds and left no Chrome running. Held in an AppContainer, the audit failed after about half a minute, still waiting for Chrome (`waiting for dynamic debugging port`): a call from another machine does not work there yet. Over SSH with nobody signed in, the report was written, but Windows refused the `taskkill` Lighthouse closes Chrome with, and the run did not end.

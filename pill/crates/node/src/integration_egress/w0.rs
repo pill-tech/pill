@@ -16,8 +16,9 @@
 //!   `AppData`, `LocalAppData`, `ProgramData`, nor pill's data folder itself
 //!   or a folder above one of them ([`refused_root`]): only folders inside
 //!   them a run owns or reads. A read grant Windows refuses to this user
-//!   (a system folder: `ALL APPLICATION PACKAGES` reads it already) is left
-//!   out, never widened.
+//!   (a system folder, an administrator's) is left out, never widened: the
+//!   run then reads it only where every container may (`ALL APPLICATION
+//!   PACKAGES`), or not at all.
 //! - **A ledger** (`<data>/integrations/appcontainer/<profile>.json`) names
 //!   the profile and every path granted before the first grant is made, and
 //!   goes only once every grant is revoked and the profile deleted: a run

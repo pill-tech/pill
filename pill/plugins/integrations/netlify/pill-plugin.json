@@ -68,7 +68,7 @@
       { "subcommand": ["sites:list"], "flag": "--json", "tier": "read_only" },
       { "subcommand": ["sites:search"], "flag": "--json", "tier": "read_only" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only", "standard", "admin"],
     "tier_subcommands": {
@@ -100,6 +100,7 @@
         "name": "Browser sign-in",
         "note": "Approve the Netlify CLI in your browser",
         "flow": "device_code",
+        "os_support": ["macos", "linux"],
         "login_url_only": true,
         "login_terminal": true,
         "login_args": ["login", "--new"],

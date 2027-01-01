@@ -82,3 +82,7 @@ A profile kept at Read-only from before is refused every call until its owner ra
 Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
 
 Checked on the pinned 1.66.0: `playwright test` with no config uses the working folder as its root and test folder, so it finds no tests; `-c, --config <file>` takes a config file or test folder. The quick example passes `-c` by absolute path.
+
+## Windows (2027-01-01)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). `playwright --version` ran on the machine itself and held in an AppContainer. `playwright install chromium-headless-shell` and then `playwright screenshot https://example.com` worked when run by hand with its home folders moved as a run's are: the browser goes in `%LOCALAPPDATA%`, which a run has in its profile's own folder. `--channel=msedge` does not find the system's Edge: Playwright looks under `%ProgramFiles(x86)%`, which a run is not given.

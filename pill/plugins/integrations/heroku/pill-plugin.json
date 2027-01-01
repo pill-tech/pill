@@ -549,7 +549,8 @@
     ],
     "os_support": [
       "macos",
-      "linux"
+      "linux",
+      "windows"
     ],
     "execution_locality": "any_node",
     "capability_tiers": [
@@ -703,6 +704,7 @@
         "name": "Browser sign-in",
         "note": "Approve the Heroku CLI in your browser",
         "flow": "device_code",
+        "os_support": ["macos", "linux"],
         "login_url_only": true,
         "login_same_network": true,
         "login_terminal": true,

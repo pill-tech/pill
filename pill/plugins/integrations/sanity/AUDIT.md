@@ -80,3 +80,7 @@ Every run starts in a fresh, empty working folder of its own, removed when the r
 ## Sign-in sheet (2026-12-14)
 
 The key keeps its keystore name, variable and page. It gains the sheet's own words from Pill's sign-in catalog where it has them: the vendor's name for the key, the step title and where to look on the page (`create_label`, `create_note`), and the vendor's own permission names per level (`permissions`).
+
+## Windows (2027-01-01)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). `sanity --version` and, with a made-up token, `sanity whoami` ran on the machine itself. Held in an AppContainer with no network, `whoami` said so and ended. **Triggers** (`poll`) run held in an AppContainer on the PC that keeps the integration too, and need the network: on Windows that takes the one-time administrator setup (`pill-node setup-windows-confinement`), without which each poll is refused. No trigger was run there.

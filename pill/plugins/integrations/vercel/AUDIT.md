@@ -232,3 +232,7 @@ Left to Standard on purpose:
 Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
 
 Checked on the pinned 69.1.0: `vercel list` reads the linked project (`.vercel/project.json` in the working folder) unless given `--all`, and `vercel env` reads only the linked project. The global `--cwd <DIR>` runs a command in another folder, so the quick examples use `vercel list --all` and `vercel env list ... --cwd /absolute/path/to/linked/project`.
+
+## Windows (2027-01-01)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). `vercel --version` ran on the machine itself and held in an AppContainer: it starts its own native build (`@vercel/vc-native-win32-x64`), which ran held too. With a made-up token, a call on the machine itself was answered (`The token provided via VERCEL_TOKEN environment variable is not valid`); held with no network, it did not end in 40 seconds. No sign-in was made there. **Triggers** (`poll`) run held in an AppContainer on the PC that keeps the integration too, and need the network: on Windows that takes the one-time administrator setup (`pill-node setup-windows-confinement`), without which each poll is refused. No trigger was run there.
