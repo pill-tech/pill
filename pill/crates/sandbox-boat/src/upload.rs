@@ -293,6 +293,11 @@ fn address(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str) ->
             }
         };
         if !again {
+            if err.is_transient() {
+                // Its time ran out, or it was let go of: no word on the address.
+                api.go_on()?;
+                deadline.request()?;
+            }
             return Err(refusal(api, id, err));
         }
         api.pause(env.poll);
@@ -307,14 +312,16 @@ fn address(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str) ->
 
 /// boat.dev's refusal of an address. One `exec` would meet too is said by its
 /// own code. Any other is of the address alone: a key without `file.write`, a
-/// sandbox that is `boat-only`, a boat.dev that gives none.
+/// sandbox that is `boat-only`, a boat.dev that gives none. So is a server
+/// error, or no answer, once it is not asked again: `exec` may work still, and
+/// says so itself where it does not.
 fn refusal(api: &Api, id: &str, err: ApiError) -> Fail {
     let alone = match err.status() {
         Some(401 | 402 | 429) => false,
         Some(404 | 410) => !err.code().contains("sandbox"),
         Some(409 | 423 | 425) => err.code() == codes::INBOUND_CLOSED,
-        Some(status) => status < 500 || status == 501,
-        None => false,
+        Some(_) => true,
+        None => err.is_network(),
     };
     match alone {
         true => no_way(api, id, &err.to_string()),
@@ -359,6 +366,8 @@ fn unpack(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, dead
             None => Err(Fail::bad_answer("boat.dev did not say that the archive was unpacked")),
         },
         Some(HAS_LINKS) if !links_seen => Ok(Unpacked::HasLinks),
+        // Put, and yet not there to be read: no other address mends that.
+        Some(NOT_WHOLE) if inline.is_none() => Err(no_way(api, id, "the archive that was put is not there whole, or cannot be read")),
         Some(NOT_WHOLE) => Err(Fail::new(1, codes::NETWORK, "the archive did not arrive whole in the sandbox")),
         Some(NO_TAR) => Err(Fail::unsupported("the sandbox has no `tar`")),
         code => {

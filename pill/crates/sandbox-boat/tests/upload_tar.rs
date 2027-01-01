@@ -24,6 +24,8 @@ const LARGE: usize = 3 * 1024 * 1024;
 struct World {
     addresses: Vec<Reply>,
     puts: Vec<Reply>,
+    /// How much of a file put to it is kept, if not all.
+    keeps: Option<usize>,
 }
 
 struct Lab {
@@ -59,7 +61,7 @@ fn answer(home: &str, world: &Mutex<World>, req: &Seen) -> Reply {
             if !world.puts.is_empty() {
                 return world.puts.remove(0);
             }
-            std::fs::write(path.strip_prefix("/put").unwrap().replace("/home/user", home), &req.raw_body).unwrap();
+            std::fs::write(path.strip_prefix("/put").unwrap().replace("/home/user", home), &req.raw_body[..world.keeps.unwrap_or(req.raw_body.len())]).unwrap();
             Reply::json(200, json!({ "ok": true }))
         }
         ("POST", "/sandboxes/sbx_1/commands") => {
@@ -290,7 +292,9 @@ fn a_link_there_already_is_never_written_through() {
 fn an_address_that_does_not_work_leaves_it_to_the_pieces() {
     let given = |url: &str, method: &str| Reply::json(200, json!({ "url": url, "method": method }));
     let busy = || Reply::error(503, "service_unavailable", "later");
-    let none: [(&str, Vec<Reply>, Vec<Reply>); 10] = [
+    let broken = || Reply::error(500, "internal_error", "no");
+    let closed = || Reply::fault(Fault::Close);
+    let none: [(&str, Vec<Reply>, Vec<Reply>); 15] = [
         ("no file.write", vec![Reply::error(403, "api_key_action_forbidden", "needs file.write")], vec![]),
         ("boat-only", vec![Reply::error(409, "inbound_closed", "boat-only")], vec![]),
         ("none here", vec![Reply::error(404, "not_found", "no such route")], vec![]),
@@ -298,19 +302,45 @@ fn an_address_that_does_not_work_leaves_it_to_the_pieces() {
         ("in the clear", vec![given(&format!("http://boat.example/x?sig={SIGNED}"), "PUT")], vec![]),
         ("to read", vec![given(&format!("https://boat.example/x?sig={SIGNED}"), "GET")], vec![]),
         ("none said", vec![Reply::json(200, json!({}))], vec![]),
+        ("a server error", vec![broken()], vec![]),
+        ("busy each time", vec![busy(), busy(), busy()], vec![]),
+        ("no answer each time", vec![closed(), closed(), closed()], vec![]),
         ("refused there", vec![], vec![Reply::error(403, "forbidden", SIGNED)]),
         ("gone there", vec![], vec![Reply::error(404, "not_found", "no")]),
-        ("never taken", vec![], vec![busy(), Reply::fault(Fault::Close)]),
+        ("a server error there", vec![], vec![broken()]),
+        ("never taken", vec![], vec![busy(), closed()]),
+        ("taken, and not there", vec![], vec![Reply::json(200, json!({ "ok": true }))]),
     ];
     let sent = gz(&archive(LARGE, |_| {}));
     for (what, addresses, puts) in none {
         let lab = Lab::new();
-        *lab.world.lock().unwrap() = World { addresses, puts };
+        *lab.world.lock().unwrap() = World { addresses, puts, keeps: None };
         let out = lab.upload(&sent, &["--compression", "gzip"]);
         assert_eq!((out.code, out.error_code()), (3, Some("unsupported")), "{what}: {}", out.stdout);
         assert!(out.stderr.starts_with("warning: sandbox sbx_1 takes no archive whole"), "{what}: {}", out.stderr);
         assert!(lab.untouched() && lab.clean(), "{what}");
+        let world = lab.world.lock().unwrap();
+        assert!(world.addresses.is_empty() && world.puts.is_empty(), "{what}: asked as often as it may pass");
     }
+}
+
+/// An archive put but not to be read there, as one of another user: no
+/// failure of the network, which would have it sent whole again.
+#[test]
+fn an_archive_put_that_cannot_be_read_is_sent_in_pieces() {
+    let lab = Lab::new();
+    let sent = gz(&archive(LARGE, |_| {}));
+    // Cut short there, though the address took all of it.
+    lab.world.lock().unwrap().keeps = Some(sent.len() - 1);
+    let out = lab.upload(&sent, &["--compression", "gzip"]);
+    assert_eq!((out.code, out.error_code()), (3, Some("unsupported")), "{}", out.stdout);
+    assert_eq!(lab.asked()[..3], ["POST upload-url", "PUT ", "POST commands"]);
+    assert_eq!(lab.asked().iter().filter(|asked| *asked == "PUT ").count(), 1);
+    assert!(lab.untouched() && lab.clean());
+    // With its command, it is asked again as it was.
+    std::fs::remove_dir_all(&lab.home).unwrap();
+    let out = lab.upload(&archive(10, |_| {}), &[]);
+    assert_eq!((out.code, out.error_code()), (1, Some("network")), "{}", out.stdout);
 }
 
 #[test]
@@ -319,7 +349,7 @@ fn what_passes_is_asked_again_and_what_exec_would_meet_is_said() {
     let sent = gz(&archive(LARGE, |_| {}));
     let lab = Lab::new();
     let not_ready = Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)");
-    *lab.world.lock().unwrap() = World { addresses: vec![not_ready, busy()], puts: vec![busy()] };
+    *lab.world.lock().unwrap() = World { addresses: vec![not_ready, busy()], puts: vec![busy()], keeps: None };
     let out = lab.upload(&sent, &["--compression", "gzip"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
     assert_eq!(lab.asked(), ["POST upload-url", "POST upload-url", "POST upload-url", "PUT ", "POST upload-url", "PUT ", "POST commands"]);
@@ -358,6 +388,11 @@ fn it_answers_in_its_time_and_as_it_is_cancelled() {
     let said: Value = daemon.answer(id);
     assert_eq!(said["error"]["code"], "timeout", "{said}");
     assert!(since.elapsed() < Duration::from_secs(6), "{:?}", since.elapsed());
+    // So is an address not given in that time, though asked for the last time.
+    let busy = || Reply::error(503, "service_unavailable", "later");
+    lab.world.lock().unwrap().addresses = vec![busy(), busy(), hangs()];
+    let id = daemon.send("upload_tar", asked.clone(), 4_000);
+    assert_eq!(daemon.answer(id)["error"]["code"], "timeout");
     let id = daemon.send("upload_tar", asked, 60_000);
     while lab.mock.seen().iter().filter(|r| r.method == "PUT").count() < 2 {
         assert!(since.elapsed() < Duration::from_secs(30));
@@ -365,7 +400,7 @@ fn it_answers_in_its_time_and_as_it_is_cancelled() {
     }
     daemon.cancel(id);
     assert_eq!(daemon.answer(id)["error"]["code"], "cancelled");
-    assert!(since.elapsed() < Duration::from_secs(30));
+    assert!(since.elapsed() < Duration::from_secs(40));
     assert!(lab.untouched() && lab.clean());
     // Each is dropped there, should it have arrived after all.
     let dropped = lab.mock.seen().iter().filter(|r| r.body["command"].as_str().is_some_and(|line| line.contains("rm -f /home/user/.pill-upload-"))).count();
