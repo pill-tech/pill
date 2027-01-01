@@ -2381,7 +2381,7 @@ test("Under a finger, Try again is as wide as its word in every language, and a 
       // How wide the word is drawn is the machine's fonts' to say: set tight, it is as narrow as any of them draws it.
       const tight = await app.run(`(() => {
         const lk = ${CONFIRM}.querySelector('.us-stops-fail .lk');
-        lk.style.letterSpacing = '-5px';
+        lk.style.letterSpacing = '-9px';
         const a = getComputedStyle(lk, '::after'), box = lk.getBoundingClientRect().width, tap = box - parseFloat(a.left) - parseFloat(a.right);
         lk.style.letterSpacing = '';
         return { box, tap };
