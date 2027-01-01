@@ -3731,6 +3731,10 @@ impl WayIn {
         let unwritten = failed_writeback_code(&self.keys, &source.id);
         let unread = unread || keeps_unread(&self.keys, source);
         let of = unread_of(unread, pushing.left_unread || items_unread(&self.keys, source));
+        // Whether a pull left something unread, told beside another's error
+        // since. One only a write-back met is over once that goes through: no
+        // pull missed it.
+        let passed_over = pushing.left_unread || source.status.unread && source.status.last_error_code.as_deref() != Some(STORE_FAILED);
         let mut untold = false;
         // As the run ends: a long one's backoff is not over before it is.
         let ended = self.clock.now();
@@ -3756,8 +3760,8 @@ impl WayIn {
                 } else {
                     // One not read hides none given up on before.
                     let code = if unread && code == STORE_FAILED { unwritten.unwrap_or(code) } else { code };
-                    // Nor is an item not read a write-back's to end.
-                    let whose = if code == STORE_FAILED { of.unwrap_or(VaultErrorSource::Push) } else { VaultErrorSource::Push };
+                    // Nor is an item a pull passed over a write-back's to end.
+                    let whose = if code == STORE_FAILED && passed_over { of.unwrap_or(VaultErrorSource::Push) } else { VaultErrorSource::Push };
                     told_or_cleared(status, Some((code, whose)), ended);
                 }
                 // Its backoff runs from this one ([`push_due`]), told or not.

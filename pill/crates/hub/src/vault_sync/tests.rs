@@ -5086,16 +5086,21 @@ async fn what_is_unread_is_a_pulls_where_it_is_an_item() {
 async fn an_item_unread_is_a_pulls_to_end_once_a_write_backs_error_goes() {
     use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
     let h = Hub::start("unread-after").await;
-    for let_go in [true, false] {
-        let (id, names) = synced_vault(&h, &format!("UnreadAfter {let_go}"), &["Refused", "Unread", "Third"]).await;
+    // Let go; or gone through as another change is not read, or the very item's.
+    for case in ["let go", "another", "itself"] {
+        let (let_go, itself) = (case == "let go", case == "itself");
+        let (id, names) = synced_vault(&h, &format!("UnreadAfter {case}"), &["Refused", "Unread", "Third"]).await;
         let told = async || { let now = status(&h, &id).await; (now.last_error_code, now.last_error_source) };
         let pulls = (Some(STORE_FAILED.to_owned()), Some(VaultErrorSource::Pull));
         set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
         edit(&h, &names[0], "local-edit").await.unwrap();
         sync(&h, &id, "push").await;
+        if itself {
+            edit(&h, &names[1], "local-edit").await.unwrap();
+        }
         provenance_reads(&h, &names[1], false);
         sync(&h, &id, "pull").await;
-        assert_eq!(told().await, (Some("memory_refused".into()), Some(VaultErrorSource::Push)), "{let_go}: the premise");
+        assert_eq!(told().await, (Some("memory_refused".into()), Some(VaultErrorSource::Push)), "{case}: the premise");
 
         if let_go {
             writes_back_no_more(&h, &id).await;
@@ -5106,19 +5111,26 @@ async fn an_item_unread_is_a_pulls_to_end_once_a_write_backs_error_goes() {
             edit(&h, &names[2], "local-edit").await.unwrap();
         } else {
             set(&h, &id, json!({})).await;
-            edit(&h, &names[2], "local-edit").await.unwrap();
-            let read_again = value_unread(&h, &names[2]);
+            let owes = if itself { &names[1] } else { &names[2] };
+            let read_again = if itself {
+                None
+            } else {
+                edit(&h, owes, "local-edit").await.unwrap();
+                Some(value_unread(&h, owes))
+            };
             assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
-            assert_eq!((last_refusal(&h, &id, &names[0]), last_refusal(&h, &id, &names[2]).as_deref()), (None, Some(STORE_FAILED)), "the premise");
-            assert_eq!(told().await, pulls, "went through, another not read");
-            read_again();
+            assert_eq!((last_refusal(&h, &id, &names[0]), last_refusal(&h, &id, owes).as_deref()), (None, Some(STORE_FAILED)), "the premise");
+            assert_eq!(told().await, pulls, "{case}: went through, one not read");
+            if let Some(read_again) = read_again {
+                read_again();
+            }
             provenance_reads(&h, &names[1], true);
         }
         let ran = sync(&h, &id, "push").await;
-        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str(), owed(&h, &id)), (Some(1), None, vec![]), "{let_go}: {ran}");
-        assert_eq!(told().await, pulls, "{let_go}: no pull has read it yet");
+        assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str(), owed(&h, &id)), (Some(1), None, vec![]), "{case}: {ran}");
+        assert_eq!(told().await, pulls, "{case}: no pull has read it yet");
         sync(&h, &id, "pull").await;
-        assert_eq!(told().await, (None, None), "{let_go}: a pull ends it");
+        assert_eq!(told().await, (None, None), "{case}: a pull ends it");
     }
 }
 
