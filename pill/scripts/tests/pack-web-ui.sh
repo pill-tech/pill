@@ -18,8 +18,12 @@ tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 
 V = "1.0.2-redpill.3"
+with open(tool.APP_PAGE, encoding="utf-8") as f:
+    SOURCE = f.read()
+POLICY = tool.own_policies(SOURCE)[0]
+HELD = f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
 BUILD = {
-    "index.html": '<!doctype html><link rel="icon" href="/favicon.svg"><script type="module" src="/assets/i-1.js"></script><a href="https://pill.dev">',
+    "index.html": f'<!doctype html>{HELD}<link rel="icon" href="/favicon.svg"><script type="module" src="/assets/i-1.js"></script><a href="https://pill.dev">',
     "pill-build.json": json.dumps({"commit": None, "dirty": None, "app_version": f"{V}+0123456789ab"}),
     "assets/i-1.js": "let a = 1;\n" * 400,
     "assets/i-1.js.br": "brotli",
@@ -70,6 +74,33 @@ OWN = [
     '<link rel="icon" href="/favicon-32x32.png" sizes="32x32"><link rel="x">',
     '<a href="https://pill.dev">Pill</a><p>1 < 2, a<b</p><!-- a script, never inline -->',
     "<style>a::after{content:'<'}</style><meta name=\"viewport\" content=\"width=device-width\" />",
+]
+
+# Pages that hold their frames to the app's own list of sites, and pages that may not.
+HOLDS = [
+    SOURCE,
+    HELD,
+    f"<!DOCTYPE html>\n<html lang=en>\n<head>\n<meta charset=utf-8>\n<!-- a <link> in words -->{HELD}<link rel=x>",
+    HELD.replace("<meta", "<META").replace("http-equiv", "HTTP-EQUIV"),
+    HELD.replace("object-src 'none'", "") + HELD,
+]
+LOOSE = [
+    "",
+    "<!doctype html><html><head></head></html>",
+    HELD.replace("frame-src ", "frame-src * "),
+    HELD.replace(" https://*.run.cloud", ""),
+    HELD.replace("http-equiv", "name"),
+    HELD.replace("http-equiv", 'http-equiv="refresh" http-equiv'),
+    HELD[:-1],
+    f"<!-- {HELD} -->",
+    f"<!--> {HELD} -->",
+    f"<!-- a --!> <script> // --> {HELD}",
+    f"<link rel=icon href=/a.svg>{HELD}",
+    f"<style>a{{}}</style>{HELD}",
+    f"<script src=/a.js></script>{HELD}",
+    f"<html><body>{HELD}",
+    f"<html><head></head>{HELD}",
+    f"words{HELD}",
 ]
 
 
@@ -167,6 +198,16 @@ class Pack(unittest.TestCase):
             f.write(REMOTE[0])
         self.refused(wide, "index.html is not UTF-8")
 
+    def test_a_page_that_does_not_hold_its_frames(self):
+        self.assertRegex(POLICY, "^frame-src 'self' blob: https://docs")
+        for page in HOLDS:
+            self.assertIsNone(tool.frame_policy_problem(page, SOURCE), page)
+        for page in LOOSE:
+            self.assertIsNotNone(tool.frame_policy_problem(page, SOURCE), page)
+            self.assertIsNotNone(tool.frame_policy_problem(HELD, page), "nothing to compare it with is no pass")
+        for i, (page, why) in enumerate((("", "has lost its frame-src policy"), (HELD.replace("frame-src ", "frame-src * "), "index.html says"), (f"<title>Pill</title>{HELD}", "below something else"))):
+            self.refused(self.build({"index.html": BUILD["index.html"].replace(HELD, page)}, name=f"d{i}"), why)
+
     def test_sync_web_reads_a_page_the_same(self):
         module = os.path.abspath(os.path.join(SCRIPTS, "../mobile/scripts/sync-web.mjs"))
         with open(module, encoding="utf-8") as f:
@@ -174,12 +215,17 @@ class Pack(unittest.TestCase):
         for name in ("TAG", "ATTRIBUTE", "OWN_PATH"):
             said = re.search(rf"^const {name} = /(.*)/;$", text, re.M).group(1)
             self.assertEqual(said.replace("\\/", "/"), getattr(tool, name).pattern, name)
+        self.assertEqual(re.search(r"^const BEFORE = /(.*)/i;$", text, re.M).group(1), tool.BEFORE.pattern)
         if not shutil.which("node"):
             self.skipTest("no node: the patterns alone are compared")
         ask = "import { readFileSync } from 'node:fs'; const { foreignCode } = await import(process.argv[2]); console.log(JSON.stringify(JSON.parse(readFileSync(0, 'utf8')).map((page) => foreignCode(page) !== null)));"
         ran = subprocess.run(["node", "--input-type=module", "-e", ask, "pages", module], input=json.dumps(REMOTE + OWN), capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(json.loads(ran.stdout), [True] * len(REMOTE) + [False] * len(OWN))
+        ask = "import { readFileSync } from 'node:fs'; const { framePolicyProblem } = await import(process.argv[2]); const [source, pages] = JSON.parse(readFileSync(0, 'utf8')); console.log(JSON.stringify(pages.map((page) => framePolicyProblem(page, source) === null)));"
+        ran = subprocess.run(["node", "--input-type=module", "-e", ask, "pages", module], input=json.dumps([SOURCE, HOLDS + LOOSE]), capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads(ran.stdout), [True] * len(HOLDS) + [False] * len(LOOSE))
 
     def test_two_files_that_are_one_on_an_iphone(self):
         for i, (a, b) in enumerate((("assets/Foo.js", "assets/foo.js"), ("assets/A/x.js", "assets/a/y.js"), ("assets/n", "assets/N/x.js"), ("fonts/\u00e9.woff2", "fonts/e\u0301.woff2"), ("Assets/x.js", "assets/i-1.js"))):

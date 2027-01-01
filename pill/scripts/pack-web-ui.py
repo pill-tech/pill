@@ -16,6 +16,9 @@ refused when:
     address is no plain path, a script or a handler written in the page, a
     <base> or a frame (the check pill/mobile/scripts/sync-web.mjs makes of the
     bundled one);
+  - index.html does not say, above everything else in it, the frame-src policy
+    pill/client/app/index.html of this checkout says: an app loads it from
+    files, with no header to say which sites its frames may go to;
   - pill-build.json does not say it was built as V, or V+<12 hex digits>;
   - it holds a symlink, anything else that is no plain file or folder, a name
     an app's unpacker refuses, or two that differ in case or accents' form
@@ -48,6 +51,11 @@ import zipfile
 TAG = re.compile(r"<([a-zA-Z][^\t\n\f\r />]*)")
 ATTRIBUTE = re.compile(r"""[\t\n\f\r /]*(=?[^\t\n\f\r />=]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]*)))?""")
 OWN_PATH = re.compile(r"(?:\.{0,2}/)?[A-Za-z0-9._@~+-]+(?:/[A-Za-z0-9._@~+-]+)*")
+# What may stand before the page's own policy: the doctype, a comment and space. A comment that a browser may end before its
+# first `-->` is not taken. sync-web.mjs's BEFORE, letter for letter.
+BEFORE = re.compile(r"(?:[\t\n\f\r ]+|<!doctype html>|<!--(?!-?>)(?:(?!--!?>)[\s\S])*-->)*", re.I)
+# The web client's page as it is written: what its build must still say.
+APP_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../client/app/index.html")
 # A release's version, as `pill-release` names one: no leading v, no +build.
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 # What the apps' unpackers take (OtaUnpacker): a bundle past it would be signed, published and refused by every phone.
@@ -84,6 +92,41 @@ def foreign_code(html):
         if tag == "script" and not own:
             return "holds a script of its own, which may load one from another origin"
     return None
+
+
+def own_policies(html):
+    """The policies a page gives itself (`<meta http-equiv="Content-Security-Policy">`) before anything in it could load,
+    run or frame: each met before the first thing that is no <html>, <head>, <meta>, comment or space. A browser has each of
+    them in force by then, where one further down, in a comment or after words (which begin the body) may hold nothing."""
+    policies, at = [], 0
+    while True:
+        found = TAG.match(html, BEFORE.match(html, at).end())
+        if not found or found[1].lower() not in ("html", "head", "meta"):
+            return policies
+        at, said = found.end(), {}
+        while at < len(html) and html[at] != ">":
+            read = ATTRIBUTE.match(html, at)
+            at = read.end()
+            # The first of a name is the one a browser takes.
+            said.setdefault(read[1].lower(), next((v for v in read.groups()[1:] if v is not None), ""))
+        if at >= len(html):
+            return policies
+        if found[1].lower() == "meta" and said.get("http-equiv", "").lower() == "content-security-policy":
+            policies.append(said.get("content", ""))
+        at += 1
+
+
+def frame_policy_problem(html, source):
+    """Why a built page does not hold its frames to the sites the app's own page (`source`) names, in words; None when it does."""
+    ours = [p for p in own_policies(source) if p.startswith("frame-src ")]
+    if len(ours) != 1:
+        return "cannot be checked: client/app/index.html says no one frame-src policy above everything else"
+    said = own_policies(html)
+    if ours[0] in said:
+        return None
+    if said:
+        return f"says {'; '.join(said)!r} where client/app/index.html says {ours[0]!r}"
+    return "has lost its frame-src policy, or has it below something else: the apps have no other"
 
 
 def files_of(dist):
@@ -151,6 +194,9 @@ def check(files, version):
     foreign = foreign_code(html)
     if foreign:
         raise Refused(f"index.html {foreign}: the app bundles everything")
+    unheld = frame_policy_problem(html, read(APP_PAGE).decode("utf-8"))
+    if unheld:
+        raise Refused(f"index.html {unheld}")
     spelled = {}
     for name in on_disk:
         parts = name.split("/")

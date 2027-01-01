@@ -6,9 +6,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { configProblems, foreignCode, webBuildProblems } from "./sync-web.mjs";
+import { configProblems, foreignCode, framePolicyProblem, ownPolicies, webBuildProblems } from "./sync-web.mjs";
 
-const page = (head) => `<!doctype html><html><head>${head}<script type="module" crossorigin src="/assets/index-abc.js"></script></head><body></body></html>`;
+/** The web client's page as it is written, and the policy it gives itself. */
+const SOURCE = readFileSync(resolve(import.meta.dirname, "../../client/app/index.html"), "utf8");
+const POLICY = ownPolicies(SOURCE)[0];
+const held = (content) => `<meta http-equiv="Content-Security-Policy" content="${content}" />`;
+const page = (head, policy = held(POLICY)) => `<!doctype html><html><head>${policy}${head}<script type="module" crossorigin src="/assets/index-abc.js"></script></head><body></body></html>`;
 
 function dist(html, assets = ["index-abc.js"]) {
   const dir = mkdtempSync(join(tmpdir(), "pill-mobile-dist-"));
@@ -48,6 +52,22 @@ test("a page that may run code that is not the app's own is refused, however it 
   }
   assert.equal(foreignCode(page('<link rel="icon" href="/favicon.svg" /><a href="https://pill.dev">')), null);
   assert.deepEqual(webBuildProblems(dist(Buffer.from("\ufeff<script src='https://x.example/a.js'></script>", "utf16le"))), ["index.html is not UTF-8"]);
+});
+
+test("a page that has lost its own frame-src policy, or has another, or has it too low, is refused", () => {
+  assert.match(POLICY, /^frame-src 'self' blob: https:\/\/docs\.google\.com\/document\/ /);
+  assert.deepEqual(ownPolicies(SOURCE), [POLICY]);
+  assert.equal(framePolicyProblem(SOURCE, SOURCE), null);
+  const refused = (html, why) => assert.deepEqual(webBuildProblems(dist(html)).filter((p) => /policy|frame-src/.test(p)).map((p) => why.test(p)), [true], html);
+  refused(page("", ""), /has lost its frame-src policy/);
+  for (const other of [`${POLICY} https:`, "frame-src *", "default-src 'self'", POLICY.replace(" https://*.run.cloud", ""), ""]) refused(page("", held(other)), /^index\.html says ".*" where client\/app\/index\.html says "frame-src /);
+  // There, but after something that loads, or where a browser takes none.
+  for (const first of ['<link rel="icon" href="/favicon.ico" />', "<style>a{}</style>", "<script src=/boot-guard.js></script>", "<title>Pill</title>", "words", "</head>", "<body>"]) refused(page("", `${first}${held(POLICY)}`), /below something else/);
+  for (const none of [`<!-- ${held(POLICY)} -->`, `<!--> ${held(POLICY)} -->`, `<!-- a --!> <script> // --> ${held(POLICY)}`, held(POLICY).replace("http-equiv", "name")]) assert.notEqual(framePolicyProblem(page("", none), SOURCE), null, none);
+  // Written as a build may write it: no slash, other quotes or case, more before it that only says something of the page.
+  for (const fine of [held(POLICY).replace(" />", ">"), held(POLICY).replace("http-equiv", "HTTP-EQUIV").replace("<meta", "<META"), `<meta charset="utf-8"><!-- a <link> in words -->\n${held(POLICY)}`, `${held("object-src 'none'")}${held(POLICY)}`]) assert.deepEqual(webBuildProblems(dist(page("", fine))), [], fine);
+  // Nothing to compare it with is no pass.
+  assert.match(framePolicyProblem(page(""), "<!doctype html><html><head></head></html>"), /cannot be checked/);
 });
 
 const GOOD = {

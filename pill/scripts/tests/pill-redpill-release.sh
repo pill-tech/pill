@@ -74,6 +74,10 @@ script="$here/pill-redpill-release"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
 tmp="$(cd "$tmp" && pwd)" || exit 1
+# The page of a stand-in web app: the policy the real one gives itself, which
+# pack-web-ui.py wants kept.
+APP_PAGE="<!doctype html>$(grep -F '<meta http-equiv="Content-Security-Policy"' "$here/../client/app/index.html")"
+export APP_PAGE
 [ -n "$tmp" ] || exit 1
 trap 'rm -rf "$tmp"' EXIT
 failed=0 passed=0
@@ -388,7 +392,7 @@ case "$1" in
     if [ "$step" != linux ]; then
       [ "${FAKE_APP_RC:-0}" = 0 ] || exit "$FAKE_APP_RC"
       rm -rf "$box"; mkdir -p "$box/a/assets"
-      printf '<!doctype html>' >"$box/a/index.html"; printf 'x' >"$box/a/assets/i.js"
+      printf '%s' "$APP_PAGE" >"$box/a/index.html"; printf 'x' >"$box/a/assets/i.js"
       printf '{"app_version":"%s"}\n' "${FAKE_APP_VERSION:-$app}" >"$box/a/pill-build.json"
       tar -czf "$box/app-dist.tar.gz" -C "$box/a" .
       echo "$(sha "$box/app-dist.tar.gz")  app-dist.tar.gz" >"$box/app-dist.tar.gz.sha256"
@@ -408,7 +412,7 @@ case "$1" in
         mkdir -p "$(dirname "$box/s/$top/$b")"; printf bin >"$box/s/$top/$b"
       done
       printf '{"app_version":"%s"}\n' "$app" >"$box/s/$top/app/pill-build.json"
-      mkdir "$box/s/$top/app/assets"; printf '<!doctype html>' >"$box/s/$top/app/index.html"; printf 'x' >"$box/s/$top/app/assets/i.js"
+      mkdir "$box/s/$top/app/assets"; printf '%s' "$APP_PAGE" >"$box/s/$top/app/index.html"; printf 'x' >"$box/s/$top/app/assets/i.js"
       mkdir "$box/s/$top/app/licenses"; printf 'OFL' >"$box/s/$top/app/licenses/OFL.txt"
       tar -czf "$box/ship/dist/$top.tar.gz" -C "$box/s" "$top"
       mkdir -p "$box/ship/app-dist"; printf '{"app_version":"%s"}\n' "$app" >"$box/ship/app-dist/pill-build.json"
@@ -561,7 +565,7 @@ mkdist() { # dir version os-arch app [missing]
       done
     fi ;;
   esac
-  printf '<!doctype html>' >"$tmp/stage/$top/app/index.html"
+  printf '%s' "$APP_PAGE" >"$tmp/stage/$top/app/index.html"
   # Its web app says which tarball it is of; less <missing>, too.
   if [ "${5:-}" != app/assets ]; then mkdir "$tmp/stage/$top/app/assets"; printf '%s' "$3" >"$tmp/stage/$top/app/assets/i.js"; fi
   if [ "${5:-}" != app/licenses ]; then mkdir "$tmp/stage/$top/app/licenses"; printf 'OFL' >"$tmp/stage/$top/app/licenses/OFL.txt"; fi
@@ -1724,7 +1728,7 @@ chmod +x "$macbin"/* "$fake_sysctl" "$bin/build-release"
 appv="0.1.1-redpill.2${head12:++$head12}"
 appd="$tmp/app-dist"
 mkdir -p "$appd/assets"
-printf '<!doctype html>' >"$appd/index.html"
+printf '%s' "$APP_PAGE" >"$appd/index.html"
 printf '{"app_version":"%s"}\n' "$appv" >"$appd/pill-build.json"
 rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 linux-x86_64 "$appv"
 runmac() { # [VAR=value...] -- args...: run, on a stand-in Mac
@@ -3175,7 +3179,8 @@ says_not "  ... nor its sources" "$log" "pill-vm-source"
 # --dist of a commit whose image inputs are not this checkout's: the cache,
 # keyed by the checkout, is never shipped as that commit's.
 mr="$tmp/movedrepo"
-mkdir -p "$mr/pill/scripts"
+mkdir -p "$mr/pill/scripts" "$mr/pill/client/app"
+cp "$here/../client/app/index.html" "$mr/pill/client/app/"
 copy_inputs "$mr"
 cp "$script" "$vm_tool" "$here/pack-web-ui.py" "$mr/pill/scripts/"
 printf 'out/\ntarget/\n' >"$mr/.gitignore"
@@ -3973,7 +3978,7 @@ exits "--connect-gate that is not there" 2 cg -- "${cg_dist[@]}" --connect-gate 
 # Refused before a macOS build is spent on it, and taken with one.
 cg_mac() { cg PATH="$macbin:$bin:$PATH" PILL_BUILD_RELEASE="$bin/build-release" SYSCTL="$fake_sysctl" FAKE_UNAME_M=arm64 FAKE_ARM64=1 FAKE_GATE_SCOPE=all -- --dist "$dist" --dry-run --allow-dirty --include-macos --app-dist "$cg_app" --connect-gate "$1"; }
 cg_app="$tmp/cg-app"
-mkdir -p "$cg_app"; printf '<!doctype html>' >"$cg_app/index.html"
+mkdir -p "$cg_app"; printf '%s' "$APP_PAGE" >"$cg_app/index.html"
 printf '{"app_version":"0.1.1-redpill.2+%s"}\n' "$(git -C "$here/../.." rev-parse --short=12 HEAD)" >"$cg_app/pill-build.json"
 : >"$log"
 exits "--dist --include-macos with a gate.json of other bytes" 1 cg_mac "$tmp/gate-other.json"
@@ -4003,7 +4008,8 @@ holds "  ... the release's own build knows nothing of it" sh -c "! grep -F 'buil
 
 # A --build publish: a clean checkout of its own, so the commit is what is built.
 cg_repo="$tmp/cg-repo"
-mkdir -p "$cg_repo/pill/scripts" "$cg_repo/pill/packaging" "$cg_repo/pill/changelog"
+mkdir -p "$cg_repo/pill/scripts" "$cg_repo/pill/packaging" "$cg_repo/pill/changelog" "$cg_repo/pill/client/app"
+cp "$here/../client/app/index.html" "$cg_repo/pill/client/app/"
 # shellcheck disable=SC2046 # one path a word
 (cd "$here/../.." && tar --exclude=target --exclude='vm/image/out' -cf - $(bash "$vm_tool" key-paths)) | tar -xf - -C "$cg_repo"
 cp "$script" "$vm_tool" "$here/pack-web-ui.py" "$cg_repo/pill/scripts/"

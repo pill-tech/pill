@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Puts the web client into the apps: checks `../client/app/dist` is a whole, self-contained build, runs
+// Puts the web client into the apps: checks `../client/app/dist` is a whole, self-contained build that still holds its frames
+// to the sites `../client/app/index.html` names (the apps load it from files: no header says so), runs
 // `cap sync` (which copies it into `ios/App/App/public` and `android/app/src/main/assets/public`, with the config
 // beside it), then checks what Capacitor wrote: bundled assets only, no remote `server.url`. The iOS app also gets the
 // root its in-app UI updates are signed under, the stable channel's unless PILL_OTA_CHANNEL=redpill (Android's comes
@@ -17,6 +18,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const MOBILE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DIST = resolve(MOBILE, "../client/app/dist");
+/** The web client's page as it is written: what its build must still say. */
+const APP_PAGE = resolve(MOBILE, "../client/app/index.html");
 export const APP_ID = "dev.pill.app";
 
 /** Where `cap sync` writes each app's copy of the config. */
@@ -72,6 +75,48 @@ export function foreignCode(html) {
   return null;
 }
 
+// What may stand before the page's own policy: the doctype, a comment and space. A comment that a browser may end before its
+// first `-->` is not taken. pack-web-ui.py's BEFORE, letter for letter.
+const BEFORE = /(?:[\t\n\f\r ]+|<!doctype html>|<!--(?!-?>)(?:(?!--!?>)[\s\S])*-->)*/i;
+
+/**
+ * The policies a page gives itself (`<meta http-equiv="Content-Security-Policy">`) before anything in it could load, run or
+ * frame: each met before the first thing that is no `<html>`, `<head>`, `<meta>`, comment or space. A browser has each of them
+ * in force by then, where one further down, in a comment or after words (which begin the body) may hold nothing.
+ */
+export function ownPolicies(html) {
+  const [before, tag, attribute] = [BEFORE, TAG, ATTRIBUTE].map((r) => new RegExp(r, `${r.flags}y`));
+  const policies = [];
+  for (let at = 0; ; at += 1) {
+    before.lastIndex = at;
+    before.exec(html);
+    tag.lastIndex = before.lastIndex;
+    const found = tag.exec(html);
+    if (!found || !["html", "head", "meta"].includes(found[1].toLowerCase())) return policies;
+    at = tag.lastIndex;
+    const said = new Map();
+    while (at < html.length && html[at] !== ">") {
+      attribute.lastIndex = at;
+      const read = attribute.exec(html);
+      at = attribute.lastIndex;
+      const name = read[1].toLowerCase();
+      // The first of a name is the one a browser takes.
+      if (!said.has(name)) said.set(name, read[2] ?? read[3] ?? read[4] ?? "");
+    }
+    if (at >= html.length) return policies;
+    if (found[1].toLowerCase() === "meta" && said.get("http-equiv")?.toLowerCase() === "content-security-policy") policies.push(said.get("content") ?? "");
+  }
+}
+
+/** Why a built page does not hold its frames to the sites the app's own page (`source`) names, in words; null when it does. */
+export function framePolicyProblem(html, source) {
+  const ours = ownPolicies(source).filter((p) => p.startsWith("frame-src "));
+  if (ours.length !== 1) return "cannot be checked: client/app/index.html says no one frame-src policy above everything else";
+  const said = ownPolicies(html);
+  if (said.includes(ours[0])) return null;
+  return said.length ? `says ${JSON.stringify(said.join("; "))} where client/app/index.html says ${JSON.stringify(ours[0])}` : "has lost its frame-src policy, or has it below something else: the apps have no other";
+}
+
 /** What is wrong with a web build folder, in words; empty when it may be bundled. */
 export function webBuildProblems(dist) {
   if (!existsSync(dist)) return [`no web build at ${dist}: run \`npm run build\` in pill/client/app first`];
@@ -87,6 +132,8 @@ export function webBuildProblems(dist) {
   }
   const foreign = foreignCode(html);
   if (foreign) problems.push(`index.html ${foreign}: the app bundles everything`);
+  const unheld = framePolicyProblem(html, readFileSync(APP_PAGE, "utf8"));
+  if (unheld) problems.push(`index.html ${unheld}`);
   if (!/<script\b[^>]*type=["']module["'][^>]*src=["']\/?assets\//i.test(html)) problems.push("index.html names no bundled module script under assets/");
   const assets = join(dist, "assets");
   if (!existsSync(assets) || readdirSync(assets).length === 0) problems.push("dist/assets is empty");

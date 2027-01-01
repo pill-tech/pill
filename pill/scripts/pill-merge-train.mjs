@@ -2820,6 +2820,8 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
   ]],
   ["ota-contract", ["pill/client/app/src/shell/mobileOta.ts", "pill/client/sync/src/client.ts", "pill/crates/release/keys/", "pill/scripts/tests/pack-web-ui.sh"]],
   ["quick-reply-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/quickReply.ts", "pill/desktop/src/notify.rs", "pill/desktop/src/notify/macos.rs"]],
+  // The sandbox host page, and the policy the Android app serves it under, word for word.
+  ["sandboxed-frames", ["pill/client/app/public/sandbox/frame.html", "pill/crates/hub/src/front.rs"]],
   ["selection-menu-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/types.ts"]],
   ["share-intents-contract", [
     "pill/client/app/src/chat/InAppChat.tsx",
@@ -2857,7 +2859,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/crates/release/keys/",
     "pill/scripts/check-mobile-ota-compat.mjs",
   ]],
-  ["sync-web", ["pill/crates/release/keys/redpill-root.json", "pill/crates/release/keys/root.json"]],
+  ["sync-web", ["pill/client/app/index.html", "pill/crates/release/keys/redpill-root.json", "pill/crates/release/keys/root.json"]],
   ["transport-rules", ["pill/desktop/Info.plist"]],
   ["widgets-contract", [
     "pill/client/app/src/design/pill-dev-mascot-small.svg",
@@ -2880,6 +2882,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
  * `[name, path ("*": any), why]`. (native-i18n's are NATIVE_I18N's.)
  */
 export const MOBILE_READS_NOT_PLANNED = Object.freeze([
+  ["ota-contract", "pill/client/app/index.html", "never read: sync-web.mjs, whose other checks it takes, reads it in one this does not call"],
   ["sprite-glyph", "*", "the brand icon gate runs it, on a change to any file it reads (touchesBrandIcons)"],
   ["store-hardening", "pill/client/app/src/platform/native.ts", "one line, that it names no Google notices: not worth three minutes of every bridge change; CI has it"],
   ["store-hardening", "pill/client/app/index.html", "never read: the F-Droid repository's own index.html has the name"],

@@ -5,10 +5,9 @@ or refuse alike. Made by hand, byte by byte, since no zip library writes the bad
   python3 scripts/gen-ota-zip-vectors.py
 """
 import base64
+import importlib.util
 import json
 import struct
-import subprocess
-import sys
 import tempfile
 import zlib
 from pathlib import Path
@@ -39,15 +38,18 @@ def archive(entries, comment=b"", gap=b"", count=None):
 
 
 def packed_release(files):
-    """The real packer's archive of a web build of these files."""
+    """The real packer's archive of a web build of these files: what it writes, whatever it would say of the page in them."""
     with tempfile.TemporaryDirectory() as root:
         for name, data in files.items():
             path = Path(root, "dist", name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        packer = Path(__file__).resolve().parents[2] / "scripts/pack-web-ui.py"
-        out = subprocess.run([sys.executable, "-I", packer, "--dist", f"{root}/dist", "--version", "1.0.1", "--out-dir", root], check=True, capture_output=True, text=True)
-        return Path(out.stdout.strip()).read_bytes()
+        spec = importlib.util.spec_from_file_location("pack_web_ui", Path(__file__).resolve().parents[2] / "scripts/pack-web-ui.py")
+        packer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packer)
+        out = Path(root, "web-ui.zip")
+        packer.write(packer.packed(packer.files_of(f"{root}/dist")), str(out))
+        return out.read_bytes()
 
 
 def one(name=b"index.html", data=b"hello", **more):
