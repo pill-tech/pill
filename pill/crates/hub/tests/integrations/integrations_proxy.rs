@@ -10634,6 +10634,13 @@ async fn a_link_cancel_that_printed_a_yes_link_takes_back_says_it_is_not_approve
     let ran = link_call_looked_into(&mut w, "cancel", id, json!({ "id": id, "status": "approved" }), link_pending(id, &json!(2_500), "usd")).await;
     assert_eq!(ran["pill_hold"], "not_approved", "{ran}");
     assert_eq!(link_asks(&mut w, id), 0, "a cancel asks nobody");
+
+    // Nor is its cancel forgotten for a word that it is paid which Link takes back.
+    let id = "lsrq_946";
+    let ran = link_call_looked_into(&mut w, "cancel", id, json!({ "id": id, "status": "completed" }), link_pending(id, &json!(2_500), "usd")).await;
+    assert_eq!(ran["pill_hold"], "not_approved", "{ran}");
+    let ran = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    assert_eq!((ran["pill_hold"].as_str(), link_asks(&mut w, id)), (Some("cancel_unconfirmed"), 0), "nobody is asked to pay what was cancelled: {ran}");
 }
 
 /// What a call did to the request it named is known however it printed it: one
@@ -10703,13 +10710,136 @@ async fn an_unread_cancel_of_an_answered_link_request_is_confirmed_only_by_its_e
                 assert_eq!(run("cancel", id).await, unconfirmed, "{id}: approved, and no more");
                 assert_eq!(run("retrieve", id).await, unconfirmed, "{id}: a look after it");
             }
-            let end = pill_proto::AskSpendStatus { ask: h.asks(id).await[0].id.clone(), spend_request_id: id.clone(), approval_status: ended.into(), next_action: None, expires_at: None, amount: None, currency: None, vendor: None };
-            h.hub.record.hub(format!("ended:{id}"), pill_proto::Command::HubAskSpendStatus(end)).await.unwrap();
-            assert_eq!(h.asks(id).await[0].state, pill_proto::AskState::Answered, "{id}: {ended}");
+            let before = h.asks(id).await.remove(0);
+            assert_eq!(h.says(0, id, ended).await.unwrap().get("pill_hold"), None, "{id}: {ended}, as Link says it");
+            let after = h.asks(id).await.remove(0);
+            assert_eq!((after.state, link_kept(&after)), (pill_proto::AskState::Answered, (ended, Some(2_500), "USD")), "{id}: {ended}");
+            if approved {
+                assert_eq!(after.parts[0].answer, before.parts[0].answer, "{id}: answered once, and by its yes");
+            }
             for call in ["retrieve", "cancel", "retrieve"] {
                 assert_eq!(run(call, id).await, (None, 0), "{id}: {call} of one {ended}, approved first: {approved}");
             }
         }
+    }
+}
+
+/// Where Link's status of a request, and what it is for, stand on its ask.
+fn link_kept(ask: &pill_proto::Ask) -> (&str, Option<i64>, &str) {
+    let pill_proto::PartSpec::Spend { approval_status, amount, currency, .. } = &ask.parts[0].spec else { panic!("{ask:?}") };
+    (approval_status.as_deref().unwrap_or_default(), *amount, currency)
+}
+
+/// A cancel nobody could confirm is remembered no longer once Link says the
+/// request is paid, as once it says it is over: whether its ask was withdrawn or
+/// nobody was asked, and across a restart. One that printed as much itself leaves
+/// nothing to confirm. That Link approved it is no such word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_cancel_is_forgotten_once_link_says_the_request_is_paid() {
+    let mut h = LinkHub::start("integrations-link-cancel-paid").await;
+    let hold = |told: serde_json::Map<String, Value>| told.get("pill_hold").and_then(Value::as_str).map(str::to_owned);
+    let unread = async |h: &LinkHub, call: &str, id: &str| hold(h.ran(0, &["spend-request", call, id, "--format", "yaml"], format!("- id: {id}\n")).await.unwrap());
+    let unconfirmed = Some("cancel_unconfirmed".to_owned());
+    let mut paid = Vec::new();
+    for (n, ended) in ["completed", "succeeded"].into_iter().enumerate() {
+        for withdrawn in [false, true] {
+            let id = format!("lsrq_98{n}{}", u8::from(withdrawn));
+            if withdrawn {
+                h.says(0, &id, "pending_approval").await.unwrap();
+                h.withdraws(&id).await;
+            }
+            assert_eq!(unread(&h, "cancel", &id).await, unconfirmed, "{id}");
+            h.says(0, &id, "approved").await.unwrap();
+            assert_eq!(unread(&h, "retrieve", &id).await, unconfirmed, "{id}: only approved");
+            assert_eq!(hold(h.says(0, &id, ended).await.unwrap()), None, "{id}: {ended}");
+            assert_eq!(unread(&h, "retrieve", &id).await, None, "{id}: a look after it is {ended}");
+            paid.push(id);
+        }
+        let id = format!("lsrq_98{n}2");
+        let whole = json!([{ "id": id, "status": ended, "amount": 2_500, "currency": "usd" }]).to_string();
+        assert_eq!(hold(h.ran(0, &["spend-request", "cancel", &id], whole).await.unwrap()), None, "{id}: a cancel that printed {ended}");
+        assert_eq!(unread(&h, "retrieve", &id).await, None, "{id}: a look after that");
+        paid.push(id);
+    }
+    h = h.restarted().await;
+    for id in &paid {
+        assert_eq!(unread(&h, "retrieve", id).await, None, "{id}: nor by the next hub");
+    }
+}
+
+/// Link's last word is kept on an ask its own yes answered, and on no other: not
+/// one paid for other terms than that yes was to, nor one the member answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn links_last_word_is_kept_only_on_an_ask_its_own_yes_answered_for_those_terms() {
+    let h = LinkHub::start("integrations-link-last-word").await;
+    let id = "lsrq_9900";
+    h.says(0, id, "pending_approval").await.unwrap();
+    h.says(0, id, "approved").await.unwrap();
+    let kept = h.asks(id).await.remove(0);
+    let other = json!([{ "id": id, "status": "completed", "amount": 3_000, "currency": "usd" }]).to_string();
+    h.prints(0, id, other).await.unwrap();
+    assert_eq!(h.asks(id).await, [kept], "paid for another sum");
+    // Brought by another thread, it is the same word.
+    h.says(1, id, "completed").await.unwrap();
+    assert_eq!(link_kept(&h.asks(id).await[0]), ("completed", Some(2_500), "USD"));
+
+    let id = "lsrq_9901";
+    h.says(0, id, "pending_approval").await.unwrap();
+    let ask = h.asks(id).await[0].id.clone();
+    h.hub.way.send(h.owner.clone(), None, "ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "yes" }, "through": "the app" }), vec![]).await.unwrap();
+    let kept = h.asks(id).await.remove(0);
+    h.says(0, id, "completed").await.unwrap();
+    assert_eq!(h.asks(id).await, [kept], "the member's own answer");
+}
+
+/// The member checks an ask that waits while its request is followed for its
+/// payment alone, with no ask: that ask is what is checked. So it is settled by
+/// what Link says, or holds it; never said to be settled with nothing told to it,
+/// which takes the member's buttons away from a question still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_of_an_open_link_ask_never_settles_by_a_follow_that_has_none() {
+    let mut w = link_world("integrations-proxy-link-check-askless").await;
+    for (id, amount, said) in [("lsrq_9910", 2_500, ("completed", true)), ("lsrq_9911", 3_000, ("requires_action", false))] {
+        let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+        let ask = asked["pill_ask_id"].clone();
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        // Not there as the call is told of it: found only later, as one raised by a
+        // call dropped before its answer is.
+        let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let there = |gone: bool| assert_eq!(db.execute("UPDATE r_ask SET gone = ?2 WHERE id = ?1", rusqlite::params![ask.as_str().unwrap(), gone]).unwrap(), 1);
+        there(true);
+        let busy = AskBusy::action(&w, &asked["pill_outward_id"]);
+        let paid = json!({ "id": id, "status": "completed", "amount": amount, "currency": "usd" });
+        let told = link_call(&mut w, "retrieve", id, paid.clone()).await;
+        assert_eq!(told.get("pill_ask_id"), None, "{id}: followed with no ask: {told}");
+        busy.over();
+        there(false);
+
+        // As the card sends it: the request named too. Whichever of the check's
+        // look and the follow's own comes first.
+        let (mut client, named) = (w.hub.client(), json!({ "ask_id": ask, "spend_request_id": id }));
+        let checked = tokio::task::spawn_blocking(move || client.cmd("integration.spend_check", named).map_err(|why| format!("{why:?}")));
+        while !checked.is_finished() {
+            if let Ok(look) = tokio::time::timeout(Duration::from_millis(200), w.studio.until("a look", order_of)).await {
+                link_ran(&mut w, &look, &paid).await;
+            }
+        }
+        let output = checked.await.unwrap().expect("checked")["output"].clone();
+        assert_eq!((output["approval_status"].as_str(), output["settled"].as_bool(), &output["ask_id"]), (Some(said.0), Some(said.1), &ask), "{id}: {output}");
+        if said.1 {
+            let row = link_row(&mut w, "ask", &ask);
+            assert_eq!((row["state"].as_str(), row["parts"][0]["answer"]["value"]["kind"].as_str()), (Some("answered"), Some("yes")), "{id}: {row}");
+        } else {
+            link_held(&mut w, &ask, "terms_changed");
+        }
+        // The follow has one check of its own left at most, which ends it: two
+        // looks, as a yes is looked at again while a last word is owed.
+        for _ in 0..2 {
+            let Ok(look) = tokio::time::timeout(Duration::from_secs(7), w.studio.until("the follow's last check", order_of)).await else { break };
+            link_ran(&mut w, &look, &paid).await;
+        }
+        link_left_alone(&mut w, "its follow ended").await;
     }
 }
 

@@ -65,7 +65,7 @@
 //!   record refuses a second ask too, and one that cannot be read is no
 //!   word that nobody was asked: nothing is raised or written then.
 //!   Nor is one raised of a request a thread had cancelled and Link has not said
-//!   is over, by a look at it alone ([`CalledOff`]): the thread is told that its
+//!   is over or paid, by a look at it alone ([`CalledOff`]): the thread is told that its
 //!   cancel is not confirmed. That is kept across a restart, and goes by the
 //!   request the call named, however little of its print can be read, unless it
 //!   only had link-cli tell of itself (`--help`), which cancels nothing.
@@ -715,6 +715,17 @@ fn says_it_waits(request: &SpendRequest) -> bool {
     outward_status(&request.status) == OutwardActionStatus::Open
 }
 
+/// Link says a request is paid, and not only approved: that can be cancelled yet.
+fn paid_at_link(status: &str) -> bool {
+    spend_settles(status) == Some(true) && !status.trim().eq_ignore_ascii_case("approved")
+}
+
+/// Link's last word on a request: it ended with no payment, or is paid. No
+/// cancel moves it after, so none is left to be confirmed.
+fn links_last_word(status: &str) -> bool {
+    spend_settles(status) == Some(false) || paid_at_link(status)
+}
+
 // ---------------------------------------------------------------- following
 
 /// One spend request the hub follows: the thread that made it, its ask
@@ -849,7 +860,7 @@ pub struct SpendWatchRegistry {
 
 /// The requests a thread had cancelled that Link has not said are over, and
 /// since when: a later look that finds one waiting asks nobody to pay it.
-/// Forgotten once Link says it is over, once a thread asks for it anew, or
+/// Forgotten once Link says it is over or paid, once a thread asks for it anew, or
 /// [`CALLED_OFF_FOR`] after its last cancel. The hub's own note, in a file of
 /// its own ([`CALLED_OFF_FILE`]) and never the record's, so a restart asks for
 /// none of them again. One that cannot be written is remembered in memory.
@@ -896,7 +907,7 @@ impl CalledOff {
         self.write(&since);
     }
 
-    /// `id` is over, or a thread asks for it anew.
+    /// `id` is over or paid, or a thread asks for it anew.
     fn forget(&self, id: &str) {
         let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
         if since.remove(id).is_some() {
@@ -1329,9 +1340,11 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
                 unseen = true;
             }
         }
-        if spend_settles(&request.status) == Some(false) {
-            way.link_called_off.forget(&request.id);
-        }
+    }
+    // Paid is gone by only here: one printed short may be taken back by the look
+    // just made, and its cancel is still to be confirmed then.
+    if !unseen && links_last_word(&request.status) {
+        way.link_called_off.forget(&request.id);
     }
     // It waits on the member, or may: nobody could say where it stands.
     let may_wait = request.on_member() || (hinted && !request.status_said);
@@ -1382,6 +1395,9 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         // never left unsaid.
         None => (None, None, if yes { request.unknown() } else { (raises && may_wait).then(|| request.unknown().unwrap_or(NOT_ASKED)) }),
     };
+    if let Some(ask) = answered.as_ref().filter(|_| !unseen) {
+        keep_end(way, ask, &request).await;
+    }
     if let Some(ask) = &ask {
         extra.insert("pill_ask_id".into(), json!(ask));
     }
@@ -1632,7 +1648,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         SpendCall::Cancel => !wakes,
         _ => matches!(told, None | Some(Told::Gone)) && !printed_yes && says_it_waits(&request),
     };
-    if called_off && unheard && !taken_back && held.is_none() && spend_settles(&request.status) != Some(false) {
+    if called_off && unheard && !taken_back && held.is_none() && !links_last_word(&request.status) {
         extra.insert("pill_hold".into(), json!(SPEND_CANCEL_UNCONFIRMED));
     }
     extra
@@ -2142,7 +2158,7 @@ impl Standing {
             let PartSpec::Spend { amount, currency, approval_status, next_action, .. } = &part.spec else { return None };
             let settles = approval_status.as_deref().and_then(spend_settles);
             let approved = settles == Some(true);
-            let paid = approved && !approval_status.as_deref().is_some_and(|status| status.trim().eq_ignore_ascii_case("approved"));
+            let paid = approval_status.as_deref().is_some_and(paid_at_link);
             let answer = part.answer.as_ref().map(|a| (matches!(a.value, pill_proto::AnswerValue::Yes), a.through != SPEND_PROVIDER_THROUGH));
             let named = next_action.as_ref().and_then(|next| HOLDS.into_iter().find(|kind| *kind == next.kind));
             // A yes kept with no answer was for other terms: the record's own
@@ -2489,6 +2505,46 @@ async fn tell(way: &WayIn, ask: &AskId, request: &SpendRequest, before: Option<&
     said(Told::Refused, None, request.clone(), None)
 }
 
+/// Keeps Link's last word ([`links_last_word`]) on an ask that Link's own yes
+/// answered: it says `approved` alone till then, and a cancel of it would be said
+/// not to be confirmed for ever. It answers nothing and wakes nobody, and only its
+/// status is written: what the yes was to stays. Paid for other terms than it asks
+/// is not what it was answered for, and is not said there. Nor is anything on one
+/// the member answered: theirs stands. One the record does not take is said again
+/// by the next word.
+async fn keep_end(way: &WayIn, ask: &AskId, request: &SpendRequest) {
+    if !links_last_word(&request.status) {
+        return;
+    }
+    for _ in 0..TELL_TRIES {
+        let stands = match standing(way, ask).await {
+            Ok(Some(stands)) => stands,
+            Ok(None) => return,
+            Err(why) => {
+                eprintln!("pill-hub: a Stripe Link spend request's ask was not read: {why}");
+                return;
+            }
+        };
+        let mut read = request.clone();
+        read.read_in(&stands.currency);
+        let links_yes = stands.answer == Some((true, false)) && stands.approved && !stands.paid;
+        if !links_yes || (paid_at_link(&read.status) && !stands.asks_for(&read)) {
+            return;
+        }
+        let status = AskSpendStatus { ask: ask.clone(), spend_request_id: read.id, approval_status: read.status, next_action: None, expires_at: None, amount: None, currency: None, vendor: None };
+        let mut envelope = Envelope::new(format!("stripe-link-status:{}", way.fresh_ulid()), Actor::Hub, Command::HubAskSpendStatus(status));
+        envelope.expect = vec![Expect { row: RowRef::new(RowKind::Ask, ask.as_str()), rev: stands.rev }];
+        match way.record.apply(envelope).await {
+            Ok(_) => return,
+            Err(Rejected::Expect { .. }) => {}
+            Err(err) => {
+                eprintln!("pill-hub: how an approved Stripe Link spend request ended was not kept on its ask: {err}");
+                return;
+            }
+        }
+    }
+}
+
 /// Whether an ask still waits, for its watch to go on: none when it could
 /// not be read, which is no end of it. One answered is followed on while its
 /// payment's last word is owed (`outward_owed`), but not one denied, whose no
@@ -2691,7 +2747,7 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
     }
     let watch = &Watch { borrowed: borrowed || watch.borrowed, ..watch.clone() };
     let last = spend_settles(&request.status);
-    if last == Some(false) {
+    if links_last_word(&request.status) {
         way.link_called_off.forget(id);
     }
     let through = request.went_through();
@@ -2735,6 +2791,9 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch, by: By) -> Result<Chec
     // it the end its payment is owed.
     if told == Told::Answered && says_it_waits(&request) {
         return Ok(Checked { status: request.status, settled: true, ended: !watch.outward_owed, owed: watch.owed });
+    }
+    if told == Told::Answered {
+        keep_end(way, ask, &request).await;
     }
     if told == Told::Open && hold.is_none() && through && last.is_none() {
         registry().on_its_way(id, Some(ask));
@@ -3523,6 +3582,13 @@ async fn spend_check(way: &WayIn, actor: &Actor, args: &Value) -> Result<Applied
         (Some(id), _) => registry().get(id).map(|w| (id.clone(), w)),
         (None, Some(ask)) => registry().by_ask(ask),
         (None, None) => return Err(Rejected::invalid("name the `ask_id` or the `spend_request_id`")),
+    };
+    // Followed for its payment alone, or for another ask, while the one named asks
+    // the member still: checked from that one, or this would say that it is settled
+    // with nothing told to it, and its buttons would go.
+    let watched = match (watched, &ask_id) {
+        (Some((_, watch)), Some(ask)) if watch.ask.as_ref() != Some(ask) && standing(way, ask).await.map_err(|error| Rejected::Failed { error })?.is_some_and(|stands| stands.waits()) => None,
+        (watched, _) => watched,
     };
     let (id, watch, member) = match watched {
         Some((id, watch)) => {
