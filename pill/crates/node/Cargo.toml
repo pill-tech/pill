@@ -50,6 +50,7 @@ pill-git-handoff = { path = "../git-handoff" }                                  
 pill-files = { path = "../files" }                                               # folders listed, files read and searched
 pill-vm-wire = { path = "vm/wire" }                                              # the Isolated VM's frames: every OS, Windows too
 pill-release = { path = "../release" }                                          # the signed manifest and the pinned root a self-update checks
+pill-stdio-log = { path = "../stdio-log" }                                      # its standard output and error moved aside past a limit, as the hub's
 pill-shim = { path = "../shim" }                                                # processes that outlive the node
 pill-platform = { path = "../platform" }                                         # the OS seams: process trees started, cancelled and reaped as one; sealed folders walked from a handle held open (harness_tools::at); owner-only files, folders and locks
 pill-vault-sync = { path = "../vault-sync" }                                    # password managers synced on this machine (VS-1): adapters, origins pinned

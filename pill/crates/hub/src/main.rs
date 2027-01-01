@@ -334,6 +334,11 @@ fn hub_runtime() -> Result<tokio::runtime::Runtime, String> {
     builder.build().map_err(|err| err.to_string())
 }
 
+/// The variable that sets, in MiB, how large the hub's standard output and
+/// error files grow before they move to `.old` (64 by default, as the
+/// node's `PILL_NODE_STDIO_LOG_MAX_MB`); `0` never moves them.
+const STDIO_LOG_MAX_MB: &str = "PILL_HUB_STDIO_LOG_MAX_MB";
+
 fn run(args: &Args) -> Result<ExitCode, String> {
     // Before the record opens its readers, which size their pools by it.
     let (_, nofile_after) = raise_open_files();
@@ -346,6 +351,14 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     // The status pipe and the clients' socket of the watchdog that started
     // it, if one did: out of the environment before a second thread.
     pill_hub::phase::init_from_env();
+    // The files launchd points its output at (`logs/pill-hub.out.log`,
+    // `logs/pill-hub.err.log`) kept bounded as the node's are: `.old`,
+    // `.old.2`. A second thread from here on.
+    // `writeln!`, not `eprintln!`: a full disk or a broken stderr must not
+    // panic the thread that keeps it bounded.
+    pill_stdio_log::keep_bounded("pill-hub", STDIO_LOG_MAX_MB, |said| {
+        let _ = writeln!(std::io::stderr(), "pill-hub: {said}");
+    });
     housekeeping(config.trim_ms)?;
     let runtime = hub_runtime()?;
     runtime.block_on(async move {
@@ -1516,6 +1529,19 @@ mod tests {
             [worker, blocking]
         });
         assert_eq!(touched, [0, 0]);
+    }
+
+    /// The hub's own variable bounds its output files, 64 MiB unless it
+    /// says otherwise, and `0` turns that off.
+    #[test]
+    fn the_hubs_output_files_are_bounded_by_its_own_variable() {
+        let var = super::STDIO_LOG_MAX_MB;
+        assert_eq!(var, "PILL_HUB_STDIO_LOG_MAX_MB");
+        let given = |value: &'static str| move |name: &str| (name == var).then(|| value.to_owned());
+        assert_eq!(pill_stdio_log::limit_from(var, |_| None), Some(64 * 1024 * 1024));
+        assert_eq!(pill_stdio_log::limit_from(var, given("16")), Some(16 * 1024 * 1024));
+        assert_eq!(pill_stdio_log::limit_from(var, given("0")), None);
+        assert_eq!(pill_stdio_log::limit_from(var, |name| (name == "PILL_NODE_STDIO_LOG_MAX_MB").then(|| "0".into())), Some(64 * 1024 * 1024), "the node's is the node's");
     }
 
     fn parse(line: &str) -> Args {

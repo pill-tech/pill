@@ -3500,6 +3500,7 @@ dependencies = [
  "pill-proto",
  "pill-release",
  "pill-shim",
+ "pill-stdio-log",
  "pill-trigger-engine",
  "pill-vault-sync",
  "pill-vm-guest",
@@ -3589,6 +3590,13 @@ dependencies = [
  "pill-platform",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pill-stdio-log"
+version = "1.0.2"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

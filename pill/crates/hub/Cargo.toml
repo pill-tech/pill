@@ -59,6 +59,7 @@ pill-release = { path = "../release" }
 # The snapshot a swap makes: the hub copies its databases ahead in the
 # same format, with the same clones and block-by-block patching.
 pill-watchdog = { path = "../watchdog" }
+pill-stdio-log = { path = "../stdio-log" }
 serde.workspace = true
 serde_json.workspace = true
 # Interactive cards' `action_schema` (`cards/schema.rs`): JSON Schema
