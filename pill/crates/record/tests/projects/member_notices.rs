@@ -2,7 +2,8 @@
 //! approval used where the member asked to hear of it (`rule-use:`), a
 //! routine turned off that could not be asked about (`routine-failing:`),
 //! a yes to a setting the hub could not finish (`setting-lost:`), a routine
-//! its machine kept from running for a day, still on (`routine-infra:`). They stay
+//! its machine kept from running for a day, still on (`routine-infra:`), the
+//! key a device signs in with replaced (`device-key:`). They stay
 //! the hub's, so no thread withdraws them and *Can notify you* off never
 //! skips them, but they are listed in the Inbox and never age. Every other
 //! notice of the hub's is an operational alert, aged after seven days.
@@ -40,7 +41,7 @@ fn the_hubs_notices_for_the_member_stay_and_its_alerts_age() {
     );
 
     let mut members = Vec::new();
-    for key in ["rule-use:rul_x:1", "routine-failing:rtn_x:1", "setting-lost:ask_x:p1", "routine-infra:rtn_x:1"] {
+    for key in ["rule-use:rul_x:1", "routine-failing:rtn_x:1", "setting-lost:ask_x:p1", "routine-infra:rtn_x:1", "device-key:dev_x:k1:1:00"] {
         let posted = w.hub(post("For the member.", key, Some(&quiet))).unwrap();
         assert!(matches!(posted.output, Output::Created { .. }), "{key}: {:?}", posted.output);
         let id: NoticeId = made(&posted);

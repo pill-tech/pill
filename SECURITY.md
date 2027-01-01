@@ -1752,8 +1752,8 @@ these from a caller that shows the local key alone, and takes them only from a s
     (`routine.create`, `routine.update`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
 - putting away a notice that is yours alone to dismiss (`notice.dismiss`, `notice.withdraw`, or `notice.post` in its
-  place): that a new device signed in, that the Vault password was changed, or that a payment you denied was not
-  cancelled, or is not known to be. Any other notice is not held;
+  place): that a new device signed in, that the key a device signs in with was replaced, that the Vault password
+  was changed, or that a payment you denied was not cancelled, or is not known to be. Any other notice is not held;
 - revoking the last paired device (`device.revoke`), which would open all of the above again.
 
 Those kept to the hub's own machine are refused altogether when the hub runs no node there.

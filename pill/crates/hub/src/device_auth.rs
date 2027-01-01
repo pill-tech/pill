@@ -238,14 +238,15 @@ impl DeviceAuth {
     }
 
     /// Says in the Inbox that a device's key was replaced: seldom the
-    /// browser's own doing, so the member is to know, each time. The notice's
-    /// key ends in random digits of its own: the same key may be put back after
-    /// the browser mended its own, within one millisecond even, and a notice
-    /// whose key was posted before is dropped.
+    /// browser's own doing, so the member is to know, each time, and no thread
+    /// puts it away ([`pill_proto::DEVICE_KEY_NOTICE`]). The notice's key ends
+    /// in random digits of its own: the same key may be put back after the
+    /// browser mended its own, within one millisecond even, and a notice whose
+    /// key was posted before is dropped.
     async fn tell_replaced(&self, device: &PairedDevice, name: &str, at: Millis) {
         // With none to be had, `at` alone still tells all but those apart.
         let once = random_hex(8).unwrap_or_default();
-        let key = format!("device-key:{}:{name}:{at}:{once}", device.id);
+        let key = format!("{}{}:{name}:{at}:{once}", pill_proto::DEVICE_KEY_NOTICE, device.id);
         let text = format!("{} has a new key to sign in to this Pill with, in place of the one it had. If you did not expect this, remove that device in Settings, Devices, and pair it again.", device.name);
         let notice = pill_proto::Command::NoticePost(pill_proto::command::NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project: None, thread: None, supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), notice).await {
@@ -911,6 +912,11 @@ mod tests {
         for (key, told) in [(&own, 2), (&theirs, 3), (&own, 4)] {
             assert!(w.auth.keep_key(device, &key.add()).await.key.is_some());
             assert_eq!(notices().await.len(), told);
+        }
+        // Listed in the Inbox and pushed, each one, and no thread's to put away.
+        for notice in notices().await {
+            assert!(notice.for_member, "{notice:?}");
+            assert!(pill_proto::notice_members_alone(&notice.from, notice.key.as_deref()), "{notice:?}");
         }
     }
 

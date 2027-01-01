@@ -6182,9 +6182,10 @@ pub(crate) fn notice_withdraw(ctx: &mut Ctx, a: &NoticeWithdraw) -> R<Output> {
 /// A notice dismissed by the member, or by the owner's own assistant
 /// thread for them: marked past, as an aged one is, so it leaves what
 /// clients hold. One already past is left as it is. One of the Vault
-/// password's, of a new device, or of a payment not cancelled, is the member's alone
-/// ([`pill_proto::notice_members_alone`]), and from a device: never the hub's
-/// local key's while one is paired ([`super::direct::for_a_device`]).
+/// password's, of a new device, of a device's key replaced, or of a payment
+/// not cancelled, is the member's alone ([`pill_proto::notice_members_alone`]),
+/// and from a device: never the hub's local key's while one is paired
+/// ([`super::direct::for_a_device`]).
 pub(crate) fn notice_dismiss(ctx: &mut Ctx, a: &NoticeDismiss) -> R<Output> {
     // The caller first, so nothing is said of a notice to one refused.
     members_or_assistants(ctx, "notice.dismiss", None)?;

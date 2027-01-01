@@ -212,11 +212,11 @@ pub(crate) fn for_a_device(conn: &Connection, command: &Command) -> R<bool> {
 }
 
 /// Whether `command` puts away a notice that is the member's alone
-/// ([`pill_proto::notice_members_alone`]): a device signed in, the Vault
-/// password changed, or a payment he denied not cancelled. Any program that
-/// reads the local key could otherwise pair a device by a link and dismiss
-/// the word of it. Every other notice is let by, and one that is not there is
-/// refused where it is looked for.
+/// ([`pill_proto::notice_members_alone`]): a device signed in, the key one
+/// signs in with replaced, the Vault password changed, or a payment he denied
+/// not cancelled. Any program that reads the local key could otherwise pair a
+/// device by a link and dismiss the word of it. Every other notice is let by,
+/// and one that is not there is refused where it is looked for.
 fn hides_from_him(conn: &Connection, command: &Command) -> R<bool> {
     let notices = match command {
         Command::NoticeDismiss(a) => std::slice::from_ref(&a.notice),

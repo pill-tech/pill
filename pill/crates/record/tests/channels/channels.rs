@@ -5443,15 +5443,21 @@ fn a_notice_is_dismissed_by_the_member_or_the_owners_assistant_alone() {
     assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Notice, missing.as_str()) });
 }
 
-/// The hub's notice that the Vault password was changed is the member's alone
-/// to put away: the owner's assistant thread neither dismisses, withdraws nor
-/// supersedes it. One posted by anyone else under such a key is as any other.
+/// The hub's notice that the Vault password was changed, or the key a device
+/// signs in with replaced, is the member's alone to put away: the owner's
+/// assistant thread neither dismisses, withdraws nor supersedes it. One posted
+/// by anyone else under such a key is as any other.
 #[test]
-fn a_notice_of_the_vault_password_is_put_away_by_the_member_alone() {
+fn a_notice_of_the_vault_password_or_a_devices_key_is_put_away_by_the_member_alone() {
+    put_away_by_the_member_alone("The Vault password was turned off in the app", "vault-password:off:3:1900000000000");
+    put_away_by_the_member_alone("A browser has a new key to sign in with", "device-key:dev_x:k1:1900000000000:00");
+}
+
+fn put_away_by_the_member_alone(text: &str, key: &str) {
     use serde_json::{json, Value};
     let (mut w, _) = on_botline();
     let assistant = workspace(&w).assistant_thread.unwrap();
-    let args = |supersedes: &[&NoticeId]| json!({ "text": "The Vault password was turned off in the app", "key": "vault-password:off:3:1900000000000", "supersedes": supersedes });
+    let args = |supersedes: &[&NoticeId]| json!({ "text": text, "key": key, "supersedes": supersedes });
     let post = |args: Value| -> Command { serde_json::from_value(json!({ "name": "notice.post", "args": args })).unwrap() };
     let told: NoticeId = made(&w.ok(Actor::Hub, post(args(&[]))));
     assert!(w.store.find::<Notice>(told.as_str()).unwrap().unwrap().for_member);

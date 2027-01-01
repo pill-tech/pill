@@ -1277,26 +1277,31 @@ test("a key replaced by another tab is proved by the name it is kept with", asyn
 
 test("a tab told of neither proves by the key the hub named, not by a newer one another tab is still making", async () => {
   const { auth, publicKey } = await browser();
-  const named = (await readKeys(auth.id))!;
-  await writeKeys({ ...named, device: DEVICE, at: 5, key: auth.key! });
-  await writeKeys({ id: "named-before", device: DEVICE, at: 4, sign: (await newDeviceKey()).sign, key: { name: "k0", hub: HUB } });
-  await writeKeys({ id: "being-made", device: DEVICE, at: 6, sign: (await newDeviceKey()).sign });
-  assert.equal((await readKeys("gone", DEVICE))?.id, auth.id, "the newest the hub named");
-  assert.equal((await readKeys("being-made", DEVICE))?.id, "being-made", "one asked for by its id is read as it is");
-  const { hub, socket } = fakeHub({ publicKey });
-  // No sealed token to fall back on: refused its key, it would be signed out.
-  const { pill, close } = await start(socket, { ...auth, id: "gone", sealed: false });
+  let close: (() => Promise<void>) | undefined;
   try {
+    const named = (await readKeys(auth.id))!;
+    await writeKeys({ ...named, device: DEVICE, at: 5, key: auth.key! });
+    await writeKeys({ id: "named-before", device: DEVICE, at: 4, sign: (await newDeviceKey()).sign, key: { name: "k0", hub: HUB } });
+    await writeKeys({ id: "being-made", device: DEVICE, at: 6, sign: (await newDeviceKey()).sign });
+    assert.equal((await readKeys("gone", DEVICE))?.id, auth.id, "the newest the hub named");
+    assert.equal((await readKeys("being-made", DEVICE))?.id, "being-made", "one asked for by its id is read as it is");
+    const { hub, socket } = fakeHub({ publicKey });
+    // No sealed token to fall back on: refused its key, it would be signed out.
+    const started = await start(socket, { ...auth, id: "gone", sealed: false });
+    close = started.close;
+    const { pill } = started;
     await until(() => hub.welcomes === 1 || !!pill.status.signedOut, 5_000, "answered");
     assert.ok(!pill.status.signedOut);
     assert.deepEqual(hellos(hub).map((h) => h.proof?.key), [auth.key!.name]);
-  } finally {
     await close();
+    close = undefined;
     await dropKeys(auth.id);
     await dropKeys("named-before");
+    assert.equal((await readKeys("gone", DEVICE))?.id, "being-made", "with none named, the newest there is");
+  } finally {
+    await close?.();
+    for (const id of [auth.id, "named-before", "being-made"]) await dropKeys(id);
   }
-  assert.equal((await readKeys("gone", DEVICE))?.id, "being-made", "with none named, the newest there is");
-  await dropKeys("being-made");
 });
 
 test("a device signed out is refused every way it has, and then signed out", async () => {
