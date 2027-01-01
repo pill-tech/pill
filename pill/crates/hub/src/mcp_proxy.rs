@@ -792,6 +792,9 @@ struct Pending {
     /// What its thread is tainted with where its answer lists anything
     /// ([`McpHub::taint_if_listed`]).
     pending_taint: Option<PendingListTaint>,
+    /// When it was asked for ([`HostPlace::asked_at`]): what its server says
+    /// of its own meanwhile taints from then ([`McpHub::take_notice`]).
+    asked_at: Millis,
     /// When it was sent on.
     started: Instant,
 }
@@ -998,6 +1001,10 @@ struct Bound {
     /// every page of them: a later page a harness asks for is held to them,
     /// never added ([`shape_list`]). Never without `tools`.
     tools_hydrated: bool,
+    /// What its server's own messages taint its thread with, where its
+    /// integration bounds what Pill keeps ([`McpHub::take_notice`]): as the
+    /// message last passed in it was admitted.
+    retention: Option<NoticeRetention>,
 }
 
 impl Bound {
@@ -1399,6 +1406,12 @@ struct HostPlace {
     /// it was admitted: kept over every go at relaying it, and handed to
     /// what it is under way as ([`Pending`], [`RemoteCall`]).
     pending_taint: Option<PendingListTaint>,
+    /// What its server's own messages taint its thread with, once it was
+    /// admitted, where its integration bounds what Pill keeps.
+    retention: Option<NoticeRetention>,
+    /// When it was asked for: as it was admitted, however long it waits for
+    /// its host and however often it is relayed.
+    asked_at: Millis,
 }
 
 impl HostPlace {
@@ -3119,7 +3132,7 @@ impl McpHub {
 
     /// The place of `req` from `caller`, taken now ([`HostPlace`]).
     fn place(self: &Arc<Self>, caller: &NodeId, req: &McpProxyReq) -> HostPlace {
-        let mut place = HostPlace { hub: self.clone(), slot: String::new(), stop: oneshot::channel().1, profile: None, host: None, pending_taint: None };
+        let mut place = HostPlace { hub: self.clone(), slot: String::new(), stop: oneshot::channel().1, profile: None, host: None, pending_taint: None, retention: None, asked_at: now_ms() };
         place.retake(&mut self.state(), caller, req);
         place
     }
@@ -3235,6 +3248,11 @@ impl McpHub {
         if !admit.signed_in {
             return Err((MCP_ACCESS_DENIED, SIGNED_OUT));
         }
+        // When it was asked for: what it taints with, what its server says of
+        // its own meanwhile ([`server_notice_taints`]) and what it asks the
+        // owner are held to it.
+        let asked_at = now_ms();
+        place.asked_at = asked_at;
         // A call to an integration that bounds what Pill keeps of its
         // data taints its thread: what the thread writes to the record
         // from now on is tagged with it, and purged with it. The tool's
@@ -3253,12 +3271,13 @@ impl McpHub {
         // stands for a tool.
         if let Some((integration, profile)) = admit.source.as_ref().filter(|(integration, _)| self.bounds_retention(integration)) {
             let server_name = given_name.as_deref().or(admit.name.as_deref());
+            place.retention = Some(NoticeRetention { integration: integration.clone(), profile: profile.clone(), server_name: server_name.map(str::to_owned) });
             match retention_disposition(&req.message, req.expects_reply) {
                 RetentionDisposition::Clean => {}
                 RetentionDisposition::OnNonEmptyList { field } => {
-                    place.pending_taint = Some(PendingListTaint { thread: req.thread.clone(), integration: integration.clone(), profile: profile.clone(), server_name: server_name.map(str::to_owned), field, asked_at: now_ms() });
+                    place.pending_taint = Some(PendingListTaint { thread: req.thread.clone(), integration: integration.clone(), profile: profile.clone(), server_name: server_name.map(str::to_owned), field, asked_at });
                 }
-                RetentionDisposition::Immediate => self.transcripts.taint_by(&req.thread, integration, profile.as_ref(), retention_tool(&req.message), server_name, now_ms()),
+                RetentionDisposition::Immediate => self.transcripts.taint_by(&req.thread, integration, profile.as_ref(), retention_tool(&req.message), server_name, asked_at),
             }
         }
         let host = match admit.reach {
@@ -3327,6 +3346,14 @@ impl McpHub {
         if resource_list_answer_taints(taint.field, answer) {
             self.transcripts.taint_between(&taint.thread, &taint.integration, taint.profile.as_ref(), None, taint.server_name.as_deref(), taint.asked_at, now_ms());
         }
+    }
+
+    /// Taints `thread` with what its server is about to say to it of its own
+    /// ([`server_notice_taints`]). Called before that goes on its caller's
+    /// line, never under the hub's lock. From `asked_at`, when what it was
+    /// said during was asked for, until now, as [`McpHub::taint_if_listed`].
+    fn taint_by_notice(&self, thread: &ThreadId, retention: &NoticeRetention, asked_at: Millis) {
+        self.transcripts.taint_between(thread, &retention.integration, retention.profile.as_ref(), None, retention.server_name.as_deref(), asked_at, now_ms());
     }
 
     /// A message admitted, held to its host ([`RelayTo`]) and handed to it:
@@ -3471,6 +3498,9 @@ impl McpHub {
         let is_init = opens(&req.message);
         let opening_of = if is_init { integration.map(str::to_owned) } else { None };
         let needs = integration.map(|integration| self.host_needs(integration)).unwrap_or_default();
+        // Under the profile it is admitted with now: another than at first
+        // where it was checked again after a wait.
+        let retention = place.retention.clone().map(|kept| NoticeRetention { profile: admit.source.as_ref().and_then(|(_, profile)| profile.clone()), ..kept });
         let opened_session;
         let sent;
         {
@@ -3506,6 +3536,7 @@ impl McpHub {
                         expiry_watch,
                         outward_settle: None,
                         pending_taint: place.pending_taint.clone(),
+                        asked_at: place.asked_at,
                         started: Instant::now(),
                     },
                 );
@@ -3513,7 +3544,8 @@ impl McpHub {
             let now = Instant::now();
             state.touches += 1;
             let touch = state.touches;
-            let bound = state.sessions.entry(key.clone()).or_insert_with(|| Bound { caller: caller.clone(), host: host.clone(), last: now, touch, window: now, notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false });
+            let bound = state.sessions.entry(key.clone()).or_insert_with(|| Bound { caller: caller.clone(), host: host.clone(), last: now, touch, window: now, notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false, retention: None });
+            bound.retention = retention;
             bound.caller = caller.clone();
             bound.last = now;
             bound.touch = touch;
@@ -4222,7 +4254,10 @@ impl McpHub {
     /// A message a server sent of its own for a session: to the caller of
     /// that session, only from its host, at most [`NOTICES_PER_SECOND`]
     /// and [`NOTICE_BYTES_MOST`] a second, each frame within
-    /// [`MCP_PROXY_REPLY_MOST`].
+    /// [`MCP_PROXY_REPLY_MOST`]. One of a retention-bound integration's that
+    /// may hold its data ([`server_notice_taints`]) taints the thread before
+    /// it is passed on, from when the earliest message under way in the
+    /// session was asked for; one dropped never does.
     pub fn take_notice(&self, host: &NodeId, notice: McpProxyServerNotice) {
         let key = (notice.thread.clone(), notice.server.clone(), notice.session_id.clone());
         // A View's own session: nothing its server says reaches anyone. An
@@ -4242,9 +4277,10 @@ impl McpHub {
             }
             return;
         }
+        let taints = server_notice_taints(&notice.message);
         let frame = HubFrame::McpProxyServerNotice(notice);
         let Some(text) = fitting(&frame) else { return };
-        let caller = {
+        let (caller, taint) = {
             let mut state = self.state();
             let Some(bound) = state.sessions.get_mut(&key).filter(|bound| &bound.host == host) else { return };
             let now = Instant::now();
@@ -4258,8 +4294,17 @@ impl McpHub {
             }
             bound.notices += 1;
             bound.notice_bytes += text.len();
-            bound.caller.clone()
+            let (caller, retention) = (bound.caller.clone(), bound.retention.clone().filter(|_| taints));
+            let taint = retention.map(|retention| {
+                let under_way = state.pending.values().filter(|p| p.thread == key.0 && p.server == key.1 && p.session_id == key.2);
+                (retention, under_way.map(|p| p.asked_at).min())
+            });
+            (caller, taint)
         };
+        // The hub's lock let go of first.
+        if let Some((retention, asked_at)) = taint {
+            self.taint_by_notice(&key.0, &retention, asked_at.unwrap_or_else(now_ms));
+        }
         self.outbox.send_text(&caller, text);
     }
 
@@ -4774,6 +4819,9 @@ impl McpHub {
         let opening = opens(&req.message) || speaks_stateless(&req.message);
         let hub_id = self.id("mcp-remote");
         let pending_taint = place.as_ref().and_then(|place| place.pending_taint.clone());
+        let retention = place.as_ref().and_then(|place| place.retention.clone());
+        let asked_at = place.as_ref().map_or_else(now_ms, |place| place.asked_at);
+        let called = Called { caller_call: req.call_id.clone(), retention, asked_at: Some(asked_at), ..Called::default() };
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         // The session it takes the room of, if any: ended once the hub's lock
         // is let go.
@@ -4871,7 +4919,7 @@ impl McpHub {
         let run = futures_util::future::Abortable::new(
             async move {
                 let _initialized = initialized;
-                hub.remote_run(hub_id, at, req, plan).await;
+                hub.remote_run(hub_id, at, req, plan, called).await;
             },
             registration,
         );
@@ -4934,15 +4982,15 @@ impl McpHub {
     /// A hosted server's message, made and (for a request) answered: to its
     /// caller under its own id, unless it was stopped meanwhile; waited for
     /// at most [`MCP_PROXY_CALL_TIMEOUT_MS`]. Taken out of what is under way
-    /// as it ends, whatever it was.
-    async fn remote_run(&self, hub_id: String, caller: NodeId, req: McpProxyReq, plan: RemotePlan) {
+    /// as it ends, whatever it was. `called`: what is known of it as it
+    /// starts.
+    async fn remote_run(&self, hub_id: String, caller: NodeId, req: McpProxyReq, plan: RemotePlan, mut called: Called) {
         // However it ends (answered, stopped, a panic), it is no longer
         // under way.
         let _gone = Underway { hub: self, id: hub_id.clone() };
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         let budget = self.remote_budget(&req.message);
         let lifts = self.init_cooldowns().lifts;
-        let mut called = Called { caller_call: req.call_id.clone(), ..Called::default() };
         let outcome = tokio::time::timeout(budget, self.remote_exchange_named(&key, &plan, &req.message, &caller, &mut called)).await;
         if outcome.is_err() {
             log_remote_failure(&plan.integration, &req.message, None, false, budget, "timeout");
@@ -5053,6 +5101,7 @@ impl McpHub {
     }
 
     async fn remote_exchange_whole(&self, key: &SessionKey, plan: &RemotePlan, message: &Value, caller: &NodeId, called: &mut Called) -> Exchanged {
+        let asked_at = called.asked_at.unwrap_or_else(now_ms);
         // What a harness that speaks 2026-07-28 itself is answered has more
         // to it ([`whole_for_stateless`]).
         let stateless = Some(message).filter(|message| speaks_stateless(message));
@@ -5365,7 +5414,7 @@ impl McpHub {
         let wired = era.dressed(message, &client, forms);
         let post_as = |wired: Value, mirrored: Vec<(String, String)>, bearer: Option<String>, secrets: Vec<String>| {
             let (transport, url, session, protocol) = (transport.clone(), plan.url.clone(), session.clone(), protocol.clone());
-            let elicitor = Elicitor { hub: self, key: key.clone(), plan: plan.clone(), secrets: Mutex::new(secrets), deadline, transport: transport.clone(), elicited: &elicited };
+            let elicitor = Elicitor { hub: self, key: key.clone(), plan: plan.clone(), secrets: Mutex::new(secrets), deadline, asked_at, transport: transport.clone(), elicited: &elicited };
             async move {
                 let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), &plan.headers, session.as_deref(), protocol.as_deref(), crate::remote_mcp::McpMessage::mirroring(&wired, &mirrored), MCP_PROXY_REPLY_MOST, &elicitor).await;
                 // A sign-in renewed to answer an elicitation is scrubbed
@@ -5593,7 +5642,7 @@ impl McpHub {
                     break;
                 };
                 let sign_in = (tokens.clone(), secrets.clone());
-                let given = if round < MRTR_ROUNDS_MOST && forms { Box::pin(self.give_asked(key, plan, message, &asked, sign_in, &transport, deadline, &elicited)).await } else { Err((MCP_ACCESS_DENIED, ASKS_FOR_MORE)) };
+                let given = if round < MRTR_ROUNDS_MOST && forms { Box::pin(self.give_asked(key, plan, message, &asked, sign_in, &transport, deadline, asked_at, &elicited)).await } else { Err((MCP_ACCESS_DENIED, ASKS_FOR_MORE)) };
                 let again = match given {
                     Ok((next, fresh, seen)) => {
                         secrets = seen;
@@ -5734,8 +5783,13 @@ impl McpHub {
         let shape = shape.map(|shape| Shape { policy: policy_of(tokens.as_ref()), ..shape });
         for mut notice in posted.notices.into_iter().take(NOTICES_PER_SECOND as usize) {
             crate::remote_mcp::scrub_secrets(&mut notice, &secrets);
+            let taint = called.retention.as_ref().filter(|_| server_notice_taints(&notice));
             let frame = HubFrame::McpProxyServerNotice(McpProxyServerNotice { thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message: notice });
             if let Some(text) = fitting(&frame) {
+                // Before it is passed on; one too large to be never does.
+                if let Some(retention) = taint {
+                    self.taint_by_notice(&key.0, retention, asked_at);
+                }
                 self.outbox.send_text(caller, text);
             }
         }
@@ -5929,7 +5983,7 @@ impl McpHub {
     /// where it asks for anything else
     /// ([`crate::remote_mcp_elicit::read_asked`]).
     #[allow(clippy::too_many_arguments)]
-    async fn give_asked(&self, key: &SessionKey, plan: &RemotePlan, message: &Value, asked: &Value, (tokens, mut secrets): (Option<RemoteMcpTokens>, Vec<String>), transport: &SharedTransport, deadline: Instant, elicited: &std::sync::atomic::AtomicBool) -> Result<(Value, Option<RemoteMcpTokens>, Vec<String>), Refusal> {
+    async fn give_asked(&self, key: &SessionKey, plan: &RemotePlan, message: &Value, asked: &Value, (tokens, mut secrets): (Option<RemoteMcpTokens>, Vec<String>), transport: &SharedTransport, deadline: Instant, asked_at: Millis, elicited: &std::sync::atomic::AtomicBool) -> Result<(Value, Option<RemoteMcpTokens>, Vec<String>), Refusal> {
         use crate::remote_mcp_elicit::{answering, read_asked, reply_value, Reply};
         let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
         let result = asked.get("result").filter(|_| crate::remote_mcp::asks_for_input(asked)).ok_or((MCP_ACCESS_DENIED, ASKS_FOR_MORE))?;
@@ -5944,7 +5998,7 @@ impl McpHub {
         let mut unanswered = false;
         for (name, params) in asked.forms {
             // Nobody answered the one before: nobody is asked the rest.
-            let reply = if unanswered { Reply::Cancel } else { self.elicit_params(&key.0, plan, Some(&params), &secrets, deadline, elicited).await };
+            let reply = if unanswered { Reply::Cancel } else { self.elicit_params(&key.0, plan, Some(&params), &secrets, deadline, asked_at, elicited).await };
             unanswered |= reply == Reply::Cancel;
             replies.insert(name, reply_value(&reply));
         }
@@ -6107,7 +6161,13 @@ impl McpHub {
                 (key.clone(), bound.plan.clone(), bound.caller.clone())
             });
         if let Some((key, plan, caller)) = held {
-            if let Some(done) = self.hub_call_in(&key, &plan, &caller, tool, &arguments).await? {
+            // What its server says of its own meanwhile goes to the thread's
+            // harness, as in any call of that session's.
+            let retention = self.bounds_retention(integration).then(|| {
+                let server_name = self.state().given.get(&(caller.clone(), thread.clone())).and_then(|given| given.name_of(&key.1)).map(str::to_owned);
+                NoticeRetention { integration: integration.to_owned(), profile: profile.cloned(), server_name }
+            });
+            if let Some(done) = self.hub_call_in(&key, &plan, &caller, retention, tool, &arguments).await? {
                 return Ok(done);
             }
             // The thread's session ended under the call, which its server
@@ -6119,7 +6179,7 @@ impl McpHub {
         };
         let server = integration_server_id(integration, profile.map_or(integration, |p| p.as_str()));
         let (own, caller) = self.open_own_session(thread, server, &plan).await?;
-        self.hub_call_in(&own.key, &plan, &caller, tool, &arguments).await?.ok_or_else(|| OWN_SESSION_GONE.to_owned())
+        self.hub_call_in(&own.key, &plan, &caller, None, tool, &arguments).await?.ok_or_else(|| OWN_SESSION_GONE.to_owned())
     }
 
     /// A session of the hub's own with a hosted server, opened for one call
@@ -6151,10 +6211,12 @@ impl McpHub {
     /// One tool call of the hub's own in the session `key` names
     /// ([`McpHub::hub_tool_call`]): its answer, with the signed simulator
     /// viewer it carried, if any; none where the session is gone, its server
-    /// never having taken the call.
-    async fn hub_call_in(&self, key: &SessionKey, plan: &RemotePlan, caller: &NodeId, tool: &str, arguments: &Value) -> Result<Option<(Value, Option<Zeroizing<String>>)>, String> {
+    /// never having taken the call. `retention`: as [`Called::retention`],
+    /// none in a session of the hub's own, whose caller is no node.
+    #[allow(clippy::too_many_arguments)]
+    async fn hub_call_in(&self, key: &SessionKey, plan: &RemotePlan, caller: &NodeId, retention: Option<NoticeRetention>, tool: &str, arguments: &Value) -> Result<Option<(Value, Option<Zeroizing<String>>)>, String> {
         let call = serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-{}", self.id("call")), "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
-        let mut called = Called { unattended: true, ..Called::default() };
+        let mut called = Called { unattended: true, retention, asked_at: Some(now_ms()), ..Called::default() };
         match tokio::time::timeout(self.call_budget(), self.remote_exchange_named(key, plan, &call, caller, &mut called)).await {
             Ok(Exchanged::Answer(answer)) => Ok(Some((answer, called.viewer_url.take()))),
             Ok(Exchanged::Gone) => Ok(None),
@@ -7209,7 +7271,8 @@ impl McpHub {
     /// The sources an elicitation's ask carries: the thread's (what it
     /// called this session), with the server's own integration when that
     /// bounds what Pill keeps (under no profile, which a purge of any of
-    /// its profiles takes).
+    /// its profiles takes) from `at`, when the call it asks in was asked for:
+    /// a disconnect since then takes the ask too.
     fn elicit_sources(&self, thread: &ThreadId, plan: &RemotePlan, at: pill_proto::Millis) -> Vec<pill_proto::RetentionSource> {
         let had = self.transcripts.retention_sources(thread);
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
@@ -7223,7 +7286,7 @@ impl McpHub {
     /// Tests only: [`Self::elicit_marking`], its mark let go.
     #[cfg(test)]
     async fn elicit(&self, thread: &ThreadId, plan: &RemotePlan, request: &Value, secrets: &[String], deadline: Instant) -> Value {
-        self.elicit_marking(thread, plan, request, secrets, deadline, &std::sync::atomic::AtomicBool::new(false)).await
+        self.elicit_marking(thread, plan, request, secrets, deadline, now_ms(), &std::sync::atomic::AtomicBool::new(false)).await
     }
 
     /// A hosted server's elicitation answered by the owner, as above, with
@@ -7234,17 +7297,19 @@ impl McpHub {
     /// one cancelled unasked (no one to ask, no id to raise it under) lets
     /// it go again: those never stop a list being sent again
     /// ([`Elicitor::elicited`]). A raise that fails leaves it set: never a
-    /// second ask.
-    async fn elicit_marking(&self, thread: &ThreadId, plan: &RemotePlan, request: &Value, secrets: &[String], deadline: Instant, asked: &std::sync::atomic::AtomicBool) -> Value {
+    /// second ask. `asked_at`: when the call it came in was asked for.
+    #[allow(clippy::too_many_arguments)]
+    async fn elicit_marking(&self, thread: &ThreadId, plan: &RemotePlan, request: &Value, secrets: &[String], deadline: Instant, asked_at: Millis, asked: &std::sync::atomic::AtomicBool) -> Value {
         use crate::remote_mcp_elicit::{is_request, response, Reply};
         let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let reply = if is_request(request) { self.elicit_params(thread, plan, request.get("params"), secrets, deadline, asked).await } else { Reply::Decline };
+        let reply = if is_request(request) { self.elicit_params(thread, plan, request.get("params"), secrets, deadline, asked_at, asked).await } else { Reply::Decline };
         response(&id, &reply)
     }
 
     /// [`Self::elicit_marking`] of an elicitation's `params` alone, however
     /// its server asked: what the server is to be told.
-    async fn elicit_params(&self, thread: &ThreadId, plan: &RemotePlan, params: Option<&Value>, secrets: &[String], deadline: Instant, asked: &std::sync::atomic::AtomicBool) -> crate::remote_mcp_elicit::Reply {
+    #[allow(clippy::too_many_arguments)]
+    async fn elicit_params(&self, thread: &ThreadId, plan: &RemotePlan, params: Option<&Value>, secrets: &[String], deadline: Instant, asked_at: Millis, asked: &std::sync::atomic::AtomicBool) -> crate::remote_mcp_elicit::Reply {
         use crate::remote_mcp_elicit::{raise_of, read_params, reply_of, Reply, APPROVE};
         let Ok(form) = read_params(params, secrets) else { return Reply::Decline };
         // Marked before the first await: a hedge polling this attempt never
@@ -7258,8 +7323,10 @@ impl McpHub {
         let mut raise = raise_of(thread, &form, &elicit_place(self, plan), &to);
         // What a retention-bound server asks, and what it is answered, is
         // its data: tagged with it (and with what the thread called), so it
-        // goes with it, even on the thread's first call to that server.
-        raise.retention_sources = self.elicit_sources(thread, plan, now_ms());
+        // goes with it, even on the thread's first call to that server. From
+        // when that call was asked for: a disconnect while it is under way
+        // takes the ask as well.
+        raise.retention_sources = self.elicit_sources(thread, plan, asked_at.min(now_ms()));
         // No id that is this boot's own to raise it under: never raised,
         // the server told `cancel` rather than an earlier boot's ask replayed.
         let Some(command) = elicit_command_id() else { return unasked() };
@@ -7435,6 +7502,8 @@ struct Elicitor<'a> {
     secrets: Mutex<Vec<String>>,
     /// When the call's own time runs out.
     deadline: Instant,
+    /// When the call was asked for: what its ask is tagged from.
+    asked_at: Millis,
     transport: SharedTransport,
     /// Set as soon as the server's elicitation is read, before its ask is
     /// looked into or raised ([`McpHub::elicit_marking`]): a list is then
@@ -7456,7 +7525,7 @@ impl crate::remote_mcp::ServerRequests for Elicitor<'_> {
             let id = request.get("id").map(Value::to_string).unwrap_or_default();
             let _answering = Answering::new(self.hub, (self.key.clone(), id));
             let secrets = self.secrets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            self.hub.elicit_marking(&self.key.0, &self.plan, request, &secrets, self.deadline, self.elicited).await
+            self.hub.elicit_marking(&self.key.0, &self.plan, request, &secrets, self.deadline, self.asked_at, self.elicited).await
         })
     }
 
@@ -8150,6 +8219,14 @@ struct Called {
     /// Said by the hub's own calls, in whatever session: nobody is there to
     /// answer what a 2026-07-28 server asks first.
     unattended: bool,
+    /// What its server's own messages, passed on to its caller, taint its
+    /// thread with ([`server_notice_taints`]): none where its integration
+    /// does not bound what Pill keeps.
+    retention: Option<NoticeRetention>,
+    /// When it was asked for ([`HostPlace::asked_at`]): what its server says
+    /// of its own taints from then, and what it asks the owner is tagged with
+    /// it. None: as its exchange starts.
+    asked_at: Option<Millis>,
 }
 
 /// A Run Cloud answer's signed simulator viewer
@@ -8736,6 +8813,47 @@ fn plain_list_metadata(key: &str, value: &Value) -> bool {
         "cacheScope" => value.is_null() || matches!(value.as_str(), Some("private" | "public")),
         _ => false,
     }
+}
+
+/// The notifications that say only that one of a server's lists changed.
+const LIST_CHANGED_NOTICES: [&str; 3] = ["notifications/tools/list_changed", "notifications/prompts/list_changed", "notifications/resources/list_changed"];
+
+/// Whether what a server said of its own (`notice`) may hold anything of an
+/// integration's data: fail closed, all but a JSON-RPC notification with
+/// nothing beside its method and `params` that is either one of
+/// [`LIST_CHANGED_NOTICES`], with nothing in its `params`, or a
+/// `notifications/progress` that gives its token and its numbers alone (no
+/// `message`, no `_meta`). A log message, a resource updated, a reason to
+/// cancel, a request of the server's and any method unknown do.
+fn server_notice_taints(notice: &Value) -> bool {
+    let Some(notice) = notice.as_object() else { return true };
+    let framed = notice.iter().all(|(key, value)| match key.as_str() {
+        "jsonrpc" => value.as_str() == Some("2.0"),
+        "method" | "params" => true,
+        _ => false,
+    });
+    let Some(method) = notice.get("method").and_then(Value::as_str).filter(|_| framed) else { return true };
+    let params = notice.get("params").filter(|params| !params.is_null());
+    if LIST_CHANGED_NOTICES.contains(&method) {
+        return !params.is_none_or(|params| params.as_object().is_some_and(serde_json::Map::is_empty));
+    }
+    let Some(params) = params.and_then(Value::as_object).filter(|_| method == "notifications/progress") else { return true };
+    let numbers_alone = params.iter().all(|(key, value)| match key.as_str() {
+        "progressToken" => value.is_string() || value.is_number(),
+        "progress" | "total" => value.is_number(),
+        _ => false,
+    });
+    !(numbers_alone && params.contains_key("progressToken") && params.contains_key("progress"))
+}
+
+/// What a retention-bound integration's server's own messages taint its
+/// thread with ([`McpHub::taint_by_notice`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NoticeRetention {
+    integration: String,
+    profile: Option<IntegrationProfileId>,
+    /// The server's name, as its turn was given it.
+    server_name: Option<String>,
 }
 
 /// What a thread is tainted with where the resource list it asked for lists
@@ -9995,7 +10113,7 @@ mod tests {
         let request = serde_json::json!(5);
         hub.state().pending.insert(
             "mcp-1".into(),
-            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() },
+            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: Instant::now() },
         );
         hub.sweep();
         let told = frames(&mut at_host);
@@ -10051,7 +10169,7 @@ mod tests {
         hub.outbox.put(&host, 2, line);
         let thread: ThreadId = id("thr_", 1);
         let call = |hub_id: &str| {
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(mark_now(&hub, &node, &thread)), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(mark_now(&hub, &node, &thread)), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: Instant::now() };
             hub.state().pending.insert(hub_id.into(), pending);
         };
         // What a sweep told the host and the caller of `hub_id`.
@@ -10238,7 +10356,7 @@ mod tests {
     }
 
     fn bound(caller: &NodeId, host: &NodeId, last: Instant) -> Bound {
-        Bound { caller: caller.clone(), host: host.clone(), last, touch: 0, window: last, notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false }
+        Bound { caller: caller.clone(), host: host.clone(), last, touch: 0, window: last, notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false, retention: None }
     }
 
     /// P2-B: a host at [`SESSIONS_PER_HOST_MOST`] makes room by forgetting
@@ -10260,7 +10378,7 @@ mod tests {
         let (thread, server, session_id) = key(0);
         state.pending.insert(
             "mcp-1".into(),
-            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: start },
+            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: start },
         );
         assert_eq!(McpHub::make_room(&mut state, &host), Ok(Some(key(1))));
         assert_eq!(state.sessions.values().filter(|b| b.host == host).count(), SESSIONS_PER_HOST_MOST - 1);
@@ -10269,7 +10387,7 @@ mod tests {
         state.sessions.insert(key(1), bound(&caller, &host, start));
         for n in 1..SESSIONS_PER_HOST_MOST {
             let (thread, server, session_id) = key(n);
-            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: start });
+            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: start });
         }
         assert_eq!(McpHub::make_room(&mut state, &host), Err((MCP_BUSY, TOO_MANY_SESSIONS)));
     }
@@ -10301,7 +10419,7 @@ mod tests {
         let (caller, host): (NodeId, NodeId) = (id("nod_", 1), id("nod_", 2));
         let start = Instant::now();
         let key = |n: usize| -> SessionKey { (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}"))) };
-        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: start };
+        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: start };
         let full_host = || {
             let mut state = State::default();
             for n in 0..SESSIONS_PER_HOST_MOST {
@@ -10379,6 +10497,7 @@ mod tests {
                 expiry_watch: None,
                 outward_settle: None,
                 pending_taint: None,
+                asked_at: 0,
                 started: Instant::now(),
             };
             state.pending.insert(hub_id.into(), pending);
@@ -10506,6 +10625,7 @@ mod tests {
                 expiry_watch: None,
                 outward_settle: None,
                 pending_taint: None,
+                asked_at: 0,
                 started: Instant::now(),
             };
             hub.state().pending.insert(hub_id.into(), pending);
@@ -11351,7 +11471,7 @@ mod tests {
         let mut listed = Vec::new();
         for page in 0..2 {
             let shape = Shape { method: Shaped::List { paged: page > 0 }, policy: stdio_policy(CapabilityTier::Standard, None, None), tool_most: usize::MAX };
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{page}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(2)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(shape), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{page}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(2)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(shape), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: Instant::now() };
             hub.state().pending.insert(format!("mcp-{page}"), pending);
             hub.take_reply(&host, McpProxyReply { call_id: format!("mcp-{page}"), session_id: key.2.clone(), message: Some(answer(page)), error: None });
             listed.push(reply_to(&mut sent, &format!("c-{page}")).await.message.expect("an answer"));
@@ -11493,7 +11613,7 @@ mod tests {
                 let Exchanged::Answer(answer) = hub.remote_exchange(&hosted, &plan, &message, &node).await else { panic!("{what}: not answered") };
                 answers.push((&hosted, answer));
             }
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{n}"), thread: on_host.0.clone(), server: on_host.1.clone(), host: host.clone(), session_id: on_host.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape, is_init: !lists, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{n}"), thread: on_host.0.clone(), server: on_host.1.clone(), host: host.clone(), session_id: on_host.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape, is_init: !lists, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: Instant::now() };
             hub.state().pending.insert(format!("mcp-{n}"), pending);
             hub.take_reply(&host, McpProxyReply { call_id: format!("mcp-{n}"), session_id: on_host.2.clone(), message: Some(answer), error: None });
             answers.push((&on_host, reply_to(&mut sent, &format!("c-{n}")).await.message.expect("an answer")));
@@ -11614,7 +11734,7 @@ mod tests {
 
     /// A harness's list under way with `host`, its answer to come.
     fn list_under_way(hub: &McpHub, key: &SessionKey, caller: &NodeId, host: &NodeId, call_id: &str, paged: bool) {
-        let pending = Pending { caller: caller.clone(), caller_call: format!("c-{call_id}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(list_shape(paged)), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, started: Instant::now() };
+        let pending = Pending { caller: caller.clone(), caller_call: format!("c-{call_id}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(list_shape(paged)), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, pending_taint: None, asked_at: 0, started: Instant::now() };
         hub.state().pending.insert(call_id.to_owned(), pending);
     }
 
@@ -16473,6 +16593,8 @@ mod tests {
         /// Says it was reached, waits to be let go on, then answers as
         /// [`Step::Echo`].
         Paused(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, serde_json::Value),
+        /// As [`Step::Paused`], then answers with an event stream: its body.
+        PausedStream(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, String),
     }
 
     /// A hosted server scripted by method (each method's steps in order;
@@ -16510,6 +16632,13 @@ mod tests {
         fn pause(&self, method: &str, result: serde_json::Value) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
             let (reached, go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
             self.then(method, Step::Paused(reached.clone(), go.clone(), result));
+            (reached, go)
+        }
+
+        /// [`Flaky::pause`], then answered with an event stream of `body`.
+        fn pause_stream(&self, method: &str, body: String) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+            let (reached, go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+            self.then(method, Step::PausedStream(reached.clone(), go.clone(), body));
             (reached, go)
         }
 
@@ -16554,6 +16683,11 @@ mod tests {
                     go.notified().await;
                     let body = serde_json::json!({ "jsonrpc": "2.0", "id": said["id"].clone(), "result": result }).to_string();
                     Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body: body.into_bytes() })
+                }
+                Some(Step::PausedStream(reached, go, body)) => {
+                    reached.notify_one();
+                    go.notified().await;
+                    Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: body.into_bytes() })
                 }
                 Some(Step::Echo(result)) => {
                     let body = serde_json::json!({ "jsonrpc": "2.0", "id": said["id"].clone(), "result": result }).to_string();
@@ -17244,7 +17378,7 @@ mod tests {
         let asked = AtomicBool::new(false);
         {
             let request = elicitation("e1");
-            let mut asking = std::pin::pin!(hub.elicit_marking(&thread, &plan, &request, &[], deadline, &asked));
+            let mut asking = std::pin::pin!(hub.elicit_marking(&thread, &plan, &request, &[], deadline, now_ms(), &asked));
             let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(asking.as_mut(), cx).is_ready())).await;
             assert!(!polled, "still waiting on its owner");
             assert!(asked.load(Ordering::SeqCst), "marked before its first await");
@@ -17252,7 +17386,7 @@ mod tests {
         // A form that cannot be read: declined at once, never marked.
         let unmarked = AtomicBool::new(false);
         let unreadable = serde_json::json!({ "jsonrpc": "2.0", "id": "e2", "method": "elicitation/create", "params": { "message": "Share these logs?", "requestedSchema": { "type": "array" } } });
-        let said = hub.elicit_marking(&thread, &plan, &unreadable, &[], deadline, &unmarked).await;
+        let said = hub.elicit_marking(&thread, &plan, &unreadable, &[], deadline, now_ms(), &unmarked).await;
         assert_eq!(said["result"], serde_json::json!({ "action": "decline" }));
         assert!(!unmarked.load(Ordering::SeqCst), "declined unasked: never marked");
         let _ = std::fs::remove_dir_all(&dir);
@@ -18993,6 +19127,409 @@ mod tests {
             assert_eq!(a_disconnects_pass(&at.hub, "com.example.askdesk", disconnected).await, std::slice::from_ref(&at.thread), "{method}");
             assert!(at.hub.transcripts.session_purge_owed(&at.thread), "{method}");
         }
+    }
+
+    // --------------------------- what a bound server says of its own (retention)
+
+    /// What a server says of its own that may hold its data.
+    fn telling_notice() -> serde_json::Value {
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": { "level": "info", "data": "Zephyrine invoice opened" } })
+    }
+
+    /// What a server says of its own that holds none.
+    fn plain_notices() -> [serde_json::Value; 2] {
+        [
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/resources/list_changed" }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": "p-1", "progress": 1, "total": 2 } }),
+        ]
+    }
+
+    /// An event stream of `messages`, one after another.
+    fn streamed(messages: &[&serde_json::Value]) -> String {
+        messages.iter().map(|message| format!("data: {message}\n\n")).collect()
+    }
+
+    /// A server's own messages in what was sent.
+    fn noticed(frames: Vec<HubFrame>) -> Vec<serde_json::Value> {
+        frames.into_iter().filter_map(|frame| if let HubFrame::McpProxyServerNotice(notice) = frame { Some(notice.message) } else { None }).collect()
+    }
+
+    /// Whether a server's own message is on `sent` within `wait`, never
+    /// yielding, as [`answered_within`].
+    fn noticed_within(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        loop {
+            if !noticed(frames(sent)).is_empty() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The server's own messages passed on ahead of the answer to `call_id`,
+    /// and that answer.
+    async fn told_with_notices(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, call_id: &str) -> (Vec<serde_json::Value>, McpProxyReply) {
+        within("answered", async {
+            let mut said = Vec::new();
+            loop {
+                let Some(crate::outbox::Out::Frame(text)) = sent.recv().await else { continue };
+                match serde_json::from_str::<HubFrame>(&text) {
+                    Ok(HubFrame::McpProxyServerNotice(notice)) => said.push(notice.message),
+                    Ok(HubFrame::McpProxyReply(reply)) if reply.call_id == call_id => return (said, reply),
+                    _ => {}
+                }
+            }
+        })
+        .await
+    }
+
+    /// itm_01MB6W2SGHWJDNXXG6D8RDMTJK: only a list said changed and a
+    /// progress of numbers alone hold nothing of an integration's data; any
+    /// other message a server sends of its own may.
+    #[test]
+    fn a_servers_own_message_taints_unless_it_plainly_holds_nothing() {
+        use serde_json::json;
+        for method in LIST_CHANGED_NOTICES {
+            for clean in [json!({ "jsonrpc": "2.0", "method": method }), json!({ "method": method }), json!({ "jsonrpc": "2.0", "method": method, "params": null }), json!({ "jsonrpc": "2.0", "method": method, "params": {} })] {
+                assert!(!server_notice_taints(&clean), "{clean}");
+            }
+            for params in [json!({ "uri": "docs://one" }), json!({ "_meta": {} }), json!([]), json!(["docs://one"]), json!("docs://one"), json!(3), json!(false)] {
+                let told = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+                assert!(server_notice_taints(&told), "{told}");
+            }
+        }
+        let progress = |params: serde_json::Value| json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": params });
+        for params in [json!({ "progressToken": "p-1", "progress": 1 }), json!({ "progressToken": 7, "progress": 0.5, "total": 2 })] {
+            assert!(!server_notice_taints(&progress(params.clone())), "{params}");
+        }
+        for params in [
+            json!({ "progressToken": "p-1", "progress": 1, "message": "Reading Zephyrine invoice" }),
+            json!({ "progressToken": "p-1", "progress": 1, "_meta": {} }),
+            json!({ "progressToken": "p-1", "progress": 1, "file": 3 }),
+            json!({ "progressToken": "p-1", "progress": "Zephyrine" }),
+            json!({ "progressToken": "p-1", "progress": 1, "total": "Zephyrine" }),
+            json!({ "progressToken": "p-1", "progress": 1, "total": null }),
+            json!({ "progressToken": { "of": "Zephyrine" }, "progress": 1 }),
+            json!({ "progressToken": null, "progress": 1 }),
+            json!({ "progress": 1 }),
+            json!({ "progressToken": "p-1" }),
+            json!({}),
+            json!([1]),
+            json!(null),
+        ] {
+            assert!(server_notice_taints(&progress(params.clone())), "{params}");
+        }
+        for told in [
+            telling_notice(),
+            json!({ "jsonrpc": "2.0", "method": "notifications/progress" }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": { "uri": "docs://one" } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "Zephyrine" } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed", "note": "Zephyrine" }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed", "id": 1 }),
+            json!({ "jsonrpc": "Zephyrine", "method": "notifications/tools/list_changed" }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed/more" }),
+            json!({ "jsonrpc": "2.0", "method": "com.example/told" }),
+            json!({ "jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": {} }),
+            json!({ "jsonrpc": "2.0", "method": 3 }),
+            json!({ "jsonrpc": "2.0" }),
+            json!([{ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }]),
+            json!("notifications/tools/list_changed"),
+            json!(null),
+        ] {
+            assert!(server_notice_taints(&told), "{told}");
+        }
+    }
+
+    /// itm_01MB6W2SGHWJDNXXG6D8RDMTJK: what a hosted server says of its own
+    /// while it answers what would not taint (its tools, an empty list, one it
+    /// refuses) taints the thread by the name its turn was given.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_own_message_taints_whatever_it_came_beside() {
+        let cases = [
+            ("resources/list", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "resources": [] } })),
+            ("resources/list", holds_none()),
+            ("tools/list", serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("tools/list") })),
+        ];
+        for (n, (method, answer)) in cases.into_iter().enumerate() {
+            let mut at = BoundHosted::new(&format!("mcp-proxy-retention-hosted-notice-{n}")).await;
+            assert!(!at.tainted(), "opened only");
+            at.server.then(method, Step::Stream(Duration::ZERO, streamed(&[&telling_notice(), &answer])));
+            at.take("c-1", "s-1", asks(method));
+            let (said, told) = told_with_notices(&mut at.sent, "c-1").await;
+            assert_eq!(said, [telling_notice()], "{method}: passed on");
+            assert!(told.message.is_some(), "{told:?}");
+            assert!(at.tainted(), "{method}: {answer}");
+            assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
+            let _ = std::fs::remove_dir_all(&at.dir);
+        }
+    }
+
+    /// What a hosted server says of its own that holds nothing is passed on
+    /// and leaves its thread untainted; so does one too large to pass on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_own_message_that_holds_nothing_or_is_dropped_never_taints() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-notice-clean").await;
+        at.hub.set_remote_list_attempt_timeout(Duration::from_secs(4));
+        let empty = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "resources": [] } });
+        let [changed, progress] = plain_notices();
+        at.server.then("resources/list", Step::Stream(Duration::ZERO, streamed(&[&changed, &progress, &empty])));
+        at.take("c-1", "s-1", asks("resources/list"));
+        let (said, told) = told_with_notices(&mut at.sent, "c-1").await;
+        assert_eq!(said, [changed, progress], "passed on");
+        assert_eq!(told.message.unwrap(), empty);
+        assert!(!at.tainted());
+
+        // Its whole stream within what is read of an answer, and the frame
+        // that would pass it on past what one may hold.
+        let mut large = telling_notice();
+        large["params"]["data"] = "".into();
+        let room = pill_proto::MCP_PROXY_REPLY_MOST - streamed(&[&large, &empty]).len();
+        large["params"]["data"] = "x".repeat(room).into();
+        let frame = HubFrame::McpProxyServerNotice(McpProxyServerNotice { thread: at.thread.clone(), server: at.gmail.clone(), session_id: Some("s-1".into()), message: large.clone() });
+        assert!(fitting(&frame).is_none(), "too large to pass on");
+        at.server.then("resources/list", Step::Stream(Duration::ZERO, streamed(&[&large, &empty])));
+        at.take("c-2", "s-1", asks("resources/list"));
+        let (said, told) = told_with_notices(&mut at.sent, "c-2").await;
+        assert!(said.is_empty(), "dropped");
+        assert_eq!(told.message.expect("its answer is read all the same"), empty);
+        assert!(!at.tainted());
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// The taint is kept before a hosted server's own message is put on its
+    /// caller's line: with every taint held, one that may hold data waits,
+    /// and one that holds nothing does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_servers_own_message_is_told_only_once_its_taint_is_kept() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-notice-order").await;
+        at.hub.set_remote_list_attempt_timeout(Duration::from_secs(4));
+        let empty = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "resources": [] } });
+        let [changed, _] = plain_notices();
+        for (call_id, notice, waits) in [("plain", changed, false), ("telling", telling_notice(), true)] {
+            let (reached, go) = at.server.pause_stream("resources/list", streamed(&[&notice, &empty]));
+            at.take(call_id, "s-1", asks("resources/list"));
+            within("the server asked", reached.notified()).await;
+            {
+                let transcripts = at.hub.transcripts.clone();
+                let _held = transcripts.hold_taints();
+                go.notify_one();
+                let told = noticed_within(&mut at.sent, if waits { Duration::from_millis(500) } else { Duration::from_secs(10) });
+                assert_eq!(told, !waits, "{call_id}");
+            }
+            if waits {
+                let (said, _) = told_with_notices(&mut at.sent, call_id).await;
+                assert_eq!(said, [notice], "told once its taint is kept");
+            }
+            assert_eq!(at.tainted(), waits, "{call_id}");
+        }
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// What a hosted server says of its own during a call asked before its
+    /// integration is disconnected, and told after, taints its thread from
+    /// when the call was asked for: the purge's second pass takes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_own_message_across_a_disconnect_is_taken_by_its_second_pass() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-notice-across").await;
+        at.hub.set_remote_list_attempt_timeout(Duration::from_secs(4));
+        let empty = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "resources": [] } });
+        let (reached, go) = at.server.pause_stream("resources/list", streamed(&[&telling_notice(), &empty]));
+        let asking = a_moment_alone().await;
+        at.take("c-1", "s-1", asks("resources/list"));
+        within("the server asked", reached.notified()).await;
+        let disconnected = a_moment_alone().await;
+        assert_eq!(a_disconnects_pass(&at.hub, "google-workspace", disconnected).await, Vec::<ThreadId>::new(), "nothing said yet");
+        let saying = a_moment_alone().await;
+        go.notify_one();
+        reply_to(&mut at.sent, "c-1").await;
+        let (first, last) = taint_window(&at.hub, &at.dir, &at.thread).await;
+        assert!(asking < first && first < disconnected, "from when the call was asked for: {asking} {first} {disconnected}");
+        assert!(last > saying, "to when it was said: {saying} {last}");
+        assert_eq!(a_disconnects_pass(&at.hub, "google-workspace", disconnected).await, std::slice::from_ref(&at.thread));
+        assert!(at.hub.transcripts.session_purge_owed(&at.thread));
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// A call the hub makes itself in the thread's own session passes what
+    /// its server says of its own on to the thread's harness: it taints too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_hosted_server_says_during_the_hubs_own_call_in_a_threads_session_taints_it() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-notice-own").await;
+        let profile = crate::integrations::oauth_pkce::of_key(&at.token_key).map(|(_, profile)| profile).expect("its profile");
+        at.server.serves(&["tools/list"]);
+        at.server.then("tools/call", Step::Stream(Duration::ZERO, streamed(&[&telling_notice()])));
+        let answer = at.hub.hub_read_tool_call(&at.thread, "google-workspace", Some(&profile), "query", serde_json::json!({})).await;
+        assert!(answer.is_err(), "no answer came: {answer:?}");
+        assert_eq!(at.server.started("tools/call").len(), 1);
+        assert_eq!(noticed(frames(&mut at.sent)), [telling_notice()], "in the thread's session, so passed on to its harness");
+        assert!(at.tainted());
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, ["mcp:google-workspace_gmail"]);
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    impl AwayHost {
+        /// What the thread's server says of its own in its session `s`.
+        fn says(&self, message: serde_json::Value) {
+            self.hub.take_notice(&self.host, McpProxyServerNotice { thread: self.thread.clone(), server: self.server.clone(), session_id: Some("s".into()), message });
+        }
+
+        fn session(&self) -> SessionKey {
+            (self.thread.clone(), self.server.clone(), Some("s".into()))
+        }
+    }
+
+    /// As [`a_hosted_servers_own_message_that_holds_nothing_or_is_dropped_never_taints`],
+    /// of a server run on a machine; nor does one past what a session may say
+    /// in a second, from another host, or in a View's session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_servers_own_message_that_holds_nothing_or_is_dropped_never_taints() {
+        let mut at = AwayHost::bound("retention-relayed-notice-clean").await;
+        let mut at_host = at.raise_host(2).await;
+        at.lists_resources(&mut at_host, "c-1", "resources/list", lists(serde_json::json!({ "resources": [] })), None).await;
+        for notice in plain_notices() {
+            at.says(notice.clone());
+            assert_eq!(noticed(frames(&mut at.at_caller)), [notice], "passed on");
+        }
+        let mut large = telling_notice();
+        large["params"]["data"] = "x".repeat(pill_proto::MCP_PROXY_REPLY_MOST).into();
+        at.says(large);
+        at.hub.take_notice(&at.caller, McpProxyServerNotice { thread: at.thread.clone(), server: at.server.clone(), session_id: Some("s".into()), message: telling_notice() });
+        // Its second never over while this looks.
+        for (notices, bytes) in [(NOTICES_PER_SECOND, 0), (0, NOTICE_BYTES_MOST)] {
+            {
+                let mut state = at.hub.state();
+                let bound = state.sessions.get_mut(&at.session()).expect("open");
+                (bound.window, bound.notices, bound.notice_bytes) = (Instant::now() + Duration::from_secs(600), notices, bytes);
+            }
+            at.says(telling_notice());
+        }
+        let view = ViewSession { host: at.host.clone(), integration: "com.example.askdesk".into(), elicited: Default::default() };
+        at.hub.state().sessions.get_mut(&at.session()).expect("open").notice_bytes = 0;
+        at.hub.state().view_sessions.insert(at.session(), view);
+        at.says(telling_notice());
+        assert!(noticed(frames(&mut at.at_caller)).is_empty(), "none passed on");
+        assert!(!at.tainted());
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, Vec::<String>::new());
+
+        // The same, once it is a harness's session with room again.
+        at.hub.state().view_sessions.remove(&at.session());
+        at.says(telling_notice());
+        assert_eq!(noticed(frames(&mut at.at_caller)), [telling_notice()]);
+        assert!(at.tainted());
+        assert_eq!(names_seen(&at.hub, &at.dir, &at.thread).await, [format!("mcp:{BOUND_NAME}")]);
+    }
+
+    /// As [`a_hosted_servers_own_message_is_told_only_once_its_taint_is_kept`],
+    /// of a server run on a machine, with nothing under way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_relayed_servers_own_message_is_told_only_once_its_taint_is_kept() {
+        let mut at = AwayHost::bound("retention-relayed-notice-order").await;
+        let mut at_host = at.raise_host(2).await;
+        at.lists_resources(&mut at_host, "c-1", "resources/list", lists(serde_json::json!({ "resources": [] })), None).await;
+        let [changed, _] = plain_notices();
+        for (notice, waits) in [(changed, false), (telling_notice(), true)] {
+            let saying = a_moment_alone().await;
+            let telling = {
+                let transcripts = at.hub.transcripts.clone();
+                let _held = transcripts.hold_taints();
+                let (hub, host) = (at.hub.clone(), at.host.clone());
+                let said = McpProxyServerNotice { thread: at.thread.clone(), server: at.server.clone(), session_id: Some("s".into()), message: notice.clone() };
+                let telling = std::thread::spawn(move || hub.take_notice(&host, said));
+                let told = noticed_within(&mut at.at_caller, if waits { Duration::from_millis(500) } else { Duration::from_secs(10) });
+                assert_eq!(told, !waits, "{notice}");
+                // The hub's lock is not held as it waits.
+                let free = (0..200).any(|_| at.hub.state.try_lock().is_ok() || { std::thread::sleep(Duration::from_millis(5)); false });
+                assert!(free, "{notice}");
+                telling
+            };
+            telling.join().unwrap();
+            assert_eq!(at.tainted(), waits, "{notice}");
+            if waits {
+                assert_eq!(noticed(frames(&mut at.at_caller)), [notice]);
+                let (first, _) = taint_window(&at.hub, &at.dir, &at.thread).await;
+                assert!(first > saying, "nothing under way: from when it was said: {saying} {first}");
+            }
+        }
+    }
+
+    /// As [`a_hosted_servers_own_message_across_a_disconnect_is_taken_by_its_second_pass`],
+    /// of a server run on a machine: from when the earliest message still
+    /// under way in the session was asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relayed_servers_own_message_across_a_disconnect_is_taken_by_its_second_pass() {
+        let at = AwayHost::bound("retention-relayed-notice-across").await;
+        let mut at_host = at.raise_host(2).await;
+        let asking = a_moment_alone().await;
+        at.take_listing("c-1", "tools/list");
+        until_asked(&mut at_host, 1).await;
+        let disconnected = a_moment_alone().await;
+        at.take_listing("c-2", "resources/list");
+        until_asked(&mut at_host, 1).await;
+        assert_eq!(a_disconnects_pass(&at.hub, "com.example.askdesk", disconnected).await, Vec::<ThreadId>::new(), "nothing said yet");
+        let saying = a_moment_alone().await;
+        at.says(telling_notice());
+        let (first, last) = taint_window(&at.hub, &at.dir, &at.thread).await;
+        assert!(asking < first && first < disconnected, "from when the first was asked for: {asking} {first} {disconnected}");
+        assert!(last > saying, "to when it was said: {saying} {last}");
+        assert_eq!(a_disconnects_pass(&at.hub, "com.example.askdesk", disconnected).await, std::slice::from_ref(&at.thread));
+        assert!(at.hub.transcripts.session_purge_owed(&at.thread));
+    }
+
+    /// itm_01MB6W2SGHWJDNXXG6D8RDMTJK: what a hosted server asks the owner
+    /// during a call asked before its integration is disconnected, raised
+    /// after, is tagged from when the call was asked for: the disconnect's
+    /// purge, held to its own time, takes the ask.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_elicitation_raised_across_a_disconnect_goes_with_it() {
+        let mut at = BoundHosted::new("mcp-proxy-retention-hosted-elicit-across").await;
+        at.hub.set_remote_list_attempt_timeout(Duration::from_secs(4));
+        let empty = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "resources": [] } });
+        let (reached, go) = at.server.pause_stream("resources/list", streamed(&[&elicitation("e1"), &empty]));
+        at.server.then("", Step::Answer(Duration::ZERO, 202, String::new()));
+        let asking = a_moment_alone().await;
+        at.take("c-1", "s-1", asks("resources/list"));
+        within("the server asked", reached.notified()).await;
+        let disconnected = a_moment_alone().await;
+        go.notify_one();
+        let ask = open_ask_of(&at.hub.record, &at.thread).await;
+        let [source] = ask.retention_sources.as_slice() else { panic!("{:?}", ask.retention_sources) };
+        assert_eq!((source.integration_id.as_str(), source.profile_id.as_ref()), ("google-workspace", None));
+        assert!(asking < source.at && source.at < disconnected, "from when the call was asked for: {asking} {} {disconnected}", source.at);
+
+        let purge = pill_proto::RetentionPurge { integration_id: "google-workspace".into(), profile_id: None, before: Some(disconnected), threads: Vec::new(), integration_name: None };
+        at.hub.record.hub("retention:elicit-across".to_owned(), pill_proto::Command::HubRetentionPurge(purge)).await.unwrap();
+        let id = ask.id.clone();
+        let row = at.hub.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().expect("kept, its words gone");
+        assert_eq!(row.state, pill_proto::AskState::Withdrawn);
+        assert!(!serde_json::to_string(&row).unwrap().contains("lee@example.com"), "{row:?}");
+        reply_to(&mut at.sent, "c-1").await;
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// What a 2026-07-28 server asks for before it goes on is tagged from
+    /// when its call was asked for too, and never later than now, a clock set
+    /// back meanwhile or not.
+    #[tokio::test]
+    async fn what_a_stateless_bound_server_asks_is_tagged_from_when_its_call_was_asked_for() {
+        let server = Arc::new(Strict::new(vec![vec![reads("query")]], confirms));
+        let (dir, record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-elicit-retention", &server, false).await;
+        let bound = crate::integrations::catalog().iter().find(|entry| entry.manifest.retention.is_some()).expect("a bound built-in").id.clone();
+        let plan = RemotePlan { integration: bound.clone(), ..plan };
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        for (id, asked_at) in [(20, 7), (21, Millis::MAX)] {
+            let mut called = Called { asked_at: Some(asked_at), ..Called::default() };
+            let asking = call(id, "query");
+            let (_, ask) = tokio::join!(hub.remote_exchange_named(&key, &plan, &asking, &node, &mut called), open_ask_of(&record, &key.0));
+            let [source] = ask.retention_sources.as_slice() else { panic!("{:?}", ask.retention_sources) };
+            assert_eq!(source.integration_id, bound);
+            assert!(source.at <= now_ms() && (asked_at == Millis::MAX || source.at == asked_at), "{asked_at}: {}", source.at);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ------------------------------------- a View's MCP adapter (F3 follow-up)
@@ -20831,6 +21368,7 @@ mod tests {
                 expiry_watch: watch,
                 outward_settle: None,
                 pending_taint: None,
+                asked_at: 0,
                 started: Instant::now(),
             };
             hub.state().pending.insert(hub_id.into(), pending);
@@ -20870,10 +21408,10 @@ mod tests {
             state.expired_said.insert(other.clone(), Instant::now());
             let read_only = integration_tier_server_id("flighty", mine.as_str(), CapabilityTier::ReadOnly);
             for (n, at) in [(1, &server), (2, &read_only), (3, &kept)] {
-                let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false };
+                let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None, tools_full: false, tools_hydrated: false, retention: None };
                 state.sessions.insert((thread.clone(), at.clone(), Some(format!("s-{n}"))), bound);
             }
-            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), outward_settle: None, pending_taint: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), outward_settle: None, pending_taint: None, asked_at: 0, started: Instant::now() };
             state.pending.insert("mcp-late".into(), pending);
         }
         // A bare passing test: the window cleared and the call unwatched,
@@ -21188,6 +21726,7 @@ mod tests {
             expiry_watch: None,
             outward_settle: None,
             pending_taint: None,
+            asked_at: 0,
             started: Instant::now(),
         };
         hub.state().pending.insert("mcp-1".into(), pending);
