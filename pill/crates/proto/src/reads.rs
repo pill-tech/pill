@@ -863,8 +863,10 @@ pub struct SandboxPreviewRevoke {
     /// own jobs', or as its project's Hive one of the project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// That sandbox's provider. Left out: the one its job ran on.
+    /// That sandbox's provider id (`sbx_…`) or name. Left out: the one its job ran on.
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 

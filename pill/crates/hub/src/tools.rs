@@ -1980,7 +1980,7 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
 fn sandbox_provider_field<'a>(tool: &str, arguments: &'a mut Value) -> Option<(&'static str, &'a mut Value)> {
     match tool {
         "job_start" => Some(("sandbox.provider", arguments.get_mut("sandbox")?.get_mut("provider")?)),
-        "sandboxes_list" | "sandbox_preview" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
+        "sandboxes_list" | "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
         _ => None,
     }
 }
@@ -2031,7 +2031,7 @@ fn sandbox_providers_like<'a>(providers: &'a [pill_proto::SandboxProvider], aske
 /// so leaving it out is no way round there.
 fn none_reached_hint(tool: &str) -> &'static str {
     match tool {
-        "sandbox_preview" | "sandbox_destroy" => "leave `provider` out, a kept sandbox is found by its `sandbox` id alone",
+        "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => "leave `provider` out, a kept sandbox is found by its `sandbox` id alone",
         _ => "add one in Places or set who may use it there first (leaving it out finds none either)",
     }
 }
@@ -19076,7 +19076,7 @@ pub(crate) mod tests {
         }
     }
 
-    const NAME_A_PROVIDER: [&str; 4] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_destroy"];
+    const NAME_A_PROVIDER: [&str; 5] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_preview_revoke", "sandbox_destroy"];
 
     /// What `tool` is told of the provider name `asked` where its thread
     /// reaches no provider: to leave it out only where that finds one.
@@ -19200,10 +19200,11 @@ pub(crate) mod tests {
         // Each refused for what is no provider's name: macOS not allowed
         // there, a list a thread is not given, a sandbox no job kept.
         type Naming = fn(&str, &ThreadId) -> Value;
-        let calls: [(bool, &str, Naming); 4] = [
+        let calls: [(bool, &str, Naming); 5] = [
             (false, "job.start", |p, t| json!({ "thread": t, "command": "ls", "sandbox": { "provider": p, "os": "macos" } })),
             (true, "sandboxes.list", |p, _| json!({ "provider": p, "list": "warm" })),
             (true, "sandbox.preview", |p, _| json!({ "provider": p, "sandbox": "sb-none", "port": 3000 })),
+            (true, "sandbox.preview_revoke", |p, _| json!({ "provider": p, "sandbox": "sb-none", "port": 3000 })),
             (true, "sandbox.destroy", |p, _| json!({ "provider": p, "sandbox": "sb-none" })),
         ];
         for (n, (read, name, args)) in calls.into_iter().enumerate() {
@@ -19242,7 +19243,7 @@ pub(crate) mod tests {
         assert!(none.contains(&format!("No sandbox provider is named `nothing`: pass an `sbx_` id or one of boat.dev ({boat})")), "{none}");
 
         let ran = async |call: &str, tool: &str, args: Value| w.hub.tools.call_as_thread(&thread, call, TOOL_RUN, json!({ "name": tool, "args": args })).await;
-        for (tool, rest) in [("sandboxes_list", json!({ "list": "warm" })), ("sandbox_preview", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_destroy", json!({ "sandbox": "sb-none" }))] {
+        for (tool, rest) in [("sandboxes_list", json!({ "list": "warm" })), ("sandbox_preview", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_preview_revoke", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_destroy", json!({ "sandbox": "sb-none" }))] {
             let naming = |provider: &str| {
                 let mut args = rest.clone();
                 args["provider"] = json!(provider);
