@@ -88,6 +88,7 @@ async function openSetup(app, id) {
   await sleep(300);
 }
 const close = async (app) => {
+  await sleep(600); // past the other half of a double press
   assert.ok(await press(app, /^Done$|^Close$|^Cancel$/), await words(app));
   assert.ok(await until(async () => !(await app.run(`!!document.querySelector('.u-sheet')`))), "closed");
 };

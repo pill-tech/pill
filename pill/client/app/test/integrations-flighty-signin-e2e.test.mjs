@@ -124,6 +124,7 @@ test("Flighty on a Mac: one press reads the app, tests it and keeps the account;
     const made = await until(() => profiles(app.hub).find((p) => p.id === read.args.profile_id && p.account_label === "Jane Flyer"));
     assert.ok(made, J(profiles(app.hub)));
     assert.equal(made.provider, "macos_app");
+    await sleep(600); // past the other half of a double press
     assert.ok(await pressFoot(app, /^Done$/));
     await app.until(`!document.querySelector('.u-sheet')`, 5000);
 

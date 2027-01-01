@@ -117,7 +117,8 @@ import { bracketed } from "../../i18n/join";
 export interface Act {
   label: string;
   icon?: string;
-  on: () => void;
+  /** Handed the press, for a kind that tells a double press by when it was made (`pressTime`). */
+  on: (e?: MouseEvent) => void;
   disabled?: boolean;
   /**
    * On its way (K21): dimmed, said to be busy, and a press ignored, with the focus kept. A kind gives it as a getter, so
@@ -2515,7 +2516,7 @@ function Frame(props: FrameProps): JSX.Element {
                 const k = ev as KeyboardEvent;
                 if (k.key === "Enter" && !isImeComposing(k)) {
                   k.preventDefault();
-                  void save(false);
+                  if (!twice(k)) void save(false);
                 }
               });
               // On a phone the keyboard would cover "Done": the name waits for a tap.
@@ -2550,6 +2551,10 @@ function Frame(props: FrameProps): JSX.Element {
   const leave = (e?: MouseEvent) => {
     if (!twice(e)) close();
   };
+  /** Done and Set access: a sign-in that answers at once puts them where the primary stood, the name not yet read. */
+  const named = (access: boolean) => (e?: MouseEvent) => {
+    if (!twice(e)) void namedSave?.(access);
+  };
   const btn = (a: Act | null | undefined, pri: boolean) =>
     a ? (
       <Btn
@@ -2564,7 +2569,7 @@ function Frame(props: FrameProps): JSX.Element {
           if (!pri && twice(e)) return;
           if (pri) primaryAt = pressTime(e);
           if (a.busy) return;
-          a.on();
+          a.on(e);
         }}
       >
         {a.label}
@@ -2611,7 +2616,7 @@ function Frame(props: FrameProps): JSX.Element {
       if (gonePage() && !goneHere()) {
         return (
           <>
-            <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
+            <Btn onClick={leave}>{t("settingsInline.form.cancel")}</Btn>
             <Btn kind="pri" onClick={() => goTo(goneTo().id)}>
               {t("settingsInline.setupSheet.open", { name: goneTo().name })}
             </Btn>
@@ -2627,7 +2632,7 @@ function Frame(props: FrameProps): JSX.Element {
       }
       return (
         <>
-          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
+          <Btn onClick={leave}>{t("settingsInline.form.cancel")}</Btn>
           <Btn kind="pri" onClick={showRunsOn}>
             {t("settingsInline.setupSheet.showMachine")}
           </Btn>
@@ -2669,8 +2674,8 @@ function Frame(props: FrameProps): JSX.Element {
     if (stage() === "done") {
       return (
         <>
-          <Btn onClick={() => void namedSave?.(true)}>{t("settingsInline.setupSheet.setAccess")}</Btn>
-          <Btn kind="pri" onClick={() => void namedSave?.(false)}>
+          <Btn onClick={named(true)}>{t("settingsInline.setupSheet.setAccess")}</Btn>
+          <Btn kind="pri" onClick={named(false)}>
             {t("settingsInline.form.done")}
           </Btn>
         </>

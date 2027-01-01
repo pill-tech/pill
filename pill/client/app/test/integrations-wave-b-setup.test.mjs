@@ -1805,9 +1805,9 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   // from the catalog has no page: Close alone, and what is lost with no page named.
   assert.match(SHEET, /const gonePage = \(\) => settingsPathOf\(goneTo\(\)\)\.length > 0;/);
   assert.match(SHEET, /if \(!gonePage\(\)\) return lost;\s*switch \(c\) \{/);
-  assert.match(g, /if \(gonePage\(\) && !goneHere\(\)\) \{[\s\S]*?<Btn onClick=\{close\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{\(\) => goTo\(goneTo\(\)\.id\)\}>\s*Open \{goneTo\(\)\.name\}/);
+  assert.match(g, /if \(gonePage\(\) && !goneHere\(\)\) \{[\s\S]*?<Btn onClick=\{leave\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{\(\) => goTo\(goneTo\(\)\.id\)\}>\s*Open \{goneTo\(\)\.name\}/);
   assert.match(g, /if \(!gonePage\(\) \|\| goneCase\(\) !== "move"\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
-  assert.match(g, /<Btn kind="pri" onClick=\{showRunsOn\}>\s*Show machine\s*<\/Btn>/);
+  assert.match(g, /<Btn onClick=\{leave\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{showRunsOn\}>\s*Show machine\s*<\/Btn>/);
   assert.doesNotMatch(g.replace(/\/\/.*$/gm, ""), /openIntegrations\(|\bgo\(/, "no address written from the gone foot itself");
   assert.match(SHEET, /const goneHere = \(\) => hashOf\(place\(\)\) === hashOf\(settingsAt\("integrations", goneTo\(\)\.id\)\);/);
   const show = SHEET.slice(SHEET.indexOf("const showRunsOn = () => {"), SHEET.indexOf("// ---------------------------------------------------------------- \"Can do\""));
@@ -2108,7 +2108,7 @@ test("a browser window's sign-in that did not finish says so, never that the mem
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, twice, close, imports, take, values, host, faultDetails, picking, title });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, twice, close, imports, take, values, host, faultDetails, picking, title, setMade, Named });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -2142,6 +2142,7 @@ const FR = await loadTsx(
     "../../shell/refusals": await load("shell/refusals"),
     // When a press was made (`pressTime`), for real: a double press is told by it.
     "../../asks/focusQueue": await load("asks/focusQueue"),
+    "../../kit/ime": await load("kit/ime"),
     "./sentence": await load(`${DIR}/sentence`),
     "./failureCopy": await load(`${DIR}/failureCopy`),
     "./remoteWords": await load(`${DIR}/remoteWords`),
@@ -4752,8 +4753,9 @@ const madeAt = (timeStamp) => ({ isTrusted: true, timeStamp });
 /**
  * A fresh sheet of `kind`'s integration, its tool still on its way for as long as `fn` looks. `press`, a button of the foot
  * by its words, handed an event or none; `words`, the foot's buttons; `begin`, its primary pressed, whatever it says.
+ * `more`, as `frameRig` takes it.
  */
-async function begunSheet(kind, [entry, flow], fn) {
+async function begunSheet(kind, [entry, flow], fn, more = {}) {
   await onFrame(
     async (r) => {
       const way = waysOf(r.entry).find((w) => S.kindOf(w) === flow);
@@ -4784,7 +4786,7 @@ async function begunSheet(kind, [entry, flow], fn) {
         drop();
       }
     },
-    { entry, hub: { install: () => new Promise(() => {}) } },
+    { entry, hub: { install: () => new Promise(() => {}) }, ...more },
   );
 }
 
@@ -4869,6 +4871,111 @@ test("a double press is told by when its halves were made, however late a page h
       assert.ok(!going(s), `${kind}: 500 ms after`);
     });
     clock += 60_000;
+  }
+});
+
+test("the second half of a double press on the primary never presses Done or Set access, which a sign-in that answers at once puts there", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const kinds = { ...CANCELLED, DeviceKind: STOPPABLE.DeviceKind };
+  for (const [kind, at] of Object.entries(kinds)) {
+    /** Begun by a press made at `first`, and signed in at once: the last step drawn, its name's field given `enter`. */
+    const signedIn = async (fn) => {
+      clock += 60_000;
+      const first = clock;
+      await begunSheet(kind, at, async (s) => {
+        s.begin(madeAt(first));
+        assert.equal(s.stage(), "working", `${kind}: begun`);
+        s.r.sheet.setMade({ given: "Jane", account: "jane@example.com" });
+        s.r.sheet.to("done");
+        SOLID.flush();
+        s.r.seen.length = 0;
+        s.r.sheet.Named();
+        const box = s.r.seen.find((x) => x.p.ref && x.p.onInput && x.p.label === "Profile name");
+        assert.ok(box, `${kind}: its name's field`);
+        const keys = [];
+        box.p.ref({ setAttribute() {}, addEventListener: (type, hear) => type === "keydown" && keys.push(hear) });
+        s.enter = (e) => (keys.forEach((hear) => hear({ key: "Enter", preventDefault() {}, ...e })), SOLID.flush());
+        assert.deepEqual(s.words(), ["Set access", "Done"], `${kind}: the last step's foot`);
+        did.calls = [];
+        await fn(s, first);
+      });
+    };
+    const opensAccess = () => did.calls.filter(([name]) => name === "openIntegrations").map(([, ...to]) => to);
+    /** Each way to end the last step: by its button, or by Enter in the name's field (Done). */
+    const ways = { Done: (s, e) => s.press("Done", e), "Set access": (s, e) => s.press("Set access", e), Enter: (s, e) => s.enter(e) };
+    for (const [how, end] of Object.entries(ways)) {
+      const what = `${kind}, ${how}`;
+      // Heard as it is made, then heard late: the page held up for 950 ms from the first.
+      for (const late of [false, true])
+        await signedIn(async (s, first) => {
+          for (const ms of [0, 150, 499]) {
+            clock = first + (late ? 950 : ms);
+            end(s, madeAt(first + ms));
+            assert.deepEqual([s.open(), s.stage(), did.calls], [true, "done", []], `${what}: made ${ms} ms after the primary, still open`);
+          }
+          clock = first + (late ? 950 : 500);
+          end(s, madeAt(first + 500));
+          assert.equal(s.open(), false, `${what}: a press made 500 ms after is its own`);
+          assert.deepEqual(opensAccess(), how === "Set access" ? [[s.r.entry.id, "jane"]] : [], `${what}: its page opened by Set access alone`);
+        });
+      // No event: made as it is heard.
+      await signedIn(async (s, first) => {
+        clock = first + 499;
+        end(s);
+        assert.equal(s.open(), true, `${what}: 499 ms after, no event`);
+        clock += 1;
+        end(s);
+        assert.equal(s.open(), false, `${what}: 500 ms after, no event`);
+      });
+    }
+    // What × and Escape call, a moment after the primary.
+    await signedIn(async (s, first) => {
+      clock = first + 1;
+      s.r.sheet.close();
+      assert.equal(s.open(), false, `${kind}: × and Escape are never held back`);
+    });
+  }
+});
+
+test("the second half of a double press on the primary never presses Cancel where the machine is gone; a press after it does, and × and Escape at once", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const OTHER = { ...MAC, id: "m2", name: "MacBook Pro" };
+  const id = shipped("helm").id;
+  const more = { machines: [MAC, OTHER], connections: [{ id: "icn_1", integration_id: id, default_node_id: MAC.id }] };
+  // Opened from elsewhere, its page is the way on; on that page already, its machine is shown.
+  for (const [at, onward] of [["", "Open Helm"], [`integrations/${id}`, "Show machine"]]) {
+    /** Begun by a press made at `first`; its machine then removed from the workspace, and the try failed. */
+    const gone = async (fn) => {
+      clock += 60_000;
+      const first = clock;
+      await begunSheet("NoneKind", CANCELLED.NoneKind, async (s) => {
+        did.at = at;
+        s.begin(madeAt(first));
+        assert.equal(s.stage(), "working", "begun");
+        await s.r.setMachines([OTHER]);
+        s.r.sheet.to("failed", "It did not answer.");
+        assert.deepEqual(s.words(), ["Cancel", onward], "the machine is gone");
+        await fn(s, first);
+      }, more);
+    };
+    for (const late of [false, true])
+      await gone(async (s, first) => {
+        for (const ms of [0, 150, 499]) {
+          clock = first + (late ? 950 : ms);
+          s.press("Cancel", madeAt(first + ms));
+          assert.equal(s.open(), true, `${onward}: made ${ms} ms after the primary, still open`);
+        }
+        clock = first + (late ? 950 : 500);
+        s.press("Cancel", madeAt(first + 500));
+        assert.equal(s.open(), false, `${onward}: a press made 500 ms after is its own`);
+      });
+    await gone(async (s, first) => {
+      clock = first + 1;
+      s.r.sheet.close();
+      assert.equal(s.open(), false, `${onward}: × and Escape are never held back`);
+    });
   }
 });
 

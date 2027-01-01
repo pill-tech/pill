@@ -703,6 +703,7 @@ test("Dia connected through the sheet: consent true wherever it is read, the pro
     await pressStill(app, ".um-int-sheet .u-sheet-f", /^Connect$/, "Connect");
     await until(async () => (await foot()).includes("Done"), 15_000);
     assert.match(await sheetText(app), /Dia on Studio server\s+Connected/, "what connected, then its state");
+    await sleep(600); // past the other half of a double press
     await pressStill(app, ".um-int-sheet .u-sheet-f", /^Done$/, "Done");
     await until(() => app.run(`!${SHEET}`), 10_000);
     await sleep(500);

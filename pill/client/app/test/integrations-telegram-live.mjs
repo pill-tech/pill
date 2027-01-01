@@ -178,7 +178,8 @@ export async function press(app, words, scope = ".u-sheet") {
     10_000,
   );
   if (!at) return false;
-  await sleep(150);
+  // Done within 500ms of the primary it came in the place of is the other half of a double press, and does nothing.
+  await sleep(/Done/.test(words.source) ? 600 : 150);
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
   await sleep(150);
   return true;

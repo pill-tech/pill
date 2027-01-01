@@ -278,6 +278,7 @@ test("a second Google account signs in beside the first, on the one connection",
       assert.ok(await press(app, /^Finish$/));
       assert.ok(await until(async () => /Profile name/.test(await words(app))), `${id}: ${await words(app)}`);
       assert.deepEqual(made(app, id), { connections: 1, profiles: 2 }, id);
+      await sleep(600); // past the other half of a double press
       assert.ok(await press(app, /^Done$/));
       assert.ok(await until(async () => !(await app.run(`!!document.querySelector('.u-sheet')`))), `${id}: closed`);
     }

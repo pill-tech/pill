@@ -17,6 +17,7 @@ import { isImeComposing } from "../../kit/ime";
 import { Btn, Chip, Facts, Field, IconBtn, Note, Seg, Spin, StateWord, phone, toast } from "../../kit";
 import { CopyButton } from "../../kit/Code";
 import { PLACE_WORDS } from "../../kit/permission";
+import { pressTime } from "../../asks/focusQueue";
 import { focusAdrift } from "../../shell/focusBack";
 import { qrSvg } from "../../qr";
 import { Ic } from "../../ui";
@@ -1504,7 +1505,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   let unlisten: (() => void) | undefined;
   /** Stops watching for a page that opened with no press; there only while it is watched for. */
   let unwatch: (() => void) | undefined;
-  /** When the member last pressed the page open (`performance.now()`). */
+  /** When the member last pressed the page open (`pressTime`). */
   let pressed = -Infinity;
   /**
    * Whether the hub catches returns (`feat:oauth_loopback_capture`): without it the sheet is as it was before. Kept, so it
@@ -1703,10 +1704,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   };
   /** The vendor's page once more: over the app, listening afresh, where the device opens it itself. */
   let opening = false;
-  const openAgain = async () => {
+  const openAgain = async (e?: Event) => {
     // A second press while the first is on its way: one catcher at a time has the port. Or the first's other half.
-    if (opening || twice()) return;
-    pressed = performance.now();
+    if (opening || twice(e)) return;
+    pressed = pressTime(e);
     opening = true;
     try {
       await openOnce();
@@ -1783,19 +1784,20 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   };
   /**
    * The other half of a double press on the button that opened the page. That button has shrunk to "Finish" by then, or
-   * moved from under the pointer, which may be on "Stop waiting": it is no press of its own.
+   * moved from under the pointer, which may be on "Stop waiting": it is no press of its own. Told by when each press was
+   * made, not handled, as the sheet's own (`twice` there). With no event, it is made now.
    */
-  const twice = () => performance.now() - pressed < DOUBLE_PRESS_MS;
-  const reopen = () => {
-    if (auto()) return void openAgain();
-    if (twice()) return;
-    pressed = performance.now();
+  const twice = (e?: Event) => pressTime(e) - pressed < DOUBLE_PRESS_MS;
+  const reopen = (e?: Event) => {
+    if (auto()) return void openAgain(e);
+    if (twice(e)) return;
+    pressed = pressTime(e);
     if (openOut(started()?.authorize_url)) nowOpen();
   };
   /** The primary's press, and Enter's in the address field: the page while it is still to be opened, then the address. */
-  const next = () => {
-    if (!asks() || unopened()) reopen();
-    else if (!twice()) void paste();
+  const next = (e?: Event) => {
+    if (!asks() || unopened()) reopen(e);
+    else if (!twice(e)) void paste();
   };
   const openSays = () => (unopened() ? t("settingsInline.setupKinds.open", { who }) : t("settingsInline.captureStatus.openPageAgain"));
   const asksToOpen = () => t("settingsInline.setupKinds.openApprove", { who });
@@ -2110,7 +2112,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
               return openSays();
             },
             icon: "i-open",
-            on: () => void openAgain(),
+            on: (e) => void openAgain(e),
           };
         // While the address is asked for, the page is the one next step until it is open, then handing the address over,
         // with the page one press away under the field. Read by the button alone, as above.
@@ -2148,7 +2150,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           get quiet() {
             return !unopened() && (phase === "starting" || phase === "listening");
           },
-          on: () => void openAgain(),
+          on: (e) => void openAgain(e),
         };
       }
       if (x.stage() === "failed" || x.stage() === "expired") return { label: t("settingsInline.settings.tryAgain"), on: () => void go() };
@@ -2160,8 +2162,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (helping()) return { label: t("settingsInline.auth.keepWaiting"), on: turnBack };
       return {
         label: t("settingsInline.setupKinds.stopWaiting"),
-        on: () => {
-          if (twice()) return;
+        on: (e) => {
+          if (twice(e)) return;
           drop();
           setSending(false);
           setTesting(false);
@@ -2186,7 +2188,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         onKeyDown={(ev: KeyboardEvent) => {
           if (ev.key !== "Enter" || isImeComposing(ev)) return;
           ev.preventDefault();
-          next();
+          next(ev);
         }}
       >
         <Field
@@ -2268,7 +2270,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           }}
           error={miss()}
           busy={sending()}
-          onOpen={() => void openAgain()}
+          onOpen={(e) => void openAgain(e)}
           openLabel={openSays()}
           onFinish={() => void paste()}
           field={(el) => (field = el)}

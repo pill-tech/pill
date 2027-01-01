@@ -36,6 +36,8 @@ const [disk] = await loadMany(["../../sync/src/disk"]);
 const captures = await load("settings/oauthCapture");
 /** Loaded here, with no page to listen on: a sheet's stand-in page counts who listens to it. */
 const focusBack = await load("shell/focusBack");
+/** When a press was made (`pressTime`), for real: a double press is told by it. */
+const focusQueue = await load("asks/focusQueue");
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 /**
@@ -1056,7 +1058,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     ...(way.remote_mcp_oauth?.client_id ? { "./catalog": { connectedRoute: C.connectedRoute } } : {}),
     ...(cli ? { "./catalog": { brokered: () => false, cliRoute: () => ({ mode: "paste", uri: "http://127.0.0.1:51180/" }) } } : {}),
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "../../shell/focusBack": focusBack, "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({ opensOutside: outside }) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "../../shell/focusBack": focusBack, "../../asks/focusQueue": focusQueue, "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({ opensOutside: outside }) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -2292,6 +2294,58 @@ test("the other half of a double press on Open does nothing: not Stop waiting, n
   }
 });
 
+/** A press as the browser hands it over, made at `timeStamp` (the page's clock). */
+const pressedAt = (timeStamp) => ({ isTrusted: true, timeStamp });
+
+test("a double press on Open is told by when its halves were made, however late a page held up between them hears the second", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  for (const [how, make] of [["the hub's return", started], ["an address asked for", pasteStart]]) {
+    clock += 60_000;
+    const sheet = await waiting({ start: make(), active: false });
+    const first = clock;
+    sheet.act().on(pressedAt(first));
+    assert.equal(sheet.tried.length, 2, `${how}: opened`);
+    sheet.said.length = 0;
+    // The page held up for 950 ms: the second half, made sooner, is heard only then.
+    clock = first + 950;
+    for (const ms of [150, 499]) {
+      const again = pressedAt(first + ms);
+      sheet.act().on(again);
+      sheet.alt().on(again);
+      const { buttons, field } = sheet.drawn();
+      for (const b of buttons) b.press(again);
+      if (field) sheet.enter(again);
+      assert.deepEqual([sheet.stage(), sheet.tried.length, sheet.said, finishes(sheet)], ["working", 2, [], []], `${how}: made ${ms} ms after, heard 950 ms after: the second half still`);
+    }
+    sheet.alt().on(pressedAt(first + 500));
+    assert.equal(sheet.stage(), "idle", `${how}: a press made 500 ms after the first is its own`);
+
+    // The other way round: the first heard late, the two heard 10 ms apart but made 600 ms apart.
+    clock += 60_000;
+    const late = await waiting({ start: make(), active: false });
+    const then = clock;
+    clock = then + 700;
+    late.act().on(pressedAt(then));
+    clock += 10;
+    late.alt().on(pressedAt(then + 600));
+    assert.equal(late.stage(), "idle", `${how}: two presses made 600 ms apart are two`);
+
+    // No event, or one a script made (its time is not the member's): made as it is heard.
+    for (const e of [undefined, { isTrusted: false, timeStamp: 1 }]) {
+      clock += 60_000;
+      const bare = await waiting({ start: make(), active: false });
+      bare.act().on(e);
+      clock += 499;
+      bare.alt().on(e);
+      assert.equal(bare.stage(), "working", `${how}: 499 ms after, ${e ? "a script's" : "no event"}`);
+      clock += 1;
+      bare.alt().on(e);
+      assert.equal(bare.stage(), "idle", `${how}: 500 ms after, ${e ? "a script's" : "no event"}`);
+    }
+  }
+});
+
 test("the focus goes to the next step: Open while it is to be pressed, then the field, but on a phone", async () => {
   for (const start of [started(), pasteStart()])
     for (const [where, taken] of [["body", true], ["sheet", true], ["Stop waiting", false]]) {
@@ -2485,7 +2539,7 @@ test("the paste always says where its address is found, the page is a plain pres
   assert.match(btn, /disabled=\{!!a\.disabled\}/);
   assert.match(btn, /aria-busy=\{a\.busy \? "true" : undefined\}/);
   assert.match(btn, /aria-disabled=\{a\.busy \? "true" : undefined\}/);
-  assert.match(btn, /if \(a\.busy\) return;\s+a\.on\(\);/);
+  assert.match(btn, /if \(a\.busy\) return;\s+a\.on\(e\);/, "the kind is handed the press, for when it was made");
 });
 
 // ------------------------------------------------------------------ its return caught on the member's own machine
@@ -2634,6 +2688,36 @@ test("the other half of a double press on Open the page again opens no second pa
   onOpen();
   assert.equal(sheet.tried.length, 4, "a press of its own is one");
   sheet.close();
+});
+
+test("Open the page again, in the foot and in the help, tells a double press by when it was made too", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge() });
+  sheet.act().on();
+  await opened(sheet);
+  await tick();
+  for (const where of ["the foot", "the help"]) {
+    if (where === "the help") sheet.help();
+    const press = where === "the help" ? sheet.drawn().help.onOpen : (e) => sheet.act().on(e);
+    clock += 60_000;
+    const first = clock;
+    const before = sheet.tried.length;
+    press(pressedAt(first));
+    await tick(20);
+    assert.equal(sheet.tried.length, before + 1, `${where}: opened`);
+    clock = first + 950;
+    for (const ms of [150, 499]) {
+      press(pressedAt(first + ms));
+      await tick(20);
+      assert.equal(sheet.tried.length, before + 1, `${where}: made ${ms} ms after, heard 950 ms after: no second page`);
+    }
+    press(pressedAt(first + 500));
+    await tick(20);
+    assert.equal(sheet.tried.length, before + 2, `${where}: a press made 500 ms after is its own`);
+  }
+  sheet.close();
+  assert.match(source("settings/CaptureStatus.tsx"), /onClick=\{\(e\?: MouseEvent\) => props\.onOpen\(e\)\}/, "the help's own button hands its press on");
 });
 
 test("a phone that cannot listen has its page opened in the press itself, its port not asked for again first", async () => {

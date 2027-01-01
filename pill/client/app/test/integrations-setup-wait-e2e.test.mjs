@@ -8,7 +8,8 @@
 // - Stop waiting, or Cancel, is there to press all along, and leaves nothing on the hub, nor on the sheet once the
 //   install it left behind answers;
 // - a double press on what begins it does not press Stop waiting, nor Cancel, which stands in its place by the second
-//   half, even where the page is held up between the two and hears the second late;
+//   half, even where the page is held up between the two and hears the second late; nor Done or Set access, where the
+//   sign-in is through that soon;
 // - no machine is said to hold a code back while it is still installing (45s and more), nor by the try before it;
 // - a wait stays the one it was as the page hears of the machines again (a heartbeat, a harness's update read again).
 //
@@ -21,7 +22,7 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { liveNode, missing } from "./integrations-live-node.mjs";
 import { CODE, PHONE, field, offerInAppLogin, openSheet, press as pressIn, sheetText, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, pressTwice, pressTwiceHeldUp, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
+import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, pressThenNext, pressTwice, pressTwiceHeldUp, rows, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
 
 const why = missing();
 const J = JSON.stringify;
@@ -245,6 +246,49 @@ test("a double press whose second half the page hears late, held up by the first
           assert.fail("this machine never pressed twice within 500ms");
         });
     assert.ok(landed.has("outside") && landed.has("Cancel"), `on Cancel, and outside the sheet: ${J([...landed])}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a second press within 500ms of the primary presses none of what came in its place: Cancel, Done or Set access", { skip: why || false, timeout: 300_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  const byId = (id) => KINDS.find((k) => k.id === id);
+  // A tool there already and a key that passes at once: the sheet is at its last step under the finger that began it.
+  const atOnce = () => app.run(`(globalThis.__wbHold = { "integration.install": 0, "integration.profile_secret_set": 0, "integration.profile_test": 0 }, true)`);
+  const cases = [
+    { k: byId("helm"), next: /^Cancel$/, ready: () => hold(app, 5000) },
+    { k: byId("resend"), next: /^Done$/, ready: atOnce },
+    { k: byId("resend"), next: /^Set access$/, ready: atOnce },
+  ];
+  try {
+    for (const [width, height] of [[390, 844], [1440, 900]])
+      for (const { k, next, ready } of cases)
+        // The same spot again, wherever it lands now; then what came in its place, wherever it stands.
+        for (const there of [false, true])
+          await t.test(`${k.id}, ${next.source}${there ? " itself" : ""}, ${width}x${height}`, async () => {
+            await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+            for (let n = 0; n < 6; n++) {
+              unseed(app.hub, k.id);
+              await openKind(app, k, studio.id);
+              await ready();
+              const { on, made } = await pressThenNext(app, k.press, next, there);
+              t.diagnostic(`${k.id} ${width}x${height}: the second press on "${on}", ${made}ms after the first`);
+              // A busy machine can take longer than the 500 that make two presses one: such a try says nothing, and is made again.
+              if (made >= 500) {
+                await closeSheet(app);
+                continue;
+              }
+              if (there) assert.match(on, next, "pressed itself");
+              await sleep(600);
+              assert.ok(await button(app, next), `still open, the second press on "${on}": ${await words(app)}`);
+              await press(app, next);
+              assert.ok(await until(() => app.run(`!document.querySelector('.u-sheet')`), 5000), `a press of its own closes it: ${await words(app)}`);
+              unseed(app.hub, k.id);
+              return;
+            }
+            assert.fail("this machine never pressed twice within 500ms");
+          });
   } finally {
     await app.close();
   }

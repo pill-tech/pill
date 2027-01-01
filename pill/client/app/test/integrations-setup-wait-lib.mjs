@@ -216,9 +216,9 @@ const spot = async (app, re, ms) => {
 const click = async (app, at, clickCount = 1) => {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : clickCount });
 };
-/** "Stop waiting" and Cancel do nothing for 500ms after the primary, as the other half of a double press: a member's comes later. */
+/** These do nothing for 500ms after the primary, as the other half of a double press: a member's comes later. */
 export async function press(app, re, ms = 10_000) {
-  if (["^Stop waiting$", "^Cancel$"].includes(re.source)) await sleep(600);
+  if (["^Stop waiting$", "^Cancel$", "^Done$", "^Set access$"].includes(re.source)) await sleep(600);
   await click(app, await spot(app, re, ms));
 }
 /** A double press on one spot, 150ms between its halves: what the second half lands on: a button's words, "outside", or "" for the sheet. */
@@ -267,6 +267,35 @@ export async function pressTwiceHeldUp(app, re, freeze = 800, ms = 10_000) {
   const second = all.filter((e) => e.type === "pointerdown")[1];
   if (!first || !second) throw new Error(`two presses: ${J(all)}`);
   return { on: second.on, made: Math.round(all.at(-1).made - first.made), heard: Math.round(second.heard - first.heard) };
+}
+
+/**
+ * Presses the foot's `re` and then, as soon as `next` stands there, `next` itself (`there`), or the same spot again. `on`
+ * as `pressTwice` says it; `made`, ms between the two by the events' own times.
+ */
+export async function pressThenNext(app, re, next, there, ms = 10_000) {
+  const at = await spot(app, re, ms);
+  await app.run(`(() => {
+    globalThis.__thenOff?.abort();
+    const off = (globalThis.__thenOff = new AbortController());
+    const said = (globalThis.__then = []);
+    const note = (e) => {
+      const el = e.target.closest?.('button, .u-sheet-in');
+      said.push({ type: e.type, made: e.timeStamp, on: !el ? 'outside' : el.matches('button') ? el.textContent.trim() : '' });
+    };
+    for (const type of ['pointerdown', 'click']) addEventListener(type, note, { capture: true, signal: off.signal });
+    return true;
+  })()`);
+  await click(app, at);
+  let to = null;
+  for (const until = Date.now() + 2000; Date.now() < until && !(to = await button(app, next)); ) await sleep(10);
+  if (!to) throw new Error(`no ${next} after ${re}: ${await words(app)}`);
+  await click(app, there ? to : at, there ? 1 : 2);
+  const all = await app.run(`(__thenOff.abort(), __then)`);
+  const first = all.find((e) => e.type === "click");
+  const second = all.filter((e) => e.type === "pointerdown")[1];
+  if (!first || !second) throw new Error(`two presses: ${J(all)}`);
+  return { on: second.on, made: Math.round(all.at(-1).made - first.made) };
 }
 
 /** The sheet of `k` on `node`, what it asks for typed in, up to the press that begins it. */

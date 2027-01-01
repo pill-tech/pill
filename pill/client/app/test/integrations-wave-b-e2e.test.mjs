@@ -192,6 +192,7 @@ test("Test and connect: the secrets go to the profile the hub made, by its id; a
     const slugBefore = made[0].slug;
     step("rename at the last step");
     assert.ok(await type(app, ".u-sheet input:not([type=hidden]):not([type=checkbox])", "Ops e2e"), "the last step has the profile's name");
+    await sleep(600); // past the other half of a double press
     assert.ok(await press(app, ".u-sheet", /^Done$/), "Done");
     const [upd] = await waitSent(app, "integration.profile_update", 10_000, (s) => s.args.name === "Ops e2e");
     assert.ok(!("slug" in upd.args), `a rename sends the name alone, never a new slug (P1-3): ${J(upd.args)}`);
@@ -497,6 +498,7 @@ test("Your Browser on a workspace with none: the connection and the profile are 
     const p = ybProfiles(app.hub);
     assert.equal(p.length, 1);
     assert.equal(p[0].node_id, studio.id);
+    await sleep(600); // past the other half of a double press
     if (await app.run(`!!${SHEET}`)) await press(app, ".u-sheet", /^Done$/);
   } finally {
     await app.close();
@@ -538,6 +540,7 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     await until(() => ybProfiles(app.hub).some((p) => p.fields?.browser_id === "chrome-e2e"), 10_000);
     const chrome = ybProfiles(app.hub).find((p) => p.fields?.browser_id === "chrome-e2e");
     assert.ok(chrome, "the record took the binding (Track 1's BOUND_BROWSER_FIELDS)");
+    await sleep(600); // past the other half of a double press
     if (await app.run(`!!${SHEET}`)) await press(app, ".u-sheet", /^Done$/);
     await app.until(`!${SHEET}`, 10_000).catch(() => {});
 

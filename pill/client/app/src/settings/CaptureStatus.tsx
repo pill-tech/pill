@@ -65,7 +65,8 @@ export function PasteHelp(props: {
   onInput: (v: string) => void;
   error?: string;
   busy?: boolean;
-  onOpen: () => void;
+  /** Handed the press, for when it was made. */
+  onOpen: (e?: MouseEvent) => void;
   /** What the button that opens the page says; left out, "Open the page again". */
   openLabel?: string;
   onFinish: () => void;
@@ -77,7 +78,7 @@ export function PasteHelp(props: {
         <li>
           <div>
             <span>{t("settingsInline.captureStatus.approveSignBrowser")}</span>
-            <Btn icon="i-open" onClick={() => props.onOpen()}>
+            <Btn icon="i-open" onClick={(e?: MouseEvent) => props.onOpen(e)}>
               {props.openLabel ?? t("settingsInline.captureStatus.openPageAgain")}
             </Btn>
           </div>
