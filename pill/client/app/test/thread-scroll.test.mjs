@@ -807,9 +807,10 @@ for (const [width, height] of [
       const flung = await app.run(`({ moves: window.__t.moves.length, writes: window.__t.log.length, at: Math.round(performance.now()) })`);
       // The fling's own scrolls, made in the page from its wheel on: one in every frame drawn, however long a frame takes, as
       // momentum's come, ending at the end. Never a round trip to the test apart: on a busy machine those come several
-      // frames apart, or the first after the reader's wheel is no longer remembered, as no fling's do. No wheel, key or
-      // finger after the first.
+      // frames apart, and a scroll that many frames after the last is not taken for the fling's (follow.ts
+      // `COAST_FRAMES`). No wheel, key or finger after the first. Each is told as [when, how far from the end before it].
       const LONG = 2_000;
+      const REMEMBERED = 1_200; // how long the reader's input is (follow.ts `own`)
       await app.run(`(() => {
         const s = ${MSGS}, t = window.__t;
         t.wheels = 0;
@@ -820,7 +821,7 @@ for (const [width, height] of [
             let last = 0;
             requestAnimationFrame(function go() {
               const now = performance.now() - from, left = s.scrollHeight - s.clientHeight - s.scrollTop;
-              at.push(Math.round(now));
+              at.push([Math.round(now), Math.round(left)]);
               t.drag(Math.max(2, now >= ${LONG} ? left : (left * (now - last)) / (${LONG} - last)));
               last = now;
               if (now >= ${LONG}) done(at);
@@ -834,7 +835,8 @@ for (const [width, height] of [
       await wheel(app, 120);
       await app.until(`window.__t.wheels > 0`, 5_000).catch(async () => assert.fail(`the fling's wheel reached the thread: over it is ${await app.run(`(() => { const r = ${MSGS}.getBoundingClientRect(), n = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return n && n.nodeName + '.' + (n.className || ''); })()`)}`));
       const coast = await app.run(`window.__t.coast`);
-      assert.ok(coast.at(-1) >= LONG, `the fling went on past the reader's last input: ${J(coast.slice(-5))}`);
+      // Held there any sooner, this would say nothing of a fling the reader's input no longer speaks for.
+      assert.ok(coast.find(([ms]) => ms > REMEMBERED)[1] > 40, `the fling was still short of the end once its wheel was forgotten: ${J(coast.slice(-10))}`);
       assert.equal(await app.run(`window.__t.wheels`), 1, "no input after the fling's first wheel");
       const coasted = await app.until(`(() => { const s = window.__t.state(); return s.gap <= 2 && !s.jump && s; })()`, 3_000).catch(async () => app.run(`window.__t.state()`));
       assert.ok(streaming(), "still streaming");

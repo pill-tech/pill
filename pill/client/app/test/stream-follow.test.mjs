@@ -535,6 +535,32 @@ test("a fling's frames longer than the reader's input is remembered (1.3 s each)
   });
 });
 
+test("a fling whose first scroll comes later than the reader's input is remembered (one long frame after its one wheel): still theirs, held at the end", async () => {
+  for (const ms of [1190, 1210, 1300, 1600, 5000])
+    await flinging((t) => {
+      t.wheel(120);
+      t.frame(120, ms);
+      t.coast(125);
+      assert.ok(t.gap() <= 1, `${ms} ms: the scroll came to the end: ${t.gap()} short`);
+      assert.equal(t.f.stuck, true, `${ms} ms`);
+    });
+});
+
+test("a wheel down that scrolled nothing, or turned back up before its first scroll, holds nothing at an end reached once it is forgotten", async () => {
+  for (const [what, after] of [
+    // One frame more than a fling's next scroll is waited for (`COAST_FRAMES`), each as long as the input is remembered.
+    ["scrolled nothing", (t) => [1, 2, 3, 4].forEach(() => t.frame(0, 1300))],
+    ["turned back up", (t) => t.wheel(-120)],
+  ])
+    await flinging((t) => {
+      t.wheel(120);
+      after(t);
+      t.frame(t.gap(), 1300);
+      assert.ok(t.gap() <= 1, `${what}: the scroll came to the end: ${t.gap()} short`);
+      assert.equal(t.f.stuck, false, what);
+    });
+});
+
 test("a fling just turned back up (100 ms ago, the reader's input still counted): a scroll down to the end holds nothing", async () => {
   await flinging((t) => {
     t.wheel(120);

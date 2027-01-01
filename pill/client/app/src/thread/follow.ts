@@ -21,7 +21,7 @@ export const OPEN_MS = 1000;
 export const OPEN_WHOLE_MS = 500;
 /** The longest a thread is opening, its turns in or not (a window that never comes). */
 export const OPEN_MAX_MS = 8000;
-/** How many frames a fling's scroll down stays the reader's after the last one, however long those frames take. */
+/** How many frames a fling's next scroll down stays the reader's, after its last one or the input that began it, however long they take. */
 const COAST_FRAMES = 3;
 
 /** What of the long list (virtual.ts) the follow tells: let go of just now, scrolled, resized, to measure in a frame. */
@@ -227,9 +227,10 @@ export function createThreadFollow(o: {
   // nothing the thread does on its own takes them back down while their hand is on it.
   let upAt = -Infinity;
   const goingUp = () => performance.now() - upAt < 1200;
-  // Frames drawn since the last scroll down of a fling of the reader's (`onScroll`), counted only for a few: its next
-  // scroll comes a frame later however long a frame takes. On a slow page (a long reply streaming, frames of a second
-  // or more) that is past the time the reader's input is remembered (`own`), and the fling would no longer be theirs.
+  // Frames drawn since the reader's last input down (`reader`), or the last scroll down of their fling since
+  // (`onScroll`), counted only for a few: its next scroll, the first too, comes a frame or so later however long a frame
+  // takes. On a slow page (a long reply streaming, frames of a second or more) that is past the time the reader's input
+  // is remembered (`own`), and the fling would no longer be theirs.
   let coast = Infinity;
   let coastFrame = 0;
   const coasting = () => coast <= COAST_FRAMES;
@@ -654,6 +655,8 @@ export function createThreadFollow(o: {
     if (dir < 0) goUp();
     else if (dir > 0) {
       upAt = -Infinity;
+      // The first scroll of a fling can come later than the input is remembered too, where a frame takes that long.
+      coastOn();
       // Down at (or within a few pixels of) the end: held again now, not only a frame later, when a piece streamed in
       // meanwhile may have moved the end away.
       if (!stuck && scroller && tall(scroller) - scroller.scrollTop - scroller.clientHeight <= NEAR_END) stuck = true;
