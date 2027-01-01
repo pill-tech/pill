@@ -1211,6 +1211,7 @@ pub fn new_job(way: &WayIn, scope: &Scope, matcher: &Matcher, span: RetentionSpa
         threads: Vec::new(),
         done: Default::default(),
         in_flight: Vec::new(),
+        redacting: Vec::new(),
         attempts: 0,
         untried_attempts: 0,
         // A sweep's purge is a pass of its own; a disconnect's runs once more
@@ -1391,7 +1392,15 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
                             *job = kept;
                         }
                     }
-                    Err(err) => failed.push(format!("transcripts: {err}")),
+                    Err(err) => {
+                        // What it had come to change is kept on it: never
+                        // written over as it was before.
+                        if let Some(kept) = way.transcripts.retention_jobs().into_iter().find(|kept| kept.id == job.id) {
+                            job.redacting = kept.redacting;
+                            job.in_flight = kept.in_flight;
+                        }
+                        failed.push(format!("transcripts: {err}"));
+                    }
                 }
             }
             Err(err) => failed.push(format!("its matcher could not be read: {err}")),

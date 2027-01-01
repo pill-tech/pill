@@ -923,6 +923,7 @@ fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
         sweep: true,
         threads: Vec::new(),
         in_flight: Vec::new(),
+        redacting: Vec::new(),
         done: Default::default(),
         attempts: 0,
         untried_attempts: 0,
@@ -2138,6 +2139,34 @@ async fn the_second_pass_over_all_the_rest_never_waits_for_what_its_triggers_go_
         assert_eq!(purging.there(), (true, kept_here), "{unread}: never the documents since");
         purging.two.stop().await;
     }
+}
+
+/// A purge whose redaction stops part way keeps what it came to reach as it
+/// is put off: a thread reached by a call alone, which may be redacted by
+/// then, is reached again, and its words go as it is tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purge_stopped_part_way_keeps_the_threads_it_came_to_reach() {
+    let purging = Purging::new("retention-stopped-part-way", false, false).await;
+    let thread: ThreadId = pill_proto::IdGen::new().id(1);
+    late_call(&purging, &thread, 1).await;
+    let on_transcripts = |sql: &str| {
+        let raw = rusqlite::Connection::open(purging.two.hub.config.transcripts_path()).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        raw.execute_batch(sql).unwrap();
+    };
+    on_transcripts("CREATE TRIGGER stuck BEFORE UPDATE ON piece BEGIN SELECT RAISE(ABORT, 'stuck'); END");
+    let why = purging.run().await.unwrap_err();
+    assert!(why.contains("transcripts: the transcript store could not write: stuck"), "{why}");
+    let kept = purging.kept().expect("put off");
+    assert_eq!((kept.attempts, kept.done.transcripts, kept.threads.len()), (1, false, 0), "{kept:?}");
+    assert_eq!(kept.redacting.iter().map(|reached| &reached.thread).collect::<Vec<_>>(), [&thread]);
+    on_transcripts("DROP TRIGGER stuck");
+    let _ = purging.run().await;
+    let kept = purging.kept().expect("kept for its second pass");
+    assert!(kept.reconciled && kept.redacting.is_empty(), "{kept:?}");
+    assert_eq!(kept.threads.iter().map(|reached| &reached.thread).collect::<Vec<_>>(), [&thread]);
+    assert_eq!(label_of(&purging, &thread, 1), crate::transcripts::REDACTED_ACTION_LABEL);
+    purging.two.stop().await;
 }
 
 /// All the rest over, what its triggers go by not read still: connected again
