@@ -2307,8 +2307,19 @@ async fn compacting_in_a_sandbox(name: &str) -> (Many, ThreadId, Conn, u64) {
     let last = end_turn(&mut conn, &thread, seq).await;
     m.member.at_rest(thread.as_str(), last - 1, WITHIN);
     let ended = m.member.thread(thread.as_str()).0["last_turn"]["at"].as_i64().expect("its last turn's end");
-    m.hub.compact_standalone(&thread, ended, None);
-    let compact = conn.until("the compaction", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+    // Asked for until it begins: an ask the runner cannot take up as it comes
+    // (a read that is slow on a busy machine) is dropped, never kept, and one
+    // that comes while it is begun already is let go of.
+    let ask = async {
+        loop {
+            m.hub.compact_standalone(&thread, ended, None);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    let compact = tokio::select! {
+        compact = conn.until("the compaction", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }) => compact,
+        () = ask => unreachable!("asked for until it begins"),
+    };
     assert!(compact.compact.is_some(), "{}", compact.message.text);
     conn.send(&NodeFrame::Applied(Applied { id: compact.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
     conn.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
