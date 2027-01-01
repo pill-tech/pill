@@ -498,6 +498,12 @@
       "name": "a kit icon with a blank label",
       "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n\n  <button class=\"u-btn\"><pill-icon name=\"kanban\" label=\"  \"></pill-icon></button>\n</main>\n<script>pill.ready();</script>",
       "line": 4
+    },
+    {
+      "rule": "port-escape",
+      "name": "a parent.postMessage past an object that is divided",
+      "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  const a = {b:1} / 2 + \"/\"; parent.postMessage(1,'*');\n</script>",
+      "line": 6
     }
   ],
   "kit2_ok": [
@@ -3229,6 +3235,87 @@
     {
       "html": "<script>const a = /* ✅ */ /b/g; // ✅</script>",
       "refused": false
+    },
+    {
+      "html": "<script>const a = {b:1} / 2; // ✅ x/y</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = {b:1} / 2; const c = '✅'; // x/y</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const a = b ? {c:{}} / 2 : {} / 2; // ✅ x/y</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = `${{b:1} / 2}`; // ✅ x/y</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const a = b ?? {} / 2; // ✅ x/y</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>if (a) {} /'/.test(b); // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>switch (a) { case 1: {} /'/.test(b); } // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>const f = () => {}\n/'/.test(b); // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>for await (const a of b) /'/.test(a); // ✅</script>",
+      "refused": false
+    },
+    {
+      "html": "<script>for await (const a of b) /'/.test('✅');</script>",
+      "refused": true
+    },
+    {
+      "html": "<script>const a = await (b) / 2; // ✅ x/y</script>",
+      "refused": false
+    }
+  ],
+  "emoji_lines": [
+    {
+      "name": "past a comment over lines in a style attribute",
+      "html": "<p style=\"/* ✅ \\2705 &#x2705; */\n--a:'/* 🚀 */'\">x</p>",
+      "line": 2
+    },
+    {
+      "name": "past references in a style attribute",
+      "html": "<p\n  style=\"/* &#x2705;&amp;&#10;&newline; */\n\n--a:'🚀'\">x</p>",
+      "line": 4
+    },
+    {
+      "name": "an escaped one in a style attribute over lines",
+      "html": "<p style=\"color: inherit;\n\n--a:'\\2705'\">x</p>",
+      "line": 3
+    },
+    {
+      "name": "an unquoted style attribute",
+      "html": "<p\nstyle=--a:/**/'🚀'>x</p>",
+      "line": 2
+    },
+    {
+      "name": "past an escaped backslash at a line's end",
+      "html": "<style>\n.a { --a: \\\\25B6\n; --b: '✅'; }</style>",
+      "line": 3
+    },
+    {
+      "name": "past an object that is divided",
+      "html": "<script>\nconst a = {b:1} / 2; // ✅ x/y\nconst c = '✅';</script>",
+      "line": 3
+    },
+    {
+      "name": "past a for await and its regex",
+      "html": "<script>\nfor await (const a of b) /'/.test(a); // ✅\nconst c = '✅';</script>",
+      "line": 3
     }
   ],
   "system_colors": [

@@ -654,17 +654,7 @@ fn emojis(text: &str, escapes: Escapes) -> Vec<(usize, &str)> {
         Escapes::Css => without_css_comments(text).into(),
         Escapes::Js => blank_js(text, true).into(),
     };
-    // `drawn` with its escapes read, and where each ends, there and here.
-    let mut read = String::new();
-    let mut ends = vec![(0, 0)];
-    let mut from = 0;
-    let mut put = |at: usize, c: char, end: usize| {
-        read.push_str(&drawn[from..at]);
-        read.push(c);
-        from = end;
-        ends.push((read.len(), end));
-    };
-    match escapes {
+    let read = AsRead::of(&drawn, |put| match escapes {
         Escapes::Html => {
             for (at, _) in drawn.match_indices(escape) {
                 if let Some((c, used)) = numeric_reference(&drawn[at + 1..]) {
@@ -674,22 +664,46 @@ fn emojis(text: &str, escapes: Escapes) -> Vec<(usize, &str)> {
         }
         Escapes::Css => css_escapes(&drawn, put),
         Escapes::Js => js_escapes(&drawn, put),
-    }
-    read.push_str(&drawn[from..]);
-    if read.is_ascii() {
+    });
+    if read.text.is_ascii() {
         return Vec::new();
     }
-    let here = |at: usize| {
-        let (there, here) = ends[ends.partition_point(|(there, _)| *there <= at) - 1];
-        here + (at - there)
-    };
     EMOJI
-        .find_iter(&read)
+        .find_iter(&read.text)
         .map(|m| {
-            let (start, end) = (here(m.start()), here(m.end()));
+            let (start, end) = (read.written_at(m.start()), read.written_at(m.end()));
             (start, &text[start..end])
         })
         .collect()
+}
+
+/// A text with its escapes read, and where each of them ends: in it, and in
+/// the text as written.
+struct AsRead {
+    text: String,
+    ends: Vec<(usize, usize)>,
+}
+
+impl AsRead {
+    /// `escapes` hands over each escape of `written`, in order: where it
+    /// starts, its character, where it ends.
+    fn of(written: &str, escapes: impl FnOnce(&mut dyn FnMut(usize, char, usize))) -> Self {
+        let (mut text, mut ends, mut from) = (String::with_capacity(written.len()), vec![(0, 0)], 0);
+        escapes(&mut |at, c, end| {
+            text.push_str(&written[from..at]);
+            text.push(c);
+            from = end;
+            ends.push((text.len(), end));
+        });
+        text.push_str(&written[from..]);
+        Self { text, ends }
+    }
+
+    /// Where what is at `at` in `text` is written.
+    fn written_at(&self, at: usize) -> usize {
+        let (there, here) = self.ends[self.ends.partition_point(|(there, _)| *there <= at) - 1];
+        here + (at - there)
+    }
 }
 
 /// Each hex escape of a style (`\2705 `, its space with it), as
@@ -785,47 +799,41 @@ fn numeric_reference(after: &str) -> Option<(char, usize)> {
     Some((c, if after[used..].starts_with(';') { used + 1 } else { used }))
 }
 
-/// HTML's character references in an attribute's value, decoded: numeric
-/// (`&#35;`, `&#x23;`, with or without `;`) and the named ones that can
-/// spell a scheme, a colour or a path.
+/// HTML's character references in an attribute's value, decoded
+/// ([`references`]).
 pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
     if !value.contains('&') {
         return std::borrow::Cow::Borrowed(value);
     }
+    std::borrow::Cow::Owned(AsRead::of(value, |put| references(value, put)).text)
+}
+
+/// Each character reference in an attribute's value: where it starts, its
+/// character, where it ends. Numeric ones (`&#35;`, `&#x23;`, with or without
+/// `;`) and the named ones that can spell a scheme, a colour or a path.
+fn references(value: &str, put: &mut dyn FnMut(usize, char, usize)) {
     const NAMED: &[(&str, char)] = &[
         ("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("colon", ':'), ("tab", '\t'), ("newline", '\n'), ("num", '#'),
         ("sol", '/'), ("bsol", '\\'), ("lpar", '('), ("rpar", ')'), ("period", '.'), ("comma", ','), ("semi", ';'), ("excl", '!'), ("quest", '?'),
         ("equals", '='), ("percnt", '%'), ("nbsp", '\u{a0}'),
     ];
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        let mut taken = None;
-        if after.starts_with('#') {
-            taken = numeric_reference(after);
+    let mut from = 0;
+    while let Some(amp) = value[from..].find('&').map(|at| from + at) {
+        from = amp + 1;
+        let after = &value[from..];
+        let taken = if after.starts_with('#') {
+            numeric_reference(after)
         } else {
             let len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
             let name = after[..len].to_ascii_lowercase();
-            if let Some((_, c)) = NAMED.iter().find(|(n, _)| *n == name) {
-                let used = if after[len..].starts_with(';') { len + 1 } else { len };
-                taken = Some((*c, used));
-            }
-        }
-        match taken {
-            Some((c, used)) => {
-                out.push(c);
-                rest = &after[used..];
-            }
-            None => {
-                out.push('&');
-                rest = after;
-            }
+            let used = if after[len..].starts_with(';') { len + 1 } else { len };
+            NAMED.iter().find(|(n, _)| *n == name).map(|(_, c)| (*c, used))
+        };
+        if let Some((c, used)) = taken {
+            from += used;
+            put(amp, c, from);
         }
     }
-    out.push_str(rest);
-    std::borrow::Cow::Owned(out)
 }
 
 /// The markup between the page's styles and scripts: its tags and text.
@@ -851,6 +859,10 @@ fn markup(found: &mut Found, text: &str, base: usize) {
     }
 }
 
+/// One attribute: its name in lower case, its value as read, then as written,
+/// and where it starts.
+type ReadAttr<'a> = (String, Option<std::borrow::Cow<'a, str>>, Option<&'a str>, usize);
+
 /// One start tag: its name and attributes, each value read as the browser
 /// reads it (its character references decoded). `told`: where each `style` is
 /// whose every emoji is told here, for the comments in it.
@@ -866,7 +878,7 @@ fn tag(found: &mut Found, tag: &str, base: usize, told: &mut Vec<std::ops::Range
         "lineargradient" | "radialgradient" => found.at("gradient", base, &format!("<{}>", &inner[..name_end])),
         _ => {}
     }
-    let attrs: Vec<(String, Option<std::borrow::Cow<'_, str>>, usize)> = attributes(&inner[name_end..], base + 1 + name_end)
+    let attrs: Vec<ReadAttr<'_>> = attributes(&inner[name_end..], base + 1 + name_end)
         .into_iter()
         .inspect(|(attr, value, _)| {
             if let Some(value) = value.filter(|value| attr.eq_ignore_ascii_case("style") && html_unescape(value).contains("/*")) {
@@ -874,9 +886,9 @@ fn tag(found: &mut Found, tag: &str, base: usize, told: &mut Vec<std::ops::Range
                 told.push(from..from + value.len());
             }
         })
-        .map(|(attr, value, at)| (attr.to_ascii_lowercase(), value.map(html_unescape), at))
+        .map(|(attr, value, at)| (attr.to_ascii_lowercase(), value.map(html_unescape), value, at))
         .collect();
-    let value_of = |wanted: &str| attrs.iter().find(|(attr, _, _)| attr == wanted).and_then(|(_, value, _)| value.as_deref());
+    let value_of = |wanted: &str| attrs.iter().find(|(attr, ..)| attr == wanted).and_then(|(_, value, ..)| value.as_deref());
     // A script from elsewhere, HTML's or SVG's: every script is inline.
     let script_from = name == "script" && ["src", "href", "xlink:href"].iter().any(|attr| value_of(attr).is_some());
     if script_from {
@@ -898,7 +910,7 @@ fn tag(found: &mut Found, tag: &str, base: usize, told: &mut Vec<std::ops::Range
             found.at("icon", base, &format!("<pill-icon name=\"{icon}\">"));
         }
     }
-    for (attr, value, at) in &attrs {
+    for (attr, value, raw, at) in &attrs {
         let at = *at;
         if attr.len() > 2 && attr.starts_with("on") && attr[2..].bytes().all(|b| b.is_ascii_alphabetic()) {
             found.at("inline-handler", at, &format!("{attr}="));
@@ -916,10 +928,18 @@ fn tag(found: &mut Found, tag: &str, base: usize, told: &mut Vec<std::ops::Range
         if attr == "style" {
             css(found, value, at, true);
             // One written as itself is told with the markup's, but where a
-            // comment may hold it.
+            // comment may hold it. Each is told where the page has it: past
+            // the references and the lines before it.
             let commented = value.contains("/*");
-            for (from, written) in emojis(value, Escapes::Css).into_iter().filter(|(_, written)| commented || written.contains('\\')) {
-                found.at("emoji", at + from, written);
+            let mut drawn = emojis(value, Escapes::Css);
+            drawn.retain(|(_, written)| commented || written.contains('\\'));
+            if !drawn.is_empty() {
+                let raw = raw.unwrap_or_default();
+                let from = base + (raw.as_ptr() as usize - tag.as_ptr() as usize);
+                let read = AsRead::of(raw, |put| references(raw, put));
+                for (at, written) in drawn {
+                    found.at("emoji", from + read.written_at(at), written);
+                }
             }
         } else {
             kit_tokens(found, value, |_| at);
@@ -2899,6 +2919,20 @@ fn clipboard_api(text: &str) -> Vec<(usize, &str)> {
 /// The words an expression follows, so that a `/` after one opens a regex.
 const BEFORE_REGEX: &[&str] = &["await", "case", "default", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"];
 
+/// What a `{` opens in a script.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Brace {
+    /// An object, or a pattern of one: a value, which a `/` after its `}`
+    /// divides.
+    Object,
+    /// Statements or a body: a `/` after its `}` opens a regex. So it is taken
+    /// for a function's and a class's written as a value too, which nothing
+    /// divides.
+    Block,
+    /// A template's `${`.
+    Put,
+}
+
 /// A script with its comments blanked and, unless `keep_strings`, what is
 /// inside its string literals (`'…'`, `"…"`, `` `…` ``, escapes read)
 /// blanked too: the same length, every line break kept, so an offset in
@@ -2912,9 +2946,12 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
     // it is a `.`, so that a word after it is a property's name; and whether it
     // is the word of a `(…)` that no value is (`if (a) /b/.test(c)`).
     let (mut value, mut dot, mut head) = (false, false, false);
-    // Each `(` still open: whether such a word is before it. Each `${` still
-    // open: how many `{` are in it.
-    let (mut parens, mut puts): (Vec<bool>, Vec<usize>) = (Vec::new(), Vec::new());
+    // Whether a statement may start here, so that a `{` opens a block and no
+    // object; and how many `?` in this `{…}` still wait for their `:`.
+    let (mut statement, mut asks) = (true, 0_usize);
+    // Each `(` still open: whether such a word is before it. Each `{` and
+    // `${` still open: what it is, and the `asks` around it.
+    let (mut parens, mut braces): (Vec<bool>, Vec<(Brace, usize)>) = (Vec::new(), Vec::new());
     // No regex closes before here: its line was read to the end once.
     let mut no_regex = 0;
     let mut i = 0;
@@ -2933,18 +2970,18 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             i = end;
             continue;
         }
-        let puts_end = b == b'}' && puts.last() == Some(&0);
+        let puts_end = b == b'}' && matches!(braces.last(), Some((Brace::Put, _)));
         if matches!(b, b'"' | b'\'' | b'`') || puts_end {
             let quote = if puts_end { b'`' } else { b };
             if puts_end {
-                puts.pop();
+                asks = braces.pop().map_or(0, |(_, around)| around);
             }
             let from = i + 1;
             i = from;
             value = true;
             while i < bytes.len() && bytes[i] != quote && (bytes[i] != b'\n' || quote == b'`') {
                 if quote == b'`' && bytes[i..].starts_with(b"${") {
-                    puts.push(0);
+                    braces.push((Brace::Put, std::mem::take(&mut asks)));
                     value = false;
                     break;
                 }
@@ -2955,7 +2992,7 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
                 out.blank(from, i);
             }
             i += if value { 1 } else { 2 };
-            (dot, head) = (false, false);
+            (dot, head, statement) = (false, false, false);
             continue;
         }
         if b == b'/' && !value && i >= no_regex {
@@ -2977,7 +3014,9 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             let end = text[i..].find(|c: char| !in_name(c) || c == '#').map_or(bytes.len(), |end| i + end);
             let word = &text[i..end];
             value = dot || !BEFORE_REGEX.contains(&word);
-            head = !dot && matches!(word, "if" | "while" | "for" | "with");
+            // `for await (…)` is a `for (…)`.
+            head = !dot && (matches!(word, "if" | "while" | "for" | "with") || head && word == "await");
+            statement = !dot && matches!(word, "do" | "else");
             dot = false;
             i = end;
             continue;
@@ -2992,28 +3031,52 @@ fn blank_js(text: &str, keep_strings: bool) -> String {
             continue;
         }
         if bytes[i..].starts_with(b"...") {
-            (value, dot, head) = (false, false, false);
+            (value, dot, head, statement) = (false, false, false, false);
             i += 3;
             continue;
         }
-        match b {
-            b'(' => parens.push(head),
+        if b == b'?' && next == Some(b'?') {
+            (value, dot, head, statement) = (false, false, false, false);
+            i += 2;
+            continue;
+        }
+        (value, statement) = match b {
+            b'(' => {
+                parens.push(head);
+                (false, false)
+            }
+            b')' => {
+                let head = parens.pop().unwrap_or(false);
+                (!head, head)
+            }
             b'{' => {
-                if let Some(open) = puts.last_mut() {
-                    *open += 1;
-                }
+                let brace = if value || statement { Brace::Block } else { Brace::Object };
+                braces.push((brace, std::mem::take(&mut asks)));
+                (false, brace == Brace::Block)
             }
             b'}' => {
-                if let Some(open) = puts.last_mut() {
-                    *open -= 1;
-                }
+                let (brace, around) = braces.pop().unwrap_or((Brace::Block, 0));
+                asks = around;
+                (brace == Brace::Object, brace == Brace::Block)
             }
-            _ => {}
-        }
-        value = match b {
-            b')' => !parens.pop().unwrap_or(false),
-            b']' | b'.' => true,
-            _ => false,
+            b'?' => {
+                // `a?.b` asks nothing, and `a?.5:b` does.
+                if next != Some(b'.') || bytes.get(i + 2).is_some_and(u8::is_ascii_digit) {
+                    asks += 1;
+                }
+                (false, false)
+            }
+            // A `?`'s, a property's, or a label's and a `case`'s.
+            b':' if asks > 0 => {
+                asks -= 1;
+                (false, false)
+            }
+            b':' => (false, !matches!(braces.last(), Some((Brace::Object, _)))),
+            b';' => (false, true),
+            // An arrow's `{` opens its body.
+            b'>' => (false, i > 0 && bytes[i - 1] == b'='),
+            b']' | b'.' => (true, false),
+            _ => (false, false),
         };
         (dot, head) = (b == b'.', false);
         i += 1;
@@ -3900,6 +3963,12 @@ mod tests {
             let (html, refused) = (case["html"].as_str().unwrap(), case["refused"].as_bool().unwrap());
             assert_eq!(has(html, "emoji"), refused, "{html}");
         }
+        // And told at the line it is on.
+        for case in fixtures["emoji_lines"].as_array().unwrap() {
+            let html = case["html"].as_str().unwrap();
+            let told: Vec<u64> = check(html).issues.iter().filter(|issue| issue.rule == "emoji").map(|issue| issue.line as u64).collect();
+            assert_eq!(told, [case["line"].as_u64().unwrap()], "{}: {html}", case["name"]);
+        }
         // A family a script sets is held to the same; one whose token it puts in is not written whole.
         for (js, refused) in [
             ("el.style.fontFamily = 'var(--u-mono)';", false),
@@ -3961,7 +4030,7 @@ mod tests {
         for (html, expected) in [
             ("<style>/* \u{2705}\n\u{1F680} */\n.a::before { content: \"\u{2705}\"; }</style>", (3, "\u{2705}")),
             ("<script>// \u{2705} \\u2705\n/* \u{1F680}\n\u{25B6}\u{FE0F} */ let s = 'a // \u{1F389}'; // \u{2705}</script>", (3, "\u{1F389}")),
-            ("<p style=\"/* \u{2705} \\2705 &#x2705; */\n--a:'/* \u{1F680} */'\">x</p>", (1, "\u{1F680}")),
+            ("<p style=\"/* \u{2705} \\2705 &#x2705; */\n--a:'/* \u{1F680} */'\">x</p>", (2, "\u{1F680}")),
             ("<script>let u = v.replace(/\\/*$/, '');\nlet w = `${u}\u{1F389}`; /* \u{2705} */</script>", (2, "\u{1F389}")),
         ] {
             let linted = check(html);
@@ -3994,6 +4063,21 @@ mod tests {
             ("(/[\n/*c*/", "(/[\n     ", "(/[\n     "),
             ("`a${b/*c*/}d${`'`}`//e", "`a${b     }d${`'`}`   ", "` ${b     } ${` `}`   "),
             ("'\u{e9}\\", "'\u{e9}\\", "'   "),
+            // An object's `}` is divided; a block's, a body's and a label's is not.
+            ("a={b:1}/2;'/'//c", "a={b:1}/2;'/'   ", "a={b:1}/2;' '   "),
+            ("a=b?{c:{}}/2:{}/2//d", "a=b?{c:{}}/2:{}/2   ", "a=b?{c:{}}/2:{}/2   "),
+            ("`${{a:1}/2}`/2//b", "`${{a:1}/2}`/2   ", "`${{a:1}/2}`/2   "),
+            ("a??{}/2//b", "a??{}/2   ", "a??{}/2   "),
+            ("a?.b;c:{}/'/.d//e", "a?.b;c:{}/'/.d   ", "a?.b;c:{}/'/.d   "),
+            ("case a?.5:b:{}/'/.c//d", "case a?.5:b:{}/'/.c   ", "case a?.5:b:{}/'/.c   "),
+            ("{}/'/.a//b", "{}/'/.a   ", "{}/'/.a   "),
+            ("if(a){}/'/.b//c", "if(a){}/'/.b   ", "if(a){}/'/.b   "),
+            ("else{}/'/.b//c", "else{}/'/.b   ", "else{}/'/.b   "),
+            ("a=()=>{}\n/'/.b//c", "a=()=>{}\n/'/.b   ", "a=()=>{}\n/'/.b   "),
+            ("}}/'/.a//b", "}}/'/.a   ", "}}/'/.a   "),
+            // `for await (…)` is a `for (…)`; `await (…)` is a value.
+            ("for await(a of b)/'/.c//d", "for await(a of b)/'/.c   ", "for await(a of b)/'/.c   "),
+            ("await(a)/2//'", "await(a)/2   ", "await(a)/2   "),
         ] {
             assert_eq!(blank_js(js, true), kept, "{js}");
             assert_eq!(blank_js(js, false), blanked, "{js}");

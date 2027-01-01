@@ -147,20 +147,45 @@ export interface Attr {
   /** The value with its character references read. */
   value: string;
   at: number;
+  /** Where `raw` starts; just past the name of one with no value. */
+  from: number;
 }
 
 const NAMED_REFS: Record<string, string> = { colon: ":", tab: "\t", newline: "\n", num: "#", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", sol: "/", period: ".", comma: ",", semi: ";", equals: "=", nbsp: "\u00a0" };
 
+const REFS = /&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,7})|([a-zA-Z]{2,8}));?/g;
+/** What one of REFS spells: itself, when it is no reference. */
+function refSays(all: string, dec: string | undefined, hex: string | undefined, name: string | undefined): string {
+  if (dec || hex) {
+    const cp = dec ? parseInt(dec, 10) : parseInt(hex!, 16);
+    return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+  }
+  return NAMED_REFS[name!.toLowerCase()] ?? all;
+}
+
 /** Reads the character references in `s` that could hide a colour, a URL or an emoji. */
 export function decode(s: string): string {
-  if (!s.includes("&")) return s;
-  return s.replace(/&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,7})|([a-zA-Z]{2,8}));?/g, (all, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
-    if (dec || hex) {
-      const cp = dec ? parseInt(dec, 10) : parseInt(hex!, 16);
-      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+  return s.includes("&") ? s.replace(REFS, refSays) : s;
+}
+
+/** Where in `raw` the character at an offset of `decode(raw)` is written: ask in order, each offset at or past the last. */
+export function writtenAt(raw: string): (at: number) => number {
+  const refs = raw.matchAll(REFS);
+  let ref = refs.next();
+  // Where the last reference before it ends, as read and as written.
+  let read = 0;
+  let written = 0;
+  return (at) => {
+    while (!ref.done) {
+      const m = ref.value;
+      const end = read + (m.index - written) + refSays(m[0], m[1], m[2], m[3]).length;
+      if (end > at) break;
+      read = end;
+      written = m.index + m[0].length;
+      ref = refs.next();
     }
-    return NAMED_REFS[name!.toLowerCase()] ?? all;
-  });
+    return written + (at - read);
+  };
 }
 
 /** The attributes of the start tag `html[from..end)`, `from` just past its name. */
@@ -177,6 +202,7 @@ export function attrsOf(html: string, from: number, end: number): Attr[] {
     let j = i;
     while (j < end && isSpace(html[j])) j++;
     let raw = "";
+    let valueAt = i;
     if (html[j] === "=") {
       j++;
       while (j < end && isSpace(html[j])) j++;
@@ -184,16 +210,17 @@ export function attrsOf(html: string, from: number, end: number): Attr[] {
       if (q === '"' || q === "'") {
         const close = html.indexOf(q, j + 1);
         const stop = close < 0 || close >= end ? end : close;
-        raw = html.slice(j + 1, stop);
+        valueAt = j + 1;
+        raw = html.slice(valueAt, stop);
         i = stop + 1;
       } else {
-        const v = j;
+        valueAt = j;
         while (j < end && !isSpace(html[j]) && html[j] !== ">") j++;
-        raw = html.slice(v, j);
+        raw = html.slice(valueAt, j);
         i = j;
       }
     }
-    out.push({ name, raw, value: decode(raw), at: s });
+    out.push({ name, raw, value: decode(raw), at: s, from: valueAt });
   }
   return out;
 }

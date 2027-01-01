@@ -15,7 +15,7 @@
 import { ICON_NAMES, KIT_ICON_NAMES } from "./icons";
 import { BUNDLE_MOST } from "./cache";
 import { BLOCK_ID, blockAt, blockProblems } from "./customize";
-import { TEXT_BODY, asciiLower, attrsOf, bodyEnd, commentEnd, decode, isSpace, tagEnd, tagName } from "./tags";
+import { TEXT_BODY, asciiLower, attrsOf, bodyEnd, commentEnd, decode, isSpace, tagEnd, tagName, writtenAt } from "./tags";
 import type { Attr } from "./tags";
 import { TOKEN_NAMES } from "./tokens";
 import { KIT_LEAST, KIT_VERSION } from "./types";
@@ -209,6 +209,7 @@ const PAINT_ATTRS = new Set(["fill", "stroke", "stop-color", "flood-color", "lig
 const URL_ATTRS = new Set(["src", "href", "srcset", "imagesrcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"]);
 /** Of those, the ones that hold a list of addresses. */
 const SRCSETS = new Set(["srcset", "imagesrcset"]);
+/** The attributes a reader is shown or told. An emoji in any other (`class`, `data-*`) is the hub's alone to refuse. */
 const WORD_ATTRS = new Set(["title", "aria-label", "alt", "placeholder", "label", "value"]);
 const EMBEDS = new Set(["iframe", "object", "embed", "base", "frame", "frameset", "portal", "fencedframe"]);
 const GRADIENTS = new Set(["lineargradient", "radialgradient", "meshgradient"]);
@@ -226,6 +227,8 @@ interface Part {
   at: number;
   /** Offsets inside `text` are not offsets in the bundle (a value with its references read): findings point at `at`. */
   fixed?: boolean;
+  /** The attribute a `fixed` one is the value of: an emoji in it points at its own line. */
+  attr?: Attr;
 }
 
 interface Parsed {
@@ -1382,7 +1385,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
 
   // CSS: each style block, and each style attribute (its references read).
   const css: Part[] = [...doc.styles];
-  for (const t of doc.tags) for (const a of t.attrs) if (a.name === "style") css.push({ text: a.value, at: a.at, fixed: true });
+  for (const t of doc.tags) for (const a of t.attrs) if (a.name === "style") css.push({ text: a.value, at: a.at, fixed: true, attr: a });
   for (const part of css) {
     if (done()) return result();
     const clean = blankComments(part.text);
@@ -1409,14 +1412,16 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     }
     tokens(clean, where);
     // An emoji anywhere but in a comment, a selector too: told at its line, once for each. A line's end that an escape takes
-    // as its own (`\25B6` before one) ends no line here.
+    // as its own (`\25B6` before one, never `\\25B6`) ends no line here.
     if (!full("emoji") && /[^\0-\x7f]|\\/.test(clean)) {
+      const { attr } = part;
+      const written = attr && writtenAt(attr.raw);
       let at = 0;
-      for (const line of clean.split(/(?<!\\[0-9a-f]{1,6}\r?)\n/i)) {
+      for (const line of clean.split(/(?<!(?<!\\)(?:\\\\)*\\[0-9a-f]{1,6}\r?)\n/i)) {
         if (full("emoji")) break;
         const text = cssUnescape(line);
         const m = EMOJI.exec(text);
-        if (m) add("emoji", where(at), text.slice(Math.max(0, m.index - 20), m.index + 20));
+        if (m) add("emoji", written ? attr.from + written(at) : where(at), text.slice(Math.max(0, m.index - 20), m.index + 20));
         at += line.length + 1;
       }
     }
@@ -1544,6 +1549,13 @@ const BEFORE_REGEX = new Set(["await", "case", "default", "delete", "do", "else"
 const HEADS = new Set(["if", "while", "for", "with"]);
 
 /**
+ * What a `{` opens in a script: an `object` (or a pattern of one) is a value, which a `/` after its `}` divides; after a
+ * `block`'s, statements or a body, a `/` opens a regex, and so it is taken for a function's and a class's written as a
+ * value too, which nothing divides; a `put` is a template's `${`. The hub's `Brace`.
+ */
+type Brace = "object" | "block" | "put";
+
+/**
  * A script with its comments blanked and, unless `keepStrings`, what is inside its string literals ('…', "…", `…`,
  * escapes read) blanked too: the same length, every line break kept, so an offset in it is the same offset in the
  * script. What a template puts in (`${…}`) is code again. A regex (`/[/*]/`) is left as written, and no comment or string
@@ -1564,8 +1576,16 @@ function blankJs(js: string, keepStrings: boolean): string {
   let head = false;
   /** Each `(` still open: whether one of HEADS is before it. */
   const parens: boolean[] = [];
-  /** Each `${` still open: how many `{` are in it. */
-  const puts: number[] = [];
+  /** Whether a statement may start here, so that a `{` opens a block and no object. */
+  let statement = true;
+  /** How many `?` in this `{…}` still wait for their `:`. */
+  let asks = 0;
+  /** Each `{` and `${` still open: what it is, and the `asks` around it. */
+  const braces: { brace: Brace; asks: number }[] = [];
+  const open = (brace: Brace) => {
+    braces.push({ brace, asks });
+    asks = 0;
+  };
   /** No regex closes before here: its line was read to the end once. */
   let noRegex = 0;
   let i = 0;
@@ -1580,15 +1600,15 @@ function blankJs(js: string, keepStrings: boolean): string {
       i = end;
       continue;
     }
-    const putsEnd = c === "}" && puts[puts.length - 1] === 0;
+    const putsEnd = c === "}" && braces[braces.length - 1]?.brace === "put";
     if (c === '"' || c === "'" || c === "`" || putsEnd) {
       const quote = putsEnd ? "`" : c;
-      if (putsEnd) puts.pop();
+      if (putsEnd) asks = braces.pop()!.asks;
       const from = ++i;
       value = true;
       while (i < n && js[i] !== quote && (js[i] !== "\n" || quote === "`")) {
         if (quote === "`" && js[i] === "$" && js[i + 1] === "{") {
-          puts.push(0);
+          open("put");
           value = false;
           break;
         }
@@ -1597,7 +1617,7 @@ function blankJs(js: string, keepStrings: boolean): string {
       i = Math.min(i, n);
       if (!keepStrings) blank(from, i);
       i += value ? 1 : 2;
-      dot = head = false;
+      dot = head = statement = false;
       continue;
     }
     if (c === "/" && !value && i >= noRegex) {
@@ -1619,7 +1639,9 @@ function blankJs(js: string, keepStrings: boolean): string {
       while (i < n && js[i] !== "#" && inName(js[i])) i++;
       const word = js.slice(from, i);
       value = dot || !BEFORE_REGEX.has(word);
-      head = !dot && HEADS.has(word);
+      // `for await (…)` is a `for (…)`.
+      head = !dot && (HEADS.has(word) || (head && word === "await"));
+      statement = !dot && (word === "do" || word === "else");
       dot = false;
       continue;
     }
@@ -1629,14 +1651,39 @@ function blankJs(js: string, keepStrings: boolean): string {
       continue;
     }
     if (js.startsWith("...", i)) {
-      value = dot = head = false;
+      value = dot = head = statement = false;
       i += 3;
       continue;
     }
+    if (c === "?" && next === "?") {
+      value = dot = head = statement = false;
+      i += 2;
+      continue;
+    }
+    const had = value || statement;
+    value = c === "]" || c === ".";
+    // An arrow's `{` opens its body.
+    statement = c === ";" || (c === ">" && js[i - 1] === "=");
     if (c === "(") parens.push(head);
-    else if (c === "{" && puts.length) puts[puts.length - 1]!++;
-    else if (c === "}" && puts.length) puts[puts.length - 1]!--;
-    value = c === ")" ? !(parens.pop() ?? false) : c === "]" || c === ".";
+    else if (c === ")") {
+      statement = parens.pop() ?? false;
+      value = !statement;
+    } else if (c === "{") {
+      open(had ? "block" : "object");
+      statement = had;
+    } else if (c === "}") {
+      const closed = braces.pop();
+      asks = closed?.asks ?? 0;
+      value = closed?.brace === "object";
+      statement = !value;
+    } else if (c === "?") {
+      // `a?.b` asks nothing, and `a?.5:b` does.
+      if (next !== "." || /[0-9]/.test(js[i + 2] ?? "")) asks++;
+    } else if (c === ":") {
+      // A `?`'s, a property's, or a label's and a `case`'s.
+      if (asks > 0) asks--;
+      else statement = braces[braces.length - 1]?.brace !== "object";
+    }
     dot = c === ".";
     head = false;
     i++;
