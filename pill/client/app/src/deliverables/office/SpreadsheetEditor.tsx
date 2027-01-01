@@ -861,6 +861,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // A newer edit is on its way: what follows an edit is read once, after it, for both.
       unfollowed.push(...delta.cells, ...delta.results);
       if (turn !== latest.view) return;
+      latest.drawn = turn;
       followDelta();
       viewOpened(view.bytes, view.bytes);
       if (unsettled) settling = setTimeout(() => void settleRows(index).catch(() => undefined), SETTLE_AFTER);
@@ -871,7 +872,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const changed = unfollowed.splice(0);
     const s = untrack(sel);
     const a = untrack(activeAt);
-    if (a && (!cd.heldKnown || (!cd.open && cd.text === cd.held && changed.some((x) => x.r === a.r && x.c === a.c)))) void loadDraft(a.r, a.c, true);
+    if (a && (!cd.heldKnown || (!cd.open && (cd.text === cd.held || cd.isAt(untrack(sheet).name, a.r, a.c)) && changed.some((x) => x.r === a.r && x.c === a.c)))) void loadDraft(a.r, a.c, true);
     if (!s) return;
     const o = ordered(s);
     if (changed.some((x) => x.r >= o.r0 && x.r <= o.r1 && x.c >= o.c0 && x.c <= o.c1)) void loadStats(s);

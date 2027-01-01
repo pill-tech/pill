@@ -3241,7 +3241,7 @@ test("(d): an edit of plain cells never opens the workbook again nor reads every
   assert.match(alone, /if \(open !== opens \|\| proj\.client\(\) !== cl\) return;/);
   assert.match(alone, /if \(!got \|\|[^\n]*\) return drawView\(untrack\(viewNow\), latest\.view\);/);
   // An edit overtaken by a newer one is still followed (the bar, the figures), after that one.
-  assert.match(alone, /unfollowed\.push\(\.\.\.delta\.cells, \.\.\.delta\.results\);\s*if \(turn !== latest\.view\) return;\s*followDelta\(\);/);
+  assert.match(alone, /unfollowed\.push\(\.\.\.delta\.cells, \.\.\.delta\.results\);\s*if \(turn !== latest\.view\) return;\s*latest\.drawn = turn;\s*followDelta\(\);/);
   // What the engine holds is known once an open lands, never while it is on its way.
   assert.match(body("  async function draw(", "\n  }\n"), /const open = \+\+opens;\s*engineAt = null;[^}]*= await proj\.open\([^\n]*\n\s*if \(info && open === opens\) engineAt = hash;/, "every open says what the engine holds");
 });

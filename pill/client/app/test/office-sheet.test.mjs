@@ -2798,7 +2798,12 @@ const sheetEditorOf = await (async () => {
         const a = activeAt();
         ${cut("    if (a && (!cd.heldKnown", "\n")}
       };
-      return { loadSheet, pick, startInline, commitInline, clearValues, deleteSheet, typeDraft, cancelBar, commitDraft, stageOpen, redraw };
+      ${cut("  const unfollowed:", "\n")}
+      ${cut("  function followDelta(", "\n  }\n")}
+      const redrawAlone = (delta, turn) => {
+        ${cut("      unfollowed.push(", "      followDelta();\n")}
+      };
+      return { loadSheet, pick, startInline, commitInline, clearValues, deleteSheet, typeDraft, cancelBar, commitDraft, stageOpen, redraw, redrawAlone };
     }`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } },
   ).outputText;
@@ -2921,6 +2926,8 @@ function realSheet(cells, { rules = false } = {}) {
       latest.drawn = latest.view;
       ed.redraw();
     },
+    /** An edit of (r, c) drawn alone: typed into the workbook the engine holds (`drawDelta`), never opened again. */
+    redrawAlone: (r, c) => ed.redrawAlone({ cells: [{ r, c }], results: [] }, ++latest.view),
     /** The end of an older redraw, a newer view not opened yet. */
     redrawBehind: () => ed.redraw(),
     toolsBack() {
@@ -3063,6 +3070,34 @@ describe("#53387 follow-ups: what a cell holds is never the cell before's, nor a
     ed.flush();
     await R.settle();
     assert.deepEqual(ed.writes, [at(0, 0, "A")]);
+    ed.dispose();
+  });
+
+  test("4: the cell changed under them by an edit drawn alone, its old text typed back: written, never taken for no change", async () => {
+    const cells = { "0!0:0": "A" };
+    const ed = await on(cells);
+    ed.type("=A");
+    cells["0!0:0"] = "Z";
+    ed.redrawAlone(0, 0);
+    await ed.readAll();
+    ed.type("A");
+    ed.flush();
+    await R.settle();
+    assert.deepEqual(ed.writes, [at(0, 0, "A")]);
+    ed.dispose();
+  });
+
+  test("4: the cell changed under them by an edit drawn alone: they stay, and Escape shows what it holds now", async () => {
+    const cells = { "0!0:0": "A" };
+    const ed = await on(cells);
+    ed.type("=A");
+    cells["0!0:0"] = "Z";
+    ed.redrawAlone(0, 0);
+    await ed.readAll();
+    assert.deepEqual(ed.drawn, { text: "=A", unsaved: true });
+    ed.escape();
+    assert.deepEqual(ed.drawn, { text: "Z", unsaved: false });
+    assert.deepEqual(ed.writes, []);
     ed.dispose();
   });
 
