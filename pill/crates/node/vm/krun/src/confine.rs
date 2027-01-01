@@ -938,7 +938,7 @@ mod imp {
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+        ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
     use windows_sys::Win32::Security::{
@@ -1405,6 +1405,22 @@ mod imp {
             return Err(last_error(text));
         }
         Ok(Sid { sid, local: true })
+    }
+
+    /// A SID as text (`S-1-...`).
+    fn sid_string(sid: PSID) -> Result<String, String> {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a valid SID; the string made is NUL-terminated, and LocalFree'd
+        // once read.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut text) == 0 {
+                return Err(last_error("ConvertSidToStringSidW"));
+            }
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let said = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            Ok(said)
+        }
     }
 
     fn derived_sid(name: &str) -> Result<Sid, String> {
@@ -1953,6 +1969,13 @@ mod imp {
         /// Where the worker's standard output goes.
         pub fn take_stdout(&mut self) -> Option<File> {
             self.stdout.take()
+        }
+
+        /// The SID its ACEs name, as text: what `try-confined` says, for the
+        /// test to tell this VM's ACEs from another's. None once ended.
+        pub fn ace_sid(&self) -> Option<String> {
+            let sid = self.restricted.as_ref().or(self.profile.as_ref().map(|profile| &profile.sid))?;
+            sid_string(sid.sid).ok()
         }
 
         /// Waits for the worker to end: its exit code.
@@ -2551,17 +2574,7 @@ mod imp {
         /// grants (Phase 5C-2).
         #[test]
         fn the_hypervisor_capability_derives_to_the_sid_windows_grants() {
-            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-            let sid = capability_sid(HYPERVISOR_CAPABILITY).expect("the capability SID");
-            let mut text: *mut u16 = std::ptr::null_mut();
-            // SAFETY: a valid SID; the string is LocalFree'd below.
-            let said = unsafe {
-                assert_ne!(ConvertSidToStringSidW(sid.sid, &mut text), 0);
-                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-                let said = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-                LocalFree(text.cast());
-                said
-            };
+            let said = sid_string(capability_sid(HYPERVISOR_CAPABILITY).expect("the capability SID").sid).unwrap();
             assert_eq!(said, "S-1-15-3-1024-1350733694-1533467442-3402045280-1710179238-1008639688-2282869650-3611451526-669908847");
             // Not a group SID, and not the network capabilities.
             assert!(!said.starts_with("S-1-5-32-") && said != "S-1-15-3-1" && said != "S-1-15-3-3");
@@ -3100,17 +3113,7 @@ mod imp {
         }
 
         fn sid_text(name: &str) -> String {
-            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-            let sid = derived_sid(name).unwrap();
-            let mut text: *mut u16 = std::ptr::null_mut();
-            // SAFETY: a valid SID; the string is LocalFree'd.
-            unsafe {
-                assert_ne!(ConvertSidToStringSidW(sid.sid, &mut text), 0);
-                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-                let said = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-                LocalFree(text.cast());
-                said
-            }
+            sid_string(derived_sid(name).unwrap().sid).unwrap()
         }
 
         /// Run by the test below: a supervisor that dies with its VM's grants
