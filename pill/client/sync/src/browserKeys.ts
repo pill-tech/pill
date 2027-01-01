@@ -129,11 +129,14 @@ export const keysOf = async (device: string): Promise<KeyRecord[]> => (await all
 
 /**
  * The record `id`; with `device`, where that is gone, the newest of the device's: another tab gave it another key, and
- * this one was not told yet under which name.
+ * this one was not told yet under which name. One the hub named goes before any it did not, however new: that one may be
+ * a key still being made, which the hub would not take.
  */
 export async function readKeys(id: string, device?: string): Promise<KeyRecord | null> {
   const held = await withStore<KeyRecord | undefined>("readonly", (s) => s.get(id) as IDBRequest<KeyRecord | undefined>);
-  return held ?? (device ? (await keysOf(device))[0] : undefined) ?? null;
+  if (held || !device) return held ?? null;
+  const all = await keysOf(device);
+  return all.find((r) => r.key) ?? all[0] ?? null;
 }
 export const writeKeys = (record: KeyRecord): Promise<void> => withStore("readwrite", (s) => s.put({ ...record, at: record.at ?? Date.now() })).then(() => undefined);
 export const dropKeys = (id: string): Promise<void> => withStore("readwrite", (s) => s.delete(id)).then(() => undefined);
