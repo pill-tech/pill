@@ -15,8 +15,42 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
 
-/** A command as the member, or as `thread` (`--as-thread-id`); throws with what the hub said when it is refused. */
+/** The kept files a command names that the hub holds a thread to its project for (`WayIn::named_unusable`). */
+function filesNamed(name, args) {
+  const drafts = (parts) => (parts ?? []).filter((p) => p.kind === "outward_draft").flatMap((p) => (p.attachments ?? []).map((a) => a.attachment));
+  const named = {
+    "deliverable.register": () => [args.source?.kind === "artifact" ? args.source.attachment : null],
+    "deliverable.commit_revision": () => [args.content_ref?.kind === "attachment" ? args.content_ref.attachment : null],
+    "ask.raise": () => drafts(args.parts),
+    "ask.update": () => [...drafts(args.add_parts), ...drafts(args.replace_parts)],
+  }[name];
+  return (named?.() ?? []).filter(Boolean);
+}
+
+/**
+ * Notes the files `thread` is about to name as carried into its project. Files here are uploaded as the member
+ * (`attachment.upload` is the member's alone), and a thread in a project may use only a file carried there: in real
+ * use the message that hands it over does that, and starts a turn. So the note is written as the hub writes it
+ * (`attachments::carry`): an empty file named for the project. A thread in no project needs none.
+ */
+export function carryNamed(hub, name, args, thread) {
+  const files = thread ? filesNamed(name, args) : [];
+  if (!files.length) return;
+  const project = JSON.parse(execFileSync(HUB, ["get", "row", J({ kind: "thread", id: thread }), "--data", hub], { timeout: 20_000 }).toString()).result?.row?.project;
+  if (!project) return;
+  for (const file of files) {
+    const carried = join(hub, "uploads", ".index", `${file}.carried`);
+    mkdirSync(carried, { recursive: true });
+    writeFileSync(join(carried, project), "");
+  }
+}
+
+/**
+ * A command as the member, or as `thread` (`--as-thread-id`), whose files are carried into its project first
+ * (`carryNamed`); throws with what the hub said when it is refused.
+ */
 export function cmd(hub, name, args, thread) {
+  carryNamed(hub, name, args, thread);
   let out;
   try {
     out = execFileSync(HUB, ["cmd", name, J(args), ...(thread ? ["--as-thread-id", thread] : []), "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 }).toString();

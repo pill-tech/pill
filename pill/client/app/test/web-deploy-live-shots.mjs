@@ -37,6 +37,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { carryNamed } from "./deliverables-seed.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "..");
@@ -166,8 +167,9 @@ async function startDemo(features = null) {
 const hubJson = (args) => JSON.parse(execFileSync(HUB, args, { maxBuffer: 64 << 20, timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] }).toString());
 const rows = (hub, kind) => hubJson(["get", "rows", J({ kind }), "--data", hub]).result.map((r) => r.row);
 const hubRead = (hub, name, args) => hubJson(["read", name, J(args), "--data", hub]).result;
-/** A command as the member, or as `thread`; throws with what the hub said when it is refused. */
+/** A command as the member, or as `thread` (its files carried into its project first); throws with what the hub said when it is refused. */
 function cmd(hub, name, args, thread) {
+  carryNamed(hub, name, args, thread);
   let v;
   try {
     v = hubJson(["cmd", name, J(args), ...(thread ? ["--as-thread-id", thread] : []), "--data", hub]);
