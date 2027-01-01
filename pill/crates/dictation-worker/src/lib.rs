@@ -837,10 +837,12 @@ pub trait Engine {
 /// The words `engine` hears in a recording: none where it is [`doubted`] and
 /// read again amid quiet has none, and maybe those of its two halves, each
 /// amid quiet, where it is read [`again`] as those. One that could not be
-/// read again keeps the words it had, and is an error where it had none.
-/// So does one with words where there is likely no time for it by `until`,
-/// when the hub gives up on it ([`in_time`]); one with none has nothing to
-/// lose, and is read again whatever is left.
+/// read again keeps the words it had. So does one with words where there is
+/// likely no time for it by `until`, when the hub gives up on it
+/// ([`in_time`]); one with none has nothing to lose, and is read again
+/// whatever is left. Where one of its halves could not be read, it has the
+/// words of the other, as the hub's runner run once does; it is an error where
+/// that leaves it none.
 /// `tell` is told how many samples are about to be read, once, before any is
 /// read again; where it cannot be, that is an error whatever was heard. Any
 /// other [`rewarded`] one has those passed over in it put back ([`filled`]),
@@ -860,20 +862,34 @@ fn words(engine: &mut impl Engine, rate: u32, samples: &[f32], until: Instant, t
             return Ok(as_heard(heard.text));
         }
         tell(first.len() + second.len())?;
-        let halves = engine.transcribe(rate, &first).and_then(|first| {
-            if !wordless && !in_time(second.len()) {
-                return Err("too little time is left for the second".into());
+        let mut halves: [Heard; 2] = Default::default();
+        let mut unread = Vec::new();
+        for (at, (said, half)) in halves.iter_mut().zip([first, second]).enumerate() {
+            // The first may have taken longer than it likely would.
+            if !wordless && at == 1 && !in_time(half.len()) {
+                unread.push("too little time is left for the second".to_owned());
+                break;
             }
-            Ok([first, engine.transcribe(rate, &second)?])
-        });
-        return match halves {
-            Ok(halves) => Ok(again.words(rate, heard, halves)),
-            Err(why) if wordless => Err(why),
-            Err(why) => {
-                eprintln!("dictation-worker: a recording could not be read again in two halves, so its words are kept: {why}");
-                Ok(as_heard(heard.text))
+            match engine.transcribe(rate, &half) {
+                Ok(heard) => *said = heard,
+                Err(why) => unread.push(why),
             }
-        };
+            // One half cannot tell what the words already heard lack.
+            if !wordless && !unread.is_empty() {
+                break;
+            }
+        }
+        if unread.is_empty() {
+            return Ok(again.words(rate, heard, halves));
+        }
+        let why = unread.join("; ");
+        let kept = if wordless { joined(halves) } else { as_heard(heard.text) };
+        if kept.text.is_empty() {
+            return Err(why);
+        }
+        let whose = if wordless { "the other half's" } else { "its" };
+        eprintln!("dictation-worker: a half of a recording read again in two was not read, so {whose} words are kept: {why}");
+        return Ok(kept);
     }
     if rewarded(samples.len() as u64, rate) {
         return filled(engine, rate, samples, heard, took, until, tell).map(as_heard);
@@ -1419,9 +1435,10 @@ mod tests {
     }
 
     /// Where either half cannot be read, a recording keeps the words it had;
-    /// one that had none has the error.
+    /// one that had none has those of the other half, or the error where that
+    /// has none the model was sure of.
     #[test]
-    fn a_half_that_fails_keeps_the_words_the_whole_had() {
+    fn a_half_that_fails_keeps_the_words_heard_without_it() {
         let rate = 8_000;
         let samples = vec![0.5; 20 * rate as usize];
         // Words in the first 4 s alone, so the rest is read again.
@@ -1429,12 +1446,18 @@ mod tests {
         let some = Heard { text: "Kept.".into(), scores: vec![-0.1; times.len()], times, ..Heard::default() };
         let blank = |text: &str| Heard { text: text.into(), ..Heard::default() };
         let half = Heard { text: "Half.".into(), scores: vec![-0.1; 19], times: (1..=19).map(|i| f64::from(i) * 0.5).collect(), ..Heard::default() };
+        let unsure = Heard { text: "Wow.".into(), scores: vec![-0.9], ..Heard::default() };
         let broke = || Err::<Heard, _>("it broke".to_owned());
         for (name, said, whole) in [
             ("the first half", vec![Ok(some.clone()), broke()], Ok("Kept.")),
             ("the second", vec![Ok(some), Ok(half.clone()), broke()], Ok("Kept.")),
-            ("the first, with no words before", vec![Ok(blank("")), broke()], Err("it broke")),
-            ("the second, with none before", vec![Ok(blank(" ")), Ok(half), broke()], Err("it broke")),
+            ("the first, with no words before", vec![Ok(blank("")), broke(), Ok(half.clone())], Ok("Half.")),
+            ("the second, with none before", vec![Ok(blank(" ")), Ok(half), broke()], Ok("Half.")),
+            ("the first, with none before or in the other", vec![Ok(blank("")), broke(), Ok(blank(" "))], Err("it broke")),
+            ("the second, with none before or in the other", vec![Ok(blank("")), Ok(blank("")), broke()], Err("it broke")),
+            ("the first, unsure of the other", vec![Ok(blank("")), broke(), Ok(unsure.clone())], Err("it broke")),
+            ("the second, unsure of the other", vec![Ok(blank("")), Ok(unsure), broke()], Err("it broke")),
+            ("both, with none before", vec![Ok(blank("")), broke(), Err("it broke again".into())], Err("it broke; it broke again")),
         ] {
             let times = said.len();
             let mut engine = Says(said, Vec::new());
@@ -1495,7 +1518,9 @@ mod tests {
     #[test]
     fn a_hub_that_cannot_be_told_ends_it_whatever_was_heard() {
         let doubted = Heard { text: "Yes.".into(), scores: vec![-1.2], ..Heard::default() };
-        for (name, heard, n) in [("a short one", doubted, 8_000), ("halves", Heard::default(), 20 * 8_000)] {
+        // Words in the first 4 s alone, so the rest would be read again.
+        let some = Heard { text: "Kept.".into(), scores: vec![-0.1; 8], times: (1..=8).map(|i| f64::from(i) * 0.5).collect(), ..Heard::default() };
+        for (name, heard, n) in [("a short one", doubted, 8_000), ("halves", Heard::default(), 20 * 8_000), ("halves, with words before", some, 20 * 8_000)] {
             let mut engine = Says(vec![Ok(heard)], Vec::new());
             let got = words(&mut engine, 8_000, &vec![0.5; n], later(), &mut |_| Err("the pipe is closed".into()));
             assert_eq!(got, Err("the pipe is closed".into()), "{name}");
@@ -1824,6 +1849,52 @@ mod tests {
             expected.retain(|line| asks || line.get("again").is_none());
             assert_eq!(answers(&out), expected);
         }
+    }
+
+    /// A recording said to be read again that then cannot be is still answered
+    /// in one line, with the words there are, and the next one after it.
+    #[test]
+    fn a_recording_that_cannot_be_read_again_keeps_the_stream_in_step() {
+        let heard = |text: &str, score: f64, times: Vec<f64>| Heard { text: text.into(), scores: vec![score; times.len()], times, ..Heard::default() };
+        let broke = || Err("it broke".to_owned());
+        let n = 20 * 8_000;
+        let said = vec![
+            // A short one, unsure of its word.
+            Ok(heard("Yes.", -1.2, vec![0.5])),
+            broke(),
+            // One with words in its first 4 s alone.
+            Ok(heard("Kept.", -0.1, (1..=8).map(|i| f64::from(i) * 0.5).collect())),
+            broke(),
+            // One with none.
+            Ok(Heard::default()),
+            broke(),
+            Ok(heard("Half.", -0.1, vec![1.0])),
+            // One read once.
+            Ok(heard("Next.", -0.1, vec![0.5])),
+        ];
+        let mut input = init_line();
+        for (id, samples) in [(1, 8_000), (2, n), (3, n), (4, 8_000)] {
+            let head = json!({ "op": "transcribe", "id": id, "sample_rate": 8_000, "samples": samples, "again": true });
+            input.extend(format!("{head}\n").into_bytes());
+            input.extend(0.5f32.to_le_bytes().repeat(samples));
+        }
+        let mut engine = Says(said, Vec::new());
+        let mut out = Vec::new();
+        serve(&mut engine, &mut input.as_slice(), &mut out).unwrap();
+        assert!(engine.0.is_empty(), "all of it read");
+        assert_eq!(
+            answers(&out),
+            [
+                json!({ "ok": true }),
+                json!({ "ok": true, "id": 1, "again": 20_000 }),
+                json!({ "ok": true, "id": 1, "text": "Yes." }),
+                json!({ "ok": true, "id": 2, "again": n + 2 * 12_000 }),
+                json!({ "ok": true, "id": 2, "text": "Kept." }),
+                json!({ "ok": true, "id": 3, "again": n + 2 * 12_000 }),
+                json!({ "ok": true, "id": 3, "text": "Half." }),
+                json!({ "ok": true, "id": 4, "text": "Next." }),
+            ]
+        );
     }
 
     /// Anything the stream cannot go on from is said, then ends the worker.
