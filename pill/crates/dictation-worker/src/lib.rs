@@ -94,12 +94,13 @@ pub fn rewarded(samples: u64, rate: u32) -> bool {
 /// ("Yeah." 28 times); of the same sounds at ten seconds, none.
 pub const DOUBTED_SECS: u64 = 5;
 /// The mean score of a reading's tokens (each the log of how likely the model
-/// held it) under which its words are [`doubted`].
+/// held it) under which the model was not sure of its words ([`unsure`]).
 pub const DOUBTED_UNDER: f64 = -0.3;
-/// The quiet put before a doubted recording for its second reading, and after
-/// it, in milliseconds. Amid it a sound that is no speech is no longer heard
-/// as a word. Speech now and then is not heard either, which is why only a
-/// doubted recording is read so, and only for whether it holds any.
+/// The quiet put before what is read a second time, and after it, in
+/// milliseconds: a [`doubted`] recording, or each half of one [`halved`]. Amid
+/// it a sound that is no speech is no longer heard as a word. A few seconds of
+/// speech now and then are not heard either, which is why of short recordings
+/// only a doubted one is read so, and only for whether it holds any words.
 pub const QUIET_MS: (u32, u32) = (500, 1_000);
 
 /// Whether a recording of `samples` at `rate` is short enough for its words to
@@ -108,20 +109,74 @@ pub fn short(samples: u64, rate: u32) -> bool {
     samples <= DOUBTED_SECS * u64::from(rate)
 }
 
-/// Whether the words of a recording of `samples` at `rate`, whose tokens
-/// scored `scores`, may be of no speech at all: it is [`short`] and the model
-/// was not sure of them. Then it is read again amid quiet ([`quiet`]), and
-/// keeps its words only where that reading has any. With no scores there is
-/// nothing to doubt them by.
-pub fn doubted(samples: u64, rate: u32, scores: &[f64]) -> bool {
-    short(samples, rate) && !scores.is_empty() && scores.iter().sum::<f64>() / (scores.len() as f64) < DOUBTED_UNDER
+/// Whether the model was not sure of the words whose tokens scored `scores`.
+/// With none there is nothing to tell by.
+pub fn unsure(scores: &[f64]) -> bool {
+    !scores.is_empty() && scores.iter().sum::<f64>() / (scores.len() as f64) < DOUBTED_UNDER
 }
 
-/// How many samples of [`QUIET_MS`] go before a doubted recording at `rate`,
+/// Whether the words of a recording of `samples` at `rate`, whose tokens
+/// scored `scores`, may be of no speech at all: it is [`short`] and the model
+/// was [`unsure`] of them. Then it is read again amid quiet ([`quiet`]), and
+/// keeps its words only where that reading has any.
+pub fn doubted(samples: u64, rate: u32, scores: &[f64]) -> bool {
+    short(samples, rate) && unsure(scores)
+}
+
+/// How many samples of [`QUIET_MS`] go before what is read again at `rate`,
 /// and how many after it.
 pub fn quiet(rate: u32) -> (usize, usize) {
     let of = |ms: u32| (u64::from(rate) * u64::from(ms) / 1_000) as usize;
     (of(QUIET_MS.0), of(QUIET_MS.1))
+}
+
+/// `samples` at `rate` with [`quiet`] around them.
+fn amid_quiet(rate: u32, samples: &[f32]) -> Vec<f32> {
+    let (before, after) = quiet(rate);
+    let mut amid = vec![0.0; before + samples.len() + after];
+    amid[before..before + samples.len()].copy_from_slice(samples);
+    amid
+}
+
+/// How long a recording is, in seconds, that is read again in two halves
+/// ([`halved`]) where no words were heard in it. Clear speech now and then
+/// comes back as none, with [`TOKEN_REWARD`] too, and as all of its words once
+/// it begins or ends a few hundredths of a second elsewhere. Of 163 cuts of
+/// four passages of LibriSpeech test-clean that it happens in, 42 came back as
+/// none, and so read none did, with 24 words wrong of 2,404. Of 800 recordings
+/// of 15 to 41 s put together from ESC-50's sounds without speech, halves read
+/// without quiet around them had made-up words in 7, and amid it in none.
+///
+/// From the first on, neither half is [`short`]. Up to the last, neither is
+/// [`rewarded`], the quiet around it included: a half that was, of a minute of
+/// chainsaws, came back as "Warcraft" 45 times. No longer recording of speech
+/// was heard as nothing: the longest that was is 41 s.
+pub const HALVED_SECS: std::ops::RangeInclusive<u64> = 15..=42;
+
+/// Where to cut `samples` at `rate`, in which no words were heard, for its two
+/// halves to be read instead: the middle of the quietest 50 ms of its middle
+/// third (the nearest to its own middle, of those as quiet). `None` for one
+/// not of [`HALVED_SECS`].
+pub fn halved(samples: &[f32], rate: u32) -> Option<usize> {
+    let (n, rate) = (samples.len(), rate as usize);
+    if n < *HALVED_SECS.start() as usize * rate || n > *HALVED_SECS.end() as usize * rate {
+        return None;
+    }
+    let (from, window) = (n / 3, rate / 20);
+    let loud = |of: &[f32]| of.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    samples[from..n - from]
+        .chunks_exact(window)
+        .enumerate()
+        .map(|(i, of)| (loud(of), from + i * window + window / 2))
+        .min_by(|(a, at), (b, bt)| a.total_cmp(b).then(at.abs_diff(n / 2).cmp(&bt.abs_diff(n / 2))))
+        .map(|(_, at)| at)
+}
+
+/// What was heard in the two halves of a recording ([`halved`]), as one,
+/// without the words of a half the model was [`unsure`] of: a sound that is no
+/// speech is now and then heard as a word amid quiet too.
+pub fn joined(halves: [Heard; 2]) -> String {
+    halves.map(|half| if unsure(&half.scores) { String::new() } else { half.text.trim().to_owned() }).join(" ").trim().to_owned()
 }
 
 /// The scores of a result's tokens, in the JSON sherpa-onnx writes of it:
@@ -519,8 +574,7 @@ impl Init {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Heard {
     pub text: String,
-    /// Each token's score ([`DOUBTED_UNDER`]): none for a recording that is
-    /// not [`short`], whose words are never doubted.
+    /// Each token's score ([`DOUBTED_UNDER`]), where the library says them.
     pub scores: Vec<f64>,
 }
 
@@ -531,17 +585,21 @@ pub trait Engine {
     fn transcribe(&mut self, rate: u32, samples: &[f32]) -> Result<Heard, String>;
 }
 
-/// The words `engine` hears in a recording, and none where it is [`doubted`]
-/// and read again amid quiet has none.
+/// The words `engine` hears in a recording: none where it is [`doubted`] and
+/// read again amid quiet has none, and those of its two halves, each amid
+/// quiet ([`joined`]), where it has none itself and is [`halved`].
 fn words(engine: &mut impl Engine, rate: u32, samples: &[f32]) -> Result<String, String> {
     let heard = engine.transcribe(rate, samples)?;
-    if heard.text.trim().is_empty() || !doubted(samples.len() as u64, rate, &heard.scores) {
+    if heard.text.trim().is_empty() {
+        let Some(cut) = halved(samples, rate) else { return Ok(heard.text) };
+        let (first, second) = samples.split_at(cut);
+        let mut half = |samples: &[f32]| engine.transcribe(rate, &amid_quiet(rate, samples));
+        return Ok(joined([half(first)?, half(second)?]));
+    }
+    if !doubted(samples.len() as u64, rate, &heard.scores) {
         return Ok(heard.text);
     }
-    let (before, after) = quiet(rate);
-    let mut amid = vec![0.0; before + samples.len() + after];
-    amid[before..before + samples.len()].copy_from_slice(samples);
-    let again = engine.transcribe(rate, &amid)?;
+    let again = engine.transcribe(rate, &amid_quiet(rate, samples))?;
     Ok(if again.text.trim().is_empty() { String::new() } else { heard.text })
 }
 
@@ -584,7 +642,7 @@ impl Engine for Sherpa {
             return Err("no recognizer".into());
         }
         let n = i32::try_from(samples.len()).map_err(|_| "too many samples".to_owned())?;
-        let (rewarded, short) = (rewarded(samples.len() as u64, rate), short(samples.len() as u64, rate));
+        let rewarded = rewarded(samples.len() as u64, rate);
         let rate = i32::try_from(rate).map_err(|_| "a rate out of range".to_owned())?;
         let text = |s: &str| CString::new(s).map_err(|_| "an option holds a NUL".to_owned());
         let (option, reward) = (text(TOKEN_REWARD_OPTION)?, text(TOKEN_REWARD)?);
@@ -607,7 +665,7 @@ impl Engine for Sherpa {
                 (self.api.destroy_result)(result);
             }
             let mut of_tokens = Vec::new();
-            if short {
+            if !text.trim().is_empty() {
                 let json = (self.api.result_json)(stream);
                 if !json.is_null() {
                     of_tokens = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).map(|said| scores(&said)).unwrap_or_default();
@@ -887,6 +945,68 @@ mod tests {
                 let amid = &engine.1[1];
                 assert_eq!(amid.len(), 4_000 + n + 8_000);
                 assert!(amid[..4_000].iter().chain(&amid[4_000 + n..]).all(|s| *s == 0.0) && amid[4_000..4_000 + n].iter().all(|s| *s == 0.5));
+            }
+        }
+    }
+
+    /// A recording with no words in it is read again in two halves, cut at the
+    /// quietest of its middle third and with quiet around each, and has what
+    /// either says that the model was sure of; a shorter or a longer one, and
+    /// one with words, is read once.
+    #[test]
+    fn a_recording_heard_as_nothing_is_read_again_in_two_halves() {
+        let rate = 8_000;
+        let (least, most) = (15 * 8_000, 42 * 8_000);
+        let heard = |text: &str, scores: &[f64]| Heard { text: text.into(), scores: scores.into() };
+        let (none, sure, unsure) = (heard("", &[]), |text| heard(text, &[-0.1, -0.4]), |text| heard(text, &[-0.1, -0.6]));
+        for (n, said, whole) in [
+            (least, vec![none.clone(), sure("One two. "), sure(" Three.")], "One two. Three."),
+            (least, vec![heard(" ", &[]), none.clone(), sure("Three.")], "Three."),
+            (most, vec![none.clone(), heard("One.", &[]), none.clone()], "One."),
+            (least, vec![none.clone(), unsure("Wow."), sure("Three.")], "Three."),
+            (least, vec![none.clone(), none.clone(), unsure("Wow.")], ""),
+            (least, vec![none.clone(), none.clone(), heard(" ", &[])], ""),
+            (least - 1, vec![none.clone()], ""),
+            (most + 1, vec![none.clone()], ""),
+            (least, vec![unsure("One.")], "One."),
+        ] {
+            // Quietest of all in the first third, then at 0.4 of it.
+            let mut samples = vec![0.5; n];
+            samples[..n / 4].fill(0.0);
+            let quiet = n * 2 / 5;
+            samples[quiet..quiet + 1_200].fill(0.1);
+            let mut engine = Says(said.clone(), Vec::new());
+            assert_eq!(words(&mut engine, rate, &samples).unwrap(), whole, "{n}: {said:?}");
+            assert_eq!(engine.1.len(), said.len(), "{n}: {said:?}");
+            if let [_, first, second] = &engine.1[..] {
+                let [first, second] = [first, second].map(|half| {
+                    let (said, after) = half[4_000..].split_at(half.len() - 12_000);
+                    assert!(half[..4_000].iter().chain(after).all(|s| *s == 0.0), "quiet around it");
+                    said
+                });
+                assert!((quiet..quiet + 1_200).contains(&first.len()), "cut at {} of {n}", first.len());
+                assert_eq!([first, second].concat(), samples, "nothing left out, nothing twice");
+                assert!(!short(first.len() as u64, rate) && !short(second.len() as u64, rate));
+            }
+        }
+    }
+
+    /// As quiet throughout, it is cut in its middle; its halves are never
+    /// short enough to be doubted, nor long enough amid quiet for the reward,
+    /// however it is cut.
+    #[test]
+    fn a_recording_is_halved_near_its_middle() {
+        for (rate, secs) in [(8_000, 15), (16_000, 15), (16_000, 41), (16_000, 42), (44_100, 42)] {
+            let n = (rate * secs) as usize;
+            let cut = halved(&vec![0.0; n], rate).unwrap();
+            assert!(cut.abs_diff(n / 2) <= rate as usize / 20, "{cut} of {n}");
+            for at in [n / 3, n - n / 3 - rate as usize / 20] {
+                let mut samples = vec![0.5; n];
+                samples[at..at + rate as usize / 20].fill(0.0);
+                let cut = halved(&samples, rate).unwrap();
+                for half in [&samples[..cut], &samples[cut..]] {
+                    assert!(!short(half.len() as u64, rate) && !rewarded(amid_quiet(rate, half).len() as u64, rate), "{cut} of {n}");
+                }
             }
         }
     }

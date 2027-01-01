@@ -132,6 +132,9 @@ const LOCAL_WITHIN: Duration = Duration::from_secs(120);
 /// - 45 s: 1.74%, 2.4 GiB; 41 s of it did
 /// - 60 s: 1.61%, 2.5 GiB; none did, of 331 segments
 /// - 300 s: 1.61%, 6.9 GiB; none did, of 80
+///
+/// Both that did are now read again in halves, and have their words
+/// ([`crate::dictation_worker::HALVED_SECS`]).
 pub const SEGMENT_SECS: u64 = 300;
 /// The same for chat audio, whose WAV goes as base64 in JSON: 4 minutes are
 /// about 10 MB of it.
@@ -4149,6 +4152,15 @@ async fn run_local(mut command: tokio::process::Command, deadline: Instant) -> R
     Ok((out, err))
 }
 
+/// The WAV of `said`, 16 kHz mono 16-bit samples, with the quiet around them
+/// that the resident worker puts around what it reads again
+/// ([`crate::dictation_worker::quiet`]).
+fn wav_amid_quiet(said: &[u8]) -> Vec<u8> {
+    let (before, after) = crate::dictation_worker::quiet(WAV_RATE);
+    let silence = |samples: usize| vec![0u8; samples * 2];
+    wav_of_pcm(WAV_RATE, &[silence(before).as_slice(), said, silence(after).as_slice()].concat())
+}
+
 /// Whether `runner` hears no words in the short recording `pcm` once there is
 /// quiet around it, as the resident worker asks itself of one it
 /// [doubts](crate::dictation_worker::doubted). Anything that goes wrong is a
@@ -4164,10 +4176,8 @@ async fn silent_amid_quiet(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, dea
     let read = async {
         let to = wav.clone();
         tokio::task::spawn_blocking(move || {
-            let (before, after) = crate::dictation_worker::quiet(WAV_RATE);
             let said = pcm.wav(0..pcm.samples)?;
-            let silence = |samples: usize| vec![0u8; samples * 2];
-            std::fs::write(to, wav_of_pcm(WAV_RATE, &[silence(before).as_slice(), &said[WAV_HEADER_LEN..], silence(after).as_slice()].concat()))
+            std::fs::write(to, wav_amid_quiet(&said[WAV_HEADER_LEN..]))
         })
         .await
         .map_err(|err| err.to_string())?
@@ -4177,6 +4187,46 @@ async fn silent_amid_quiet(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, dea
     };
     // Half of what is left, so what was heard first is still said in time.
     matches!(tokio::time::timeout(left / 2, read).await, Ok(Ok((out, _))) if runner_json(&out).is_some_and(|said| said["text"].as_str().is_some_and(|text| text.trim().is_empty())))
+}
+
+/// What `runner` hears in the two halves of `pcm`, in which it heard no words,
+/// each with quiet around it, as the resident worker reads such a one again
+/// ([`crate::dictation_worker::halved`]). `None` where it is not read so, or
+/// anything goes wrong.
+async fn heard_in_halves(runner: Runner, job: &LocalJob<'_>, pcm: PcmFile, deadline: Instant) -> Option<String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left < FALLBACK_LEAST || pcm.samples > crate::dictation_worker::HALVED_SECS.end() * u64::from(WAV_RATE) {
+        return None;
+    }
+    let work = scratch_dir().ok()?;
+    let _work = KeptDir::over(work.clone());
+    let wavs = [work.join("half-1.wav"), work.join("half-2.wav")];
+    let read = async {
+        let to = wavs.clone();
+        let lengths = tokio::task::spawn_blocking(move || {
+            let whole = pcm.wav(0..pcm.samples).ok()?;
+            let (_, samples) = wav_samples(&whole).ok()?;
+            let cut = crate::dictation_worker::halved(&samples, WAV_RATE)?;
+            let (first, second) = whole[WAV_HEADER_LEN..].split_at(cut * 2);
+            for (to, half) in to.iter().zip([first, second]) {
+                std::fs::write(to, wav_amid_quiet(half)).ok()?;
+            }
+            let (before, after) = crate::dictation_worker::quiet(WAV_RATE);
+            Some([cut, samples.len() - cut].map(|half| (before + half + after) as u64))
+        })
+        .await
+        .ok()??;
+        let mut heard: [crate::dictation_worker::Heard; 2] = Default::default();
+        for (heard, (wav, samples)) in heard.iter_mut().zip(wavs.iter().zip(lengths)) {
+            let command = runner_command(runner.clone(), job, wav, samples, local_stt_threads()).ok()?;
+            let (out, _) = run_local(command, deadline).await.ok()?;
+            let said = runner_json(&out)?;
+            *heard = crate::dictation_worker::Heard { text: said["text"].as_str()?.to_owned(), scores: crate::dictation_worker::scores(&said) };
+        }
+        Some(crate::dictation_worker::joined(heard))
+    };
+    // Half of what is left, so that none were heard is still said in time.
+    tokio::time::timeout(left / 2, read).await.ok()?
 }
 
 /// The program a local model is run with.
@@ -4355,8 +4405,8 @@ impl LocalSttBackend for RunnerBackend {
             let deadline = Instant::now() + LOCAL_WITHIN;
             let mut wav_used: Option<PathBuf> = None;
             let mut fell_back = false;
-            // What may be read again, where its words are doubted.
-            let mut doubtful: Option<(Runner, PcmFile)> = None;
+            // What may be read again, where its words are doubted or it has none.
+            let mut again: Option<(Runner, PcmFile)> = None;
             let command = if let Some(given) = &self.command {
                 let _ = job.stt_backend.set("command");
                 ensure_audio_file(&job).await?;
@@ -4421,7 +4471,7 @@ impl LocalSttBackend for RunnerBackend {
                 let pcm = tokio::task::spawn_blocking(move || PcmFile::open(&path)).await.ok().and_then(Result::ok).flatten();
                 let samples = pcm.as_ref().map_or(u64::MAX, |pcm| pcm.samples);
                 if matches!(runner, Runner::Sherpa { .. }) {
-                    doubtful = pcm.map(|pcm| (runner.clone(), pcm));
+                    again = pcm.map(|pcm| (runner.clone(), pcm));
                 }
                 let command = runner_command(runner, &job, &wav, samples, local_stt_threads())?;
                 wav_used = Some(wav);
@@ -4436,9 +4486,12 @@ impl LocalSttBackend for RunnerBackend {
                 return Ok(runner_text(&err));
             }
             let said = runner_text(&out);
-            if let Some((runner, pcm)) = doubtful {
+            if let Some((runner, pcm)) = again {
+                if said.is_empty() {
+                    return Ok(heard_in_halves(runner, &job, pcm, deadline).await.unwrap_or_default());
+                }
                 let scores = runner_json(&out).map(|said| crate::dictation_worker::scores(&said)).unwrap_or_default();
-                if !said.is_empty() && crate::dictation_worker::doubted(pcm.samples, WAV_RATE, &scores) && silent_amid_quiet(runner, &job, pcm, deadline).await {
+                if crate::dictation_worker::doubted(pcm.samples, WAV_RATE, &scores) && silent_amid_quiet(runner, &job, pcm, deadline).await {
                     return Ok(String::new());
                 }
             }
@@ -6218,6 +6271,44 @@ pub(crate) mod tests {
             let given: Vec<usize> = std::fs::read_to_string(data.join("runs")).unwrap().lines().map(|n| n.trim().parse().unwrap()).collect();
             let bytes = 44 + samples * 2;
             assert_eq!(given, [bytes, bytes + 48_000][..runs], "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A runner run once that hears no words in a recording is given its two
+    /// halves amid quiet, as the worker reads them: what either has that the
+    /// model was sure of is kept, and where one cannot be read there are none,
+    /// as before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runner_run_once_reads_a_recording_it_hears_nothing_in_again_in_two_halves() {
+        let data = std::env::temp_dir().join(format!("pill-run-once-halved-{}", std::process::id()));
+        let model = Installed { id: "p".into(), runtime: LocalRuntime::ParakeetOnnx, files: vec![], installed_at: Millis::default() };
+        let scored = |text: &str, scores: &str| format!("echo '{{\"text\": \"{text}\", \"ys_log_probs\": [{scores}]}}'");
+        let (said, nothing) = (|text: &str| scored(text, "-0.1, -0.4"), scored("", ""));
+        for (case, samples, whole, first, second, words, runs) in [
+            ("speech", 384_000, &nothing, said(" One two."), said("Three. "), "One two. Three.", 3),
+            ("speech in one half", 384_000, &nothing, nothing.clone(), said("Three."), "Three.", 3),
+            ("a word it is not sure of in one half", 384_000, &nothing, scored("Wow.", "-0.1, -0.6"), said("Three."), "Three.", 3),
+            ("words it does not score", 384_000, &nothing, scored("One two.", ""), said("Three."), "One two. Three.", 3),
+            ("15 s of none", 240_000, &nothing, nothing.clone(), nothing.clone(), "", 3),
+            ("under 15 s", 239_999, &nothing, said("One two."), said("Three."), "", 1),
+            ("over 42 s", 672_001, &nothing, said("One two."), said("Three."), "", 1),
+            ("heard at once", 384_000, &said("All."), said("One two."), said("Three."), "All.", 1),
+            ("a half it fails on", 384_000, &nothing, said("One two."), "exit 3".to_owned(), "", 3),
+            ("a half it says nothing readable of", 384_000, &nothing, "echo".to_owned(), said("Three."), "", 2),
+        ] {
+            own_sherpa(&data, &format!("#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nwc -c < \"$last\" >> '{}'\ncase \"$last\" in */half-1.wav) {first};; */half-2.wav) {second};; *) {whole};; esac\n", data.join("runs").display()));
+            let audio = data.join("speech.wav");
+            std::fs::write(&audio, wav_of(16_000, &vec![0.1; samples])).unwrap();
+            let job = LocalJob { model: &model, dir: &data, audio: &audio, mime: "audio/wav", language: "", hint: "", wav_prep_ms: &AtomicU64::new(0), audio_bytes: None, stt_backend: &OnceLock::new() };
+            assert_eq!(RunnerBackend::new(None, Some(data.clone()), |_| None).transcribe(job).await.as_deref(), Ok(words), "{case}");
+            let given: Vec<usize> = std::fs::read_to_string(data.join("runs")).unwrap().lines().map(|n| n.trim().parse().unwrap()).collect();
+            assert_eq!(given.len(), runs, "{case}");
+            assert_eq!(given[0], 44 + samples * 2, "{case}");
+            if let [whole, first, second] = given[..] {
+                assert_eq!(first + second, whole + 44 + 2 * 48_000, "{case}: 1.5 s of quiet around each, nothing left out, nothing twice");
+            }
         }
         let _ = std::fs::remove_dir_all(&data);
     }

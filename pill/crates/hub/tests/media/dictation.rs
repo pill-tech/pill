@@ -4192,7 +4192,8 @@ async fn a_long_recordings_worker_is_reaped_soon_or_swapped_for_a_fresh_one_as_t
     // member speaks: whether the worker was swollen before or is by it.
     of(long).await;
     assert_eq!(pid(), Some(fresh), "the press in the short one is spent");
-    tokio::time::sleep(RESIDENT_SWAP_AFTER * 2).await;
+    // Just past when it would be swapped: well before it is reaped.
+    tokio::time::sleep(RESIDENT_SWAP_AFTER + Duration::from_millis(150)).await;
     assert_eq!(pid(), Some(fresh), "and swaps nothing");
     let mut had = fresh;
     for _ in 0..2 {
