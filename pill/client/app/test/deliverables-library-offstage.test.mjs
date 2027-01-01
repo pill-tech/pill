@@ -139,7 +139,8 @@ const VAST = {
     }).map(([name, css]) => [`a line in a scope, ${name}`, `<style>p{display:grid}${css}</style>${own(60)}`]),
   ),
   "both ways, in a scope": `<style>p{display:grid}@scope (p){:scope > b{grid-area:1/1/40000/40000}}</style>${own(1)}`,
-  "a line in a rule in a rule, beside a name with & in it": `<style>p{display:grid;b:not([title="&"]){grid-row:1000000}}</style>${own(60)}`,
+  "a line in a rule in a rule, for what is called &": `<style>p{display:grid;b[title="&"]{grid-row:1000000}}</style>${'<p><b title="&amp;"></b></p>'.repeat(60)}`,
+  "a line in a scope, for what is called & and :scope": `<style>p{display:grid}@scope (p){b[title="& :scope"].\\&{grid-row:1000000}}</style>${'<p><b class="&amp;" title="&amp; :scope"></b></p>'.repeat(60)}`,
   "tracks with a part of them said again": `<style>p{display:grid;grid-template:env(nope,repeat(100000,1px) / repeat(100000,1px));grid-template-areas:none}</style>${own(60)}`,
 };
 /** Thousands of layers in what a variable, or `env`, falls back on, or that two variables make of each other: never drawn there either. */
@@ -449,9 +450,12 @@ test("a grid of a million lines, or cells, is never drawn on the app's thread, h
     assert.deepEqual([got.k, got.src, got.title], ["site", "", "Made to harm"], `${name}: said in its words`);
     assert.ok(got.held < 500, `${name}: ${got.held} ms`);
   }
-  // The same in a drawing, whose page is in it.
-  for (const name of Object.keys(VAST).filter((n) => /sheet's own style|in a scope/.test(n))) {
-    const got = await soon(name, 20_000, draw(old, "svg", name, svgOf(VAST[name])));
+  // The same in a drawing, whose page is in it: one that is no XML would be refused for that alone.
+  const xml = (inside) => svgOf(inside.replace(/&(?!amp;)/g, "&amp;"));
+  for (const name of Object.keys(VAST).filter((n) => /sheet's own style|in a scope|called &/.test(n))) {
+    const text = xml(VAST[name]);
+    assert.ok(await old.evaluate((t) => !new DOMParser().parseFromString(t, "image/svg+xml").querySelector("parsererror"), text), `${name}: a drawing`);
+    const got = await soon(name, 20_000, draw(old, "svg", name, text));
     assert.deepEqual([got.k, got.src, got.held < 500], ["refused", "", true], `${name}, in a drawing: ${got.held} ms`);
   }
 });
