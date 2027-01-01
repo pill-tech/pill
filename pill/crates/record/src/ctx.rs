@@ -903,11 +903,14 @@ pub(crate) struct Ctx<'a> {
     /// The thread whose setting is applied now, as the member, on the turn
     /// he started himself (`setting::by_thread`'s `asked_by` path): never
     /// set beside `directed`, which carries his word to what it starts and
-    /// holds more to the thread. This says only whose eyes a kept sandbox
-    /// is read by (`job::acting_thread`), whose turn a job was started on
-    /// (`job::start`) and by whose sight a refusal is worded
-    /// (`routine::answered_thread`); every other check still reads the
-    /// member.
+    /// holds more to the thread. This says whose eyes a kept sandbox is read
+    /// by and whose turn a job was started on (`job::applied_for`), that a
+    /// job is the thread's own and not one the member sent (`job::start`,
+    /// which then skips `owners_machine`), and which thread the command
+    /// answers to (`routine::answered_thread`): by whose sight a refusal is
+    /// worded, and whose walls still hold (a routine's scope, a sealed
+    /// project, a sandbox provider it is not told of). Every other check
+    /// still reads the member.
     pub in_turn: Option<ThreadId>,
     /// The owner's assistant thread whose answer is taken now as the
     /// member's (`ask::acting_as`): it reads what the answer is refused

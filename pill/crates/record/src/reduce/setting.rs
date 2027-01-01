@@ -8011,14 +8011,15 @@ fn asked_again_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Comman
 /// A setting other than a routine's or a role's whose yes the record
 /// refused when weighed again as the thread that asked (`asked_again`):
 /// what it names, or the project it is in, is no longer the thread's to
-/// use since it asked. Also a folder of past sessions whose harness was
-/// removed since (`apply_answered`). Not done; the member is told so, and the thread
-/// told why (`why`, as it reads it), by the command it sent, never by a
-/// row's name, in the words the hub uses for a yes it could not do
-/// (`ask::answer_used`). A job is told it did not start, so its thread
-/// never waits on the id it was told. `named`: which change of a bundle it
-/// is ([`bundled_what`]), where the thread may still be told, so the member
-/// is not left to guess which of many it was.
+/// use since it asked. Also a folder of past sessions `source.add` finds
+/// invalid at the yes (`apply_answered`), as one whose harness was removed
+/// since. Not done; the member is told so, and the thread told why (`why`,
+/// as it reads it), by the command it sent, never by a row's name, in the
+/// words the hub uses for a yes it could not do (`ask::answer_used`). A job
+/// is told it did not start, so its thread never waits on the id it was
+/// told. `named`: which change of a bundle it is ([`bundled_what`]), where
+/// the thread may still be told, so the member is not left to guess which
+/// of many it was.
 fn setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command, named: Option<&str>, why: &str) -> R<()> {
     let what = named.map_or_else(|| "This".to_owned(), |what| format!("\u{201c}{what}\u{201d}"));
     let note = format!("{what} can no longer be done as it was asked, so it was not done. The thread will ask again if it still applies.");
