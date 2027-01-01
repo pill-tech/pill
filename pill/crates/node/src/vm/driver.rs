@@ -156,14 +156,23 @@ fn discarded(state: &Path, emptied: std::io::Result<()>) {
 }
 
 /// Takes the [`SAVED`] mark off a VM's state, which is then no state: never through
-/// a link, whatever a VMM has put in the folder's place. One with none is fine.
+/// a link, whatever a VMM has put in the folder's place. One with none is fine. On disk
+/// before its guest goes on, as far as the system lets it: a loss of power would bring the
+/// mark back, over a disk that has moved on.
 pub fn unmark(state: &Path) -> std::io::Result<()> {
     use pill_platform::sealed_root::at;
     let (Some(instance), Some(name)) = (state.parent(), state.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is no folder of a VM's"));
     };
     match at::open_path(instance).and_then(|instance| open_state(&instance, name)) {
-        Ok(held) => remove_once(&held, SAVED.as_ref()),
+        Ok(held) => {
+            let marked = at::stat(&held, SAVED.as_ref()).is_ok();
+            remove_once(&held, SAVED.as_ref())?;
+            if marked {
+                aside(|| sync_dir(state));
+            }
+            Ok(())
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }

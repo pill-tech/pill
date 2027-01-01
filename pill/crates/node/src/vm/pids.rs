@@ -342,6 +342,7 @@ impl Record {
     /// end: how many of those named were killed, and which are there still.
     pub fn reap(&mut self, within: Duration) -> (usize, Vec<Proc>) {
         let named: Vec<Proc> = self.kept.vmm.iter().chain(&self.kept.servers).copied().filter(|of| of.is_there()).collect();
+        stop(&named);
         let children = below(&named);
         self.keep_started(&children);
         let killed = named.iter().filter(|of| of.is_seen()).count();
@@ -474,7 +475,7 @@ mod tests {
     /// disk before the server it is found by is killed.
     #[test]
     fn a_server_killed_as_it_makes_processes_leaves_none() {
-        for _ in 0..20 {
+        for reaped in [false, true].repeat(10) {
             let mark = format!("60.{}", uuid::Uuid::new_v4().as_u128() % 1_000_000_007);
             let mut server = std::process::Command::new("sh").arg("-c").arg(format!("i=0; while [ $i -lt 300 ]; do sleep {mark} & i=$((i+1)); done; wait")).spawn().unwrap();
             let of = Proc::of(server.id()).unwrap();
@@ -484,10 +485,15 @@ mod tests {
             }
             let at = at();
             let mut record = Record::naming(&at, &[], &[of]);
-            record.kill_servers();
-            let on_disk = Record::read(&at).unwrap().unwrap().named().1;
-            assert!(on_disk.len() > 1 && on_disk == record.kept.servers);
-            assert_eq!(wait(on_disk, Duration::from_secs(10)), []);
+            if reaped {
+                // As the node's next start, or the VM's next boot, ends it.
+                assert_eq!(record.reap(Duration::from_secs(10)), (1, vec![]));
+            } else {
+                record.kill_servers();
+                let on_disk = Record::read(&at).unwrap().unwrap().named().1;
+                assert!(on_disk.len() > 1 && on_disk == record.kept.servers);
+                assert_eq!(wait(on_disk, Duration::from_secs(10)), []);
+            }
             server.wait().unwrap();
             let runs = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(&mark));
             let left: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).filter(runs).collect();

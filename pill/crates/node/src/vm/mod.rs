@@ -8904,36 +8904,75 @@ mod tests {
         vm.by_id(UP).is_some() || image::instances_dir(vm.data()).join(UP).exists()
     }
 
-    /// A VM is stopped though a process of it outlives that: its folder, and what names the
-    /// process, stay until it has ended, and so is its thread, removed meanwhile, let out.
+    /// A VM is stopped though a process of it outlives that: its folder, and the record of
+    /// its processes, stay until that one has ended, and its thread, removed meanwhile, is
+    /// not let out before: as the node starts again too, which does not take it for a VM of
+    /// the thread's any more. Whatever modes the VMM gave its folder.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stopped_vm_goes_once_its_last_process_has_ended() {
         use crate::vm::pids::{Proc, Record};
-        let Some((held, mut tracer)) = linux::tests::one_that_will_not_end().await else { return };
-        let (w, running) = one_up().await;
-        running.lets.notify_one();
-        w.vm.keep_in("thr_up").unwrap();
-        let (kept, of) = (image::pids_path(w.vm.data(), UP), Proc::of(held.id().unwrap()).unwrap());
-        Record::naming(&kept, &[], &[of]);
-        let folder = image::instances_dir(w.vm.data()).join(UP);
-        let waits = |what: &str| {
-            assert!(of.is_there() && folder.exists(), "{what}");
-            assert_eq!(Record::read(&kept).unwrap().unwrap().named(), (vec![], vec![of]), "{what}");
-            assert_eq!(w.vm.unremoved.left(), [UP], "{what}");
-            assert!(w.vm.is_kept_in("thr_up"), "{what}");
-        };
-        assert!(w.vm.stop_for_good("thr_up").await.unwrap());
-        assert!(w.vm.by_id(UP).is_none());
-        waits("stopped");
-        w.vm.removed("thr_up");
-        waits("its thread removed");
-        w.vm.remove_leftovers();
-        waits("looked at again");
-        tracer.kill().await.unwrap();
-        w.vm.remove_leftovers();
-        assert!(!of.is_there() && !is_there(&w.vm) && !kept.exists());
-        assert!(w.vm.unremoved.ids().is_empty() && !w.vm.is_kept_in("thr_up"));
+        use std::os::unix::fs::PermissionsExt;
+        for (restarted, mode) in [(false, 0o700), (true, 0o700), (true, 0o000)] {
+            let Some((held, mut tracer)) = linux::tests::one_that_will_not_end().await else { return };
+            let (w, running) = one_up().await;
+            running.lets.notify_one();
+            w.vm.keep_in("thr_up").unwrap();
+            let (kept, of) = (image::pids_path(w.vm.data(), UP), Proc::of(held.id().unwrap()).unwrap());
+            Record::naming(&kept, &[], &[of]);
+            let folder = image::instances_dir(w.vm.data()).join(UP);
+            let waits = |vm: &VmManager, what: &str| {
+                let how = format!("{what} {restarted} {mode:o}");
+                assert!(of.is_there() && folder.exists() && image::meta_path(vm.data(), UP).exists(), "{how}");
+                assert_eq!(Record::read(&kept).unwrap().unwrap().named(), (vec![], vec![of]), "{how}");
+                assert!(vm.by_id(UP).is_none() && vm.id_for("thr_up").is_none(), "{how}");
+                assert_eq!((vm.unremoved.left(), vm.owed.vm_ids(), owed::Owed::load(vm.data()).vm_ids()), (vec![UP.to_owned()], vec![UP.to_owned()], vec![UP.to_owned()]), "{how}");
+                assert!(vm.is_kept_in("thr_up"), "{how}");
+            };
+            let shut = || std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            shut();
+            assert!(w.vm.stop_for_good("thr_up").await.unwrap());
+            waits(&w.vm, "stopped");
+            shut();
+            let vm = if restarted { VmManager::new(w.vm.data(), Arc::new(MockDriver::new()), w.clock.clone(), PathBuf::from("pill-node")) } else { w.vm.clone() };
+            waits(&vm, "the node is up");
+            vm.removed("thr_up");
+            waits(&vm, "its thread removed");
+            vm.remove_leftovers();
+            waits(&vm, "looked at again");
+            tracer.kill().await.unwrap();
+            shut();
+            vm.remove_leftovers();
+            assert!(!of.is_there() && !is_there(&vm) && !kept.exists() && !image::meta_path(vm.data(), UP).exists(), "{restarted} {mode:o}");
+            assert!(vm.unremoved.ids().is_empty() && vm.owed.vm_ids().is_empty() && !vm.is_kept_in("thr_up") && !vm.data().join("vm-owed.json").exists(), "{restarted} {mode:o}");
+        }
+    }
+
+    /// No record of a VM's processes is found while the disk it is on is away: nothing of the
+    /// VM is taken for ended then, though that disk is back, and the VM's folder there, by the
+    /// time that is looked for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_record_not_found_on_a_disk_that_is_away_says_nothing_of_what_runs() {
+        use crate::vm::pids::Record;
+        let w = world(MockDriver::new(), None);
+        let data = w.vm.data();
+        let (vm, disk, away) = (data.join("vm"), data.join("disk"), data.join("away"));
+        std::fs::create_dir_all(image::instances_dir(data).join(UP)).unwrap();
+        let at = image::pids_path(data, UP);
+        assert!(Record::read(&at).unwrap().is_none() && w.vm.has_ended(UP), "none was ever kept");
+        std::fs::rename(&vm, &disk).unwrap();
+        std::os::unix::fs::symlink(&disk, &vm).unwrap();
+        assert!(Record::read(&at).unwrap().is_none() && w.vm.has_ended(UP), "nor on another disk");
+        std::fs::rename(&disk, &away).unwrap();
+        assert_eq!(Record::read(&at).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(linux::reap_stale(data, UP), Some(linux::Reaped { killed: 0, left: 1 }));
+        assert!(!w.vm.has_ended(UP));
+        std::fs::rename(&away, &disk).unwrap();
+        // One that says nothing is as none, for good: it holds no VM back.
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, "").unwrap();
+        assert!(Record::read(&at).unwrap().is_none() && w.vm.has_ended(UP));
     }
 
     /// What was being kept of a VM as it was stopped for good is not there after it:
