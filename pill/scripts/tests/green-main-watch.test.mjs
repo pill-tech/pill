@@ -30,6 +30,7 @@ import {
   firstParentRange,
   fullSuite,
   githubRepo,
+  hostedRunsFor,
   hostedTarget,
   hostedVerdict,
   laneOf,
@@ -2238,6 +2239,45 @@ test("hosted: --hosted-repo is watched on its own main when the remote is a loca
   const filed = board.posts("ops/deploys", "incident");
   assert.equal(filed.length, HOSTED_WORKFLOWS.length);
   for (const i of filed) assert.match(i.body, /is red on main at /, "the branch GitHub ran, not the pinned one");
+});
+
+test("hosted: a git remote get-url that does not start leaves that tick without them, and the next one asks again; an answer is kept", (t) => {
+  const { fx, board, git, state } = setup(t);
+  sh(fx.runner, "remote", "set-url", "origin", "https://github.com/o/r.git");
+  sh(fx.runner, "config", `url.${fx.origin}.insteadOf`, "https://github.com/o/r.git");
+  let down = true;
+  let asked = 0;
+  // What `insteadOf` rewrites is the fixture's: the address as configured is what a runner's get-url says.
+  const flaky = Object.assign((args, o) => git(args, o), git, {
+    try: (args, o = {}) => {
+      if (args[0] !== "remote") return git.try(args, o);
+      asked++;
+      return down ? git.try(args, { ...o, cwd: join(fx.root, "gone") }) : git.try(["config", "--get", "remote.origin.url"], o);
+    },
+  });
+  const lines = [];
+  const made = [];
+  const make = (o) => (made.push([o.repo, o.main]), () => ({ runs: [hostedRun(2, "failure"), hostedRun(1, "success")] }));
+  const o = opts(fx);
+  const hostedRuns = hostedRunsFor(o, { git: flaky, log: (l) => lines.push(l), make });
+  const tick = () => runTick(o, { git, board, state, verify: mockVerifier(fx), hostedRuns: hostedRuns(), log: () => {}, sleep: () => {} });
+  assert.equal(tick().hosted, undefined);
+  assert.deepEqual([asked, made, lines.length], [1, [], 1]);
+  assert.match(lines[0], /asked again at the next: git remote get-url origin failed: .*ENOENT/);
+  assert.equal(board.posts("ops/deploys", "incident").length, 0);
+  down = false;
+  assert.ok(tick().hosted);
+  assert.equal(board.posts("ops/deploys", "incident").length, HOSTED_WORKFLOWS.length);
+  tick();
+  assert.deepEqual([asked, made, lines.length], [2, [["o/r", "main"]], 1], "settled once git answered");
+
+  // A remote that is not on GitHub is an answer, said once; --hosted-repo needs none.
+  const local = hostedRunsFor(o, { git, log: (l) => lines.push(l), make });
+  assert.deepEqual([local(), local(), lines.length], [null, null, 2]);
+  assert.match(lines[1], /origin is not on GitHub/);
+  down = true;
+  assert.ok(hostedRunsFor({ ...o, hostedRepo: "a/b" }, { git: flaky, make })());
+  assert.deepEqual([asked, made.at(-1)], [2, ["a/b", "main"]]);
 });
 
 test("hosted: a red run on main files one P1, blames and reverts nobody, follows each later red run and is resolved by one that passes, at an idle head too", (t) => {

@@ -184,7 +184,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, hostname, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { drawingsIn } from "../../assets/brand/icon-system/tools/drawings.mjs";
@@ -1155,10 +1155,20 @@ export function commitTree(git, tree, parents, message) {
   return git(args, { input: message, env: identityEnv(git) }).trim();
 }
 
-/** Fetches `refs/heads/<name>` from the remote into a private ref; the commit, or null when the remote has no such branch. */
+/**
+ * Fetches `refs/heads/<name>` from the remote into a private ref: { sha },
+ * null when the remote did not give it, or { retry: true, reason } when git
+ * never answered (askGit), which says nothing about the branch. Not thrown: a
+ * slow remote is not to stop the whole batch.
+ */
 function fetchBranch(git, remote, name, into, timeoutMs) {
-  const res = git.try(["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`], { timeoutMs });
-  return res.code === 0 ? revParse(git, into) : null;
+  let res;
+  try {
+    res = askGit(git, ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${name}:${into}`], { timeoutMs });
+  } catch (err) {
+    return { sha: null, retry: true, reason: err.message };
+  }
+  return { sha: res.code === 0 ? revParse(git, into) : null };
 }
 
 /** Where a root's branch is fetched to: per lane, so lanes running at once never delete each other's refs. */
@@ -1210,14 +1220,16 @@ function fetchHandoff(git, cand, { hub, lane }) {
  * head. A hub-only root (isHubHandoff) comes from `hub` (CliBoard's
  * fetchHandoff) unless its reviewed commit is here already; that commit, when
  * the hub does not give it, is looked for as any other. Returns { ok: true, sha, from, notes }
- * or { ok: false, reason, retry? }; `retry` says the hub, not the branch, is
- * why, so the root is put back to ready and never ejected.
+ * or { ok: false, reason, retry? }; `retry` says the hub, or a fetch that git
+ * never answered, is why and not the branch, so the root is put back to ready
+ * and never ejected.
  */
 export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 120_000, lane = null, hub = null }) {
   const labels = cand.labels || {};
   const branch = labels.branch || "";
   const notes = [];
   let unfetched = null;
+  let unanswered = null;
   if (fetch && isHubHandoff(labels)) {
     const here = /^[0-9a-f]{40}$/.test(labels.commit || "") ? revParse(git, labels.commit) : null;
     if (here) return { ok: true, sha: here, from: "commit label", notes };
@@ -1228,7 +1240,10 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     if (!labels.commit) return { ok: false, reason: got.reason, ...(got.retry ? { retry: true } : {}) };
     unfetched = got;
   }
-  const missing = (reason) => (unfetched ? { ok: false, reason: `${reason}; ${unfetched.reason}`, ...(unfetched.retry ? { retry: true } : {}) } : { ok: false, reason });
+  const missing = (reason) => {
+    const why = [unfetched, unanswered].filter(Boolean);
+    return { ok: false, reason: [reason, ...why.map((w) => w.reason)].join("; "), ...(why.some((w) => w.retry) ? { retry: true } : {}) };
+  };
   let head = null;
   let from = null;
   if (branch) {
@@ -1236,12 +1251,16 @@ export function resolveCandidate(git, cand, { remote, fetch = true, timeoutMs = 
     if (!branch.startsWith("wip/")) names.push(`wip/${branch}`);
     if (fetch) {
       for (const name of names) {
-        head = fetchBranch(git, remote, name, candidateRef(lane, cand.seq), timeoutMs);
+        const got = fetchBranch(git, remote, name, candidateRef(lane, cand.seq), timeoutMs);
+        if (got.retry) unanswered = got;
+        head = got.sha;
         if (head) {
           from = `${remote}/${name}`;
           break;
         }
       }
+      // As with a handoff: no reviewed commit to hold another head (an older local one, the other name's) to.
+      if (unanswered && !labels.commit) return { ok: false, retry: true, reason: `branch ${branch} was not fetched: ${unanswered.reason}` };
     }
     if (!head) {
       for (const ref of [`refs/heads/${branch}`, ...names.map((n) => `refs/remotes/${remote}/${n}`)]) {
@@ -1367,9 +1386,31 @@ export function stackBranches(git, base, cands, resolved, { lane } = {}) {
   return { tip, merged, ejected, waiting, rosterConflict };
 }
 
-/** Whether `treeish` has `path`. Throws when git never answered (askGit). */
+/**
+ * What `git ls-tree` lists for `path` in `treeish`, as { type, name }: its own
+ * entry, or with a trailing "/" what is in that folder. None when it is not
+ * there. Throws when git fails in any way: ls-tree exits 0 for a path that is
+ * not there, where cat-file exits 128 for that and for a repository it cannot
+ * read alike.
+ */
+function treeEntries(git, treeish, path) {
+  const at = normalize(path);
+  if (isAbsolute(at) || at === ".." || at.startsWith("../")) return []; // in no tree, and ls-tree fails on it
+  const args = ["ls-tree", "-z", "--full-tree", treeish, "--", at];
+  const res = askGit(git, args, { env: { GIT_LITERAL_PATHSPECS: "1" } });
+  if (res.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr.trim()}`);
+  return res.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      return { type: line.slice(0, tab).split(" ")[1], name: line.slice(tab + 1) };
+    });
+}
+
+/** Whether `treeish` has `path`. Throws when git fails (treeEntries). */
 export function hasPath(git, treeish, path) {
-  return askGit(git, ["cat-file", "-e", `${treeish}:${path}`]).code === 0;
+  return treeEntries(git, treeish, path).length > 0;
 }
 
 /** `tree` with `path` as it is in `from` (or without it when `from` has none), via a private index. */
@@ -3442,14 +3483,24 @@ export function makeVerifier({ git, worktree, opts, log }) {
 
 /**
  * The `fs` planVerification reads, over a commit's tree (no checkout). Each
- * read throws when git never answered (askGit): a file taken for missing drops
- * its check from the plan, and a red branch could merge with it never run.
+ * read throws when git fails (treeEntries): a file taken for missing drops its
+ * check from the plan, and a red branch could merge with it never run.
  */
 export function gitTreeFs(git, rev) {
   const lists = new Map();
-  const blob = (p) => {
-    const res = askGit(git, ["cat-file", "blob", `${rev}:${p}`]);
-    return res.code === 0 ? res.stdout : null;
+  /** What is in folder `dir`: name -> type. */
+  const list = (dir) => {
+    if (!lists.has(dir)) lists.set(dir, new Map(treeEntries(git, rev, dir === "." ? dir : `${dir}/`).map((e) => [basename(e.name), e.type])));
+    return lists.get(dir);
+  };
+  const blob = (path) => {
+    const p = normalize(path);
+    const args = ["cat-file", "blob", `${rev}:${p}`];
+    const res = askGit(git, args);
+    if (res.code === 0) return res.stdout;
+    // No file there, or a git that failed: its folder says which (most often listed already, or about to be).
+    if (list(dirname(p)).get(basename(p)) === "blob") throw new Error(`git ${args.join(" ")} failed: ${res.stderr.trim()}`);
+    return null;
   };
   return {
     exists: (p) => hasPath(git, rev, p),
@@ -3463,14 +3514,7 @@ export function gitTreeFs(git, rev) {
         return null;
       }
     },
-    listDir: (p) => {
-      const dir = !p || p === "." ? "" : p.replace(/\/+$/, "");
-      if (!lists.has(dir)) {
-        const res = askGit(git, ["ls-tree", "--name-only", dir ? `${rev}:${dir}` : rev]);
-        lists.set(dir, res.code === 0 ? res.stdout.split("\n").filter(Boolean).sort() : []);
-      }
-      return lists.get(dir).slice();
-    },
+    listDir: (p) => [...list(normalize(p || ".").replace(/(.)\/+$/, "$1")).keys()].sort(),
   };
 }
 
@@ -4760,7 +4804,8 @@ export function runBatch(opts, deps) {
   const back = (cand) => (cand.adopted ? { set: { lane: cand.adoptedFrom || "C" }, unset: ["adopted_from"] } : { set: {}, unset: [] });
 
   // As it is configured, not as `insteadOf` rewrites it (a mirror's path names no repository).
-  const repo = repoOfUrl(git.try(["config", "--get", `remote.${opts.remote}.url`]).stdout);
+  // Thrown when git never answered: taken for a checkout that names none, another repository's root would be ejected.
+  const repo = repoOfUrl(askGit(git, ["config", "--get", `remote.${opts.remote}.url`]).stdout);
   let ready = [];
   let batch = [];
   const select = () => {

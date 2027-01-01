@@ -2211,6 +2211,14 @@ function gitUnstarted(git, hit) {
   });
 }
 
+/** `git`, but each `git.try` whose args `hit` picks starts and then fails: a real git that cannot read its objects, exit 128 and no error. */
+function gitBroken(git, hit) {
+  const wrapped = (args, o) => git(args, o);
+  return Object.assign(wrapped, git, {
+    try: (args, o = {}) => git.try(args, hit(args) ? { ...o, env: { ...o.env, GIT_OBJECT_DIRECTORY: join(git.repo, "gone") } } : o),
+  });
+}
+
 /** gitUnstarted for each `rev-parse` of a ref `hit` picks. */
 const revParseUnstarted = (git, hit) => gitUnstarted(git, (args) => args[0] === "rev-parse" && hit(args.at(-1)));
 
@@ -2237,7 +2245,8 @@ test("askGit, isAncestor, hasPath, worktreeHolding: git's no is an answer, but a
   assert.equal(worktreeHolding(git, "refs/heads/none"), null);
   const unstarted = gitUnstarted(git, () => true);
   assert.throws(() => isAncestor(unstarted, was, main), /git merge-base --is-ancestor .* failed: .*ENOENT/);
-  assert.throws(() => hasPath(unstarted, main, "more.txt"), /git cat-file -e .*more\.txt failed: .*ENOENT/);
+  assert.throws(() => hasPath(unstarted, main, "more.txt"), /git ls-tree .*more\.txt failed: .*ENOENT/);
+  assert.throws(() => hasPath(gitBroken(git, () => true), main, "more.txt"), /git ls-tree .*more\.txt failed: fatal: /);
   assert.throws(() => worktreeHolding(unstarted, "refs/heads/main"), /git worktree list .* failed: .*ENOENT/);
   assert.throws(() => askGit({ try: () => ({ code: 137, stdout: "", stderr: "", signal: "SIGKILL" }) }, ["status"]), /git status failed: killed by SIGKILL/);
 });
@@ -2249,48 +2258,78 @@ test("gitTreeFs: a read whose git does not start throws, never a file that is no
   for (const read of ["exists", "readText", "readJson", "listDir"]) assert.throws(() => fs[read]("README.md"), /ENOENT/, read);
 });
 
-test("runBatch boat-warm: a red branch never merges, whichever one of its plan's git reads does not start", (t) => {
+test("gitTreeFs: a git that starts and then fails throws too; only a path that is not there is missing", (t) => {
   const fx = fixture(t);
-  const bad = fx.branch("fix/bad", { "pill/scripts/tests/bad.sh": "echo 'red in sandbox'; exit 1\n" });
-  const before = fx.originMain();
-  const board = new HoldBoard([post(101, "fix/bad", bad, { lane: "B" })]);
-  const fake = fakeSandboxes(t);
-  board.destroySandbox = (id) => fake.board.destroySandbox(id);
-  const d = deps(fx, board, { runJob: (a) => fake.run(a) });
-  delete d.verify;
-  const batch = (git) => runBatch(opts(fx, { lane: "B", verifyMode: "boat-warm", stateDir: join(fx.root, "state"), sandboxTtl: 28_800, sandboxSize: "large" }), { ...d, git });
-  const failedOn = [];
-  for (let n = 1; ; n++) {
-    assert.ok(n < 200, "the plan's reads end");
-    let reads = 0;
-    let failed = null;
-    const git = gitUnstarted(d.git, (args) => {
-      if (!["cat-file", "ls-tree"].includes(args[0]) || ++reads !== n) return false;
-      failed = args.join(" ");
-      return true;
-    });
-    let s = null;
-    let thrown = null;
-    try {
-      s = batch(git);
-    } catch (err) {
-      thrown = err;
-    }
-    assert.equal(fx.originMain(), before, `read ${n} (${failed}): main has not moved`);
-    if (!failed) {
-      // Every read was failed once: with none failing, the branch is checked and ejected.
-      assert.deepEqual(s?.ejected.map((e) => [e.seq, e.kind]), [[101, "verify"]], String(thrown));
-      break;
-    }
-    failedOn.push(failed);
-    assert.match(String(thrown?.message), /ENOENT/, `read ${n} (${failed}) stops the batch`);
-    assert.equal(board.labels(101).status, "ready", `read ${n} (${failed})`);
-    for (const lock of [LOCKS.B, LOCKS["main-push"]]) assert.equal(board.labels(lock).lock, "free", `read ${n} (${failed})`);
+  const head = fx.branch("fix/x", { "dir/a.txt": "a\n", "dir/é.txt": "e\n", ":odd/b.txt": "b\n" });
+  const git = makeGit(fx.dev);
+  const broken = gitTreeFs(gitBroken(git, () => true), head);
+  for (const read of ["exists", "readText", "readJson", "listDir"]) for (const p of ["dir/a.txt", "nope"]) assert.throws(() => broken[read](p), /git ls-tree .* failed: fatal: /, `${read} ${p}`);
+  // cat-file alone failing: its folder's listing tells a file it could not read from one that is not there.
+  const noBlobs = gitTreeFs(gitBroken(git, (a) => a[0] === "cat-file"), head);
+  for (const read of ["readText", "readJson"]) assert.throws(() => noBlobs[read]("dir/a.txt"), /git cat-file blob .*dir\/a\.txt failed: fatal: /, read);
+  assert.equal(noBlobs.readText("dir/nope"), null);
+
+  const fs = gitTreeFs(git, head);
+  // What a branch's own files may name: outside the repository, through a file, a name git would read as a pattern.
+  for (const p of ["nope", "nope/a", "dir/a.txt/x", "dir/*", "../x", "/abs", ":odd/nope", ":(top)dir"]) {
+    assert.deepEqual([fs.exists(p), fs.readText(p), fs.readJson(p), fs.listDir(p)], [false, null, null, []], p);
   }
-  assert.ok(failedOn.some((a) => a.startsWith("cat-file -e") && a.endsWith("bad.sh")), failedOn.join("\n"));
+  assert.deepEqual([fs.exists("dir"), fs.readText("dir"), fs.listDir("dir"), fs.listDir("dir/"), fs.listDir("dir/a.txt")], [true, null, ["a.txt", "é.txt"], ["a.txt", "é.txt"], []]);
+  assert.deepEqual([fs.exists(":odd/b.txt"), fs.readText(":odd/b.txt"), fs.readText("dir/é.txt"), fs.readText("dir/../dir/a.txt")], [true, "b\n", "e\n", "a\n"]);
+  // Asked from a folder below the root, the paths are still the root's.
+  mkdirSync(join(fx.dev, "dir"), { recursive: true });
+  const below = makeGit(join(fx.dev, "dir"));
+  assert.deepEqual([gitTreeFs(below, head).exists("dir/a.txt"), gitTreeFs(below, head).exists("a.txt")], [true, false]);
 });
 
-test("a roster-only conflict whose git cat-file does not start is never ejected: not by the pre-flight, not by its batch", (t) => {
+for (const [how, breakGit, says] of [
+  ["does not start", gitUnstarted, /ENOENT/],
+  ["starts and exits 128", gitBroken, /^git (?:ls-tree|cat-file) .* failed: fatal: /],
+]) {
+  test(`runBatch boat-warm: a red branch never merges, whichever one of its plan's git reads ${how}`, (t) => {
+    const fx = fixture(t);
+    const bad = fx.branch("fix/bad", { "pill/scripts/tests/bad.sh": "echo 'red in sandbox'; exit 1\n" });
+    const before = fx.originMain();
+    const failedOn = [];
+    for (let n = 1; ; n++) {
+      assert.ok(n < 200, "the plan's reads end");
+      const board = new HoldBoard([post(101, "fix/bad", bad, { lane: "B" })]);
+      const fake = fakeSandboxes(t);
+      board.destroySandbox = (id) => fake.board.destroySandbox(id);
+      const d = deps(fx, board, { runJob: (a) => fake.run(a) });
+      delete d.verify;
+      let reads = 0;
+      let failed = null;
+      const git = breakGit(d.git, (args) => {
+        if (!["cat-file", "ls-tree"].includes(args[0]) || ++reads !== n) return false;
+        failed = args.join(" ");
+        return true;
+      });
+      let s = null;
+      let thrown = null;
+      try {
+        s = runBatch(opts(fx, { lane: "B", verifyMode: "boat-warm", stateDir: join(fx.root, `state-${n}`), sandboxTtl: 28_800, sandboxSize: "large" }), { ...d, git });
+      } catch (err) {
+        thrown = err;
+      }
+      assert.equal(fx.originMain(), before, `read ${n} (${failed}): main has not moved`);
+      for (const lock of [LOCKS.B, LOCKS["main-push"]]) assert.equal(board.labels(lock).lock, "free", `read ${n} (${failed})`);
+      if (thrown) {
+        assert.match(thrown.message, says, `read ${n} (${failed}) stops the batch`);
+        assert.equal(board.labels(101).status, "ready", `read ${n} (${failed})`);
+        failedOn.push(failed);
+        continue;
+      }
+      // Checked and found red: with no read failing (the end), or a cat-file of a file that its folder says is not there.
+      assert.deepEqual(s.ejected.map((e) => [e.seq, e.kind]), [[101, "verify"]], `read ${n} (${failed})`);
+      if (!failed) break;
+      assert.ok(breakGit === gitBroken && failed.startsWith("cat-file blob"), `read ${n} (${failed}) stops the batch`);
+    }
+    assert.ok(failedOn.some((a) => a.startsWith("ls-tree") && a.endsWith("bad.sh")), failedOn.join("\n"));
+  });
+}
+
+test("a roster-only conflict whose git ls-tree does not start is never ejected: not by the pre-flight, not by its batch", (t) => {
   const fx = fixture(t, { roster: true });
   const beta = fx.branch("feat/beta", { "pill/plugins/integrations/beta/pill-plugin.json": '{"id":"beta"}\n', [ROSTER_PATH]: '// generated\nexport const BUNDLED = ["alpha","beta"];\n' });
   const hard = fx.branch("fix/hard", { "shared.txt": "one\nTWO-b\nthree\n" });
@@ -2298,8 +2337,8 @@ test("a roster-only conflict whose git cat-file does not start is never ejected:
   const git = makeGit(fx.runner);
   git(["fetch", "--quiet", "origin"]);
   const posts = [post(101, "feat/beta", beta), post(102, "fix/hard", hard)];
-  // Its `cat-file -e` of the generator, or the is-ancestor before it: both are logged, and the next root is still checked.
-  for (const hit of [(a) => a[0] === "cat-file" && a[1] === "-e", (a) => a.includes("--is-ancestor") && a.includes(beta)]) {
+  // Its `ls-tree` of the generator, or the is-ancestor before it: both are logged, and the next root is still checked.
+  for (const hit of [(a) => a[0] === "ls-tree", (a) => a.includes("--is-ancestor") && a.includes(beta)]) {
     const board = new HoldBoard(posts);
     const lines = [];
     const candidates = posts.map((p) => ({ seq: p.seq, labels: { ...p.labels } }));
@@ -2310,7 +2349,7 @@ test("a roster-only conflict whose git cat-file does not start is never ejected:
   }
   const board = new MockBoard([posts[0]]);
   const d = deps(fx, board);
-  assert.throws(() => runBatch(opts(fx), { ...d, git: gitUnstarted(d.git, (a) => a[0] === "cat-file" && a[1] === "-e") }), /git cat-file -e .* failed: .*ENOENT/);
+  assert.throws(() => runBatch(opts(fx), { ...d, git: gitUnstarted(d.git, (a) => a[0] === "ls-tree") }), /git ls-tree .* failed: .*ENOENT/);
   assert.equal(board.labels(101).status, "ready");
   assert.equal(fx.originMain(), main);
   assert.equal(runBatch(opts(fx), deps(fx, board)).status, "merged");
@@ -2329,6 +2368,61 @@ test("runBatch: a git rev-parse that does not start stops the batch, its root ba
   // The same root merges once git starts again.
   const s = runBatch(opts(fx), deps(fx, board));
   assert.deepEqual([s.status, s.merged.map((m) => m.seq)], ["merged", [101]]);
+});
+
+/** `git`, but each `git fetch` of a branch `hit` picks fails as `how` says: not started, or out of time. */
+function fetchUnanswered(git, how, hit) {
+  const is = (args) => args[0] === "fetch" && hit(args.at(-1));
+  if (how === "ENOENT") return gitUnstarted(git, is);
+  const wrapped = (args, o) => git(args, o);
+  // A real timeout: the remote's side of the fetch sleeps past it.
+  const slow = (args) => ["fetch", "--upload-pack=sleep 5; git-upload-pack", ...args.slice(1)];
+  return Object.assign(wrapped, git, { try: (args, o = {}) => (is(args) ? git.try(slow(args), { ...o, timeoutMs: 200 }) : git.try(args, o)) });
+}
+
+for (const how of ["ENOENT", "ETIMEDOUT"]) {
+  test(`runBatch: a branch whose git fetch gets no answer (${how}) waits, never ejected as missing; the rest of the batch merges`, (t) => {
+    const fx = fixture(t);
+    const a = fx.branch("fix/a", { "a.txt": "a\n" });
+    const b = fx.branch("fix/b", { "b.txt": "b\n" });
+    const board = new MockBoard([post(101, "fix/a", a), post(102, "fix/b", b), post(103, "fix/c", b, { stacks_on: "101" })]);
+    const d = deps(fx, board);
+    const s = runBatch(opts(fx), { ...d, git: fetchUnanswered(d.git, how, (ref) => ref.includes("fix/a:")) });
+    assert.deepEqual([s.merged.map((m) => m.seq), s.ejected], [[102], []], d.lines.join("\n"));
+    assert.deepEqual([board.labels(101).status, board.labels(101).batch_holder, board.labels(103).status], ["ready", undefined, "ready"]);
+    assert.match(s.deferred.find((x) => x.seq === 101).reason, new RegExp(`^reviewed commit ${a} was not found; git fetch .* failed: .*${how}`));
+    // Once git answers, it merges as any other.
+    assert.ok(runBatch(opts(fx), deps(fx, board)).merged.some((m) => m.seq === 101));
+  });
+}
+
+test("resolveCandidate: a fetch with no answer asks again only where the reviewed commit is not here; with none, no other head takes its place", (t) => {
+  const fx = fixture(t);
+  const old = fx.branch("fix/a", { "a.txt": "older\n" });
+  sh(fx.runner, "fetch", "--quiet", "origin", "fix/a:fix/a");
+  const a = fx.branch("fix/a", { "a.txt": "a\n" }, { from: "fix/a" });
+  sh(fx.dev, "push", "--quiet", "origin", `${old}:refs/heads/wip/fix/a`);
+  const git = makeGit(fx.runner);
+  const find = (labels, hit, over = {}) => resolveCandidate(gitUnstarted(git, (x) => x[0] === "fetch" && hit(x.at(-1))), { seq: 101, labels }, { remote: "origin", lane: "A", ...over });
+  const first = (ref) => ref.startsWith("+refs/heads/fix/a:");
+
+  const here = find({ branch: "fix/a", commit: old }, () => true);
+  assert.deepEqual([here.ok, here.sha], [true, old], "the reviewed commit is here: nothing to fetch");
+  const away = find({ branch: "fix/a", commit: a }, () => true);
+  assert.deepEqual([away.ok, away.retry], [false, true]);
+  for (const hit of [() => true, first]) {
+    const open = find({ branch: "fix/a" }, hit);
+    assert.deepEqual([open.ok, open.retry], [false, true], "neither the older local head nor wip/'s");
+    assert.match(open.reason, /^branch fix\/a was not fetched: git fetch .* failed: .*ENOENT/);
+  }
+  // The hub no longer has it, but the remote was not heard: that may.
+  const hub = { fetchHandoff: () => ({ ok: false, gone: true, error: "no handoff gho_A" }) };
+  const handoff = find({ branch: "fix/a", commit: a, handoff: "gho_A" }, () => true, { hub });
+  assert.deepEqual([handoff.ok, handoff.retry], [false, true]);
+  assert.match(handoff.reason, /no handoff gho_A; git fetch .* failed/);
+  // A remote that answers that it has no such branch is still a no.
+  const gone = find({ branch: "fix/gone", commit: "1".repeat(40) }, () => false);
+  assert.deepEqual([gone.ok, gone.retry], [false, undefined]);
 });
 
 test("preflightCandidates: a root whose git rev-parse does not start is logged and left to its batch; the rest are checked", (t) => {
@@ -3466,7 +3560,7 @@ test("rosterGuard: the checks are planned from its worktree, as from the commit'
   t.after(() => wt.dispose());
   const r = rosterGuard({ git: counted, worktree: wt, base: "origin/main", tip });
   assert.equal(r.status, "drift");
-  assert.deepEqual(calls.filter(([cmd, flag]) => cmd === "ls-tree" || (cmd === "cat-file" && flag === "blob")), []);
+  assert.deepEqual(calls.filter(([cmd]) => cmd === "ls-tree" || cmd === "cat-file").map((a) => a.at(-1)), [ROSTER_GEN], "the generator's own look alone");
   const want = planVerification(changedFiles(git, r.base, r.commit), gitTreeFs(git, r.commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
   assert.ok(want.length > 1, JSON.stringify(want));
   assert.deepEqual(r.checks, want);
@@ -3561,9 +3655,9 @@ test("rosterGuard: a drifted tip is an error, never no-generator, when git does 
   const wt = makeWorktree(git, fx.root);
   t.after(() => wt.dispose());
   const ask = (hit) => rosterGuard({ git: gitUnstarted(git, hit), worktree: wt, base: "origin/main", tip });
-  const r = ask((a) => a[0] === "cat-file");
+  const r = ask((a) => a[0] === "ls-tree");
   assert.deepEqual([r.status, r.ok, r.commit], ["error", false, tip]);
-  assert.match(r.error, /git cat-file -e .* failed: .*ENOENT/);
+  assert.match(r.error, /git ls-tree .* failed: .*ENOENT/);
   assert.throws(() => ask((a) => a[0] === "merge-base"), /git merge-base .* failed: .*ENOENT/);
 
   // The branch is checked out in a linked worktree: a listing that did not run is not "checked out nowhere".
@@ -7604,6 +7698,13 @@ test("a root whose repo label names another repository stays ready: never fetche
   const next = runBatch(opts(fx), deps(fx, board));
   assert.deepEqual([next.status, next.merged, board.fetches], ["idle", [], []]);
   assert.match(next.deferred.find((x) => x.seq === 103).reason, /stacks on #101, which is ready/);
+
+  // A checkout whose own repository git did not say holds nobody back: that stops the run before it takes anything.
+  const unread = new MockBoard([{ ...roots("A")[0], labels: { ...roots("A")[0].labels, handoff: undefined, pushed: "yes" } }]);
+  const was = { ...unread.labels(101) };
+  const ud = deps(fx, unread);
+  assert.throws(() => runBatch(opts(fx), { ...ud, git: gitUnstarted(ud.git, (x) => x[0] === "config" && x[1] === "--get") }), /git config --get remote\.origin\.url failed: .*ENOENT/);
+  assert.deepEqual([unread.labels(101), unread.labels(LOCKS.A).lock], [was, "free"]);
 
   // C-leaf adopts none from lane C, and its pre-flight looks for none.
   const leaf = queue("C");

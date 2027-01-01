@@ -649,6 +649,29 @@ export function hostedTarget(opts, remoteUrl) {
   return repo ? { repo, main: hostedMain(opts) } : null;
 }
 
+/**
+ * Each tick's `hostedRuns` (makeHostedRuns of hostedTarget), or null when none
+ * is watched. Settled at the first call git answers: until then the remote may
+ * well be on GitHub, so that tick goes without and the next one asks again.
+ */
+export function hostedRunsFor(opts, { git, log = () => {}, make = makeHostedRuns }) {
+  let settled;
+  return () => {
+    if (settled !== undefined) return settled;
+    let url = null;
+    try {
+      if (!opts.hostedRepo) url = askGit(git, ["remote", "get-url", opts.remote]).stdout;
+    } catch (err) {
+      log(`hosted workflows not looked at this time, asked again at the next: ${err.message}`);
+      return null;
+    }
+    const target = hostedTarget(opts, url);
+    settled = target ? make({ ...target, sleep: sleepSync }) : null;
+    if (!target) log(`${opts.remote} is not on GitHub: its hosted workflows are not watched (--hosted-repo names their repository)`);
+    return settled;
+  };
+}
+
 const HOSTED_RED = Object.freeze(["failure", "timed_out", "startup_failure"]);
 
 /**
@@ -1913,19 +1936,14 @@ function main(argv) {
   else state = new FileState(opts.stateFile, opts.holder, { breakStaleMs, reclaimOwn: opts.reclaimOwn });
   const worktree = makeWorktree(git, opts.logDir);
   const verify = makeSuiteVerifier({ git, worktree, opts, log, fsOf: treeFs });
-  let hostedRuns = null;
-  if (!opts.verifyCmd) {
-    const target = hostedTarget(opts, git.try(["remote", "get-url", opts.remote]).stdout);
-    if (target) hostedRuns = makeHostedRuns({ ...target, sleep: sleepSync });
-    else log(`${opts.remote} is not on GitHub: its hosted workflows are not watched (--hosted-repo names their repository)`);
-  }
+  const hostedRuns = opts.verifyCmd ? () => null : hostedRunsFor(opts, { git, log });
   let streak = 0;
   let last = null;
   try {
     for (;;) {
       let summary;
       try {
-        summary = runTick(opts, { git, board, state, verify, hostedRuns, log, sleep: sleepSync });
+        summary = runTick(opts, { git, board, state, verify, hostedRuns: hostedRuns(), log, sleep: sleepSync });
       } catch (err) {
         log(`failed: ${err.message}`);
         if (opts.once || opts.dryRun) return 1;
