@@ -1118,19 +1118,26 @@ pub fn forge_default_host(forge: Forge) -> Option<&'static str> {
 /// as one compares: no scheme, no user, no path, no trailing `/` or `.`, no
 /// `https` port said as the usual one, lowercase. Any other port is kept: it is
 /// another server. One that is no plain address (a `\`, which not every program
-/// reads alike, or a space) is left as written, and so is nobody's. Empty for
+/// reads alike, a space or a control character) is left as written, so it
+/// compares as itself alone and never as the server its end names. Empty for
 /// none.
+///
+/// What it gives is given back unchanged, but for an `http` address's `:443`:
+/// kept here, it is taken for `https`'s where the scheme is no longer said.
 pub fn forge_host_of(said: &str) -> String {
     let said = said.trim();
-    let (scheme, rest) = said.split_once("://").map_or(("https", said), |(scheme, rest)| (scheme, rest));
+    // A `://` further on (in a path, a query) is no scheme's.
+    let is_scheme = |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    let (scheme, rest) = said.split_once("://").filter(|(scheme, _)| is_scheme(scheme)).unwrap_or(("https", said));
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default().trim().to_ascii_lowercase();
-    if authority.contains(|c: char| c == '\\' || c.is_whitespace()) {
+    if authority.contains(|c: char| c == '\\' || c.is_whitespace() || c.is_control()) {
         return authority;
     }
     let host = authority.rsplit_once('@').map_or(authority.as_str(), |(_, host)| host);
     // An IPv6 address's own colons are no port's, unless it is in brackets.
     let (name, port) = host.rsplit_once(':').filter(|(name, _)| name.ends_with(']') || !name.contains(':')).map_or((host, ""), |(name, port)| (name, port));
-    let name = name.strip_suffix('.').unwrap_or(name);
+    // One dot alone: a name that ends in more is no server's.
+    let name = name.strip_suffix('.').filter(|name| !name.ends_with('.')).unwrap_or(name);
     if port.is_empty() || (port == "443" && scheme.eq_ignore_ascii_case("https")) { name.to_owned() } else { format!("{name}:{port}") }
 }
 
@@ -2006,8 +2013,27 @@ mod tests {
             ("[fe80::1]:8443", "[fe80::1]:8443"),
             ("fe80::443", "fe80::443"),
             (".", ""),
+            ("git.example.org..", "git.example.org.."),
+            // A `://` after anything but a scheme is not where the host begins.
+            ("evil.example.com/https://git.example.org", "evil.example.com"),
+            ("evil.example.com/?x=https://git.example.org", "evil.example.com"),
+            ("evil.example.com?x=https://git.example.org", "evil.example.com"),
+            ("evil.example.com#https://git.example.org", "evil.example.com"),
+            ("evil.example.com:8443/https://git.example.org", "evil.example.com:8443"),
+            ("evil.example.com\\https://git.example.org", "evil.example.com\\https:"),
+            ("bad host://git.example.org", "bad host:"),
+            ("://git.example.org", ""),
+            ("https://evil.example.com/https://git.example.org", "evil.example.com"),
+            // Nor is a user read off what holds a control character.
+            ("https://evil.example.com\u{1}@git.example.org", "evil.example.com\u{1}@git.example.org"),
+            ("https://evil.example.com\u{7f}@git.example.org", "evil.example.com\u{7f}@git.example.org"),
+            ("https://evil.example.com\0@git.example.org", "evil.example.com\0@git.example.org"),
+            ("ht\u{1}tps://git.example.org", "ht\u{1}tps:"),
         ] {
-            assert_eq!(forge_host_of(said), host, "{said}");
+            assert_eq!(forge_host_of(said), host, "{said:?}");
+            // Said again, it is the same, but for what only its scheme told.
+            let again = if said.starts_with("http://") { "git.example.org" } else { host };
+            assert_eq!(forge_host_of(host), again, "{said:?} again");
         }
     }
 

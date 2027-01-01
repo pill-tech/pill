@@ -578,6 +578,62 @@ fn a_gitlab_links_root_is_the_chosen_profiles_own() {
     assert!(read(None, &both, &[]).unwrap_err().contains("several"), "none named: never guessed by its root");
 }
 
+/// A forge profile's server is one server however it is written, with its
+/// usual port or a trailing dot: its API is on it, it reads a link or a card
+/// kept under either name, and its base path is in its pages. Another port is
+/// another server, and an address that is no plain `https://` one is none.
+#[test]
+fn a_forge_profile_reads_its_server_however_either_is_written() {
+    let api = pill_proto::wire::ForgeApi { base: "{base_url}/api/v1".into(), ..Default::default() };
+    let on = |server: &str| {
+        let mut row = profile("ipf_01ARZ3NDEKTSV4RRFFQ69G5F01", "Work Forgejo", "forgejo", None);
+        row.fields.insert("server".into(), server.into());
+        usable(row, CapabilityTier::Standard)
+    };
+    let base_of = |one: &Usable| crate::git::Forges::base(&api, &crate::sandbox_git::account_of_profile(&one.profile).unwrap());
+    let written = ["git.example.org", "git.example.org:443", "git.example.org.", "Git.Example.org.:443"];
+    for server in written {
+        let work = on(&format!("https://{server}/gitea"));
+        assert_eq!(work.host, "git.example.org", "{server}");
+        assert!(api_on_own_forge(&base_of(&work), &work.host, &api), "{server}: {}", base_of(&work));
+        let all = std::slice::from_ref(&work);
+        for host in written.map(str::to_lowercase) {
+            // A card kept under that name, as its source says it.
+            let source = DeliverableSource::Provider { provider: "forgejo".into(), external_id: format!("{host}/o/r#7"), url: None };
+            let card = pr_of_source(&source).unwrap();
+            assert_eq!(card.host, host, "a card's own id is left as it is");
+            assert_eq!(card.web_url(work.base_url.as_deref()), format!("https://{server}/gitea/o/r/pulls/7"), "{host}");
+            let id = Some(work.profile.id.clone());
+            assert_eq!(choose(card.forge, Some(&card.host), &card.repo, None, all, &[]).ok().map(|u| u.profile.id.clone()), id, "{server} {host}");
+            assert_eq!(choose(card.forge, Some(&card.host), &card.repo, Some("Work Forgejo"), all, &[]).ok().map(|u| u.profile.id.clone()), id, "{server} {host}");
+            assert_eq!(hinted(all, &card.host, &[Some("work-forgejo".into())], |_| true).map(|u| u.profile.id.clone()), id, "{server} {host}");
+            assert_eq!(writer(&card, None, &[], all, &[]).ok().map(|u| u.profile.id), id, "{server} {host}");
+            assert_eq!(card.key(), pr(ForgeKind::Forgejo, "git.example.org", "o/r", 7).key(), "one pull request is held once");
+            // What the forge says its page is stands, however it says it.
+            let raw = RawPr { url: Some(format!("https://{host}/gitea/o/r/pulls/7")), ..RawPr::default() };
+            assert_eq!(finish(raw, &card, &work.read_as(), 0).url, format!("https://{host}/gitea/o/r/pulls/7"));
+        }
+        // Another port, or another server, is not its own.
+        for other in ["git.example.org:8443", "evil.example.com", "git.example.org.evil.example.com"] {
+            assert!(!api_on_own_forge(&format!("https://{other}/api/v1"), &work.host, &api), "{other}");
+            assert!(choose(ForgeKind::Forgejo, Some(other), "o/r", None, all, &[]).is_err(), "{other}");
+            assert!(hinted(all, other, &[Some("work-forgejo".into())], |_| true).is_none(), "{other}");
+            assert_eq!(pr(ForgeKind::Forgejo, other, "o/r", 7).web_url(work.base_url.as_deref()), format!("https://{other}/o/r/pulls/7"));
+        }
+        for bad in ["http://git.example.org/api/v1", "https://octo@git.example.org/api/v1", "https://git.example.org@evil.example.com/api/v1", "https://evil.example.com\\@git.example.org/api/v1", "git.example.org/api/v1"] {
+            assert!(!api_on_own_forge(bad, &work.host, &api), "{bad}");
+        }
+    }
+    // The project's link names it, its own host written another way.
+    let (one, mut two) = (on("https://git.example.org"), on("https://git.example.org:443"));
+    two.profile.id = "ipf_01ARZ3NDEKTSV4RRFFQ69G5F02".parse().unwrap();
+    let link: RepoLink = serde_json::from_value(json!({ "repo": "https://git.example.org:443/o/r.git", "profile": two.profile.id })).unwrap();
+    assert_eq!(choose(ForgeKind::Forgejo, Some("git.example.org"), "o/r", None, &[one, two.clone()], &[link]).unwrap().profile.id, two.profile.id);
+    // A forge's own API host is its, as the profile's server is written.
+    let github = pill_proto::wire::ForgeApi { base: "{base_url}/api/v3".into(), hosts: [("github.com".to_owned(), "https://api.github.com".to_owned())].into(), ..Default::default() };
+    assert!(api_on_own_forge("https://api.github.com:443", "github.com", &github) && !api_on_own_forge("https://api.github.com", "ghe.example.com", &github));
+}
+
 /// An action writes as a profile that may write (Standard or above): a
 /// read-only hint is passed over for one that may; one named, or the only
 /// ones there, read-only, are refused as such ([`READ_ONLY`]).

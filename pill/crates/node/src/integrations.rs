@@ -1803,11 +1803,24 @@ impl Runner {
         let scrubber = prepared.scrubber();
         prepared.secret_forms.clear();
         prepared.secret_longest_form = 0;
-        // Room for the longest token, and to tell a longer one.
-        let ended = match bounded(&prepared, GIT_TOKEN_WAIT, 2 * GIT_TOKEN_MOST, false).await {
-            Ok(ended) if ended.timed_out => return refused(&format!("{program} did not answer within {} s", GIT_TOKEN_WAIT.as_secs())),
-            Ok(ended) => ended,
-            Err(why) => return refused(&self.redact(&scrubber.scrub(&why))),
+        // `glab` keeps its sign-in under its server's name as the profile wrote
+        // it, and finds it by that very name alone: for any other it says
+        // nothing, and ends well. The hub names it one way, so each other way
+        // is asked for then, all within the one wait.
+        let mut others = host.as_deref().filter(|_| program == "glab").map(forge_hosts::also_written).unwrap_or_default().into_iter();
+        let until = tokio::time::Instant::now() + GIT_TOKEN_WAIT;
+        let ended = loop {
+            // Room for the longest token, and to tell a longer one.
+            let ended = match bounded(&prepared, until.saturating_duration_since(tokio::time::Instant::now()), 2 * GIT_TOKEN_MOST, false).await {
+                Ok(ended) if ended.timed_out => return refused(&format!("{program} did not answer within {} s", GIT_TOKEN_WAIT.as_secs())),
+                Ok(ended) => ended,
+                Err(why) => return refused(&self.redact(&scrubber.scrub(&why))),
+            };
+            let unknown = ended.exit_code == Some(0) && ended.stdout.trim().is_empty();
+            match (prepared.args.last_mut(), others.next().filter(|_| unknown)) {
+                (Some(asked), Some(other)) => *asked = other,
+                _ => break ended,
+            }
         };
         let stdout = ended.stdout;
         let token = stdout.lines().next().unwrap_or_default().trim().to_owned();
@@ -21623,6 +21636,36 @@ done
         }
         runner_with_program(&runner, "glab", "#!/bin/sh\n[ \"$GLAB_CHECK_UPDATE $GLAB_SEND_TELEMETRY\" = 'false false' ] && echo glpat-quiet0001\n");
         assert_eq!(git_token(runner.answer(token_op("gitlab", None)).await), "glpat-quiet0001");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `glab` finds its sign-in by its server's name as the profile wrote it
+    /// alone (1.138.0: for any other, nothing and a good end), which the hub
+    /// says one way: found however it was written, never for another server.
+    #[tokio::test]
+    async fn a_token_glab_keeps_is_found_however_its_server_was_written() {
+        let dir = scratch("git-token-glab-host");
+        // Its last word is the host asked for; each is noted.
+        let glab = "#!/bin/sh\nfor asked; do :; done\necho \"$asked\" >> \"$GLAB_CONFIG_DIR/asked\"\n[ -e \"$GLAB_CONFIG_DIR/$asked\" ] && cat \"$GLAB_CONFIG_DIR/$asked\"\n[ ! -e \"$GLAB_CONFIG_DIR/fails\" ]\n";
+        let runner = runner(&dir, "glab", glab);
+        let folder = runner.profile_dir("gitlab", "work").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        for (written, asked) in [("git.example.org", "git.example.org"), ("git.example.org:443", "git.example.org"), ("git.example.org.", "git.example.org"), ("git.example.org.:443", "git.example.org"), ("git.example.org.:8443", "git.example.org:8443")] {
+            std::fs::write(folder.join(written), "glpat-written0001\n").unwrap();
+            assert_eq!(git_token(runner.answer(token_op("gitlab", Some(asked))).await), "glpat-written0001", "{written}");
+            std::fs::remove_file(folder.join(written)).unwrap();
+        }
+        // Another port's, or another server's, is never found.
+        for other in ["git.example.org:8443", "example.org", "git.example.org.evil.example.com"] {
+            std::fs::write(folder.join(other), "glpat-anothers0002\n").unwrap();
+        }
+        let IntegrationResult::Refused { reason } = runner.answer(token_op("gitlab", Some("git.example.org"))).await else { panic!("no token") };
+        assert_eq!(reason, "glab in this profile gave no token for git.example.org");
+        // One that fails is not asked again.
+        std::fs::write(folder.join("fails"), "").unwrap();
+        std::fs::remove_file(folder.join("asked")).unwrap();
+        assert!(matches!(runner.answer(token_op("gitlab", Some("git.example.org"))).await, IntegrationResult::Refused { .. }));
+        assert_eq!(std::fs::read_to_string(folder.join("asked")).unwrap(), "git.example.org\n");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -32,6 +32,17 @@ type Noted = BTreeMap<String, KeptFor>;
 
 const AGAIN: &str = "sign in again in Settings, Integrations";
 
+/// The other ways a server the hub names (as [`forge_host_of`] says it) may
+/// have been written: with its usual port, a trailing dot, or both. Each is that
+/// same server: none that compares as another is given.
+///
+/// [`forge_host_of`]: pill_proto::integrations::forge_host_of
+pub(super) fn also_written(host: &str) -> Vec<String> {
+    let dotted = host.rsplit_once(':').map_or_else(|| format!("{host}."), |(name, port)| format!("{name}.:{port}"));
+    let server = pill_proto::integrations::forge_host_of(host);
+    [format!("{host}:443"), dotted, format!("{host}.:443")].into_iter().filter(|other| other != host && pill_proto::integrations::forge_host_of(other) == server).collect()
+}
+
 fn noting() -> std::sync::MutexGuard<'static, ()> {
     NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -266,6 +277,14 @@ mod tests {
         // As a clone asks for it, by its host.
         assert_eq!(asked(&runner, "forgejo", "git.example.org:443", Some(false)).await.as_deref(), Ok("gitea-token-0001"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_servers_other_ways_of_being_written_are_all_its_own() {
+        assert_eq!(also_written("git.example.org"), ["git.example.org:443", "git.example.org.", "git.example.org.:443"]);
+        assert_eq!(also_written("git.example.org:8443"), ["git.example.org.:8443"]);
+        assert_eq!(also_written("[fe80::1]"), ["[fe80::1]:443"]);
+        assert!(also_written("fe80::1").is_empty(), "no port can be told from an address with no brackets");
     }
 
     /// One from before is given where the profile's last check passed, and is

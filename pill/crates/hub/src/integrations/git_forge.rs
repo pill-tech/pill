@@ -33,6 +33,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use pill_proto::integrations::forge_host_of;
 use pill_proto::wire::ToolSpec;
 use pill_proto::{Actor, Applied, Ask, AskId, AskState, AttachmentId, CapabilityTier, Deliverable, DeliverableId, DeliverableRevisionId, DeliverableSource, IntegrationPlace, IntegrationProfileRow, MemberId, Millis, NodeId, OutwardActionId, Output, PartSpec, ProjectId, Rejected, RepoLink, Revision, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
@@ -170,9 +171,9 @@ impl PrRef {
         format!("{}/{}#{}", self.host, self.repo.to_ascii_lowercase(), self.number)
     }
 
-    /// What its lock is held by.
+    /// What its lock is held by: one server's however its host is written.
     fn key(&self) -> (String, String, u64) {
-        (self.host.clone(), self.repo.to_ascii_lowercase(), self.number)
+        (forge_host_of(&self.host), self.repo.to_ascii_lowercase(), self.number)
     }
 
     /// The repository as GitLab's API names a project: every `/` encoded.
@@ -183,7 +184,7 @@ impl PrRef {
     /// Its page on its forge, under `base_url` when the profile names an
     /// `https://` one, else at its host.
     pub fn web_url(&self, base_url: Option<&str>) -> String {
-        let base = base_url.map(|b| b.trim().trim_end_matches('/')).filter(|b| b.starts_with("https://") && url_host(b).as_deref() == Some(self.host.as_str())).map(str::to_owned).unwrap_or_else(|| format!("https://{}", self.host));
+        let base = base_url.map(|b| b.trim().trim_end_matches('/')).filter(|b| b.starts_with("https://") && url_host(b).is_some_and(|at| same_server(&at, &self.host))).map(str::to_owned).unwrap_or_else(|| format!("https://{}", self.host));
         match self.forge {
             ForgeKind::Github => format!("{base}/{}/pull/{}", self.repo, self.number),
             ForgeKind::Gitlab => format!("{base}/{}/-/merge_requests/{}", self.repo, self.number),
@@ -222,6 +223,13 @@ fn url_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     (!authority.contains('@') && host_ok(&authority.to_ascii_lowercase())).then(|| authority.to_ascii_lowercase())
+}
+
+/// Whether two hosts are one server's, however each is written
+/// ([`forge_host_of`]): a profile's own is kept that way, a link's or a card's
+/// as it was written ([`url_host`]).
+fn same_server(a: &str, b: &str) -> bool {
+    forge_host_of(a) == forge_host_of(b)
 }
 
 /// A pull request's link read: GitHub's `/<owner>/<repo>/pull/<n>`,
@@ -596,7 +604,7 @@ pub struct ReadAs {
 /// host, else made from its path).
 fn finish(raw: RawPr, pr: &PrRef, read_as: &ReadAs, fetched_at: Millis) -> PullRequestSnapshotV1 {
     let repo = raw.repo.filter(|r| r.eq_ignore_ascii_case(&pr.repo) && repo_ok(pr.forge, r)).unwrap_or_else(|| pr.repo.clone());
-    let url = https_link(raw.url).filter(|u| url_host(u).as_deref() == Some(pr.host.as_str())).unwrap_or_else(|| pr.web_url(read_as.base_url.as_deref()));
+    let url = https_link(raw.url).filter(|u| url_host(u).is_some_and(|at| same_server(&at, &pr.host))).unwrap_or_else(|| pr.web_url(read_as.base_url.as_deref()));
     // Checks: newest first (by time, then as read), the newest of each name.
     let mut checks = raw.checks;
     checks.sort_by(|a, b| b.at.cmp(&a.at).then(b.seq.cmp(&a.seq)));
@@ -1590,7 +1598,7 @@ impl Usable {
 
     /// Whether it is for `host` (none: any).
     fn on_host(&self, host: Option<&str>) -> bool {
-        host.is_none_or(|h| self.host.eq_ignore_ascii_case(h))
+        host.is_none_or(|h| same_server(&self.host, h))
     }
 
     /// Why it does not read a pull request on `host`, another's.
@@ -1636,7 +1644,7 @@ pub(crate) fn choose<'a>(forge: ForgeKind, host: Option<&str>, repo: &str, named
         if crate::sandbox_git::repo_key(&link.repo) != wanted {
             continue;
         }
-        if link_host(&link.repo).is_some_and(|h| host.is_some_and(|host| !h.eq_ignore_ascii_case(host))) {
+        if link_host(&link.repo).is_some_and(|h| host.is_some_and(|host| !same_server(&h, host))) {
             continue;
         }
         if let Some(found) = link.profile.as_ref().and_then(|id| here.iter().find(|u| &u.profile.id == id).copied()) {
@@ -1672,7 +1680,7 @@ pub(crate) fn choose_rooted<'a>(asked: &PrAsk, named: Option<&str>, usable: &'a 
     };
     // Several there: the project's repository link may name one, by the
     // path without that one's own root.
-    for repo in usable.iter().filter(|u| host.is_some_and(|h| u.host.eq_ignore_ascii_case(h))).filter_map(rooted) {
+    for repo in usable.iter().filter(|u| host.is_some() && u.on_host(host)).filter_map(rooted) {
         if let Ok(chosen) = choose(asked.forge, host, &repo, named, usable, links) {
             if rooted(chosen).as_deref() == Some(repo.as_str()) {
                 return Ok((chosen, repo));
@@ -1686,7 +1694,7 @@ pub(crate) fn choose_rooted<'a>(asked: &PrAsk, named: Option<&str>, usable: &'a 
 /// it still may be used (and `fits`): never an error, the ordinary choice
 /// goes on.
 fn hinted<'a>(usable: &'a [Usable], host: &str, hints: &[Option<String>], fits: impl Fn(&Usable) -> bool) -> Option<&'a Usable> {
-    hints.iter().flatten().map(String::as_str).find_map(|hint| usable.iter().find(|u| u.host.eq_ignore_ascii_case(host) && (u.profile.id.as_str() == hint || u.profile.slug.eq_ignore_ascii_case(hint)) && fits(u)))
+    hints.iter().flatten().map(String::as_str).find_map(|hint| usable.iter().find(|u| u.on_host(Some(host)) && (u.profile.id.as_str() == hint || u.profile.slug.eq_ignore_ascii_case(hint)) && fits(u)))
 }
 
 /// The profile an ask's part names ([`part_pins`]): its id, else its
@@ -1716,7 +1724,7 @@ pub(crate) fn writer(pr: &PrRef, named: Option<&str>, hints: &[Option<String>], 
         Ok(found) => Ok(found.clone()),
         // None on its host may write, but some read: said as read-only.
         Err(why) => {
-            let on_host = |u: &Usable| u.host.eq_ignore_ascii_case(&pr.host);
+            let on_host = |u: &Usable| u.on_host(Some(&pr.host));
             let reads_only = !writers.iter().any(on_host) && usable.iter().any(on_host);
             Err(Rejected::invalid(if reads_only { READ_ONLY.to_owned() } else { why }))
         }
@@ -1852,7 +1860,7 @@ async fn token_of(way: &WayIn, forges: &crate::git::Forges, usable: &Usable, acc
 /// host, or the API host its forge's shape names for it (`api.github.com`).
 fn api_on_own_forge(base: &str, host: &str, api: &pill_proto::wire::ForgeApi) -> bool {
     let Some(at) = url_host(base) else { return false };
-    at == host.to_ascii_lowercase() || api.hosts.get(&host.to_ascii_lowercase()).and_then(|own| url_host(own)).is_some_and(|own| own == at)
+    same_server(&at, host) || api.hosts.get(&forge_host_of(host)).and_then(|own| url_host(own)).is_some_and(|own| same_server(&own, &at))
 }
 
 /// The hub's client to a profile's forge, signed as it.
