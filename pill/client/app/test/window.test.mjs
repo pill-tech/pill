@@ -91,6 +91,13 @@ test("a focused row in view is held as rows above it come, go or jump over it, a
   // Several at once, and rows above it that only changed height.
   assert.equal(focusAnchorShift(was, { keys: ["f", "e", "a", "b", "c", "d"], offset: 420 }), 88);
   assert.equal(focusAnchorShift(was, { keys, offset: 352 }), 20);
+  // The row right under it jumps over it, to under the pinned ones: one pinned, then three. Two that do, with none pinned.
+  const first = { ...was, key: "f", offset: 132 };
+  assert.equal(focusAnchorShift({ ...first, keys: ["P", "f", "x"] }, { keys: ["P", "x", "f"], offset: 176 }), 44);
+  assert.equal(focusAnchorShift({ ...first, keys: ["P", "Q", "R", "f", "x"] }, { keys: ["P", "Q", "R", "x", "f"], offset: 176 }), 44);
+  assert.equal(focusAnchorShift({ ...first, keys: ["f", "x", "y"] }, { keys: ["y", "x", "f"], offset: 220 }), 88);
+  // It jumps over the one above it itself, to under the pinned: not followed.
+  assert.equal(focusAnchorShift({ ...first, keys: ["P", "x", "f"] }, { keys: ["P", "f", "x"], offset: 88 }), 0);
   // At the very top, out of view, or under half a pixel: nothing.
   const up = { keys: ["f", "a", "b", "c", "d", "e"], offset: 376 };
   assert.equal(focusAnchorShift({ ...was, scrollTop: 0 }, up), 0);
@@ -111,10 +118,14 @@ test("which row moved is read from the two orders: the fewest that can have", ()
   assert.equal(movedItself("c", was, ["c", "a", "b", "d", "e"]), true, "it jumped to the top");
   assert.equal(movedItself("c", was, ["a", "b", "d", "e", "c"]), true, "it went to the end");
   assert.equal(movedItself("c", was, ["c", "new", "a", "b", "d", "e"]), true, "it jumped as another came");
-  // Neighbours swapped say neither: moved by the keyboard, unless it was first and another came over it.
+  // Neighbours swapped say neither: the one now above moved, wherever in the list they are.
   assert.equal(movedItself("c", was, ["a", "c", "b", "d", "e"]), true);
-  assert.equal(movedItself("c", was, ["a", "b", "d", "c", "e"]), true);
+  assert.equal(movedItself("c", was, ["a", "b", "d", "c", "e"]), false);
   assert.equal(movedItself("a", was, ["b", "a", "c", "d", "e"]), false);
+  assert.equal(movedItself("f", ["P", "f", "x"], ["P", "x", "f"]), false, "the first under a pinned one, another put over it");
+  assert.equal(movedItself("f", ["P", "Q", "R", "f", "x"], ["P", "Q", "R", "x", "f"]), false, "under three pinned ones");
+  assert.equal(movedItself("f", ["f", "x", "y"], ["y", "x", "f"]), false, "two put over it");
+  assert.equal(movedItself("f", ["P", "x", "f"], ["P", "f", "x"]), true, "put over the one above it");
   assert.equal(movedItself("gone", was, was.slice(1)), true);
 });
 
@@ -742,7 +753,9 @@ const FOCUS = `window.__wf = {
     __wf.s().scrollTop = top;
     await __w.frames(8);
     const ids = __w.rows(__wf.list()).map((li) => li.dataset.threadId).filter((id) => id && __wf.at(id).inside);
-    const id = ids[first ? 0 : ids.length - 1];
+    return __wf.focusOn(ids[first ? 0 : ids.length - 1]);
+  },
+  focusOn: async (id) => {
     if (!id) return null;
     __wf.li(id).querySelector('.row').focus({ preventScroll: true, focusVisible: true });
     await __w.frames(8);
@@ -804,7 +817,7 @@ for (const { name, width, height, coarse, threads } of [
       /** The focused row through one change: on every frame, until well after any move has played. */
       const held = async (what, was, change, done, by) => {
         await app.run(`__wf.watch(${J(was.id)})`);
-        change();
+        await change();
         await app.until(done, 10_000);
         await sleep(600);
         const now = await app.run(`({ ...__wf.at(${J(was.id)}), log: __wf.log })`);
@@ -849,22 +862,46 @@ for (const { name, width, height, coarse, threads } of [
       assert.ok(gone.out && gone.focused, `still out of view, still focused: ${J(gone)}`);
       // Nor is it gone to as it jumps itself from out of view.
       await left("the focused row jumps from out of view", () => top(was.id), `__wf.at(${J(was.id)}).pos === 1`);
-      // Moved with the keyboard past the edge of the view, it is followed wherever Chrome follows it (a focused row put
-      // elsewhere in the page): up in any list, down in a windowed one. Down in a list drawn whole it is the row under it
-      // that is put over it, so nothing scrolls, and the hold leaves that as it is.
-      for (const [key, by] of threads >= 60 ? [["ArrowUp", -1], ["ArrowDown", 1]] : [["ArrowUp", -1]]) {
-        was = await app.run(`__wf.focusLast(${mid}, ${by < 0})`);
-        assert.ok(was?.focused && was.pos > 4, J(was));
-        for (let n = 1; n <= 3; n++) {
-          await app.run(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${J(key)}, altKey: true, bubbles: true, cancelable: true })), true)`);
-          await app.until(`__wf.at(${J(was.id)}).pos === ${was.pos + n * by}`, 10_000);
-          await sleep(300);
-          const at = await app.run(`__wf.at(${J(was.id)})`);
-          assert.ok(at.focused && !at.out, `${key} ${n}, in sight: ${J(at)}`);
-        }
-        order = order.filter((k) => k !== was.id);
-        order.splice(was.pos - 1 + 3 * by, 0, was.id);
+      // Threads pinned over the rest: a bumped one comes to under them, not to the list's top. The first of the rest,
+      // focused, is held as the row right under it jumps over it, and not followed as it jumps back itself.
+      const pins = order.slice(0, 3);
+      for (const id of pins) cmd(app.hub, "thread.pin", { thread: id, on: true });
+      await app.until(`__wf.li(${J(pins[2])})?.classList.contains("pin-end")`, 10_000);
+      const [lead, under] = order.slice(3);
+      await app.run(`(document.activeElement?.blur?.(), __wf.s().scrollTop = 30, __w.frames(8))`);
+      was = await app.run(`__wf.focusOn(${J(lead)})`);
+      assert.ok(was?.focused && was.inside && was.top > 0 && was.pos === 4, `the first under the pinned, focused: ${J(was)}`);
+      const putUnderPins = (id) => {
+        order = [...pins, id, ...order.filter((k) => k !== id && !pins.includes(k))];
+        const out = cmd(app.hub, "thread.reorder", { project, order });
+        assert.ok(out.ok !== false, J(out));
+      };
+      was = await held("the row right under it jumps to under the pinned", was, () => putUnderPins(under), `__wf.at(${J(lead)}).pos === 5 && __wf.at(${J(under)}).pos === 4`, was.h);
+      await left("the focused row jumps to under the pinned", () => putUnderPins(lead), `__wf.at(${J(lead)}).pos === 4`);
+      for (const id of pins) cmd(app.hub, "thread.pin", { thread: id, on: false });
+      await app.until(`!__wf.list().querySelector("li.pin-end")`, 10_000);
+      // Moved up with the keyboard past the edge of the view, it is followed (by Chrome: a focused row put elsewhere in
+      // the page). Moved down, it is the row under it that is put over it: held where it is, in a list of any length.
+      const step = (key) => app.run(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${J(key)}, altKey: true, bubbles: true, cancelable: true })), true)`);
+      const stepped = (id, pos, to) => {
+        order = order.filter((k) => k !== id);
+        order.splice(pos - 1 + to, 0, id);
+      };
+      was = await app.run(`__wf.focusLast(${mid}, true)`);
+      assert.ok(was?.focused && was.pos > 4, J(was));
+      for (let n = 1; n <= 3; n++) {
+        await step("ArrowUp");
+        await app.until(`__wf.at(${J(was.id)}).pos === ${was.pos - n}`, 10_000);
+        await sleep(300);
+        const at = await app.run(`__wf.at(${J(was.id)})`);
+        assert.ok(at.focused && !at.out, `ArrowUp ${n}, in sight: ${J(at)}`);
       }
+      stepped(was.id, was.pos, -3);
+      was = await app.run(`__wf.focusLast(${mid})`);
+      assert.ok(was?.focused, J(was));
+      const from = was.pos;
+      for (let n = 1; n <= 3; n++) was = await held(`ArrowDown ${n}`, was, () => step("ArrowDown"), `__wf.at(${J(was.id)}).pos === ${from + n}`, was.h);
+      stepped(was.id, from, 3);
       // At the column's very top, it stays there.
       was = await app.run(`__wf.focusLast(0)`);
       assert.ok(was?.focused && was.top === 0, J(was));

@@ -119,8 +119,8 @@ function longestRising(xs: readonly number[]): number {
 /**
  * Whether `key` is what moved between two orders of a list, rather than the rows around it: the fewest rows that can
  * have moved to make the one from the other say so. Rows gone or new say nothing. Two neighbours that swapped say
- * neither, and it is then taken to have moved (a row moved one place with the keyboard), but for the list's first row
- * with another put over it: that is a row come to the top.
+ * neither: the one now above is then taken to have moved, as threads come up a list (to its top, or to under the pinned
+ * ones), so a row with another put over it did not move, and one put over another did.
  */
 export function movedItself(key: string, was: readonly string[], now: readonly string[]): boolean {
   if (was === now) return false;
@@ -143,7 +143,7 @@ export function movedItself(key: string, was: readonly string[], now: readonly s
   const stayed = longestRising(before.filter((i) => i < from)) + 1 + longestRising(after.filter((i) => i > from));
   const without = longestRising([...before, ...after]);
   if (stayed !== without) return stayed < without;
-  return passing || before.length !== 1;
+  return passing;
 }
 
 /**
