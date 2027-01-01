@@ -237,10 +237,14 @@ impl<'a> Scan<'a> {
         name > 0 && if json { quoted && rest.get(name + 1) == Some(&b':') } else { matches!(rest.get(name + usize::from(quoted)), Some(b'=' | b':')) }
     }
 
-    /// `value` to its end, where it goes on past what was looked at.
+    /// `value` to its end, where it goes on past what was looked at: to the
+    /// HTML tags that close it, as [`Scan::value`] ends one.
     fn whole(&self, value: Value, tight: bool) -> Value {
         if value.cut {
-            Value { to: self.run(value.from, tight, usize::MAX).max(value.to), cut: false, ..value }
+            let end = self.run(value.from, tight, usize::MAX);
+            // One that ends in a mark with a space in it is past its run.
+            let to = if end < value.to { value.to } else { value.from + before_tags(&self.text[value.from..end]).len() };
+            Value { to, cut: false, ..value }
         } else {
             value
         }
@@ -335,6 +339,9 @@ impl<'a> Scan<'a> {
         // Where the last user name given ends: a password's label right
         // after it is part of the same login, whatever its value reads as.
         let mut user_end: Option<usize> = None;
+        // The label the last value took with it: `assignments`, after, finds
+        // it no more, so what it gives is read here.
+        let mut taken: Option<usize> = None;
         while at < bytes.len() {
             if !super::name_char(bytes[at] as char) || (at > 0 && super::name_char(bytes[at - 1] as char)) {
                 at += 1;
@@ -356,9 +363,9 @@ impl<'a> Scan<'a> {
             } else if matches!(name, "token" | "secret" | "key") || name.ends_with("_token") || name.ends_with("_key") || name.ends_with("_secret") {
                 // Only as `assignments` cannot read it, and only random. Nor
                 // does it take a label left after it, as in `password`.
-                let value = self.given(at, end).filter(|(by, _)| *by != By::Space).map(|(_, value)| value);
-                let value = value.map(|value| self.left_after(value).unwrap_or(value));
-                value.filter(|value| self.random(value))
+                let given = self.given(at, end).filter(|(by, _)| *by != By::Space);
+                let given = given.map(|(by, value)| (by, self.left_after(value).unwrap_or(value)));
+                given.filter(|(by, value)| self.random(value) || (taken == Some(at) && matches!(by, By::Mark { .. }) && self.assigned(value))).map(|(_, value)| value)
             } else if raw == "-u" || raw == "--user" {
                 self.curl_user(at, end)
             } else {
@@ -396,8 +403,15 @@ impl<'a> Scan<'a> {
                 at = at.max(value.to);
             }
             at = next.map_or(at, |(from, _)| from.max(end));
+            taken = next.map(|_| at);
         }
         self.spans
+    }
+
+    /// Whether `assignments` would take a value of a token's label.
+    fn assigned(&self, value: &Value) -> bool {
+        let said = self.of(value);
+        said.chars().count() >= 3 && !said.trim_start_matches(['"', '\'', '`']).starts_with("[redacted") && !super::prose(said) && !self.stands_in(value)
     }
 
     /// Whether a value is one random word, no id and no code.
@@ -669,8 +683,9 @@ impl<'a> Scan<'a> {
         if matches!(self.byte(rest), None | Some(b'\n' | b'\r')) {
             return Some(value);
         }
+        // One that goes on past what was looked at is no word of a sentence.
         let cut = self.before_label(value);
-        if cut.to < value.to {
+        if value.cut || cut.to < value.to {
             return Some(cut);
         }
         if !matches!(self.byte(to), Some(b',' | b';' | b'|')) {
@@ -775,24 +790,27 @@ impl<'a> Scan<'a> {
 
     /// Whether a value stands for one to fill in ([`placeholder`]), also one
     /// cut at a space that closes further on its line: `$(cat /run/x)`,
-    /// `<your password>`. One that nothing closes is a password.
+    /// `<your password>`. All of it must read so, to what closes it: in
+    /// `<kestrel -> works` and `<kestrel > out` nothing does.
     fn stands_in(&self, value: &Value) -> bool {
         let said = self.of(value);
         if placeholder(said) {
             return true;
         }
-        let (open, close) = if said.starts_with("$(") { ('(', ')') } else { ('<', '>') };
-        let Some(inside) = said.strip_prefix("$(").or_else(|| said.strip_prefix('<')) else { return false };
-        let words = if close == ')' { command(inside) } else { to_fill(inside) };
-        let mut depth = 1u32;
-        let near = &self.text[value.to..self.within(value.to, CALL_MOST)];
-        words
-            && !value.cut
-            && !inside.contains([open, close])
-            && near.chars().take_while(|&c| c != '\n').any(|c| {
-                depth = if c == open { depth + 1 } else { depth - u32::from(c == close) };
-                depth == 0
-            })
+        let (open, close, reads): (_, _, fn(&str) -> bool) = if said.starts_with("$(") { ("$(", ')', command) } else { ("<", '>', to_fill) };
+        let line = self.text[value.to..self.within(value.to, CALL_MOST)].split('\n').next().unwrap_or_default();
+        if value.quoted || value.cut || !said.starts_with(open) || !line.starts_with(blank) {
+            return false;
+        }
+        let Some(end) = line.find(close) else { return false };
+        let inside = &self.text[value.from + open.len()..value.to + end];
+        // `(pass: $(kestrel ok)`: it closes the bracket around them.
+        let around = || {
+            let before = self.text[self.back(value.from, HOST_WITHIN)..value.from].rsplit('\n').next().unwrap_or_default();
+            before.matches('(').count() > before.matches(')').count() && !line[end + 1..].contains(')')
+        };
+        // Each word by itself: `<64 hex>`.
+        inside.split(' ').all(|word| reads(word) && word.contains(|c: char| c.is_ascii_alphanumeric())) && (close == '>' || !around())
     }
 
     /// Whether what follows a label is the next label and no value, a mark or
@@ -1033,7 +1051,7 @@ impl<'a> Scan<'a> {
     /// just now (`://user:[redacted]@host/…`) is no label left before, also
     /// where what was looked at ends right on its mark. So does what quotes hold.
     fn left_after(&self, value: Value) -> Option<Value> {
-        let ends = self.of(&value).ends_with(super::VALUE) && !self.text[value.to..].starts_with('@');
+        let ends = self.of(&value).ends_with(super::VALUE) && (!value.cut || self.ended(value.to));
         (!value.quoted && ends).then(|| self.left(value)).flatten()
     }
 
@@ -1058,7 +1076,9 @@ impl<'a> Scan<'a> {
         let said = if self.last_word(&value).is_some_and(|(from, to)| to - from > 3) { said.trim_end_matches('=') } else { said };
         let Some((cut, mark)) = said.char_indices().rev().find(|&(_, c)| !super::name_char(c)) else { return value };
         let next = value.from + cut + mark.len_utf8();
-        if cut == 0 || value.quoted || !self.label(next).is_some_and(|end| self.marked(end) && (!value.cut || self.ends_run(end))) {
+        // An opening tag alone is before it (`<strong>password`): no value.
+        let opens = open_tag(said) == Some(cut + mark.len_utf8());
+        if cut == 0 || opens || value.quoted || !self.label(next).is_some_and(|end| self.marked(end) && (!value.cut || self.ends_run(end))) {
             return value;
         }
         Value { to: value.from + trimmed(&said[..cut]).len(), cut: false, ..value }
@@ -1085,9 +1105,13 @@ impl<'a> Scan<'a> {
     /// white space before its mark, or nothing but closing marks after it.
     fn ends_run(&self, end: usize) -> bool {
         let mark = self.mark(end);
-        let after = &self.text[mark + 1..self.within(mark + 1, PAREN_MOST)];
-        let after = after.split(char::is_whitespace).next().unwrap_or_default();
-        self.text[end..mark].contains(char::is_whitespace) || trimmed(after.trim_end_matches('=')).is_empty()
+        self.text[end..mark].contains(char::is_whitespace) || self.ended(mark + 1)
+    }
+
+    /// Whether the run that `at` is in has nothing more from there: closing
+    /// marks and tags alone, up to white space.
+    fn ended(&self, at: usize) -> bool {
+        closes_label(trimmed(self.text[at..self.token(at, &[])].trim_end_matches('=')))
     }
 
     /// The password right after an account's name (`root …`, `root@pam …`)
@@ -1243,6 +1267,18 @@ fn closes_tag(text: &str) -> bool {
     END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| rest.is_empty() || rest.starts_with('<') || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
 }
 
+/// A run without the closing HTML tags at its end, and the marks after them
+/// (`…</b>:`). Only tags: what else is in it (`…</b><x7`) may be a password's.
+fn before_tags(run: &str) -> &str {
+    let mut before = run;
+    loop {
+        let marked = before.trim_end_matches(|c: char| c.is_ascii_punctuation() && !matches!(c, '<' | '>'));
+        let closes = |tag: &&&str| marked.len().checked_sub(tag.len()).is_some_and(|from| marked.as_bytes()[from..].eq_ignore_ascii_case(tag.as_bytes()));
+        let Some(tag) = END_TAGS.iter().chain(LABEL_TAGS).chain(&["<br>", "<br/>"]).find(closes) else { return before };
+        before = &marked[..marked.len() - tag.len()];
+    }
+}
+
 /// A value without the marks that end a sentence, a list or a quote after
 /// it: a closing bracket only where the value opens none.
 fn trimmed(mut value: &str) -> &str {
@@ -1335,15 +1371,18 @@ fn host_like(host: &str) -> bool {
 /// `$(cat /run/x)`, `{{ name }}`, `<password>`. A bracket it opens it closes
 /// (`${A:+x7…` is a password), and what `${NAME:-…}` gives where the name is
 /// not set stands for one too: else that is the password.
-fn placeholder(value: &str) -> bool {
-    let mut value = value;
+fn placeholder(whole: &str) -> bool {
+    let mut value = whole;
     let name = |text: &str| !text.is_empty() && text.bytes().all(|b| super::name_char(b as char) || b == b'.');
     while let Some(rest) = value.strip_prefix("${") {
         let Some(inside) = rest.strip_suffix('}') else { return false };
         let end = inside.find(|c: char| !super::name_char(c)).unwrap_or(inside.len());
         let (named, given) = inside.split_at(end);
-        // `${NAME-x7…}`, never `${db-password}`.
-        if named.is_empty() || named.split_once('-').is_some_and(|(_, given)| loose(given)) {
+        // `${NAME-…}` gives a password; a name with a `-` of its own is in
+        // one case, with no digits: `${db-password}`.
+        let own = |c: fn(&u8) -> bool| named.bytes().all(|b| c(&b) || matches!(b, b'-' | b'_'));
+        let given_one = named.split_once('-').is_some_and(|(_, given)| loose(given) || !(own(u8::is_ascii_lowercase) || own(u8::is_ascii_uppercase)));
+        if named.is_empty() || given_one {
             return false;
         }
         match given.strip_prefix(":-").or_else(|| given.strip_prefix(":+")) {
@@ -1362,7 +1401,9 @@ fn placeholder(value: &str) -> bool {
         return plain && (!lower || (!upper && name.contains('_')) || names_password(&name.to_ascii_lowercase()).is_some());
     }
     if let Some(rest) = value.strip_prefix("{{") {
-        return rest.is_empty() || rest.strip_suffix("}}").is_some_and(name);
+        // `{{` alone is one cut at its space (`{{ name }}`), never what
+        // `${NAME:-…}` gives.
+        return (rest.is_empty() && value.len() == whole.len()) || rest.strip_suffix("}}").is_some_and(name);
     }
     if let Some(rest) = value.strip_prefix('<') {
         return rest.strip_suffix('>').is_some_and(to_fill);
@@ -1372,7 +1413,7 @@ fn placeholder(value: &str) -> bool {
 
 /// Whether what `$(` opens reads as a command: `cat /run/x`.
 fn command(inside: &str) -> bool {
-    inside.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b' ' | b'/' | b'.' | b'_' | b'-' | b')'))
+    inside.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b' ' | b'/' | b'.' | b'_' | b'-'))
 }
 
 /// Whether what `<` opens reads as what to put there: `your password`, `1`.
