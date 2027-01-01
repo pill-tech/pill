@@ -1985,6 +1985,24 @@ export const UUX_EXPR = String.raw`(() => {
     return c;
   };
   const wholeIn = (el, r) => { const c = clipOf(el); return r.left >= c.left - 1 && r.top >= c.top - 1 && r.right <= c.right + 1 && r.bottom <= c.bottom + 1; };
+  // Clipped to nothing: what holds it clips, and has no height (or width) of its own, so none of it is painted, whatever
+  // its own box. The phone Terminal's key deck is made ahead of its opening in a slot of no height (terminal/Foot.tsx), and
+  // is laid out there for two frames before content-visibility hides it. Only a clip that reaches it: none past a fixed box
+  // or an open popover, and none of a static box for one placed absolutely. What is only scrolled or cut by a box that has
+  // a size is measured.
+  const clippedAway = (el) => {
+    let pos = getComputedStyle(el).position;
+    for (let e = el, up = el.parentElement; up && up !== document.body && up !== document.documentElement; e = up, up = up.parentElement) {
+      if (pos === 'fixed' || e.matches(':popover-open, :modal')) return false;
+      const s = getComputedStyle(up);
+      if (pos === 'absolute' && s.position === 'static') continue;
+      pos = s.position;
+      if (s.display === 'contents' || s.display === 'inline') continue;
+      const b = up.getBoundingClientRect(), paint = /paint|strict|content/.test(s.contain);
+      if ((b.height <= 0.5 && (paint || s.overflowY !== 'visible')) || (b.width <= 0.5 && (paint || s.overflowX !== 'visible'))) return true;
+    }
+    return false;
+  };
   // An ask's answer bar docked on its pane's foot, a secret's own bar or a notice's foot (asks-focus.css, Step 3 #24147): sticky, its foot corners square,
   // its foot on the ask pane's own foot to the pixel, and that foot the window's own (within 1px). There it is the
   // pane's bottom edge, not a card near it: at the end of a tall ask's scroll (or an ask that just fills its pane) it
@@ -2080,7 +2098,7 @@ export const UUX_EXPR = String.raw`(() => {
   for (const el of cands) {
     if (el.matches(FRAME) || el.closest(FULL) || !vis(el)) continue;
     const r = el.getBoundingClientRect();
-    if (r.right <= 0 || r.left >= W || r.bottom <= 0 || r.top >= H) continue;
+    if (r.right <= 0 || r.left >= W || r.bottom <= 0 || r.top >= H || clippedAway(el)) continue;
     // Its place across depends on a sideways scroll: a strip's own parts are the strip's (rule 3) to say.
     if (scrollerOf(el, 'x')) continue;
     const k = keyOf(el);
@@ -2307,9 +2325,10 @@ export const GLOSSARY_FLOOR = String.raw`(() => {
 
 // The UUX rules prove themselves before a run (and in layout-lint-uux.test.mjs): one fault of each kind, each marked
 // lint-uux-bad, and beside them what each rule must leave alone, each marked lint-uux-ok (a button, a pulse's words, the
-// Desk's main and the dark lockup with the legacy classes; Node.js; a full-bleed box at the edge; an ask's answer bar
-// docked on its pane's foot; a strip that fits; a thread row named as a Dock destination; the live status twice while
-// scrolled away, Jump to latest shown). Measured at a phone's width (the Dock rule holds there only).
+// Desk's main and the dark lockup with the legacy classes; Node.js; a full-bleed box at the edge; a button near it
+// clipped to nothing; an ask's answer bar docked on its pane's foot; a strip that fits; a thread row named as a Dock
+// destination; the live status twice while scrolled away, Jump to latest shown). Measured at a phone's width (the Dock
+// rule holds there only).
 const UUX_PROBE_HTML = [
   // 1. Legacy: a .sec card and a .ptb table (said); a button, a pulse's words, the Desk's main, the dark lockup (not).
   '<section class="sec lint-uux-bad" style="position:absolute;left:20px;top:440px;width:100px;height:20px;margin:0"></section>',
@@ -2318,11 +2337,13 @@ const UUX_PROBE_HTML = [
   '<span class="lint-uux-ok pls" style="position:absolute;left:70px;top:470px">p</span>',
   '<div class="lint-uux-ok main dk" style="position:absolute;left:90px;top:470px;width:30px;height:20px;display:block"></div>',
   '<span class="wmk" style="position:absolute;left:130px;top:470px;display:block"><i class="lint-uux-ok dk" style="display:block;width:10px;height:10px"></i></span>',
-  // 2. Edges: a composer 2px off the bottom, a dialog's button 3px off the right (said); a full-bleed box at the left (not).
+  // 2. Edges: a composer 2px off the bottom, a dialog's button 3px off the right (said); a full-bleed box at the left, and a
+  //    button 3px off the left in a box of no height that clips it (not).
   '<div class="comp lint-uux-bad" style="position:absolute;left:20px;right:20px;bottom:2px;height:40px;border:1px solid #888;margin:0"></div>',
   '<div role="dialog" aria-label="lint probe" style="position:absolute;inset:0;display:block">',
   '<div class="lint-uux-ok" data-full-bleed style="position:absolute;left:0;top:200px;width:200px;height:40px;border:1px solid #888"></div>',
   '<button type="button" class="btn lint-uux-bad" style="position:absolute;right:3px;top:300px;width:100px;height:40px;margin:0">OK</button>',
+  '<div style="position:absolute;left:0;right:0;top:250px;height:0;overflow:clip"><button type="button" class="btn lint-uux-ok" style="position:absolute;left:3px;top:0;width:100px;height:40px;margin:0">OK</button></div>',
   '</div>',
   //    An ask's answer bar on its pane's foot, its foot corners square (not: docked by design, #24147); one with round
   //    foot corners on its pane's foot (said).

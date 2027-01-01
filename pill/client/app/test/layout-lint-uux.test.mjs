@@ -490,6 +490,34 @@ test("uux-edge-clearance: flush edges said by edge and pane, 8px and full-bleed 
   }
 });
 
+// The phone Terminal's key deck, made ahead of its opening (terminal/Foot.tsx): its keys are laid out at their full size,
+// 6px off each side, in a slot of no height that clips, two frames before content-visibility hides them. None of it is
+// painted, so none of it is said. Open, or where the clip does not reach what is in it, it still is.
+test("uux-edge-clearance: what an ancestor clips to nothing not said; the same with a height, unclipped, or out of the clip's reach still said", BROWSER, async () => {
+  const p = await page(390, 844);
+  try {
+    const KEYS = '<span class="keys" style="position:absolute;left:6px;top:0;width:160px;height:48px;background:#444"></span><button class="get" style="position:absolute;right:6px;top:0;width:130px;height:48px;border:0;background:#444">Get clipboard</button>';
+    const both = ["button.get@viewport-right", "span.keys@viewport-left"];
+    const deck = async (slot) => keysOf(await p.measure(`<div class="main" style="position:fixed;inset:0"><div class="slot" style="position:absolute;left:0;right:0;top:300px;${slot}"><div class="deck" style="position:relative;height:260px">${KEYS}</div></div></div>`), "uux-edge-clearance");
+    for (const slot of ["height:0;overflow:clip", "height:0;overflow:hidden", "height:0;contain:paint", "height:0;overflow-x:visible;overflow-y:clip"]) assert.deepEqual(await deck(slot), [], slot);
+    for (const slot of ["height:260px;overflow:clip", "height:20px;overflow:clip", "height:0", "height:0;overflow-x:clip;overflow-y:visible"]) assert.deepEqual(await deck(slot), both, slot);
+    // No width does as no height does.
+    const narrow = (clip) => p.measure(`<div class="main" style="position:fixed;inset:0"><div style="position:absolute;left:6px;top:300px;width:0;height:60px;${clip}"><div class="card thin" style="width:200px;height:48px;background:#444"></div></div></div>`);
+    assert.deepEqual(keysOf(await narrow("overflow:clip"), "uux-edge-clearance"), []);
+    assert.deepEqual(keysOf(await narrow(""), "uux-edge-clearance"), ["div.card.thin@viewport-left"]);
+    // Out of the clip's reach: a fixed box, one placed absolutely past a static slot, and an open popover.
+    const slot = (inner) => `<div class="main" style="position:fixed;inset:0"><div style="height:0;overflow:clip">${inner}</div></div>`;
+    const at = "left:6px;top:300px;width:160px;height:48px;background:#444";
+    assert.deepEqual(keysOf(await p.measure(slot(`<div class="card fix" style="position:fixed;${at}"></div>`)), "uux-edge-clearance"), ["div.card.fix@viewport-left"]);
+    assert.deepEqual(keysOf(await p.measure(slot(`<div class="card abs" style="position:absolute;${at}"></div>`)), "uux-edge-clearance"), ["div.card.abs@viewport-left"]);
+    await p.measure(slot(`<div class="card pop" popover="manual" style="position:absolute;inset:auto;margin:0;border:0;padding:0;${at}"></div>`));
+    await p.run("(document.querySelector('.pop').showPopover(), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))");
+    assert.deepEqual(keysOf(await p.run(UUX_EXPR), "uux-edge-clearance"), ["div.card.pop@viewport-left"]);
+  } finally {
+    await p.close();
+  }
+});
+
 // Needs you > Multi ask at 1440x900 (#32639): a tall ask scrolled to its end leaves its answer bar on the window's foot,
 // docked there by design (asks-focus.css, #24147: sticky at bottom:-24px through the pane's 24px padding, square foot
 // corners). Its bottom edge is the pane's, not a card's; everything else about it, and everything else in the pane, is
