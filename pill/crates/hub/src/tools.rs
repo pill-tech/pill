@@ -7294,12 +7294,9 @@ pub const HIGH_CONTEXT_SEND_WARN_TOKENS: u64 = 120_000;
 /// thread was asked to compact since its last turn and has not yet, for its
 /// next turn compacts it first. Advice alone: the message is queued.
 fn high_context_note(store: &pill_record::SqliteStore, target: &ThreadId) -> Result<Option<String>, pill_record::StoreError> {
-    use pill_proto::EventKind;
     let Some(row) = store.find::<pill_proto::Thread>(target.as_str())? else { return Ok(None) };
     let Some(used) = row.context.as_ref().map(|context| context.used).filter(|used| *used >= HIGH_CONTEXT_SEND_WARN_TOKENS) else { return Ok(None) };
-    let compactions = store.events_of_kinds(&pill_proto::RowRef::new(pill_proto::RowKind::Thread, target.as_str()), &[EventKind::ThreadCompactAsked, EventKind::ThreadCompacted])?;
-    let last_turn = row.last_turn.as_ref().map_or(0, |turn| turn.at);
-    if compactions.last().is_some_and(|event| event.kind == EventKind::ThreadCompactAsked && event.at >= last_turn) {
+    if store.compaction_pending_since(target, row.last_turn.as_ref().map_or(0, |turn| turn.at))? {
         return Ok(None);
     }
     Ok(Some(format!(

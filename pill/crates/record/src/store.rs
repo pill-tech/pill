@@ -826,6 +826,18 @@ pub(crate) fn local_active_jobs_sql() -> String {
 pub(crate) const SANDBOX_JOBS_OF_A_THREAD: &str =
     "SELECT COUNT(*) FROM r_job WHERE json_extract(body, '$.thread') = ?1 AND json_extract(body, '$.sandbox') IS NOT NULL";
 
+/// A thread's events, newest first, the thread bound to `?2` and the most of
+/// them to `?3` ([`SqliteStore::compaction_pending_since`]): its row's range
+/// of `events_row` walked backwards, so nothing is sorted and a reader that
+/// stops early has read no further. Of every kind: a `kind IN (...)` here
+/// would pass over a history with none of them to its very start.
+pub(crate) const NEWEST_EVENTS_OF_A_THREAD: &str =
+    "SELECT at, kind FROM events WHERE row_kind = ?1 AND row_id = ?2 ORDER BY seq DESC LIMIT ?3";
+
+/// The most of one thread's newest events
+/// [`SqliteStore::compaction_pending_since`] walks.
+const COMPACTION_PENDING_EVENTS_MOST: i64 = 512;
+
 /// The live jobs' keys, by id ([`SqliteStore::job_keys`]), of one state
 /// and one id where they are named, bound in that order: every one from
 /// the index over the jobs' columns (`r_job_keys`) alone, one by its key.
@@ -3185,6 +3197,31 @@ impl SqliteStore {
     pub fn sandbox_jobs_count_of(&self, thread: &ThreadId) -> Result<usize, StoreError> {
         let count: i64 = self.conn.prepare_cached(SANDBOX_JOBS_OF_A_THREAD)?.query_row([thread.as_str()], |row| row.get(0))?;
         Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// Whether `thread` was asked to compact at `since` or after and has not
+    /// yet: the newest of its `thread.compact_asked` and `thread.compacted`
+    /// from then on is an ask. Its events are walked newest first
+    /// ([`NEWEST_EVENTS_OF_A_THREAD`]), to the first of those two or the
+    /// first event before `since`, and never more than
+    /// [`COMPACTION_PENDING_EVENTS_MOST`] of them (an ask further back than
+    /// that is not found): however long its history, a short read.
+    pub fn compaction_pending_since(&self, thread: &ThreadId, since: Millis) -> Result<bool, StoreError> {
+        let mut stmt = self.conn.prepare_cached(NEWEST_EVENTS_OF_A_THREAD)?;
+        let mut rows = stmt.query(params![RowKind::Thread.as_str(), thread.as_str(), COMPACTION_PENDING_EVENTS_MOST])?;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, Millis>(0)? < since {
+                break;
+            }
+            let kind: String = row.get(1)?;
+            if kind == EventKind::ThreadCompactAsked.as_str() {
+                return Ok(true);
+            }
+            if kind == EventKind::ThreadCompacted.as_str() {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     /// The threads waiting on a job's end: each `notify_thread` (which may
@@ -9356,6 +9393,109 @@ mod pulse_held_tests {
         assert!(held.holds(&w.store.conn, &never).unwrap(), "a thread the record never had");
         assert!(!held.holds(&w.store.conn, &w.talk).unwrap(), "a live thread of work");
         assert!(!held.holds(&w.store.conn, &w.me).unwrap(), "itself");
+    }
+}
+
+/// Whether a thread is still to compact, read from its newest events alone.
+#[cfg(test)]
+mod compaction_pending_tests {
+    use pill_proto::{EventKind, IdGen, Millis, RowKind, ThreadId};
+    use rusqlite::StatementStatus;
+
+    use super::{SqliteStore, COMPACTION_PENDING_EVENTS_MOST, NEWEST_EVENTS_OF_A_THREAD};
+
+    const ASKED: EventKind = EventKind::ThreadCompactAsked;
+    const COMPACTED: EventKind = EventKind::ThreadCompacted;
+    const OTHER: EventKind = EventKind::ThreadMessageQueued;
+
+    /// `many` events of `thread`, each of `kind` and at `at`.
+    fn events(store: &SqliteStore, thread: &ThreadId, kind: EventKind, at: Millis, many: i64) {
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < ?5) \
+                 INSERT INTO events (rev, at, actor, cause, kind, row_kind, row_id, detail) \
+                 SELECT COALESCE((SELECT MAX(rev) FROM events), 0) + v, ?1, '{\"kind\":\"hub\"}', NULL, ?2, ?3, ?4, '{}' FROM n",
+                rusqlite::params![at, kind.as_str(), RowKind::Thread.as_str(), thread.as_str(), many],
+            )
+            .unwrap();
+    }
+
+    /// The newest of its asks and compactions since then decides, whatever
+    /// else happened to it after; one before then, or another thread's, says
+    /// nothing.
+    #[test]
+    fn a_compaction_is_pending_from_its_ask_until_it_is_done() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut ids = IdGen::new();
+        let (ours, theirs) = (ids.id::<ThreadId>(1), ids.id::<ThreadId>(2));
+        let pending = |since| store.compaction_pending_since(&ours, since).unwrap();
+        assert!(!pending(0), "no events");
+        events(&store, &theirs, ASKED, 1_000, 1);
+        events(&store, &ours, OTHER, 1_000, 1);
+        assert!(!pending(0), "another thread's ask");
+        events(&store, &ours, ASKED, 1_000, 1);
+        events(&store, &ours, OTHER, 1_100, 3);
+        assert!(pending(0) && pending(1_000), "asked at that very time, or after it");
+        assert!(!pending(1_001), "asked before it");
+        events(&store, &ours, COMPACTED, 1_200, 1);
+        assert!(!pending(0) && !pending(1_000), "done since");
+        events(&store, &ours, ASKED, 1_300, 1);
+        assert!(pending(1_000), "asked again");
+    }
+
+    /// A long history before then costs nothing: the same work as with none,
+    /// and the same answer, its old asks never reached. Nor is a thread that
+    /// never ended a turn (`since` 0) walked past its newest
+    /// [`COMPACTION_PENDING_EVENTS_MOST`] events.
+    #[test]
+    fn a_long_history_is_never_walked_for_a_pending_compaction() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut ids = IdGen::new();
+        let (short, long) = (ids.id::<ThreadId>(1), ids.id::<ThreadId>(2));
+        // The steps SQLite took for one look, by the statement it keeps.
+        let looked = |thread: &ThreadId, since: Millis| {
+            let steps = || store.conn.prepare_cached(NEWEST_EVENTS_OF_A_THREAD).unwrap().reset_status(StatementStatus::VmStep);
+            steps();
+            let pending = store.compaction_pending_since(thread, since).unwrap();
+            (pending, steps())
+        };
+        events(&store, &short, ASKED, 1_000, 2);
+        events(&store, &long, ASKED, 1_000, 5_000);
+        events(&store, &long, OTHER, 1_000, 5_000);
+        for thread in [&short, &long] {
+            events(&store, thread, OTHER, 2_000, 3);
+        }
+        let (none, few) = looked(&short, 2_000);
+        assert!(!none && few > 0, "{few}");
+        assert_eq!(looked(&long, 2_000), (false, few), "10,000 events before it");
+        // Asked since, under what came after it.
+        for thread in [&short, &long] {
+            events(&store, thread, ASKED, 2_100, 1);
+            events(&store, thread, OTHER, 2_200, 3);
+        }
+        let (asked, few) = looked(&short, 2_000);
+        assert!(asked);
+        assert_eq!(looked(&long, 2_000), (true, few));
+
+        // With no turn to stop at: its newest events alone.
+        let endless = ids.id::<ThreadId>(3);
+        events(&store, &endless, ASKED, 1_000, 1);
+        events(&store, &endless, OTHER, 1_000, COMPACTION_PENDING_EVENTS_MOST - 1);
+        let (asked, most) = looked(&endless, 0);
+        assert!(asked, "the last one walked");
+        events(&store, &endless, OTHER, 1_000, 5_000);
+        let (asked, steps) = looked(&endless, 0);
+        assert!(!asked && steps <= most + 10, "{steps} steps, {most} for the most it walks");
+
+        for analyzed in [false, true] {
+            if analyzed {
+                store.conn.execute_batch("ANALYZE;").unwrap();
+            }
+            let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {NEWEST_EVENTS_OF_A_THREAD}")).unwrap();
+            let plan: Vec<String> = stmt.query_map(rusqlite::params![RowKind::Thread.as_str(), long.as_str(), 1], |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert_eq!(plan, ["SEARCH events USING INDEX events_row (row_kind=? AND row_id=?)"], "analyzed: {analyzed}");
+        }
     }
 }
 
