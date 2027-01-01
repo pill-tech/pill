@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { cmd, rows } from "./deliverables-seed.mjs";
+import { hubGone, hubPid } from "./hub-pid.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DEMO = resolve(here, "../demo/run.mjs");
@@ -191,7 +192,11 @@ async function seed(dir) {
     made.push({ spec, id, threads, at: at?.map((x) => x.started) });
   }
   await new Promise((r) => setTimeout(r, 1500));
+  // The demo does not wait for the hub it stops, and a copy of the folder fails on a database's `-wal` or `-shm` that goes
+  // as the hub closes it: seeded once the hub is gone. Looked up first, so a hub that cannot be seen is not taken for gone.
+  hubPid(hub);
   await d.stop();
+  await hubGone(hub);
 
   writeFileSync(join(dir, "routines-ux.json"), J({ cobalt, made, routines: Object.fromEntries(made.map((m) => [m.spec.name, m.id])) }));
   console.log(`seeded ${made.length} routines in ${dir}`);
