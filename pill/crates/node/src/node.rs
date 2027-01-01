@@ -3272,6 +3272,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The hub's Muse account granted to this node, and a harness table of the
+    /// operator's own whose Muse home names no `XDG_CONFIG_HOME`: the granted
+    /// turn does not start (the lane check lets it by, as Muse cannot be
+    /// asked), nor one through the gateway, nor a system job. Each would run
+    /// on the person's own `~/.config/muse`.
+    #[test]
+    fn a_granted_muse_turn_is_refused_where_its_home_names_no_config_root() {
+        use crate::grants::RunAuth;
+        let dir = std::env::temp_dir().join(format!("pill-node-muse-no-root-{}", uuid::Uuid::new_v4()));
+        let store = Store::open(&dir.join("node.sqlite3")).unwrap();
+        let [granted, gateway]: [pill_proto::ThreadId; 2] = ["thr_01M9ECNYV31QHP2887N7N1083D", "thr_01M9ECNYV31QHP2887N7N1083E"].map(|id| id.parse().unwrap());
+        for (thread, mode) in [(&granted, RunAuth::Account), (&gateway, RunAuth::Api)] {
+            let folder = dir.join("work").join(thread.as_str());
+            std::fs::create_dir_all(&folder).unwrap();
+            store
+                .add_thread(&crate::store::ThreadRow {
+                    thread: thread.clone(),
+                    chat: format!("chat-{}", thread.as_str()),
+                    title: String::new(),
+                    harness: "muse".into(),
+                    model: None,
+                    folder: folder.to_string_lossy().into_owned(),
+                    parent: None,
+                    token: Some("tok".into()),
+                    merge: String::new(),
+                    quiet_after_ms: None,
+                    created_at: 1,
+                    ask_before: Default::default(),
+                    effort: None,
+                    run_auth: Some(mode),
+                })
+                .unwrap();
+        }
+        let config = Config {
+            data: dir.clone(),
+            hub: "ws://127.0.0.1:9".into(),
+            key: "a-key".into(),
+            node: None,
+            engine_port: Some(9),
+            engine_feed: "http://127.0.0.1:9".into(),
+            heartbeat_ms: 15_000,
+            key_file: None,
+            stop_grace: std::time::Duration::from_secs(1),
+            run_taken: std::time::Duration::from_secs(5),
+            join: None,
+        };
+        let shipped: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../harnesses/muse.json")).unwrap();
+        let mut bare = shipped.clone();
+        bare.home.as_mut().unwrap().env.remove("XDG_CONFIG_HOME").expect("the shipped table names it");
+        let settings = |table: &pill_proto::wire::HarnessSettings| Settings { address: Some("http://hub:1".into()), harnesses: vec![table.clone()], ..Default::default() };
+        let paths = crate::harness_tools::Paths::new(&dir);
+        let key = pill_proto::wire::GrantFile { path: "{home}/xdg/config/muse/auth.json".into(), write: pill_proto::wire::GrantWrite::Whole { body: "{\"schema_version\":1,\"providers\":{\"meta\":{\"api_key\":\"mk-1\"}}}\n".into() } };
+        let grant = pill_proto::wire::HarnessGrant { harness: "muse".into(), account: "Muse".into(), version: 1, expires_at: None, files: vec![key], revoked: false };
+        crate::grants::take_turn(&paths, &settings(&bare), "muse", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(grant) })).unwrap();
+        assert!(crate::signin::hub_granted(&paths, "muse"), "the hub's account is held here");
+
+        let shared = Shared::open(config, store, settings(&bare)).unwrap();
+        let runs = || {
+            let turn = |thread: &pill_proto::ThreadId| shared.before_run("muse", Some(&format!("chat-{}", thread.as_str())));
+            let job = |auth: RunAuth| shared.before_ephemeral_run("muse", &Ephemeral { harness: "muse".into(), token: Some("tok".into()), auth, ..Ephemeral::default() });
+            [("the granted turn", turn(&granted)), ("a gateway turn", turn(&gateway)), ("a job on the account", job(RunAuth::Account)), ("a job through the gateway", job(RunAuth::Api))]
+        };
+        for (what, run) in runs() {
+            let why = run.err().unwrap_or_else(|| panic!("refused: {what}"));
+            assert!(why.contains("name no absolute XDG_CONFIG_HOME"), "{what}: {why}");
+        }
+        // With the shipped table, the same runs start.
+        shared.set_settings(settings(&shipped));
+        for (what, run) in runs() {
+            assert!(run.unwrap_or_else(|why| panic!("{what}: {why}")).env.contains_key("XDG_CONFIG_HOME"), "{what}");
+        }
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Muse Code 1.5.0 refuses a whole session whose MCP server has the
     /// name of one of its host settings': a thread's hub `perplexity` wins
     /// the host's legacy `Perplexity` (in any case) through settings of the

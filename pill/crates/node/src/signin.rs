@@ -344,24 +344,11 @@ pub async fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) 
 /// own config root, not on a clean one ([`CleanConfig`]): the
 /// `settings.json` it is about to read there names no gateway after
 /// ([`crate::harness_tools::drop_muse_gateway`]). Where one may still be
-/// named, or `env` names no config root ([`muse_config_root`]), an error:
-/// Muse is not to be run.
+/// named, or `env` names no config root
+/// ([`crate::settings::muse_config_root`]), an error: Muse is not to be run.
 async fn heal_for_account(settings: &Settings, harness: &str, paths: &Paths, env: &BTreeMap<String, String>) -> Result<(), String> {
-    let file = muse_config_root(env)?.join("muse/settings.json");
+    let file = crate::settings::muse_config_root(env)?.join("muse/settings.json");
     heal(settings, harness, paths, Some(file)).await
-}
-
-/// The config root `env` (a Muse home's variables, [`cli_env`]) gives Muse:
-/// its `XDG_CONFIG_HOME`. An error where it names none, or one that is no
-/// absolute path, which the XDG rules say to pass over: Muse would read, and
-/// keep its sign-in in, a folder that is not the node's, the person's own
-/// `~/.config/muse` where its `HOME` is theirs. Only a table of the
-/// operator's own can leave it out; the one pill ships names it.
-fn muse_config_root(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
-    env.get("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .ok_or_else(|| "Muse would keep its sign-in outside the node's folder: its settings name no XDG_CONFIG_HOME for its home, or not an absolute path".to_owned())
 }
 
 /// [`heal_before_run`], and the gateway taken out of `no_gateway_in`, where
@@ -942,14 +929,14 @@ pub struct CleanConfig {
 impl CleanConfig {
     /// Gives `env` (a Muse home's variables, [`cli_env`]) a clean config
     /// root, and takes any `META_API_KEY` out of it. An error where it names
-    /// none to stand in for ([`muse_config_root`]): Muse is not to be run.
-    /// Never under [`crate::grants::with_write_lock`], which it takes itself
-    /// (as its end does): blocking, so never on the runtime's own threads
-    /// ([`CleanLook`]).
+    /// none to stand in for ([`crate::settings::muse_config_root`]): Muse is
+    /// not to be run. Never under [`crate::grants::with_write_lock`], which
+    /// it takes itself (as its end does): blocking, so never on the runtime's
+    /// own threads ([`CleanLook`]).
     pub fn for_muse(env: &mut BTreeMap<String, String>) -> Result<CleanConfig, String> {
         env.remove("META_API_KEY");
         env.remove("MUSE_WEB_SEARCH_MODE");
-        let real = muse_config_root(env)?;
+        let real = crate::settings::muse_config_root(env)?;
         let parent = real.parent().ok_or_else(|| format!("{} has no folder above it", real.display()))?;
         sweep_stale_clean_configs(parent, CLEAN_CONFIG_MAX_AGE);
         let clean = parent.join(format!("{CLEAN_PREFIX}{}", uuid::Uuid::new_v4().simple()));
@@ -2412,7 +2399,7 @@ mod tests {
             let mut env = BTreeMap::from([("META_API_KEY".to_owned(), "k".to_owned())]);
             env.extend(named.map(|root| ("XDG_CONFIG_HOME".to_owned(), root.to_owned())));
             let why = CleanConfig::for_muse(&mut env).err().unwrap_or_else(|| panic!("refused: {named:?}"));
-            assert!(why.contains("XDG_CONFIG_HOME") && why.contains("outside the node's folder"), "{why}");
+            assert!(why.contains("name no absolute XDG_CONFIG_HOME"), "{why}");
             assert!(!env.contains_key("META_API_KEY"), "never an API key");
             assert_eq!(env.get("XDG_CONFIG_HOME").map(String::as_str), named, "left as it was");
         }

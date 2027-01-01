@@ -501,7 +501,8 @@ pub const NO_GATEWAY_ADDRESS: &str = "no hub gateway is set for this node: try a
 /// shared home's, so its sessions, skills, state,
 /// cache and sign-in are one for both modes. Muse's `XDG_CONFIG_HOME` names
 /// its mode's, where its `muse/settings.json` is; its data, state and cache
-/// stay the shared home's, one for both modes too.
+/// stay the shared home's, one for both modes too. Where its home's own
+/// variables name none, the run is refused ([`muse_config_root`]).
 pub fn env_with(
     settings: &Settings,
     harness: &HarnessSettings,
@@ -671,6 +672,17 @@ fn env_with_host(
         if spec.replace_home && !cfg!(target_os = "macos") {
             env.insert("HOME".to_owned(), home.to_string_lossy().into_owned());
         }
+    }
+    // Muse reads its settings and its sign-in where its home's variables say,
+    // or else in the person's own `~/.config/muse`: on their account, not the
+    // one the hub granted, or sending Meta the gateway's token. One its other
+    // variables name is no better: the mode's `settings.json`, which names
+    // the gateway, is not there.
+    if mode_home_kind(harness) == Some(ModeHomeKind::Muse) {
+        if !harness.home.as_ref().is_some_and(|spec| spec.env.contains_key(XDG_CONFIG_HOME_VAR)) {
+            env.remove(XDG_CONFIG_HOME_VAR);
+        }
+        muse_config_root(&env)?;
     }
     // Whether a harness with a native Code Mode runs it: the member's word
     // on the harness (on by default), said to its driver alone
@@ -1040,6 +1052,20 @@ const OPENCODE_SHARED_JSONC: &str = "xdg/config/opencode/opencode.jsonc";
 /// The variable that names where Muse reads its configuration: its mode's
 /// ([`env_with`]).
 const XDG_CONFIG_HOME_VAR: &str = "XDG_CONFIG_HOME";
+
+/// The config root `env` (a Muse home's variables) gives Muse: its
+/// `XDG_CONFIG_HOME`. An error where it names none, or one that is no
+/// absolute path, which the XDG rules say to pass over: Muse would read, and
+/// keep its sign-in in, a folder that is not its home's, the person's own
+/// `~/.config/muse` where its `HOME` is theirs. Only a table of the
+/// operator's own can leave it out; the one pill ships names it.
+pub(crate) fn muse_config_root(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
+    env.get(XDG_CONFIG_HOME_VAR)
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| format!("Muse was not run: its settings name no absolute {XDG_CONFIG_HOME_VAR} for its home"))
+}
+
 /// Where Muse's `XDG_CONFIG_HOME` is, in a home: a folder of each mode's own.
 const XDG_CONFIG: &str = "xdg/config";
 /// Muse's folder in it, in a home: likewise.
@@ -6651,6 +6677,41 @@ mod tests {
         settings.harnesses = shipped();
         let muse = settings.harnesses.iter().find(|entry| entry.harness == "muse").unwrap().clone();
         (paths, settings, muse)
+    }
+
+    /// No run of Muse, on its account or through the gateway, where its
+    /// home's own variables name no absolute `XDG_CONFIG_HOME`: it would read
+    /// the person's own `~/.config/muse`. One its other variables name does
+    /// not stand in: the mode's `settings.json` is not written there.
+    #[test]
+    fn a_muse_run_is_refused_where_its_home_names_no_config_root() {
+        let dir = scratch("muse-no-config-root");
+        let (paths, settings, muse) = muse_settings(&dir);
+        let run = |table: &HarnessSettings, mode: RunAuth| env_for(&settings, table, Some("tok"), None, mode, &paths);
+        let named = |value: Option<&str>| {
+            let mut table = muse.clone();
+            let env = &mut table.home.as_mut().unwrap().env;
+            env.remove(XDG_CONFIG_HOME_VAR).expect("the shipped table names it");
+            env.extend(value.map(|value| (XDG_CONFIG_HOME_VAR.to_owned(), value.to_owned())));
+            table
+        };
+        let mut beside = named(None);
+        beside.env.insert(XDG_CONFIG_HOME_VAR.to_owned(), "{home}/xdg/config".to_owned());
+        let mut homeless = beside.clone();
+        homeless.home = None;
+        for mode in [RunAuth::Account, RunAuth::Api] {
+            for (what, table) in [("left out", named(None)), ("empty", named(Some(""))), ("relative", named(Some("xdg/config"))), ("beside its home", beside.clone()), ("no home", homeless.clone())] {
+                let why = run(&table, mode).expect_err(what);
+                assert!(why.contains("name no absolute XDG_CONFIG_HOME"), "{what}, {mode:?}: {why}");
+            }
+            assert!(run(&muse, mode).is_ok(), "{mode:?}: the shipped table runs");
+            assert!(run(&named(Some("{home}/elsewhere")), mode).is_ok(), "{mode:?}: a folder of the operator's own choosing");
+        }
+        // Why nothing beside its home stands in: no settings of the mode's there.
+        prepare_home(&beside, &paths).unwrap();
+        write_files(&Settings { harnesses: vec![beside], ..settings.clone() }, Some(("muse", RunAuth::Api)), &paths).unwrap();
+        assert!(!paths.harness_home("muse").unwrap().join("xdg/config/muse/settings.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
