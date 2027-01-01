@@ -9,6 +9,7 @@ import { load } from "../../test/ts.mjs";
 const DAY = 24 * 60 * 60 * 1000;
 const KEY = "pill.review-prompt.v1";
 const OK = { ok: true };
+const batch = (answered, ...left_asks) => ({ ok: true, output: { kind: "batch", answered, left: left_asks.length, ...(left_asks.length && { left_asks }) } });
 const WELL = { hub: { url: "wss://hub" }, status: { line: "open", ready: true }, version: "1.0.6" };
 
 const was = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -50,7 +51,7 @@ test("the third that went through asks, once, and what was asked is kept", async
     disk.clear();
     const s = await open({ kind });
     await s.act("ask.answer");
-    await s.act("ask.answer_many");
+    await s.act("ask.answer_many", Promise.resolve(batch(2)));
     assert.deepEqual([s.asks, state()], [0, { actions: 2, lastPromptAt: null, lastPromptVersion: null }]);
     await s.act("thread.steer");
     assert.deepEqual([s.asks, state()], [1, { actions: 3, lastPromptAt: s.now, lastPromptVersion: "1.0.6" }]);
@@ -73,6 +74,16 @@ test("only an answer or a steer the hub took counts", async () => {
   for (const name of ["thread.send", "ask.withdraw", "ask.take_back", "thread.archive", "ask.answer.x"]) await s.act(name);
   for (const answer of [Promise.resolve({ ok: false, rejected: { why: "gone" } }), Promise.reject(new Error("no line")), Promise.resolve(null), Promise.resolve({ ok: "true" }), undefined]) await s.act("ask.answer", answer);
   assert.deepEqual([s.asks, state()], [0, null]);
+});
+
+test("several answered at once count where one was settled, not where all were left to answer one by one", async () => {
+  const s = await open();
+  for (const answer of [batch(0, "ask_1", "ask_2"), batch(0), OK, { ok: true, output: null }, { ...batch(2), ok: false }]) await s.act("ask.answer_many", Promise.resolve(answer));
+  assert.deepEqual([s.asks, state()], [0, null]);
+  await s.act("ask.answer_many", Promise.resolve(batch(1, "ask_2")));
+  assert.equal(state().actions, 1, "one action, some left or not");
+  await s.act("ask.answer_many", Promise.resolve(batch(5)));
+  assert.equal(state().actions, 2, "and one however many it settled");
 });
 
 test("it waits for the hub's answer, and holds nothing up", async () => {

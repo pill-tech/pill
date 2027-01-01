@@ -18,6 +18,16 @@ export const REVIEW_REST_MS = 90 * 24 * 60 * 60 * 1000;
 /** Each settles something the member was waiting on, or turned. */
 const DELIGHTS: ReadonlySet<string> = new Set(["ask.answer", "ask.answer_many", "thread.steer"]);
 
+/**
+ * Whether the hub took it and it settled something. A batch is taken even where every ask in it was left for the member to
+ * answer one by one (`left_asks`): its `answered` counts those it settled. Each one left is sent again as its own answer.
+ */
+function settled(name: string, answer: unknown): boolean {
+  const a = answer as { ok?: unknown; output?: { answered?: unknown } | null } | null | undefined;
+  if (a?.ok !== true) return false;
+  return name !== "ask.answer_many" || Number(a.output?.answered) > 0;
+}
+
 /** What this device keeps of it. */
 export interface ReviewState {
   actions: number;
@@ -88,13 +98,13 @@ export function reviewDue(state: ReviewState, at: ReviewAt, now: number): boolea
 }
 
 /**
- * A command sent: `answer` says whether the hub took it, and one it took is counted, and may be followed by the sheet.
- * `at` is read only then. Never throws and never holds the command up; the promise is for the tests.
+ * A command sent: `answer` says whether the hub took it, and one that settled something is counted, and may be followed by
+ * the sheet. `at` is read only then. Never throws and never holds the command up; the promise is for the tests.
  */
 export async function recordDelightAction(name: string, answer: unknown, at: () => ReviewAt, now: () => number = Date.now): Promise<void> {
   if (!DELIGHTS.has(name)) return;
   try {
-    if (((await answer) as { ok?: unknown } | null | undefined)?.ok !== true) return;
+    if (!settled(name, await answer)) return;
     const platform = platformNow();
     if (!canAsk(platform)) return;
     const was = kept();

@@ -184,7 +184,7 @@
       }
     },
     "1.0.6": {
-      "commit": "4f8575dee78010aa5e140b3c25f472c04065058d",
+      "commit": "1f5cc3533c45dde5edf23849e8567f6c1d0ec655",
       "ios": {
         "methods": [
           "vaultGet", "vaultSet", "vaultDelete", "pushPermission", "pushRegister", "pushUnregister",
