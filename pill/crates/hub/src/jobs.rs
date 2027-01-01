@@ -9929,7 +9929,7 @@ impl Jobs {
     async fn summary(&self, job: &JobId, tail: Option<usize>) -> (u64, Option<String>) {
         let include_tail = tail.is_some();
         let most = tail.unwrap_or(pill_proto::JOB_ENDED_TAIL_BYTES);
-        let held = self.inner().jobs.get(job).map(|out| (out.end, include_tail.then(|| crate::job_output::tail_chunks(out.chunks.iter().map(|c| c.text.as_str()), most))));
+        let held = self.inner().jobs.get(job).map(|out| (out.end, include_tail.then(|| crate::job_output::tail_chunks(out.chunks.iter().map(|c| (c.stream, c.text.as_str())), most))));
         let (bytes, tail) = match held {
             Some(held) => held,
             None => {

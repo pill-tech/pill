@@ -73,9 +73,10 @@ pub const DISK_FULL_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// as many as it takes, before any job is let go.
 pub const COMPACT_BATCH_MOST: usize = 64;
 
-/// How much before a tail is read with it ([`tail_chunks`]): longer than a
-/// link and the key it carries, and than a sandbox's own token.
-const TAIL_LEAD_BYTES: usize = 4096;
+/// How much of each stream before a tail is read with it ([`tail_chunks`]):
+/// longer than a link and the key it carries, and than any token with the
+/// name that tells it, a bearer's of many claims too.
+const TAIL_LEAD_BYTES: usize = 8 * 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS job_output_meta (
@@ -898,41 +899,43 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
 /// character boundary: what a failed job's end wake shows of it. Memory
 /// and disk read through this alone, so both answer alike.
 ///
-/// The user part of every address and every link's key in it are cut
-/// ([`pill_proto::link_tokens::redact`]) before it is: [`TAIL_LEAD_BYTES`]
-/// more are read before it, so one that starts just ahead of the tail is
-/// seen whole, not left in part. Read from the middle of the output, what
-/// it starts with may be the end of a key whose mark was not read, which no
-/// cut finds: that is let go of too ([`cut_off_start`]).
-pub fn tail_chunks<'a>(chunks: impl DoubleEndedIterator<Item = &'a str>, most: usize) -> String {
-    let window = most.saturating_add(TAIL_LEAD_BYTES);
-    let mut taken: Vec<&str> = Vec::new();
-    let mut held = 0usize;
-    let mut whole = true;
-    for text in chunks.rev() {
-        if held >= window {
-            whole = false;
+/// The user part of every address and every key and token in it are cut
+/// ([`pill_proto::link_tokens::cuts`]) as [`read_chunks`] cuts them: each
+/// stream alone, so what stderr printed in the middle of a token on stdout
+/// neither hides it nor is taken for it. [`TAIL_LEAD_BYTES`] more of each
+/// stream are read before the tail for what tells a token that the tail
+/// starts inside of, and none of that is ever shown, however much was cut
+/// after it: it may itself start inside of a token whose name was not read.
+pub fn tail_chunks<'a>(chunks: impl DoubleEndedIterator<Item = (JobStream, &'a str)>, most: usize) -> String {
+    // Newest first, each with where it starts, counted back from the end.
+    let mut taken: Vec<(usize, JobStream, &str)> = Vec::new();
+    let mut back = 0usize;
+    // How much of each stream is read before the tail.
+    let (mut out, mut err) = (0usize, 0usize);
+    for (stream, text) in chunks.rev() {
+        let lead = if stream == JobStream::Stdout { &mut out } else { &mut err };
+        // All of it that is in the tail, and no more before it than is read.
+        let within = text.len().min(most.saturating_sub(back));
+        let read = pill_proto::tail_on_char(text, within + (TAIL_LEAD_BYTES - *lead));
+        *lead = if read.len() < text.len() { TAIL_LEAD_BYTES } else { *lead + read.len() - within };
+        if !read.is_empty() {
+            back += read.len();
+            taken.push((back, stream, read));
+        }
+        if out >= TAIL_LEAD_BYTES && err >= TAIL_LEAD_BYTES {
             break;
         }
-        held += text.len();
-        taken.push(text);
     }
-    let joined: String = taken.into_iter().rev().collect();
-    let read = pill_proto::tail_on_char(&joined, window);
-    let said = pill_proto::link_tokens::redact(read);
-    let from = if !whole || read.len() < joined.len() { cut_off_start(&said) } else { 0 };
-    pill_proto::tail_on_char(&said[from..], most).to_owned()
-}
-
-/// How much of `said` (read from the middle of an output, then cut) may be
-/// the end of a key or a password that began before it: up to the first
-/// character that ends one, at most [`TAIL_LEAD_BYTES`]. Longer than that it
-/// is none (one long unbroken line), and every key past it had its mark read
-/// and is cut already. A `\`, a `:` and an `@` end none: a link's slashes may
-/// be written `\/`, and a password stands between the other two.
-fn cut_off_start(said: &str) -> usize {
-    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '&' | ';' | ',' | '|' | '(' | ')' | '[' | ']' | '{' | '}' | '#' | '?');
-    said.char_indices().find(|&(at, c)| ends(c) || at + c.len_utf8() > TAIL_LEAD_BYTES).map_or(said.len(), |(at, _)| at)
+    let read: Vec<(u64, JobStream, &str)> = taken.iter().rev().map(|&(from, stream, text)| ((back - from) as u64, stream, text)).collect();
+    let cuts = Cuts::of(&read);
+    let start = back.saturating_sub(most) as u64;
+    let mut said = String::new();
+    for &(at, _, text) in read.iter().filter(|(at, _, text)| at + text.len() as u64 > start) {
+        let from = ceil_char(text, start.saturating_sub(at) as usize);
+        said.push_str(&cuts.said(at + from as u64, &text[from..]));
+    }
+    // What a cut says may be longer than what it cuts.
+    pill_proto::tail_on_char(&said, most).to_owned()
 }
 
 fn stream_name(stream: JobStream) -> &'static str {
@@ -1062,7 +1065,7 @@ impl JobOutputStore {
     /// ([`tail_chunks`]); None for a job this store does not hold.
     pub fn tail(&self, job: &str, most: usize) -> Result<Option<(u64, String)>, String> {
         let Some(loaded) = self.load(job)? else { return Ok(None) };
-        Ok(Some((loaded.total_end, tail_chunks(loaded.chunks.iter().map(|c| c.text.as_str()), most))))
+        Ok(Some((loaded.total_end, tail_chunks(loaded.chunks.iter().map(|c| (c.stream, c.text.as_str())), most))))
     }
 
     /// A job's output as kept, to be taken back into memory.
@@ -1351,28 +1354,33 @@ mod tests {
         assert_eq!(text_of(&store, "job_b").as_deref(), Some("efghij"));
     }
 
+    /// [`tail_chunks`] of what stdout alone printed.
+    fn tail_of(chunks: &[&str], most: usize) -> String {
+        tail_chunks(chunks.iter().map(|text| (JobStream::Stdout, *text)), most)
+    }
+
     /// A failed job's tail: its last bytes across chunks, in order, cut
     /// on a character boundary, and the total it printed; from the disk as
     /// from memory.
     #[test]
     fn the_tail_is_the_last_bytes_on_a_character_boundary() {
-        assert_eq!(tail_chunks(["abc", "def"].into_iter(), 4), "cdef");
-        assert_eq!(tail_chunks(["abc", "def"].into_iter(), 100), "abcdef");
-        assert_eq!(tail_chunks(std::iter::empty(), 10), "");
+        assert_eq!(tail_of(&["abc", "def"], 4), "cdef");
+        assert_eq!(tail_of(&["abc", "def"], 100), "abcdef");
+        assert_eq!(tail_of(&[], 10), "");
         // "é" is two bytes: a cut inside it moves past it.
-        assert_eq!(tail_chunks(["xé", "z"].into_iter(), 2), "z");
-        assert_eq!(tail_chunks(["xé", "z"].into_iter(), 3), "éz");
+        assert_eq!(tail_of(&["xé", "z"], 2), "z");
+        assert_eq!(tail_of(&["xé", "z"], 3), "éz");
         // A link's key is cut before the tail is: one across its start, or
         // brought into it by others cut after it, leaves no part.
         let key = "k3y".repeat(20);
         let line = format!("GET https://h/?_token={key}&x=1 200\n");
         for most in 1..line.len() * 3 {
-            let tail = tail_chunks([line.as_str(), &line, &line].into_iter(), most);
+            let tail = tail_of(&[line.as_str(), &line, &line], most);
             assert!(!tail.contains("k3y") && tail.len() <= most, "{most}: {tail}");
         }
         let many = line.repeat(60);
         for most in [40, 400, 4_000] {
-            let tail = tail_chunks([many.as_str()].into_iter(), most);
+            let tail = tail_of(&[many.as_str()], most);
             assert!(!tail.contains("k3y") && tail.ends_with("x=1 200\n"), "{most}: {tail}");
         }
         let dir = Dir::new("tail");
@@ -1405,15 +1413,63 @@ mod tests {
                 for past in 0..link.len() + 3 {
                     // Each start of the read, by how much follows the links.
                     let output = format!("{line}{}", "-".repeat(past));
-                    let tail = tail_chunks([output.as_str()].into_iter(), most);
+                    let tail = tail_of(&[output.as_str()], most);
                     assert!(!parts.iter().any(|part| tail.contains(part)), "{joined}, {most}, {past}: {tail}");
                     assert!(tail.len() <= most && tail.contains("[redacted]") | tail.contains("***"), "{joined}, {most}, {past}: {tail}");
                 }
             }
         }
         // One long run that is no key keeps its tail whole.
-        assert_eq!(tail_chunks(["x".repeat(20_000).as_str()].into_iter(), 4_096), "x".repeat(4_096));
-        assert_eq!(tail_chunks(["é".repeat(9_000).as_str()].into_iter(), 4_096), "é".repeat(2_048));
+        assert_eq!(tail_of(&["x".repeat(20_000).as_str()], 4_096), "x".repeat(4_096));
+        assert_eq!(tail_of(&["é".repeat(9_000).as_str()], 4_096), "é".repeat(2_048));
+    }
+
+    /// Wherever a tail starts in what `curl -v` prints of a request, before
+    /// the name of a token, inside it, or inside the token, short or long, no
+    /// part of it is left: from one chunk, from chunks parted in the token,
+    /// and with what stderr printed in the middle of it.
+    #[test]
+    fn a_tail_that_starts_anywhere_in_a_named_token_holds_no_part_of_it() {
+        let token = |length: usize| "Zq7w".repeat(length / 4);
+        for (name, length) in [("X-Blaxel-Preview-Token: ", 24), ("Authorization: Bearer ", 24), ("Authorization: Bearer ", 300), ("Authorization: Bearer ", 900), ("Authorization: Bearer ", 6_000)] {
+            let token = token(length);
+            let before = format!("{}\n> GET / HTTP/2\r\n> Host: h\r\n> {name}", "-".repeat(20));
+            let after = "\r\n> Accept: */*\r\n\r\nHTTP/2 502\r\n";
+            let whole = format!("{before}{token}{after}");
+            let parted = before.len() + token.len() / 2;
+            let want = format!("{before}[redacted]{after}");
+            for most in 1..=whole.len() {
+                let (first, rest) = whole.split_at(parted);
+                let one = tail_of(&[&whole], most);
+                assert_eq!(one, tail_of(&[first, rest], most), "{name}{length}, {most}");
+                assert!(!["Zq7", "q7w", "7wZ", "wZq"].iter().any(|part| one.contains(part)) && one.len() <= most, "{name}{length}, {most}: {one}");
+                assert!(want.ends_with(&one) || one.ends_with(after), "{name}{length}, {most}: {one}");
+                // Stderr in the middle of it: its words stand, whole.
+                let mixed = [(JobStream::Stdout, first), (JobStream::Stderr, "warning: slow\n"), (JobStream::Stdout, rest)];
+                let tail = tail_chunks(mixed.into_iter(), most);
+                assert!(!["Zq7", "q7w", "7wZ", "wZq"].iter().any(|part| tail.contains(part)) && tail.len() <= most, "{name}{length}, {most}: {tail}");
+                assert!(most < rest.len() + 14 || tail.contains("warning: slow\n"), "{name}{length}, {most}: {tail}");
+            }
+        }
+    }
+
+    /// Each stream is read on its own before the tail: a name far back on
+    /// one still tells its token though the other printed much since, and a
+    /// line that is all one stream printed is shown whole.
+    #[test]
+    fn a_tail_reads_each_stream_on_its_own() {
+        let noise = "ok\n".repeat(20_000);
+        let chunks = [(JobStream::Stderr, "> Authorization: Bearer "), (JobStream::Stdout, noise.as_str()), (JobStream::Stderr, "Zq7wZq7wZq7wZq7wZq7w\n"), (JobStream::Stdout, "done\n")];
+        for most in 1..200 {
+            let tail = tail_chunks(chunks.into_iter(), most);
+            assert!(!tail.contains("Zq") && !tail.contains("7w"), "{most}: {tail}");
+        }
+        let chunks = [(JobStream::Stderr, "Compiling\n"), (JobStream::Stdout, noise.as_str()), (JobStream::Stderr, "error: it failed\n"), (JobStream::Stdout, "done\n")];
+        assert_eq!(tail_chunks(chunks.into_iter(), 31), "ok\nok\nok\nerror: it failed\ndone\n");
+        // What was read before it is not shown in the place of what was cut.
+        let (key, secret) = ("x".repeat(600), "s3cr3t".repeat(40));
+        let text = format!("{secret}\n{}https://h/?_token={key}&end\n", "-".repeat(1_000));
+        assert_eq!(tail_of(&[&text], 300), "&end\n");
     }
 
     /// Ended jobs go oldest end first, past what is kept at least and once
