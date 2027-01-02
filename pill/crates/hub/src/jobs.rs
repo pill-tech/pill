@@ -15605,26 +15605,29 @@ esac
         until_state(&w, &running, JobState::Running).await;
         let second = w.sandbox_job("echo second", json!({ "upload": false })).await;
         jobs.start(second.clone()).await;
+        // In line before the third is started, which then waits behind it.
+        until("the second waits for a slot", || all_text(&jobs, &second).contains("sandbox: waiting for a free slot (")).await;
         let third = w.sandbox_job("echo third", json!({ "upload": false })).await;
         jobs.start(third.clone()).await;
-        let said = |job: &JobId, what: &str| {
+        // The seconds the longest has run, as the job's last wait line says
+        // them: none when it has no such line, or one that reads otherwise.
+        let longest = |job: &JobId, ahead: usize| -> Option<u64> {
             let text = all_text(&jobs, job);
-            text.lines().filter(|l| l.starts_with("sandbox: still waiting (")).any(|l| l.contains(what))
+            let line = text.lines().rfind(|l| l.starts_with("sandbox: still waiting ("))?;
+            line.strip_prefix("sandbox: still waiting (1 running, the longest for ")?.strip_suffix(&format!("s; {ahead} waiting ahead)"))?.parse().ok()
         };
-        // Held a second at least, so the longest run reads in whole seconds.
+        // Held a second at least, so the longest run reads in whole seconds:
+        // a line printed before then says 0s, so one that says more is
+        // waited for.
         tokio::time::sleep(Duration::from_millis(1_100)).await;
-        for _ in 0..200 {
-            if said(&second, "; 0 waiting ahead)") && said(&third, "; 1 waiting ahead)") {
+        for _ in 0..250 {
+            if longest(&second, 0).is_some_and(|secs| secs >= 1) && longest(&third, 1).is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let text = all_text(&jobs, &second);
-        let line = text.lines().rfind(|l| l.starts_with("sandbox: still waiting (")).unwrap_or_else(|| panic!("never said it still waits: {text}"));
-        assert!(line.starts_with("sandbox: still waiting (1 running, the longest for ") && line.ends_with("s; 0 waiting ahead)"), "{line}");
-        let secs: u64 = line.trim_start_matches("sandbox: still waiting (1 running, the longest for ").split('s').next().unwrap().parse().unwrap();
-        assert!((1..60).contains(&secs), "the longest run's time: {line}");
-        assert!(said(&third, "(1 running, the longest for ") && said(&third, "; 1 waiting ahead)"), "{}", all_text(&jobs, &third));
+        assert!(longest(&second, 0).is_some_and(|secs| (1..60).contains(&secs)), "the longest run's time: {}", all_text(&jobs, &second));
+        assert!(longest(&third, 1).is_some(), "{}", all_text(&jobs, &third));
         // Nothing of whose job runs: no id or command of another's.
         for job in [&second, &third] {
             let text = all_text(&jobs, job);
