@@ -1,0 +1,8 @@
+# What instrument-companion.py builds the font with in CI (pill/scripts/ci/companion-font.sh), on Linux and Python 3.12,
+# held to PyPI's SHA-256s. Another version may write other bytes: change them here, in the script's own pip line, and
+# build the font again, together.
+fonttools==4.60.1 \
+    --hash=sha256:906306ac7afe2156fcf0042173d6ebbb05416af70f6b370967b47f8f00103bbb
+brotli==1.1.0 \
+    --hash=sha256:d0c5516f0aed654134a2fc936325cc2e642f8a0e096d075209672eb321cff408 \
+    --hash=sha256:70051525001750221daa10907c77830bc889cb6d865cc0b813d9db7fefc21451

@@ -362,16 +362,20 @@ describe("beside Instrument Sans's figures", () => {
     });
 
   // As the app draws it: the smallest words, the boldest, and whatever whole pixels the engine moves them to.
-  // Close, then: whole pixels leave ₦1 0.05px apart in Chrome on Linux, as they may €1, so 60 pixels are drawn to each.
+  // Close, then: whole pixels leave ₦1 0.05px apart in Chrome on Linux (0.38px in WebKit), so 60 pixels are drawn to each.
+  // A browser that rounds otherwise could close that with no change to the font, so each run says which browser it was and
+  // what the closest are, and €1, Instrument Sans's own, is measured beside them. If a sign touches and €1's gap has moved
+  // too, it is the browser; if only the sign's has, give it more room after it (BEFORE_FIGURES in the font's script).
   test("11px at 700, the engine's own widths: no sign touches what it stands beside", async (t) => {
-    const beside = (c) => ("₹₩₺₽₴₪฿₫₱₦".includes(c) ? `${c}1` : c === "µ" ? "µm" : "¹²³⁰⁴⁵⁶⁷⁸⁹⁻".includes(c) ? `m${c}` : "±≠≤≥≈".includes(c) ? `x${c}1` : `1${c}`);
+    const beside = (c) => ("€₹₩₺₽₴₪฿₫₱₦".includes(c) ? `${c}1` : c === "µ" ? "µm" : "¹²³⁰⁴⁵⁶⁷⁸⁹⁻".includes(c) ? `m${c}` : "±≠≤≥≈".includes(c) ? `x${c}1` : `1${c}`);
     const [size, weight, scale, batch] = [11, 700, 60, 2];
     await open("/", async (p) => {
       await ready(p);
       const touching = [];
       const gaps = [];
-      for (let i = 0; i < SIGNS.length; i += batch) {
-        const signs = [...SIGNS.slice(i, i + batch)];
+      const all = ["€", ...SIGNS];
+      for (let i = 0; i < all.length; i += batch) {
+        const signs = all.slice(i, i + batch);
         const ink = await drawn(p, signs.flatMap((c) => [[c], [beside(c)]]), { size, weight, scale, mode: "light", widths: "", ems: 4 });
         // Each neighbour is one run of ink: fewer than its own and the sign's is two of them run together.
         signs.forEach((c, k) => {
@@ -382,8 +386,12 @@ describe("beside Instrument Sans's figures", () => {
           for (const i of [first - 1, first + own - 1]) if (runs[i] && runs[i + 1]) gaps.push([(runs[i + 1].l - runs[i].r) * size, words]);
         });
       }
-      t.diagnostic(`closest: ${gaps.sort((a, b) => a[0] - b[0]).slice(0, 5).map(([v, words]) => `${words} ${v.toFixed(2)}px`).join(", ")}`);
-      assert.deepEqual(touching, []);
+      const px = ([v, words]) => `${words} ${v.toFixed(2)}px`;
+      const own = gaps.find(([, words]) => words === "€1");
+      const closest = gaps.filter((g) => g !== own).sort((a, b) => a[0] - b[0]).slice(0, 5);
+      const said = `${BROWSER} ${browser.version()}: closest ${closest.map(px).join(", ")}; Instrument Sans's own ${own ? px(own) : "€1 touches"}`;
+      t.diagnostic(said);
+      assert.deepEqual(touching.filter((words) => words !== "€1"), [], said);
     }, screenFor(size, scale, 2 * batch));
   });
 });

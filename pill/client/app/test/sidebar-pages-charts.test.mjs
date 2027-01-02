@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
-import { Doc, FakeEvent } from "./sidebar-pages-dom.mjs";
+import { Doc, FakeEvent, flush } from "./sidebar-pages-dom.mjs";
 
 const { makeCharts, MAX_TICKS } = await load("sidebar-pages/charts");
 const { makeUi } = await load("sidebar-pages/ui");
@@ -158,6 +158,67 @@ test("mounted: hover, a tap or the keys move the readout; nothing floats; update
   h.destroy();
   assert.equal(el.children.length, 0);
   assert.equal(plot.count("keydown"), 0);
+});
+
+/** A document whose canvases count their drawings, and whose fonts, when it has any, come in when `arrive` says so. */
+function inked({ fonts = true } = {}) {
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 1, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const seen = { drawn: 0, loads: [], arrive: null };
+  const create = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = create(tag);
+    if (tag === "canvas") el.getContext = () => new Proxy({ clearRect: () => void seen.drawn++ }, { get: (t, k) => (k in t ? t[k] : () => {}), set: () => true });
+    return el;
+  };
+  if (fonts) doc.fonts = { check: () => false, load: (font, words) => (seen.loads.push([font, words]), new Promise((r) => (seen.arrive = () => r([{}])))) };
+  const el = doc.createElement("div");
+  doc.body.append(el);
+  return { el, seen };
+}
+const signed = { renderer: "canvas", labels, series: [{ name: "Floor m²", values: [3, 5, 9, 4] }, { name: "Cost ₹", values: [2, 4, 1, 3] }] };
+
+test("a canvas chart asks for the face its names need, once, and is drawn again when it is in", async () => {
+  const { el, seen } = inked();
+  const h = charts.line(el, signed);
+  assert.deepEqual([seen.drawn, seen.loads], [1, [['500 11px "Instrument Sans"', "Floor m² Cost ₹"]]]);
+  h.select(1);
+  assert.deepEqual([seen.drawn, seen.loads.length], [2, 1], "drawn for the point, nothing asked again");
+  seen.arrive();
+  await flush();
+  assert.equal(seen.drawn, 3);
+  assert.equal(seen.loads.length, 1);
+});
+
+test("a canvas chart where the document has no `fonts` is drawn, and nothing throws", async () => {
+  const { el, seen } = inked({ fonts: false });
+  const h = charts.line(el, signed);
+  assert.equal(seen.drawn, 1);
+  h.update({ ...signed, series: [{ name: "Area m³", values: [1, 2, 3, 4] }, signed.series[1]] });
+  await flush();
+  assert.equal(seen.drawn, 2, "the update's own drawing and no other");
+  h.destroy();
+});
+
+test("a canvas chart switched to SVG, or taken away, before its face is in is left as it is", async () => {
+  const svg = inked();
+  const h = charts.line(svg.el, signed);
+  h.update({ ...signed, renderer: "svg" });
+  const plot = svg.el.children[1];
+  // Marked, so a second drawing of the same SVG would be seen: it would put the mark out.
+  plot.innerHTML += "<!--kept-->";
+  const was = plot.innerHTML;
+  assert.match(was, /^<svg/);
+  svg.seen.arrive();
+  await flush();
+  assert.equal(plot.innerHTML, was, "the SVG is not drawn again");
+  assert.equal(svg.seen.drawn, 1, "nor a canvas");
+
+  const gone = inked();
+  charts.line(gone.el, signed).destroy();
+  gone.seen.arrive();
+  await flush();
+  assert.deepEqual([gone.seen.drawn, gone.el.children.length], [1, 0]);
 });
 
 test("pill.ui.num: a true minus, no minus on zero, a sign when asked", () => {

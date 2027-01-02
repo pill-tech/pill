@@ -48,7 +48,8 @@
 #   (office-render-align.mjs), then the app's tear model tests and its
 #   pinned regressions replayed.
 # - scripts-static-lint: the release-path check, actionlint, the prebuilt
-#   Office and PDF WASM's sources fingerprints, the PDF fonts, the bundled
+#   Office and PDF WASM's sources fingerprints, the PDF fonts, the app's
+#   companion font built again (pill/scripts/ci/companion-font.sh), the bundled
 #   licences, and last, being the longest, the mobile shell's static checks
 #   (pill/mobile: npm ci, no Xcode or Gradle).
 # - e2e-harness-unit-tests: the e2e harness's and PillBench's own unit tests.
@@ -714,6 +715,12 @@ jobs:
       - name: The PDF fonts are their publishers' files
         if: ${{ !cancelled() }}
         run: python3 -I pill/crates/pdf-wasm/scripts/pack-assets.py --check
+      # The app's own companion to Instrument Sans (² ½ ₹ …), made again of
+      # Inter 4.1 by the script that made it, pinned tools and all: the same
+      # bytes, or the script was edited and the font not built again.
+      - name: The companion font is what its script builds
+        if: ${{ !cancelled() }}
+        run: bash pill/scripts/ci/companion-font.sh
       # What every client ships in its licenses/ folder: THIRD_PARTY_NOTICES.md,
       # NOTICE and each licence text, byte for byte their sources'.
       - name: The client's bundled licences match their sources

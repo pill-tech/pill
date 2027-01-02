@@ -20,14 +20,20 @@ Inter's license (SIL OFL 1.1) reserves no font name.
   pip install fonttools==4.60.1 brotli==1.1.0
   python3 instrument-companion.py <InterVariable.ttf> <out.woff2>    build it, then check it
   python3 instrument-companion.py --check [<woff2>]                  check the one the app ships
+  python3 instrument-companion.py --rebuild <InterVariable.ttf>      build it again: the app's must be the same bytes
   python3 instrument-companion.py --range                            print its `unicode-range`
 
 The input is `InterVariable.ttf` in https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip, held to its
-SHA-256. The same input gives the same bytes.
+SHA-256. The same input gives the same bytes, with the fonttools and brotli above: another version may write others.
+
+After any edit here, build the font again and put the hash it prints in test/appearance-engine.test.mjs. CI runs
+`--rebuild` with both pinned (pill/scripts/ci/companion-font.sh), so an edit without a fresh font, or a font changed by
+hand, is red there.
 """
 
 import hashlib
 import sys
+import tempfile
 from pathlib import Path
 
 from fontTools import subset
@@ -297,6 +303,17 @@ def check(path: str) -> None:
     print(f"{hashlib.sha256(data).hexdigest()}  {Path(path).name}")
 
 
+def rebuild(source: str) -> None:
+    """The font the app ships is the one this script makes: built again, checked, and compared byte for byte."""
+    with tempfile.TemporaryDirectory() as folder:
+        fresh = Path(folder) / COMPANION.name
+        build(source, str(fresh))
+        check(str(fresh))
+        if fresh.read_bytes() != COMPANION.read_bytes():
+            sys.exit(f"{COMPANION} is not what this script builds: build it again, and put its hash in test/appearance-engine.test.mjs")
+    print("the app's own, byte for byte")
+
+
 def unicode_range() -> str:
     runs = []
     for cp in sorted(map(ord, SIGNS)):
@@ -313,6 +330,8 @@ if __name__ == "__main__":
         print(unicode_range())
     elif args[:1] == ["--check"] and len(args) <= 2:
         check(args[1] if len(args) == 2 else str(COMPANION))
+    elif args[:1] == ["--rebuild"] and len(args) == 2:
+        rebuild(args[1])
     elif len(args) == 2 and not args[0].startswith("-"):
         build(*args)
         check(args[1])
