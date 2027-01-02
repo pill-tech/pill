@@ -3286,7 +3286,9 @@ mod tests {
 
     /// `#101022` Minor 1: what a profile's run is planned on (the server its
     /// own values name here) changed while the run waits for its lease sends
-    /// nothing, and spends nothing; put back, the same lease runs.
+    /// nothing, and spends nothing: its sign-in there is not checked yet, and
+    /// one checked there since is still not what the run was planned on. Put
+    /// back, the same lease runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_profiles_values_changed_while_a_lease_is_read_run_nothing_and_spend_nothing() {
         let mut w = Opened::new("values-meanwhile", "bao-leased-value-0123").await;
@@ -3305,15 +3307,22 @@ mod tests {
         let lease = w.lend("git.example.com").await;
         let call = json!({ "integration": "gitlab", "profile": "work", "args": ["issue", "close", "7"], "secret_lease": { "ask": w.ask, "lease_id": lease } });
 
-        let ran = w.run_waiting(&call).await;
-        owner(&w.way, &w.member, "integration.profile_update", json!({ "profile": profile, "fields": theirs })).await;
-        w.seen.lock().unwrap().slow = false;
-        let why = ran.await.unwrap().unwrap_err();
-        assert!(why.contains("changed while the secret lease was readied") && why.ends_with("(the secret lease was not used)"), "{why}");
-        assert!(!w.ops().contains(&"exec"), "nothing was sent: {:?}", w.ops());
-        assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
+        for (checked_there, said) in [(false, "its sign-in is not checked yet"), (true, "changed while the secret lease was readied")] {
+            let ran = w.run_waiting(&call).await;
+            owner(&w.way, &w.member, "integration.profile_update", json!({ "profile": profile, "fields": theirs })).await;
+            if checked_there {
+                signed_in(&w.way, &profile).await;
+            }
+            w.seen.lock().unwrap().slow = false;
+            let why = ran.await.unwrap().unwrap_err();
+            assert!(why.contains(said) && why.ends_with("(the secret lease was not used)"), "{why}");
+            assert!(!w.ops().contains(&"exec"), "nothing was sent: {:?}", w.ops());
+            assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
 
-        owner(&w.way, &w.member, "integration.profile_update", json!({ "profile": profile, "fields": ours })).await;
+            owner(&w.way, &w.member, "integration.profile_update", json!({ "profile": profile, "fields": ours })).await;
+            signed_in(&w.way, &profile).await;
+        }
+
         let answer = w.run(&call).await.unwrap().unwrap();
         assert_eq!(answer["secret_lease_env"], "LEASED_VALUE", "{answer}");
         assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Used));
