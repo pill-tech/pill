@@ -3,7 +3,7 @@
 //! when it does not come up.
 //!
 //! ```text
-//! pill-watchdog [--data <dir>] [--clients <host:port>] [--parent-pid <pid>] [-- [pill-hub] [run] <more args>]
+//! pill-watchdog [--data <dir>] [--clients <host:port>] [--parent-pid <pid>] [--self-check] [-- [pill-hub] [run] <more args>]
 //! ```
 //!
 //! After `--`, the hub's program may be named (`pill-hub`, or a path to it;
@@ -33,6 +33,13 @@
 //! `--parent-pid` names the process that started it (the desktop app):
 //! when that process goes away, even killed, the watchdog stops the hub
 //! and its gateway as it does on SIGTERM.
+//!
+//! `--self-check` reads the rest as ever, says in one line of JSON that it
+//! could run with it and which hand-off it takes, and ends: nothing is
+//! opened, held or started. The watchdog running asks a new `pill-watchdog`
+//! a release put in its place so, before it runs it as its own process
+//! (Unix; `PILL_WATCHDOG_SELF_CHECK_MS`, 10000, is how long it may take). On
+//! Windows, and under the desktop app, the new one runs from the next start.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,6 +50,7 @@ fn main() -> ExitCode {
     let mut clients = std::env::var("PILL_HUB_CLIENTS").ok().filter(|c| !c.trim().is_empty());
     let mut hub_args = Vec::new();
     let mut parent = None;
+    let mut self_check = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => data = args.next().map(PathBuf::from),
@@ -54,9 +62,10 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--self-check" => self_check = true,
             "--" => hub_args.extend(args.by_ref()),
             "--help" | "-h" => {
-                eprintln!("pill-watchdog [--data <dir>] [--clients <host:port>] [--parent-pid <pid>] [-- <pill-hub run args>]");
+                eprintln!("pill-watchdog [--data <dir>] [--clients <host:port>] [--parent-pid <pid>] [--self-check] [-- <pill-hub run args>]");
                 eprintln!();
                 eprintln!("  PILL_HUB_DATA, PILL_HUB_CLIENTS     --data, --clients");
                 eprintln!("  PILL_WATCHDOG_STALL_MS              how long a silent hub is given (120000)");
@@ -68,6 +77,8 @@ fn main() -> ExitCode {
                 eprintln!("                                      good build (healthy in this run, or upgrade/healthy.json)");
                 eprintln!("                                      is never given up on");
                 eprintln!("  PILL_WATCHDOG_MAX_BACKOFF_MS        the longest wait between starts (60000; 1000..=300000)");
+                eprintln!("  PILL_WATCHDOG_SELF_CHECK_MS         how long a new pill-watchdog put in place may take to");
+                eprintln!("                                      answer --self-check before it is run (10000)");
                 return ExitCode::SUCCESS;
             }
             other => {
@@ -95,6 +106,10 @@ fn main() -> ExitCode {
     }
     options.hub_args = hub_args;
     options.parent = parent;
+    if self_check {
+        println!("{}", pill_watchdog::self_check_answer());
+        return ExitCode::SUCCESS;
+    }
     let watchdog = match pill_watchdog::Watchdog::bind(options) {
         Ok(watchdog) => watchdog,
         Err(err) => {
