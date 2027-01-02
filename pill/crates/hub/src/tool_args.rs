@@ -914,6 +914,14 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
     ("item_claim", "item", "item_id"),
     ("job_output", "job", "job_id"),
     ("board_unwatch", "watch", "id"),
+    // Hill-Climb Wave 33A: a channel or a thread to read, named by another
+    // name. Neither is required, so one left unread is refused by
+    // [`board_read_keys`], never dropped (a read of more than was asked).
+    // Not `re`, a filter of its own, nor `parent`.
+    ("board_read", "channel", "board"),
+    ("board_read", "thread", "seq"),
+    ("board_read", "thread", "post"),
+    ("board_read", "thread", "root"),
 ];
 
 /// `(tool, field, another name serde itself reads it by)`: a
@@ -1062,9 +1070,11 @@ fn reads_as_a_path(text: &str) -> bool {
 /// for a key of an `item_hold` or an `item_file`, or of its `holder`, that is
 /// not read ([`item_keys`]),
 /// for a `files_grep` `pattern` with no `query` ([`GREP_PATTERN_SAID`]),
-/// and for board `labels` listed as `"key=value"` when any is no label
-/// ([`labels_listed`]). A running sandbox named with `keep: true` is read
-/// as not kept ([`named_sandbox_not_kept`]), and a `job_output`'s `from: 0`
+/// for board `labels` listed as `"key=value"` when any is no label
+/// ([`labels_listed`]), for a key `board_read` does not have
+/// ([`board_read_keys`]), and for a board read's filter `labels` sent as an
+/// object when any is no filter ([`labels_mapped`]). A running sandbox
+/// named with `keep: true` is read as not kept ([`named_sandbox_not_kept`]), and a `job_output`'s `from: 0`
 /// as `from: "head"`, any other `from` neither `"head"` nor `"tail"`
 /// refused ([`job_output_from`]); a `job_output` with a `wait`, whatever its
 /// value, is refused before that ([`JOB_OUTPUT_WAIT_SAID`]).
@@ -1075,6 +1085,9 @@ pub(crate) fn normalized(tool: &str, arguments: &mut Value) -> Result<(), String
         named_sandbox_not_kept(fields);
     }
     read_synonyms(tool, fields);
+    if tool == "board_read" {
+        board_read_keys(fields)?;
+    }
     if tool == "item_hold" || tool == "item_file" {
         item_keys(tool, fields)?;
     }
@@ -1093,6 +1106,7 @@ pub(crate) fn normalized(tool: &str, arguments: &mut Value) -> Result<(), String
     if tool == "board_post" || tool == "board_reply" {
         labels_listed(tool, fields)?;
     }
+    labels_mapped(tool, fields)?;
     // A reply's `to` may name a post, a thread or a person: never guessed,
     // as it writes where others read.
     // A `reply_to` alone names the message answered, and its thread with
@@ -1250,6 +1264,67 @@ fn labels_listed(tool: &str, fields: &mut Map<String, Value>) -> Result<(), Stri
     }
     fields.insert("labels".to_owned(), Value::Object(labels));
     Ok(())
+}
+
+// Hill-Climb Wave 33A: the other way round, a board read's filter `labels`
+// sent as an object (`{"status": "ready"}`, as `board_post` takes them)
+// where they are a list of `"key=value"` filters: read as that list, in the
+// order of its keys. Only what is surely meant: a value that is no string,
+// or says no value (which as a filter would match any), refuses the call,
+// showing the list. Any other shape of `labels` is left as sent.
+
+/// The tools whose `labels` are filters, and the field those are in (none:
+/// the tool's own). Never `board_post` or `board_reply`, whose `labels` are
+/// an object ([`labels_listed`]).
+const LABEL_FILTER_TOOLS: &[(&str, Option<&str>)] = &[("board_read", None), ("board_tasks", None), ("board_task_claim", None), ("board_watch", Some("filter"))];
+
+/// `fields`' filter `labels`, sent as an object, read as the list of
+/// `"key=value"` they are; an error (about the arguments) for the first, by
+/// key, that is no filter, with nothing read.
+fn labels_mapped(tool: &str, fields: &mut Map<String, Value>) -> Result<(), String> {
+    let Some((_, inside)) = LABEL_FILTER_TOOLS.iter().find(|(name, _)| *name == tool) else { return Ok(()) };
+    let (path, fields) = match inside {
+        None => ("labels".to_owned(), fields),
+        Some(field) => match fields.get_mut(*field) {
+            Some(Value::Object(inner)) => (format!("{field}.labels"), inner),
+            _ => return Ok(()),
+        },
+    };
+    let Some(Value::Object(map)) = fields.get("labels") else { return Ok(()) };
+    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let listed = keys
+        .into_iter()
+        .map(|key| {
+            label_filter(key, &map[key]).map(Value::String).map_err(|why| {
+                format!("the arguments of `{tool}`: `{path}.{}`: {why}. Filter labels are a list such as [\"status=ready\", \"lane=a|b\", \"blocked\"]", clipped_escaped(key))
+            })
+        })
+        .collect::<Result<Vec<Value>, String>>()?;
+    fields.insert("labels".to_owned(), Value::Array(listed));
+    Ok(())
+}
+
+/// The filter `key` and `value` are, as sent (`a|b` is either), or why they
+/// are none.
+fn label_filter(key: &str, value: &Value) -> Result<String, String> {
+    pill_proto::board::check_label_key(key)?;
+    let value = match value {
+        Value::String(value) => value,
+        Value::Null => return Err("must be a string, got null".to_owned()),
+        Value::Bool(_) => return Err("must be a string, got boolean".to_owned()),
+        Value::Number(_) => return Err("must be a string, got number".to_owned()),
+        Value::Array(_) => return Err("must be a string, got array".to_owned()),
+        Value::Object(_) => return Err("must be a string, got object".to_owned()),
+    };
+    let raw = format!("{key}={value}");
+    let parsed = pill_proto::board::LabelMatch::parse(&raw)?;
+    // Blank, or nothing but `|`: as a filter it would match any value.
+    if parsed.values.is_empty() {
+        return Err(format!("is empty; use \"{key}\" in the list to match any value"));
+    }
+    parsed.values.iter().try_for_each(|value| pill_proto::board::check_label_value(value))?;
+    Ok(raw)
 }
 
 // Hill-Climb Wave 15C-1 (Cluster #4): a `job_start` in a sandbox already
@@ -1487,6 +1562,72 @@ fn holder_keys(tool: &str, fields: &Map<String, Value>) -> Vec<String> {
     why
 }
 
+// Hill-Climb Wave 33A: a `board_read`'s arguments, held to the keys it
+// reads. Serde drops a key `BoardReadArgs` does not name, so a `scope` or a
+// `label` sent was dropped and the whole board (or channel) was read as if
+// that were what was asked. A key it does not have is refused here, even
+// sent `null`, one refusal naming every one, in order; those a model reaches
+// for say what to send. What any other may have meant is never guessed.
+// A test holds these lists to `board_read`'s schema.
+
+/// `board_read`'s own keys: [`pill_proto::board::BoardReadArgs`]'s, its
+/// filter's among them, then the hub's `idempotency_key`, which any call may
+/// carry.
+const BOARD_READ_KEYS: &[&str] = &[
+    "project", "channel", "thread", "threads", "all", "by", "labels", "text", "re", "mentions", "after", "before", "limit", "wait", "notices", "view", "fields", "latest_only", crate::tools::IDEMPOTENCY_KEY,
+];
+/// The keys of [`BOARD_READ_KEYS`] read but not offered, so never named in
+/// a refusal: `project`, which a project's threads are not shown
+/// ([`crate::tools::OWN_PROJECT_ONLY`]), and the hub's.
+const BOARD_READ_UNOFFERED: &[&str] = &["project", crate::tools::IDEMPOTENCY_KEY];
+/// The hub's keys of [`BOARD_READ_KEYS`], no field of `BoardReadArgs`'s.
+#[cfg(test)]
+const BOARD_READ_HUB_KEYS: &[&str] = &[crate::tools::IDEMPOTENCY_KEY];
+
+/// The keys of [`BOARD_READ_KEYS`] a thread is offered: those a refusal
+/// lists.
+fn board_read_offered() -> Vec<&'static str> {
+    BOARD_READ_KEYS.iter().copied().filter(|key| !BOARD_READ_UNOFFERED.contains(key)).collect()
+}
+
+/// Why `fields` of a `board_read` are refused: every key it does not have
+/// (another name for a field left unread by [`read_synonyms`] among them),
+/// with what to send for each there is a word for, then, for any other, the
+/// keys there are. The names are the caller's text, so said as
+/// [`keys_listed`] says them: a few, cut and made plain. A hint says its
+/// key too, so none with one is ever left out.
+fn board_read_keys(fields: &Map<String, Value>) -> Result<(), String> {
+    let unknown = unknown_keys(fields, BOARD_READ_KEYS);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let hints: Vec<String> = unknown.iter().filter_map(|key| board_read_hint(key, fields)).collect();
+    let others = (hints.len() < unknown.len()).then(|| format!("its arguments are {}", listed(&board_read_offered(), ", ")));
+    let said = hints.into_iter().chain(others).collect::<Vec<_>>().join("; ");
+    Err(format!("the arguments of `board_read`: `board_read` has no {}: {said}", keys_listed(unknown)))
+}
+
+/// What to send `board_read` for `key`, which it does not have, where there
+/// is a word for it.
+fn board_read_hint(key: &str, fields: &Map<String, Value>) -> Option<String> {
+    let said = |field: &str| fields.get(field).is_some_and(|value| !value.is_null());
+    let hint = match key {
+        "board" if said("channel") => "`channel` is already set",
+        "board" => "use `channel` (string)",
+        "seq" | "post" | "root" if said("thread") => "`thread` is already set",
+        "seq" | "post" | "root" => "use `thread` (integer seq)",
+        "label" => "use `labels` (list such as `[\"status=ready\"]`)",
+        "board_channel" | "path" => "use `channel`",
+        "since_seq" => "use `after`",
+        "filter" | "where" => "filters are top-level: `labels`, `by`, `text`, `re`, `mentions`",
+        "scope" => "use `channel`, `thread` or `all`",
+        "shape" => "use `view` or `fields`",
+        "roots_only" => "reading a `channel` already returns one summary per thread (there is no `roots_only` field)",
+        _ => return None,
+    };
+    Some(format!("`{key}`: {hint}"))
+}
+
 /// The keys of `fields` not in `known`, sorted (so a refusal names the
 /// same keys in the same order each time).
 fn unknown_keys<'a>(fields: &'a Map<String, Value>, known: &[&str]) -> Vec<&'a str> {
@@ -1674,26 +1815,28 @@ mod tests {
     #[test]
     fn a_board_thread_sent_as_digits_is_its_seq_and_a_conversation_id_is_refused() {
         for tool in ["board_read", "board_reply", "board_post", "board_schedule"] {
+            // `board_read` has no `body`, and refuses a key it does not have.
+            let rest = if tool == "board_read" { "text" } else { "body" };
             for (sent, read) in [(json!("10758"), json!(10758)), (json!(10758), json!(10758)), (json!("0"), json!(0)), (json!("18446744073709551615"), json!(u64::MAX))] {
-                let mut args = json!({ "thread": sent, "body": "Hi" });
+                let mut args = json!({ "thread": sent, rest: "Hi" });
                 normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {sent}: {why}"));
                 assert_eq!(args["thread"], read, "{tool} {sent}");
-                assert_eq!(args["body"], "Hi", "{tool}: the rest untouched");
+                assert_eq!(args[rest], "Hi", "{tool}: the rest untouched");
             }
-            let mut args = json!({ "thread": "thr_01M9RGWQCG2B5RVPQDZ15TP7M0", "body": "Hi" });
+            let mut args = json!({ "thread": "thr_01M9RGWQCG2B5RVPQDZ15TP7M0", rest: "Hi" });
             let why = normalized(tool, &mut args).expect_err("a conversation id is refused");
             assert!(why.starts_with(&format!("the arguments of `{tool}`: `thread` expects a board post number")), "{why}");
             assert!(why.contains("not a conversation thread id") && why.contains("`recall_read` or `thread_send`"), "{why}");
-            let mut args = json!({ "thread": "bpo_01M9SB85D2PMCJ5SQ1XVXPF0TF", "body": "Hi" });
+            let mut args = json!({ "thread": "bpo_01M9SB85D2PMCJ5SQ1XVXPF0TF", rest: "Hi" });
             let why = normalized(tool, &mut args).expect_err("a post id is refused");
             assert!(why.starts_with(&format!("the arguments of `{tool}`: `thread` expects a board post number")), "{why}");
             assert!(why.contains("not a board post id (`bpo_…`)") && why.contains("`seq`"), "{why}");
             for bad in ["-1", "1.0", "999999999999999999999999", "18446744073709551616", "", " 1", "1 ", "+1", "1e3", "seq-1", "٣"] {
-                let mut args = json!({ "thread": bad, "body": "Hi" });
+                let mut args = json!({ "thread": bad, rest: "Hi" });
                 normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {bad:?}: {why}"));
                 assert_eq!(args["thread"], json!(bad), "{tool} {bad:?}: left for serde to refuse");
             }
-            for absent in [json!({ "body": "Hi" }), json!({ "thread": null, "body": "Hi" })] {
+            for absent in [json!({ rest: "Hi" }), json!({ "thread": null, rest: "Hi" })] {
                 let mut args = absent.clone();
                 normalized(tool, &mut args).unwrap();
                 assert_eq!(args, absent, "{tool}: nothing to read");
@@ -1822,6 +1965,7 @@ mod tests {
                 "item" => json!(ITEM),
                 "job" => json!(JOB),
                 "watch" => json!(WATCH),
+                "channel" => json!("ops/deploys"),
                 _ => json!(10758),
             };
             let mut args = json!({ (*alias): value.clone(), "limit": 5 });
@@ -3990,7 +4134,7 @@ mod tests {
         normalized("job_output", &mut args).unwrap();
         assert_eq!(args, sent);
         // Another tool's `from` is its own: a line or a seq, never touched.
-        for tool in ["files_read_from_node", "files_find", "board_read", "recall_read"] {
+        for tool in ["files_read_from_node", "files_find", "board_tasks", "recall_read"] {
             for from in [json!(0), json!(87302), json!("0"), json!(true)] {
                 let sent = json!({ "path": "~/pill/x.log", "from": from });
                 let mut args = sent.clone();
@@ -4459,6 +4603,270 @@ mod tests {
         ] {
             let mut args = sent.clone();
             normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {sent}: {why}"));
+            assert_eq!(args, sent, "{tool}");
+        }
+    }
+
+    /// Hill-Climb Wave 33A: `tool`'s arguments with its filter labels `labels`.
+    fn filtering(tool: &str, labels: &Value) -> Value {
+        if tool == "board_watch" { json!({ "scope": "ops/deploys", "filter": { "labels": labels } }) } else { json!({ "labels": labels }) }
+    }
+
+    /// Hill-Climb Wave 33A: a board read's filter `labels` sent as an object
+    /// are the list of `"key=value"` they mean, sorted by key, on each tool
+    /// that filters by them, and the record reads them.
+    #[test]
+    fn wave_33a_filter_labels_sent_as_an_object_are_the_list() {
+        for (sent, read) in [
+            (json!({ "channel": "ops/deploys", "labels": { "lane": "C", "status": "ready" } }), json!({ "channel": "ops/deploys", "labels": ["lane=C", "status=ready"] })),
+            (json!({ "all": true, "labels": { "status": "ready|blocked" } }), json!({ "all": true, "labels": ["status=ready|blocked"] })),
+            // Both at once: never a read of more than the channel named.
+            (json!({ "board": "ops/deploys", "labels": { "lane": "C", "status": "ready" } }), json!({ "channel": "ops/deploys", "labels": ["lane=C", "status=ready"] })),
+        ] {
+            let mut args = sent.clone();
+            normalized("board_read", &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!(args, read, "{sent}");
+            let asked: pill_proto::board::BoardReadArgs = from_args(args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!((asked.channel.as_deref(), json!(asked.filter.labels)), (read["channel"].as_str(), read["labels"].clone()), "{sent}");
+        }
+        for (tool, _) in LABEL_FILTER_TOOLS {
+            for (labels, list) in [
+                (json!({ "status": "ready", "lane": "a|b", "area": "x=y" }), json!(["area=x=y", "lane=a|b", "status=ready"])),
+                (json!({ "area": "x=y", "lane": "a|b", "status": "ready" }), json!(["area=x=y", "lane=a|b", "status=ready"])),
+                (json!({}), json!([])),
+            ] {
+                let mut args = filtering(tool, &labels);
+                normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {labels}: {why}"));
+                assert_eq!(args, filtering(tool, &list), "{tool} {labels}");
+            }
+            // A list, `null`, no labels at all, or what serde refuses: as sent.
+            for labels in [json!(["a=b"]), json!(["b", "a=c"]), Value::Null, json!("status=ready"), json!(3)] {
+                let sent = filtering(tool, &labels);
+                let mut args = sent.clone();
+                normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {labels}: {why}"));
+                assert_eq!(args.to_string(), sent.to_string(), "{tool}");
+            }
+            let mut args = json!({});
+            normalized(tool, &mut args).unwrap();
+            assert_eq!(args, json!({}), "{tool}");
+        }
+        // The record reads each as its filter.
+        let mut tasks = json!({ "labels": { "status": "ready" } });
+        normalized("board_tasks", &mut tasks).unwrap();
+        let tasks: pill_proto::board::BoardTasksArgs = from_args(tasks).expect("a read of tasks");
+        assert_eq!(tasks.labels, ["status=ready"]);
+        let mut claim = json!({ "ready": "ops/deploys", "labels": { "status": "ready" } });
+        normalized("board_task_claim", &mut claim).unwrap();
+        let claim: pill_proto::board::BoardTaskClaim = from_args(claim).expect("a claim");
+        assert_eq!(claim.labels, ["status=ready"]);
+        // A watch's `filter` sent as a string is read first, as the hub does.
+        let mut watch = read("board_watch", json!({ "scope": "ops/deploys", "filter": "{\"labels\":{\"status\":\"ready\"}}" }));
+        normalized("board_watch", &mut watch).unwrap();
+        let Ok(Command::BoardWatch(watch)) = command("board.watch", watch.clone()) else { panic!("a watch: {watch}") };
+        assert_eq!(watch.filter.labels, ["status=ready"]);
+        // A watch's filters are in its `filter` alone; one that is no object
+        // is serde's to refuse.
+        for sent in [json!({ "labels": { "status": "ready" } }), json!({ "filter": null }), json!({ "filter": ["status=ready"] })] {
+            let mut args = sent.clone();
+            normalized("board_watch", &mut args).unwrap();
+            assert_eq!(args, sent);
+        }
+    }
+
+    /// Hill-Climb Wave 33A: a message's own `labels` are an object, and stay
+    /// one, and no other tool's are touched.
+    #[test]
+    fn wave_33a_labels_that_are_no_filter_stay_an_object() {
+        for tool in ["board_post", "board_reply", "board_schedule", "board_task_create"] {
+            let sent = json!({ "thread": 7, "body": "Hi", "labels": { "status": "ready", "n": 3 } });
+            let mut args = sent.clone();
+            normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool}: {why}"));
+            assert_eq!(args, sent, "{tool}");
+        }
+    }
+
+    /// Hill-Climb Wave 33A: a filter label that says no value, or is none,
+    /// refuses the call in one line, naming it by its path and showing the
+    /// list; the first by key, and nothing is read.
+    #[test]
+    fn wave_33a_a_filter_label_that_is_none_is_refused_naming_it() {
+        const EMPTY: &str = "is empty; use \"status\" in the list to match any value";
+        const KEY: &str = "a label key is lowercase, starts with a letter and is at most 64 characters";
+        for (tool, inside) in LABEL_FILTER_TOOLS {
+            let path = inside.map_or("labels".to_owned(), |field| format!("{field}.labels"));
+            for (labels, key, says) in [
+                (json!({ "status": "" }), "status", EMPTY),
+                (json!({ "status": "   " }), "status", EMPTY),
+                (json!({ "status": "|" }), "status", EMPTY),
+                (json!({ "status": " | " }), "status", EMPTY),
+                (json!({ "status": null }), "status", "must be a string, got null"),
+                (json!({ "status": true }), "status", "must be a string, got boolean"),
+                (json!({ "status": 42 }), "status", "must be a string, got number"),
+                (json!({ "status": ["a", "b"] }), "status", "must be a string, got array"),
+                (json!({ "status": { "nested": "x" } }), "status", "must be a string, got object"),
+                (json!({ "BadKey": "x" }), "BadKey", KEY),
+                (json!({ "a=b": "x" }), "a=b", KEY),
+                (json!({ "status": "a\nb" }), "status", "a label value holds no control characters"),
+                (json!({ "status": "ok|a\u{7}b" }), "status", "a label value holds no control characters"),
+                (json!({ "status": "x".repeat(257) }), "status", "a label value is at most 256 bytes"),
+                // The first by key, whatever order they came in.
+                (json!({ "zeta": 1, "status": "", "area": "ok" }), "status", EMPTY),
+                (json!({ "area": "ok", "status": "", "zeta": 1 }), "status", EMPTY),
+            ] {
+                let sent = filtering(tool, &labels);
+                let mut args = sent.clone();
+                let why = normalized(tool, &mut args).expect_err(&format!("{tool} {labels}"));
+                assert!(why.starts_with(&format!("the arguments of `{tool}`: `{path}.{key}`: {says}")), "{labels}: {why}");
+                assert!(why.ends_with(". Filter labels are a list such as [\"status=ready\", \"lane=a|b\", \"blocked\"]"), "{labels}: {why}");
+                assert_eq!(why.lines().count(), 1, "{why}");
+                assert_eq!(args, sent, "{tool} {labels}: nothing read");
+            }
+            // A key is the caller's text: said cut, and plain.
+            let mut args = filtering(tool, &json!({ format!("a\n`{}", "x".repeat(5_000)): "v" }));
+            let why = normalized(tool, &mut args).expect_err("no key");
+            assert!(why.contains(&format!("`{path}.a\\n?xxx")) && why.len() < 500 && why.lines().count() == 1, "{why}");
+        }
+    }
+
+    /// A `board_read` refused: why.
+    fn board_read_refused(arguments: Value) -> String {
+        let why = normalized("board_read", &mut arguments.clone()).expect_err(&format!("refused: {arguments}"));
+        assert!(why.starts_with("the arguments of `board_read`: `board_read` has no `"), "{why}");
+        assert_eq!(why.lines().count(), 1, "{why}");
+        why
+    }
+
+    /// Hill-Climb Wave 33A: the keys `board_read` is held to are its
+    /// schema's: a field added to `BoardReadArgs` or `BoardFilter`, or one
+    /// offered or no longer, fails here until it is said there too.
+    #[test]
+    fn board_read_keys_are_its_schemas() {
+        let all = keys(BOARD_READ_KEYS);
+        let own: std::collections::BTreeSet<String> = all.difference(&keys(BOARD_READ_HUB_KEYS)).cloned().collect();
+        let (fields, _) = pill_proto::reads::schema_keys::<pill_proto::board::BoardReadArgs>();
+        assert_eq!(fields.into_iter().collect::<std::collections::BTreeSet<String>>(), own, "BoardReadArgs' fields");
+        // What a project's threads are shown, its Hive's and its workers'.
+        for caller in [crate::tools::AssistantCaller::Hive, crate::tools::AssistantCaller::Worker { drafts_outward: false }] {
+            let reads = crate::tools::read_tools(None).into_iter().map(|(tool, _)| tool).collect();
+            let shown = crate::tools::held_to(reads, &caller).into_iter().find(|tool| tool.name == "board_read").expect("board_read is offered");
+            let said: std::collections::BTreeSet<String> = shown.input["properties"].as_object().expect("properties").keys().cloned().collect();
+            assert!(said.is_subset(&all), "{caller:?}: {said:?}");
+            assert_eq!(all.difference(&said).cloned().collect::<std::collections::BTreeSet<String>>(), keys(BOARD_READ_UNOFFERED), "{caller:?}");
+            assert_eq!(said, keys(&board_read_offered()), "{caller:?}: a refusal names what the thread is offered, no more");
+        }
+    }
+
+    /// Hill-Climb Wave 33A: every field there is passes, and the record
+    /// reads each.
+    #[test]
+    fn wave_33a_board_read_takes_every_key_it_has() {
+        let sent = json!({
+            "project": "prj_01M9EP1RB5S2JDN5RBGCR35HKM", "channel": "ops/deploys", "thread": 7, "threads": [7, 8], "all": false, "by": ["workhorse-4f"], "labels": ["status=ready"], "text": "x", "re": 100, "mentions": "me",
+            "after": 1, "before": 9, "limit": 5, "wait": 0, "notices": true, "view": "full", "fields": ["seq"], "latest_only": true, "idempotency_key": "k1",
+        });
+        assert_eq!(keys_sent(&sent), keys(BOARD_READ_KEYS));
+        let mut args = sent.clone();
+        normalized("board_read", &mut args).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(args, sent, "left as sent");
+        let asked: pill_proto::board::BoardReadArgs = from_args(args).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!((asked.channel.as_deref(), asked.thread, asked.filter.re, asked.limit, asked.latest_only), (Some("ops/deploys"), Some(7), Some(100), Some(5), true));
+        // `re` is a filter here, never another name for `thread`.
+        let mut args = json!({ "re": 100 });
+        normalized("board_read", &mut args).unwrap();
+        let asked: pill_proto::board::BoardReadArgs = from_args(args).unwrap();
+        assert_eq!((asked.filter.re, asked.thread), (Some(100), None));
+    }
+
+    fn keys_sent(sent: &Value) -> std::collections::BTreeSet<String> {
+        sent.as_object().expect("an object").keys().cloned().collect()
+    }
+
+    /// Hill-Climb Wave 33A: each key a model sent `board_read` that it does
+    /// not have is read as the field it names, or refused saying what to
+    /// send: never dropped.
+    #[test]
+    fn wave_33a_a_key_board_read_does_not_have_is_read_or_refused() {
+        for (sent, read) in [
+            (json!({ "board": "ops/deploys" }), json!({ "channel": "ops/deploys" })),
+            (json!({ "seq": 42 }), json!({ "thread": 42 })),
+            (json!({ "seq": "42" }), json!({ "thread": 42 })),
+            (json!({ "post": 42 }), json!({ "thread": 42 })),
+            (json!({ "root": 42, "thread": null }), json!({ "thread": 42 })),
+            (json!({ "board": "ops/deploys", "root": "42" }), json!({ "channel": "ops/deploys", "thread": 42 })),
+        ] {
+            let mut args = sent.clone();
+            normalized("board_read", &mut args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+            assert_eq!(args, read, "{sent}");
+            from_args::<pill_proto::board::BoardReadArgs>(args).unwrap_or_else(|why| panic!("{sent}: {why}"));
+        }
+        for (key, hint) in [
+            ("label", "use `labels` (list such as `[\"status=ready\"]`)"),
+            ("board_channel", "use `channel`"),
+            ("path", "use `channel`"),
+            ("since_seq", "use `after`"),
+            ("filter", "filters are top-level: `labels`, `by`, `text`, `re`, `mentions`"),
+            ("where", "filters are top-level: `labels`, `by`, `text`, `re`, `mentions`"),
+            ("scope", "use `channel`, `thread` or `all`"),
+            ("shape", "use `view` or `fields`"),
+            ("roots_only", "reading a `channel` already returns one summary per thread (there is no `roots_only` field)"),
+        ] {
+            for value in [json!("x"), json!(true), Value::Null] {
+                let why = board_read_refused(json!({ "channel": "ops/deploys", key: value }));
+                assert_eq!(why, format!("the arguments of `board_read`: `board_read` has no `{key}`: `{key}`: {hint}"));
+            }
+        }
+        // Any other: the keys there are, never a guess.
+        for key in ["bogus", "chanel", "parent"] {
+            assert_eq!(
+                board_read_refused(json!({ key: 1 })),
+                format!("the arguments of `board_read`: `board_read` has no `{key}`: its arguments are `channel`, `thread`, `threads`, `all`, `by`, `labels`, `text`, `re`, `mentions`, `after`, `before`, `limit`, `wait`, `notices`, `view`, `fields`, `latest_only`")
+            );
+        }
+    }
+
+    /// Hill-Climb Wave 33A: another name beside its field or another, or for
+    /// what the field does not take, is refused, never dropped or guessed.
+    #[test]
+    fn wave_33a_a_board_read_synonym_left_unread_is_refused() {
+        for (sent, says) in [
+            (json!({ "board": "a", "channel": "b" }), "`board_read` has no `board`: `board`: `channel` is already set"),
+            (json!({ "seq": 1, "thread": 2 }), "`board_read` has no `seq`: `seq`: `thread` is already set"),
+            (json!({ "post": 1, "thread": 2 }), "`board_read` has no `post`: `post`: `thread` is already set"),
+            (json!({ "root": 1, "thread": 2 }), "`board_read` has no `root`: `root`: `thread` is already set"),
+            (json!({ "seq": 10, "post": 20 }), "`board_read` has no `post`, `seq`: `post`: use `thread` (integer seq); `seq`: use `thread` (integer seq)"),
+            (json!({ "board": 123 }), "`board_read` has no `board`: `board`: use `channel` (string)"),
+            (json!({ "board": null }), "`board_read` has no `board`: `board`: use `channel` (string)"),
+            (json!({ "seq": true }), "`board_read` has no `seq`: `seq`: use `thread` (integer seq)"),
+        ] {
+            assert_eq!(board_read_refused(sent.clone()), format!("the arguments of `board_read`: {says}"), "{sent}");
+        }
+    }
+
+    /// Hill-Climb Wave 33A: one refusal says every key refused, in order,
+    /// before the labels and the thread are looked at; the names are cut and
+    /// made plain, and no hint is lost to how many there are. Another board
+    /// tool's keys are its own.
+    #[test]
+    fn wave_33a_board_read_refuses_every_unknown_key_at_once_and_first() {
+        let why = board_read_refused(json!({ "where": {}, "bogus": 1, "label": "x", "channel": "a/b" }));
+        assert!(why.contains("has no `bogus`, `label`, `where`: `label`: use `labels` (list such as `[\"status=ready\"]`); `where`: filters are top-level: `labels`, `by`, `text`, `re`, `mentions`; its arguments are `channel`, "), "{why}");
+        // Unknown key, then the labels, then the thread.
+        let why = board_read_refused(json!({ "scope": "ops/", "labels": { "bad": 42 }, "thread": "thr_01M9RGWQCG2B5RVPQDZ15TP7M0" }));
+        assert!(why.contains("`scope`: use `channel`, `thread` or `all`") && !why.contains("labels.bad"), "{why}");
+        let why = normalized("board_read", &mut json!({ "labels": { "bad": 42 }, "thread": "thr_01M9RGWQCG2B5RVPQDZ15TP7M0" })).expect_err("bad labels");
+        assert!(why.starts_with("the arguments of `board_read`: `labels.bad`: must be a string, got number"), "{why}");
+        let why = normalized("board_read", &mut json!({ "labels": { "ok": "42" }, "seq": "thr_01M9RGWQCG2B5RVPQDZ15TP7M0" })).expect_err("a conversation's id");
+        assert!(why.starts_with("the arguments of `board_read`: `thread` expects a board post number"), "{why}");
+        // Many, and long ones that would end the backticks or the line.
+        let mut many: Map<String, Value> = (0..1_000).map(|n| (format!("a{n}`\n{}", "x".repeat(1_000)), json!(1))).collect();
+        many.insert("where".to_owned(), json!({}));
+        let why = board_read_refused(Value::Object(many));
+        assert!(why.contains(" +995 more: `where`: filters are top-level") && why.len() < 1_000, "{why}");
+
+        let sent = json!({ "scope": "ops/", "bogus": 1, "board": "a" });
+        for tool in ["board_tasks", "board_watch", "board_task_claim", "board_search"] {
+            let mut args = sent.clone();
+            normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool}: {why}"));
             assert_eq!(args, sent, "{tool}");
         }
     }
