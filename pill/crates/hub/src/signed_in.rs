@@ -808,11 +808,20 @@ pub struct Renewer {
     /// Made the first time a renewal needs it. One that could not be made
     /// is tried again at the next renewal, not held against the hub's life.
     client: tokio::sync::OnceCell<Https>,
+    /// Tests only: held once more by each [`crate::upkeep::renewing`] going on.
+    #[cfg(test)]
+    pub(crate) looking: std::sync::Arc<()>,
 }
 
 impl Renewer {
     pub fn new(trusted: Vec<PathBuf>) -> Renewer {
-        Renewer { trusted, within: WITHIN, client: tokio::sync::OnceCell::new() }
+        Renewer {
+            trusted,
+            within: WITHIN,
+            client: tokio::sync::OnceCell::new(),
+            #[cfg(test)]
+            looking: Default::default(),
+        }
     }
 
     /// The hub's HTTPS client for its providers, made the first time.

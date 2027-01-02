@@ -493,7 +493,11 @@ pub const RENEW_WITHIN_MS: pill_proto::Millis = 30 * 60_000;
 
 /// Renews the sign-ins the hub holds ahead of time, for good.
 pub fn renewing(feed: std::sync::Arc<crate::gateway::Feed>, clock: std::sync::Arc<dyn crate::clock::Clock>, every: std::time::Duration) -> tokio::task::JoinHandle<()> {
+    #[cfg(test)]
+    let looking = feed.renewer().looking.clone();
     tokio::spawn(async move {
+        #[cfg(test)]
+        let _looking = looking;
         let mut ticker = tokio::time::interval(every);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

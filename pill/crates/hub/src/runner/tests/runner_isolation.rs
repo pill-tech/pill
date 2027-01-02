@@ -5841,10 +5841,12 @@ async fn a_demoted_copy_ends_no_turn_left_open_and_serves_its_token_to_nobody() 
 }
 
 /// What of a hub's upkeep goes on in `hub`, which has a gateway: its
-/// accounts' limits read, dictation's and speech's local models followed.
-fn kept_up(hub: &crate::Hub) -> [bool; 3] {
-    let read = hub.gateway.as_ref().unwrap().feed().discover_models(None);
-    [read, Arc::strong_count(&hub.places.dictation.following) > 1, Arc::strong_count(&hub.places.tts.following) > 1]
+/// sign-ins renewed, its accounts' limits read, dictation's and speech's
+/// local models followed.
+fn kept_up(hub: &crate::Hub) -> [bool; 4] {
+    let feed = hub.gateway.as_ref().unwrap().feed();
+    let (renewed, read) = (Arc::strong_count(&feed.renewer().looking) > 1, feed.discover_models(None));
+    [renewed, read, Arc::strong_count(&hub.places.dictation.following) > 1, Arc::strong_count(&hub.places.tts.following) > 1]
 }
 
 /// `itm_01MB9KH117EEVYVSGRV8AGAZFX`: what a hub keeps up by itself stops as
@@ -5859,7 +5861,7 @@ async fn a_demoted_copy_keeps_nothing_up_that_is_the_moved_hubs() {
         let what = format!("demoted: {demoted}");
         let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let (hub, owner, dir) = hub_that_runs_with(&format!("moved-away-upkeep-{demoted}"), "claude-code", clock.clone(), |config| config.gateway = Some(config.data.join("no-gateway-here"))).await;
-        assert_eq!(kept_up(&hub), [true; 3], "{what}: the premise");
+        assert_eq!(kept_up(&hub), [true; 4], "{what}: the premise");
         within("the nodes are looked after", || async { (hub.places.agent_nodes.rounds.load(Ordering::Relaxed) > 0).then_some(()) }).await;
         // A sign-in begun, lapsed by the next start.
         let begun = crate::oauth::Flow {
@@ -5880,7 +5882,7 @@ async fn a_demoted_copy_keeps_nothing_up_that_is_the_moved_hubs() {
             let moved = pill_proto::command::HubDemoted { to: "a new machine".into(), export_id: "e1".into() };
             hub.record.hub("demoted:e1", Command::HubDemoted(moved)).await.unwrap();
             hub.places.demote();
-            within("its upkeep stops", || async { (kept_up(&hub) == [false; 3]).then_some(()) }).await;
+            within("its upkeep stops", || async { (kept_up(&hub) == [false; 4]).then_some(()) }).await;
         }
         let config = hub.config.clone();
         hub.stop().await;
@@ -5893,7 +5895,7 @@ async fn a_demoted_copy_keeps_nothing_up_that_is_the_moved_hubs() {
         tokio::time::timeout(SOON, hub.settle()).await.expect("it settles");
         let signing_in = |hub: &crate::Hub| hub.keys.secret("signin:old").is_some();
         let looked_after = |hub: &crate::Hub| hub.places.agent_nodes.rounds.load(Ordering::Relaxed) > 0;
-        assert_eq!(kept_up(&hub), [!demoted; 3], "{what}: started again");
+        assert_eq!(kept_up(&hub), [!demoted; 4], "{what}: started again");
         assert_eq!(replies.exists(), demoted, "{what}: its folder");
         if demoted {
             // Long enough for a first round of any of it, begun at once.
