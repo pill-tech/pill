@@ -249,6 +249,9 @@ pub struct Sessions {
     read_last: Mutex<Option<ReadLast>>,
     /// Where the node placed copies: the index leaves them out.
     placed: RwLock<HashSet<PathBuf>>,
+    /// Held while a copy of the open format is placed or taken away, with the
+    /// line that keeps it out of its repository ([`Sessions::placing`]).
+    placing: Mutex<()>,
     /// Each harness's setup, from its settings: where its commands are.
     setups: RwLock<HashMap<String, pill_proto::wire::HarnessSetup>>,
     /// Each harness's home, from its settings: where a copy of a session is
@@ -418,6 +421,7 @@ impl Sessions {
             running: Mutex::new(HashMap::new()),
             read_last: Mutex::new(None),
             placed: RwLock::new(placed),
+            placing: Mutex::new(()),
             setups: RwLock::new(HashMap::new()),
             homes: RwLock::new(HashMap::new()),
             paths: crate::harness_tools::Paths::new(data),
@@ -443,6 +447,16 @@ impl Sessions {
 
     pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Held from before the line is put in for a copy of the open format until
+    /// the copy is there and remembered, and while one is taken away and its
+    /// line with it. Else another thread's copy, taken away between the two,
+    /// would find none left in that repository and take the line out. It is not
+    /// the database's lock, which is not held while the disk is looked at: this
+    /// one is taken first, never with that one held.
+    fn placing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.placing.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The harnesses' shapes of sessions, from their settings. Whether any
@@ -870,12 +884,14 @@ impl Sessions {
                 std::fs::write(&copy, body()?)?;
                 let placed = Path::new(&folder).join(PILL_FOLDER).join(name(&relative));
                 anyhow::ensure!(!placed.exists(), "{} is there already", placed.display());
-                // Kept out of the repository the folder is in, before it is there.
-                exclude(|| self.db(), Path::new(&folder), &placed)?;
                 Continued { harness: harness.to_owned(), resume: String::new(), folder, copy, placed }
             }
         };
+        // (Until it is remembered, below.)
+        let _placing = done.open_format().then(|| self.placing());
         if done.open_format() {
+            // Kept out of the repository the folder is in, before it is there.
+            exclude(|| self.db(), Path::new(&done.folder), &done.placed)?;
             place_in_folder(&done.copy, &done.placed)?;
         } else {
             place(&done.copy, &done.placed)?;
@@ -1053,6 +1069,7 @@ impl Sessions {
             return self.note_where_placed(&continued);
         }
         if continued.copy.is_file() {
+            let _placing = self.placing();
             exclude(|| self.db(), Path::new(&continued.folder), &continued.placed)?;
             // Where it cannot be (a `.pill` that is a link, say), the thread
             // goes on without it: its first message held the session's end.
@@ -1088,6 +1105,7 @@ impl Sessions {
         let Some(continued) = self.continued(thread)? else {
             return Ok(false);
         };
+        let _placing = continued.open_format().then(|| self.placing());
         let taken = if continued.by_command() {
             // In the harness's own store: taken out by the harness, and
             // only when the thread is removed.
@@ -1453,7 +1471,15 @@ fn exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &Path, pla
         Ok(None) => {}
         Err(why) => tracing::warn!(folder = %folder.display(), %why, "the node's line was not put in the repository's exclude file: `.pill` may show in `git status`"),
     }
+    race_point("line in");
     Ok(())
+}
+
+/// A point where another thread of the node may act on the same repository. In
+/// tests a hook acts there ([`tests::at_race`]); otherwise nothing.
+fn race_point(_point: &'static str) {
+    #[cfg(test)]
+    tests::race(_point);
 }
 
 /// The node's line in the exclude file of the git folder `git`, if it is not
@@ -1572,17 +1598,20 @@ fn may_be_in(data: &Path, git: &Path, copy: &OpenCopy) -> bool {
 /// no disk of its own: gone, it was removed, and where no git might run for that
 /// (an Isolated VM writes the repository) its record is still there
 /// ([`is_own_tree`]). The record is only read, and only ever keeps a line.
+///
+/// The git folder of a submodule checked out in a worktree is in that
+/// worktree's record (`worktrees/<name>/modules/<submodule>`), which is there
+/// with the worktree's disk gone: that record says it of the submodule too, and
+/// so does each one further up (a submodule's worktree with a submodule).
 fn in_absent_worktree(data: &Path, git: &Path, copy: &OpenCopy) -> bool {
     if copy.git.as_deref().is_some_and(|noted| !same_folder(noted, git)) {
         return false;
     }
-    let Ok(records) = std::fs::read_dir(git.join("worktrees")) else { return false };
     let folder = as_reached(&copy.folder);
-    records.flatten().any(|record| {
-        let record = record.path();
+    let absent = |record: &Path| {
         let Ok(named) = pill_git_confine::small_file(&record.join("gitdir"), GITDIR_MOST) else { return false };
         // (Newer git may name it relative to the record.)
-        let dot_git = lexical_from(&record, Path::new(&name_from_bytes(named.trim_ascii_end())));
+        let dot_git = lexical_from(record, Path::new(&name_from_bytes(named.trim_ascii_end())));
         // Its `.git` is looked for, as git does: where a disk was, an empty
         // folder may be left.
         !may_be_at(&dot_git)
@@ -1590,6 +1619,16 @@ fn in_absent_worktree(data: &Path, git: &Path, copy: &OpenCopy) -> bool {
                 let tree = as_reached(tree);
                 folder.starts_with(&tree) && !is_own_tree(data, &tree)
             })
+    };
+    let records = std::fs::read_dir(git.join("worktrees")).into_iter().flatten().flatten();
+    records.map(|record| record.path()).any(|record| absent(&record)) || records_around(git).any(absent)
+}
+
+/// Each worktree's record that the git folder `git`, a submodule's, is in the
+/// `modules` of, by its path: none for any other.
+fn records_around(git: &Path) -> impl Iterator<Item = &Path> {
+    git.ancestors().filter(move |at| {
+        at.parent().is_some_and(|within| within.ends_with("worktrees")) && git.strip_prefix(at).is_ok_and(|rest| rest.starts_with("modules"))
     })
 }
 
@@ -1676,6 +1715,7 @@ fn release_exclude_of<D: Deref<Target = Connection>>(data: &Path, db: impl Fn() 
         if others.iter().chain(&forgotten).any(|copy| may_be_in(data, git, copy)) {
             return Ok(());
         }
+        race_point("no copy left");
         if let Err(why) = take_line_out(git) {
             said(why);
             return Ok(());
@@ -4225,6 +4265,37 @@ pub(crate) mod tests {
         sessions.place_again(thread).unwrap();
     }
 
+    type Race = (&'static str, Box<dyn FnOnce()>);
+
+    thread_local! {
+        /// What a test does at a [`race_point`], once, on its own thread alone.
+        static RACE: std::cell::RefCell<Option<Race>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn race(point: &'static str) {
+        let act = RACE.with(|race| race.borrow_mut().take_if(|(at, _)| *at == point));
+        if let Some((_, act)) = act {
+            act();
+        }
+    }
+
+    /// At the race point `point` on this thread, have another thread do `act`,
+    /// and go on once it is done, or, where it waits for this one, in a second.
+    fn at_race(point: &'static str, act: impl FnOnce() + Send + 'static) -> std::sync::mpsc::Receiver<std::thread::JoinHandle<()>> {
+        let (begun, other) = std::sync::mpsc::channel();
+        let meanwhile = move || {
+            let (done, ended) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                let _done = done;
+                act();
+            });
+            let _ = ended.recv_timeout(Duration::from_secs(1));
+            begun.send(thread).unwrap();
+        };
+        RACE.with(|race| *race.borrow_mut() = Some((point, Box::new(meanwhile))));
+        other
+    }
+
     fn noted(sessions: &Sessions) -> i64 {
         sessions.db().query_row("SELECT count(*) FROM excluded", [], |row| row.get(0)).unwrap()
     }
@@ -4768,6 +4839,183 @@ pub(crate) mod tests {
                 beside("the copy gone", "");
                 // (Where none was noted, nothing says which repository one gone with its worktree was in.)
                 assert_eq!(remembered(), usize::from(forget && removed && !noted_then), "{what}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A submodule's git folder, checked out at `name` in the worktree `tree` of
+    /// `repo`, as git makes one: in the worktree's own git folder.
+    fn submodule_in(repo: &Path, tree: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let git = repo.join(".git/worktrees").join(tree.file_name().unwrap()).join("modules").join(name);
+        git_folder(&git);
+        let sub = tree.join(name);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        (sub, git)
+    }
+
+    /// A copy in a submodule of a worktree on a disk that is not there keeps
+    /// its line, and is remembered, as one in the worktree itself: the
+    /// submodule's git folder is in the worktree's record, on the repository's
+    /// disk, and has no record of its own. The line goes once the worktree is
+    /// there and the copy is not.
+    #[test]
+    fn the_line_stays_for_a_submodule_of_a_worktree_on_a_disk_that_is_not_there() {
+        let dir = scratch("sub-unplugged").canonicalize().unwrap();
+        for name in ["sub", "libs/sub"] {
+            for (forget, noted_then) in [(true, true), (false, true), (true, false)] {
+                let what = format!("{name}, thread removed: {forget}, noted: {noted_then}");
+                let at = dir.join(format!("{}-{forget}-{noted_then}", name.replace('/', "-")));
+                let (repo, disk, unplugged, data) = (at.join("repo"), at.join("disk"), at.join("unplugged"), at.join("data"));
+                git_folder(&repo.join(".git"));
+                let tree = disk.join("tree");
+                worktree(&repo, &tree);
+                let (sub, git) = submodule_in(&repo, &tree, name);
+                assert_eq!(exclude_git(&sub), Ok(Some(git.clone())), "{what}");
+                let file = git.join("info/exclude");
+                let line = || std::fs::read_to_string(&file).unwrap();
+                let (sessions, done) = gone_on_in(&data, &sub);
+                sessions.place_again("thr_open").unwrap();
+                std::fs::create_dir_all(sub.join("deeper")).unwrap();
+                goes_on_in(&sessions, &data, "thr_beside", &sub.join("deeper"));
+                assert_eq!(line(), ".pill/\n", "{what}");
+                if !noted_then {
+                    sessions.db().execute("DELETE FROM placed_in WHERE placed = ?1", [done.placed.to_str().unwrap()]).unwrap();
+                }
+                let remembered = |placed: &Path| left_behind(&sessions.db()).unwrap().iter().any(|copy| copy.placed == placed);
+
+                std::fs::rename(&disk, &unplugged).unwrap();
+                assert!(!sessions.unplace("thr_open", forget).unwrap(), "{what}: not found, so not taken away");
+                assert!(!sessions.unplace("thr_beside", true).unwrap(), "{what}: nor the other");
+                assert_eq!(line(), ".pill/\n", "{what}: its disk not there");
+                assert_eq!(noted(&sessions), 1, "{what}");
+                assert_eq!(remembered(&done.placed), forget, "{what}");
+                assert!(remembered(&sub.join("deeper/.pill/past.jsonl")), "{what}");
+                // Nor is it forgotten where the line is not the node's to take out.
+                sessions.db().execute("DELETE FROM excluded", []).unwrap();
+                release_exclude_of(&data, || sessions.db(), &git).unwrap();
+                assert_eq!(remembered(&done.placed), forget, "{what}: the line the member's");
+                sessions.db().execute("INSERT INTO excluded (file) VALUES (?1)", [file.to_str().unwrap()]).unwrap();
+                assert_eq!(unplace_all(&data).unwrap(), 0, "{what}");
+                assert_eq!(line(), ".pill/\n", "{what}: uninstalled");
+
+                std::fs::rename(&unplugged, &disk).unwrap();
+                assert!(done.placed.is_file(), "{what}");
+                std::fs::remove_dir_all(sub.join("deeper")).unwrap();
+                let beside = || {
+                    std::fs::create_dir_all(sub.join("other")).unwrap();
+                    goes_on_in(&sessions, &data, "thr_other", &sub.join("other"));
+                    assert!(sessions.unplace("thr_other", true).unwrap(), "{what}");
+                };
+                beside();
+                assert_eq!(line(), ".pill/\n", "{what}: its disk there again");
+                std::fs::remove_dir_all(sub.join(".pill")).unwrap();
+                beside();
+                assert_eq!(line(), "", "{what}: the copy gone");
+                assert!(left_behind(&sessions.db()).unwrap().is_empty(), "{what}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A submodule in a thread's own worktree that the node removed is not taken
+    /// for one on a disk that is not there, though the worktree's record, its
+    /// git folder in it, is left: its line goes.
+    #[test]
+    fn the_line_goes_for_a_submodule_of_a_threads_own_worktree_the_node_removed() {
+        let dir = scratch("sub-own").canonicalize().unwrap();
+        for forget in [true, false] {
+            let at = dir.join(forget.to_string());
+            let (repo, data) = (at.join("repo"), at.join("data"));
+            git_folder(&repo.join(".git"));
+            let tree = data.join("threads/thr_01JD0000000000000000000041/tree");
+            worktree(&repo, &tree);
+            let (sub, git) = submodule_in(&repo, &tree, "sub");
+            let (sessions, _) = gone_on_in(&data, &sub);
+            sessions.place_again("thr_open").unwrap();
+            let line = || std::fs::read_to_string(git.join("info/exclude")).unwrap();
+            assert_eq!(line(), ".pill/\n");
+            crate::git::remove_path(&tree).unwrap();
+            assert!(!sessions.unplace("thr_open", forget).unwrap(), "gone with its worktree");
+            assert_eq!((line().as_str(), noted(&sessions)), ("", 0), "thread removed: {forget}");
+            assert!(left_behind(&sessions.db()).unwrap().is_empty(), "thread removed: {forget}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only the records a git folder is in the `modules` of are around it.
+    #[test]
+    fn the_records_around_a_git_folder_are_those_it_is_a_submodule_in() {
+        let around = |git: &str| records_around(Path::new(git)).map(|at| at.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(around("/r/.git/worktrees/t/modules/libs/a"), ["/r/.git/worktrees/t"]);
+        assert_eq!(around("/r/.git/worktrees/t/modules/a/modules/b"), ["/r/.git/worktrees/t"]);
+        assert_eq!(around("/r/.git/worktrees/t/modules/a/worktrees/u/modules/b"), ["/r/.git/worktrees/t/modules/a/worktrees/u", "/r/.git/worktrees/t"]);
+        for none in ["/r/.git", "/r/.git/modules/a", "/r/.git/worktrees/t", "/home/worktrees/r/.git"] {
+            assert!(around(none).is_empty(), "{none}");
+        }
+    }
+
+    /// A copy being placed in a repository as another thread's is taken away
+    /// there ends with the line that keeps it out of `git status`, whichever
+    /// was first, as a thread is made to go on from a session and as its copy is
+    /// placed again. That line is still the node's to take out.
+    #[test]
+    fn a_copy_placed_as_anothers_is_taken_away_keeps_its_line() {
+        let dir = scratch("placed-meanwhile").canonicalize().unwrap();
+        for again in [false, true] {
+            for placed_first in [true, false] {
+                let what = format!("placed again: {again}, placed first: {placed_first}");
+                let at = dir.join(format!("{again}-{placed_first}"));
+                let (repo, data, source) = (at.join("repo"), at.join("data"), at.join("sessions"));
+                git_folder(&repo.join(".git"));
+                std::fs::create_dir_all(repo.join("sub")).unwrap();
+                std::fs::create_dir_all(&source).unwrap();
+                std::fs::create_dir_all(&data).unwrap();
+                std::fs::write(
+                    source.join("s-1.session.jsonl"),
+                    "{\"pill_session\":1,\"id\":\"s-1\",\"started_at\":\"2026-03-04T09:12:00Z\"}\n{\"from\":\"person\",\"text\":\"hello\"}\n",
+                )
+                .unwrap();
+                let sessions = Arc::new(Sessions::open(&data).unwrap());
+                let source = source.to_string_lossy().into_owned();
+                sessions.index_now(&source, &SourceFormat::Open).unwrap();
+                let folder = repo.to_string_lossy().into_owned();
+                let copied = move |sessions: &Sessions| sessions.copy_for("thr_new", &source, "s-1", Some("codex"), Some(&folder)).unwrap();
+                if again {
+                    copied(&sessions);
+                    assert!(sessions.unplace("thr_new", false).unwrap(), "{what}");
+                }
+                let place = move |sessions: &Sessions| {
+                    if again {
+                        sessions.place_again("thr_new").unwrap();
+                    } else {
+                        copied(sessions);
+                    }
+                };
+                goes_on_in(&sessions, &data, "thr_beside", &repo.join("sub"));
+                let take = |sessions: &Sessions| assert!(sessions.unplace("thr_beside", true).unwrap());
+                let file = repo.join(".git/info/exclude");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}");
+
+                let other = sessions.clone();
+                let meanwhile = if placed_first {
+                    let meanwhile = at_race("line in", move || take(&other));
+                    place(&sessions);
+                    meanwhile
+                } else {
+                    let meanwhile = at_race("no copy left", move || place(&other));
+                    take(&sessions);
+                    meanwhile
+                };
+                meanwhile.try_recv().expect("the race point was not met").join().unwrap();
+
+                assert!(repo.join(".pill/s-1.session.jsonl").is_file(), "{what}");
+                assert!(!repo.join("sub/.pill").exists(), "{what}");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}: the copy there has its line");
+                assert_eq!(noted(&sessions), 1, "{what}: and it is the node's");
+                assert!(sessions.unplace("thr_new", true).unwrap(), "{what}");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "{what}: none is left");
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
