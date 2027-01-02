@@ -563,10 +563,12 @@ async fn a_call_goes_by_its_turns_marks_as_taken_while_the_store_is_held_up() {
     assert_eq!(written(&store), 2, "the premise: its start is not written");
     assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
     store.execute_batch("COMMIT").unwrap();
-    s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
-    assert!(reply(&mut s.studio, "r1").await.ok);
+    // Before the Mac answers: the two reach the studio in either order, and
+    // a wait for one passes over the other.
     let id = t.clone();
     s.studio.until("its start, acknowledged", move |frame| acked(frame, &id, 3)).await;
+    s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
+    assert!(reply(&mut s.studio, "r1").await.ok);
 
     // Written, it is the same turn; and its end counts as it is taken too.
     s.studio.send(&call("r2", &t, None)).await;
