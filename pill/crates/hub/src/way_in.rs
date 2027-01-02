@@ -14299,6 +14299,10 @@ mod senders {
             assert!(refusal_told_member_alone(&command), "{}", command.name());
             assert!(spent_when_refused(&command), "{}", command.name());
         }
+        // Nor is a name refused because another provider has it told to a
+        // thread: that one may be past its reach.
+        let renamed = cmd("sandbox_provider.update", serde_json::json!({ "provider": "sbx_01JD0000000000000000000000", "name": "Walled lab" }));
+        assert!(pill_proto::hub_finishes(&renamed) && refusal_told_member_alone(&renamed) && spent_when_refused(&renamed));
         // A provider's limits name no key.
         let limits = cmd("sandbox_provider.update", serde_json::json!({ "provider": "sbx_01JD0000000000000000000000", "max_jobs": 4 }));
         assert_eq!(thread_names_key(&limits), None);

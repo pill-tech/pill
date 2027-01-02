@@ -2325,6 +2325,67 @@ fn a_default_template_is_checked_before_the_ask_and_says_nothing_past_its_reach(
     assert_eq!(sandbox_providers(&w).into_iter().find(|p| p.id == insta).unwrap().default_image, None);
 }
 
+/// A provider renamed for a thread as the member (on his own turn, or on his
+/// word carried to a helper) to a name one the thread's work does not reach
+/// has is refused without a word of that one, and a yes his assistant gives
+/// to such a rename says nothing of it either. A name one it reaches has is
+/// refused as taken, and the member is told of either.
+#[test]
+fn a_rename_done_as_the_member_never_says_an_unreached_provider_has_the_name() {
+    let mut w = World::new();
+    imessage(&mut w);
+    let mine = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant");
+    let launch = w.project("Spring launch");
+    let office = w.project("The office move");
+    let ours = lab(&mut w, "instabox.sh", "Open lab");
+    lab(&mut w, "e2b.dev", "Shared lab");
+    let hidden = lab(&mut w, "boat.dev", "Walled lab");
+    reaches_only(&mut w, &hidden, only(&office));
+    let rename = |name: &str| provider_update(&ours, serde_json::json!({ "name": name }));
+    let names = |w: &World| sandbox_providers(w).into_iter().map(|p| p.name).collect::<Vec<_>>();
+    let before = names(&w);
+    let untold = |refused: String, how: &str| {
+        let said = refused.to_lowercase();
+        assert!(refused.contains("it was not done") && refused.contains("The member is told why in Settings"), "{how}: {refused}");
+        assert!(!said.contains("walled lab") && !said.contains("already") && !said.contains("is named") && !said.contains(hidden.as_str()), "{how}: {refused}");
+    };
+
+    // On his own turn, then on his word carried to a helper.
+    let talk = w.discussion(&launch, "Names");
+    his_turn(&mut w, &talk, "Rename the lab");
+    let helper: ThreadId = made(&w.ok(
+        Actor::Hub,
+        Command::HubHelperWanted(HelperWanted { id: None, parent: talk.clone(), title: "Renaming".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None }),
+    ));
+    for (thread, how) in [(&talk, "his turn"), (&helper, "his word carried")] {
+        for name in ["Walled lab", " WALLED LAB "] {
+            untold(w.refused(World::agent(thread), rename(name)).to_string(), how);
+        }
+        let taken = w.refused(World::agent(thread), rename("shared lab")).to_string();
+        assert!(taken.contains("a provider is named shared lab already"), "{how}: {taken}");
+    }
+
+    // Asked of him instead, it is raised without a word of it, and his
+    // assistant's yes is left for the hub to finish (`hub_finishes`), which
+    // tells why it was refused to him alone (`refusal_told_member_alone`).
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let ask = raised(&w.ok(World::agent(&worker), rename("Walled lab")));
+    let yes = change_yes(&w, &ask, "assistant");
+    let said = w.ok(World::agent(&mine), yes);
+    assert!(matches!(said.output, Output::Done), "{:?}", said.output);
+    let given = w.ask(&ask).parts[0].answer.clone().expect("his yes");
+    assert!(given.used.is_none() && given.lapsed.is_none(), "left to the hub: {given:?}");
+
+    // His own hand.
+    let own = w.refused(w.member(), rename("Walled lab")).to_string();
+    assert!(own.contains("a provider is named Walled lab already"), "{own}");
+    assert_eq!(names(&w), before, "a refused rename changed a name");
+
+    // A free name is still given at once.
+    w.ok(World::agent(&talk), rename("Night lab"));
+    assert!(names(&w).contains(&"Night lab".to_owned()));
+}
+
 /// A sandbox provider across a sealed wall is told to no thread there, as a
 /// target or in its own ask: an id beyond its reach is refused in the very
 /// words of one no provider has, and an ask that names it says no name. The

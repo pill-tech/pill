@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::named;
 use super::upkeep::{hub_node, hub_set_node};
-use crate::ctx::{self, conflict, invalid, not_allowed, Ctx, R};
+use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, R};
 
 fn skipped(reason: &str) -> R<Output> {
     Ok(Output::Skipped { reason: reason.into() })
@@ -1489,12 +1489,22 @@ pub(crate) fn provider_named(name: &str) -> R<()> {
     pill_proto::places::check_sandbox_provider_name(name.trim()).or_else(invalid)
 }
 
+/// What a thread is told where a provider it may rename cannot have the name
+/// asked because one its work does not reach has it: never that one is there.
+/// The member is told whose it is.
+pub(crate) const NAME_UNTOLD: &str = "it was not done: the provider cannot be given this name, and this thread is not told why. The member is told why in Settings";
+
 /// Whether none of `providers` but `provider` itself has `name`, case aside.
 fn provider_name_free<'a>(providers: impl IntoIterator<Item = &'a SandboxProvider>, provider: &SandboxProviderId, name: &str) -> R<()> {
     if providers.into_iter().any(|p| &p.id != provider && p.name.eq_ignore_ascii_case(name)) {
-        return conflict(format!("a provider is named {name} already"));
+        return no(provider_name_taken(name));
     }
     Ok(())
+}
+
+/// The refusal of a provider's new `name` that another has.
+fn provider_name_taken(name: &str) -> Rejected {
+    Rejected::conflict(format!("a provider is named {name} already"))
 }
 
 /// A provider's new name a thread proposes, checked as the member's yes would
@@ -1848,12 +1858,19 @@ pub(crate) fn default_image_checked(ctx: &Ctx, mine: &Reaching, a: &SandboxProvi
 /// A refusal (`why`) of a sandbox provider's change applied at once for a
 /// thread, as that thread is told it: in its own words only of a provider
 /// its work reaches (`mine`). Of any other it is the one for a provider not
-/// there, so it never tells the provider's name, templates or sizes.
+/// there, so it never tells the provider's name, templates or sizes. A new
+/// name refused because a provider its work does not reach has it is
+/// [`NAME_UNTOLD`]: the refusal's own words would say that one is there.
 pub(crate) fn update_refusal_told(ctx: &Ctx, mine: &Reaching, a: &SandboxProviderUpdate, why: Rejected) -> R<Rejected> {
-    Ok(match reached_provider(ctx, mine, &a.provider)? {
-        Some(_) => why,
-        None => Rejected::Invalid { reason: NO_SUCH_PROVIDER.into() },
-    })
+    if reached_provider(ctx, mine, &a.provider)?.is_none() {
+        return Ok(Rejected::Invalid { reason: NO_SUCH_PROVIDER.into() });
+    }
+    if a.name.as_deref().is_some_and(|name| why == provider_name_taken(name.trim())) {
+        // Refused in those same words where one it reaches has the name.
+        provider_rename_checked(ctx, mine, a)?;
+        return Ok(Rejected::conflict(NAME_UNTOLD));
+    }
+    Ok(why)
 }
 
 /// Whether a thread's proposal sets a provider's Linux ceilings alone, each

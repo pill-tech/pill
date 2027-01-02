@@ -640,6 +640,14 @@ them stays readable by an older hub, and an older plugin by a newer hub.
     plugin refuses passes the job or thread to the next (`size_refused`),
     never counted against it. An `invalid_input` that names neither the
     base nor `--image` is another fault, and is not passed on.
+  - An `invalid_input` names the base when its message holds it as it was
+    passed to `--image` (`t3os@v1` with its version), case aside, as a word
+    of its own. An ASCII letter or digit, `-` or `_` right before or after
+    it makes it part of a longer name, and so does a `.` with one of those
+    on its far side: `t3os`, `my-t3` and `t3.medium` do not name `t3`.
+    Anything else ends the word: a space, a quote, a full stop, `@`, `/`,
+    `:`, or a letter of another script (`没有t3模板` names `t3`). Quote the
+    base (`` no `t3` here ``), or say `--image`, which always counts.
   - The member may set a provider's **Default template** (Settings,
     Places): what its Linux sandboxes start from when none is asked for,
     passed as `--image`. It is cleared when the plugin stops listing it. It

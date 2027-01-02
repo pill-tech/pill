@@ -1277,9 +1277,14 @@ fn base_refused(e: PluginError, image: Option<&str>) -> PluginError {
 /// Whether `said` names the base `image` (both lowercase) as a word of its
 /// own, in quotes or not, a version (`@v1`) or a full stop after it aside: a
 /// short one (`t3`) is not named by a longer name that holds it (`t3os`,
-/// `my-t3`, `t3.medium`).
+/// `my-t3`, `t3.medium`). Only ASCII letters and digits go on with a name, as
+/// a template's are: in a script written without spaces (`没有t3模板`) what
+/// stands against it is the next word. No base (an empty one) is never named.
 fn names_base(said: &str, image: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    if image.is_empty() {
+        return false;
+    }
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
     // What stands next to it, read outward: a dot joins only what goes on past it.
     let joined = |next: Option<char>, past: Option<char>| match next {
         Some('.') => past.is_some_and(part),
@@ -11998,9 +12003,21 @@ echo "{\"url\":\"https://$3-$5.example\",\"port\":$5,\"public\":false}"
             ("create: no host lab.t3", false),
             // Its own word later on is found past another's.
             ("create: t3os is here, t3 is not", true),
+            // Written against words of a script without spaces, or its full stop.
+            ("create: 没有t3模板", true),
+            ("create: t3というテンプレートはありません", true),
+            ("create: 没有这个模板：t3。", true),
+            ("create: 没有t3os模板", false),
+            ("create: 没有my-t3模板", false),
         ] {
             let e = base_refused(coded("invalid_input", message), Some("t3"));
             assert_eq!(e.code.as_deref(), Some(if names_it { SIZE_REFUSED } else { "invalid_input" }), "{message}");
+        }
+        // No base is named by nothing, though every message holds an empty one.
+        for message in ["", "create: no such project", "create: `` is not one"] {
+            assert!(!names_base(message, ""), "{message:?}");
+            let e = coded("invalid_input", message);
+            assert_eq!(base_refused(e.clone(), Some("")), e, "{message:?}");
         }
         let leaked = PluginError { leaked: true, ..coded("unsupported", "create: its secret") };
         assert!(!base_refused(leaked, Some("t3os")).failover_eligible());
