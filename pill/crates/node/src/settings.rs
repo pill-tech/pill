@@ -7600,8 +7600,9 @@ mod tests {
                 format!("{{home}}/{folder}{sign_in}/x.json"),
                 format!("{{home}}/{folder}{lock}/nested/x.json"),
                 format!("{{home}}/{}/x.json", format!("{folder}{sign_in}").to_uppercase()),
-                format!("{{home}}/{MODE_HOMES}/account/{folder}{lock}/x.json"),
+                format!("{{home}}/{MODE_HOMES}/account/{folder}{sign_in}/x.json"),
                 format!("{{home}}/{MODE_HOMES}/api/{folder}{sign_in}/x.json"),
+                format!("{{home}}/{MODE_HOMES}/api/{folder}{lock}/x.json"),
             ];
             for path in &places {
                 // One of its own before it: not written either.
@@ -7613,7 +7614,16 @@ mod tests {
                     signed_in(path);
                 }
             }
-            for path in &places {
+            // Beneath the account's lock: where that is a link to a lock not
+            // there yet, refused as a link that leads nowhere.
+            let account_lock = format!("{{home}}/{MODE_HOMES}/account/{folder}{lock}/x.json");
+            let settings = with(&[&account_lock]);
+            for refused in [write_account_files(&settings, harness, &paths), write_files(&settings, Some((harness, RunAuth::Account)), &paths), write_files(&settings, Some((harness, RunAuth::Api)), &paths)] {
+                let why = refused.unwrap_err();
+                assert!(why.contains(lock) && (why.contains("leads nowhere") || why.contains("never written as its sign-in")), "{harness}: {why}");
+                signed_in(&account_lock);
+            }
+            for path in places.iter().chain([&account_lock]) {
                 write_files(&with(&[path, "{home}/after.json"]), None, &paths).unwrap();
                 signed_in(path);
                 assert_eq!(std::fs::read_to_string(home.join("after.json")).unwrap(), "shared\n", "{harness} {path:?}");
