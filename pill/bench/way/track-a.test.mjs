@@ -135,6 +135,7 @@ import { SCENARIOS as SEAT_SCENARIOS } from "./scenarios/matrix/seats.mjs";
 import { REVIEW_ASK, reviewAskFixture, seededDeliverableFixture } from "./scenarios/matrix/deliver.mjs";
 import { ACCESS_INTEGRATION, IN_APP, SCENARIOS as CONNECT_SCENARIOS, accessRequestFixture, connectedFixture, inAppChannelFixture, isOpenAccessRequest } from "./scenarios/matrix/connect.mjs";
 import { parseHarness } from "../kit/world.mjs";
+import { protoDomainFiles } from "./overfit-lint.mjs";
 
 // ----------------------------------------------------------- Rust fixtures
 
@@ -3059,7 +3060,8 @@ test("probes ask only for fields their commands have (v1.1): read from the Rust 
     const body = new RegExp(`pub struct ${name} \\{([\\s\\S]*?)\\n\\}`).exec(text)?.[1] ?? assert.fail(`no struct ${name}`);
     return [...body.matchAll(/^ {4}pub (\w+):/gm)].map((m) => m[1]);
   };
-  const command = src("proto/src/command.rs");
+  // `command.rs` keeps the list; the arguments are in the modules it declares.
+  const command = [src("proto/src/command.rs"), ...protoDomainFiles("command").map((p) => readFileSync(p, "utf8"))].join("\n");
   // Each of these is why a probe's words changed: when one gains the field, the probe may ask for it again.
   assert.deepEqual(fields(command, "ModelUpdate"), ["model", "names", "efforts", "accounts"], "an entry is not renamed");
   assert.ok(!fields(command, "ItemBatch").some((f) => ["title", "body", "outcome"].includes(f)), "a batch files nothing new");

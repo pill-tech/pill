@@ -45,8 +45,8 @@ const hubGone = async (data, ms = 10_000) => {
 
 /** The longest lease the hub grants a claim (`MAX_ITEM_LEASE_MS`), read from its own source. */
 const MAX_LEASE = (() => {
-  const m = readFileSync(resolve(here, "../../../crates/proto/src/command.rs"), "utf8").match(/pub const MAX_ITEM_LEASE_MS: Millis = ([\d_* ]+);/);
-  assert.ok(m, "MAX_ITEM_LEASE_MS in command.rs");
+  const m = readFileSync(resolve(here, "../../../crates/proto/src/command/project.rs"), "utf8").match(/pub const MAX_ITEM_LEASE_MS: Millis = ([\d_* ]+);/);
+  assert.ok(m, "MAX_ITEM_LEASE_MS in command/project.rs");
   return m[1].split("*").reduce((n, x) => n * Number(x.trim().replaceAll("_", "")), 1);
 })();
 /** Whether a claim just seeded holds the longest lease there is: all of it left but the minutes the seed took. */

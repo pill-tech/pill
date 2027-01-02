@@ -10,7 +10,8 @@
 // prompt and tool docs (`hub/src/prompt.rs`, `tools.rs`) and the command
 // and read descriptions (`proto/src/command.rs`, `reads.rs`), and the row,
 // ask, wiki and board schemas agents read as tool docs (`proto/src/rows.rs`,
-// `ask.rs`, `wiki.rs`, `board.rs`).
+// `ask.rs`, `wiki.rs`, `board.rs`), with the modules `command.rs` and
+// `rows.rs` declare.
 //
 //   node pill/bench/check-in/overfit-lint.mjs [--n 6] [--target <file>]...
 //
@@ -22,7 +23,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DEFAULT_N, lintOverfit } from "../way/overfit-lint.mjs";
+import { DEFAULT_N, lintOverfit, protoDomainFiles } from "../way/overfit-lint.mjs";
 import { SCENARIOS, seedTexts } from "./scenarios.mjs";
 
 export { lintOverfit, unescapeRust } from "../way/overfit-lint.mjs";
@@ -38,9 +39,11 @@ export const CHECK_IN_TARGETS = [
   join(REPO, "pill", "crates", "hub", "src", "prompt.rs"),
   join(REPO, "pill", "crates", "hub", "src", "tools.rs"),
   join(REPO, "pill", "crates", "proto", "src", "command.rs"),
+  ...protoDomainFiles("command"),
   join(REPO, "pill", "crates", "proto", "src", "reads.rs"),
   // The row and ask schemas agents read as tool docs.
   join(REPO, "pill", "crates", "proto", "src", "rows.rs"),
+  ...protoDomainFiles("rows"),
   join(REPO, "pill", "crates", "proto", "src", "ask.rs"),
   join(REPO, "pill", "crates", "proto", "src", "wiki.rs"),
   join(REPO, "pill", "crates", "proto", "src", "board.rs"),

@@ -4,7 +4,8 @@
 // extractor is told was asked for) appears in what the agent is
 // told: Pill's system prompt (`pill/crates/hub/src/prompt.rs`), its tool
 // docs (`hub/src/tools.rs`, and the command and read descriptions agents
-// read in `proto/src/command.rs` and `proto/src/reads.rs`), the View
+// read in `proto/src/command.rs`, the modules it declares
+// (`proto/src/command/`) and `proto/src/reads.rs`), the View
 // guide (`hub/src/sidebar_pages.rs`), the wiki's own prompts and
 // guidance (`proto/src/wiki.rs`, `record/src/reduce/wiki.rs`,
 // `hub/src/wiki.rs`) and every shipped workflow guide
@@ -43,11 +44,26 @@ export function workflowGuideTargets(dir = join(REPO, "pill", "crates", "hub", "
   return [join(dir, "mod.rs"), join(dir, "packs.rs"), ...readdirSync(packs).filter((f) => f.endsWith(".rs")).sort().map((f) => join(packs, f))];
 }
 
+/**
+ * The files of the modules a `pill-proto` source (`command`, `rows`) declares
+ * (`mod name;`, its `#[cfg(test)]` ones left out), sorted by name: its types
+ * and the docs agents read on them. A module declared with no file is named
+ * all the same, so the lint fails on it; none where the checkout holds no Rust.
+ */
+export function protoDomainFiles(root, dir = join(REPO, "pill", "crates", "proto", "src")) {
+  const source = join(dir, `${root}.rs`);
+  if (!existsSync(source)) return [];
+  const lines = readFileSync(source, "utf8").split("\n");
+  const names = lines.flatMap((line, i) => (lines[i - 1] === "#[cfg(test)]" ? [] : (/^(?:pub )?mod (\w+);$/.exec(line)?.[1] ?? [])));
+  return names.sort().map((name) => join(dir, root, `${name}.rs`));
+}
+
 /** What the agent is told: the system prompt, the tool, command and read docs, the View guide, the wiki's review prompts and guidance, and the workflow guides. */
 export const DEFAULT_TARGETS = [
   join(REPO, "pill", "crates", "hub", "src", "prompt.rs"),
   join(REPO, "pill", "crates", "hub", "src", "tools.rs"),
   join(REPO, "pill", "crates", "proto", "src", "command.rs"),
+  ...protoDomainFiles("command"),
   join(REPO, "pill", "crates", "proto", "src", "reads.rs"),
   join(REPO, "pill", "crates", "hub", "src", "sidebar_pages.rs"),
   join(REPO, "pill", "crates", "proto", "src", "wiki.rs"),

@@ -187,8 +187,8 @@ test("every command that takes a pasted key (`PastedKey`) is kept off the device
   /** Each command: its name, its variant, its arguments' type. */
   const commands = [...source.matchAll(/^    "([\w.]+)" => (\w+)\((?:\w+::)*(\w+)\)/gm)].map((m) => ({ name: m[1]!, variant: m[2]!, args: m[3]! }));
   assert.ok(commands.length > 300, `${commands.length} commands read`);
-  // A command's arguments may be in any file of the crate.
-  const files = readdirSync(join(PILL, "crates/proto/src")).filter((f) => f.endsWith(".rs"));
+  // A command's arguments may be in any file of the crate, its modules' folders too.
+  const files = (readdirSync(join(PILL, "crates/proto/src"), { recursive: true }) as string[]).filter((f) => f.endsWith(".rs"));
   const fields = new Map(files.flatMap((f) => [...structs(rust(`crates/proto/src/${f}`))]));
   const pasted: string[] = [];
   for (const { name, args } of commands) {

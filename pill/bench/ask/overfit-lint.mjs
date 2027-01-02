@@ -7,7 +7,8 @@
 // against the sources an ask is told from: the system prompt and tool docs
 // (`hub/src/prompt.rs`, `tools.rs`), the command and read descriptions
 // (`proto/src/command.rs`, `reads.rs`) and the ask and row schemas agents
-// read as tool docs (`proto/src/ask.rs`, `rows.rs`).
+// read as tool docs (`proto/src/ask.rs`, `rows.rs`), with the modules
+// `command.rs` and `rows.rs` declare.
 //
 // It also keeps the suites apart: no AskBench n-gram may appear in another
 // PillBench suite's texts (WayBench's Track B/C member texts, WikiBench's
@@ -24,7 +25,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DEFAULT_N, lintOverfit } from "../way/overfit-lint.mjs";
+import { DEFAULT_N, lintOverfit, protoDomainFiles } from "../way/overfit-lint.mjs";
 import { SCENARIOS, seedTexts } from "./scenarios.mjs";
 
 export { lintOverfit, unescapeRust } from "../way/overfit-lint.mjs";
@@ -37,9 +38,11 @@ export const ASK_TARGETS = [
   join(REPO, "pill", "crates", "hub", "src", "prompt.rs"),
   join(REPO, "pill", "crates", "hub", "src", "tools.rs"),
   join(REPO, "pill", "crates", "proto", "src", "command.rs"),
+  ...protoDomainFiles("command"),
   join(REPO, "pill", "crates", "proto", "src", "reads.rs"),
   join(REPO, "pill", "crates", "proto", "src", "ask.rs"),
   join(REPO, "pill", "crates", "proto", "src", "rows.rs"),
+  ...protoDomainFiles("rows"),
 ];
 
 /** Every text AskBench seeds or sends, as `[{ id, text }]` (`scenarios` defaults to all fifteen). */

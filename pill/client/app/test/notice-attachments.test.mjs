@@ -5,7 +5,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
@@ -50,7 +50,8 @@ describe("the one link a notice is for", () => {
       for (const id of ["", "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV", `${ask}/x`, "ask_1"]) assert.equal(A.noticeAsk({ ...told, key: `${start}:${id}` }), null, id);
     }
     for (const n of [null, undefined, told, { ...told, key: `stuck:${ask}` }]) assert.equal(A.noticeAsk(n), null);
-    const rows = readFileSync(resolve(SRC, "../../../crates/proto/src/rows.rs"), "utf8");
+    const modules = resolve(SRC, "../../../crates/proto/src/rows");
+    const rows = [`${modules}.rs`, ...readdirSync(modules).map((f) => resolve(modules, f))].map((p) => readFileSync(p, "utf8")).join("\n");
     for (const start of ["spend-not-cancelled:", "spend-cancel-unconfirmed:"]) assert.ok(rows.includes(`_NOTICE: &str = "${start}";`), start);
     assert.match(view, /<Show when=\{noticeAsk\(notice\(\)\)\}>\s*\{\(ask\) => \(\s*<button type="button" class="btn" onClick=\{\(\) => openAsk\(ask\(\), \{ fromList: false \}\)\}>/);
     assert.match(sheet, /<Show when=\{noticeAsk\(n\(\)\)\}>\s*\{\(ask\) => \(\s*<Btn\s*onClick=\{\(\) => \{\s*const id = ask\(\);\s*props\.onClose\(\);\s*openAsk\(id, \{ fromList: false \}\);/);

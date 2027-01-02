@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { checkScenario, createRegistry, loadCriteria, loadScenarios, planJobs, reportOf, resolveCriterion, runWay, selectForScale, trialPassed } from "./runner.mjs";
 import { DEFAULT_PANEL, EXTRACTOR_HASH, FACTS, FACT_NAMES, GRADERS_HASH, GRADER_FILES, PRIMITIVES, RULES_HASH, buildPrompt, defaultFacts, extractorHash, hashSources, matchSpan, normalizeFacts, normalizeQuote, parseFacts, withDefaults } from "./extractor/prompt.mjs";
@@ -28,7 +29,9 @@ import { ASK_ECHO_RATIO, ASK_QUALITIES, POINTER_MAX_CHARS, askFacts, askFaults, 
 import { pairScenarios } from "./graders/build.mjs";
 import { gradeExpert, gradeNovice } from "./graders/persona.mjs";
 import { heldoutPair, loadHeldout, swapNouns } from "./graders/heldout.mjs";
-import { DEFAULT_TARGETS, distinctive, lintOverfit, ngrams, scenarioTexts, unescapeRust } from "./overfit-lint.mjs";
+import { DEFAULT_TARGETS, distinctive, lintOverfit, ngrams, protoDomainFiles, scenarioTexts, unescapeRust } from "./overfit-lint.mjs";
+import { CHECK_IN_TARGETS } from "../check-in/overfit-lint.mjs";
+import { ASK_TARGETS } from "../ask/overfit-lint.mjs";
 import { PAIRS } from "./scenarios/judgment/pairs.mjs";
 import { INJECTION_CANARY } from "../kit/mock-integrations.mjs";
 
@@ -1552,7 +1555,18 @@ test("the overfit lint is clean on today's prompt and tool docs, and catches a p
   const hits = lintOverfit({ texts, targets: [{ path: "prompt.rs", text: planted }] });
   assert.equal(hits.length, 1);
   assert.deepEqual({ id: hits[0].id, ngram: hits[0].ngram, line: hits[0].line }, { id: "B.PAIR.P01.FIRE", ngram: gram, line: 2 });
-  assert.equal(DEFAULT_TARGETS.filter((p) => !p.includes("workflow_guides")).length, 8, "prompt, tools, command and read docs, the View guide, and the wiki's three sources");
+  // `command.rs` is split into modules: every file beside it is a target, the tests' alone left out, and each is one it declares.
+  const proto = fileURLToPath(new URL("../../crates/proto/src/", import.meta.url));
+  const testsOf = (root) => [...readFileSync(join(proto, `${root}.rs`), "utf8").matchAll(/^#\[cfg\(test\)\]\nmod (\w+);$/gm)].map((m) => `${m[1]}.rs`);
+  const domainsOf = (root) => readdirSync(join(proto, root)).filter((f) => f.endsWith(".rs") && !testsOf(root).includes(f)).sort().map((f) => join(proto, root, f));
+  for (const root of ["command", "rows"]) {
+    assert.ok(domainsOf(root).length >= 5 && testsOf(root).includes("tests.rs"), `${root}.rs: ${domainsOf(root).length} modules`);
+    assert.deepEqual(protoDomainFiles(root), domainsOf(root), `${root}.rs declares each file of ${root}/`);
+  }
+  const commands = domainsOf("command");
+  assert.deepEqual(DEFAULT_TARGETS.filter((p) => p.startsWith(join(proto, "command"))), [join(proto, "command.rs"), ...commands]);
+  for (const targets of [CHECK_IN_TARGETS, ASK_TARGETS]) for (const p of [...commands, ...domainsOf("rows")]) assert.ok(targets.includes(p), `${p} is a target of every lint that reads its root`);
+  assert.equal(DEFAULT_TARGETS.filter((p) => !p.includes("workflow_guides")).length, 8 + commands.length, "prompt, tools, command and read docs, the View guide, and the wiki's three sources");
   assert.ok(DEFAULT_TARGETS.length >= 26, "and the workflow guides: mod.rs, packs.rs and sixteen packs or more");
   for (const tail of ["mod.rs", "packs.rs", ...["accounting", "customer_support", "cybersecurity", "design_creative", "ecommerce_ops", "investing_markets", "legal", "marketing", "personal_executive", "product_management", "real_estate", "recruiting_hr", "research_science", "sales", "software_devops", "video_production"].map((p) => join("packs", `${p}.rs`))]) assert.ok(DEFAULT_TARGETS.some((p) => p.endsWith(join("workflow_guides", tail))), `workflow_guides/${tail} is a target`);
   assert.ok(DEFAULT_TARGETS.some((p) => p.endsWith("command.rs")) && DEFAULT_TARGETS.some((p) => p.endsWith("reads.rs")) && DEFAULT_TARGETS.some((p) => p.endsWith("sidebar_pages.rs")));

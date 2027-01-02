@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
@@ -14,6 +14,8 @@ import { asEnglish } from "./i18n-english.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const source = (path) => asEnglish(readFileSync(resolve(HERE, "../src", path), "utf8"));
 const proto = (path) => readFileSync(resolve(HERE, "../../../crates/proto/src", path), "utf8");
+/** `rows.rs` and the files of its modules (`rows/`), as one text. */
+const protoRows = () => ["rows.rs", ...readdirSync(resolve(HERE, "../../../crates/proto/src/rows")).sort().map((f) => `rows/${f}`)].map(proto).join("\n");
 const [A, F] = await loadMany(["settings/advancedWords", "settings/findSettings"]);
 const C = await load("thread/promptCache", { "../kit/Toast": "const toast = () => 'said';", "../shell/sendSaid": "const sendSaid = (...a) => (globalThis.__sent = a);" });
 const names = (presets, saved) => A.presetOptions(presets, saved).map((o) => o.name);
@@ -40,7 +42,7 @@ test("a saved value no preset names is offered in its place by size, said exactl
 });
 
 test("the choices of words are the hub's own, each of them and no other", () => {
-  const rows = proto("rows.rs");
+  const rows = protoRows();
   /** The variants of an enum of `rows.rs`, as it writes them (`snake_case`). */
   const variants = (name) => {
     const at = rows.indexOf(`pub enum ${name} {`);
@@ -66,8 +68,8 @@ test("nothing set reads as the hub's own defaults, and is not sent as if it were
   assert.deepEqual(A.checkInPolicyOf({ micro_check_ins: false, event_coalesce_secs: 0, route_item_events_to_owner: false, empty_micro_backoff_mins: 0, stale_work_idle_wakes: "all" }), { micro: false, coalesce: 30, route: false, backoff: 0, stale: "all" });
   assert.deepEqual(A.reviewTuningOf(null), { debounce: 30, warm: true, warmOver: 40_000, rotate: 120_000 });
   assert.deepEqual(A.reviewTuningOf({ incremental_debounce_mins: 0, warm_compact: false, max_context_tokens: 0 }), { debounce: 0, warm: false, warmOver: 40_000, rotate: 0 });
-  // The numbers are the hub's (rows.rs, wiki.rs), read here so one changed there is changed here.
-  const rows = proto("rows.rs");
+  // The numbers are the hub's (rows.rs and its modules, wiki.rs), read here so one changed there is changed here.
+  const rows = protoRows();
   const wiki = proto("wiki.rs");
   const is = (src, name, n) => assert.equal(Number(new RegExp(`const ${name}: \\w+ = ([\\d_]+);`).exec(src)?.[1].replace(/_/g, "")), n, name);
   is(rows, "DEFAULT_LEAD_MS", 30_000);
