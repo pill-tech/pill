@@ -1,5 +1,6 @@
 //! Past sessions: what nodes find in folders of sessions harnesses ran
-//! before, and threads that go on from one of them.
+//! before, kept for Memory only: found by search (`recall.search`) and
+//! opened to be read (`recall.read`), never continued as a thread.
 //!
 //! A folder is a `source` row in the record, on one node. The hub tells
 //! the node to read it; the node keeps its own index of the folder and sends
@@ -23,8 +24,12 @@
 //! in yet (cut off by a reconnect, or kept from before entries were sent)
 //! holds the version back to just before it, so the node sends it again. A
 //! session the hub does not hold whole is read in pages from its node, when
-//! someone opens it. A thread that goes on from one is made on the session's
-//! node from a copy of it, and then runs its turns like any thread.
+//! someone opens it.
+//!
+//! No thread is made from a past session now. One made from a copy of one
+//! before still names it in its origin ([`origin_of`]): that link is only
+//! read, to show the thread and its work history beside the session and to
+//! place the session in the thread's project.
 
 use std::collections::HashMap;
 use std::path::Path;

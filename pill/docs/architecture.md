@@ -355,8 +355,11 @@ index; a change to one session reaches the hub in about 40 ms however large the 
 
 An older node could make a thread that went on from a copy of a past session. None is made
 now. What such a node kept of them (the `continued` rows of its `sessions.sqlite3`) is only
-looked after until those threads are removed: the copy is put back for a thread's turns,
-taken away when the thread is archived or removed, and left out of the index.
+looked after until those threads are removed, and left out of the index. A copy the node
+placed as a file (in the harness's folder of sessions, or in the thread's folder) is put back
+for the thread's turns and taken away when the thread is archived or removed. A copy the
+harness took into its own store by its own command stays there when the thread is archived,
+and is taken out only when the thread is removed, where the harness has a command for it.
 
 Setup asks a node what it has: each supported harness, installed or not, its version, and
 its own folder of sessions counted (not indexed) in under a second. A harness is installed by

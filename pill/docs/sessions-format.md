@@ -9,8 +9,8 @@ is never continued as a thread.
 The sessions of the agent programs a machine already carries need none of this: the node
 reads those in their own shape. This format is for everything else.
 
-Status: the format is settled here so that histories can be written now. The reader is not
-built yet.
+Status: the format is settled and read. A node indexes a folder of these files as a source,
+and the hub takes the same files when they are uploaded into Memory.
 
 ## The folder
 
