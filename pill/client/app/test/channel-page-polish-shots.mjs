@@ -74,12 +74,18 @@ const PAGE = `(() => {
   const access = [...document.querySelectorAll('.asx .adp .lnacc .u-row-e>.u-ic')].map((e) => { const row = box(e.closest('.u-row')), i = ink(e); return r1(rtl ? i - row.left : row.right - i); });
   const sel = [...document.querySelectorAll('.asx .adp .lnr')].find((r) => q('.lnk', r)?.textContent.trim() === 'New senders');
   const v = sel && q('.sel-v', sel), own = sel && q('select', sel);
-  // Under a mouse the select draws its own words, with no part of the page round them: theirs against its room.
+  // Under a mouse the select draws its own words, with no part of the page round them: theirs against its room, both read
+  // as Select.tsx's clipped() does (laid out in its own type: a canvas leaves out the letter spacing, and reads them cut).
   const native = () => {
-    const s = getComputedStyle(own), c = document.createElement('canvas').getContext('2d');
-    c.font = s.font;
-    const says = own.selectedOptions[0].textContent.trim(), width = c.measureText(says).width;
-    return { says, cut: width > own.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) + 0.5, width: r1(width), room: r1(own.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)) };
+    const s = getComputedStyle(own), m = document.createElement('span'), says = own.selectedOptions[0].textContent.trim();
+    m.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;inset-inline-start:0;top:0';
+    for (const k of ['fontStyle', 'fontWeight', 'fontSize', 'fontFamily', 'fontStretch', 'fontFeatureSettings', 'fontKerning', 'letterSpacing', 'wordSpacing', 'textTransform']) m.style[k] = s[k];
+    m.textContent = says;
+    own.parentElement.append(m);
+    const width = box(m).width;
+    m.remove();
+    const room = box(own).width - ['borderInlineStartWidth', 'borderInlineEndWidth', 'paddingInlineStart', 'paddingInlineEnd'].reduce((n, k) => n + (parseFloat(s[k]) || 0), 0);
+    return { says, cut: width > room + 0.5, width: r1(width), room: r1(room) };
   };
   const seen = (e) => !!e && box(e).width > 2 && box(e).height > 2;
   return {
