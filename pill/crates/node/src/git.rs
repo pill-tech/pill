@@ -1156,32 +1156,41 @@ const REBUILDABLE_DIRS: [&str; 20] = [
     "target", "node_modules", "dist", "build", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".vite", ".parcel-cache", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", ".build", "coverage",
 ];
 
-/// Whether the folder at the end of `dirs` (each folder's name on the way to
-/// it) is one the member wrote for a harness, whatever it is named: `build`
-/// or `coverage` straight in a harness's folder of skills, commands or agents
-/// (`.claude/skills`, or that of any other dot folder) is a skill or a group
-/// of them, not a build's. One folder further into the skills it is a skill
-/// of a group (`.claude/skills/<group>/build`) or what a build left in a
-/// skill (`.claude/skills/<skill>/build`), which its path does not tell: it
-/// is a skill where it `holds_skill`, a `SKILL.md` of its own. Only a name
+/// Whether the folder `at`, its path ending in `dirs` (each folder's name on
+/// the way to it), is one the member wrote for a harness, whatever it is
+/// named: `build` or `coverage` straight in a harness's folder of skills,
+/// commands or agents (`.claude/skills`, or that of any other dot folder) is
+/// a skill, a command or a group of them, not a build's. One folder further
+/// in it is one of a group (`.claude/skills/<group>/build`,
+/// `.claude/commands/<group>/build`) or what a build left in a skill
+/// (`.claude/skills/<skill>/build`), which its path does not tell: it is the
+/// member's where a skill's has a `SKILL.md` of its own, and a command's or
+/// an agent's what harnesses read as one ([`holds_definition`]). Only a name
 /// the member would give one: a `node_modules` or a `__pycache__` there is
 /// what it always is. (A `skills/` in no dot folder is as likely sources
 /// with a build's folder in them: no such name in it is taken for a skill.)
-fn is_harness_folder(dirs: &[&str], holds_skill: impl FnOnce() -> bool) -> bool {
+fn is_harness_folder(dirs: &[&str], at: &Path) -> bool {
     let Some((name, above)) = dirs.split_last() else { return false };
     if name.contains(['.', '_']) {
         return false;
     }
     match above {
         [.., dot, "skills" | "commands" | "command" | "agents" | "agent"] if dot.starts_with('.') => true,
-        [.., dot, "skills", _] if dot.starts_with('.') => holds_skill(),
+        [.., dot, "skills", _] if dot.starts_with('.') => at.join("SKILL.md").symlink_metadata().is_ok(),
+        [.., dot, "commands" | "command" | "agents" | "agent", _] if dot.starts_with('.') => holds_definition(at),
         _ => false,
     }
 }
 
-/// Whether the folder `at` has a skill's own file in it.
-fn holds_skill(at: &Path) -> bool {
-    at.join("SKILL.md").symlink_metadata().is_ok()
+/// Whether the folder `at` has straight in it a file a harness reads a
+/// command or an agent from: a `*.md`, or a `*.toml` (Gemini CLI's
+/// commands). One that is there and cannot be listed is taken to.
+fn holds_definition(at: &Path) -> bool {
+    let defines = |entry: std::io::Result<std::fs::DirEntry>| entry.map_or(true, |entry| Path::new(&entry.file_name()).extension().is_some_and(|ext| ext == "md" || ext == "toml"));
+    match std::fs::read_dir(at) {
+        Ok(mut entries) => entries.any(defines),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Whether a file git ignores is one a tool leaves and makes again, by name.
@@ -1199,7 +1208,7 @@ fn rebuildable_ignored(tree: &Path, path: &str) -> bool {
     let Some(last) = parts.last() else { return false };
     let folder = path.ends_with('/');
     let dirs = if folder { &parts[..] } else { &parts[..parts.len() - 1] };
-    let builds = |at: usize| REBUILDABLE_DIRS.contains(&dirs[at]) && !is_harness_folder(&dirs[..=at], || holds_skill(&tree.join(dirs[..=at].join("/"))));
+    let builds = |at: usize| REBUILDABLE_DIRS.contains(&dirs[at]) && !is_harness_folder(&dirs[..=at], &tree.join(dirs[..=at].join("/")));
     (0..dirs.len()).any(builds) || *last == ".DS_Store" || (!folder && rebuildable_file(last))
 }
 
@@ -1256,7 +1265,7 @@ fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
     }
     if REBUILDABLE_DIRS.contains(&name) {
         let dirs: Vec<&str> = at.iter().map(|part| part.to_str().unwrap_or_default()).collect();
-        if !is_harness_folder(&dirs, || holds_skill(at)) {
+        if !is_harness_folder(&dirs, at) {
             return true;
         }
     }
@@ -1842,8 +1851,28 @@ mod tests {
             for path in [format!("{nested}/node_modules/"), format!("{nested}/dist/"), format!("{nested}/.next/")] {
                 assert!(rebuildable_ignored(&path), "{path}");
             }
-            // Never for a name only tools give, nor in `commands` or no dot folder.
-            for path in [".claude/skills/group/node_modules", &format!(".claude/commands/group/{name}"), &format!("skills/group/{name}"), &format!("skills/{name}")] {
+            // In a folder in the commands or agents: of a group where it has a
+            // file harnesses read one from, and a build's where it has none.
+            for (own, file) in [(".claude/commands", "fix.md"), (".gemini/commands", "fix.toml"), (".opencode/command", "fix.md"), (".claude/agents", "fix.md"), (".opencode/agent", "fix.md")] {
+                let nested = format!("{own}/group/{name}");
+                assert!(rebuildable_ignored(&format!("{nested}/")), "{nested}: not there");
+                std::fs::create_dir_all(tree.join(&nested)).unwrap();
+                std::fs::write(tree.join(&nested).join("out.js"), "x").unwrap();
+                for path in [format!("{nested}/"), format!("{nested}/out.js")] {
+                    assert!(rebuildable_ignored(&path), "{path}: a build's, there");
+                }
+                assert!(nodes_own(&tree.join(&nested), None, 0), "{nested}: a build's, there");
+                std::fs::write(tree.join(&nested).join(file), "x").unwrap();
+                for path in [format!("{nested}/"), format!("{nested}/{file}"), format!("{nested}/deep/notes.md")] {
+                    assert!(!rebuildable_ignored(&path), "{path}");
+                }
+                assert!(!nodes_own(&tree.join(&nested), None, 0), "{nested}: the member's");
+                for path in [format!("{nested}/node_modules/"), format!("{nested}/dist/"), format!("{nested}/.next/")] {
+                    assert!(rebuildable_ignored(&path), "{path}");
+                }
+            }
+            // Never for a name only tools give, nor outside a dot folder.
+            for path in [".claude/skills/group/node_modules", ".claude/commands/group/node_modules", &format!("commands/group/{name}"), &format!("skills/group/{name}"), &format!("skills/{name}")] {
                 std::fs::create_dir_all(tree.join(path)).unwrap();
                 std::fs::write(tree.join(path).join("SKILL.md"), "x").unwrap();
                 assert!(rebuildable_ignored(&format!("{path}/")), "{path}");

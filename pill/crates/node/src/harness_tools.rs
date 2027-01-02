@@ -1713,9 +1713,9 @@ enum Look {
 /// of the plan a folder, each file a file of the same length, permissions
 /// and time changed, and nothing the plan has not (a link, a stray, what
 /// tools left). What the node never puts in a copy (a link, a pipe) is a
-/// change when it came there since; one swapped in while the node was
-/// writing, which stopped it part way, is not: the next write takes it away
-/// and finishes the copy. Each entry is looked at once, by the same
+/// change when it came there since, or is older than the copy (in a folder
+/// moved in); one swapped in while the node was writing, which stopped it
+/// part way, is not: the next write takes it away and finishes the copy. Each entry is looked at once, by the same
 /// `fstatat`, so an edit can never land between the two answers (B91
 /// follow-up, M2). Only read, a folder at a time from the copy held open, never through a link;
 /// a copy that cannot be looked through whole is changed when its mark
@@ -1809,9 +1809,10 @@ fn look_at_copy(copy: &Dir, mark: &Mark, plan: Option<&Plan>) -> Look {
                 at::Kind::File if since.written_by_node(&now) => {}
                 at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH && !since.moved_in(&now) => folders.push((to, watch)),
                 at::Kind::File | at::Kind::Dir => return Look::Changed,
-                // A link or anything else: the node puts none there, so one
-                // from before it finished came while it was writing.
-                _ if since.put_since(&now) => return Look::Changed,
+                // A link or anything else: the node puts none there. One from
+                // while it was writing stopped it part way; any other, older
+                // than the copy too, is the member's.
+                _ if !since.written_by_node(&now) => return Look::Changed,
                 _ => {}
             }
         }
@@ -5655,14 +5656,9 @@ impl Since {
         Since { since, made }
     }
 
-    /// That `file`, in it, was last changed while the node was writing it.
-    fn written_by_node(&self, file: &at::Stat) -> bool {
-        file.changed.is_some_and(|changed| changed <= self.since && self.made.is_none_or(|made| made <= changed))
-    }
-
-    /// That `entry`, in it, was put there (made or moved) or changed since.
-    fn put_since(&self, entry: &at::Stat) -> bool {
-        entry.changed.is_none_or(|changed| changed > self.since)
+    /// That `entry`, in it, was last changed while the node was writing it.
+    fn written_by_node(&self, entry: &at::Stat) -> bool {
+        entry.changed.is_some_and(|changed| changed <= self.since && self.made.is_none_or(|made| made <= changed))
     }
 
     /// That `folder`, in it, was moved there since (or its permissions
@@ -5815,11 +5811,13 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
                 _ => {
                     // Something else in its place: the member's.
                     mine.remove(key);
+                    handed = true;
                     continue;
                 }
             };
             let Some(mark) = hub_mark(&held, name) else {
                 mine.remove(key);
+                handed = true;
                 continue;
             };
             let place = owned.folder_real.join(dir).join(key);
@@ -9722,14 +9720,20 @@ pub(crate) mod tests {
         let outside = older("outside");
         type Change<'a> = (&'a str, &'a dyn Fn());
         let (moved, deep, used) = (older("moved"), older("deep"), older("used"));
-        let changes: [Change; 5] = [
+        // Nothing in it but a link, from before the copy.
+        let linked = dir.join("older/linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join("link")).unwrap();
+        let used_since = |from: &Path, name: &str| {
+            std::fs::rename(from, copy.join(name)).unwrap();
+            later();
+            std::fs::create_dir_all(copy.join(name).join("__pycache__")).unwrap();
+        };
+        let changes: [Change; 6] = [
             ("mine", &|| std::fs::rename(&moved, copy.join("mine")).unwrap()),
             ("ref/mine", &|| std::fs::rename(&deep, copy.join("ref/mine")).unwrap()),
-            ("used", &|| {
-                std::fs::rename(&used, copy.join("used")).unwrap();
-                later();
-                std::fs::create_dir_all(copy.join("used/__pycache__")).unwrap();
-            }),
+            ("used", &|| used_since(&used, "used")),
+            ("linked", &|| used_since(&linked, "linked")),
             ("link", &|| std::os::unix::fs::symlink(&outside, copy.join("link")).unwrap()),
             ("ref/link.md", &|| std::os::unix::fs::symlink(outside.join("notes.md"), copy.join("ref/link.md")).unwrap()),
         ];
@@ -9738,7 +9742,7 @@ pub(crate) mod tests {
             std::fs::write(review.join("ref/a.md"), format!("version {version}")).unwrap();
             assert_eq!(put(Some(PRJ_A)), 1, "{put_there}: the node's copy");
             assert_eq!(look(), Look::Differs, "{put_there}: as the node left it");
-            if *put_there == "used" && copy.metadata().unwrap().created().is_err() {
+            if ["used", "linked"].contains(put_there) && copy.metadata().unwrap().created().is_err() {
                 std::fs::remove_dir_all(&copy).unwrap();
                 continue;
             }
@@ -10674,6 +10678,48 @@ pub(crate) mod tests {
                 assert_eq!(put(&first, &claude).slugs, ["kit", "notes"], "{what}");
                 assert!(named() && !WARNED.lock().unwrap().contains_key(&about), "{what}");
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A skill of the hub's the member put another folder in place of, or
+    /// took the node's mark out of, is theirs: git's excludes name it no more
+    /// from the very next turn, though that one lays out and takes away
+    /// nothing. One beside it that is as it was stays named.
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_skill_replaced_or_unmarked_leaves_gits_excludes_at_once() {
+        let dir = scratch("hub-skills-handed");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (known, claude) = (shipped_dirs(), PathBuf::from(".claude/skills"));
+        let given = [hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "kit", "v1")];
+        type Change = (&'static str, fn(&Path, &Path));
+        let changes: [Change; 2] = [
+            ("replaced", |at, aside| {
+                std::fs::rename(at, aside).unwrap();
+                std::fs::create_dir(at).unwrap();
+                std::fs::write(at.join("SKILL.md"), "mine").unwrap();
+            }),
+            ("unmarked", |at, _| std::fs::remove_file(at.join(HUB_SKILL_MARK)).unwrap()),
+        ];
+        for (what, change) in changes {
+            let thread = format!("thr_{what}");
+            let folder = thread_folder(&paths, &thread).join("repo");
+            std::fs::create_dir_all(&folder).unwrap();
+            git(&folder, &["init", "--quiet"]);
+            let put = || put_hub_skills(&layout(&given, &claude, &known), &folder, &[&thread], false, &paths).unwrap();
+            let status = || git(&folder, &["status", "--porcelain", "--untracked-files=all"]);
+            assert_eq!(put().slugs, ["kit", "notes"], "{what}");
+            assert_eq!(status(), "", "{what}");
+            let at = folder.join(".claude/skills/notes");
+            change(&at, &dir.join(format!("aside-{what}")));
+            let theirs = written(&at);
+            let laid = put();
+            assert_eq!((laid.slugs, laid.changed), (vec!["kit".to_owned()], false), "{what}: nothing laid out nor taken away");
+            assert!(!read_hub_record(&paths, &thread).values().any(|names| names.contains_key("notes")), "{what}");
+            let shown = status();
+            assert!(shown.contains(".claude/skills/notes/SKILL.md") && !shown.contains(".claude/skills/kit"), "{what}: {shown}");
+            assert_eq!(written(&at), theirs, "{what}: left as it is");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
