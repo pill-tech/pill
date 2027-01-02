@@ -2279,8 +2279,11 @@ reads). Pill then drops a delete not sent yet, and the item is back in use with 
 before. It shows as synced, not as failed, and Pill does not send that delete again: delete the item in
 the manager instead. `bws` lists only what is in Secrets Manager, so the next full sync does not find a
 login that came from `bw`: it is then unusable in Pill again, and removed from it 7 days later. If the
-source has 20 items or more and over 80% of them are missing from that sync, Pill removes none of them
-until you say it may, and the item stays in use until then.
+source has 20 items or more and over 80% of them are missing from that sync, Pill removes none of them,
+and the item stays in use, until you say it may or a later full sync finds that this is no longer so.
+Pill does not ask you first in that second case: add enough secrets in Secrets Manager that no more
+than 80% are missing, say, and the next full sync makes the missing ones unusable, to be removed 7 days
+later.
 
 Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
 keeps after a rewrite still hold what they held: items under the master key alone, or a vault key
