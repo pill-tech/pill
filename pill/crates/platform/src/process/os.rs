@@ -115,7 +115,9 @@ pub fn group_exists(group: u32) -> bool {
 
 /// Whether process `pid` is there: running, or (on Unix) ended and not yet
 /// reaped. On Unix one the caller may not signal is there too (`EPERM`).
-/// On Windows, a process that has ended is not, though a handle holds it.
+/// On Windows, a process that has ended is not, though a handle holds it; one
+/// that could not be looked at, for whatever reason, is taken to be there, so
+/// nothing of a process still running is ever cleared away as left behind.
 pub fn exists(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -285,18 +287,26 @@ mod windows {
         }
     }
 
+    /// Whether `OpenProcess` failed for there being no such process, the one
+    /// failure that says so. Any other (not ours to look at, no memory or
+    /// handles to be had just now) says nothing of whether it runs.
+    fn none_such(err: &io::Error) -> bool {
+        err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32)
+    }
+
+    /// Gone only when Windows says so: no such process, or an exit code read.
     pub(super) fn running(pid: u32) -> bool {
         if pid == 0 {
             return false;
         }
         let process = match Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
             Ok(process) => process,
-            // There, but not ours to look at.
-            Err(err) => return err.kind() == io::ErrorKind::PermissionDenied,
+            Err(err) => return !none_such(&err),
         };
         let mut code = 0u32;
         // SAFETY: a live handle and a place for the code.
-        unsafe { GetExitCodeProcess(process.0, &mut code) != 0 && code == STILL_ACTIVE }
+        let read = unsafe { GetExitCodeProcess(process.0, &mut code) } != 0;
+        !read || code == STILL_ACTIVE
     }
 
     pub(super) fn terminate(pid: u32) -> io::Result<()> {
@@ -306,7 +316,7 @@ mod windows {
         let process = match Process::open(pid, PROCESS_TERMINATE) {
             Ok(process) => process,
             // No such process (any more).
-            Err(err) if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(()),
+            Err(err) if none_such(&err) => return Ok(()),
             Err(err) => return Err(err),
         };
         // SAFETY: a live handle opened for termination.
@@ -318,6 +328,37 @@ mod windows {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_SYSTEM_RESOURCES, ERROR_NOT_ENOUGH_MEMORY};
+
+        #[test]
+        fn only_no_such_process_is_one_gone() {
+            assert!(none_such(&io::Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32)));
+            for code in [ERROR_ACCESS_DENIED, ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_SYSTEM_RESOURCES] {
+                assert!(!none_such(&io::Error::from_raw_os_error(code as i32)), "{code}");
+            }
+            // The same kind without Windows' own code is not its word either.
+            assert!(!none_such(&io::Error::from(io::ErrorKind::InvalidInput)));
+        }
+
+        #[test]
+        fn a_process_is_running_until_its_exit_code_is_read() {
+            assert!(running(std::process::id()));
+            assert!(!running(0));
+            let mut child = std::process::Command::new("cmd").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let pid = child.id();
+            assert!(running(pid));
+            terminate(pid).unwrap();
+            child.wait().unwrap();
+            assert!(!running(pid), "ended, though `child` still holds a handle on it");
+            drop(child);
+            // Ids are multiples of four: this is nobody's.
+            assert!(!running(u32::MAX - 3));
+        }
     }
 }
 
