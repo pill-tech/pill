@@ -13,6 +13,8 @@
 //! or actions of its harness's own) resets the count.
 
 use super::*;
+use crate::sandbox_git::{NOT_ON_ITS_FORGE, PROFILE_KEEPS_NONE, PROFILE_NOT_GIVEN, PROFILE_OF_NO_SITE, PROFILE_READ_ONLY, UNSEEDABLE_REPO};
+use crate::sandbox_links::{AFTER_PROVIDER, AROUND_PROVIDER, NO_PROVIDER_COULD};
 use crate::transcripts::PendingRecovery;
 use pill_proto::rows::{Outcome, OutcomeState};
 use pill_proto::Rank;
@@ -555,11 +557,6 @@ pub(super) const UNSTARTED_EXPIRED: &str = "its sandbox stayed away too long";
 /// words.
 pub(super) const PICKUP_EXPIRED: &str = "its machine stayed away too long";
 
-/// What [`SandboxLinks`](crate::sandbox_links::SandboxLinks) says before
-/// each provider's own reason when none of several could make a thread's
-/// sandbox, the reasons joined by `"; "`.
-const NO_PROVIDER_COULD: &str = "no sandbox provider could make this thread's sandbox: ";
-
 /// Words of a sandbox start refused for good, lowercase: no try again
 /// changes them (a key, a bill, what was asked, the image, the provider or
 /// the thread put away). Read before [`SANDBOX_START_TRANSIENT`].
@@ -834,45 +831,257 @@ fn without_paths(said: &str) -> String {
     out
 }
 
-/// What the hub says around the name of a required repository that cannot be
-/// seeded, as its project has it (`crate::sandbox_git::seeds_of_for`),
-/// lowercase.
-const UNSEEDABLE_REPO: (&str, &str) = ("the project's repository ", " cannot be seeded: ");
-
 /// `said` with the name of a required repository that cannot be seeded left
 /// out ([`UNSEEDABLE_REPO`]), and where it is said again in quotes: as it is,
-/// or with no `/` last, as `crate::sandbox_git::repo_url` says it.
+/// or with no `/` last, as `crate::sandbox_git::repo_url` says it. A space it
+/// begins with (`git@ acme/web/`, its user left out) is in both.
 fn without_unseedable_repo(said: &str) -> String {
     let (before, after) = UNSEEDABLE_REPO;
     let named = said.split_once(before).and_then(|(head, rest)| rest.split_once(after).map(|(name, why)| (head, name, why)));
     let Some((head, name, why)) = named else { return said.to_owned() };
     let mut why = why.replace(&format!("`{name}`"), "``");
-    let bare = name.trim().trim_end_matches('/').trim();
+    let bare = name.trim_end().trim_end_matches('/').trim_end();
     if !bare.is_empty() && bare != name {
         why = why.replace(&format!("`{bare}`"), "``");
     }
     format!("{head}{before}{after}{why}")
 }
 
-/// `said` (lowercase) with these names in it left out, so none is read as why
+/// `said` with what comes before each of `afters` left out, back to the
+/// `": "`, `"; "` or line it follows: a name said first.
+fn without_before(said: &str, afters: &[&str]) -> String {
+    let mut out = said.to_owned();
+    for after in afters {
+        let mut from = 0;
+        while let Some(at) = out[from..].find(after).map(|at| from + at) {
+            let start = [": ", "; ", "\n"].iter().filter_map(|mark| out[from..at].rfind(mark).map(|found| from + found + mark.len())).max().unwrap_or(from);
+            out.replace_range(start..at, "");
+            from = start + after.len();
+        }
+    }
+    out
+}
+
+/// `said` with what stands between `before` and the first `after` following
+/// it left out, where both are on one line of one reason, with no other
+/// `before` between them.
+fn without_between(said: &str, (before, after): (&str, &str)) -> String {
+    let mut out = String::with_capacity(said.len());
+    let mut rest = said;
+    while let Some(at) = rest.find(before) {
+        let (head, tail) = rest.split_at(at + before.len());
+        out.push_str(head);
+        let named = |end: &usize| !["\n", "; ", before].iter().any(|mark| tail[..*end].contains(mark));
+        rest = tail.find(after).filter(named).map_or(tail, |end| &tail[end..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `said` with each provider's name in it left out, by what the hub says
+/// after it or around it ([`AFTER_PROVIDER`], [`AROUND_PROVIDER`]): a member
+/// may name one `Billing`, or `Disabled`.
+fn without_providers(said: &str) -> String {
+    // `{name}: its plugin cannot …`, of what a plugin does not take.
+    let said = without_before(&without_before(said, AFTER_PROVIDER), &[": its plugin cannot "]);
+    AROUND_PROVIDER.iter().fold(said, |said, words| without_between(&said, *words))
+}
+
+/// What a name of one word (a forge's host, a login) ends at.
+fn word_ends(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '`' | '\'' | '"' | '(' | ')' | ';' | ':' | ',')
+}
+
+/// What comes right before a forge's host, lowercase, as the hub's notes of a
+/// token say it, and Git. The longer of two that end alike comes first.
+const BEFORE_HOST: &[&str] = &[" token for ", "sign in to ", "signed in to ", "resolve host: ", "resolve hostname ", "connect to host ", "connect to ", "connecting to ", "connection to ", "host name '"];
+
+/// `said` with the names of forges in it left out: a forge profile's, a Git
+/// account's (`octo@github.com`), and a forge's host, with the login it is
+/// asked for there. Each is a member's own, or its server's.
+fn without_forges(said: &str) -> String {
+    let said = without_between(&without_between(said, PROFILE_OF_NO_SITE), NOT_ON_ITS_FORGE);
+    let mut out = without_profiles(&said);
+    const ACCOUNT: &str = "git account ";
+    let mut from = 0;
+    while let Some(at) = out[from..].find(ACCOUNT).map(|at| from + at + ACCOUNT.len()) {
+        let end = out[at..].find(word_ends).map_or(out.len(), |end| at + end);
+        if out[at..end].contains('@') {
+            out.replace_range(at..end, "");
+        }
+        from = at;
+    }
+    for before in BEFORE_HOST {
+        let mut from = 0;
+        while let Some(at) = out[from..].find(before).map(|at| from + at + before.len()) {
+            let end = out[at..].find(word_ends).map_or(out.len(), |end| at + end);
+            out.replace_range(at..end, "");
+            // `… as octo`, `… as mallory, not octo`.
+            for login in [" as ", ", not "] {
+                let Some(rest) = out[at..].strip_prefix(login) else { break };
+                let end = rest.find(word_ends).unwrap_or(rest.len());
+                out.replace_range(at..at + login.len() + end, "");
+            }
+            from = at;
+        }
+    }
+    out
+}
+
+/// `said` with each forge profile's name left out, as a seeding's note says
+/// it after its integration (`github profile Work`): up to what is said of
+/// it, or the note's end.
+fn without_profiles(said: &str) -> String {
+    const PROFILE: &str = " profile ";
+    let keeps_none = PROFILE_KEEPS_NONE.to_lowercase();
+    let ends = [PROFILE_READ_ONLY, PROFILE_NOT_GIVEN, keeps_none.as_str(), " is not one", "'s token", "; sign it in again"];
+    let mut out = said.to_owned();
+    let mut from = 0;
+    while let Some(at) = out[from..].find(PROFILE).map(|at| from + at) {
+        from = at + PROFILE.len();
+        let before = &out[..at];
+        let Some(integration) = ["github", "gitlab", "forgejo", "git"].iter().find(|id| before.ends_with(*id)) else { continue };
+        let rest = &out[from..];
+        let git_says = |end: &usize| GIT_SAYS.iter().any(|word| rest[*end + 3..].starts_with(word));
+        let note = rest.match_indices("): ").map(|(end, _)| end).find(git_says);
+        let within = &rest[..note.unwrap_or(rest.len())];
+        let end = if before[..before.len() - integration.len()].ends_with("gave no token for ") {
+            // Its short name, then what its own tool said: read.
+            within.find(": ")
+        } else {
+            ends.iter().filter_map(|end| within.find(end)).min().or_else(|| within.find(": ")).or(note)
+        };
+        if let Some(end) = end {
+            out.replace_range(from..from + end, "");
+        }
+    }
+    out
+}
+
+/// What Git (or `mkdir`) says right before a file's name in quotes,
+/// lowercase.
+const BEFORE_QUOTED_FILE: &[&str] = &[
+    "create directory at ",
+    "create directory ",
+    "create leading directories of ",
+    "create regular file ",
+    "create symlink ",
+    "unable to create ",
+    "could not create ",
+    "could not open ",
+    "could not read ",
+    "could not write ",
+    "could not stat ",
+    "could not remove ",
+    "unable to append to ",
+    "unable to index file ",
+    "unable to open ",
+    "unable to read ",
+    "unable to stat ",
+    "unable to unlink ",
+    "unable to unlink old ",
+    "unable to write ",
+    "cannot create ",
+    "cannot lstat ",
+    "cannot mkdir ",
+    "cannot open ",
+    "cannot remove ",
+    "cannot rmdir ",
+    "cannot stat ",
+    "cannot unlink ",
+    "cannot write ",
+    "failed to copy file to ",
+    "failed to remove ",
+    "failed to stat ",
+    "invalid path ",
+    "pathspec ",
+];
+
+/// What Git (or Git LFS) says right before a file's name in no quotes, and a
+/// `": "` after it, lowercase.
+const BEFORE_FILE: &[&str] = &["unable to create file ", "unable to write file ", "unable to stat just-written file ", "unable to create symlink ", "read error while indexing ", "short read while indexing ", "error downloading object: "];
+
+/// What ends a file's name in no quotes. Why it failed comes after.
+const AFTER_FILE: &[&str] = &[": ", "; ", " (", "\n", " fatal:", " error:", " warning:", " remote:"];
+
+/// `said` with each file Git names by its path in the repository
+/// (`public/404.html`, `src/authentication`) left out: only where Git says
+/// one, as any other word with a `/` in it, or in quotes, may be why it
+/// failed (`auth/unauthorized`). `tar` and a filter name one first.
+fn without_repo_files(said: &str) -> String {
+    let mut out = said.to_owned();
+    for before in BEFORE_QUOTED_FILE {
+        for (open, close) in [("'", '\''), ("\"", '"'), ("\u{2018}", '\u{2019}')] {
+            let before = format!("{before}{open}");
+            let mut from = 0;
+            while let Some(at) = out[from..].find(&before).map(|at| from + at + before.len()) {
+                // Its own closing quote, never one within its name (`it's`).
+                let ends = |end: &usize| !out[at + end + close.len_utf8()..].chars().next().is_some_and(char::is_alphanumeric);
+                let Some(end) = out[at..].match_indices(close).map(|(end, _)| end).find(ends) else { break };
+                out.replace_range(at..at + end, "");
+                from = at;
+            }
+        }
+    }
+    for before in BEFORE_FILE {
+        let mut from = 0;
+        while let Some(at) = out[from..].find(before).map(|at| from + at + before.len()) {
+            let rest = &out[at..];
+            let end = AFTER_FILE.iter().filter_map(|after| rest.find(after)).min().or_else(|| rest.find(char::is_whitespace)).unwrap_or(rest.len());
+            out.replace_range(at..at + end, "");
+            from = at;
+        }
+    }
+    without_before(&without_between(&out, ("tar: ", ": cannot ")), &[": smudge filter ", ": clean filter "])
+}
+
+/// `said` (lowercase) with the names in it left out, so none is read as why
 /// it failed: addresses ([`without_addresses`]), the name of a required
-/// repository that cannot be seeded ([`without_unseedable_repo`]) and
-/// absolute paths ([`without_paths`]). Any other name is read still: a file
-/// Git names by its path in the repository (`public/404.html`), a provider's,
-/// a forge profile's.
+/// repository that cannot be seeded ([`without_unseedable_repo`]), a sandbox
+/// provider's ([`without_providers`]), a forge's ([`without_forges`]), a
+/// file's in the repository ([`without_repo_files`]) and absolute paths
+/// ([`without_paths`]). Each is told by the words it stands in, never by
+/// what it looks like: any other is read still, a machine's among them.
 fn without_names(said: &str) -> String {
-    without_paths(&without_unseedable_repo(&without_addresses(said)))
+    let said = without_unseedable_repo(&without_addresses(said));
+    without_paths(&without_repo_files(&without_forges(&without_providers(&said))))
 }
 
 /// Each reason a sandbox start failed, lowercase and with no name in it
 /// ([`without_names`]): those of every provider tried, where none of
-/// several could make it, else the one it said.
+/// several could make it, each without its provider's name before it
+/// ([`without_provider_before`]), else the one it said.
 fn sandbox_start_reasons(why: &str) -> Vec<String> {
-    let why = why.trim().to_lowercase();
-    match why.strip_prefix(NO_PROVIDER_COULD) {
-        Some(each) => split_reasons(each).into_iter().map(str::trim).filter(|said| !said.is_empty()).map(without_names).collect(),
-        None => vec![without_names(&why)],
+    let words = why.trim().to_lowercase();
+    match words.strip_prefix(NO_PROVIDER_COULD) {
+        Some(each) => split_reasons(each).into_iter().enumerate().map(|(n, said)| without_provider_before(said.trim(), n == 0, why)).filter(|said| !said.is_empty()).map(without_names).collect(),
+        None => vec![without_names(&words)],
     }
+}
+
+/// Why a sandbox's start or wake failed (`why`, as it is said), lowercase and
+/// with no name in it, for a caller with words of its own to look for
+/// ([`crate::sandbox_links::transfer_wake_passes`]).
+pub(crate) fn sandbox_words(why: &str) -> String {
+    sandbox_start_reasons(why).join("; ")
+}
+
+/// One of several providers' reasons (lowercase) without the name of its
+/// provider, which comes before it and a `": "`. The `first` always has one.
+/// A later one may be the rest of a reason with a `"; "` in it, so what
+/// begins it is no name where it is a plugin's code as a plugin writes it (a
+/// provider may be named `Busy`; `why`, as it was said, tells `busy`), holds
+/// several words of a failure (`connection timed out`), or opens a `(` it
+/// does not close.
+fn without_provider_before<'a>(said: &'a str, first: bool, why: &str) -> &'a str {
+    let Some((name, rest)) = said.split_once(": ") else { return said };
+    let code = || {
+        [crate::sandboxes::NO_FAILOVER_CODES, crate::sandboxes::VM_CAPACITY_CODES, crate::sandboxes::BUSY_CODES, crate::sandboxes::UNRESPONSIVE_CODES, crate::sandboxes::PERMANENT_CODES].concat().contains(&name)
+            && why.contains(&format!("; {name}: "))
+    };
+    let words = || SANDBOX_START_PERMANENT.iter().chain(SANDBOX_START_TRANSIENT).any(|word| word.contains(' ') && name.contains(word));
+    let cut = || name.matches('(').count() > name.matches(')').count();
+    if !first && (code() || words() || cut()) { said } else { rest }
 }
 
 /// Where the `)` closing a `(` just before `rest` is, if it is closed.
@@ -4175,6 +4384,133 @@ mod tests {
         }
         // Nothing but a `/`: no name to leave out.
         assert_eq!(without_names("the project's repository / cannot be seeded: `` is not a repository's path"), "the project's repository  cannot be seeded: `` is not a repository's path");
+    }
+
+    /// Names a member may give what is theirs, each a word a start's failure
+    /// is told by.
+    const TELLING_NAMES: [&str; 7] = ["Billing", "Disabled", "Unauthorized", "Timeout", "Rate limit", "401", "503"];
+
+    fn says_neither(why: &str) {
+        assert!(!is_transient_sandbox_start_error(why) && !is_permanent_sandbox_start_error(why), "neither: {why}");
+    }
+
+    fn says_it_passes(why: &str) {
+        assert!(is_transient_sandbox_start_error(why) && !is_permanent_sandbox_start_error(why), "passes: {why}");
+    }
+
+    fn says_for_good(why: &str) {
+        assert!(!is_transient_sandbox_start_error(why) && is_permanent_sandbox_start_error(why), "for good: {why}");
+    }
+
+    /// `git@ billing//`: its user left out, a space begins the name in both
+    /// places it is said.
+    #[test]
+    fn a_repository_named_after_a_user_and_a_space_never_says_why_a_start_failed() {
+        for name in ["web", "billing", "disabled", "timeout", "rate_limit"] {
+            for (named, again) in [(format!(" {name}//"), format!(" {name}")), (format!(" acme//{name}/ "), format!(" acme//{name}")), (format!(" {name}"), format!(" {name}"))] {
+                let why = format!("{}{named}{}`{again}` is not a repository's path", UNSEEDABLE_REPO.0, UNSEEDABLE_REPO.1);
+                assert_eq!(without_names(&why), "the project's repository  cannot be seeded: `` is not a repository's path");
+                says_neither(&why);
+            }
+        }
+    }
+
+    /// A file Git names by its path in the repository is no reason; what is
+    /// said after it is.
+    #[test]
+    fn a_file_in_the_repository_never_says_why_a_start_failed() {
+        for file in ["public/404.html", "src/authentication", "src/billing/index.ts", "docs/rate limit.md", "timeout", "it's disabled/503"] {
+            for said in [
+                format!("error: unable to create file {file}"),
+                format!("fatal: cannot create directory at '{file}'"),
+                format!("error: unable to unlink old '{file}'"),
+                format!("error: unable to write file {file}"),
+                format!("fatal: unable to stat just-written file {file}"),
+                format!("error: read error while indexing {file}"),
+                format!("error: invalid path '{file}'"),
+                format!("fatal: could not open '{file}' for writing"),
+                format!("mkdir: cannot create directory \u{2018}{file}\u{2019}"),
+                format!("tar: {file}: Cannot open"),
+            ] {
+                let checkout = format!("its checkout failed: {said}");
+                says_neither(&format!("{checkout}: No such file or directory"));
+                says_it_passes(&format!("{checkout}: Connection timed out"));
+                says_for_good(&format!("{checkout}: Unauthorized"));
+            }
+            says_it_passes(&format!("its checkout failed: fatal: {file}: smudge filter lfs failed: connection timed out"));
+        }
+        // A word is never left out for the `/` in it, or its quotes.
+        for refused in ["create: auth/unauthorized", "create: 'unauthorized'", "create: the request was refused: \"invalid api key\"", "error: unable to create file a/b: 403", "tar: unauthorized tar: a/b: Cannot open"] {
+            says_for_good(refused);
+        }
+        assert_eq!(without_names("error: unable to create file public/404.html: connection timed out"), "error: unable to create file : connection timed out");
+        // Cut short, or several on one line: each up to its own end.
+        assert_eq!(without_names("error: unable to create file public/404.html fatal: unauthorized"), "error: unable to create file  fatal: unauthorized");
+        assert_eq!(without_names("error: unable to create file public/404.html"), "error: unable to create file ");
+        assert_eq!(without_names("fatal: cannot create directory at 'src/auth"), "fatal: cannot create directory at 'src/auth");
+    }
+
+    /// A sandbox provider's name is no reason, one alone or of several.
+    #[test]
+    fn a_providers_name_never_says_why_a_start_failed() {
+        for name in TELLING_NAMES {
+            for after in AFTER_PROVIDER {
+                // Some say that it passes, or is for good: as they do of any
+                // provider.
+                let (why, other) = (format!("{name} {after}"), format!("Home {after}"));
+                assert_eq!(sandbox_words(&why), *after);
+                assert_eq!(is_transient_sandbox_start_error(&why), is_transient_sandbox_start_error(&other), "{why}");
+                assert_eq!(is_permanent_sandbox_start_error(&why), is_permanent_sandbox_start_error(&other), "{why}");
+            }
+            for (before, after) in AROUND_PROVIDER {
+                says_neither(&format!("pill-node {before}{name}{after}no"));
+                says_it_passes(&format!("pill-node {before}{name}{after}connection refused"));
+                says_for_good(&format!("pill-node {before}{name}{after}unauthorized"));
+            }
+            says_neither(&format!("{name}: its plugin cannot size a sandbox"));
+            says_neither(&format!("{NO_PROVIDER_COULD}{name}: create: no; {name}: create: no; {name} 2: create: no"));
+            says_it_passes(&format!("{NO_PROVIDER_COULD}{name}: create: no; {name}: create: connection refused"));
+            says_for_good(&format!("{NO_PROVIDER_COULD}{name}: create: unauthorized; {name}: create: the card was declined: payment required"));
+            // What is said before a name is read, as what follows it is.
+            says_for_good(&format!("create: unauthorized: {name} gives no address into its sandboxes"));
+            says_for_good(&format!("{name} could not say what it takes: invalid api key"));
+        }
+        // A plugin's code begins the rest of a reason with a `"; "` in it.
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; busy: try later"));
+        says_neither(&format!("{NO_PROVIDER_COULD}Home: create: no; Busy: create: no"));
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; connection timed out: retry"));
+    }
+
+    /// A forge profile's name, a Git account's and a forge's host are no
+    /// reason; what a seeding's note says of them is.
+    #[test]
+    fn a_forges_names_never_say_why_a_start_failed() {
+        let asked = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        for name in TELLING_NAMES {
+            let host = format!("{}.example.com", name.replace(' ', "-"));
+            says_neither(&format!("{}acme/web{}{}{name}{}", UNSEEDABLE_REPO.0, UNSEEDABLE_REPO.1, PROFILE_OF_NO_SITE.0, PROFILE_OF_NO_SITE.1));
+            says_neither(&format!("{}acme/web{}https://git.example.com/acme/web.git{}{host}{}", UNSEEDABLE_REPO.0, UNSEEDABLE_REPO.1, NOT_ON_ITS_FORGE.0, NOT_ON_ITS_FORGE.1));
+            says_neither(&format!("its clone failed: fatal: unable to access: could not resolve host: {host}"));
+            says_it_passes(&format!("its clone failed: fatal: failed to connect to {host} port 443: connection timed out"));
+            // Refused for good, as it says, whatever the name.
+            for refused in [
+                format!("github profile {name}{PROFILE_READ_ONLY}a push needs it at Standard"),
+                format!("github profile {name}{PROFILE_NOT_GIVEN} where this runs, or is not signed in"),
+                format!("forgejo profile {name}{PROFILE_KEEPS_NONE} on a machine of yours"),
+                format!("the laptop gave something that is not a token for gitlab profile {name}"),
+            ] {
+                let why = format!("its clone failed ({refused}): {asked}");
+                says_for_good(&why);
+                assert!(!sandbox_words(&why).contains(&format!("profile {}", name.to_lowercase())), "{why}");
+            }
+            // A token that did not come for now, and one that failed.
+            says_it_passes(&format!("its clone failed (the laptop gave no token for github profile {}: connection refused): {asked}", name.replace(' ', "-")));
+            says_for_good(&format!("its clone failed (the laptop gave no token for github profile {}: not logged in): {asked}", name.replace(' ', "-")));
+            says_for_good(&format!("its clone failed (the laptop could not give a token for {host}: not logged in): {asked}"));
+        }
+        // No note's words, or a profile that is none of a forge's: read.
+        assert_eq!(without_names("the aws profile billing is gone"), "the aws profile billing is gone");
+        assert_eq!(without_names("git account octo@billing.example.com does not reach this project"), "git account  does not reach this project");
     }
 
     /// A status said right after a path, in parentheses, is read.

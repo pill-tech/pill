@@ -1614,6 +1614,13 @@ pub(crate) fn resume_outcome(coded: Result<Value, (Option<String>, String)>) -> 
     }
 }
 
+/// What is said right after the name of a provider that gives no address
+/// into its sandboxes, wakes none, or does not say what it takes, lowercase
+/// ([`crate::sandbox_links::AFTER_PROVIDER`]).
+pub(crate) const GIVES_NO_ADDRESS: &str = "gives no address into its sandboxes";
+pub(crate) const CANNOT_WAKE: &str = "cannot wake a stopped sandbox";
+pub(crate) const SAYS_NOT_WHAT_IT_TAKES: &str = "could not say what it takes";
+
 /// Error codes a plugin gives when it has no room for another VM now:
 /// what is asked works once another of its VMs stops.
 pub const VM_CAPACITY_CODES: &[&str] = &["capacity_exhausted", "capacity", "no_capacity", "insufficient_capacity", "no_ready_machine"];
@@ -2353,7 +2360,7 @@ impl Sandboxes {
         let create = match known {
             Some(d) => d.create,
             None => {
-                let d = describe_watching(&program, &self.watched(provider.credential.as_deref()), DESCRIBE_AT_WORK).await.map_err(|why| format!("{} could not say what it takes: {why}", provider.name))?;
+                let d = describe_watching(&program, &self.watched(provider.credential.as_deref()), DESCRIBE_AT_WORK).await.map_err(|why| format!("{} {SAYS_NOT_WHAT_IT_TAKES}: {why}", provider.name))?;
                 self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(program.clone(), d.clone());
                 d.create
             }
@@ -2476,7 +2483,7 @@ impl Sandboxes {
     pub async fn create_thread_sandbox_ready(&self, provider: &SandboxProvider, asked: &ThreadSandbox, port: u16, loopback_http: bool) -> Result<ThreadSandboxMade, PluginError> {
         let refused = |why: String| PluginError { code: None, message: why, transport: false, leaked: false };
         if !provider.supports_threads() {
-            return Err(refused(format!("{} gives no address into its sandboxes", provider.name)));
+            return Err(refused(format!("{} {GIVES_NO_ADDRESS}", provider.name)));
         }
         if port == 0 {
             return Err(refused("a port is 1 to 65535".into()));
@@ -2549,7 +2556,7 @@ impl Sandboxes {
     /// none ever put in an error.
     pub async fn private_endpoint(&self, provider: &SandboxProvider, sandbox: &str, port: u16, loopback_http: bool) -> Result<SandboxEndpoint, String> {
         if !provider.supports_threads() {
-            return Err(format!("{} gives no address into its sandboxes", provider.name));
+            return Err(format!("{} {GIVES_NO_ADDRESS}", provider.name));
         }
         if port == 0 {
             return Err("a port is 1 to 65535".into());
@@ -2724,7 +2731,7 @@ impl Sandboxes {
     /// on stderr, its secrets redacted.
     async fn resume_within(&self, provider: &SandboxProvider, sandbox: &str, within: Duration) -> Result<(ResumeOutcome, String), String> {
         if !provider.effective_capabilities().resume {
-            return Err(format!("{} cannot wake a stopped sandbox", provider.name));
+            return Err(format!("{} {CANNOT_WAKE}", provider.name));
         }
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
@@ -7576,7 +7583,7 @@ const TIMED_OUT_EXIT: i32 = 124;
 /// ([`NETWORK_UNSENT_SAID`]).
 /// `host_failed` is boat.dev's 500 for a host of its own that failed (its
 /// certificate expired, say): another host, or a fresh sandbox, may not.
-const UNRESPONSIVE_CODES: &[&str] = &["sandbox_unresponsive", "command_timeout", "timeout", "unavailable", "rate_limited", "too_many_requests", "network", "host_failed"];
+pub(crate) const UNRESPONSIVE_CODES: &[&str] = &["sandbox_unresponsive", "command_timeout", "timeout", "unavailable", "rate_limited", "too_many_requests", "network", "host_failed"];
 /// What a `network` error says, lowercase, when its plugin never sent the
 /// request (an address it cannot read, a request it could not make): the
 /// same for every sandbox and every try, so never asked again.
@@ -7584,7 +7591,7 @@ const NETWORK_UNSENT_SAID: &[&str] = &["not an address", "the request could not 
 /// Error codes no wait gets past: never asked again. `action_uncertain` is a
 /// screen's input that may have been done: its words may say `no answer
 /// within`, and sent again it could be done twice.
-const PERMANENT_CODES: &[&str] = &["action_uncertain", "not_found", "invalid_input", "unauthorized", "forbidden", "quota", "bad_stdin", "bad_args", "unsupported", "unknown_command", "no_credential", "sandbox_paused"];
+pub(crate) const PERMANENT_CODES: &[&str] = &["action_uncertain", "not_found", "invalid_input", "unauthorized", "forbidden", "quota", "bad_stdin", "bad_args", "unsupported", "unknown_command", "no_credential", "sandbox_paused"];
 /// What a call's error says, lowercase, when its sandbox (or the way to
 /// it) only did not answer in time: a lost socket, a gateway's 5xx.
 const UNRESPONSIVE_SAID: &[&str] = &[

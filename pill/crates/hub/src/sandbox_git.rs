@@ -1326,6 +1326,26 @@ impl From<StoreError> for PlanFail {
     }
 }
 
+/// What is said around the name of a required repository that cannot be
+/// seeded ([`seeds_of_for`]), lowercase: `runner::recovery` leaves the name
+/// between them out of what it reads, as it does each name said between the
+/// words below.
+pub(crate) const UNSEEDABLE_REPO: (&str, &str) = ("the project's repository ", " cannot be seeded: ");
+
+/// What is said around the name of a forge profile of no forge's site,
+/// lowercase.
+pub(crate) const PROFILE_OF_NO_SITE: (&str, &str) = ("its forge profile ", " names no forge site");
+
+/// What is said around the host of the forge a repository's address is not
+/// on, lowercase.
+pub(crate) const NOT_ON_ITS_FORGE: (&str, &str) = (" is not on its forge (", ")");
+
+/// What a seeding's note says right after a forge profile's name (or a Git
+/// account's) it was given no token of, lowercase but for `Git`.
+pub(crate) const PROFILE_READ_ONLY: &str = " is read-only here: ";
+pub(crate) const PROFILE_NOT_GIVEN: &str = " is not given to this project";
+pub(crate) const PROFILE_KEEPS_NONE: &str = " keeps no Git sign-in";
+
 /// A repository as one names it, to tell it among others
 /// ([`pill_proto::repo_key`]).
 pub(crate) fn repo_key(repo: &str) -> String {
@@ -1418,7 +1438,7 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
         let link = &repos[n];
         let required = Some(n) == must;
         // The required one is never left out quietly.
-        let left_out = |why: String| if required { Err(PlanFail::Required(without_url_userinfo(&format!("the project's repository {} cannot be seeded: {why}", shown_repo(&link.repo))))) } else { Ok(()) };
+        let left_out = |why: String| if required { Err(PlanFail::Required(without_url_userinfo(&format!("{}{}{}{why}", UNSEEDABLE_REPO.0, shown_repo(&link.repo), UNSEEDABLE_REPO.1)))) } else { Ok(()) };
         let mut source = match (&link.profile, &link.git_account) {
             (Some(id), _) => match profiles.iter().find(|p| &p.id == id) {
                 Some(profile) => Source::Profile(Box::new(profile.clone()), None),
@@ -1455,10 +1475,10 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
                     Some(from) if reaching.covers(&from.reach) && !declined => as_account = Some(from.clone()),
                     Some(from) => denied = Some(format!("Git account {}@{} does not reach this project", from.login.trim(), from.host.trim())),
                     None if access.is_some() => {
-                        denied = Some(format!("{} profile {} is read-only here: a push needs it at Standard", profile.integration_id, profile.name.trim()));
+                        denied = Some(format!("{} profile {}{PROFILE_READ_ONLY}a push needs it at Standard", profile.integration_id, profile.name.trim()));
                     }
                     None => {
-                        denied = Some(format!("{} profile {} is not given to this project where this runs, or is not signed in", profile.integration_id, profile.name.trim()));
+                        denied = Some(format!("{} profile {}{PROFILE_NOT_GIVEN} where this runs, or is not signed in", profile.integration_id, profile.name.trim()));
                     }
                 }
             }
@@ -1471,7 +1491,7 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
             Source::Profile(profile, _) => match account_of_profile(profile) {
                 Some(account) => account,
                 None => {
-                    left_out(format!("its forge profile {} names no forge site", profile.name.trim()))?;
+                    left_out(format!("{}{}{}", PROFILE_OF_NO_SITE.0, profile.name.trim(), PROFILE_OF_NO_SITE.1))?;
                     continue;
                 }
             },
@@ -1489,7 +1509,7 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
         if !same_origin(&url, &account) {
             let shown = shown_repo(&url);
             eprintln!("pill-hub: {shown} is not on its forge ({}), so it is not cloned", account.host);
-            left_out(format!("{shown} is not on its forge ({})", account.host.trim()))?;
+            left_out(format!("{shown}{}{}{}", NOT_ON_ITS_FORGE.0, account.host.trim(), NOT_ON_ITS_FORGE.1))?;
             continue;
         }
         let dir = if several { dir_of(&link.repo) } else { ".".to_owned() };
@@ -1541,7 +1561,7 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
                 match profile.git_config.as_ref().and_then(|g| g.sign_in.as_ref()) {
                     Some(GitSignIn::App { secret_ref, .. }) => (seed.token, seed.token_note) = app_token(keys, secret_ref, &named),
                     Some(GitSignIn::Cli { .. }) => seed.cli_account = Some(account.clone()),
-                    None if seed.profile_ask.is_none() => seed.token_note = Some(format!("{named} keeps no Git sign-in on a machine of yours")),
+                    None if seed.profile_ask.is_none() => seed.token_note = Some(format!("{named}{PROFILE_KEEPS_NONE} on a machine of yours")),
                     None => {}
                 }
             }
@@ -8548,6 +8568,60 @@ exit $rc
         let why = seeds_of_for(&w.store, &w.keys, &project_id, &in_sandbox(), Some("acme/api")).unwrap_err();
         assert!(why.contains("acme/api") && why.contains("Git account is gone"), "{why}");
         assert!(seeds_of(&w.store, &w.keys, &project_id, &in_sandbox()).unwrap().is_empty());
+    }
+
+    /// What [`seeds_of_for`] says of a required repository it cannot seed is
+    /// read with no name in it (`crate::runner::sandbox_words`): reworded
+    /// here alone, or there, this fails.
+    #[test]
+    fn a_repository_that_cannot_be_seeded_is_read_without_its_names() {
+        let mut w = World::new("unnamed");
+        w.keys.put_secret("git:kept", "ghp_keptValue1", 1).unwrap();
+        let app = w.run("git_account.add", serde_json::json!({ "forge": "github", "host": "billing.example.com", "login": "app-user", "sign_in": { "kind": "app", "secret_ref": "git:kept" } }));
+        let project = w.run("project.create", serde_json::json!({ "name": "Site" }));
+        let project_id: ProjectId = project.parse().unwrap();
+        for (repo, read) in [
+            ("acme//billing/", "the project's repository  cannot be seeded: `` is not a repository's path"),
+            ("git@ billing//", "the project's repository  cannot be seeded: `` is not a repository's path"),
+            ("acme/billing/../timeout", "the project's repository  cannot be seeded: `` is not a repository's path"),
+            ("https://elsewhere.invalid/acme/billing", "the project's repository  cannot be seeded: https:// is not on its forge ()"),
+        ] {
+            w.run("project.set_repos", serde_json::json!({ "project": project, "repos": [{ "repo": "acme/web", "git_account": app }] }));
+            // As an older record may hold it: a name with a space in it is
+            // none a project is given now.
+            let db = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(db.execute("UPDATE r_project SET body = replace(body, 'acme/web', ?1) WHERE id = ?2", [repo, project.as_str()]).unwrap(), 1);
+            let why = seeds_of_for(&w.store, &w.keys, &project_id, &in_sandbox(), None).unwrap_err();
+            assert!(why.contains("billing"), "its name is said still: {why}");
+            assert_eq!(crate::runner::sandbox_words(&why), read, "{why}");
+        }
+    }
+
+    /// The name of a forge profile of no forge's site, and what a seeding's
+    /// note says of one not given to the project.
+    #[test]
+    fn a_forge_profile_is_read_without_its_name() {
+        let mut w = World::new("unnamed-profile");
+        w.run("integration.connect", serde_json::json!({ "integration_id": "forgejo" }));
+        let profile = w.run("integration.profile_add", serde_json::json!({
+            "integration_id": "forgejo", "name": "Billing", "account_label": "ada", "capability_tier": "standard",
+            "fields": { "server": "https://git.example.com" }
+        }));
+        let project = w.run("project.create", serde_json::json!({ "name": "Notes" }));
+        let place = serde_json::json!({ "kind": "project", "project": project });
+        w.run("integration.set_access", serde_json::json!({ "place": place, "integration_id": "forgejo", "profiles": [{ "profile": profile, "max_capability_tier": "standard" }] }));
+        w.run("project.set_repos", serde_json::json!({ "project": project, "repos": [{ "repo": "ada/notes", "profile": profile }] }));
+        w.run("integration.set_access", serde_json::json!({ "place": place, "integration_id": "forgejo", "profiles": [] }));
+        let project_id: ProjectId = project.parse().unwrap();
+        let seeds = seeds_of(&w.store, &w.keys, &project_id, &in_sandbox()).unwrap();
+        let note = seeds[0].token_note.clone().unwrap();
+        assert!(note.contains("forgejo profile Billing"), "{note}");
+        let read = crate::runner::sandbox_words(&format!("its clone failed ({note}): fatal: no"));
+        assert_eq!(read, "its clone failed (forgejo profile  is not given to this project where this runs, or is not signed in): fatal: no");
+        for said in [UNSEEDABLE_REPO.0, UNSEEDABLE_REPO.1, PROFILE_OF_NO_SITE.0, PROFILE_OF_NO_SITE.1, NOT_ON_ITS_FORGE.0, NOT_ON_ITS_FORGE.1, PROFILE_READ_ONLY, PROFILE_NOT_GIVEN] {
+            assert_eq!(said, said.to_lowercase());
+        }
     }
 
     /// A stand-in provider whose `exec` runs its command for real in a

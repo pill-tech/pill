@@ -1365,6 +1365,10 @@ pub const PUSH_BREAKER_COOLDOWN: Duration = Duration::from_secs(30);
 /// place, where one given up would begin again at the back.
 pub const PUSH_PERMIT_WAIT: Duration = Duration::from_secs(180);
 
+/// What is said around the name of the provider whose sandbox `pill-node`
+/// could not be put into, lowercase: read without it by `runner::recovery`.
+pub(crate) const PUT_INTO: (&str, &str) = ("could not be put into ", "'s sandbox (release ");
+
 /// What a push says when no turn at its provider came within
 /// [`PUSH_PERMIT_WAIT`] ([`PushLimiter::acquire`]): read as passing by a
 /// turn's sandbox start ([`crate::runner::sandbox_says_transient`]) and a
@@ -2363,7 +2367,7 @@ pub(crate) async fn ensure_in_sandbox_by(places: &crate::places::Places, provide
             );
             Ok(hub)
         }
-        Err(error) => Err(error.context(|why| format!("pill-node could not be put into {}'s sandbox (release {want}): {why}", provider.name))),
+        Err(error) => Err(error.context(|why| format!("pill-node {}{}{}{want}): {why}", PUT_INTO.0, provider.name, PUT_INTO.1))),
     }
 }
 

@@ -228,6 +228,7 @@ pub(crate) use context::{from_of, project_turn_context_in};
 pub(crate) use compaction::Compactings;
 pub use dispatch::{LeaseHold, RunsRefusalKind, RunsRefused, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
+pub(crate) use recovery::sandbox_words;
 #[cfg(test)]
 pub(crate) use recovery::is_unplanned_crash;
 pub use lifecycle::{

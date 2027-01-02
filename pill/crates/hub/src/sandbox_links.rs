@@ -1472,6 +1472,56 @@ pub(crate) const STOPPED_WHILE_REACHED: &str = "stopped while being reached";
 /// (`runner::recovery`), as the same is made, and destroyed, next time.
 pub(crate) const WRONG_BASE: &str = "base: it started from";
 
+/// What is said right after a provider's name, lowercase, as the hub says
+/// why a thread's sandbox was not made or woken ([`AFTER_PROVIDER`]).
+const NO_ROOM_TO_WAKE: &str = "has no room to wake this thread's sandbox now";
+const BUSY_TO_WAKE: &str = "is busy and cannot wake this thread's sandbox now";
+const PAUSED_TO_WAKE: &str = "is paused and cannot wake this thread's sandbox now";
+const DID_NOT_RUN: &str = "'s sandbox did not run within";
+const SAYS_STOPPED: &str = "says it is stopped";
+const LOST_IT: &str = "lost the sandbox before it ran";
+const BEING_REMOVED: &str = "is being removed";
+const REMOVED_MEANWHILE: &str = "was removed while the thread's sandbox was made";
+const NO_LONGER_HAS_IT: &str = "no longer has this sandbox";
+const RUNS_NO_THREAD: &str = "runs no thread in its sandboxes";
+const KEEPS_NONE_ISOLATED: &str = "cannot keep a sandbox isolated from its account";
+
+/// Each of what the hub says right after a provider's name: a member names
+/// their providers, so what comes before one of these never says why a start
+/// or a wake failed, and is not read for it (`runner::recovery`).
+pub(crate) const AFTER_PROVIDER: &[&str] = &[
+    NO_ROOM_TO_WAKE,
+    BUSY_TO_WAKE,
+    PAUSED_TO_WAKE,
+    DID_NOT_RUN,
+    SAYS_STOPPED,
+    STOPPED_WHILE_REACHED,
+    LOST_IT,
+    BEING_REMOVED,
+    REMOVED_MEANWHILE,
+    NO_LONGER_HAS_IT,
+    RUNS_NO_THREAD,
+    KEEPS_NONE_ISOLATED,
+    crate::sandboxes::GIVES_NO_ADDRESS,
+    crate::sandboxes::CANNOT_WAKE,
+    crate::sandboxes::SAYS_NOT_WHAT_IT_TAKES,
+];
+
+/// What is said around a provider's name where the server in its sandbox
+/// could not be started, lowercase.
+const STARTED_IN: (&str, &str) = ("could not be started in ", "'s sandbox: ");
+
+/// What is said around the name of a provider threads wait for, lowercase.
+const WAITED_FOR: (&str, &str) = ("threads wait for ", " already");
+
+/// What is said around a provider's name, as [`AFTER_PROVIDER`] is after one.
+pub(crate) const AROUND_PROVIDER: &[(&str, &str)] = &[STARTED_IN, WAITED_FOR, crate::sandbox_bin::PUT_INTO];
+
+/// What is said before each provider's own reason when none of several could
+/// make a thread's sandbox, lowercase: each after its provider's name and
+/// `": "`, joined by `"; "` (`runner::recovery` reads each apart).
+pub(crate) const NO_PROVIDER_COULD: &str = "no sandbox provider could make this thread's sandbox: ";
+
 /// Words of a transfer's wake refused for good, lowercase, read before any
 /// that pass ([`transfer_wake_passes`]): a key, a permission, what was
 /// asked, a sandbox not found. "forbidden: account paused for billing"
@@ -1517,7 +1567,8 @@ const TRANSFER_WAKE_PASSING: &[&str] = &[
 /// first) and something said for now: its provider out of room or busy
 /// ([`WAKES_LATER`]), [`TRANSFER_WAKE_PASSING`], or the hub's own words for
 /// a start or wake that failed for now. Any other (a provider refusing its
-/// credentials, its config) is not known to pass.
+/// credentials, its config) is not known to pass. Names and addresses in it
+/// say nothing ([`crate::runner::sandbox_words`]).
 pub fn transfer_wake_passes(why: &str) -> bool {
     if transfer_wake_is_final(why) {
         return false;
@@ -1525,7 +1576,7 @@ pub fn transfer_wake_passes(why: &str) -> bool {
     if why == TRANSFER_UNREACHED {
         return true;
     }
-    let words = why.to_lowercase();
+    let words = crate::runner::sandbox_words(why);
     if TRANSFER_WAKE_PERMANENT.iter().any(|w| words.contains(w)) {
         return false;
     }
@@ -2771,7 +2822,7 @@ impl SandboxLinks {
             return Some(Err(Unwoken::failed("the sandbox is no longer a thread's")));
         };
         if self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id) {
-            return Some(Err(Unwoken::failed(format!("{} is being removed", provider.name))));
+            return Some(Err(Unwoken::failed(format!("{} {BEING_REMOVED}", provider.name))));
         }
         Some(match b.state {
             BindingState::Running if self.live(&thread).is_some() => Ok("running".into()),
@@ -2780,7 +2831,7 @@ impl SandboxLinks {
             // turn's reach does.
             _ => match self.reach_said(&b, provider, false, InLine::Behind).await {
                 Ok(Reached::Link(_)) => Ok("running".into()),
-                Ok(Reached::Gone | Reached::Wedged) => Err(Unwoken::failed(format!("{} no longer has this sandbox: the thread's next turn starts a fresh one", provider.name))),
+                Ok(Reached::Gone | Reached::Wedged) => Err(Unwoken::failed(format!("{} {NO_LONGER_HAS_IT}: the thread's next turn starts a fresh one", provider.name))),
                 Err(why) => Err(why),
             },
         })
@@ -3656,7 +3707,7 @@ impl SandboxLinks {
         }
         let provider = self.provider_of(&b.provider).await.ok_or("this thread's sandbox provider was removed")?;
         if !provider.supports_threads() {
-            return Err(format!("{} gives no address into its sandboxes", provider.name));
+            return Err(format!("{} {}", provider.name, crate::sandboxes::GIVES_NO_ADDRESS));
         }
         let endpoint = self.sandboxes().private_endpoint(&provider, &b.sandbox_id, port, self.config.loopback_http).await?;
         let mut said = serde_json::json!({ "url": endpoint.url, "port": port, "public": false, "revocable": provider.effective_capabilities().endpoint_revoke });
@@ -4990,8 +5041,8 @@ impl SandboxLinks {
             .collect();
         if usable.is_empty() {
             return Err(match candidates {
-                [one] if opts.contact && one.supports_threads() => format!("{} cannot keep a sandbox isolated from its account, so it runs no one's thread but the owner's", one.name),
-                [one] => format!("{} runs no thread in its sandboxes", one.name),
+                [one] if opts.contact && one.supports_threads() => format!("{} {KEEPS_NONE_ISOLATED}, so it runs no one's thread but the owner's", one.name),
+                [one] => format!("{} {RUNS_NO_THREAD}", one.name),
                 _ if opts.contact => "none of its sandbox providers keeps a sandbox isolated from its account, so they run no one's thread but the owner's".into(),
                 _ => "none of its sandbox providers runs threads".into(),
             });
@@ -5314,7 +5365,7 @@ impl SandboxLinks {
                 // One had as running until its provider said it is stopped
                 // is asleep from here, its room let go.
                 self.store.set_state(&b.thread, BindingState::Sleeping);
-                let why = format!("{} has no room to wake this thread's sandbox now: {tried} ({}). {WAKES_LATER}", provider.name, cap.why);
+                let why = format!("{} {NO_ROOM_TO_WAKE}: {tried} ({}). {WAKES_LATER}", provider.name, cap.why);
                 return Err(Unwoken { cap: Some(cap), ..Unwoken::transient(why) });
             }
         };
@@ -5340,12 +5391,12 @@ impl SandboxLinks {
                 self.store.set_state(&b.thread, BindingState::Sleeping);
                 let tried = no_room_tried(&last, paused);
                 eprintln!("pill-hub: thread {}'s sandbox {} could not be woken, {} out of capacity ({why}): {tried}", b.thread, b.sandbox_id, provider.name);
-                Err(Unwoken::transient(format!("{} has no room to wake this thread's sandbox now: {tried} ({why}). {WAKES_LATER}", provider.name)))
+                Err(Unwoken::transient(format!("{} {NO_ROOM_TO_WAKE}: {tried} ({why}). {WAKES_LATER}", provider.name)))
             }
             Ok(ResumeOutcome::Busy(why)) => {
                 self.store.set_state(&b.thread, BindingState::Sleeping);
                 eprintln!("pill-hub: thread {}'s sandbox {} could not be woken, {} busy: {why}", b.thread, b.sandbox_id, provider.name);
-                Err(Unwoken::transient(format!("{} is busy and cannot wake this thread's sandbox now ({why}). {WAKES_LATER}", provider.name)))
+                Err(Unwoken::transient(format!("{} {BUSY_TO_WAKE} ({why}). {WAKES_LATER}", provider.name)))
             }
             Ok(ResumeOutcome::ProviderPaused(why)) => {
                 // Paused by its operator: never let go (what is in it, its
@@ -5353,7 +5404,7 @@ impl SandboxLinks {
                 // with a later turn once the provider is unpaused.
                 self.store.set_state(&b.thread, BindingState::Sleeping);
                 eprintln!("pill-hub: thread {}'s sandbox {} could not be woken, {} is paused: {why}", b.thread, b.sandbox_id, provider.name);
-                Err(Unwoken::transient(format!("{} is paused and cannot wake this thread's sandbox now ({why}). {WAKES_LATER}", provider.name)))
+                Err(Unwoken::transient(format!("{} {PAUSED_TO_WAKE} ({why}). {WAKES_LATER}", provider.name)))
             }
             Ok(ResumeOutcome::Running | ResumeOutcome::Starting) => {
                 if let Err(why) = self.running(provider, &b.sandbox_id, false).await {
@@ -5580,7 +5631,7 @@ impl SandboxLinks {
         let behind = |on: Option<SandboxProviderId>| !passes && self.line.lock().unwrap_or_else(std::sync::PoisonError::into_inner).waits(&on);
         let waits_behind = || {
             let on = [None, Some(provider.id.clone())].into_iter().find(|on| behind(on.clone()))?;
-            let why = if on.is_none() { "threads wait for a cloud sandbox already".to_owned() } else { format!("threads wait for {} already", provider.name) };
+            let why = if on.is_none() { "threads wait for a cloud sandbox already".to_owned() } else { format!("{}{}{}", WAITED_FOR.0, provider.name, WAITED_FOR.1) };
             Some(NoRoom { cap: ThreadCap { provider: on, why }, tried: "other threads wait for its room".to_owned() })
         };
         // Looked at before any claim is made: one that never gets its room
@@ -5704,7 +5755,7 @@ impl SandboxLinks {
         }
         let why = match refused.as_slice() {
             [(_, why)] if providers.len() == 1 => why.clone(),
-            _ => format!("no sandbox provider could make this thread's sandbox: {}", refused.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>().join("; ")),
+            _ => format!("{NO_PROVIDER_COULD}{}", refused.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>().join("; ")),
         };
         let limits = full.iter().map(|cap| cap.provider.clone()).collect();
         let cap = match full.len() {
@@ -6270,7 +6321,7 @@ impl SandboxLinks {
         // provider that is going. Another may take the thread.
         if self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id) {
             self.expire(&b, Some(provider)).await;
-            return Err(Unmade { why: format!("{} was removed while the thread's sandbox was made", provider.name), failover: true, base: BaseFault::None });
+            return Err(Unmade { why: format!("{} {REMOVED_MEANWHILE}", provider.name), failover: true, base: BaseFault::None });
         }
         // Started from another base than the one asked for: where the thread
         // named it, let go before anything of the thread's is in it, and the
@@ -6555,11 +6606,11 @@ impl SandboxLinks {
         loop {
             match self.sandboxes().status(provider, sandbox).await {
                 Ok(state) if state == "running" => return Ok(()),
-                Ok(state) if state == "not_found" => return Err(format!("{} lost the sandbox before it ran", provider.name)),
+                Ok(state) if state == "not_found" => return Err(format!("{} {LOST_IT}", provider.name)),
                 Ok(state) if fresh && state == "stopped" => {
                     stopped += 1;
                     if stopped >= FRESH_STOPPED_LOOKS {
-                        return Err(format!("{0}'s sandbox did not run within {1} s: {0} says it is stopped", provider.name, began.elapsed().as_secs().max(1)));
+                        return Err(format!("{0}{DID_NOT_RUN} {1} s: {0} {SAYS_STOPPED}", provider.name, began.elapsed().as_secs().max(1)));
                     }
                 }
                 Ok(_) => stopped = 0,
@@ -6567,7 +6618,7 @@ impl SandboxLinks {
                 Err(why) => return Err(why),
             }
             if tokio::time::Instant::now() + every > until {
-                return Err(format!("{}'s sandbox did not run within {} s{}", provider.name, self.config.ready_within.as_secs(), last_status_said(glitch.as_deref())));
+                return Err(format!("{}{DID_NOT_RUN} {} s{}", provider.name, self.config.ready_within.as_secs(), last_status_said(glitch.as_deref())));
             }
             tokio::time::sleep(every).await;
             every = (every * 2).min(Duration::from_secs(3));
@@ -6674,11 +6725,11 @@ impl SandboxLinks {
                     // Never reached on the way: said as that, not as its release.
                     Err(why) if why.is_transport() => {
                         let said = upgrade_unsent(&release, Some(had.as_str()), &why).replace(secret, "[redacted]");
-                        return Err(format!("the sandbox server could not be started in {}'s sandbox: {said}", provider.name));
+                        return Err(format!("the sandbox server {}{}{}{said}", STARTED_IN.0, provider.name, STARTED_IN.1));
                     }
                     Err(why) => {
                         let said: String = redact_token(why.message.trim()).replace(secret, "[redacted]").chars().take(300).collect();
-                        return Err(with_node_bin_hint(format!("the sandbox server could not be started in {}'s sandbox: {}: {said}", provider.name, crate::nodes::sandbox_stale_said(&had, &release))));
+                        return Err(with_node_bin_hint(format!("the sandbox server {}{}{}{}: {said}", STARTED_IN.0, provider.name, STARTED_IN.1, crate::nodes::sandbox_stale_said(&had, &release))));
                     }
                 }
             }
@@ -6686,7 +6737,7 @@ impl SandboxLinks {
                 tried.sandbox_failed = crate::sandbox_bin::plugin_error(&out).is_none();
                 tried.killed = killed_at_start(code, &out, &err);
                 let said = bootstrap_failed(code, &out, &err, secret);
-                return Err(format!("the sandbox server could not be started in {}'s sandbox: {said}", provider.name));
+                return Err(format!("the sandbox server {}{}{}{said}", STARTED_IN.0, provider.name, STARTED_IN.1));
             }
             return Ok((release, deferred));
         }
@@ -9929,6 +9980,44 @@ pub(crate) mod tests {
             "resume: the provider said no",
         ] {
             assert!(!transfer_wake_passes(never), "{never}");
+        }
+    }
+
+    /// A transfer's wake is told by what is said of it, never by a name in
+    /// it: a provider's, a folder's, an address.
+    #[test]
+    fn a_name_never_says_whether_a_transfers_wake_passes() {
+        for name in ["Unauthorized", "Forbidden", "not_found", "Permission denied", "bad_args", "Timeout", "503"] {
+            for passes in [
+                format!("{name} {NO_ROOM_TO_WAKE}: full. {WAKES_LATER}"),
+                format!("{name} {BUSY_TO_WAKE} (slow down). {WAKES_LATER}"),
+                format!("{name}'s sandbox {STOPPED_WHILE_REACHED}. {WAKES_LATER}"),
+                format!("{name}{DID_NOT_RUN} 120 s"),
+                format!("the sandbox server {}{name}{}connection refused", STARTED_IN.0, STARTED_IN.1),
+                format!("resume: GET https://{}.example/forbidden/not_found: connection refused", name.replace([' ', '_'], "-")),
+                format!("resume: open /srv/{}/unauthorized/x: request timed out", name.replace(' ', "-")),
+            ] {
+                assert!(transfer_wake_passes(&passes), "{passes}");
+            }
+            for never in [
+                format!("{name} {BEING_REMOVED}"),
+                format!("{name} {}", crate::sandboxes::CANNOT_WAKE),
+                format!("the sandbox server {}{name}{}no", STARTED_IN.0, STARTED_IN.1),
+                // Said for good beside a name, and whatever passes.
+                format!("{name} {BUSY_TO_WAKE} (resume: unauthorized). {WAKES_LATER}"),
+                format!("the sandbox server {}{name}{}forbidden: timed out", STARTED_IN.0, STARTED_IN.1),
+                format!("resume: https://{}.example/timeout: no", name.replace([' ', '_'], "-")),
+            ] {
+                assert!(!transfer_wake_passes(&never), "{never}");
+            }
+        }
+    }
+
+    /// Each of what is said beside a provider's name is matched lowercase.
+    #[test]
+    fn what_is_said_beside_a_providers_name_is_lowercase() {
+        for said in AFTER_PROVIDER.iter().copied().chain(AROUND_PROVIDER.iter().flat_map(|(before, after)| [*before, *after])).chain([NO_PROVIDER_COULD]) {
+            assert_eq!(said, said.to_lowercase());
         }
     }
 
