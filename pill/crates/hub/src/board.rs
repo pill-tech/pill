@@ -2698,9 +2698,16 @@ pub(crate) async fn destroy_kept_sandbox(record: &Record, places: &crate::places
             return Err(format!("{} could not destroy `{}`: {why}", provider.name, escape_unseen(&asked.sandbox)));
         }
     };
-    forget_destroyed_uploads(&places.config.data, &provider.id, &asked.sandbox);
+    note_kept_destroyed(record, places, &provider.id, &job, &asked.sandbox).await?;
+    Ok(json!({ "sandbox": asked.sandbox, "provider": provider.id, "job": job.id, "destroyed": true, "was_there": was_there }))
+}
+
+/// The sandbox `sandbox` that `job` kept is destroyed: what was sent into it
+/// is let go, and the journal and the record say it is gone.
+async fn note_kept_destroyed(record: &Record, places: &crate::places::Places, provider: &pill_proto::SandboxProviderId, job: &pill_proto::Job, sandbox: &str) -> Result<(), String> {
+    forget_destroyed_uploads(&places.config.data, provider, sandbox);
     if let Some(jobs) = places.jobs.get() {
-        jobs.kept_destroyed(&job).await;
+        jobs.kept_destroyed(job).await;
     }
     if !job.sandbox_destroyed {
         let command = pill_proto::command::Command::HubJobState(pill_proto::command::JobStateSet {
@@ -2714,9 +2721,42 @@ pub(crate) async fn destroy_kept_sandbox(record: &Record, places: &crate::places
             sandbox_id: None,
             sandbox_destroyed: true,
         });
-        record.hub(format!("job-sandbox-destroyed:{}", job.id), command).await.map_err(|why| format!("`{}` was destroyed, and the record could not be told: {why:?}", escape_unseen(&asked.sandbox)))?;
+        record.hub(format!("job-sandbox-destroyed:{}", job.id), command).await.map_err(|why| format!("`{}` was destroyed, and the record could not be told: {why:?}", escape_unseen(sandbox)))?;
     }
-    Ok(json!({ "sandbox": asked.sandbox, "provider": provider.id, "job": job.id, "destroyed": true, "was_there": was_there }))
+    Ok(())
+}
+
+/// Destroys a sandbox on the member's word that it go now (`sandbox.stop`
+/// with `kill`, Settings' Destroy), one that is no thread's own. Its
+/// provider's `destroy`, never its `kill`, which may only stop it and keep
+/// its disk (boat.dev's does). Unlike `sandbox.destroy`, a job in it does
+/// not hold this off: the member was told it ends, and it fails as its
+/// sandbox is gone. One already gone is destroyed.
+pub(crate) async fn destroy_for_member(record: &Record, places: &crate::places::Places, provider: &pill_proto::SandboxProvider, sandbox: &str) -> Result<(), String> {
+    let (id, on, now) = (sandbox.to_owned(), provider.id.clone(), record.now());
+    let (keeper, in_use) = record
+        .read(move |store| {
+            let keeper = kept_sandbox_for(store, &Actor::Hub, &id, Some(&on), now)?.ok().map(|(_, job)| job);
+            Ok((keeper, !store.active_jobs_in_sandbox(&on, &id)?.is_empty()))
+        })
+        .await
+        .map_err(store_err)?;
+    if keeper.is_some() && !in_use {
+        // Marked first, so no job starts in it meanwhile.
+        let asked = pill_proto::reads::SandboxDestroy { sandbox: sandbox.to_owned(), provider: Some(provider.id.clone()) };
+        return destroy_kept_sandbox(record, places, &Actor::Hub, asked).await.map(|_| ());
+    }
+    places.sandboxes.destroy_gone_ok_fast(provider, sandbox).await.map_err(|why| format!("{} could not destroy `{}`: {why}", provider.name, escape_unseen(sandbox)))?;
+    match keeper {
+        Some(job) => note_kept_destroyed(record, places, &provider.id, &job, sandbox).await?,
+        None => {
+            forget_destroyed_uploads(&places.config.data, &provider.id, sandbox);
+            if let Some(jobs) = places.jobs.get() {
+                jobs.orphan_destroyed(&provider.id, sandbox);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `hub.move_preflight`, for [`read_here`].

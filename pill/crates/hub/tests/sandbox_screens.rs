@@ -918,3 +918,79 @@ async fn vnc_is_never_dialled_inside_nor_for_an_answer_with_the_key_in_it() {
     assert!(seen.lock().unwrap().is_empty(), "never dialled");
     w.hub.stop().await;
 }
+
+/// Settings' Destroy (`sandbox.stop` with `kill`) of a job's sandbox has its
+/// provider destroy it, never only stop it (the stand-in has no `kill`, nor
+/// `stop`), and the job that kept it says so. One its provider would not
+/// destroy is said not destroyed, and kept. A job still in it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_members_destroy_of_a_jobs_sandbox_destroys_it_at_its_provider() {
+    let mut w = world("screens-member-destroy").await;
+    let keeper = async |w: &World, sandbox: &str| w.jobs().await.into_iter().find(|job| job.sandbox_id.as_deref() == Some(sandbox)).unwrap();
+
+    let kept = w.kept("true").await;
+    let kill = |w: &World, sandbox: &str| json!({ "provider": w.provider, "sandbox": sandbox, "kill": true });
+    w.told("destroy-fails", "");
+    let args = kill(&w, &kept);
+    let refused = w.client.cmd("sandbox.stop", args.clone()).expect_err("its provider would not");
+    assert!(refused.to_string().contains("could not destroy") && refused.to_string().contains("not now"), "{refused}");
+    let row = keeper(&w, &kept).await;
+    assert!(!row.sandbox_destroyed && row.sandbox_destroying.is_none(), "kept still: {row:?}");
+    std::fs::remove_file(w.here.join("destroy-fails")).unwrap();
+    w.client.done("sandbox.stop", args);
+    assert_eq!(w.lines("destroyed"), [kept.clone()]);
+    assert!(!w.here.join("boxes").join(&kept).exists());
+    let row = keeper(&w, &kept).await;
+    assert!(row.sandbox_destroyed && row.sandbox_destroying.is_none(), "{row:?}");
+
+    // Another job runs in a kept one: it ends, and the keeper's is gone.
+    let kept = w.kept("true").await;
+    let inside = running(&mut w, json!({ "sandbox": kept, "upload": false })).await;
+    let args = kill(&w, &kept);
+    w.client.done("sandbox.stop", args);
+    assert!(w.lines("destroyed").contains(&kept), "{:?}", w.lines("destroyed"));
+    assert!(keeper(&w, &kept).await.sandbox_destroyed);
+    assert_eq!(ended(&w, &inside).await.state, pill_proto::JobState::Failed);
+
+    // A job's own, destroyed as it ends: gone at once, under it.
+    let before = boxes(&w);
+    let alone = running(&mut w, json!({ "upload": false })).await;
+    let made: Vec<String> = boxes(&w).into_iter().filter(|name| !before.contains(name)).collect();
+    let [made] = made.as_slice() else { panic!("one sandbox made: {made:?}") };
+    let args = kill(&w, made);
+    w.client.done("sandbox.stop", args);
+    assert!(w.lines("destroyed").contains(made) && !w.here.join("boxes").join(made).exists());
+    assert_eq!(ended(&w, &alone).await.state, pill_proto::JobState::Failed);
+    w.hub.stop().await;
+}
+
+/// The sandboxes the stand-in has now.
+fn boxes(w: &World) -> Vec<String> {
+    std::fs::read_dir(w.here.join("boxes")).map(|all| all.map(|one| one.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default()
+}
+
+/// A job asked for with `sandbox`, its command running there.
+async fn running(w: &mut World, sandbox: Value) -> String {
+    let up = w.here.join(format!("up-{}", w.calls));
+    w.calls += 1;
+    let job = w.client.created("job.start", json!({ "thread": w.thread, "command": format!("touch '{}'; sleep 45", up.display()), "sandbox": sandbox }));
+    let until = tokio::time::Instant::now() + WITHIN;
+    while !up.exists() {
+        assert!(tokio::time::Instant::now() < until, "it runs in its sandbox");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    job
+}
+
+/// The job `id`, once it ended: well before its command would by itself.
+async fn ended(w: &World, id: &str) -> Job {
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let row = w.jobs().await.into_iter().find(|job| job.id.as_str() == id).unwrap();
+        if row.state.ended() {
+            return row;
+        }
+        assert!(tokio::time::Instant::now() < until, "its sandbox gone, it ends: {row:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

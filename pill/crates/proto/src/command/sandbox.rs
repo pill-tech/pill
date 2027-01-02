@@ -900,8 +900,9 @@ pub struct OnSandboxProvider {
 pub struct SandboxStop {
     pub provider: SandboxProviderId,
     pub sandbox: String,
-    /// Stop now, losing unsynced work. Off: a thread's sandbox checkpoints
-    /// first, and a job's stops at the provider without syncing.
+    /// Destroy it now, losing unsynced work: a job in it ends. Off: a
+    /// thread's sandbox checkpoints first, and a job's stops at the provider
+    /// without syncing.
     #[serde(default, deserialize_with = "null_as_default")]
     pub kill: bool,
     /// What became of it, as the provider said. Filled by the hub.

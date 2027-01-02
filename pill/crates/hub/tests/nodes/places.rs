@@ -846,7 +846,7 @@ case "$1" in
   create) echo '{"id":"sb-new","state":"starting"}' ;;
   status) echo "{\"id\":\"$3\",\"state\":\"running\"}" ;;
   sync) echo '{"bytes":0}' ;;
-  destroy) echo "{\"id\":\"$3\",\"state\":\"destroyed\"}" ;;
+  destroy) echo "destroy $3" >>"$log"; echo "{\"id\":\"$3\",\"state\":\"destroyed\"}" ;;
   *) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
 esac
 "#;
@@ -964,11 +964,11 @@ fn a_sandbox_plugin_shows_only_what_it_reports_pages_on_the_hub_and_stops_a_sand
     client.done("sandbox.stop", json!({ "provider": provider["id"], "sandbox": "sb-4" }));
     client.done("sandbox.stop", json!({ "provider": provider["id"], "sandbox": "sb-5", "kill": true }));
     let log = std::fs::read_to_string(format!("{plugin}.log")).unwrap();
-    assert_eq!(log, "stop sb-4\nkill sb-5\n");
+    assert_eq!(log, "stop sb-4\ndestroy sb-5\n");
     // A sandbox's id is never one the plugin could take for an option.
     let refused = client.cmd("sandbox.stop", json!({ "provider": provider["id"], "sandbox": "--all" })).expect_err("an id like an option");
     assert!(refusal(&refused).contains("starts with `-`"), "{refused}");
-    assert_eq!(std::fs::read_to_string(format!("{plugin}.log")).unwrap(), "stop sb-4\nkill sb-5\n");
+    assert_eq!(std::fs::read_to_string(format!("{plugin}.log")).unwrap(), "stop sb-4\ndestroy sb-5\n");
 
     // A custom plugin that is not there, or cannot be run, is refused as such.
     let missing = client.cmd("sandbox_provider.add", json!({ "kind": "custom", "plugin": scratch.dir.join("pill-sandbox-none").to_string_lossy() })).expect_err("no program");

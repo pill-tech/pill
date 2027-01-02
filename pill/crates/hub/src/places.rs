@@ -641,12 +641,21 @@ impl Places {
                         return Ok(None);
                     }
                 }
-                let said = match self.sandboxes.stop(&provider, a.sandbox.trim(), a.kill).await.map_err(Rejected::invalid)? {
+                // Any other (a job's) to go now: destroyed too, never only
+                // stopped. On the heap: `before` is on every command's path.
+                if a.kill {
+                    Box::pin(crate::board::destroy_for_member(&self.record, self, &provider, a.sandbox.trim())).await.map_err(Rejected::invalid)?;
+                    a.said = Some("destroyed".into());
+                    return Ok(None);
+                }
+                let said = match self.sandboxes.stop(&provider, a.sandbox.trim(), false).await.map_err(Rejected::invalid)? {
                     crate::sandboxes::StopOutcome::Stopped(state) => state,
                     crate::sandboxes::StopOutcome::NotFound(why) => return Err(Rejected::invalid(why)),
                 };
-                // Stopped, synced back: its link is let go, and it sleeps
-                // until the thread's next turn wakes it.
+                // Stopped at its provider alone, nothing synced back: a job's
+                // never is, and a thread's is above (`stop_sandbox`). One a
+                // thread was bound to has its link let go all the same, and
+                // sleeps until the thread's next turn wakes it.
                 if let (Some(links), Some(_)) = (links, &bound) {
                     links.stopped(&provider.id, a.sandbox.trim()).await;
                 }
