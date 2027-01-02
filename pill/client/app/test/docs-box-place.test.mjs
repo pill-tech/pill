@@ -90,6 +90,19 @@ describe("an open box goes with its paragraph, or its cell", () => {
   ])
     test(`joined to another's words, it is nowhere, and nowhere undone: ${name}`, () => assert.deepEqual(bothWays(body, change, at, back), [null, null]));
 
+  // The engine takes no such paragraph out itself: it is gone in a file changed elsewhere, its changes with it.
+  for (const [name, above, its, below] of [
+    ["its mark struck", "", () => marked("del", said("Cap")), () => para(said("Cap "))],
+    ["its mark put in", "", () => marked("ins", said("Cap")), () => para(said("Cap "))],
+    ["its mark struck, the one below with changes of its own", "", () => marked("del", said("One ")), feeLine],
+    ["its mark struck, under another struck one", gone(), () => marked("del", said("One ")), () => para(said("Two"))],
+  ])
+    test(`a paragraph with words showing deleted outright, ${name}: the box below goes with its own, and back`, () => {
+      const [lead, one, two] = [above + para(said("Fee ")), its(), below()];
+      const at = above ? 3 : 2;
+      assert.deepEqual(bothWays(lead + one + two + para(said("After")), () => docxOf(`${lead}${two}${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0), true), at, at - 1), [{ block: at - 1 }, { block: at }]);
+    });
+
   test("an empty struck paragraph's box never goes to one put in after it, another struck one being kept between tables", () => {
     const body = plain + gone() + plain + marked("del", "") + marked("ins", ins("New")) + para(said("After"));
     assert.deepEqual(bothWays(body, accept, 3, 3), [null, null]);

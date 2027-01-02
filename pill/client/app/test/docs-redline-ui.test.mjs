@@ -469,13 +469,15 @@ describe("words of your own put right after they were saved", () => {
     assert.match(editor, /paragraphTextOps\(now\.block_index, now\.text, words, paragraphHeld\(now, liveDoc\(\)\?\.comments\)\)/);
   });
 
+  /** Line `c` as the file has it: `[…]` a link, `(…)` a comment, `{+put in}`, `{-struck}`. */
+  const marksOf = async (bytes, c, inCell = false) => {
+    const xml = await D.documentXml(bytes);
+    const part = inCell ? xml.split("<w:tc>")[c + 1].split("</w:tc>")[0] : xml.split("</w:p>")[c];
+    const as = { hyperlink: "[", "/hyperlink": "]", ins: "{+", del: "{-", "/ins": "}", "/del": "}", commentRangeStart: "(", commentRangeEnd: ")" };
+    return [...part.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)<|<(\/?)w:(hyperlink|ins|del|commentRangeStart|commentRangeEnd)\b[^>]*>/g)].map((m) => m[1] ?? as[m[2] + m[3]]).join("");
+  };
+
   test("words typed right before a comment, or a link taken out whole where it may be told from the letters beside it, as the paragraph and a cell have them", async () => {
-    const reads = async (bytes, c, inCell) => {
-      const xml = await D.documentXml(bytes);
-      const part = inCell ? xml.split("<w:tc>")[c + 1].split("</w:tc>")[0] : xml.split("</w:p>")[c];
-      const as = { hyperlink: "[", "/hyperlink": "]", ins: "{+", del: "{-", "/ins": "}", "/del": "}", commentRangeStart: "(", commentRangeEnd: ")" };
-      return [...part.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)<|<(\/?)w:(hyperlink|ins|del|commentRangeStart|commentRangeEnd)\b[^>]*>/g)].map((m) => m[1] ?? as[m[2] + m[3]]).join("");
-    };
     const lines = [said("Ask ") + commented(said("Ana")) + said(" soon"), said("看") + link("条款") + said("条")];
     const tc = (x) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${para(x)}</w:tc>`;
     for (const inCell of [false, true])
@@ -501,7 +503,7 @@ describe("words of your own put right after they were saved", () => {
             b = r.bytes;
           }
           // An emptied link leaves its wrapper or not: no words are in it.
-          assert.equal((await reads(b, c, inCell)).replace("[]", ""), tracked ? on : off, how);
+          assert.equal((await marksOf(b, c, inCell)).replace("[]", ""), tracked ? on : off, how);
         }
   });
 
@@ -514,6 +516,51 @@ describe("words of your own put right after they were saved", () => {
     assert.equal(plan.mayPart, true);
     const apart = R.planRedline(ops, doc, ME, null, true);
     assert.deepEqual([apart.withdrawn, apart.rewrites, apart.mayPart], [[], [], false]);
+  });
+
+  /** A paragraph as its file has it, Track on or off. */
+  const lineOf = (inner, tracked) => {
+    const plain = docxOf(`${para(inner)}${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0), true);
+    return tracked ? apply(plain, [{ op: "docx_set_track_revisions", enabled: true }]) : plain;
+  };
+  let ownId = 91;
+  const own = (t, look = "") => `<w:ins w:id="${ownId++}" w:author="${ME.author}" w:date="2026-12-01T00:00:00Z"><w:r><w:rPr>${look}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:ins>`;
+
+  test("one of two spaces before a comment, after words of yours of two looks: typed or taken out beside them, once writing them anew is not kept", async () => {
+    const inner = said("Ask ") + own("Al ", "<w:b/>") + own("or ", "<w:i/>") + commented(said(" Ana")) + said(" soon");
+    for (const [tracked, after, want] of [
+      [true, "Ask Al or Ana soon", "Ask {+Al }{+or }({- }Ana) soon"],
+      [true, "Ask Al or   Ana soon", "Ask {+Al }{+or }({+ } Ana) soon"],
+      [false, "Ask Al or Ana soon", "Ask {+Al }{+or }(Ana) soon"],
+    ]) {
+      const how = `${tracked ? "tracked" : "not tracked"}: ${J(after)}`;
+      const file = lineOf(inner, tracked);
+      const first = await retyped(file, 0, after);
+      assert.deepEqual([first.kept, first.plan.mayPart], [false, true], `${how}, yours written anew`);
+      // As the view then stages it.
+      const doc = docOf(file);
+      const apart = R.planRedline(O.paragraphTextOps(0, doc.blocks[0].text, after, D.paragraphHeld(doc.blocks[0], doc.comments)), doc, ME, null, true);
+      assert.deepEqual([apart.rewrites, apart.withdrawn, apart.mayPart], [[], [], false], how);
+      const now = apply(file, apart.ops);
+      assert.deepEqual([docOf(now).blocks[0].text, await marksOf(now, 0)], [after, want], how);
+    }
+  });
+
+  test("words typed where your own end at a link's end and a comment starts are past both: yours, and the link, as they are", async () => {
+    const yours = link("terms").replace(/<w:r>.*<\/w:r>/, (r) => `<w:ins w:id="91" w:author="${ME.author}" w:date="2026-12-01T00:00:00Z">${r}</w:ins>`);
+    const r = await retyped(lineOf(said("See ") + yours + commented(said(" Ana")), true), 0, "See terms, Ana");
+    assert.deepEqual([r.kept, r.plan.rewrites, r.plan.withdrawn, r.plan.mayPart], [true, [], [], false]);
+    assert.equal(await marksOf(r.bytes, 0), "See [{+terms}]({+,} Ana)");
+  });
+
+  test("not tracked, a letter typed again at the start of your own words that start the paragraph, a comment on them: taken, among them", async () => {
+    for (const [inner, after, want] of [
+      [commented(own("Anna") + said(" soon")), "AAnna soon", "({+AAnna} soon)"],
+      [commented(own("aab") + said("c")) + said(" x"), "aaabc x", "({+aaab}c) x"],
+    ]) {
+      const r = await retyped(lineOf(inner, false), 0, after);
+      assert.deepEqual([r.kept, docOf(r.bytes).blocks[0].text, await marksOf(r.bytes, 0)], [true, after, want]);
+    }
   });
 
   test("an edit that touches a link or a comment wherever it was made: all in one link, else a comment alone, else the first", () => {

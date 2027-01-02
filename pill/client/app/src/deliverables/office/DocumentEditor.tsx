@@ -646,7 +646,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    * would only bring the box back, a trap. Once the document has changed they are words like any other: it may take them.
    */
   let refusedDraft: { text: string; doc: PlacedDoc | null | undefined } | null = null;
-  /** The refused words a press now under way leaves for the second time (`onDocMouseDown`). */
+  /** The refused words a press now under way leaves for the second time (`leftBy`). */
   let leaving: { text: string; doc: PlacedDoc | null | undefined } | null = null;
   /** The block an open box's own stage holds as drawn (`blocks`), until the box closes or its place moves. */
   const [heldAt, setHeldBlock] = createSignal<number | null>(null, { ownedWrite: true });
@@ -1545,12 +1545,30 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const steady = at && at.el.isConnected && Math.abs(ev.clientX - at.x) <= 3 && Math.abs(ev.clientY - at.y) <= 3;
     return steady ? at.el : (ev.target as Element | null);
   };
+  /**
+   * The refused words a press on `ev` leaves, where they were back in their box to be seen. A button never leaves them:
+   * what it does (a change accepted) may be what they wait for.
+   */
+  const leftBy = (ev: MouseEvent) => (ev.button === 0 && wordsBack() && !(ev.target as Element).closest?.(".dlv-office-edit, td.is-editing, button") ? refusedDraft : null);
+  /**
+   * The same for a press outside the page (the review, Find, the chat box). Only the keys it takes as it goes down count:
+   * one that takes none (a scrollbar) leaves nothing for a later save to let go of.
+   */
+  const onPressOutside = (ev: MouseEvent) => {
+    if (article?.contains(ev.target as Node)) return;
+    const left = (leaving = leftBy(ev));
+    if (left) setTimeout(() => leaving === left && (leaving = null));
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("mousedown", onPressOutside, true);
+    onCleanup(() => document.removeEventListener("mousedown", onPressOutside, true));
+  }
   const onDocMouseDown = (ev: MouseEvent) => {
     pressOn = redlineOn() && ev.button === 0 && ev.target instanceof Element ? { x: ev.clientX, y: ev.clientY, el: ev.target } : null;
     pressInSel = null;
     cellPressed = null;
     // Before the press takes the keys from the box: whether its refused words were there to be seen, and are now left.
-    leaving = ev.button === 0 && wordsBack() && !(ev.target as Element).closest?.(".dlv-office-edit, td.is-editing, button") ? refusedDraft : null;
+    leaving = leftBy(ev);
     if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey) return;
     const s = window.getSelection();
     if (!s || s.rangeCount === 0 || s.isCollapsed) return;

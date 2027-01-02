@@ -761,6 +761,59 @@ for (const [by, device] of [["mouse", DESKTOP], ["finger", TABLET]])
     }
   });
 
+test("words refused, left again for the review or Find: they go, and the keys stay where the press put them", { skip, timeout: 300_000 }, async (t) => {
+  const w = await start(t, DESKTOP, FEATURE);
+  const { run, until, press, key, type } = w;
+  const fee = `${MAIN} td[data-cell="1:1"]`;
+  const box = `${MAIN} .dlv-office-doc :is(.dlv-office-cell-edit, .dlv-office-edit)`;
+  const keysIn = (sel) => `!!document.activeElement?.closest(${J(sel)}) && !document.querySelector(${J(box)})`;
+  const [FIND, REVIEW] = [".dlv-docfind-input", ".dlv-redline"];
+  const typeIn = async (at, words) => {
+    await press(at);
+    await until(`document.activeElement?.matches(${J(`${at} :is(input, textarea)`)})`);
+    await run(`(document.activeElement.select(), true)`);
+    await type(words);
+  };
+  try {
+    const files = overTheirs();
+    for (const [name, bytes, at, words] of [
+      ["a cell", files.row, fee, "9,800"],
+      ["a paragraph", files.lines, `${MAIN} .dlv-office-doc [data-block="1"]`, "Fee 9,800"],
+    ]) {
+      const id = w.file(`Refused, ${name}.docx`, bytes);
+      await w.open(id);
+      await until(`!!document.querySelector(".dlv-rl-sum")`);
+      // Find is open beside the page all along.
+      await key("f", "KeyF", 70, 2);
+      await until(`!!document.querySelector(${J(FIND)})`);
+      for (const [to, into] of [[FIND, FIND], [".dlv-rl-sum", REVIEW]]) {
+        const how = `${name}, ${to}`;
+        await typeIn(at, words);
+        await press(to);
+        await sleep(800);
+        await until(held(at, words)).catch(() => assert.fail(`${how}: the words refused are not back in their box, with the keys`));
+        await press(to);
+        await sleep(800);
+        await until(keysIn(into)).catch(async () => assert.fail(`${how}: the box took the keys back (${await run("document.activeElement?.className")})`));
+      }
+      // A button there leaves them in their box: what it does may be what they wait for.
+      await typeIn(at, words);
+      await key("Escape", "Escape", 27);
+      await sleep(600);
+      await until(held(at, words));
+      await press(".dlv-rl-steps button");
+      await sleep(800);
+      assert.ok(await run(`[...document.querySelectorAll(${J(box)})].some((e) => e.value === ${J(words)})`), `${name}: a button let the words go`);
+      await run(`(document.querySelector(${J(box)}).focus(), true)`);
+      await key("Escape", "Escape", 27);
+      await until(`!document.querySelector(${J(box)})`);
+      await w.kept(id, (d) => J(d.tables[0]?.cells ?? d.blocks.slice(1, 3).map((b) => b.text)).includes("9,500"));
+    }
+  } finally {
+    await w.app.close();
+  }
+});
+
 test("under a finger: a drawer on a tablet, a sheet on a phone", { skip, timeout: 300_000 }, async (t) => {
   const w = await start(t, TABLET, FEATURE);
   const { run, until, press, shot, type } = w;

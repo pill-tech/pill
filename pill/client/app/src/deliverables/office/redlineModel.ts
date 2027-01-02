@@ -849,7 +849,9 @@ function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: St
   const places = [from, ...others].map((d) => ({ d, reached: reachedBy(d) }));
   const near = places.filter((p) => !astray(held, p.d));
   const mayRewrite = ({ d, reached }: (typeof places)[number]) => reached.every((a) => a.own) && (track || (reached.length === 1 && reached[0]!.from <= d.start && d.end <= reached[0]!.to));
-  const free = (p: (typeof places)[number]) => !p.reached.length;
+  /** Typed with Track off where no plain words, and no link, stand on either side: the engine writes nothing there. */
+  const stranded = (d: (typeof all)[number]) => !track && !round && d.start === d.end && text.length > 0 && !links.some((h) => h.start === d.start || h.end === d.start) && [d.start - 1, d.start].every((k) => k < 0 || k >= text.length || g.added.some((a) => a.from <= k && k < a.to));
+  const free = (p: (typeof places)[number]) => !p.reached.length && !stranded(p.d);
   const { d, reached } = (apart ? places : near).find(free) ?? near.find(mayRewrite) ?? places.find(free) ?? places.find(mayRewrite) ?? places[0]!;
   const mine = reached.length > 0 && mayRewrite({ d, reached });
   const mayPart = mine && !apart && places.some((p) => !reachedBy(p.d, false).length);

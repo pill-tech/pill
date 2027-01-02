@@ -90,6 +90,8 @@ interface Listed {
   kind?: (i: number) => string | undefined;
   says: (i: number) => string | null;
   changed: (i: number) => boolean;
+  /** Which changes those are. */
+  holds?: (i: number) => string;
 }
 
 /** One way it may have gone, accepted or rejected. */
@@ -128,6 +130,10 @@ function movedTo(at: number, was: Listed, now: Listed, ways: readonly Way[]): nu
     let k = (fewer ? at : kept[at]!) - 1;
     while (gone.has(k) && !words?.has(k)) k--;
     const to = fewer ? kept.indexOf(at) : kept[at]!;
+    // Words taken in would show. It says what it said and holds the changes it held, so the one before it was deleted
+    // whole, not joined to it: not this way.
+    const [i, j] = fewer ? [at, to] : [to, at];
+    if (to >= 0 && gone.has(k) && long.says(i) === short.says(j) && long.holds?.(i) === short.holds?.(j)) continue;
     places.add(to < 0 || gone.has(k) ? null : to);
   }
   if (places.size > 1 || places.has(null)) return null;
@@ -169,6 +175,7 @@ const rowsOf = (d: PlacedDoc, t: DocTable): Listed => {
 };
 const blocksOf = (d: PlacedDoc): Listed => {
   const marked = new Set(body(d).map((r) => r.location.block_index));
+  const holds = (i: number) => body(d).flatMap((r) => (r.location.block_index === d.blocks[i]?.block_index ? `${keyOf(r)}\u0000${r.text ?? ""}` : [])).join("\u0001");
   const tables = new Map(d.tables.map((t) => [t.block_index, t]));
   const says = (i: number) => {
     const b = d.blocks[i];
@@ -176,7 +183,7 @@ const blocksOf = (d: PlacedDoc): Listed => {
     return b.kind === "table" ? `table ${JSON.stringify(tables.get(b.block_index)?.cells ?? tables.get(b.block_index)?.preview)}` : `${b.kind} ${b.text}`;
   };
   // A paragraph is changed by the mark before it, too: gone, it joins the two.
-  return { count: d.blocks.length, kind: (i) => d.blocks[i]?.kind, says, changed: (i) => marked.has(d.blocks[i]?.block_index) || marked.has(d.blocks[i - 1]?.block_index) };
+  return { count: d.blocks.length, kind: (i) => d.blocks[i]?.kind, says, holds, changed: (i) => marked.has(d.blocks[i]?.block_index) || marked.has(d.blocks[i - 1]?.block_index) };
 };
 
 /** A row's own change, whole: the engine names its row and no cell of it, and gives it no words. */
