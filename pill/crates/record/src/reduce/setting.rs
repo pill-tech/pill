@@ -7128,14 +7128,14 @@ pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTa
         ExecTarget::Vm { node } => format!("The Isolated VM on {}", machine(node)?),
         ExecTarget::Node { node } => format!("{}, directly", machine(node)?),
         ExecTarget::Sandbox { provider } => {
-            let named = super::plain::sandbox_provider_name(ctx, provider.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider's".into());
+            let named = super::plain::sandbox_provider_told(ctx, provider.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider's".into());
             format!("A {named} sandbox")
         }
         ExecTarget::SandboxAuto => "A sandbox, from each provider that runs threads in turn".to_owned(),
         ExecTarget::SandboxChain { providers } => {
             let names = providers
                 .iter()
-                .map(|id| Ok(super::plain::sandbox_provider_name(ctx, id.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider".into())))
+                .map(|id| Ok(super::plain::sandbox_provider_told(ctx, id.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider".into())))
                 .collect::<R<Vec<String>>>()?;
             format!("A sandbox: {}", names.join(", else "))
         }

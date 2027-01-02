@@ -501,8 +501,8 @@ pub fn place_classified(p: &Placing, lives_on: Option<&NodeId>, seen: &Seen) -> 
         (Some(n), ExecTarget::Sandbox { provider }) => {
             let in_it = p.nodes.iter().find(|row| &row.id == n).is_some_and(|row| row.sandbox.as_ref() == Some(provider));
             if !in_it {
-                let named = p.providers.iter().find(|x| &x.id == provider).map(|x| x.name.clone()).unwrap_or_else(|| "a sandbox provider".into());
-                return Err(Unplaced::lasting(format!("this thread runs on {} and stays there, so it cannot run in a {named} sandbox: set its own target there (`thread_set_target`) to move it, with what it carries", name(n))));
+                let named = p.providers.iter().find(|x| &x.id == provider && pill_proto::targets::provider_covers(Some(&p.reaching), x)).map_or_else(|| "a provider's".to_owned(), |x| format!("a {}", x.name));
+                return Err(Unplaced::lasting(format!("this thread runs on {} and stays there, so it cannot run in {named} sandbox: set its own target there (`thread_set_target`) to move it, with what it carries", name(n))));
             }
             n.clone()
         }

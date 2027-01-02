@@ -58,7 +58,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pill_proto::{SandboxProvider, Workspace, WORKSPACE_KEY};
+use pill_proto::{Reaching, SandboxProvider, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 
 use crate::keys::Keys;
@@ -1440,7 +1440,8 @@ pub type Ran = (Option<i32>, String, String);
 /// a test's. Each call is one plugin call; the order, the failover and the
 /// cleanup are [`SandboxSmoke`]'s.
 pub trait SmokeExec: Send + Sync + 'static {
-    /// The providers to try, in the order they are tried.
+    /// The heavy-job providers, in the order they are tried: those whose
+    /// reach leaves the page's work out are passed over ([`run`]).
     fn providers(self: Arc<Self>) -> BoxFut<Result<Vec<SandboxProvider>, String>>;
     /// Makes a sandbox for one check, isolated from the provider's account:
     /// its id. Never cut short: a sandbox made is always known.
@@ -1661,10 +1662,10 @@ impl SandboxSmoke {
 }
 
 impl SmokeCheck for SandboxSmoke {
-    fn views(&self, html: String, kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+    fn views(&self, html: String, kit: u32, widths: Vec<u32>, work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>> {
         let (exec, timing) = (self.exec.clone(), self.timing);
         Box::pin(async move {
-            let ran = run(exec, timing, html, kit, widths).await;
+            let ran = run(exec, timing, html, kit, widths, work).await;
             // The publish keeps only that it fell back: why is said here.
             if let Err(why) = &ran {
                 eprintln!("pill-hub: the smoke check fell back to the static check: {why}");
@@ -1698,7 +1699,7 @@ fn out_of_time(timing: &SmokeTiming) -> String {
 /// How long past its own `within` a run's answer is waited for.
 const ANSWER_GRACE: Duration = Duration::from_secs(5);
 
-async fn run(exec: Arc<dyn SmokeExec>, timing: SmokeTiming, html: String, kit: u32, widths: Vec<u32>) -> Result<Vec<SmokeView>, String> {
+async fn run(exec: Arc<dyn SmokeExec>, timing: SmokeTiming, html: String, kit: u32, widths: Vec<u32>, work: Reaching) -> Result<Vec<SmokeView>, String> {
     let (nonce, hello, sentinel, pre_sentinel) = (mint()?, mint()?, mint()?, mint()?);
     let doc = assemble(&html, kit, &nonce, &hello);
     // Sized before any sandbox is made: a run its provider would refuse
@@ -1713,12 +1714,16 @@ async fn run(exec: Arc<dyn SmokeExec>, timing: SmokeTiming, html: String, kit: u
     // back at the deadline like a provider that never makes a sandbox.
     let deadline = tokio::time::Instant::now() + timing.failover_within;
     let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
-    let providers = match tokio::time::timeout_at(deadline, exec.clone().providers()).await {
+    let mut providers = match tokio::time::timeout_at(deadline, exec.clone().providers()).await {
         Ok(read) => read?,
         Err(_) => return Err(format!("{} before the sandbox providers were read", out_of_time(&timing))),
     };
+    // The page is its project's content: never run, nor a sandbox made for
+    // it, on a provider whose reach leaves that work out. With none left it
+    // runs nowhere, and the publish has the static check alone.
+    providers.retain(|p| pill_proto::targets::provider_covers(Some(&work), p));
     if providers.is_empty() {
-        return Err("no sandbox provider takes heavy jobs, so the page was not run in a browser".into());
+        return Err("no sandbox provider that takes heavy jobs reaches the page's work, so it was not run in a browser".into());
     }
     // Only a sandbox with none of the account in it runs a page.
     let (isolated, open): (Vec<SandboxProvider>, Vec<SandboxProvider>) = providers.into_iter().partition(|p| p.effective_capabilities().isolated);
@@ -2777,26 +2782,59 @@ mod tests {
     #[tokio::test]
     async fn it_fails_over_past_providers_that_cannot_isolate_or_make_one() {
         let fake = Fake::new(&["!Open", "Home", "boat"], &["Home"], Mode::Fine, Mode::Fine);
-        let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()));
         assert_eq!(settled(&fake).await, vec!["create Home", "create boat", "preflight sb-boat", "check sb-boat", "destroy sb-boat"], "never a sandbox that holds the account");
         let fake = Fake::new(&["Home", "boat"], &[], Mode::Fine, Mode::Fine);
-        SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert_eq!(settled(&fake).await, vec!["create Home", "preflight sb-Home", "check sb-Home", "destroy sb-Home"]);
+    }
+
+    /// A page is run only where its work reaches: a provider first in the
+    /// order that leaves it out is never made a sandbox on nor sent the
+    /// page, and with none in reach the page runs nowhere.
+    #[tokio::test]
+    async fn a_page_never_runs_on_a_provider_out_of_its_works_reach() {
+        use pill_proto::{ProjectReach, Reach, ReachCtx};
+        let project = |id: &str| -> pill_proto::ProjectId { id.parse().unwrap() };
+        let (vault, shop) = (project("prj_01JD0000000000000000000001"), project("prj_01JD0000000000000000000002"));
+        let sealed = Reaching::work(ReachCtx { project: Some(vault.clone()), compartment: Some("cmp_01JD0000000000000000000001".parse().unwrap()), sealed: true, ..ReachCtx::default() });
+        let with = |reaches: [Option<Reach>; 2]| {
+            let mut fake = Arc::into_inner(Fake::new(&["Outside", "Vault"], &[], Mode::Fine, Mode::Fine)).unwrap();
+            for (provider, reach) in fake.providers.iter_mut().zip(reaches) {
+                provider.reach = reach;
+            }
+            Arc::new(fake)
+        };
+        let only = |id: &pill_proto::ProjectId| Some(Reach { projects: ProjectReach::Only { projects: vec![id.clone()] }, ..Reach::nowhere() });
+        // Every open project's stops at the seal; another project's too.
+        for outside in [Some(Reach::everywhere()), only(&shop)] {
+            let fake = with([outside.clone(), only(&vault)]);
+            let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280], sealed.clone()).await.unwrap();
+            assert!(views.iter().all(|v| v.ready));
+            assert_eq!(settled(&fake).await, vec!["create Vault", "preflight sb-Vault", "check sb-Vault", "destroy sb-Vault"], "{outside:?}");
+            // None in reach: nothing made anywhere, and no provider named.
+            let fake = with([outside, only(&shop)]);
+            let why = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280], sealed.clone()).await.unwrap_err();
+            assert!(why.contains("reaches the page's work") && !why.contains("Outside") && !why.contains("Vault"), "{why}");
+            assert!(fake.log().is_empty(), "{:?}", fake.log());
+            let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::new(fake.clone()), PAGE, 2, &sealed).await.unwrap();
+            assert_eq!((out["smoke"].as_str(), fake.log().len()), (Some("static"), 0), "{out}");
+        }
     }
 
     #[tokio::test]
     async fn no_isolated_sandbox_is_infra_and_falls_back() {
         let none = Fake::new(&[], &[], Mode::Fine, Mode::Fine);
-        assert!(SandboxSmoke::new(none).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err().contains("no sandbox provider"));
+        assert!(SandboxSmoke::new(none).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err().contains("no sandbox provider"));
         let open = Fake::new(&["!Open"], &[], Mode::Fine, Mode::Fine);
-        let why = SandboxSmoke::new(open.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::new(open.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         assert!(why.contains("Open: cannot isolate a sandbox from its account"), "{why}");
         assert!(open.log().is_empty(), "nothing made: {:?}", open.log());
         let full = Fake::new(&["Home", "boat"], &["Home", "boat"], Mode::Fine, Mode::Fine);
-        let why = SandboxSmoke::new(full.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::new(full.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         assert!(why.contains("Home: out of capacity") && why.contains("boat: out of capacity"), "{why}");
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::new(full), PAGE, 2).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::new(full), PAGE, 2, &Reaching::default()).await.unwrap();
         assert_eq!(out["smoke"], "static");
     }
 
@@ -2812,10 +2850,10 @@ mod tests {
             (Mode::Shell, "its browser (HeadlessChrome/160.0.8195.19) could not be kept off UDP"),
         ] {
             let fake = Fake::new(&["boat"], &[], mode, Mode::Fine);
-            let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+            let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
             assert!(why.contains(said), "{mode:?}: {why}");
             assert_eq!(settled(&fake).await, vec!["create boat", "preflight sb-boat", "destroy sb-boat"], "{mode:?}: the page is never sent");
-            let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], mode, Mode::Fine), quick()), PAGE, 2).await.unwrap();
+            let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], mode, Mode::Fine), quick()), PAGE, 2, &Reaching::default()).await.unwrap();
             assert_eq!(out["smoke"], "static", "{mode:?}");
         }
     }
@@ -2831,10 +2869,10 @@ mod tests {
             (Mode::NoNode, "the sandbox could not run the smoke check: publish again".to_owned()),
         ] {
             let fake = Fake::new(&["boat"], &[], Mode::Fine, mode);
-            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
             assert!(views.iter().all(|v| !v.ready && v.errors == vec![said.clone()]), "{mode:?}: {views:?}");
             assert_eq!(settled(&fake).await, vec!["create boat", "preflight sb-boat", "check sb-boat", "destroy sb-boat"], "{mode:?}");
-            let why = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], Mode::Fine, mode), quick()), PAGE, 2).await.unwrap_err();
+            let why = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], Mode::Fine, mode), quick()), PAGE, 2, &Reaching::default()).await.unwrap_err();
             assert!(why.contains("390px") && why.contains(&said), "{mode:?}: {why}");
         }
     }
@@ -2843,19 +2881,19 @@ mod tests {
     async fn a_page_too_large_to_send_is_refused_before_any_sandbox_is_made() {
         let fake = Fake::new(&["boat"], &[], Mode::Fine, Mode::Fine);
         let big = format!("<script>pill.ready()</script>{}", "x".repeat(STDIN_MOST * 3 / 4));
-        let views = SandboxSmoke::new(fake.clone()).views(big, 2, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::new(fake.clone()).views(big, 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert!(views.iter().all(|v| !v.ready && v.errors[0].starts_with("the page is too large to smoke check")), "{views:?}");
         assert!(fake.log().is_empty());
         // The largest page the lint lets by (2 MiB) always fits.
         let fake = Fake::new(&["boat"], &[], Mode::Fine, Mode::Fine);
         let most = format!("<script>pill.ready()</script>{}", "\u{1}".repeat(pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 40));
-        assert!(SandboxSmoke::new(fake.clone()).views(most, 2, vec![390, 1280]).await.unwrap().iter().all(|v| v.ready));
+        assert!(SandboxSmoke::new(fake.clone()).views(most, 2, vec![390, 1280], Reaching::default()).await.unwrap().iter().all(|v| v.ready));
     }
 
     #[tokio::test]
     async fn the_sandbox_is_destroyed_when_the_check_is_dropped_or_panics() {
         let hangs = Fake::new(&["boat"], &[], Mode::Fine, Mode::Hangs);
-        let check = tokio::spawn(SandboxSmoke::new(hangs.clone()).views(PAGE.into(), 2, vec![390, 1280]));
+        let check = tokio::spawn(SandboxSmoke::new(hangs.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()));
         for _ in 0..200 {
             if hangs.log().iter().any(|l| l.starts_with("check")) {
                 break;
@@ -2867,7 +2905,7 @@ mod tests {
         assert!(settled(&hangs).await.contains(&"destroy sb-boat".to_owned()), "{:?}", hangs.log());
 
         let panics = Fake::new(&["boat"], &[], Mode::Fine, Mode::Panics);
-        let check = tokio::spawn(SandboxSmoke::new(panics.clone()).views(PAGE.into(), 2, vec![390, 1280]));
+        let check = tokio::spawn(SandboxSmoke::new(panics.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()));
         assert!(check.await.unwrap_err().is_panic());
         assert!(settled(&panics).await.contains(&"destroy sb-boat".to_owned()), "{:?}", panics.log());
     }
@@ -2894,7 +2932,7 @@ mod tests {
         // Home has no Chromium, boat hangs: the third runs the page, and the
         // two before it are destroyed with none of the page sent.
         let fake = Fake::mixed(&["Home", "boat", "third"], &[("Home", Mode::Infra), ("boat", Mode::Hangs)], &[]);
-        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}");
         let log = destroyed(&fake, 3).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat", "create third", "preflight sb-third", "check sb-third"], "{log:?}");
@@ -2904,7 +2942,7 @@ mod tests {
         // Each way a preflight fails gives way to the next provider.
         for mode in [Mode::Fails, Mode::Hangs, Mode::Infra, Mode::Provider, Mode::NoNode, Mode::Shell] {
             let fake = Fake::mixed(&["Home", "boat"], &[("Home", mode)], &[]);
-            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
             assert!(views.iter().all(|v| v.ready), "{mode:?}: {views:?}");
             let log = destroyed(&fake, 2).await;
             assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat", "check sb-boat"], "{mode:?}");
@@ -2915,14 +2953,14 @@ mod tests {
     async fn when_every_preflight_fails_it_falls_back_naming_each_provider() {
         tokio::time::pause();
         let fake = Fake::mixed(&["!Open", "Home", "boat"], &[("Home", Mode::NoNode), ("boat", Mode::Provider)], &[]);
-        let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         assert!(why.starts_with("no isolated sandbox could run the smoke check: "), "{why}");
         assert!(why.contains("Open: cannot isolate") && why.contains("Home: the sandbox cannot run the smoke check: pill-smoke: the sandbox has no node") && why.contains("boat: the sandbox provider failed (unauthorized"), "{why}");
         let log = destroyed(&fake, 2).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat"], "the page is never sent: {log:?}");
         assert!(log.contains(&"destroy sb-Home".to_owned()) && log.contains(&"destroy sb-boat".to_owned()), "{log:?}");
         let fake = Fake::mixed(&["Home", "boat"], &[("Home", Mode::Infra), ("boat", Mode::Infra)], &[]);
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, quick()), PAGE, 2).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, quick()), PAGE, 2, &Reaching::default()).await.unwrap();
         assert_eq!(out["smoke"], "static");
     }
 
@@ -2930,7 +2968,7 @@ mod tests {
     async fn once_the_page_is_sent_no_other_provider_is_tried() {
         tokio::time::pause();
         let fake = Fake::new(&["Home", "boat"], &[], Mode::Fine, Mode::Fails);
-        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert!(views.iter().all(|v| !v.ready && v.errors[0].contains("Home failed while the page ran")), "{views:?}");
         assert_eq!(settled(&fake).await, vec!["create Home", "preflight sb-Home", "check sb-Home", "destroy sb-Home"]);
     }
@@ -2941,7 +2979,7 @@ mod tests {
         let timing = SmokeTiming { create_wait: Duration::from_millis(50), ..quick() };
         // Home takes longer to make one than the check waits: boat runs it.
         let fake = Fake::mixed(&["Home", "boat"], &[], &[("Home", Duration::from_millis(400))]);
-        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}");
         let log = destroyed(&fake, 2).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "create boat", "preflight sb-boat", "check sb-boat", "made sb-Home"], "never cut short: {log:?}");
@@ -2950,7 +2988,7 @@ mod tests {
         assert!(log[made..].contains(&"destroy sb-Home".to_owned()), "made late, destroyed at once: {log:?}");
         // No provider makes one in time: infra, and the late ones are destroyed.
         let fake = Fake::mixed(&["Home", "boat"], &[], &[("Home", Duration::from_millis(400)), ("boat", Duration::from_millis(400))]);
-        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         assert!(why.contains("Home: no sandbox was made within 50 ms") && why.contains("boat: no sandbox was made within 50 ms"), "{why}");
         let log = destroyed(&fake, 2).await;
         assert!(log.contains(&"destroy sb-Home".to_owned()) && log.contains(&"destroy sb-boat".to_owned()) && !log.iter().any(|l| l.starts_with("preflight")), "{log:?}");
@@ -2986,7 +3024,7 @@ mod tests {
     #[tokio::test]
     async fn a_create_under_way_is_never_cut_short_and_what_it_made_is_destroyed() {
         let slow = Arc::new(SlowCreate(Mutex::default()));
-        let check = tokio::spawn(SandboxSmoke::new(slow.clone()).views(PAGE.into(), 2, vec![390, 1280]));
+        let check = tokio::spawn(SandboxSmoke::new(slow.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()));
         tokio::time::sleep(Duration::from_millis(20)).await;
         check.abort();
         let _ = check.await;
@@ -3049,11 +3087,11 @@ mod tests {
         tokio::time::pause();
         let timing = SmokeTiming { failover_within: Duration::from_millis(500), ..quick() };
         let started = tokio::time::Instant::now();
-        let why = SandboxSmoke::with_timing(Arc::new(NoProviders), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(Arc::new(NoProviders), timing).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         assert!(near(started.elapsed(), timing.failover_within), "never longer than the failover: {:?}", started.elapsed());
         assert_eq!(why, "the smoke check's failover ran out of its 500 ms before the sandbox providers were read");
         // The publish goes through on the static check, saying why.
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Arc::new(NoProviders), timing), PAGE, 2).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Arc::new(NoProviders), timing), PAGE, 2, &Reaching::default()).await.unwrap();
         assert_eq!(out["smoke"], "static", "{out}");
         assert!(out["why"].as_str().is_some_and(|why| why.contains("before the sandbox providers were read")), "{out}");
     }
@@ -3067,7 +3105,7 @@ mod tests {
         let timing = SmokeTiming { create_wait: Duration::from_millis(300), failover_within: Duration::from_millis(500), ..quick() };
         let fake = Fake::mixed(&["Home", "boat", "third"], &[], &[("Home", Duration::from_millis(400)), ("boat", Duration::from_millis(400)), ("third", Duration::from_millis(400))]);
         let started = tokio::time::Instant::now();
-        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         // Tokio's timers fire on the millisecond after their deadline.
         assert!(near(started.elapsed(), timing.failover_within), "it falls back at the deadline, not 3 x 300 ms: {:?}", started.elapsed());
         assert!(why.contains("Home: no sandbox was made within 300 ms (one made later is destroyed)"), "{why}");
@@ -3092,7 +3130,7 @@ mod tests {
         let timing = SmokeTiming { failover_within: Duration::from_secs(8), ..quick() };
         let fake = Fake::mixed(&["Home", "boat", "third"], &[("Home", Mode::Hangs), ("boat", Mode::Hangs)], &[]);
         let started = tokio::time::Instant::now();
-        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap_err();
         assert!(near(started.elapsed(), timing.failover_within), "{:?}: {why}", started.elapsed());
         assert!(why.contains("Home: its sandbox did not answer the smoke check's preflight"), "{why}");
         assert!(why.contains("boat: the smoke check's failover ran out of its 8000 ms before its preflight answered"), "{why}");
@@ -3106,7 +3144,7 @@ mod tests {
         assert_eq!(fake.log(), log, "no destroy twice, nothing after: {:?}", fake.log());
         // And the publish falls back to the static check.
         let fake = Fake::mixed(&["Home", "boat", "third"], &[("Home", Mode::Hangs), ("boat", Mode::Hangs)], &[]);
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, timing), PAGE, 2).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, timing), PAGE, 2, &Reaching::default()).await.unwrap();
         assert_eq!(out["smoke"], "static");
     }
 
@@ -3122,7 +3160,7 @@ mod tests {
         fake.check_takes = Duration::from_millis(100);
         let fake = Arc::new(fake);
         let started = tokio::time::Instant::now();
-        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}");
         assert!(started.elapsed() >= Duration::from_millis(160), "the page ran past the failover's deadline: {:?}", started.elapsed());
         let log = destroyed(&fake, 2).await;
@@ -3164,13 +3202,13 @@ mod tests {
         // it on every run), and never decides again.
         for (mode, netns) in [(Mode::Fine, true), (Mode::Chrome, false)] {
             let fake = Fake::mixed(&["boat"], &[("boat", mode)], &[]);
-            let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+            let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
             assert!(views.iter().all(|v| v.ready), "{mode:?}: {views:?}");
             assert_eq!(*fake.told.lock().unwrap(), vec![netns], "{mode:?}");
         }
         // After a provider whose shell had no namespace, the next is told its own.
         let fake = Fake::mixed(&["Home", "boat"], &[("Home", Mode::Shell), ("boat", Mode::Chrome)], &[]);
-        SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
+        SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280], Reaching::default()).await.unwrap();
         assert_eq!(*fake.told.lock().unwrap(), vec![false]);
         assert_eq!(without_destroys(&destroyed(&fake, 2).await), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat", "check sb-boat"]);
     }

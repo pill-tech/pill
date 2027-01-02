@@ -5017,8 +5017,12 @@ impl Runner {
         };
         let context = join_context(join_context(join_context(join_context(channel.as_deref(), tagged).as_deref(), peers).as_deref(), pulse).as_deref(), cross.map(|(_, _, text)| text));
         // A project's check-in hears the sandbox job queue as it is now,
-        // beside the digest it was told: live, never written to the record.
-        let queue = if is_project_check_in(&row) { self.tools.sandbox_queue_line().await } else { None };
+        // beside the digest it was told: live, never written to the record,
+        // and only of the providers its work reaches.
+        let queue = match row.project.as_ref().filter(|_| is_project_check_in(&row)) {
+            Some(project) => self.tools.sandbox_queue_line(project, thread).await,
+            None => None,
+        };
         let context = join_context(context.as_deref(), queue);
         // A periodic check-in, its project's token use, only past the bar
         // (zero bytes while healthy, and for every other turn).

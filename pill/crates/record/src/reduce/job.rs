@@ -392,7 +392,17 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
                     // Told to name the provider of a sandbox that is gone,
                     // its owner would ask the member for a dead one: what
                     // the caller may know of it is said instead.
-                    return conflict(kept_gone(ctx, &providers, sandbox, approved)?.unwrap_or(why));
+                    if let Some(gone) = kept_gone(ctx, &providers, sandbox, approved)? {
+                        return conflict(gone);
+                    }
+                    // The member's own start is told what no provider of
+                    // the workspace's would take, whatever its reach (how to
+                    // turn it on): never a thread, nor one his command is
+                    // read by, nor a job run on a yes, whose refusal a
+                    // thread may read.
+                    let own = matches!(ctx.actor, Actor::Member { .. }) && super::routine::reading_thread(ctx).is_none() && approved.is_none();
+                    let whole = if own { pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, None).err() } else { None };
+                    return conflict(whole.unwrap_or(why));
                 }
             }
         }

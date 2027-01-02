@@ -771,7 +771,7 @@ async fn a_job_start_with_a_sandbox_key_at_its_top_is_refused_before_anything_is
     // would run: this hub has no sandbox provider to run it on.
     let call = p.call(&asker, "job_start", json!({ "thread": asker, "command": "cargo test", "sandbox": { "size": "xlarge", "ttl_s": 14400, "timeout_s": 14000 } })).await;
     let why = p.node.result_of(&call, QUICK).await.error.expect("no sandbox provider here");
-    assert!(!why.contains("the arguments of `job_start`") && why.contains("no sandbox provider is set up"), "{why}");
+    assert!(!why.contains("the arguments of `job_start`") && why.contains(pill_proto::sandbox_jobs::NO_HEAVY_PROVIDER_REACHES), "{why}");
     // And with no `sandbox`, its turn's job is started.
     let call = p.call(&asker, "job_start", json!({ "thread": asker, "command": "cargo test" })).await;
     let started = p.answer_of(&call, QUICK).await;

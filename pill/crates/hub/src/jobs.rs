@@ -4228,6 +4228,52 @@ impl Jobs {
         Some(digest)
     }
 
+    /// [`Jobs::sandbox_queue_digest`] as `project`'s work may be told it,
+    /// and `reader`'s too when a thread reads it: only the providers whose
+    /// reach covers both ([`crate::placement::QueueDigest::kept_to`]). None
+    /// when what they reach cannot be read, never every provider.
+    pub async fn sandbox_queue_digest_for(&self, project: &pill_proto::ProjectId, reader: Option<&ThreadId>) -> Option<crate::placement::QueueDigest> {
+        let digest = self.sandbox_queue_digest().await?;
+        let told = self.sandbox_providers_told(Some(project), reader).await?;
+        let caps = self.sandboxes.get()?.scheduler.caps_kept_to(|id| told.contains(id));
+        Some(digest.kept_to(|id| told.contains(id), caps))
+    }
+
+    /// [`Jobs::sandbox_status`]'s answer kept to the providers `told`
+    /// ([`crate::placement::status_kept_to`]).
+    pub fn sandbox_status_kept_to(&self, status: &mut Value, told: &HashSet<pill_proto::SandboxProviderId>) {
+        match self.sandboxes.get() {
+            Some(setup) => crate::placement::status_kept_to(status, |id| told.iter().any(|t| t.as_str() == id), setup.scheduler.caps_kept_to(|id| told.contains(id))),
+            None => *status = Value::Null,
+        }
+    }
+
+    /// The sandbox providers whose reach covers `project`'s work and
+    /// `reader`'s, each where given. None when neither is, or what they
+    /// reach cannot be read: a caller tells of no provider then.
+    pub async fn sandbox_providers_told(&self, project: Option<&pill_proto::ProjectId>, reader: Option<&ThreadId>) -> Option<HashSet<pill_proto::SandboxProviderId>> {
+        if project.is_none() && reader.is_none() {
+            return None;
+        }
+        let (project, reader) = (project.cloned(), reader.cloned());
+        self.record
+            .read(move |store| {
+                let mut works = Vec::new();
+                if let Some(project) = project {
+                    works.push(crate::reach::of_work(store, Some(&project))?);
+                }
+                if let Some(reader) = reader {
+                    let Some(row) = store.find::<Thread>(reader.as_str())? else { return Ok(None) };
+                    works.push(crate::reach::reaching(store, &row)?);
+                }
+                let providers = store.find::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+                let covered = |p: &SandboxProvider| works.iter().all(|work| pill_proto::targets::provider_covers(Some(work), p));
+                Ok(Some(providers.into_iter().filter(covered).map(|p| p.id).collect()))
+            })
+            .await
+            .ok()?
+    }
+
     /// Reads files on nodes through `reads` (the hub's `Files`).
     pub fn use_reads(&self, reads: std::sync::Weak<dyn NodeReads>) {
         let _ = self.reads.set(reads);
@@ -7650,7 +7696,7 @@ impl Jobs {
         tokio::spawn(async move {
             let project = jobs.record.read(move |store| Ok(store.find::<Thread>(thread.as_str())?.and_then(|t| t.project))).await.ok().flatten();
             let Some(project) = project else { return };
-            let queue = jobs.sandbox_queue_digest().await.map(|digest| digest.line());
+            let queue = jobs.sandbox_queue_digest_for(&project, None).await.map(|digest| digest.line());
             let failed = Command::HubSandboxJobFailed(pill_proto::command::SandboxJobFailed { project, job: Some(job.clone()), queue });
             if let Err(why) = jobs.record.hub(format!("sandbox-job-failed:{job}"), failed).await {
                 eprintln!("pill-hub: the failure of sandbox job {job} was not kept: {why:?}");
@@ -15758,7 +15804,7 @@ esac
         jobs.start(job.clone()).await;
         let row = w.ended(&job).await;
         assert_eq!(row.state, JobState::Failed);
-        assert!(row.log.unwrap_or_default().contains("no sandbox provider is set up"));
+        assert!(row.log.unwrap_or_default().contains(pill_proto::sandbox_jobs::NO_HEAVY_PROVIDER_REACHES));
         assert!(lines(&plugin.join("made")).is_empty());
     }
 
@@ -15947,7 +15993,7 @@ esac
         let outside = w.thread_on_the_node().await;
         let (record, envelope) = refused(&mut w, &outside, json!({ "upload": false, "provider": first }));
         let why = format!("{:?}", record.apply(envelope).await.unwrap_err());
-        assert!(why.contains(&format!("`{first}` does not reach this work")) && !why.contains("Primary"), "{why}");
+        assert!(why.contains(&pill_proto::sandbox_jobs::provider_not_in_reach(&first)) && !why.contains("Primary"), "{why}");
         // Both narrowed: none in reach, refused as it is asked.
         let out = w.member(reach_set(&second, &[&project])).await;
         assert!(matches!(out, pill_proto::Output::Done | pill_proto::Output::Created { .. }), "{out:?}");
@@ -15976,7 +16022,7 @@ esac
         let row = w.ended(&job).await;
         let reason = row.log.clone().unwrap_or_default();
         assert_eq!(row.state, JobState::Failed, "{reason} {}", all_text(&jobs, &job));
-        assert!(reason.contains(&format!("`{first}` does not reach this work")) && !reason.contains("Primary"), "{reason}");
+        assert!(reason.contains(&pill_proto::sandbox_jobs::provider_not_in_reach(&first)) && !reason.contains("Primary"), "{reason}");
         assert_eq!((created(&primary), created(&secondary)), (1, 1), "nothing made for it");
         let failures = |w: &World| {
             let id = project.clone();

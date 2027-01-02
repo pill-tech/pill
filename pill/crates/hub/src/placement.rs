@@ -638,6 +638,36 @@ fn thread_vms_said(live: usize, sleeping: usize) -> String {
 }
 
 impl QueueDigest {
+    /// Kept to the providers whoever reads it may be told of (`told`): the
+    /// others are left out, by name and in every count. While any is, what
+    /// is said of all is only what those kept add up to, so nothing left
+    /// out is told by the difference; what no provider answers for (held by
+    /// the workspace's cap, the hub's upload spool) is said as none, and the
+    /// most at once is `caps`, those kept alone ([`Scheduler::caps_kept_to`]).
+    /// With none left out it is as it was, but for threads' sandboxes at a
+    /// provider it does not name; one that names none says no count at all.
+    pub fn kept_to(mut self, told: impl Fn(&SandboxProviderId) -> bool, caps: Caps) -> QueueDigest {
+        let all = self.providers.len();
+        self.providers.retain(|p| told(&p.id));
+        let sum = |of: fn(&ProviderQueue) -> usize| self.providers.iter().map(of).fold(0usize, usize::saturating_add);
+        if all > 0 && self.providers.len() == all {
+            return QueueDigest { thread_vms: sum(|p| p.thread_vms), threads_sleeping: sum(|p| p.threads_sleeping), ..self };
+        }
+        QueueDigest {
+            running: sum(|p| p.running),
+            max: caps.at_once,
+            queued: sum(|p| p.queued),
+            cap_blocked: 0,
+            longest_wait_s: self.providers.iter().map(|p| p.longest_wait_s).max().unwrap_or(0),
+            spool_waiting: 0,
+            spool_packing: 0,
+            spool_longest_wait_s: 0,
+            thread_vms: sum(|p| p.thread_vms),
+            threads_sleeping: sum(|p| p.threads_sleeping),
+            providers: self.providers,
+        }
+    }
+
     /// Puts threads' own sandboxes beside the jobs: on each provider it
     /// names, and in all (those at a provider it does not name too).
     pub fn with_thread_vms<'a>(mut self, counts: impl IntoIterator<Item = (&'a SandboxProviderId, usize, usize)>) -> QueueDigest {
@@ -679,6 +709,47 @@ pub fn with_thread_vms_status<'a>(status: &mut Value, counts: impl IntoIterator<
     let (live, sleeping) = counts.iter().fold((0usize, 0usize), |(l, s), &(_, cl, cs)| (l.saturating_add(cl), s.saturating_add(cs)));
     all.insert("thread_vms".into(), Value::from(live));
     all.insert("threads_sleeping".into(), Value::from(sleeping));
+}
+
+/// The sandbox jobs `places.list` says ([`Scheduler::status`]) kept to the
+/// providers whoever reads it may be told of, as [`QueueDigest::kept_to`]
+/// keeps a check-in's: what is said of all is what those kept add up to.
+pub fn status_kept_to(status: &mut Value, told: impl Fn(&str) -> bool, caps: Caps) {
+    let Some(all) = status.as_object_mut() else { return };
+    let Some(providers) = all.get_mut("providers").and_then(Value::as_array_mut) else {
+        all.clear();
+        return;
+    };
+    let before = providers.len();
+    providers.retain(|p| p["id"].as_str().is_some_and(&told));
+    let whole = before > 0 && providers.len() == before;
+    let count = |key: &str| providers.iter().filter_map(|p| p[key].as_u64()).collect::<Vec<u64>>();
+    let sum = |key: &str| count(key).into_iter().fold(0u64, u64::saturating_add);
+    let mut said: Vec<(&str, Value)> = ["thread_vms", "threads_sleeping", "live_sandboxes"].map(|key| (key, sum(key).into())).into();
+    if !whole {
+        said.extend(["running", "queued", "pinned_queued", "cap_blocked", "spool_waiting"].map(|key| (key, sum(key).into())));
+        said.extend(["spool_packing", "spool_held", "spool_longest_wait_s"].map(|key| (key, 0.into())));
+        said.push(("longest_wait_s", count("longest_wait_s").into_iter().max().unwrap_or(0).into()));
+        said.push(("max", json!(cap_of(caps.at_once))));
+        said.push(("unlimited", (caps.at_once == usize::MAX).into()));
+        said.push(("hub_max", json!(cap_of(caps.default_at_once))));
+        said.push(("providers_max", json!(cap_of(caps.heavy))));
+    }
+    for (key, value) in said {
+        // Only what it said already: a count not read stays unsaid.
+        if let Some(at) = all.get_mut(key) {
+            *at = value;
+        }
+    }
+}
+
+/// The most sandbox jobs at once: in effect, by default (the member set
+/// none), and the heavy-job providers' together ([`usize::MAX`]: unlimited).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    pub at_once: usize,
+    pub default_at_once: usize,
+    pub heavy: usize,
 }
 
 /// A provider as the scheduler knows it.
@@ -1730,7 +1801,6 @@ impl Scheduler {
                 return false;
             }
             let newer = !st.configured || rev > st.workspace_rev;
-            let most = pill_proto::places::SANDBOX_JOBS_MOST as usize;
             st.configured = true;
             st.workspace_rev = rev;
             st.order = providers.iter().map(|(id, ..)| id.clone()).collect();
@@ -1743,15 +1813,7 @@ impl Scheduler {
                     }
                 }
             }
-            st.heavy_cap = st.providers.values().filter(|k| k.heavy).fold(0usize, |sum, k| sum.saturating_add(k.limits.max_jobs().as_usize()));
-            st.default_at_once = match self.hub_at_once_override {
-                // Held to its bounds when the scheduler was made.
-                Some(n) => n,
-                // A heavy-job provider set unlimited is never held back by
-                // a default: the workspace follows it, unlimited too.
-                None if st.heavy_cap == usize::MAX => usize::MAX,
-                None => st.heavy_cap.max(pill_proto::places::WORKSPACE_JOBS_DEFAULT as usize).clamp(1, most),
-            };
+            (st.heavy_cap, st.default_at_once) = self.default_caps(st.providers.values());
             st.at_once_set = limits.at_once.is_some();
             // The sandboxes' limit, where set, stands in for an unset `at_once`.
             st.heavy_alone = self.hub_at_once_override.is_none() && limits.at_once.is_none() && limits.sandboxes_at_once.is_none();
@@ -1763,6 +1825,31 @@ impl Scheduler {
             st.timezone = timezone.to_owned();
             newer
         }
+    }
+
+    /// The heavy-job ones' `max_jobs` of `providers` together, and the most
+    /// at once by default with those alone.
+    fn default_caps<'a>(&self, providers: impl Iterator<Item = &'a Known>) -> (usize, usize) {
+        let heavy = providers.filter(|k| k.heavy).fold(0usize, |sum, k| sum.saturating_add(k.limits.max_jobs().as_usize()));
+        let default = match self.hub_at_once_override {
+            // Held to its bounds when the scheduler was made.
+            Some(n) => n,
+            // A heavy-job provider set unlimited is never held back by
+            // a default: the workspace follows it, unlimited too.
+            None if heavy == usize::MAX => usize::MAX,
+            None => heavy.max(pill_proto::places::WORKSPACE_JOBS_DEFAULT as usize).clamp(1, pill_proto::places::SANDBOX_JOBS_MOST as usize),
+        };
+        (heavy, default)
+    }
+
+    /// The caps as they would be were the providers `told` the only ones:
+    /// what a reader told of those alone is said. A cap the member set for
+    /// the workspace (its jobs', or the sandboxes' that stands in for it),
+    /// or the hub's own, is no provider's, and stays.
+    pub fn caps_kept_to(&self, told: impl Fn(&SandboxProviderId) -> bool) -> Caps {
+        let st = self.state();
+        let (heavy, default_at_once) = self.default_caps(st.providers.iter().filter(|(id, _)| told(id)).map(|(_, k)| k));
+        Caps { at_once: if st.at_once_set || st.sandboxes_at_once_set { st.at_once } else { default_at_once }, default_at_once, heavy }
     }
 
     /// A job asks for a provider: given one at once when one has room, else
@@ -6499,6 +6586,90 @@ mod tests {
         assert!(!st.shape_cooling.contains_key(&id(1)), "the one over is let go");
         assert_eq!(st.shape_cooling.get(&id(2)).map(HashMap::len), Some(1));
         assert!(st.cooling.is_empty(), "never a provider-wide cooldown");
+    }
+
+    /// The digest kept to those a reader may be told of: the rest are gone
+    /// by name and from every count, so what is said of all never gives
+    /// their load away; with none left out it is as it was.
+    #[test]
+    fn a_digest_kept_to_a_reader_says_nothing_of_the_rest() {
+        let on = |n: u8, name: &str, running: usize, queued: usize| ProviderQueue {
+            id: id(n),
+            name: name.into(),
+            running,
+            max: 8,
+            queued,
+            longest_wait_s: 10 * u64::from(n),
+            cooling_s: None,
+            skipped_after_failures: false,
+            over_budget: false,
+            pinned_queued: 0,
+            pinned_only: false,
+            pinned_remaining_s: None,
+            spool_waiting: 0,
+            thread_vms: running,
+            threads_sleeping: queued,
+        };
+        let whole = QueueDigest {
+            running: 7,
+            max: 16,
+            queued: 5,
+            cap_blocked: 1,
+            longest_wait_s: 20,
+            providers: vec![on(1, "Crypt", 2, 1), on(2, "Harbor", 5, 4)],
+            spool_waiting: 3,
+            spool_packing: 2,
+            spool_longest_wait_s: 9,
+            thread_vms: 8,
+            threads_sleeping: 6,
+        };
+        let caps = Caps { at_once: 16, default_at_once: 16, heavy: 8 };
+        // None left out: as it was, but for sandboxes at a provider unnamed.
+        assert_eq!(whole.clone().kept_to(|_| true, caps), QueueDigest { thread_vms: 7, threads_sleeping: 5, ..whole.clone() });
+        let kept = QueueDigest { max: 72, ..whole.clone() }.kept_to(|p| *p == id(1), caps);
+        assert_eq!(kept.line(), "Sandbox queue: total 2/16 (1 queued, longest wait 10s) · thread VMs 2 live, 1 asleep — Crypt 2/8 (1 queued, longest wait 10s) · thread VMs 2 live, 1 asleep");
+        let said = serde_json::to_value(&kept).unwrap();
+        assert!(!said.to_string().contains("Harbor") && !said.to_string().contains(id(2).as_str()), "{said}");
+        // None in reach, and none named at all: no count of the hub's own.
+        for digest in [whole.clone(), QueueDigest { providers: Vec::new(), ..whole }] {
+            let none = digest.kept_to(|_| false, Caps { heavy: 0, ..caps });
+            assert_eq!(none.line(), "Sandbox queue: total 0/16 (0 queued, longest wait 0s)");
+            assert!(none.providers.is_empty() && none.cap_blocked == 0);
+        }
+    }
+
+    /// What a reader is told while a provider is left out is, word for word,
+    /// what a workspace without that provider would say, however much the
+    /// one left out may run and whatever runs there: its caps give nothing
+    /// away. A cap the member set himself is said as it is.
+    #[tokio::test]
+    async fn a_provider_left_out_changes_nothing_a_reader_is_told() {
+        let near = limits(20, OverflowPolicy::Never);
+        let unlimited = ProviderJobLimits { max_jobs: Some(JobCap::Unlimited), overflow: Some(OverflowPolicy::Never), ..Default::default() };
+        let only = |p: &SandboxProviderId| *p == id(1);
+        // No cap of the hub's own, which would stand whatever is left out.
+        let scheduler = |w: &Workspace| {
+            let (s, rx) = Scheduler::new_with_override(None, steady(), None);
+            s.configure(Some(w));
+            (s, rx)
+        };
+        let said = |s: &Scheduler| {
+            let caps = s.caps_kept_to(only);
+            let mut status = s.status();
+            status_kept_to(&mut status, |p| p == id(1).as_str(), caps);
+            (serde_json::to_value(s.digest_summary().kept_to(only, caps)).unwrap(), status)
+        };
+        for at_once in [None, Some(40)] {
+            let (alone, _rx) = scheduler(&workspace(at_once, std::slice::from_ref(&near)));
+            let expected = said(&alone);
+            assert_eq!((&expected.0["max"], &expected.1["max"]), (&json!(at_once.unwrap_or(20)), &json!(at_once.unwrap_or(20))));
+            for hidden in [limits(64, OverflowPolicy::Never), unlimited.clone()] {
+                let (both, _rx) = scheduler(&workspace(at_once, &[near.clone(), hidden]));
+                let _there = both.ask(ask("theirs", &[2])).try_take().expect("room");
+                assert_ne!(both.digest_summary().running, 0, "the premise");
+                assert_eq!(said(&both), expected);
+            }
+        }
     }
 
     /// Out of capacity for the default shape cools the provider down for

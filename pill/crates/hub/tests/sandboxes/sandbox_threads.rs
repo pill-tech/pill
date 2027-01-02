@@ -8792,7 +8792,8 @@ async fn idle_sandboxes_sleep_sooner_as_their_provider_fills_and_the_queue_says_
     let (a, conn_a) = ran_once(&mut s, "A").await;
     s.clock.advance(1_000);
     let (b, conn_b) = ran_once(&mut s, "B").await;
-    let line = s.hub.tools.sandbox_queue_line().await.expect("the queue");
+    let project: pill_proto::ProjectId = s.member.created("project.create", json!({ "name": "Launch" })).parse().unwrap();
+    let line = s.hub.tools.sandbox_queue_line(&project, &a).await.expect("the queue");
     assert!(line.contains("· thread VMs 2 live, 0 asleep — ") && line.contains("Mock Cloud 0/8 (0 queued) · thread VMs 2 live, 0 asleep"), "{line}");
     // `places.list` says them beside the provider's jobs too.
     let said = |s: &mut Setup| {
@@ -8854,7 +8855,7 @@ async fn idle_sandboxes_sleep_sooner_as_their_provider_fills_and_the_queue_says_
     conn_a.closed().await;
     assert_eq!(lines(&s.here.join("stops")), vec![conn_a.sandbox.clone()]);
     assert_eq!((state(&s, &a), state(&s, &b)), (BindingState::Sleeping, BindingState::Running));
-    let line = s.hub.tools.sandbox_queue_line().await.expect("the queue");
+    let line = s.hub.tools.sandbox_queue_line(&project, &a).await.expect("the queue");
     assert!(line.contains("Mock Cloud 0/2 (0 queued) · thread VMs 1 live, 1 asleep"), "{line}");
     let (top, mock, jobs) = said(&mut s);
     assert_eq!(top, (Some(1), Some(1)), "{jobs}");

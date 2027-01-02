@@ -2021,14 +2021,14 @@ fn a_sandbox_job_with_providers_it_may_not_have_is_refused_unasked() {
         (held_to(&[&boat], running("sb-kept")), "a sandbox already running is on one provider: name `provider`, not `providers`".into()),
         (held_to(&[], JobSandbox::default()), "name at least one provider in `providers`, or leave it out".into()),
         (held_to(&[&boat, &boat], JobSandbox::default()), format!("`providers` names `{boat}` more than once")),
-        (held_to(&[&boat, &gone], JobSandbox::default()), format!("no such sandbox provider `{gone}`: add it in Places first")),
+        (held_to(&[&boat, &gone], JobSandbox::default()), pill_proto::sandbox_jobs::provider_not_in_reach(&gone)),
     ] {
         assert_eq!(tried_why(&mut w, &worker, sandbox), format!("refused: {says}"));
     }
     only_for(&mut w, &lab, &ops);
     for listed in [&[&lab][..], &[&boat, &lab]] {
         for sandbox in [JobSandbox::default(), kept_for(7_200)] {
-            assert_eq!(tried_why(&mut w, &worker, held_to(listed, sandbox)), format!("refused: {}", pill_proto::sandbox_jobs::job_unreached(&lab)), "{listed:?}");
+            assert_eq!(tried_why(&mut w, &worker, held_to(listed, sandbox)), format!("refused: {}", pill_proto::sandbox_jobs::provider_not_in_reach(&lab)), "{listed:?}");
         }
     }
     assert_eq!(tried_why(&mut w, &worker, held_to(&[&boat], JobSandbox::default())), "ran");

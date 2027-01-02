@@ -727,7 +727,8 @@ pub(crate) struct ListScope {
 }
 
 /// The scope of a `sandboxes.list` read by `actor`. The inner error: no
-/// workspace, or a thread the record does not have.
+/// workspace, a thread the record does not have, or a caller that is
+/// neither a thread nor who sees every provider (the member, the hub).
 pub(crate) fn list_scope(store: &pill_record::SqliteStore, actor: &Actor) -> Result<Result<ListScope, String>, pill_record::StoreError> {
     let Some(ws) = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)? else { return Ok(Err("no workspace".into())) };
     let thread = match actor {
@@ -735,7 +736,8 @@ pub(crate) fn list_scope(store: &pill_record::SqliteStore, actor: &Actor) -> Res
             Some(row) => Some(row),
             None => return Ok(Err(format!("thread {thread} does not exist"))),
         },
-        _ => None,
+        Actor::Member { .. } | Actor::Hub => None,
+        Actor::Routine { .. } | Actor::Outside { .. } | Actor::Page { .. } => return Ok(Err("a sandbox provider's list is read by the member or a thread".into())),
     };
     let project = match thread.as_ref().and_then(|t| t.project.as_ref()) {
         Some(p) => store.find::<pill_proto::Project>(p.as_str())?,
@@ -2398,7 +2400,9 @@ async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_
         list["relay_status"] = serde_json::to_value(relay.status()).unwrap_or_default();
     }
     // Sandbox jobs running and waiting, in all and on each provider,
-    // with their caps, overflow and minutes used: counts alone.
+    // with their caps, overflow and minutes used: counts alone, and to
+    // anyone but the member and the hub, only of the providers the
+    // caller's work reaches.
     if let Some(jobs) = with.places.and_then(|p| p.jobs.get()).cloned() {
         // On the heap: a read's future stays small (`way_in::future_sizes`).
         if let Some(mut status) = built_on_heap(|| jobs.sandbox_status()).await {
@@ -2412,6 +2416,10 @@ async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_
             if let Some(counts) = with.places.and_then(|p| p.sandbox_links_here()).and_then(|links| links.thread_vm_counts()) {
                 crate::placement::with_thread_vms_status(&mut status, counts.iter().map(|(id, c)| (id, c.live, c.sleeping)));
                 annotate_threads_running(&mut status, &counts);
+            }
+            if !matches!(actor, Actor::Member { .. } | Actor::Hub) {
+                let told = built_on_heap(|| jobs.sandbox_providers_told(None, actor.thread())).await.unwrap_or_default();
+                jobs.sandbox_status_kept_to(&mut status, &told);
             }
             list["sandbox_jobs"] = status;
         }
@@ -4238,6 +4246,10 @@ mod tests {
         assert_eq!(own(me.clone()), None);
         let stranger = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
         assert!(list_scope(&store, &as_thread(&stranger)).unwrap().err().unwrap().contains("does not exist"));
+        // The hub sees every one, as the member does; any other caller none.
+        assert!(list_scope(&store, &Actor::Hub).unwrap().unwrap().reaching.is_none());
+        let routine = Actor::Routine { routine: "rtn_01JD0000000000000000000099".parse().unwrap() };
+        assert!(list_scope(&store, &routine).unwrap().is_err() && list_scope(&store, &Actor::Outside { name: "A caller".into() }).unwrap().is_err());
     }
 
     /// A provider that hangs is given up on before the hub gives up on the
@@ -4343,6 +4355,14 @@ mod tests {
             assert!(said.starts_with(&format!("{name} reports a count")), "{said}");
         }
 
+        // The workspace's target, across the wall, is the member's and the
+        // open thread's default, never the sealed one's.
+        sent("workspace.set_target", json!({ "target": format!("sandbox:{}", outside[0].1) })).await;
+        assert!(why(&me, json!({})).await.starts_with("Harbor reports a count"));
+        assert!(why(&open, json!({})).await.starts_with("Harbor does not say which project"));
+        let said = why(&sealed, json!({})).await;
+        assert!(said.contains("2 sandbox providers are set up and none is the default") && names(&said, inside) && silent(&said, outside), "{said}");
+
         // The heavy jobs one, across the wall, is the member's and the open
         // thread's default, never the sealed one's.
         sent("sandbox_provider.update", json!({ "provider": outside[1].1, "use_for_heavy_jobs": true })).await;
@@ -4359,6 +4379,12 @@ mod tests {
             let said = why(&sealed, args).await;
             assert!(said.contains("reaches this work") && silent(&said, &all), "{said}");
         }
+        // Nor does it tell whether any is set up beyond the wall.
+        let (by_name, by_default) = (why(&sealed, json!({ "provider": gone })).await, why(&sealed, json!({})).await);
+        for (_, id) in &all {
+            sent("sandbox_provider.remove", json!({ "provider": id })).await;
+        }
+        assert_eq!((why(&sealed, json!({ "provider": gone })).await, why(&sealed, json!({})).await), (by_name, by_default));
     }
 
     /// A sandbox a job kept is reached by its owner alone: the member, the

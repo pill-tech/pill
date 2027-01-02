@@ -846,3 +846,68 @@ fn the_ledger_and_policy_tools_refuse_unknown_keys_within_their_budget() {
         assert!(sent <= most, "{name}: {sent} B over {most}");
     }
 }
+
+/// The sandbox queue a check-in reads and is told names only the providers
+/// its project's work reaches, each side of a sealed wall; the member reads
+/// every one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_in_is_told_only_of_the_sandbox_providers_its_work_reaches() {
+    let scratch = Scratch::new("check-in-reach");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let shop = member.created("project.create", json!({ "name": "Shop" }));
+    let vault = member.created("project.create", json!({ "name": "Client A" }));
+    let wall = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": wall }));
+    let only = |project: &str| json!({ "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } });
+    let everywhere = json!({ "projects": { "kind": "all" }, "threads": { "kind": "all_outside" } });
+    let mut ids = Vec::new();
+    for (name, reach) in [("Harbor", everywhere), ("Crypt", only(&vault))] {
+        let plugin = scratch.dir.join(format!("plugin-{name}"));
+        std::fs::write(&plugin, "#!/bin/sh\necho '{\"api\":1,\"name\":\"Mock\",\"fields\":{}}'\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&plugin, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755)).unwrap();
+        member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.display().to_string(), "name": name, "fields": {}, "use_for_heavy_jobs": true }));
+        let ws = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap();
+        let id = ws.sandbox_providers.into_iter().find(|p| p.name == name).unwrap().id;
+        member.done("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": reach, "force": true }));
+        // Room enough on the open side to show in any total of the two.
+        member.done("sandbox_provider.update", json!({ "provider": id, "max_jobs": if name == "Harbor" { 64 } else { 20 } }));
+        ids.push(id.to_string());
+    }
+    let (harbor, crypt) = (("Harbor", ids[0].as_str()), ("Crypt", ids[1].as_str()));
+    let says = |said: &str, (name, id): (&str, &str)| (said.contains(name), said.contains(id));
+    for (project, reached, hidden, most) in [(&shop, harbor, crypt, 64), (&vault, crypt, harbor, 20)] {
+        let thread = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Hive" }))).unwrap();
+        let mut hive = connect_thread(&hub, &thread, t0);
+        let state = read(&mut hive, "project.check_in_state", json!({})).unwrap();
+        let queue = state["sandbox_queue"].to_string();
+        assert_eq!((says(&queue, reached), says(&queue, hidden)), ((true, true), (false, false)), "{queue}");
+        assert_eq!(state["sandbox_queue"]["max"], most, "never the hidden one's room too: {queue}");
+        // `places.list` says its jobs of the same one alone.
+        let jobs = read(&mut hive, "places.list", json!({})).unwrap()["sandbox_jobs"].clone();
+        let listed: Vec<&str> = jobs["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert_eq!(listed, [reached.1], "{jobs}");
+        assert_eq!([&jobs["max"], &jobs["hub_max"], &jobs["providers_max"]], [&json!(most); 3], "{jobs}");
+        let whole = state.to_string();
+        assert_eq!(says(&whole, hidden), (false, false), "{whole}");
+        assert!(state["digest_markdown"].as_str().unwrap().contains(reached.0), "{state}");
+        // As its check-in's turn is told it.
+        let line = hub.tools.sandbox_queue_line(&project.parse().unwrap(), &thread).await.expect("the queue");
+        assert!(line.contains(reached.0) && !line.contains(hidden.0), "{line}");
+        // The member's own read of the same project: every one.
+        let queue = read(&mut member, "project.check_in_state", json!({ "project": project })).unwrap()["sandbox_queue"].to_string();
+        assert!(queue.contains("Harbor") && queue.contains("Crypt"), "{queue}");
+    }
+    let jobs = read(&mut member, "places.list", json!({})).unwrap()["sandbox_jobs"].clone();
+    assert_eq!((jobs["providers"].as_array().unwrap().len(), &jobs["max"]), (2, &json!(84)), "the member's: every one: {jobs}");
+    // A thread the record does not have is told nothing.
+    let stranger = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
+    assert_eq!(hub.tools.sandbox_queue_line(&shop.parse().unwrap(), &stranger).await, None);
+}

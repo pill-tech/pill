@@ -716,9 +716,17 @@ impl<'a> Places<'a> {
 
     /// Whether `target` may be named for work (`reaching`, or the whole
     /// workspace with none), and if not, why. A target that exists may be
-    /// named while its node is offline or paused: runs wait for it.
+    /// named while its node is offline or paused: runs wait for it. For
+    /// work held to a reach, a refusal never names a sandbox provider out
+    /// of it, nor tells one from none ([`Places::check_for_member`] does).
     pub fn check(&self, target: &ExecTarget, reaching: Option<&Reaching>) -> Result<(), String> {
         self.check_classified(target, reaching).map_err(|refused| refused.reason)
+    }
+
+    /// [`Places::check`] for work the member sets a target for: a refusal
+    /// says which provider leaves the work out, as only the member may read.
+    pub fn check_for_member(&self, target: &ExecTarget, reaching: Option<&Reaching>) -> Result<(), String> {
+        self.check_told(target, reaching, true).map_err(|refused| refused.reason)
     }
 
     /// [`Places::check`], saying whether its refusal lasts until the target,
@@ -727,14 +735,25 @@ impl<'a> Places<'a> {
     /// named by its VM, a reach that leaves the work out) or passes as the
     /// node reports again (its Isolated VM unavailable or switched off).
     pub fn check_classified(&self, target: &ExecTarget, reaching: Option<&Reaching>) -> Result<(), CheckRefusal> {
+        self.check_told(target, reaching, reaching.is_none())
+    }
+
+    /// [`Places::check_classified`], its refusals of a sandbox provider in
+    /// full (`whole`: read by the member alone), or telling nothing of one
+    /// the work does not reach.
+    fn check_told(&self, target: &ExecTarget, reaching: Option<&Reaching>, whole: bool) -> Result<(), CheckRefusal> {
+        // An id out of the work's reach, or no provider's: the same words.
+        let hidden = |id: &SandboxProviderId| !whole && !self.providers.iter().any(|p| &p.id == id && provider_covers(reaching, p));
+        let not_in_reach = |id: &SandboxProviderId| Err(CheckRefusal::lasting(crate::sandbox_jobs::provider_not_in_reach(id)));
         match target {
+            ExecTarget::Sandbox { provider } if hidden(provider) => not_in_reach(provider),
             ExecTarget::Sandbox { provider } => match self.providers.iter().find(|p| &p.id == provider) {
                 Some(p) if !provider_covers(reaching, p) => Err(CheckRefusal::lasting(unreached(&p.name))),
                 Some(_) => Ok(()),
                 None => Err(CheckRefusal::lasting("no such sandbox provider: add it in Places first")),
             },
             ExecTarget::SandboxAuto => {
-                if !self.providers.iter().any(SandboxProvider::supports_threads) {
+                if whole && !self.providers.iter().any(SandboxProvider::supports_threads) {
                     return Err(CheckRefusal::lasting("no sandbox provider runs threads: add one that does in Places first"));
                 }
                 match self.providers.iter().any(|p| p.supports_threads() && provider_covers(reaching, p)) {
@@ -744,6 +763,9 @@ impl<'a> Places<'a> {
             }
             ExecTarget::SandboxChain { providers } => {
                 for id in providers {
+                    if hidden(id) {
+                        return not_in_reach(id);
+                    }
                     let Some(p) = self.providers.iter().find(|p| &p.id == id) else {
                         return Err(CheckRefusal::lasting(format!("no such sandbox provider `{id}`: add it in Places first")));
                     };

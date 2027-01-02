@@ -2645,7 +2645,12 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
         return Box::pin(answer_check_in_section(record, with.now, sight, project, section, asked)).await;
     }
     let sandbox_queue = match way.and_then(|w| w.files.get()).and_then(|f| f.jobs()).cloned() {
-        Some(jobs) => jobs.sandbox_queue_digest().await,
+        // The member's own read says every provider; any other, only those
+        // the project's work and the caller's both reach.
+        Some(jobs) => match actor {
+            Actor::Member { .. } | Actor::Hub => jobs.sandbox_queue_digest().await,
+            _ => jobs.sandbox_queue_digest_for(&project, sight.thread.as_ref().map(|t| &t.id)).await,
+        },
         None => None,
     };
     // Its asks, and the asks its ledger tracks

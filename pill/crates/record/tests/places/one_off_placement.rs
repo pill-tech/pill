@@ -663,8 +663,9 @@ fn a_sandbox_providers_reach_hides_it_from_work_it_leaves_out() {
     assert!(!for_lab.contains(&in_cloud) && for_lab.contains(&in_other), "{for_lab:?}");
     assert!(!for_lab.contains(&ExecTarget::SandboxAuto), "one provider left: nothing to try in order");
     assert!(offered(&h, Some(&open_work)).contains(&ExecTarget::SandboxAuto));
-    assert!(h.places().check(&in_cloud, Some(&lab_work)).unwrap_err().contains("does not reach"));
-    assert!(h.places().check(&listed, Some(&lab_work)).unwrap_err().contains("does not reach"));
+    assert!(h.places().check(&in_cloud, Some(&lab_work)).unwrap_err().contains("in reach of this work"));
+    assert!(h.places().check_for_member(&in_cloud, Some(&lab_work)).unwrap_err().contains("Cloud does not reach"), "the member is told which");
+    assert!(h.places().check(&listed, Some(&lab_work)).unwrap_err().contains("in reach of this work"));
     assert!(h.places().check(&ExecTarget::SandboxAuto, Some(&lab_work)).is_ok());
     let tried: Vec<SandboxProviderId> = thread_candidates_for(&ExecTarget::SandboxAuto, &h.ws.sandbox_providers, false, Some(&lab_work)).into_iter().map(|p| p.id.clone()).collect();
     assert_eq!(tried, vec![other.clone()]);
@@ -1194,7 +1195,7 @@ fn a_forced_provider_reach_never_takes_a_sandbox_thread_out_of_isolation() {
     }
     // A kept target still refuses the work it no longer reaches.
     let why = held(&w).places().check(&in_cloud, Some(&work_of(&w, Some(&lab)))).unwrap_err();
-    assert!(why.contains("does not reach"), "{why}");
+    assert!(why.contains("in reach of this work"), "{why}");
     // Narrowed again, unforced: those kept, left out already, hold up
     // nothing (Review 1 P2-1).
     let again = w.ok(w.member(), reach_set(of_cloud(), Reach::nowhere(), false));

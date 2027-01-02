@@ -2256,6 +2256,116 @@ fn a_default_template_is_checked_before_the_ask_and_says_nothing_past_its_reach(
     assert_eq!(sandbox_providers(&w).into_iter().find(|p| p.id == insta).unwrap().default_image, None);
 }
 
+/// A sandbox provider across a sealed wall is told to no thread there, as a
+/// target or in its own ask: an id beyond its reach is refused in the very
+/// words of one no provider has, and an ask that names it says no name. The
+/// member is told which provider leaves the work out.
+#[test]
+fn a_sandbox_provider_across_a_sealed_wall_is_never_told_from_one_that_is_not_there() {
+    let mut w = World::new();
+    for name in ["Harbor", "Crypt"] {
+        w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": format!("/opt/{name}"), "name": name, "fields": {} })));
+    }
+    let id_of = |w: &World, name: &str| sandbox_providers(w).into_iter().find(|p| p.name == name).expect("the premise: a provider").id;
+    let (harbor, crypt) = (id_of(&w, "Harbor"), id_of(&w, "Crypt"));
+    let vault = w.project("Client A");
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "A", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": vault, "compartment": sealed })));
+    // Harbor reaches every open project, so none behind the seal.
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::SandboxProvider { provider: harbor.clone() }, reach: Some(Reach::everywhere()), force: true }));
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::SandboxProvider { provider: crypt.clone() }, reach: Some(Reach { projects: ProjectReach::Only { projects: vec![vault.clone()] }, ..Reach::nowhere() }), force: true }));
+    let inside = w.thread(Some(&vault), "Client work");
+    let gone = "sbx_01JD00000000000000000000ZZ";
+
+    // As a target, alone and in a list.
+    for target in [|id: &str| format!("sandbox:{id}"), |id: &str| format!("sandbox:{id},sbx_01JD00000000000000000000YY")] {
+        let file = |id: &str| command("item.file", serde_json::json!({ "project": vault, "title": "Build", "closes_on": { "kind": "manual" }, "target": target(id) }));
+        let hidden = w.refused(World::agent(&inside), file(harbor.as_str())).to_string();
+        let unknown = w.refused(World::agent(&inside), file(gone)).to_string();
+        assert_eq!(hidden.replace(harbor.as_str(), gone), unknown);
+        assert!(unknown.contains("no such sandbox provider") && unknown.contains("add it in Places first") && !hidden.contains("Harbor"), "{hidden}");
+        let member = w.refused(w.member(), file(harbor.as_str())).to_string();
+        assert!(target(gone).contains(',') || member.contains("Harbor does not reach this work"), "the member is told which: {member}");
+    }
+
+    // In its own asks: a setting of the provider's, and where runs start.
+    let asked = |w: &mut World, command: Command| {
+        let ask = raised(&w.ok(World::agent(&inside), command));
+        serde_json::to_string(&w.ask(&ask)).unwrap()
+    };
+    for (provider, name, told) in [(&crypt, "Crypt", true), (&harbor, "Harbor", false)] {
+        let heavy = asked(&mut w, provider_update(provider, serde_json::json!({ "use_for_heavy_jobs": true })));
+        assert_eq!(heavy.contains(name), told, "{heavy}");
+        let start = asked(&mut w, command("workspace.set_target", serde_json::json!({ "target": format!("sandbox:{provider}") })));
+        assert_eq!(start.contains(name), told, "{start}");
+    }
+}
+
+/// A thread's command done as the member (on his turn, on his direct word
+/// carried to another project, or his assistant answering for him) is read
+/// by that thread: a target out of the work's reach is refused in the very
+/// words of one that is not there, never naming its provider. The member's
+/// own hand is still told which.
+#[test]
+fn a_command_done_as_the_member_never_names_a_hidden_provider_to_its_thread() {
+    let mut w = World::new();
+    imessage(&mut w);
+    let mine = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant");
+    w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": "/opt/Harbor", "name": "Harbor", "fields": {} })));
+    let harbor = sandbox_providers(&w).remove(0).id;
+    let (launch, office, vault) = (w.project("Spring launch"), w.project("The office move"), w.project("Client A"));
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": "A", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": vault, "compartment": sealed })));
+    // Somewhere to run on each side of the wall.
+    w.place("The office machine", 8);
+    vault_place(&mut w, &vault);
+    // Harbor reaches a project none of these threads works in.
+    let theirs = w.project("Theirs");
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::SandboxProvider { provider: harbor.clone() }, reach: Some(Reach { projects: ProjectReach::Only { projects: vec![theirs] }, ..Reach::nowhere() }), force: true }));
+    let gone = "sbx_01JD00000000000000000000ZZ";
+    let set = |name: &str, project: &ProjectId, id: &str| command(name, serde_json::json!({ "project": project, "target": format!("sandbox:{id}") }));
+    let setters = ["project.set_target", "project.set_discussion_target"];
+    let same = |hidden: &Rejected, unknown: &Rejected, what: &str| {
+        let (hidden, unknown) = (hidden.to_string(), unknown.to_string());
+        assert_eq!(hidden.replace(harbor.as_str(), gone), unknown, "{what}");
+        assert!(unknown.contains("no such sandbox provider") && unknown.contains("add it in Places first") && !hidden.contains("Harbor"), "{what}: {hidden}");
+    };
+
+    // On his own message: its own project's, sealed or open, and another's.
+    let (inside, open) = (w.thread(Some(&vault), "Client work"), w.thread(Some(&launch), "Setting up"));
+    for (thread, project) in [(&inside, &vault), (&open, &launch), (&open, &office)] {
+        his_turn(&mut w, thread, "Run these in the sandbox, don't ask");
+        for name in setters {
+            let hidden = w.refused(World::agent(thread), set(name, project, harbor.as_str()));
+            let unknown = w.refused(World::agent(thread), set(name, project, gone));
+            same(&hidden, &unknown, name);
+        }
+        ended(&mut w, thread);
+    }
+
+    // His assistant answering a thread's ask as him.
+    let worker = w.thread(Some(&launch), "Print quotes");
+    for name in setters {
+        let mut said = Vec::new();
+        for id in [harbor.as_str(), gone] {
+            let ask = raised(&w.ok(World::agent(&worker), set(name, &launch, id)));
+            let part = w.ask(&ask).parts[0].id.clone();
+            let yes = AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask, part, value: AnswerValue::Yes, note: String::new(), through: "assistant".into(), expect_rev: None };
+            said.push(w.refused(World::agent(&mine), Command::AskAnswer(yes.clone())));
+            // His own yes to the same ask says which.
+            let own = w.refused(w.member(), Command::AskAnswer(yes)).to_string();
+            assert!(id == gone || own.contains("Harbor does not reach this work"), "{own}");
+        }
+        same(&said[0], &said[1], name);
+    }
+
+    // His own hand.
+    for name in setters {
+        let own = w.refused(w.member(), set(name, &launch, harbor.as_str())).to_string();
+        assert!(own.contains("Harbor does not reach this work"), "{own}");
+    }
+}
+
 /// A custom sandbox plugin's place on the hub's machine is the member's to
 /// read: a thread's ask of its provider names the plugin by its program's
 /// file name alone, never the folders it sits in; an integrated provider

@@ -8190,12 +8190,13 @@ impl Tools {
         (content, error)
     }
 
-    /// The sandbox job queue in one line, as a project's check-in hears it
-    /// ([`crate::placement::QueueDigest::line`]): None while the hub runs
-    /// no sandbox jobs.
-    pub async fn sandbox_queue_line(&self) -> Option<String> {
+    /// The sandbox job queue in one line, as `project`'s check-in in
+    /// `thread` hears it ([`crate::placement::QueueDigest::line`]), naming
+    /// only the providers both reach: None while the hub runs no sandbox
+    /// jobs.
+    pub async fn sandbox_queue_line(&self, project: &pill_proto::ProjectId, thread: &ThreadId) -> Option<String> {
         let jobs = self.way.files.get().and_then(|files| files.jobs()).cloned()?;
-        Some(jobs.sandbox_queue_digest().await?.line())
+        Some(jobs.sandbox_queue_digest_for(project, Some(thread)).await?.line())
     }
 
     /// What a project's periodic check-in hears of its token use

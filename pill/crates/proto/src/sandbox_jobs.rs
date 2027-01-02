@@ -2228,10 +2228,11 @@ pub fn job_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) -
     job_providers_for(providers, asked, None)
 }
 
-/// Why a job names a provider its work is out of reach of. Names the id
-/// it was asked by alone, never the provider's name.
-pub fn job_unreached(id: &SandboxProviderId) -> String {
-    format!("the sandbox provider `{id}` does not reach this work: set who may use it in Places first, or name another")
+/// Why a provider named by its id is refused to work held to a reach: the
+/// same words whether no provider has the id or one does and leaves the
+/// work out, so a caller that tries ids learns nothing of either.
+pub fn provider_not_in_reach(id: &SandboxProviderId) -> String {
+    format!("no such sandbox provider `{id}` in reach of this work: name one `places_targets` lists, or have the member set who may use it in Places")
 }
 
 /// Why a job in a sandbox kept, named with no provider, is refused when
@@ -2241,22 +2242,22 @@ pub fn kept_unreached(sandbox: &str) -> String {
     format!("the sandbox `{sandbox}` is on a provider that does not reach this work: run the job in a new sandbox, or set who may use that provider in Places")
 }
 
-/// As [`NO_MACOS_PROVIDER`], when one allows macOS but its reach leaves the
-/// work out: never named.
-pub const NO_MACOS_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows macOS: set who may use one that does in Places first";
+/// As [`NO_MACOS_PROVIDER`], for work held to a reach: said alike whether
+/// or not one out of its reach allows macOS.
+pub const NO_MACOS_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows macOS: have the member turn on Allow macOS for one, or set who may use one, in Places";
 
-/// As [`NO_WINDOWS_PROVIDER`], when one allows Windows but its reach leaves
-/// the work out: never named.
-pub const NO_WINDOWS_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows Windows: set who may use one that does in Places first";
+/// As [`NO_WINDOWS_PROVIDER`], for work held to a reach: said alike whether
+/// or not one out of its reach allows Windows.
+pub const NO_WINDOWS_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows Windows: have the member set who may use one in Places";
 
-/// As [`NO_ANDROID_PROVIDER`], when one has them but its reach leaves the
-/// work out: never named.
-pub const NO_ANDROID_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work has Android sandboxes: set who may use one that does in Places first";
+/// As [`NO_ANDROID_PROVIDER`], for work held to a reach: said alike whether
+/// or not one out of its reach has them.
+pub const NO_ANDROID_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work has Android sandboxes: have the member set one up, or set who may use one, in Places";
 
-/// Why a job on `os` finds no heavy-job provider that takes it; `beyond`:
-/// one out of its reach would. Linux is any provider's that has it.
-fn no_provider_for(os: SandboxOs, beyond: bool) -> &'static str {
-    match (os, beyond) {
+/// Why a job on `os` finds no heavy-job provider that takes it; `held`: its
+/// work is held to a reach. Linux is any provider's that has it.
+fn no_provider_for(os: SandboxOs, held: bool) -> &'static str {
+    match (os, held) {
         (SandboxOs::Linux, _) => "no heavy-job sandbox provider has Linux sandboxes: name the kept sandbox's `provider`",
         (SandboxOs::Macos, false) => NO_MACOS_PROVIDER,
         (SandboxOs::Macos, true) => NO_MACOS_PROVIDER_IN_REACH,
@@ -2270,9 +2271,9 @@ fn no_provider_for(os: SandboxOs, beyond: bool) -> &'static str {
 /// Why a GPU job finds no heavy-job provider that allows GPUs.
 pub const NO_GPU_PROVIDER: &str = "no heavy-job sandbox provider allows GPUs: turn on Allow GPUs for one in Settings → Places";
 
-/// As [`NO_GPU_PROVIDER`], when one allows GPUs but its reach leaves the
-/// work out: never named.
-pub const NO_GPU_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows GPUs: set who may use one that does in Places first";
+/// As [`NO_GPU_PROVIDER`], for work held to a reach: said alike whether or
+/// not one out of its reach allows GPUs.
+pub const NO_GPU_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows GPUs: have the member turn on Allow GPUs for one, or set who may use one, in Places";
 
 /// Why a job naming the template `image` finds no heavy-job provider that
 /// offers it, when one out of its reach does: that one is never named.
@@ -2286,9 +2287,10 @@ fn no_template_listed(image: &str) -> String {
     format!("none of `providers` offers the template `{}`: name another `image`, or a provider that offers it", image.escape_debug())
 }
 
-/// Why a job with no provider named finds no heavy-job provider whose
-/// reach covers its work, though some take heavy jobs.
-pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reaches this work: set who may use one in Places first, or name a provider that does (`provider`)";
+/// Why a job of work held to a reach, with no provider named, finds no
+/// heavy-job provider: said alike whether none is set up, none takes heavy
+/// jobs, or those that do leave the work out.
+pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reaches this work: have the member set one up, or set who may use one, in Places, or name a provider that does (`provider`)";
 
 /// As [`job_providers`], for work that reaches as `reaching` (none: the
 /// whole workspace's, as the member's, which every provider serves): a
@@ -2297,35 +2299,34 @@ pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reach
 /// it is refused; for heavy jobs, it is passed over, and with none left
 /// that covers the work it is refused, never run on one out of reach. Held
 /// to its own `providers`, any of them out of reach refuses it alike
-/// ([`listed_providers`]).
+/// ([`listed_providers`]). For work held to a reach, no refusal tells what
+/// is out of it: an id beyond it reads as one no provider has, and a
+/// provider beyond it as none. One thing still turns on what is beyond: a
+/// job naming one of pill.dev's own templates, which a built-in provider
+/// out of reach offers and none in reach does, is refused
+/// ([`no_template_in_reach`]), never started from another base.
 pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, reaching: Option<&crate::rows::Reaching>) -> Result<Vec<&'a SandboxProvider>, String> {
     let covers = |p: &SandboxProvider| crate::targets::provider_covers(reaching, p);
     if let Some(listed) = &asked.providers {
         asked.providers_ok()?;
-        return listed_providers(providers, asked, listed, covers);
+        return listed_providers(providers, asked, listed, reaching);
     }
     match &asked.provider {
         Some(id) => {
-            let provider = providers.iter().find(|p| &p.id == id).ok_or_else(|| "no such sandbox provider: add it in Places first".to_owned())?;
-            if !covers(provider) {
-                return Err(job_unreached(id));
-            }
+            let provider = providers.iter().find(|p| &p.id == id && covers(p)).ok_or_else(|| match reaching {
+                Some(_) => provider_not_in_reach(id),
+                None => "no such sandbox provider: add it in Places first".to_owned(),
+            })?;
             provider.check_job_request(asked)?;
             Ok(vec![provider])
         }
         None => {
-            let mut heavy = crate::places::heavy_job_sandboxes(providers);
+            // Out of reach: never tried, as if it were not there. What a
+            // refusal says turns on who asks and on those in reach alone.
+            let (mut heavy, beyond): (Vec<&SandboxProvider>, Vec<&SandboxProvider>) = crate::places::heavy_job_sandboxes(providers).into_iter().partition(|p| covers(p));
             if !heavy.is_empty() {
-                // Out of reach: never tried, as if it took no heavy jobs;
-                // said only as "in reach" when one of them would have taken
-                // the job (its OS, GPUs), never named.
-                let unreached: Vec<&SandboxProvider> = heavy.iter().copied().filter(|p| !covers(p)).collect();
                 let os = asked.target_os();
-                let no_os = || no_provider_for(os, unreached.iter().any(|p| p.allows_os(os)));
-                heavy.retain(|p| covers(p));
-                if heavy.is_empty() {
-                    return Err(NO_HEAVY_PROVIDER_REACHES.into());
-                }
+                let no_os = || no_provider_for(os, reaching.is_some());
                 // A template a heavy-job provider offers goes only where it
                 // is offered: never to one that would start another base in
                 // its place. A base none offers (a Docker image) goes to
@@ -2335,7 +2336,7 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                 // built-in provider's are pill.dev's, known to all.
                 let image = asked.image();
                 let known_beyond = |p: &&SandboxProvider| p.kind == crate::places::SandboxKind::Integrated && p.has_template(image) && crate::places::built_in_template(image);
-                let template_asked = os == SandboxOs::Linux && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT && (heavy.iter().any(|p| p.has_template(image)) || unreached.iter().any(known_beyond));
+                let template_asked = os == SandboxOs::Linux && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT && (heavy.iter().any(|p| p.has_template(image)) || beyond.iter().any(known_beyond));
                 if template_asked {
                     heavy.retain(|p| p.has_template(image));
                     if heavy.is_empty() {
@@ -2384,7 +2385,7 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                 // where its size is within the max job size. One that
                 // cannot take it is passed over, never failed on.
                 if asked.gpu.is_some() && !heavy.iter().any(|p| p.gpu_jobs()) {
-                    return Err(if unreached.iter().any(|p| p.gpu_jobs()) { NO_GPU_PROVIDER_IN_REACH } else { NO_GPU_PROVIDER }.into());
+                    return Err(if reaching.is_some() { NO_GPU_PROVIDER_IN_REACH } else { NO_GPU_PROVIDER }.into());
                 }
                 if os != SandboxOs::Linux && !heavy.iter().any(|p| p.allows_os(os)) {
                     return Err(no_os().into());
@@ -2402,7 +2403,9 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                 }
                 return Ok(heavy);
             }
-            Err(if providers.is_empty() {
+            Err(if reaching.is_some() {
+                NO_HEAVY_PROVIDER_REACHES.into()
+            } else if providers.is_empty() {
                 "no sandbox provider is set up: add one in Places, then turn on its use for heavy jobs".into()
             } else {
                 "no sandbox provider takes heavy jobs: turn it on for one in Places, or name the provider (`provider`)".into()
@@ -2413,17 +2416,17 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
 
 /// The providers a job held to `listed` (its `providers`) may run on, in
 /// its order: never one it does not list. One not set up, or whose reach
-/// leaves the work out (`covers`), refuses the job by the id asked alone, as
-/// a `provider` named does; so any of them, taking heavy jobs or not. One
+/// leaves the work out, refuses the job by the id asked alone and in the
+/// same words, as a `provider` named does; so any of them, taking heavy jobs or not. One
 /// that cannot take the job (its size, GPU or OS) is passed over, as for any
 /// heavy job; with none left it is refused for each one's reason.
-fn listed_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, listed: &[SandboxProviderId], covers: impl Fn(&SandboxProvider) -> bool) -> Result<Vec<&'a SandboxProvider>, String> {
+fn listed_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, listed: &[SandboxProviderId], reaching: Option<&crate::rows::Reaching>) -> Result<Vec<&'a SandboxProvider>, String> {
     let mut found = Vec::with_capacity(listed.len());
     for id in listed {
-        let provider = providers.iter().find(|p| &p.id == id).ok_or_else(|| format!("no such sandbox provider `{id}`: add it in Places first"))?;
-        if !covers(provider) {
-            return Err(job_unreached(id));
-        }
+        let provider = providers.iter().find(|p| &p.id == id && crate::targets::provider_covers(reaching, p)).ok_or_else(|| match reaching {
+            Some(_) => provider_not_in_reach(id),
+            None => format!("no such sandbox provider `{id}`: add it in Places first"),
+        })?;
         found.push(provider);
     }
     // A template goes only where it is offered, never to one that would
@@ -2463,7 +2466,8 @@ pub fn list_provider<'a>(providers: &'a [SandboxProvider], asked: Option<&Sandbo
 /// member's, which sees every provider): only providers whose reach covers
 /// the work ([`crate::targets::provider_covers`]) are listed, named in an
 /// answer, or taken as the default. One named out of reach is refused as
-/// one that is not set up, naming only those in reach.
+/// one that is not set up, naming only those in reach; with none in reach,
+/// the work is told that alone, whether or not any is set up.
 pub fn list_provider_for<'a>(
     providers: &'a [SandboxProvider],
     asked: Option<&SandboxProviderId>,
@@ -2471,7 +2475,7 @@ pub fn list_provider_for<'a>(
     reaching: Option<&crate::rows::Reaching>,
 ) -> Result<&'a SandboxProvider, String> {
     let reachable: Vec<&'a SandboxProvider> = providers.iter().filter(|p| crate::targets::provider_covers(reaching, p)).collect();
-    let none_reach = reachable.is_empty() && !providers.is_empty();
+    let none_reach = reachable.is_empty() && reaching.is_some();
     if let Some(id) = asked {
         return reachable.iter().copied().find(|p| &p.id == id).ok_or_else(|| match reachable.as_slice() {
             [] if none_reach => format!("no such sandbox provider `{id}`: none set up reaches this work; set who may use one in Places"),
@@ -2977,11 +2981,13 @@ mod tests {
         let providers = [reaching_only(provider(A, "Secret Lab", true), &[P1]), provider(B, "boat.dev", true)];
         for ids in [&[A][..], &[A, B], &[B, A]] {
             let asked = held_to(ids);
-            assert_eq!(job_providers_for(&providers, &asked, Some(&other)).unwrap_err(), job_unreached(&SandboxProviderId::parse(A).unwrap()), "{ids:?}");
+            assert_eq!(job_providers_for(&providers, &asked, Some(&other)).unwrap_err(), provider_not_in_reach(&SandboxProviderId::parse(A).unwrap()), "{ids:?}");
             assert_eq!(job_providers_for(&providers, &asked, Some(&mine)).unwrap().len(), ids.len(), "{ids:?}");
             assert_eq!(job_providers_for(&providers, &asked, None).unwrap().len(), ids.len(), "the member: every provider");
         }
-        assert!(!job_unreached(&SandboxProviderId::parse(A).unwrap()).contains("Secret"));
+        // One no provider has, in the same words.
+        const GONE: &str = "sbx_01JD00000000000000000000ZZ";
+        assert_eq!(job_providers_for(&providers, &held_to(&[B, GONE]), Some(&other)).unwrap_err(), provider_not_in_reach(&SandboxProviderId::parse(GONE).unwrap()));
         assert_eq!(names(job_providers_for(&providers, &held_to(&[B]), Some(&other)).unwrap()), ["boat.dev"]);
     }
 
@@ -3143,7 +3149,8 @@ mod tests {
         let pinned = JobSandbox { provider: Some(id(A)), ..JobSandbox::default() };
         assert_eq!(names(job_providers_for(&providers, &pinned, Some(&mine)).unwrap()), ["Secret Lab"]);
         let why = job_providers_for(&providers, &pinned, Some(&other)).unwrap_err();
-        assert!(why.contains(&format!("`{A}` does not reach this work")) && !why.contains("Secret Lab"), "{why}");
+        assert_eq!(why, provider_not_in_reach(&id(A)));
+        assert!(!why.contains("Secret Lab"), "{why}");
         assert_eq!(job_provider(&providers, &pinned).unwrap().name, "Secret Lab", "no reach: as before");
         // A kept sandbox with no provider named is on the first heavy-job
         // provider in reach alone.
@@ -3163,9 +3170,9 @@ mod tests {
         let open = [all, provider(B, "Unset", true)];
         assert_eq!(names(job_providers_for(&open, &JobSandbox::default(), Some(&sealed)).unwrap()), ["Unset"]);
         assert_eq!(names(job_providers_for(&open, &JobSandbox::default(), Some(&mine)).unwrap()), ["All open", "Unset"]);
-        // A macOS job whose only Mac is out of reach: said "in reach",
-        // never naming it; with no Mac at all, as before. A kept macOS
-        // sandbox with no provider named is refused alike.
+        // A macOS job whose only Mac is out of reach is refused in the very
+        // words of one where there is no Mac at all. A kept macOS sandbox
+        // with no provider named is refused alike.
         let mut mac = reaching_only(provider(B, "Secret Mac", true), &[P1]);
         mac.resources.macos = Some(crate::places::SandboxMacosSpec::default());
         mac.sizing.allow_macos = true;
@@ -3175,11 +3182,67 @@ mod tests {
         assert_eq!(job_providers_for(&with_mac, &macos, Some(&other)).unwrap_err(), NO_MACOS_PROVIDER_IN_REACH);
         let kept_mac = JobSandbox { sandbox: Some("mac-1".into()), ..macos.clone() };
         assert_eq!(job_providers_for(&with_mac, &kept_mac, Some(&other)).unwrap_err(), NO_MACOS_PROVIDER_IN_REACH);
-        assert_eq!(job_providers_for(&with_mac[..1], &macos, Some(&other)).unwrap_err(), NO_MACOS_PROVIDER, "no Mac at all: as before");
+        assert_eq!(job_providers_for(&with_mac[..1], &macos, Some(&other)).unwrap_err(), NO_MACOS_PROVIDER_IN_REACH, "no Mac at all: the same words");
+        assert_eq!(job_providers_for(&with_mac[..1], &macos, None).unwrap_err(), NO_MACOS_PROVIDER, "the member: as before");
         assert!(!NO_MACOS_PROVIDER_IN_REACH.contains("Secret") && !NO_GPU_PROVIDER_IN_REACH.contains("Secret"));
         // A kept sandbox refused by the record names the sandbox alone.
         let why = kept_unreached("sb-9");
         assert!(why.contains("`sb-9`") && why.contains("does not reach this work"), "{why}");
+    }
+
+    /// What work held to a reach is refused with never tells what is out of
+    /// it: an id beyond it reads as one no provider has, and a workspace
+    /// whose providers all leave it out as one with none, whatever they
+    /// allow. The member's own refusals still say which.
+    #[test]
+    fn a_refusal_never_tells_what_is_out_of_the_works_reach() {
+        const GONE: &str = "sbx_01JD00000000000000000000ZZ";
+        let id = |s: &str| SandboxProviderId::parse(s).unwrap();
+        let sealed = work_in(P2, Some(SEALED), true);
+        // Behind the wall: one that takes any job, a Mac's and a GPU's too.
+        let mut able = reaching_only(provider(A, "Secret Lab", true), &[P1]);
+        able.resources.macos = Some(crate::places::SandboxMacosSpec::default());
+        able.sizing.allow_macos = true;
+        able.resources.gpus = vec!["A100".into()];
+        able.sizing.allow_gpu = true;
+        assert!(able.allows_macos() && able.gpu_jobs(), "the premise");
+        let light = reaching_only(provider(A, "Secret Lab", false), &[P1]);
+        let near = provider(B, "boat.dev", true);
+        let asks = [
+            JobSandbox::default(),
+            JobSandbox { os: Some("macos".into()), ..JobSandbox::default() },
+            JobSandbox { gpu: Some("A100".into()), ..JobSandbox::default() },
+            JobSandbox { sandbox: Some("sb-1".into()), ..JobSandbox::default() },
+            JobSandbox { sandbox: Some("sb-1".into()), os: Some("macos".into()), ..JobSandbox::default() },
+            JobSandbox { os: Some("windows".into()), ..JobSandbox::default() },
+            JobSandbox { os: Some("android".into()), ..JobSandbox::default() },
+        ];
+        let said = |providers: &[SandboxProvider], ask: &JobSandbox| job_providers_for(providers, ask, Some(&sealed)).map(|v| v.len());
+        for ask in &asks {
+            // None in reach: none set up, one for light work, one for all.
+            let none = said(&[], ask);
+            assert_eq!(none, Err(NO_HEAVY_PROVIDER_REACHES.to_owned()));
+            assert_eq!(said(std::slice::from_ref(&light), ask), none, "{ask:?}");
+            assert_eq!(said(std::slice::from_ref(&able), ask), none, "{ask:?}");
+            // One in reach: the same with one behind the wall as without.
+            assert_eq!(said(&[near.clone(), able.clone()], ask), said(std::slice::from_ref(&near), ask), "{ask:?}");
+        }
+        // Pinned: an id beyond reach, and one no provider has.
+        let pinned = |p: &str, reaching: Option<&crate::rows::Reaching>| job_providers_for(&[near.clone(), able.clone()], &JobSandbox { provider: Some(id(p)), ..JobSandbox::default() }, reaching).unwrap_err();
+        assert_eq!(pinned(A, Some(&sealed)).replace(A, GONE), pinned(GONE, Some(&sealed)));
+        // A list: alike, by name and by default.
+        let list = |providers: &[SandboxProvider], asked: Option<&SandboxProviderId>| list_provider_for(providers, asked, None, Some(&sealed)).map(|p| p.name.clone()).unwrap_err();
+        assert_eq!(list(&[], None), list(std::slice::from_ref(&able), None));
+        assert_eq!(list(&[], Some(&id(A))), list(std::slice::from_ref(&able), Some(&id(A))));
+        assert_eq!(list(std::slice::from_ref(&able), Some(&id(A))).replace(A, GONE), list(std::slice::from_ref(&able), Some(&id(GONE))));
+        // The member is told which it is, as before.
+        assert!(pinned(GONE, None).contains("no such sandbox provider: add it in Places first"));
+        let whole = |providers: &[SandboxProvider], ask: &JobSandbox| job_providers_for(providers, ask, None).map(|v| v.len()).unwrap_err();
+        assert!(whole(&[], &asks[0]).contains("no sandbox provider is set up"));
+        assert!(whole(std::slice::from_ref(&light), &asks[0]).contains("no sandbox provider takes heavy jobs"));
+        assert_eq!(whole(std::slice::from_ref(&near), &asks[1]), NO_MACOS_PROVIDER);
+        assert_eq!(whole(std::slice::from_ref(&near), &asks[2]), NO_GPU_PROVIDER);
+        assert!(list_provider_for(&[], None, None, None).unwrap_err().contains("no sandbox provider is set up"));
     }
 
     /// Slice 1 P2-2: `sandboxes.list` lists only a provider whose reach

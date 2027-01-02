@@ -317,6 +317,21 @@ pub(super) fn routine_runs_at(ctx: &Ctx, routine: &Routine) -> R<Vec<ExecTarget>
     }
 }
 
+/// Why `target` cannot be named for the work, if it cannot
+/// ([`Places::check_for_member`]): which sandbox provider leaves the work out
+/// is told to the member himself. Anyone else named it only once told of it
+/// ([`provider_untold`], [`as_read`]), and is told the same. Of any sandbox
+/// (`sandbox:auto`), which names none, only the member is told whether the
+/// workspace has a provider at all; a caller that is none of these, nothing
+/// of one out of reach ([`Places::check`]).
+fn refusal(ctx: &Ctx, target: &ExecTarget, reaching: Option<&Reaching>) -> R<Option<String>> {
+    let himself = matches!(ctx.actor, Actor::Member { .. }) && super::routine::reading_thread(ctx).is_none();
+    let whole = himself || !(matches!(ctx.actor, Actor::Outside { .. } | Actor::Page { .. }) || *target == ExecTarget::SandboxAuto);
+    let held = held(ctx)?;
+    let places = held.places();
+    Ok(if whole { places.check_for_member(target, reaching) } else { places.check(target, reaching) }.err())
+}
+
 /// Checks a target for work (`reaching`), or for the whole workspace.
 /// A machine the calling thread's work does not reach reads as one that is
 /// not there, before anything else is said of it, and so does a sandbox
@@ -336,9 +351,9 @@ fn check(ctx: &Ctx, target: &ExecTarget, reaching: Option<&Reaching>) -> R<()> {
     if let Some(why) = provider_untold(ctx, target, reaching)? {
         return invalid(why);
     }
-    match held(ctx)?.places().check(target, reaching) {
-        Ok(()) => Ok(()),
-        Err(why) => invalid(as_read(ctx, target, why)?),
+    match refusal(ctx, target, reaching)? {
+        None => Ok(()),
+        Some(why) => invalid(as_read(ctx, target, why)?),
     }
 }
 
@@ -699,10 +714,7 @@ pub(crate) fn refusal_for_thread(ctx: &Ctx, target: &ExecTarget, thread: &Thread
     if let Some(why) = provider_untold(ctx, target, Some(&reaching))? {
         return Ok(Some(why));
     }
-    match held(ctx)?.places().check(target, Some(&reaching)) {
-        Ok(()) => Ok(None),
-        Err(why) => as_read(ctx, target, why).map(Some),
-    }
+    refusal(ctx, target, Some(&reaching))?.map(|why| as_read(ctx, target, why)).transpose()
 }
 
 /// Where a thread lives, when what it inherits may leave it there

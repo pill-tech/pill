@@ -617,10 +617,10 @@ fn a_sandbox_jobs_ask_names_only_providers_in_reach_and_one_out_of_reach_is_refu
     // Pinned to Lab from Web: refused as asked, by its id, never asked.
     let pinned = JobSandbox { provider: Some(lab.clone()), ..kept.clone() };
     let why = format!("{:?}", w.refused(World::agent(&in_web), in_sandbox(&in_web, "make", pinned.clone())));
-    assert!(why.contains(&format!("`{lab}` does not reach this work")) && !why.contains("Lab"), "{why}");
+    assert!(why.contains(&pill_proto::sandbox_jobs::provider_not_in_reach(&lab)) && !why.contains("Lab"), "{why}");
     // The member's own start is held to the thread's reach too.
     let why = format!("{:?}", w.refused(w.member(), in_sandbox(&in_web, "make", pinned)));
-    assert!(why.contains("does not reach this work"), "{why}");
+    assert!(why.contains(&pill_proto::sandbox_jobs::provider_not_in_reach(&lab)), "{why}");
     // Both narrowed to Ops: none reaches Web, refused as asked.
     w.ok(w.member(), only(&boat, &ops));
     let why = format!("{:?}", w.refused(World::agent(&in_web), in_sandbox(&in_web, "make", kept.clone())));
@@ -639,9 +639,12 @@ fn a_sandbox_job_is_refused_before_it_is_asked_with_no_provider_or_bad_options()
     let t = w.thread(None, "Build");
     let asks = w.store.all::<Ask>().unwrap().len();
     match w.refused(World::agent(&t), in_sandbox(&t, "cargo test", JobSandbox::default())) {
-        Rejected::Conflict { reason } => assert!(reason.contains("no sandbox provider is set up"), "{reason}"),
+        Rejected::Conflict { reason } => assert!(reason.contains(pill_proto::sandbox_jobs::NO_HEAVY_PROVIDER_REACHES), "{reason}"),
         other => panic!("{other:?}"),
     }
+    // The member's own start is told that none is set up.
+    let why = w.refused(w.member(), in_sandbox(&t, "cargo test", JobSandbox::default())).to_string();
+    assert!(why.contains("no sandbox provider is set up"), "{why}");
     heavy_provider(&mut w);
     for bad in [
         JobSandbox { folder: Some("/".into()), ..JobSandbox::default() },

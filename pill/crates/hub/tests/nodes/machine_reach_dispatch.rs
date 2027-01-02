@@ -535,8 +535,9 @@ async fn pooled_with(scratch: &Scratch, env: &[(&str, &str)]) -> Pooled {
 /// the routine's is not, fails its run, for good and at once. The run's words
 /// name it to nobody: the member alone is told where the turn was tried
 /// (`Run.tried`, by id), and a thread the provider does not reach reads
-/// neither that nor the words; the turn's own thread is told which it is. (A
-/// machine narrowed so takes no turn at all: it waits.)
+/// neither that nor the words; the turn's own thread is told the id it was
+/// sent to, never the provider's name. (A machine narrowed so takes no turn
+/// at all: it waits.)
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_routines_turn_refused_where_it_inherits_is_named_nowhere_on_its_run() {
@@ -551,7 +552,7 @@ async fn a_routines_turn_refused_where_it_inherits_is_named_nowhere_on_its_run()
     client.done("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": pool }, "reach": only, "force": true }));
     client.done("routine.run_now", json!({ "routine": routine }));
     let (_, error) = failed_turn(&mut client, &thread);
-    assert!(error.contains("Pool does not reach this work"), "the premise: refused at placement, by name: {error:?}");
+    assert!(error.contains(&pool) && error.contains("in reach of this work") && !error.contains("Pool"), "the premise: refused at placement, by its id alone: {error:?}");
     let run = wait("the run to fail", QUICK, || {
         let rows = client.get("rows", json!({ "kind": "run" }));
         let run = rows.as_array()?.iter().map(|row| row["row"].clone()).find(|row| row["routine"] == json!(routine))?;

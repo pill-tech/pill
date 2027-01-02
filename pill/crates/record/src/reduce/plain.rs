@@ -1089,6 +1089,23 @@ pub(super) fn machine_seen(ctx: &Ctx, id: &str, isolated: bool, sight: Option<&S
     Ok(told.then_some(row))
 }
 
+/// Whether whoever asks may be told of a sandbox provider at all: a thread,
+/// by its `sight`; with none, the member and the hub alone, as
+/// [`machine_seen`] has it. Anyone else, and a thread that is not there, is
+/// never taken for one who sees every provider.
+fn told_of_providers(ctx: &Ctx, sight: Option<&Sight>) -> bool {
+    sight.is_some() || matches!(ctx.actor, Actor::Member { .. } | Actor::Hub)
+}
+
+/// A sandbox provider's name as the sender of this command, seeing by
+/// `sight` ([`sight_of`]), may be told it ([`sandbox_provider_name`]).
+pub(super) fn sandbox_provider_told(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Option<String>> {
+    if !told_of_providers(ctx, sight) {
+        return Ok(None);
+    }
+    sandbox_provider_name(ctx, id, sight)
+}
+
 /// The name of a machine whoever asks may be told of ([`machine_seen`]).
 /// None for one with no name too.
 pub(super) fn machine_name(ctx: &Ctx, id: &str, isolated: bool, sight: Option<&Sight>) -> R<Option<String>> {
@@ -1117,14 +1134,10 @@ fn vm_named(target: &Value, named: &dyn Fn(&str) -> Name) -> Option<Name> {
 /// that is not there is. By `sight` alone; with none, the member and the hub
 /// are told each, and anyone else none.
 fn target_named(ctx: &Ctx, target: &ExecTarget, sight: Option<&Sight>) -> R<String> {
-    let told = sight.is_some() || matches!(ctx.actor, Actor::Member { .. } | Actor::Hub);
     super::routine::target_words(
         target,
         |node, isolated| Ok(machine_name(ctx, node.as_str(), isolated, sight)?.unwrap_or_else(|| "a node".to_owned())),
-        |provider| {
-            let name = if told { sandbox_provider_name(ctx, provider.as_str(), sight)? } else { None };
-            Ok(name.unwrap_or_else(|| "a provider".to_owned()))
-        },
+        |provider| Ok(sandbox_provider_told(ctx, provider.as_str(), sight)?.unwrap_or_else(|| "a provider".to_owned())),
     )
 }
 
@@ -1172,7 +1185,7 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
         "wk" => RowKind::WikiPage,
         "skl" => RowKind::Skill,
         "mcp" => RowKind::McpServer,
-        "sbx" => return Ok(sandbox_provider_name(ctx, id, sight)?.map_or(Name::NotFound, Name::Is)),
+        "sbx" => return Ok(sandbox_provider_told(ctx, id, sight)?.map_or(Name::NotFound, Name::Is)),
         _ => return Ok(Name::Unknown),
     };
     let body: Option<String> = ctx
@@ -1343,7 +1356,7 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
 /// contact's conversation, as [`sandbox_provider_name`] names it none. One it
 /// is not told of reads as one not there.
 fn sandbox_provider_seen(ctx: &Ctx, provider: &SandboxProviderId, sight: Option<&Sight>) -> R<Option<SandboxProvider>> {
-    if sight.is_some_and(|mine| mine.contact) {
+    if !told_of_providers(ctx, sight) || sight.is_some_and(|mine| mine.contact) {
         return Ok(None);
     }
     let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider));
@@ -3417,6 +3430,21 @@ mod tests {
                         }
                     }
                     assert_eq!(said(ctx, &id(nameless))?, missing, "{who}: one with no name");
+                }
+                // Anyone else with no sight of their own, and a thread that
+                // is not there, is told of none, whatever its reach: never
+                // taken for the member or the hub.
+                let gone = Actor::Thread { thread: ThreadId::parse("thr_01JD0000000000000000000099").unwrap() };
+                let routine = Actor::Routine { routine: RoutineId::parse("rtn_01JD0000000000000000000099").unwrap() };
+                for actor in [Actor::Outside { name: "them".into() }, routine, gone] {
+                    ctx.actor = actor.clone();
+                    let sight = sight_of(ctx)?;
+                    assert!(sight.is_none(), "the premise: {actor:?} has no sight");
+                    for it in (0..providers.len()).map(id).chain([MISSING.to_owned()]) {
+                        assert!(matches!(name_seen(ctx, &it, sight.as_ref())?, Name::NotFound), "{actor:?} is told of {it}");
+                        assert!(sandbox_provider_seen(ctx, &SandboxProviderId::parse(&it).unwrap(), sight.as_ref())?.is_none(), "{actor:?} sees {it}");
+                        assert_eq!(super::super::setting::target_text(ctx, Some(&format!("sandbox:{it}").parse::<ExecTarget>().unwrap()))?, "A a provider's sandbox", "{actor:?}: {it}");
+                    }
                 }
                 Ok(())
             })

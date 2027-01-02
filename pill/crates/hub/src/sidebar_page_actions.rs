@@ -67,7 +67,7 @@ use std::time::Duration;
 use pill_proto::view_offers::StockViewChecked;
 use pill_proto::wire::{PageActionAuthInput, PageActionAuthUpdate, PageActionCheck, PageActionResult, PageActionRun};
 use pill_proto::{
-    Actor, Command, MemberId, Millis, NodeId, PageAuthScope, ProjectId, Shown, SidebarPage, SidebarPageAction, SidebarPageActionFailed, SidebarPageAsked, SidebarPageDatasetPut,
+    Actor, Command, MemberId, Millis, NodeId, PageAuthScope, ProjectId, Reaching, Shown, SidebarPage, SidebarPageAction, SidebarPageActionFailed, SidebarPageAsked, SidebarPageDatasetPut,
     SidebarPageId, SidebarPageRefreshMark, SidebarPageSecretRef, SidebarPageStatus, SidebarPageWaitingFor,
 };
 use serde_json::{json, Value};
@@ -186,9 +186,10 @@ pub struct SmokeView {
 /// What checks a bundle at each width before it is published: what can be
 /// told of the bundle without running it ([`StaticSmoke`]) today; a
 /// sandboxed headless browser (S2b) later. Tests give their own. `kit`: the
-/// one the bundle is stamped with, whose names alone it is run with.
+/// one the bundle is stamped with, whose names alone it is run with. `work` is
+/// whose content the bundle is: it is sent nowhere that does not reach it.
 pub trait SmokeCheck: Send + Sync + 'static {
-    fn views(&self, html: String, kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>>;
+    fn views(&self, html: String, kit: u32, widths: Vec<u32>, work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>>;
 }
 
 /// Without a browser: it runs nothing, and says so, which leaves a bundle to
@@ -197,7 +198,7 @@ pub trait SmokeCheck: Send + Sync + 'static {
 pub struct StaticSmoke;
 
 impl SmokeCheck for StaticSmoke {
-    fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+    fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>, _work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>> {
         Box::pin(async { Err("this hub has nothing to run a page in".to_owned()) })
     }
 }
@@ -223,12 +224,13 @@ pub fn default_smoke() -> Arc<dyn SmokeCheck> {
 /// A bundle smoke checked at [`SMOKE_WIDTHS`]: `Ok` with what was seen, or
 /// why it is refused (what it threw at which width, or that it never said
 /// ready). A smoke runner that cannot run at all lets the publish through
-/// with the static check alone, and says so.
-pub async fn smoke_check(smoke: &dyn SmokeCheck, html: &str, kit: u32) -> Result<Value, String> {
+/// with the static check alone, and says so; so does one with nowhere to
+/// run it that `work` reaches.
+pub async fn smoke_check(smoke: &dyn SmokeCheck, html: &str, kit: u32, work: &Reaching) -> Result<Value, String> {
     if !calls_ready(html) {
         return Err("the page never calls `pill.ready()`: call it once its first view is drawn, or the host shows Roll back after 5 s".into());
     }
-    let views = match smoke.views(html.to_owned(), kit, SMOKE_WIDTHS.to_vec()).await {
+    let views = match smoke.views(html.to_owned(), kit, SMOKE_WIDTHS.to_vec(), work.clone()).await {
         Ok(views) => views,
         Err(why) => return Ok(json!({ "smoke": "static", "why": why })),
     };
@@ -1628,6 +1630,19 @@ pub fn checked_args(action: &SidebarPageAction, args: Value) -> Result<Value, St
     Ok(args)
 }
 
+/// Whose content a published page is, as a sandbox provider's reach weighs
+/// it: the work of the project it lands in (none: outside projects) and,
+/// published by a thread, all of that thread's, which wrote it. A provider
+/// must reach every side. Refused (`None`) for a thread that is not there.
+fn publish_work(store: &pill_record::SqliteStore, actor: &Actor, project: Option<&ProjectId>) -> Result<Option<Reaching>, pill_record::StoreError> {
+    let mut work = crate::reach::of_work(store, project)?;
+    if let Actor::Thread { thread } = actor {
+        let Some(row) = store.find::<pill_proto::Thread>(thread.as_str())? else { return Ok(None) };
+        work.between = crate::reach::reaching(store, &row)?.sides().cloned().collect();
+    }
+    Ok(Some(work))
+}
+
 /// Before a publish goes to the record: a new bundle smoke checked, and new
 /// or changed actions preflighted on their nodes. A preflight that found a
 /// node away, or a closure not approved yet, lets the publish through (the
@@ -1640,19 +1655,42 @@ pub fn checked_args(action: &SidebarPageAction, args: Value) -> Result<Value, St
 /// by its text alone. None where it brings none.
 pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, command: &Command, staged: &crate::sidebar_pages::Staged) -> Result<Option<StockViewChecked>, pill_proto::Rejected> {
     let Command::SidebarPageUpsert(up) = command else { return Ok(None) };
+    let html = staged.html();
+    if html.is_none() && up.actions.as_ref().is_none_or(|a| a.is_empty()) {
+        return Ok(None);
+    }
+    // Where it lands, before anything of it is run anywhere: the bundle is
+    // that project's content, sealed or not.
+    let (target, who) = (up.clone(), actor.clone());
+    let landing: Result<Landing, crate::record::RecordError> = record
+        .read(move |store| {
+            let Some((project, had)) = store.sidebar_page_publish_target(&who, &target)? else { return Ok(None) };
+            Ok(publish_work(store, &who, project.as_ref())?.map(|work| (project, had, work)))
+        })
+        .await;
     let mut checked = None;
-    if let Some(html) = staged.html() {
-        let smoke = actions.map_or_else(default_smoke, |a| a.smoke());
+    if let Some(html) = html {
+        // Landing nowhere (the record will refuse it), or whose work it is
+        // not read: checked without running it, never sent to a sandbox.
+        let (smoke, work) = match &landing {
+            Ok(Some((_, _, work))) => (actions.map_or_else(default_smoke, |a| a.smoke()), work.clone()),
+            _ => (default_smoke(), Reaching::default()),
+        };
         let kit = up.kit.unwrap_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST);
-        let seen = smoke_check(smoke.as_ref(), html, kit).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
+        let seen = smoke_check(smoke.as_ref(), html, kit, &work).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
         checked = Some(if seen["smoke"] == "passed" { StockViewChecked::Ran } else { StockViewChecked::Static });
     }
-    preflight_new(actions, record, actor, shown, up, staged).await?;
+    preflight_new(actions, record, actor, shown, up, landing, staged).await?;
     Ok(checked)
 }
 
-/// [`before_publish`]'s second half: the actions a publish brings.
-async fn preflight_new(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, up: &pill_proto::SidebarPageUpsert, staged: &crate::sidebar_pages::Staged) -> Result<(), pill_proto::Rejected> {
+/// Where a publish lands: its project, the actions the page has now, and whose
+/// work it is ([`publish_work`]). None where the record will refuse it.
+type Landing = Option<(Option<ProjectId>, Vec<SidebarPageAction>, Reaching)>;
+
+/// [`before_publish`]'s second half: the actions a publish brings, for where
+/// it was read to land.
+async fn preflight_new(actions: Option<&Arc<Actions>>, record: &Record, actor: &Actor, shown: &pill_proto::Shown, up: &pill_proto::SidebarPageUpsert, landing: Result<Landing, crate::record::RecordError>, staged: &crate::sidebar_pages::Staged) -> Result<(), pill_proto::Rejected> {
     let Some(new) = up.actions.as_ref().filter(|a| !a.is_empty()) else { return Ok(()) };
     // Only what changed: an action the page has as it is, under any name,
     // was checked when it was published, or waits for its machine's owner
@@ -1666,9 +1704,8 @@ async fn preflight_new(actions: Option<&Arc<Actions>>, record: &Record, actor: &
     // `sidebar_page_update_meta`, or a revert is not a publish and checks
     // nothing ahead: a secret its new project's work may not use is refused
     // at its first run, and said in its diagnostics.)
-    let (target, who) = (up.clone(), actor.clone());
-    let (project, had): (Option<ProjectId>, Vec<SidebarPageAction>) = match record.read(move |store| store.sidebar_page_publish_target(&who, &target)).await {
-        Ok(Some(found)) => found,
+    let (project, had): (Option<ProjectId>, Vec<SidebarPageAction>) = match landing {
+        Ok(Some((project, had, _))) => (project, had),
         Ok(None) => return Ok(()),
         // A View given every View's sign-in is refused, as sealed, when
         // where it lands cannot be read; any other is let through unchecked.
@@ -1770,7 +1807,7 @@ mod tests {
     struct Views(Vec<SmokeView>);
 
     impl SmokeCheck for Views {
-        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>, _work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>> {
             let views = self.0.clone();
             Box::pin(async move { Ok(views) })
         }
@@ -1779,7 +1816,7 @@ mod tests {
     struct Broken;
 
     impl SmokeCheck for Broken {
-        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>, _work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>> {
             Box::pin(async { Err("no browser".to_owned()) })
         }
     }
@@ -1793,26 +1830,26 @@ mod tests {
     #[tokio::test]
     async fn a_bundle_is_smoke_checked_at_both_widths() {
         // Passes at both widths.
-        let passed = smoke_check(&Views(vec![fine(390), fine(1280)]), READY, 2).await.unwrap();
+        let passed = smoke_check(&Views(vec![fine(390), fine(1280)]), READY, 2, &Reaching::default()).await.unwrap();
         assert_eq!(passed["smoke"], "passed");
         // An uncaught error at either width refuses it, naming the width.
-        let threw = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: true, errors: vec!["TypeError: x is undefined".into()] }]), READY, 2).await.unwrap_err();
+        let threw = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: true, errors: vec!["TypeError: x is undefined".into()] }]), READY, 2, &Reaching::default()).await.unwrap_err();
         assert!(threw.contains("1280px") && threw.contains("TypeError"), "{threw}");
-        let phone = smoke_check(&Views(vec![SmokeView { width: 390, ready: true, errors: vec!["boom".into(), "again".into()] }, fine(1280)]), READY, 2).await.unwrap_err();
+        let phone = smoke_check(&Views(vec![SmokeView { width: 390, ready: true, errors: vec!["boom".into(), "again".into()] }, fine(1280)]), READY, 2, &Reaching::default()).await.unwrap_err();
         assert!(phone.contains("390px") && phone.contains("1 more"), "{phone}");
         // Never ready in time at a width.
-        let late = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: false, errors: Vec::new() }]), READY, 2).await.unwrap_err();
+        let late = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: false, errors: Vec::new() }]), READY, 2, &Reaching::default()).await.unwrap_err();
         assert!(late.contains("did not call `pill.ready()`") && late.contains("1280px"), "{late}");
         // A width the runner never ran at is not taken as passed.
-        assert!(smoke_check(&Views(vec![fine(1280)]), READY, 2).await.unwrap_err().contains("390px"));
+        assert!(smoke_check(&Views(vec![fine(1280)]), READY, 2, &Reaching::default()).await.unwrap_err().contains("390px"));
         // A bundle that never names `pill.ready()` is refused before any run.
-        let never = smoke_check(&Views(vec![fine(390), fine(1280)]), "<main class=\"u-page\"></main>", 2).await.unwrap_err();
+        let never = smoke_check(&Views(vec![fine(390), fine(1280)]), "<main class=\"u-page\"></main>", 2, &Reaching::default()).await.unwrap_err();
         assert!(never.contains("never calls `pill.ready()`"), "{never}");
         // Without a browser: the static check alone, and a runner that
         // cannot start lets it through, saying so.
-        assert_eq!(smoke_check(&StaticSmoke, READY, 2).await.unwrap()["smoke"], "static", "never said to have passed a run");
-        assert!(smoke_check(&StaticSmoke, "<main></main>", 2).await.is_err());
-        assert_eq!(smoke_check(&Broken, READY, 2).await.unwrap()["smoke"], "static");
+        assert_eq!(smoke_check(&StaticSmoke, READY, 2, &Reaching::default()).await.unwrap()["smoke"], "static", "never said to have passed a run");
+        assert!(smoke_check(&StaticSmoke, "<main></main>", 2, &Reaching::default()).await.is_err());
+        assert_eq!(smoke_check(&Broken, READY, 2, &Reaching::default()).await.unwrap()["smoke"], "static");
     }
 
     #[test]
@@ -2352,7 +2389,7 @@ mod tests {
     struct Refuses;
 
     impl SmokeCheck for Refuses {
-        fn views(&self, _html: String, _kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, widths: Vec<u32>, _work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>> {
             Box::pin(async move { Ok(widths.into_iter().map(|width| SmokeView { width, ready: true, errors: vec!["ReferenceError: x".into()] }).collect()) })
         }
     }
@@ -2391,6 +2428,58 @@ mod tests {
                 assert_eq!(before_publish(Some(&actions), &s.record, &member, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap(), said, "{name}");
             }
         }
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    /// Notes the work each bundle is checked for.
+    #[derive(Default)]
+    struct Notes(Arc<Mutex<Vec<Reaching>>>);
+
+    impl SmokeCheck for Notes {
+        fn views(&self, _html: String, _kit: u32, widths: Vec<u32>, work: Reaching) -> BoxFut<Result<Vec<SmokeView>, String>> {
+            self.0.lock().unwrap().push(work);
+            Box::pin(async move { Ok(widths.into_iter().map(fine).collect()) })
+        }
+    }
+
+    /// A bundle is checked as the work of the project it lands in, read
+    /// before anything of it runs, and of the thread that wrote it; one that
+    /// lands nowhere is never handed to what runs pages at all.
+    #[tokio::test]
+    async fn a_bundle_is_smoke_checked_as_its_projects_work() {
+        let s = setup("smoke-work", |_| {}).await;
+        let member = Actor::Member { member: s.owner.clone() };
+        let made = async |key: &str, name: &str, args: Value| -> String {
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match s.record.apply(Envelope::new(key, member.clone(), command)).await.unwrap().output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        };
+        let vault: ProjectId = made("vault", "project.create", json!({ "name": "Client A" })).await.parse().unwrap();
+        let wall = made("wall", "compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+        made("seal", "project.set_compartment", json!({ "project": vault, "compartment": wall })).await;
+        let inside = Actor::Thread { thread: made("inside", "thread.create", json!({ "project": vault, "title": "Inside" })).await.parse().unwrap() };
+        let open = Actor::Thread { thread: made("open", "thread.create", json!({ "project": page_row(&s).await.project, "title": "Open" })).await.parse().unwrap() };
+        let pages = SidebarPages::new(s.dir.join("sidebar_pages"));
+        let notes = Notes::default();
+        let seen = notes.0.clone();
+        let actions = Actions::new(s.record.clone(), pages.clone(), s.keys.clone(), s.clock.clone(), s.link.clone(), Arc::new(notes));
+        // No action in it: where it lands is read all the same.
+        let publish = async |actor: &Actor| {
+            let mut up = Command::SidebarPageUpsert(SidebarPageUpsert { project: Some(vault.clone()), slug: Some("books".into()), title: Some("Books".into()), html: Some(READY.into()), ..Default::default() });
+            let staged = crate::sidebar_pages::prepare(&pages, actor, &HashSet::new(), &mut up).unwrap();
+            before_publish(Some(&actions), &s.record, actor, &pill_proto::Shown::Unsaid, &up, &staged).await.unwrap();
+            seen.lock().unwrap().drain(..).collect::<Vec<_>>()
+        };
+        for (who, sides) in [(&member, 2), (&inside, 4)] {
+            let checked = publish(who).await;
+            assert_eq!(checked.len(), 1, "{who:?}");
+            assert_eq!(checked[0].sides().count(), sides, "{who:?}: {checked:?}");
+            assert!(checked[0].sides().all(|side| side.sealed && side.project.as_ref() == Some(&vault)), "{who:?}: {checked:?}");
+        }
+        // A thread outside the wall: the record's to refuse, run nowhere.
+        assert!(publish(&open).await.is_empty(), "a page that lands nowhere was handed to a sandbox's check");
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
