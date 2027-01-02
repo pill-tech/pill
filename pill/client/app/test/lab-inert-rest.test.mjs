@@ -41,13 +41,19 @@ export {
   l as m,
 } from "./z";
 export * as n from "./n";
+export const [o, setO] = createSignal<string | null>(null, { ownedWrite: true });
+export const [
+  , // none for the first
+  p = 1,
+  ...q
+]: number[] = [1, 2, 3];
 export type { Gone } from "./z";
 export type Alias = string;
 export interface Face {}
 export default k;
 `,
 );
-const ALL = ["E", "a", "b", "c", "d", "f", "g", "i", "j", "m", "n"];
+const ALL = ["E", "a", "b", "c", "d", "f", "g", "i", "j", "m", "n", "o", "p", "q", "setO"];
 
 test("every value the real module exports is filled in, in each form, and no type, comment or default", async () => {
   const mod = await filled("kit/forms", "");
@@ -65,6 +71,7 @@ const FORMS = {
   "export function*": `export function* d() { yield "own"; }`,
   "export async function*": `export async function *d() { yield "own"; }`,
   "export class": `export class d { static own = "own"; }`,
+  "export const [ … ]": `export const [a, d] = [1, () => "own"];`,
   "export { … }": `const d = () => "own"; export { d };`,
   "export { … as … }": `const own = () => "own"; export { own as d };`,
   "export { … } over lines": `const d = () => "own"; const a = 1;\nexport {\n  a, // the first\n  d,\n};`,

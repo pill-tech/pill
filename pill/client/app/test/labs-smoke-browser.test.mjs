@@ -79,8 +79,9 @@ async function drawn(url, flag, want) {
     page.on("response", (r) => r.status() >= 400 && wrong.push(`HTTP ${r.status()}: ${r.url()}`));
     await page.goto(url);
     const what = (e) => assert.fail(`${url} did not draw ${want}: ${[e.message, ...wrong].join("\n")}`);
-    // Every page of a lab that stops loading still fails within the runner's 180 s for the whole lab.
-    await page.waitForFunction((f) => !!globalThis[f], flag, { timeout: 30_000 }).catch(what);
+    // The page has loaded by here, so this waits only for it to draw. Five pages that never do take under 110 s, well
+    // within the runner's 180 s for the whole lab, so each still says what stopped it.
+    await page.waitForFunction((f) => !!globalThis[f], flag, { timeout: 20_000 }).catch(what);
     await page.locator(want).first().waitFor({ state: "visible", timeout: 10_000 }).catch(what);
     const words = await page.locator(want).first().evaluate((e) => (e instanceof HTMLTextAreaElement ? e.value : e.innerText));
     assert.notEqual(words.trim(), "", `${url}: ${want} is empty`);

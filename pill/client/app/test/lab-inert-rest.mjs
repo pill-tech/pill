@@ -5,18 +5,26 @@ import { resolve } from "node:path";
 
 /**
  * The names of the values a module's text exports, never its types: what it declares (`export const`, `function`,
- * `async function`, `class`, …) and what it lists (`export { a, b as c }`, its own or another module's with `from`, and
- * `export * as d`). A bare `export *` names nothing, and is not followed. `lines`: only an `export` that starts a line, as the app's own sources
- * are written, so none a comment there speaks of; a stand-in may hold several on one line.
+ * `async function`, `class`, …, and each name of a flat `export const [a, b] =`) and what it lists (`export { a, b as c }`,
+ * its own or another module's with `from`, and `export * as d`). Not seen, and in none of the app's sources but the
+ * first: what a bare `export *` passes on, `export const { a } =`, and the second name of `export const a = 1, b = 2`.
+ * `lines`: only an `export` that starts a line, as the app's own sources are written, so none a comment there speaks
+ * of; a stand-in may hold several on one line.
  */
 export function valueExports(text, { lines = false } = {}) {
   const at = lines ? "^" : "(?<![\\w$.])";
   const names = new Set();
   const declared = new RegExp(`${at}export\\s+(?:(?:async\\s+)?function\\b\\s*\\*?|(?:const|let|var|class)\\b|\\*\\s*as\\b)\\s*([A-Za-z_$][\\w$]*)`, "gm");
   for (const m of text.matchAll(declared)) names.add(m[1]);
+  const parts = (list) => list.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "").split(",").map((part) => part.trim());
+  for (const m of text.matchAll(new RegExp(`${at}export\\s+(?:const|let|var)\\s*\\[([^\\]]*)\\]`, "gm")))
+    for (const t of parts(m[1])) {
+      // A place left empty (`[, b]`) names nothing; `...rest` and `b = 1` name `rest` and `b`.
+      const name = /^(?:\.{3}\s*)?([A-Za-z_$][\w$]*)/.exec(t);
+      if (name) names.add(name[1]);
+    }
   for (const m of text.matchAll(new RegExp(`${at}export\\s*\\{([^}]*)\\}`, "gm")))
-    for (const part of m[1].replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "").split(",")) {
-      const t = part.trim();
+    for (const t of parts(m[1])) {
       if (!t || /^type\s/.test(t)) continue;
       names.add(t.split(/\s+as\s+/).pop().trim());
     }
