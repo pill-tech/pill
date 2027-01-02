@@ -13,15 +13,16 @@
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as createTcp } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { createServer as createTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { findChrome, launchChrome } from "../../../e2e/lib/chrome.mjs";
 import { makeTestTls } from "../../../e2e/sandbox-provider-suite/lib/testtls.mjs";
+import { fileUnder, requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BIN = resolve(here, "../../../target/release");
@@ -315,14 +316,11 @@ test("paired by a link: the token is never written down; signed out here, nothin
 
 test("on another origin, through the relay: its key alone signs it in, and a hub's sign-out reaches it", async () => {
   // The app as a static host serves it, with no hub at its address.
-  const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".wasm": "application/wasm", ".woff2": "font/woff2" };
   const host = createServer((req, res) => {
-    const path = new URL(req.url, "http://x").pathname;
-    const file = join(DIST, path);
-    const there = file.startsWith(DIST + sep) && existsSync(file) && statSync(file).isFile();
-    if (!there && extname(path)) return res.writeHead(404).end();
-    const at = there ? file : join(DIST, "index.html");
-    res.writeHead(200, { "content-type": TYPES[extname(at)] ?? "application/octet-stream" }).end(readFileSync(at));
+    const path = requestPath(req, res);
+    if (path === null) return;
+    // A path with no file and no extension is the app's own (Pages' SPA fallback).
+    sendFile(res, DIST, fileUnder(DIST, path) || extname(path) ? path : "/");
   });
   await new Promise((r) => host.listen(0, "127.0.0.1", r));
   stops.push(() => host.close());

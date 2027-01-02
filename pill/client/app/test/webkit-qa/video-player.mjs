@@ -15,11 +15,12 @@
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_ALIAS } from "../sync-alias.mjs";
+import { requestPath, sendFile } from "../static-files-lib.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "../..");
@@ -155,9 +156,9 @@ async function main() {
     const solid = (await import("@solidjs/vite-plugin")).default;
     await build({ configFile: false, root: srcDir, logLevel: "warn", plugins: [solid()], define: { __PILL_APP_VERSION__: J("") }, resolve: { alias: SYNC_ALIAS }, build: { outDir, emptyOutDir: true, target: "es2022", sourcemap: false, minify: false } });
 
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const path = requestPath(req, res);
+      if (path === null) return;
       if (path === "/film.webm") {
         const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
         if (!m) return void res.writeHead(200, { "content-type": "video/webm", "accept-ranges": "bytes", "content-length": String(bytes.length) }).end(bytes);
@@ -166,9 +167,7 @@ async function main() {
         const to = m[2] ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
         return void res.writeHead(206, { "content-type": "video/webm", "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${bytes.length}`, "content-length": String(to - from + 1) }).end(bytes.subarray(from, to + 1));
       }
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${server.address().port}/`;

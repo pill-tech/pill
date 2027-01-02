@@ -30,14 +30,15 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 import { mixedPdf, rtlPdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
@@ -163,14 +164,12 @@ async function harness() {
     // The app's own face, as its index.html declares it.
     copyFileSync(resolve(here, "../public/fonts/InstrumentSans-latin.woff2"), join(outDir, "instrument.woff2"));
     const pdfs = { "/f/renewal.pdf": Buffer.from(rtlPdf()), "/f/mixed.pdf": Buffer.from(mixedPdf()) };
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".woff2": "font/woff2" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const path = requestPath(req, res);
+      if (path === null) return;
       const pdf = pdfs[path];
       if (pdf) return void res.writeHead(200, { "content-type": "application/pdf", "content-length": pdf.length }).end(pdf);
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     browser = await launchBrowser();

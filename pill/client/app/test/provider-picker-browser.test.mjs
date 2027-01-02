@@ -15,13 +15,14 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = resolve(APP, "src");
@@ -312,17 +313,10 @@ describe("the provider and model screens, used", () => {
     const { build } = await import("vite");
     const solid = (await import("@solidjs/vite-plugin")).default;
     await build({ root: dir, configFile: false, logLevel: "error", plugins: [swap, solid()], define: { __PILL_APP_VERSION__: J("") }, resolve: { alias: SYNC_ALIAS }, worker: { format: "es" }, build: { outDir: out, emptyOutDir: true, target: "es2022", sourcemap: false, minify: false }, publicDir: false });
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
     server = createServer((req, res) => {
-      let path;
-      try {
-        path = decodeURIComponent((req.url ?? "/").split("?")[0]);
-      } catch {
-        return void res.writeHead(400).end(); // a malformed escape (`/%zz`)
-      }
-      const file = join(out, path === "/" ? "index.html" : path);
-      if (!file.startsWith(out + sep) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      const path = requestPath(req, res);
+      if (path === null) return;
+      sendFile(res, out, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     page = await openChrome(`http://127.0.0.1:${server.address().port}/`);

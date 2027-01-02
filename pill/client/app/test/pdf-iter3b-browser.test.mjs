@@ -21,7 +21,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
@@ -30,6 +30,7 @@ import { samplePdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -651,14 +652,12 @@ async function harness(flags = []) {
       worker: { format: "es" },
       build: { outDir, emptyOutDir: true, target: "es2022", sourcemap: false, minify: false },
     });
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const path = requestPath(req, res);
+      if (path === null) return;
       const pdf = FILES[path];
       if (pdf) return void res.writeHead(200, { "content-type": "application/pdf", "content-length": pdf.length }).end(Buffer.from(pdf));
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     page = await openChrome(`http://127.0.0.1:${server.address().port}/`, flags);

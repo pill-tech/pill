@@ -25,14 +25,15 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { columnsPdf, samplePdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
@@ -156,13 +157,11 @@ async function harness() {
       build: { outDir, emptyOutDir: true, target: "es2022", minify: false, rollupOptions: { output: { chunkFileNames: (c) => (Object.keys(c.modules ?? {}).concat(c.moduleIds ?? []).some((m) => /node_modules\/textglide\//.test(m)) ? "assets/textglide-[hash].js" : "assets/[name]-[hash].js") } } },
     });
     const pdfs = { "/f/columns.pdf": Buffer.from(columnsPdf()), "/f/other.pdf": Buffer.from(samplePdf({ field: false })) };
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const path = requestPath(req, res);
+      if (path === null) return;
       if (pdfs[path]) return void res.writeHead(200, { "content-type": "application/pdf", "content-length": pdfs[path].length }).end(pdfs[path]);
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     browser = await launchBrowser();

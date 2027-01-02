@@ -25,7 +25,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
@@ -34,6 +34,7 @@ import { pageDrawn } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -832,15 +833,13 @@ async function harness(opener = openChrome) {
       worker: { format: "es" },
       build: { outDir, emptyOutDir: true, target: "es2022", sourcemap: false, minify: false },
     });
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const path = requestPath(req, res);
+      if (path === null) return;
       const pdf = FILES[path];
       if (pdf) return void res.writeHead(200, { "content-type": "application/pdf", "content-length": pdf.length }).end(Buffer.from(pdf));
       if (path === "/fonts/InstrumentSans-latin.woff2") return void res.writeHead(200, { "content-type": "font/woff2" }).end(readFileSync(join(APP, "public/fonts/InstrumentSans-latin.woff2")));
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     page = await open(opener);

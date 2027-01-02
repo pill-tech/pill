@@ -22,11 +22,12 @@ import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -670,9 +671,9 @@ async function harness(files, plugins = [], { block = null } = {}) {
       worker: { format: "es" },
       build: { outDir, emptyOutDir: true, target: "es2022", sourcemap: false, minify: false },
     });
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const path = requestPath(req, res);
+      if (path === null) return;
       hits.push(path);
       if (path.startsWith("/hang/")) {
         // A stream that never answers: only the errors the test raises reach the element.
@@ -716,9 +717,7 @@ async function harness(files, plugins = [], { block = null } = {}) {
         return void answer();
       }
       if (block?.test(path)) return void res.writeHead(404, { "content-type": "text/plain" }).end("gone");
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     page = await openChrome(`http://127.0.0.1:${server.address().port}/`);

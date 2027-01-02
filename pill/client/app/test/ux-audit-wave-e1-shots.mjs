@@ -20,14 +20,15 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -205,15 +206,13 @@ async function build() {
   return outDir;
 }
 
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
 function serve(outDir) {
   return createServer((req, res) => {
-    const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+    const path = requestPath(req, res);
+    if (path === null) return;
     const f = FILES[path];
     if (f) return void res.writeHead(200, { "content-type": f[0], "content-length": f[1].length }).end(f[1]);
-    const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-    if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+    sendFile(res, outDir, path);
   });
 }
 

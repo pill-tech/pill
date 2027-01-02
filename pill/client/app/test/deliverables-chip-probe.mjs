@@ -7,12 +7,13 @@
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { requestPath, sendFile } from "./static-files-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -391,12 +392,10 @@ export async function serveProbe({ forceCoarse = false } = {}) {
       // CSS through Lightning CSS at the app's target, as the app's build does (a rule it would lower, `:dir()`, lowered here too).
       build: { outDir, emptyOutDir: true, target: "es2022", sourcemap: false, minify: false, cssMinify: "lightningcss" },
     });
-    const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
     server = createServer((req, res) => {
-      const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
-      const file = join(outDir, path === "/" ? "index.html" : path.replace(/^\/+/, ""));
-      if (!file.startsWith(outDir) || !existsSync(file)) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+      const path = requestPath(req, res);
+      if (path === null) return;
+      sendFile(res, outDir, path);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
   } catch (e) {
