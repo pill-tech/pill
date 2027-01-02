@@ -3741,6 +3741,119 @@ async fn a_place_used_as_its_git_account_is_removed_is_told_of() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `of` health checked on `node`, as in the background: what the machine says
+/// does not matter here.
+async fn looks_at(hub: &crate::Hub, node: &NodeId, of: &IntegrationProfileRow) {
+    let run = IntegrationRunSpec { integration_id: "github".into(), profile: of.slug.clone(), program: "gh".into(), ..IntegrationRunSpec::default() };
+    let look = IntegrationOp::Probe { run, timeout_ms: 1_000, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() };
+    let _ = hub.way.files().unwrap().integration_for_profile(node, Some(&of.id), look, KEEPS_WAIT).await;
+}
+
+/// A health check of `of`'s kept in the record, as it ends.
+async fn found_signed_out(hub: &crate::Hub, id: &str, of: &IntegrationProfileRow) {
+    let found = pill_proto::IntegrationProfileChecked::found(of.id.clone(), ProfileAuthState::Expired, None);
+    hub.record.hub(id.to_owned(), Command::HubIntegrationProfileChecked(found)).await.unwrap();
+    let id = of.id.to_string();
+    let row = hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap();
+    assert!(row.last_tested_at.is_some() && row.health_last_ok_at.is_none(), "the premise");
+}
+
+/// Health checks leave no sign-in on a machine: a Git account's that were all
+/// that went there is wiped, and its owner told of nothing as that fails, though
+/// the hub started again since. One signed in there too, before a check or after,
+/// is told of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_account_only_health_checked_on_its_machine_is_wiped_without_an_alert() {
+    for signed_in in [None, Some("before"), Some("after")] {
+        let (dir, hub, actor, node) = connected_hub("git-account-looked-at").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        let (account, row) = token_account(&hub, &actor, "octo").await;
+        if signed_in == Some("before") {
+            signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        }
+        for check in ["first", "second"] {
+            looks_at(&hub, &node, &row).await;
+            found_signed_out(&hub, check, &row).await;
+        }
+        if signed_in == Some("after") {
+            signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        }
+        let place = (node.clone(), "github".to_owned(), row.slug.clone());
+        let used = super::used_places::Used::of(&place, row.id.as_str());
+        assert!(hub.way.outbox.take(&node, 1));
+        let hub = started_again(hub, &dir).await;
+        let files = hub.way.files().unwrap().clone();
+        assert_eq!(files.used_places(), std::slice::from_ref(&used), "{signed_in:?}");
+        machine.back(&hub, &node, 2);
+        machine.wipes(Wiping::Refuses);
+        on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+        until_so("its last wipe", || machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count() == 3).await;
+        if signed_in.is_some() {
+            assert_eq!(told_at_least(&hub, 1).await.len(), 1, "{signed_in:?}");
+        } else {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        }
+        assert!(files.wipe_pending(&place) && files.used_places() == [used], "{signed_in:?}");
+        drop(files);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Tested, with no machine of it listed, a Git account's profile was used by a
+/// hub from before the list: it may be signed in there, so that its machine
+/// refuses is told. So it is once that machine is back and only checked since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_account_tested_before_the_list_was_kept_is_told_of() {
+    for checked_since in [false, true] {
+        let (dir, hub, actor, node) = connected_hub("git-account-from-before").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.wipes(Wiping::Refuses);
+        let (account, row) = token_account(&hub, &actor, "octo").await;
+        found_signed_out(&hub, "before", &row).await;
+        assert!(hub.way.files().unwrap().used_places().is_empty(), "the premise");
+        if checked_since {
+            looks_at(&hub, &node, &row).await;
+            found_signed_out(&hub, "since", &row).await;
+        }
+        on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+        let told = told_at_least(&hub, 1).await;
+        assert!(told.len() == 1 && told[0].starts_with(&format!("Pill couldn't remove the sign-in kept for GitHub \u{b7} {} from ", row.slug)), "since: {checked_since}, {told:?}");
+        assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count(), 3);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A profile added under the name a Git account's had, and signed in before the
+/// wipe of that one's is begun, keeps its sign-in: the one before never used
+/// that place, so nothing there is its.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_signed_in_under_a_removed_git_accounts_name_keeps_its_sign_in() {
+    let (dir, hub, actor, node) = connected_hub("git-account-name-again").await;
+    let machine = Machine::connect(&hub, &node, 1);
+    let (account, gone) = token_account(&hub, &actor, "octo").await;
+    let remove: Command = serde_json::from_value(json!({ "name": "git_account.remove", "args": { "git_account": account } })).unwrap();
+    let leaving = leaving_with_git_account(&hub.way, &remove).await;
+    assert!(leaving.targets.is_empty() && leaving.unused.len() == 1, "the premise");
+    let applied = hub.record.apply(pill_proto::Envelope::new("git-remove", actor.clone(), remove)).await.unwrap();
+    let next = add_slugged(&hub, &actor, "add-next", &gone.slug).await;
+    assert!(next.id != gone.id && next.slug == gone.slug, "the premise");
+    signs_in(&hub, &node, &next, "secret-N").await.unwrap();
+
+    spawn_git_account_wipes(&hub.way, &applied, leaving);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (files, place) = (hub.way.files().unwrap(), (node.clone(), "github".to_owned(), next.slug.clone()));
+    assert!(!files.wipe_pending(&place));
+    assert_eq!(files.used_places(), [super::used_places::Used::of(&place, next.id.as_str())]);
+    assert_eq!(runs(&hub, &node, &next).await.as_deref(), Ok("secret-N"));
+    assert!(!machine.seen().iter().any(|seen| seen.starts_with("wipe ")), "{:?}", machine.seen());
+    assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// An answer is read for what the Git accounts its asks would remove leave, and
 /// for no other's: not one an ask only changes, nor one no ask names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

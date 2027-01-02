@@ -18,6 +18,11 @@
 //! an entry. Once this hub knows
 //! that it is, the list says so too ([`UsedPlaces::owe`]), until its machine
 //! says it is done.
+//!
+//! A place only looks went to ([`Noting::Look`]) is listed and wiped as any
+//! other, and said to be one: no sign-in is known to be there, so nobody is told
+//! where a Git account's cannot be wiped
+//! ([`super::custom_plugins::leaving_with_git_account`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -66,10 +71,38 @@ struct Kept {
     /// This hub knew it was to be wiped ([`UsedPlaces::owe`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     owed: bool,
+    /// Only looks went there. One kept from before that was told apart does not
+    /// say so, and may hold a sign-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    only_looked: bool,
 }
 
-/// Each place used, and whether it is known to be owed a wipe.
-type Known = HashMap<Used, bool>;
+/// What is known of a place used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Standing {
+    /// It is owed a wipe.
+    owed: bool,
+    /// Nothing that could leave a sign-in went there ([`Noting::Look`]).
+    only_looked: bool,
+}
+
+/// Each place used, and what is known of it.
+type Known = HashMap<Used, Standing>;
+
+/// Why a place is noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Noting {
+    /// What goes there may leave a sign-in, whatever went there before.
+    Use,
+    /// What goes there only looks (a health check): it leaves no sign-in, and
+    /// says nothing against one left before. `tested`: the profile was tested
+    /// before this. With that, and no place of it listed, a hub from before this
+    /// list may have signed it in there.
+    Look { tested: bool },
+    /// It is to be wiped: one listed stays as it is known, and any other may hold
+    /// a sign-in.
+    Wipe,
+}
 
 /// The list as it is kept, and as it was last read or written here: the hub
 /// alone writes it.
@@ -87,7 +120,7 @@ impl UsedPlaces {
         if known.is_none() {
             let kept = keys.try_secret(LEDGER)?.map(|(text, _)| serde_json::from_str::<Vec<Kept>>(&text));
             *known = Some(match kept {
-                Some(Ok(all)) => all.into_iter().map(|kept| (kept.used, kept.owed)).collect(),
+                Some(Ok(all)) => all.into_iter().map(|kept| (kept.used, Standing { owed: kept.owed, only_looked: kept.only_looked })).collect(),
                 Some(Err(err)) => {
                     eprintln!("pill-hub: the list of machines profiles were used on does not read, and is begun again: {err}");
                     Known::new()
@@ -110,7 +143,7 @@ impl UsedPlaces {
                 keys.drop_secret(LEDGER)?;
             } else {
                 // In one order, so the same list is the same text.
-                let mut sorted: Vec<Kept> = all.iter().map(|(used, owed)| Kept { used: used.clone(), owed: *owed }).collect();
+                let mut sorted: Vec<Kept> = all.iter().map(|(used, standing)| Kept { used: used.clone(), owed: standing.owed, only_looked: standing.only_looked }).collect();
                 sorted.sort_by(|a, b| {
                     let of = |kept: &Kept| (kept.used.node.to_string(), kept.used.integration.clone(), kept.used.slug.clone(), kept.used.by.clone());
                     of(a).cmp(&of(b))
@@ -123,13 +156,21 @@ impl UsedPlaces {
     }
 
     /// Noted already, as nearly every order's is, nothing is written.
-    pub fn note(&self, keys: &Keys, now: Millis, places: Vec<Used>) -> Result<(), String> {
-        if self.with(keys, |all| places.iter().all(|used| all.contains_key(used)))? {
+    pub fn note(&self, keys: &Keys, now: Millis, places: Vec<Used>, noting: Noting) -> Result<(), String> {
+        let known = |all: &Known, used: &Used| all.get(used).is_some_and(|standing| noting != Noting::Use || !standing.only_looked);
+        if self.with(keys, |all| places.iter().all(|used| known(all, used)))? {
             return Ok(());
         }
         self.change(keys, now, |all| {
             for used in places {
-                all.entry(used).or_insert(false);
+                let only_looked = match noting {
+                    Noting::Look { tested } => !(tested && unlisted(all, &used.by)),
+                    Noting::Use | Noting::Wipe => false,
+                };
+                let standing = all.entry(used).or_insert(Standing { owed: false, only_looked });
+                if noting == Noting::Use {
+                    standing.only_looked = false;
+                }
             }
         })
     }
@@ -137,19 +178,19 @@ impl UsedPlaces {
     /// What is at `at` is known to be owed a wipe, whoever has its slug by the
     /// time a hub starts again ([`settled`]).
     pub fn owe(&self, keys: &Keys, now: Millis, at: &ProfileOnNode) -> Result<(), String> {
-        self.change(keys, now, |all| all.iter_mut().filter(|(used, _)| used.is_at(at)).for_each(|(_, owed)| *owed = true))
+        self.change(keys, now, |all| all.iter_mut().filter(|(used, _)| used.is_at(at)).for_each(|(_, standing)| standing.owed = true))
     }
 
     /// The places known to be owed one.
     pub fn owing(&self, keys: &Keys) -> Result<HashSet<ProfileOnNode>, String> {
-        self.with(keys, |all| all.iter().filter(|(_, owed)| **owed).map(|(used, _)| used.place()).collect())
+        self.with(keys, |all| all.iter().filter(|(_, standing)| standing.owed).map(|(used, _)| used.place()).collect())
     }
 
     /// What is at the place of `by` is that one's own, whoever used it before.
     pub fn taken_over(&self, keys: &Keys, now: Millis, by: &Used) -> Result<(), String> {
         self.change(keys, now, |all| {
             all.retain(|used, _| !used.is_at(&by.place()));
-            all.insert(by.clone(), false);
+            all.insert(by.clone(), Standing::default());
         })
     }
 
@@ -166,10 +207,25 @@ impl UsedPlaces {
         self.with(keys, |all| all.contains_key(used))
     }
 
+    /// Whether `used` may have left a sign-in at its place: not where only looks
+    /// went, nor where nothing of it is listed.
+    pub fn may_keep(&self, keys: &Keys, used: &Used) -> Result<bool, String> {
+        self.with(keys, |all| all.get(used).is_some_and(|standing| !standing.only_looked))
+    }
+
+    /// Whether no place at all is listed of `by`.
+    pub fn lists_none_of(&self, keys: &Keys, by: &str) -> Result<bool, String> {
+        self.with(keys, |all| unlisted(all, by))
+    }
+
     /// Who else than `by` used `at`.
     pub fn others(&self, keys: &Keys, at: &ProfileOnNode, by: Option<&str>) -> Result<Vec<Used>, String> {
         self.with(keys, |all| all.keys().filter(|used| used.is_at(at) && Some(used.by.as_str()) != by).cloned().collect())
     }
+}
+
+fn unlisted(all: &Known, by: &str) -> bool {
+    !all.keys().any(|used| used.by == by)
 }
 
 /// Whether what `used` left at its place is nobody's any more: its profile is
@@ -245,6 +301,8 @@ pub(crate) fn settled(store: &SqliteStore, all: &[Used], owing: &HashSet<Profile
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const A: &str = "nod_01ARZ3NDEKTSV4RRFFQ69G5F02";
@@ -266,8 +324,8 @@ mod tests {
     fn a_place_is_known_until_it_is_wiped_whoever_starts_again_meanwhile() {
         let keys = keys();
         let used = UsedPlaces::default();
-        used.note(&keys, 1, vec![Used::of(&at(A, "work"), "p1"), Used::of(&at(B, "work"), "p1"), Used::of(&at(A, "work"), "p2")]).unwrap();
-        used.note(&keys, 2, vec![Used::of(&at(A, "work"), "p1")]).unwrap();
+        used.note(&keys, 1, vec![Used::of(&at(A, "work"), "p1"), Used::of(&at(B, "work"), "p1"), Used::of(&at(A, "work"), "p2")], Noting::Use).unwrap();
+        used.note(&keys, 2, vec![Used::of(&at(A, "work"), "p1")], Noting::Use).unwrap();
         let again = UsedPlaces::default();
         assert_eq!(again.all(&keys).unwrap().len(), 3);
         assert_eq!(again.others(&keys, &at(A, "work"), Some("p2")).unwrap(), [Used::of(&at(A, "work"), "p1")]);
@@ -285,10 +343,10 @@ mod tests {
         let keys = keys();
         let used = UsedPlaces::default();
         let (work, home) = (at(A, "work"), at(A, "home"));
-        used.note(&keys, 1, vec![Used::of(&work, "p1"), Used::of(&home, "p1")]).unwrap();
+        used.note(&keys, 1, vec![Used::of(&work, "p1"), Used::of(&home, "p1")], Noting::Use).unwrap();
         assert!(!keys.try_secret(LEDGER).unwrap().unwrap().0.contains("owed"), "said only where it is");
         used.owe(&keys, 2, &work).unwrap();
-        used.note(&keys, 3, vec![Used::of(&work, "p1"), Used::of(&work, "p2")]).unwrap();
+        used.note(&keys, 3, vec![Used::of(&work, "p1"), Used::of(&work, "p2")], Noting::Use).unwrap();
         let again = UsedPlaces::default();
         assert_eq!(again.owing(&keys).unwrap(), HashSet::from([work.clone()]));
         assert_eq!(again.all(&keys).unwrap().len(), 3);
@@ -302,6 +360,53 @@ mod tests {
         assert_eq!(again.all(&keys).unwrap(), [Used::of(&work, "p2")], "nothing is noted by it");
     }
 
+    /// Only looks went there until anything else does, across a restart too, and
+    /// no look says otherwise after. One kept from before that was told apart may
+    /// hold a sign-in.
+    #[test]
+    fn a_place_only_looked_at_keeps_no_sign_in_until_it_is_used() {
+        const LOOK: Noting = Noting::Look { tested: false };
+        let keys = keys();
+        let used = UsedPlaces::default();
+        let (work, home) = (Used::of(&at(A, "work"), "p1"), Used::of(&at(A, "home"), "p2"));
+        assert!(!used.may_keep(&keys, &work).unwrap(), "not listed");
+        used.note(&keys, 1, vec![work.clone()], LOOK).unwrap();
+        used.note(&keys, 2, vec![work.clone()], Noting::Wipe).unwrap();
+        used.owe(&keys, 3, &work.place()).unwrap();
+        let again = UsedPlaces::default();
+        assert!(again.has(&keys, &work).unwrap() && !again.may_keep(&keys, &work).unwrap());
+        assert_eq!(again.owing(&keys).unwrap(), HashSet::from([work.place()]), "wiped as any other");
+        again.note(&keys, 4, vec![work.clone()], Noting::Use).unwrap();
+        again.note(&keys, 5, vec![work.clone()], LOOK).unwrap();
+        let again = UsedPlaces::default();
+        assert!(again.may_keep(&keys, &work).unwrap());
+        assert_eq!(again.owing(&keys).unwrap(), HashSet::from([work.place()]), "owed one still");
+        again.note(&keys, 6, vec![home.clone()], Noting::Wipe).unwrap();
+        assert!(again.may_keep(&keys, &home).unwrap());
+
+        let before = json!([{ "node": A, "integration": "github", "slug": "work", "by": "p1" }]);
+        keys.put_hub_secret(LEDGER, &before.to_string(), 7).unwrap();
+        let before = UsedPlaces::default();
+        before.note(&keys, 8, vec![work.clone()], LOOK).unwrap();
+        assert!(before.may_keep(&keys, &work).unwrap());
+    }
+
+    /// Tested, with no place of it listed, a profile may have been signed in by a
+    /// hub from before the list: the first look at it does not hide that. Listed
+    /// anywhere, it was this hub's from the start.
+    #[test]
+    fn a_look_at_a_profile_tested_before_the_list_was_says_nothing_against_its_sign_in() {
+        let keys = keys();
+        let used = UsedPlaces::default();
+        let (old, new) = (Used::of(&at(A, "work"), "p1"), Used::of(&at(A, "home"), "p2"));
+        used.note(&keys, 1, vec![old.clone()], Noting::Look { tested: true }).unwrap();
+        used.note(&keys, 2, vec![new.clone()], Noting::Look { tested: false }).unwrap();
+        let moved = Used::of(&at(B, "home"), "p2");
+        used.note(&keys, 3, vec![new.clone(), moved.clone()], Noting::Look { tested: true }).unwrap();
+        assert_eq!([&old, &new, &moved].map(|used_| used.may_keep(&keys, used_).unwrap()), [true, false, false]);
+        assert!(used.lists_none_of(&keys, "p3").unwrap() && !used.lists_none_of(&keys, "p2").unwrap());
+    }
+
     /// One that does not read never keeps a place from being wiped, or noted.
     #[test]
     fn a_list_that_does_not_read_is_begun_again() {
@@ -309,7 +414,7 @@ mod tests {
         keys.put_hub_secret(LEDGER, "{\"v\":2}", 1).unwrap();
         let used = UsedPlaces::default();
         assert_eq!(used.all(&keys).unwrap(), []);
-        used.note(&keys, 2, vec![Used::of(&at(A, "work"), "p1")]).unwrap();
+        used.note(&keys, 2, vec![Used::of(&at(A, "work"), "p1")], Noting::Use).unwrap();
         assert_eq!(UsedPlaces::default().all(&keys).unwrap().len(), 1);
     }
 }

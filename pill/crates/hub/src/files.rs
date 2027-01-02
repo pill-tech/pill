@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use pill_sync::Read;
 use tokio::sync::oneshot;
 
-use crate::integrations::used_places::{Used, UsedPlaces};
+use crate::integrations::used_places::{Noting, Used, UsedPlaces};
 use crate::integrations::{Errand, LeftAlert, Planned};
 use crate::keys::Keys;
 use crate::outbox::{Outbox, Speaks};
@@ -114,7 +114,8 @@ struct Unwiped {
 
 /// Whether the record says an order may go ([`Files::may_go`]).
 enum MayGo {
-    Goes,
+    /// `tested`: a profile it is for was tested before.
+    Goes { tested: bool },
     /// What it was planned for is gone: why, in words.
     Gone(&'static str),
     /// One gone by now used that place, and it was not wiped since.
@@ -5274,8 +5275,13 @@ impl Files {
     /// removed, unless that has moved by then or the hub starts again first.
     /// Whether they were.
     pub(crate) fn note_used(&self, places: Vec<Used>) -> bool {
+        self.note_places(places, Noting::Use)
+    }
+
+    /// [`Files::note_used`], for why each is noted.
+    pub(crate) fn note_places(&self, places: Vec<Used>, noting: Noting) -> bool {
         let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) else { return false };
-        let noted = self.used.note(&self.keys, way.clock.now(), places);
+        let noted = self.used.note(&self.keys, way.clock.now(), places, noting);
         if let Err(err) = &noted {
             eprintln!("pill-hub: the machine a profile is used on could not be noted: {err}");
         }
@@ -5286,6 +5292,19 @@ impl Files {
     /// once it is wiped. An error where that could not be read.
     pub(crate) fn still_used(&self, used: &Used) -> Result<bool, String> {
         self.used.has(&self.keys, used)
+    }
+
+    /// Whether that one may have left a sign-in there still: a place it is not
+    /// listed at, or only looks went to, has none known of. An error where that
+    /// could not be read.
+    pub(crate) fn may_keep_sign_in(&self, used: &Used) -> Result<bool, String> {
+        self.used.may_keep(&self.keys, used)
+    }
+
+    /// Whether no place of a profile is listed: one tested all the same was
+    /// used by a hub from before the list. An error where that could not be read.
+    pub(crate) fn used_nowhere(&self, by: &str) -> Result<bool, String> {
+        self.used.lists_none_of(&self.keys, by)
     }
 
     /// Whether another than `used.by` is known to have used that place, and it
@@ -5545,7 +5564,8 @@ impl Files {
     /// Where one gone by now used that place, and it was never wiped (its
     /// removal did not know of it), that is wiped first too. And before anything
     /// can be left there, the place is noted as used
-    /// ([`crate::integrations::used_places`]).
+    /// ([`crate::integrations::used_places`]): only looked at, by an order that
+    /// leaves no sign-in there.
     ///
     /// Given is what it may go on ([`Files::past_wipes`]): held to that again as
     /// it is queued ([`Files::still_past`]). Any error is of an order never
@@ -5553,6 +5573,9 @@ impl Files {
     async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp, finishing: bool) -> Result<u64, IntegrationCallError> {
         use pill_proto::integrations_exec::IntegrationOp;
         let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
+        // A program's own test, or a token read, signs nothing in. An MCP server
+        // started for its check is the server itself, which may.
+        let looks = matches!(op, IntegrationOp::Probe { mcp: None, .. } | IntegrationOp::ProfileGitToken { .. });
         let errand = match op {
             IntegrationOp::Exec { .. } if finishing => Errand::Finish,
             IntegrationOp::Exec { .. } => Errand::Run,
@@ -5574,6 +5597,7 @@ impl Files {
                 asked.push((key.clone(), planned.clone(), others));
             }
             let looked = way.record.read(move |store| {
+                let mut tested = false;
                 for (key, planned, others) in &asked {
                     if !crate::integrations::profile_still_on(store, key, planned, errand)? {
                         return Ok(MayGo::Gone(planned.gone()));
@@ -5583,24 +5607,27 @@ impl Files {
                             return Ok(MayGo::Owed(used.clone()));
                         }
                     }
+                    if let Planned::Profile(id) = planned {
+                        tested |= looks && store.find::<pill_proto::IntegrationProfileRow>(id.as_str())?.is_some_and(|row| row.last_tested_at.is_some());
+                    }
                 }
-                Ok(MayGo::Goes)
+                Ok(MayGo::Goes { tested })
             });
-            match looked.await.map_err(|err| unread(&err.to_string()))? {
-                MayGo::Goes => {}
+            let tested = match looked.await.map_err(|err| unread(&err.to_string()))? {
+                MayGo::Goes { tested } => tested,
                 MayGo::Gone(why) => return Err(IntegrationCallError::NotSent { why: why.into(), transport: false }),
                 MayGo::Owed(used) => {
                     self.mark_owed(&used).await.map_err(|err| unread(&err))?;
                     continue;
                 }
-            }
+            };
             // Under the same hold an order is queued: noted once its wipe is
             // over, a place would be known as used by one that is gone.
             let past = PastWipes { of, turns };
             let Some(_wiping) = self.still_past(&past) else { continue };
             if errand != Errand::Finish {
                 let places = of.iter().filter(|(key, _)| !self.outbox.is_sandbox_link(&key.0)).filter_map(|(key, planned)| Some(Used::of(key, planned.by()?))).collect();
-                self.note_used(places);
+                self.note_places(places, if looks { Noting::Look { tested } } else { Noting::Use });
             }
             return Ok(turns);
         }

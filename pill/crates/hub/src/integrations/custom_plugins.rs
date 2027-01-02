@@ -1573,7 +1573,7 @@ pub(crate) async fn reserve_wipes(way: &WayIn, mut targets: Vec<WipeTarget>) -> 
     let Some(files) = way.files() else { return Vec::new() };
     targets.sort_by_key(WipeTarget::key);
     targets.dedup_by_key(|target| target.key());
-    files.note_used(targets.iter().map(WipeTarget::used).collect());
+    files.note_places(targets.iter().map(WipeTarget::used).collect(), used_places::Noting::Wipe);
     let mut reserved = Vec::with_capacity(targets.len());
     for target in targets {
         let turn = files.wipe_turn(&target.key()).await;
@@ -1614,7 +1614,7 @@ pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Result<Renaming,
     let Some(files) = way.files().filter(|_| oauth_pkce::moving(command).is_some()) else { return Ok(Renaming::default()) };
     let (command, used) = (command.clone(), files.used_places());
     let targets = way.record.read(move |store| wipe_targets(store, &command, &used)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-    let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
+    let noted = files.note_places(targets.iter().map(WipeTarget::used).collect(), used_places::Noting::Wipe);
     Ok(Renaming { targets, noted, unused: Vec::new() })
 }
 
@@ -1626,9 +1626,10 @@ pub(crate) struct Renaming {
     /// Whether each was noted as used: only then does one noted no more say
     /// that it was wiped.
     noted: bool,
-    /// Of a Git account's, each place its profile is on that the list says it
-    /// has not used: nothing is known to be there, so what fails is logged alone.
-    /// Noted as used only as its wipe is known to be still to be done.
+    /// Of a Git account's, each place its profile is on that no sign-in of it is
+    /// known to be at, never used or only looked at (a health check): what fails
+    /// is logged alone. One never used is noted only as its wipe is known to be
+    /// still to be done.
     pub(super) unused: Vec<WipeTarget>,
 }
 
@@ -1672,11 +1673,12 @@ async fn left_wipes(way: &WayIn, Renaming { targets, noted, unused }: Renaming) 
         let (turn, used) = (files.wipe_turn(&target.key()).await, target.used());
         // Used after all, between its reading and its account's removal, it is
         // wiped as any used one is.
-        if files.still_used(&used) != Ok(false) {
+        if files.may_keep_sign_in(&used) != Ok(false) {
             wipes.push(removal_wipe(way, files, target, None));
-        // Unless another has used it: what is there is that one's.
-        } else if !files.used_by_another(&used) {
-            files.note_used(vec![used]);
+        // Unless another has used it since, which had what this one left there
+        // wiped first: what is there is that one's.
+        } else if files.still_used(&used) != Ok(false) || !files.used_by_another(&used) {
+            files.note_places(vec![used], used_places::Noting::Look { tested: false });
             wipes.push(removal_wipe(way, files, target.without_assistant_alert(), None));
         }
         drop(turn);
@@ -1715,10 +1717,17 @@ pub(crate) fn wipes_node_back(way: &WayIn, node: &NodeId) {
 /// the asks it answers would. Which profile goes with its account is known only
 /// once it has ([`spawn_git_account_wipes`]).
 ///
-/// A place its profile has not used is kept apart ([`Renaming::unused`]), and is
-/// not noted here: the account may stay, its removal only asked for or refused.
-/// The profile of one signed in by a token the hub keeps is on its connection's
-/// machine, whether or not anything of it ever ran there.
+/// A place its profile left no sign-in at is kept apart ([`Renaming::unused`]),
+/// and is not noted here: the account may stay, its removal only asked for or
+/// refused. The profile of one signed in by a token the hub keeps is on its
+/// connection's machine, whether or not anything of it ever ran there, and its
+/// health checks go there all the same.
+///
+/// One tested with no place of it listed was used by a hub from before the list,
+/// and its machine has been away since: it may hold a sign-in. Any other that was
+/// tested is told by the list, as a health check is a test too. Nor does it
+/// count that it was found good (`health_last_ok_at`): the Git screen's check
+/// says so of an account whose token the hub keeps, and asks no machine.
 pub(crate) async fn leaving_with_git_account(way: &WayIn, command: &Command) -> Renaming {
     let Some(files) = way.files() else { return Renaming::default() };
     let (mut accounts, asks) = match command {
@@ -1740,7 +1749,10 @@ pub(crate) async fn leaving_with_git_account(way: &WayIn, command: &Command) -> 
         }
         let mut targets = Vec::new();
         for git_account in accounts {
-            targets.extend(wipe_targets(store, &Command::GitAccountRemove(pill_proto::command::OnGitAccount { git_account }), &used)?);
+            for target in wipe_targets(store, &Command::GitAccountRemove(pill_proto::command::OnGitAccount { git_account }), &used)? {
+                let tested = store.find::<IntegrationProfileRow>(&target.id)?.is_some_and(|row| row.last_tested_at.is_some());
+                targets.push((target, tested));
+            }
         }
         Ok(targets)
     });
@@ -1749,9 +1761,16 @@ pub(crate) async fn leaving_with_git_account(way: &WayIn, command: &Command) -> 
         eprintln!("pill-hub: what a Git account's profile left on machines could not be read: {err}");
         Vec::new()
     });
-    // Only a list that reads says that one was not used.
-    let (unused, targets): (Vec<WipeTarget>, Vec<WipeTarget>) = targets.into_iter().partition(|target| files.still_used(&target.used()) == Ok(false));
-    let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
+    // Only a list that reads says that one left no sign-in.
+    let (mut left, mut unused) = (Vec::new(), Vec::new());
+    for (target, tested) in targets {
+        let none_known = files.may_keep_sign_in(&target.used()) == Ok(false);
+        let from_before = tested && files.used_nowhere(&target.id) != Ok(false);
+        let to = if none_known && !from_before { &mut unused } else { &mut left };
+        to.push(target);
+    }
+    let targets = left;
+    let noted = files.note_places(targets.iter().map(WipeTarget::used).collect(), used_places::Noting::Wipe);
     Renaming { targets, noted, unused }
 }
 
