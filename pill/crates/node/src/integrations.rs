@@ -1840,11 +1840,11 @@ impl Runner {
     /// where a run left something in the folder that this user may not delete,
     /// where that is, beside it ([`Runner::wiped`]).
     fn profile_wipe(&self, integration: &str, profile: &str) -> Result<IntegrationResult, String> {
-        self.profile_wipe_by(integration, profile, remove_written_folder)
+        self.profile_wipe_by(integration, profile, remove_opened)
     }
 
     /// [`Runner::profile_wipe`], its folder deleted by `remove`
-    /// ([`remove_written_folder`]).
+    /// ([`remove_opened`]).
     fn profile_wipe_by(&self, integration: &str, profile: &str, remove: impl FnOnce(&Path, &Path, &mut Option<PathBuf>) -> std::io::Result<()>) -> Result<IntegrationResult, String> {
         let file = self.secrets_file(integration, profile)?;
         let mut removed_secrets = match std::fs::symlink_metadata(&file) {
@@ -22451,6 +22451,45 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         assert_eq!(runner.answer(wipe("linked")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None });
         assert!(outside.join("keep").exists());
         assert!(matches!(runner.answer(wipe("../x")).await, IntegrationResult::Refused { .. }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder a run shut its owner out of (`chmod 000`) in a profile goes with
+    /// it, its own folder shut too or not, and what a link in it leads to stays.
+    /// As root nothing is shut, so this tells only where it runs as another user.
+    #[test]
+    fn a_profile_with_a_folder_a_run_made_unreadable_is_wiped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("wipe-shut");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        let set_mode = |folder: &Path, mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        set_mode(&outside, 0o500);
+        // SAFETY: geteuid takes no arguments and never fails.
+        let root = unsafe { libc::geteuid() } == 0;
+        for whole in [false, true] {
+            let folder = runner.profile_dir("example", "work").unwrap();
+            let shut = folder.join("made/shut");
+            std::fs::create_dir_all(&shut).unwrap();
+            std::fs::write(shut.join("f"), "x").unwrap();
+            std::os::unix::fs::symlink(&outside, shut.join("link")).unwrap();
+            set_mode(&shut, 0o000);
+            if whole {
+                set_mode(&folder, 0o000);
+            }
+            if !root {
+                let plain = if whole { &folder } else { &shut };
+                assert_eq!(std::fs::read_dir(plain).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "the premise: it is shut");
+            }
+            let wiped = runner.profile_wipe("example", "work").unwrap();
+            assert_eq!(wiped, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None });
+            assert!(std::fs::symlink_metadata(&folder).is_err(), "nothing of it is left");
+        }
+        assert!(outside.join("keep").exists(), "a link's target stays");
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o500, "and is not opened up");
+        set_mode(&outside, 0o700);
         let _ = std::fs::remove_dir_all(dir);
     }
 
