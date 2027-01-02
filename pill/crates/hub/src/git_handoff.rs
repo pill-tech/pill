@@ -5187,6 +5187,13 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 // named is unknown here: a sync may show it holds more of the
                 // way, so the two are joined. Asked of origin first.
                 let nearer = |git: &Git, at: &Path, plan: &pill_git_handoff::BridgePlan| plan.unjoined == Some(UnjoinedBridge::Behind) && !git.cache_knows_all_of(at, &receiver);
+                // The packs of a plan not taken go at once: kept, they would
+                // count against the next one cut, and others meanwhile, in
+                // the room the hub's own copies have.
+                let discard = || {
+                    let _ = std::fs::remove_file(&out);
+                    remove_packs_dir(&packs_dir);
+                };
                 let wanted = missing.clone().unwrap_or_else(|| needs.clone());
                 let joined = |look_into: bool| match &handoff {
                     Some(handoff) => stack_joined(&store, &git, &cache, handoff, &wanted, now, look_into),
@@ -5205,7 +5212,8 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                             match cut(&missing) {
                                 Ok(plan) if !nearer(&git, &cache, &plan) => return Ok((Some(plan), None)),
                                 Err(why) if stands(&git, &cache, &why) => return Err(why),
-                                Ok(_) | Err(_) => {}
+                                Ok(_) => discard(),
+                                Err(_) => {}
                             }
                         }
                         // Warm but for the handoffs it is stacked on, found by
@@ -5226,7 +5234,8 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                                         Ok(missing) => match cut_from(git, at, &missing) {
                                             Ok(plan) if !nearer(git, at, &plan) => return Ok((Some(plan), None)),
                                             Err(why) if stands(git, at, &why) => return Err(why),
-                                            Ok(_) | Err(_) => {}
+                                            Ok(_) => discard(),
+                                            Err(_) => {}
                                         },
                                         Err(_) => {}
                                     }

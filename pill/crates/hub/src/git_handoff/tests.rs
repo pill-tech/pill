@@ -9045,6 +9045,45 @@ async fn a_base_joined_only_to_a_side_root_is_said_not_joined_to_head() {
     assert_eq!((warning.matches("not joined").count(), warning.matches("git rebase --onto").count()), (0, 1), "{warning}");
 }
 
+/// A checkout with boundary commits on both sides of what it fetches, HEAD on
+/// the newer one: joined up from the older alone, it is said older, and not
+/// joined to HEAD. With room for HEAD's way, that is taken and nothing is said.
+#[tokio::test]
+async fn a_base_ahead_of_a_side_root_and_under_heads_is_said_not_joined_to_head() {
+    const SIDE: &str = "and the bridge joined it only to a side shallow root, not to HEAD";
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    w.push("old", &w.b0, &[]);
+    w.push("new", "main", &["M1", "M2", "M3", "M4", "M5"]);
+    let (b1, b2) = (sh(&w.dev, &["rev-parse", "main~2"]), sh(&w.dev, &["rev-parse", "main~1"]));
+    let on_both = |name: &str| {
+        let repo = w.on(name, "new");
+        sh(&repo, &["fetch", "-q", "--depth=1", "origin", "old:refs/remotes/origin/old"]);
+        assert_eq!(shallow_lines(&repo).len(), 2);
+        repo
+    };
+
+    // B1, over B0; eight down from HEAD's M5.
+    bridge_at_most(&w.url, 3);
+    let repo = on_both("far");
+    let got = w.fetch(&repo, &origin, true, json!({ "commit": b2 })).await.unwrap();
+    assert_eq!(got["bridged_commits"].as_u64(), Some(1), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "origin/old", &b2]), w.b0);
+    assert!(!joined(&repo, "HEAD", &b2));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert_eq!(warning, format!("commit `{}`'s first parent {} {OLDER}, {SIDE}; if `git merge-base HEAD` with it is needed, run git_fetch with unshallow: true", &b2[..12], &b1[..12]));
+    // What it advises joins them.
+    let whole = w.fetch(&repo, &origin, true, json!({ "branch": "new", "unshallow": true })).await.unwrap();
+    assert_eq!((whole["unshallowed"].as_bool(), whole.get("warning")), (Some(true), None), "{whole}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &b2]), b2);
+
+    bridge_at_most(&w.url, 8);
+    let repo = on_both("near");
+    let got = w.fetch(&repo, &origin, true, json!({ "commit": b2 })).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(8), None), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &b2]), b2);
+}
+
 /// What a fetch whose base came alone warns, checked for what every such
 /// warning says: never of origin being away.
 fn said_unjoined(got: &Value, lies: &str, most: usize) -> String {
@@ -9157,6 +9196,46 @@ async fn a_base_ahead_is_not_cut_off_for_a_cache_behind_on_what_the_checkout_hol
     let got = w.fetch(&repo, &origin, true, json!({ "commit": made[7] })).await.unwrap();
     assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(2), None), "{got}");
     assert_eq!((sh(&repo, &["merge-base", "HEAD", &made[7]]), sh(&repo, &["merge-base", &twig, &made[7]])), (w.b3.clone(), made[4].clone()));
+}
+
+/// The same with no room on the hub for two such bridges at once: the packs
+/// of the one not taken are gone before the second is cut. The first is one
+/// pack and the second cut in several at once, so nothing but the hub itself
+/// removes the first.
+#[tokio::test]
+async fn a_bridge_cut_again_after_a_sync_has_the_room_the_first_one_took() {
+    let mut w = FarWorld::new().await;
+    w.store = Arc::new(Store { room: ScratchRoom::of(5 << 19, Duration::ZERO), ..Store::open(&w.tmp.0.join("small-hub")).unwrap() });
+    let origin = LocalOrigin(w.bare.clone());
+    let mut made = w.push("line", "main", &["L1", "L2", "L3", "L4", "L5"]);
+    // L6 and L7: 2.1 MiB between them, a third of it in L7's tree. The hub
+    // has room for 2.5 MiB, not for both bridges.
+    let clips = noise(3 * (700 << 10));
+    for (name, files) in [("L6", 0..2), ("L7", 2..3)] {
+        if name == "L7" {
+            sh(&w.dev, &["rm", "-q", "clip0.bin", "clip1.bin"]);
+        }
+        for n in files {
+            std::fs::write(w.dev.join(format!("clip{n}.bin")), &clips[n * (700 << 10)..(n + 1) * (700 << 10)]).unwrap();
+        }
+        sh(&w.dev, &["add", "."]);
+        sh(&w.dev, &["commit", "-q", "-m", name]);
+        made.push(sh(&w.dev, &["rev-parse", "HEAD"]));
+    }
+    made.extend(w.push("line", "main", &["L8"]));
+    bridge_at_most(&w.url, 3);
+    bridge_split_at(&w.url, 1 << 20);
+    hub_git().sync_cache(&w.store.cache_path(w.project.as_str(), &w.url), &Remote { url: w.url.clone(), auth: None, allow_local: true }).unwrap();
+    w.push("twig", &made[4], &["T1"]);
+    let repo = w.on("sandbox", "main");
+    sh(&repo, &["fetch", "-q", "origin", "twig:refs/remotes/origin/twig"]);
+
+    // L7 alone first, one pack of 0.7 MiB; then, T1 known, L6 and L7 past L5,
+    // 2.1 MiB: past twice what one pack takes, so never tried as one.
+    let got = w.fetch(&repo, &origin, true, json!({ "commit": made[7] })).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got["bridged_packs"].as_u64(), got.get("warning")), (Some(2), Some(3), None), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &made[7]]), w.b3);
+    assert_eq!(std::fs::read_dir(w.store.scratch().unwrap()).unwrap().count(), 0);
 }
 
 // ------------------------------- a pull request's follow-up (PrTie)

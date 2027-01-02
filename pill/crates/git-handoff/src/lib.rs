@@ -932,8 +932,10 @@ pub struct BridgePlan {
     /// the bridge is installed `git merge-base HEAD <base>` finds nothing,
     /// though the two share history on origin. Where the base lies from what
     /// it was bridged to, [`UnjoinedBridge::Beside`] or
-    /// [`UnjoinedBridge::Drifted`]. Never said of a HEAD the cache does not
-    /// know (a local commit never pushed), nor with `unjoined`.
+    /// [`UnjoinedBridge::Drifted`]; the latter too of one over a side root
+    /// and under the boundary HEAD is on. Never said of a base only ahead of
+    /// what the receiver held, of a HEAD the cache does not know (a local
+    /// commit never pushed), nor with `unjoined`.
     pub unjoined_head: Option<UnjoinedBridge>,
 }
 
@@ -5446,6 +5448,7 @@ impl Git {
         // The receiver's HEAD, when the cache knows it: a way beside it
         // goes through the boundary under it first.
         let head = receiver.head_commit.as_deref().filter(|h| check_commit_sha(h).is_ok() && self.has_commit(cache, h));
+        let lines = Ancestry::new(self, cache);
         let ordered: Vec<&String> = targets.iter().filter(|t| is_primary(t)).chain(targets.iter().filter(|t| !is_primary(t))).collect();
         for (i, &t) in ordered.iter().enumerate() {
             if merged.contains_key(t.as_str()) {
@@ -5453,9 +5456,9 @@ impl Git {
                 continue;
             }
             let after = &ordered[i + 1..];
-            let (lies, set) = if let Some((lies, set)) = self.linear_way(cache, t, &held, head, &merged, &view, after, max_commits)? {
+            let (lies, set) = if let Some((lies, set)) = self.linear_way(&lines, t, &held, head, &merged, &view, after, max_commits)? {
                 (Some(lies), set)
-            } else if let Some(set) = self.diverged_way(cache, t, &held, head, &merged, after, max_commits)? {
+            } else if let Some(set) = self.diverged_way(&lines, t, &held, head, &merged, after, max_commits)? {
                 (Some(UnjoinedBridge::Beside), set)
             } else {
                 (None, self.rev_list(cache, &one_commit(t))?)
@@ -5527,16 +5530,29 @@ impl Git {
             })
         });
         // Joined to something it holds, but maybe to a side root alone.
-        let unjoined_head = primary_lies.filter(|lies| unjoined.is_none() && *lies != UnjoinedBridge::Behind).filter(|_| {
-            let (Some(base), Some(head)) = (primary_base, head) else { return false };
+        let unjoined_head = primary_lies.filter(|_| unjoined.is_none()).and_then(|lies| {
+            let (base, head) = (primary_base?, head?);
+            // Ahead of a side root: said only when it is also under a boundary
+            // commit HEAD is on. One ahead of all it holds goes on from a
+            // root already said when that was given.
+            let behind = lies == UnjoinedBridge::Behind;
+            let above: Vec<&String> = if behind { held.iter().filter(|r| lines.is_ancestor(base, r)).collect() } else { Vec::new() };
+            if behind && above.is_empty() {
+                return None;
+            }
             // What HEAD reaches as the receiver reads it, never by the
             // cache's whole history: a side root may lie under HEAD there
             // and be cut off from it here. In doubt, nothing is said.
-            let Some(on_head) = view.reached_from(head) else { return false };
+            let on_head = view.reached_from(head)?;
+            if behind && !above.iter().any(|r| on_head.contains(r)) {
+                return None;
+            }
             let theirs = reachable(&merged, &cut, on_head.iter().map(String::as_str));
             // With no history in common on origin either, nothing could join
             // them: not the bridge's doing.
-            reachable(&merged, &cut, [base]).is_disjoint(&theirs) && self.merge_bases(cache, &[base, head], false).is_ok_and(|bases| !bases.is_empty())
+            let apart = reachable(&merged, &cut, [base]).is_disjoint(&theirs) && self.merge_bases(cache, &[base, head], false).is_ok_and(|bases| !bases.is_empty());
+            // From HEAD's boundary, one under it is older.
+            apart.then_some(if behind { UnjoinedBridge::Drifted } else { lies })
         });
         // Every object of the set's commits, but those the receiver holds
         // already: its boundary commits and its anchors, and their whole trees.
@@ -5560,13 +5576,14 @@ impl Git {
     /// drifted. Listed no further than one past what the budget could take,
     /// as in [`Git::diverged_way`]. None when `t` is in line with none.
     #[allow(clippy::too_many_arguments)]
-    fn linear_way(&self, cache: &Path, t: &str, held: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, view: &ReceiverView<'_>, after: &[&String], max_commits: usize) -> Result<Option<(UnjoinedBridge, Commits)>, String> {
-        let tips: Vec<String> = held.iter().filter(|r| self.is_ancestor(cache, t, r)).cloned().collect();
-        let under_head = |r: &String| head.is_some_and(|h| self.is_ancestor(cache, r, h));
+    fn linear_way(&self, lines: &Ancestry<'_>, t: &str, held: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, view: &ReceiverView<'_>, after: &[&String], max_commits: usize) -> Result<Option<(UnjoinedBridge, Commits)>, String> {
+        let cache = lines.cache;
+        let tips: Vec<String> = held.iter().filter(|r| lines.is_ancestor(t, r)).cloned().collect();
+        let under_head = |r: &String| head.is_some_and(|h| lines.is_ancestor(r, h));
         let drifted = if tips.is_empty() {
             None
         } else {
-            let set = self.drifted_way(cache, t, &tips, head, merged, after, max_commits)?;
+            let set = self.drifted_way(lines, t, &tips, head, merged, after, max_commits)?;
             let on_head = tips.iter().any(|r| set.iter().any(|(c, _)| c == r) && under_head(r));
             if on_head && way_fits(&set, merged, after, max_commits).0 {
                 // Nothing ranks before it.
@@ -5574,7 +5591,7 @@ impl Git {
             }
             Some((on_head, set))
         };
-        let over = |r: &&String| !tips.contains(r) && self.is_ancestor(cache, r, t);
+        let over = |r: &&String| !tips.contains(r) && lines.is_ancestor(r, t);
         if !held.iter().any(|r| over(&r)) {
             return Ok(drifted.map(|(_, set)| (UnjoinedBridge::Drifted, set)));
         }
@@ -5700,11 +5717,17 @@ impl Git {
     /// its own (git never splits a thin pack), so any one installs without
     /// the others. git packs in the order it is told: `input` names every
     /// commit first, and so the first pack holds them all, as its receiver
-    /// counts on ([`Git::apply_prechecked`]). Refused before anything is written when `disk` (what it
-    /// takes in the cache, where git can say) is past twice what they may
-    /// take together, and after when they are past `limits`; nothing is left
-    /// then.
+    /// counts on ([`Git::apply_prechecked`]). What an earlier try left there goes
+    /// first: room is asked for as if it had never been. Refused before
+    /// anything is written when `disk` (what it takes in the cache, where git
+    /// can say) is past twice what they may take together, and after when they
+    /// are past `limits`; nothing is left then.
     fn pack_several(&self, cache: &Path, args: &[&str], input: &str, disk: Option<u64>, limits: BridgeLimits, packs_dir: &Path) -> Result<Vec<BridgePack>, String> {
+        let absolute = |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
+        let dir = absolute(packs_dir)?.join("split");
+        // What an earlier try left: before room is asked for, which counts
+        // what lies there.
+        remove_packs_dir(&dir);
         let total_most = limits.max_total_bytes >> 20;
         if let Some(disk) = disk.filter(|disk| *disk > limits.max_total_bytes.saturating_mul(2)) {
             return Err(format!("the bridge would be \u{2248}{} MiB, past the {total_most} MiB the hub sends", disk.div_ceil(1 << 20)));
@@ -5713,11 +5736,7 @@ impl Git {
             Some(SplitRoom(room)) => Some(room(disk.unwrap_or(limits.max_total_bytes).max(limits.max_pack_bytes))?),
             None => None,
         };
-        let absolute = |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
         private_dir(packs_dir)?;
-        let dir = absolute(packs_dir)?.join("split");
-        // What an earlier try left.
-        remove_packs_dir(&dir);
         let made = (|| -> Result<Vec<BridgePack>, String> {
             private_dir(&dir)?;
             // git writes each pack among the repository's objects before it
@@ -5787,7 +5806,8 @@ impl Git {
     /// branch) never keeps out what the receiver's own line can take. None
     /// fitting, the way to them all, past the budget.
     #[allow(clippy::too_many_arguments)]
-    fn drifted_way(&self, cache: &Path, t: &str, tips: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Commits, String> {
+    fn drifted_way(&self, lines: &Ancestry<'_>, t: &str, tips: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Commits, String> {
+        let cache = lines.cache;
         let cut: Vec<String> = self.parents(cache, t)?.iter().map(|p| format!("^{p}")).collect();
         // As in `diverged_way`: a way within the budget is never cut.
         let most = max_commits.saturating_add(merged.len()).saturating_add(1);
@@ -5801,7 +5821,7 @@ impl Git {
             let mut best: Option<(WayRank, Commits)> = None;
             for r in tips {
                 let set = way(std::slice::from_ref(r))?;
-                let rank = self.way_rank(cache, r, head, &set, merged, after, max_commits);
+                let rank = self.way_rank(lines, r, head, &set, merged, after, max_commits);
                 if best.as_ref().is_none_or(|(least, _)| rank < *least) {
                     best = Some((rank, set));
                 }
@@ -5818,9 +5838,9 @@ impl Git {
     /// each target `after` it, past it alone, `r` not under the receiver's
     /// `head`, the commits it adds to `merged`, its size.
     #[allow(clippy::too_many_arguments)]
-    fn way_rank(&self, cache: &Path, r: &str, head: Option<&str>, set: &[(String, Vec<String>)], merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> WayRank {
+    fn way_rank(&self, lines: &Ancestry<'_>, r: &str, head: Option<&str>, set: &[(String, Vec<String>)], merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> WayRank {
         let (fits, fits_alone) = way_fits(set, merged, after, max_commits);
-        let off_head = head.is_some_and(|h| !self.is_ancestor(cache, r, h));
+        let off_head = head.is_some_and(|h| !lines.is_ancestor(r, h));
         let added = set.iter().filter(|(c, _)| !merged.contains_key(c)).count();
         (!fits, !fits_alone, off_head, added, set.len())
     }
@@ -5847,7 +5867,8 @@ impl Git {
     /// history, while a way within the budget is counted exactly. None when
     /// no `r` shares history with `t`.
     #[allow(clippy::too_many_arguments)]
-    fn diverged_way(&self, cache: &Path, t: &str, held: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Option<Commits>, String> {
+    fn diverged_way(&self, lines: &Ancestry<'_>, t: &str, held: &[String], head: Option<&str>, merged: &BTreeMap<String, Vec<String>>, after: &[&String], max_commits: usize) -> Result<Option<Commits>, String> {
+        let cache = lines.cache;
         let most = max_commits.saturating_add(merged.len()).saturating_add(1);
         let mut best: Option<(WayRank, Commits)> = None;
         for r in held {
@@ -5877,7 +5898,7 @@ impl Git {
             let mut args = vec!["rev-list".to_owned(), "--parents".to_owned(), format!("--max-count={most}"), t.to_owned(), r.clone()];
             args.extend(cut.iter().map(|p| format!("^{p}")));
             let set = self.rev_list(cache, &args)?;
-            let rank = self.way_rank(cache, r, head, &set, merged, after, max_commits);
+            let rank = self.way_rank(lines, r, head, &set, merged, after, max_commits);
             if best.as_ref().is_none_or(|(least, _)| rank < *least) {
                 best = Some((rank, set));
             }
@@ -6536,6 +6557,28 @@ impl Tries {
         }
         self.left -= 1;
         true
+    }
+}
+
+/// Which commits of the hub's cache are ancestors of which, each pair asked
+/// of git once for all the ways one bridge weighs: a receiver names up to
+/// [`GIT_HANDOFF_SHALLOW_ROOTS_MOST`] boundary commits, each asked about
+/// again for every target. The history is the cache's whole one, and it
+/// never changes what was asked of it.
+struct Ancestry<'a> {
+    git: &'a Git,
+    cache: &'a Path,
+    asked: std::cell::RefCell<HashMap<(String, String), bool>>,
+}
+
+impl<'a> Ancestry<'a> {
+    fn new(git: &'a Git, cache: &'a Path) -> Ancestry<'a> {
+        Ancestry { git, cache, asked: Default::default() }
+    }
+
+    /// [`Git::is_ancestor`] in the cache.
+    fn is_ancestor(&self, a: &str, b: &str) -> bool {
+        *self.asked.borrow_mut().entry((a.to_owned(), b.to_owned())).or_insert_with(|| self.git.is_ancestor(self.cache, a, b))
     }
 }
 
@@ -7564,9 +7607,9 @@ mod tests {
     }
 
     /// A git that writes down every command it is asked to run, then runs
-    /// it; and how many of them walked history cut at a receiver's boundary.
+    /// it; and those commands, one each.
     #[cfg(unix)]
-    fn counting_git(dir: &Path) -> (Git, impl Fn() -> usize) {
+    fn logging_git(dir: &Path) -> (Git, impl Fn() -> Vec<String>) {
         use std::os::unix::fs::PermissionsExt;
         let (bin, log) = (dir.join("counting-git"), dir.join("git.log"));
         std::fs::write(&bin, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", log.display())).unwrap();
@@ -7576,7 +7619,65 @@ mod tests {
         while Command::new(&bin).arg("--version").output().is_err_and(|e| e.raw_os_error() == Some(26)) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        (Git::new(&bin), move || std::fs::read_to_string(&log).unwrap().lines().filter(|line| line.contains("--shallow-file ") && line.contains(" rev-list ")).count())
+        (Git::new(&bin), move || std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_owned).collect())
+    }
+
+    /// [`logging_git`], and how many of its commands walked history cut at a
+    /// receiver's boundary.
+    #[cfg(unix)]
+    fn counting_git(dir: &Path) -> (Git, impl Fn() -> usize) {
+        let (git, ran) = logging_git(dir);
+        (git, move || ran().iter().filter(|line| line.contains("--shallow-file ") && line.contains(" rev-list ")).count())
+    }
+
+    /// Boundary commits on both sides of a base, and a prerequisite beside
+    /// them: whether one commit is an ancestor of another is asked of git
+    /// once for the whole bridge, and the plan is the one it always was.
+    #[cfg(unix)]
+    #[test]
+    fn one_bridge_asks_git_of_each_pair_of_commits_once() {
+        let (dir, repo) = repo("ancestry");
+        let c: Vec<String> = (0..10).map(|i| commit(&repo, "a.txt", format!("{i}\n").as_bytes(), &format!("C{i}"))).collect();
+        sh(&repo, &["checkout", "-q", "-b", "side", &c[4]]);
+        let side = commit(&repo, "s.txt", b"s\n", "S");
+        sh(&repo, &["checkout", "-q", "main"]);
+        let (git, ran) = logging_git(&dir.0);
+        let receiver = BaseCheck { head_commit: Some(c[9].clone()), is_shallow: true, shallow_roots: [1, 2, 7, 8, 9].map(|i| c[i].clone()).to_vec(), ..BaseCheck::default() };
+        let plan = git.build_bridge_for(&repo, &[c[5].clone(), side], Some(&c[5]), &receiver, 4, 1 << 20, &dir.0.join("bridge.pack")).unwrap();
+        // C5, C6 and C7 (HEAD's way, to C9, is five), and S alone.
+        assert_eq!((plan.commits, plan.ancestor, plan.unjoined, plan.unjoined_head), (4, true, None, Some(UnjoinedBridge::Drifted)), "{plan:?}");
+        let mut asked: Vec<String> = ran().iter().filter_map(|line| line.split_once("merge-base --is-ancestor ")).map(|(_, pair)| pair.to_owned()).collect();
+        let all = asked.len();
+        asked.sort();
+        asked.dedup();
+        assert!(all > 5 && asked.len() == all, "{} of {all} asked were asked before", all - asked.len());
+    }
+
+    /// Two boundary commits under HEAD, a merge of both, and only the way to
+    /// one fits: the base is joined to HEAD through that one, and nothing is
+    /// said of the other.
+    #[test]
+    fn a_base_joined_to_head_through_one_of_its_sides_is_not_said_off_it() {
+        let (dir, repo) = repo("one-side");
+        commit(&repo, "a.txt", b"0\n", "C0");
+        let base = commit(&repo, "a.txt", b"1\n", "C1");
+        sh(&repo, &["checkout", "-q", "-b", "side"]);
+        let side: Vec<String> = (0..6).map(|i| commit(&repo, "s.txt", format!("{i}\n").as_bytes(), "S")).collect();
+        let side = side[5].clone();
+        sh(&repo, &["checkout", "-q", "main"]);
+        commit(&repo, "a.txt", b"2\n", "C2");
+        let near = commit(&repo, "a.txt", b"3\n", "C3");
+        sh(&repo, &["merge", "-q", "--no-ff", "-m", "M", "side"]);
+        let head = sh(&repo, &["rev-parse", "HEAD"]);
+        let plan = |head: &str| {
+            let receiver = BaseCheck { head_commit: Some(head.to_owned()), is_shallow: true, shallow_roots: vec![side.clone(), near.clone()], ..BaseCheck::default() };
+            let plan = Git::default().build_bridge_for(&repo, std::slice::from_ref(&base), Some(&base), &receiver, 4, 1 << 20, &dir.0.join("bridge.pack")).unwrap();
+            assert_eq!((plan.commits, &plan.drop_shallow_roots, plan.unjoined), (3, &vec![near.clone()], None), "{plan:?}");
+            plan.unjoined_head
+        };
+        assert_eq!(plan(&head), None);
+        // HEAD on the far side alone.
+        assert_eq!(plan(&side), Some(UnjoinedBridge::Drifted));
     }
 
     /// The boundary's parents judged in one walk read as each is judged

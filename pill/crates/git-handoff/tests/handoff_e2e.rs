@@ -2166,7 +2166,8 @@ fn a_first_commit_far_under_the_boundary_is_no_root_and_still_said_unjoined() {
 
 /// A base between two boundary commits of one line (a far fetch left one of
 /// them) is joined to the side that fits; of two that fit, to the one HEAD
-/// is on, then the nearer. Neither fitting, it comes alone, said as it lies
+/// is on, then the nearer. Joined to the side HEAD is not on, HEAD's being
+/// too far, it is said so. Neither fitting, it comes alone, said as it lies
 /// from HEAD's.
 #[test]
 fn a_base_between_two_boundary_commits_is_joined_to_the_side_that_fits() {
@@ -2180,34 +2181,37 @@ fn a_base_between_two_boundary_commits_is_joined_to_the_side_that_fits() {
         let targets: Vec<String> = targets.iter().map(|i| c[*i].clone()).collect();
         git.build_bridge_for(&cache, &targets, Some(&targets[0]), &receiver, most, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("plan-")))
     };
-    let up = |most: usize, head: Option<usize>, t: usize, commits: usize| {
+    let up = |most: usize, head: Option<usize>, t: usize, commits: usize, off_head: Option<UnjoinedBridge>| {
         for roots in [[1, 9], [9, 1]] {
             let got = plan(&roots, head, &[t], most).unwrap();
             assert_eq!((got.commits, got.ancestor, got.unjoined), (commits, false, None), "{got:?}");
+            assert_eq!(got.unjoined_head, off_head, "{got:?}");
             assert!(got.new_shallow_roots.is_empty() && got.drop_shallow_roots.is_empty(), "{got:?}");
         }
     };
-    let down = |most: usize, head: Option<usize>, t: usize, commits: usize| {
+    let down = |most: usize, head: Option<usize>, t: usize, commits: usize, off_head: Option<UnjoinedBridge>| {
         for roots in [[1, 9], [9, 1]] {
             let got = plan(&roots, head, &[t], most).unwrap();
             assert_eq!((got.commits, got.ancestor, got.unjoined), (commits, true, None), "{got:?}");
+            assert_eq!(got.unjoined_head, off_head, "{got:?}");
             assert_eq!((got.new_shallow_roots.as_slice(), got.drop_shallow_roots.as_slice()), (&c[t..=t], &c[9..10]), "{got:?}");
         }
     };
     // Only one side fits: up from C1, or down from C9, wherever HEAD is.
     for head in [None, Some(1), Some(9)] {
-        up(3, head, 3, 2);
-        down(3, head, 7, 3);
+        up(3, head, 3, 2, (head == Some(9)).then_some(UnjoinedBridge::Drifted));
+        down(3, head, 7, 3, (head == Some(1)).then_some(UnjoinedBridge::Drifted));
     }
     // Both fit: HEAD's, however far; the nearer when HEAD is not known.
-    down(10, Some(9), 3, 7);
-    up(10, Some(1), 7, 6);
-    up(10, None, 3, 2);
-    down(10, None, 7, 3);
+    down(10, Some(9), 3, 7, None);
+    up(10, Some(1), 7, 6, None);
+    up(10, None, 3, 2, None);
+    down(10, None, 7, 3, None);
     // Neither (four up, five down).
     for (head, lies) in [(1, UnjoinedBridge::Behind), (9, UnjoinedBridge::Drifted)] {
         let got = plan(&[1, 9], Some(head), &[5], 3).unwrap();
         assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.unjoined), (1, &c[5..6], Some(lies)), "{got:?}");
+        assert_eq!(got.unjoined_head, None, "said once: {got:?}");
     }
     // A base that fits but leaves a prerequisite no room, even alone, comes
     // alone too; with room for both, it is joined.
@@ -7536,6 +7540,28 @@ fn a_bridge_is_split_only_when_there_is_room_for_it() {
     let several = cut_for(&git(true), &tmp, &bare, &shallow, &tip, split(), false).unwrap();
     let asked = asked.lock().unwrap();
     assert!(asked.len() == 2 && asked.iter().all(|bytes| *bytes >= several.plan.bytes / 2 && *bytes <= 2 * several.plan.bytes), "{asked:?} for {}", several.plan.bytes);
+}
+
+/// What an earlier cut for the same fetch left is gone before room is asked
+/// for the next: it never counts against it.
+#[test]
+fn a_bridge_cut_again_asks_for_room_with_its_last_packs_gone() {
+    let tmp = Dir::new("split-again");
+    let (bare, dev, _) = origin(&tmp);
+    let shallow = sandbox(&tmp, "shallow", &bare);
+    let tip = grow(&dev, 4);
+    let split_at = tmp.at("packs").join("split");
+    let (looked, seen) = (split_at.clone(), std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let asked = seen.clone();
+    let git = Git::default().with_split_room(std::sync::Arc::new(move |_| {
+        asked.lock().unwrap().push(looked.exists());
+        Ok(Box::new(()))
+    }));
+    for _ in 0..2 {
+        let sent = cut_for(&git, &tmp, &bare, &shallow, &tip, split(), false).unwrap();
+        assert!(sent.plan.packs.len() > 1 && sent.plan.packs.iter().all(|pack| pack.path.starts_with(&split_at) && pack.path.exists()), "{:?}", sent.plan);
+    }
+    assert_eq!(*seen.lock().unwrap(), [false, false]);
 }
 
 /// Within one pack it is one, as ever; and a receiver that takes one alone
