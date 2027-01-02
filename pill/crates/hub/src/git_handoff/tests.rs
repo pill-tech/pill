@@ -9134,6 +9134,132 @@ async fn a_base_joined_only_to_a_side_root_is_said_not_joined_to_head() {
     assert_eq!((warning.matches("not joined").count(), warning.matches("git rebase --onto").count()), (0, 1), "{warning}");
 }
 
+/// A thread on a local commit it never pushed, which the hub's cache does not
+/// know: a base joined to a side root and not to `dev`'s, which the commit
+/// may be on, is said as a doubt, with what settles it and what joins them.
+/// With the base joined to all the checkout's roots, nothing is said.
+#[tokio::test]
+async fn a_base_that_may_be_off_an_unpushed_head_is_said_as_a_doubt() {
+    const MAYBE: &str = "is on a branch beside this checkout's history, and the bridge joined it to only some of this checkout's shallow roots, maybe not to HEAD, a commit the hub does not have from origin";
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let b2 = sh(&w.dev, &["rev-parse", "main~1"]);
+    let side = w.push("side", &b2, &["S1"]).pop().unwrap();
+    let on_both = |name: &str| {
+        let repo = w.on_dev(name);
+        sh(&repo, &["fetch", "-q", "--depth=1", "origin", "side:refs/remotes/origin/side"]);
+        repo
+    };
+    let (from, to) = (&w.b3[..12], &w.f[..12]);
+    let args = json!({ "branch": "feat/far" });
+
+    bridge_at_most(&w.url, 3);
+    let repo = on_both("local");
+    let local = commit(&repo, "mine.txt", "w\n", "W");
+    let got = w.fetch(&repo, &origin, false, args.clone()).await.unwrap();
+    assert_eq!(got["bridged_commits"].as_u64(), Some(3), "{got}");
+    assert!(joined(&repo, &side, &w.f) && !joined(&repo, "HEAD", &w.f));
+    assert_eq!(got["warning"].as_str(), Some(format!("the handoff's base {from} {MAYBE}; `git diff {from}..{to}` works; if `git merge-base HEAD {from}` finds nothing, then before a rebase onto this checkout, run git_fetch with unshallow: true (or `git rebase --onto HEAD {from} refs/pill/handoffs/feat/far`)").as_str()), "{got}");
+    // What it advises joins them, the local commit kept.
+    let whole = w.fetch(&repo, &origin, true, json!({ "branch": "main", "unshallow": true })).await.unwrap();
+    assert_eq!((whole["unshallowed"].as_bool(), whole.get("warning")), (Some(true), None), "{whole}");
+    assert_eq!((sh(&repo, &["rev-parse", "HEAD"]), sh(&repo, &["merge-base", "HEAD", &w.f])), (local, w.b0.clone()));
+
+    // The same of `git_fetch`, and, checked out, of the commit left.
+    for checkout in [false, true] {
+        let repo = on_both(&format!("fetched-{checkout}"));
+        let local = commit(&repo, "mine.txt", "w\n", "W");
+        let got = w.fetch(&repo, &origin, true, json!({ "branch": "main", "checkout": checkout })).await.unwrap();
+        assert_eq!(got["checked_out"].as_bool(), Some(checkout), "{got}");
+        let head = if checkout { &local[..12] } else { "HEAD" };
+        assert!(!joined(&repo, head, "origin/main") && joined(&repo, "origin/side", "origin/main"));
+        let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+        assert!(warning.contains(&format!("maybe not to {head}, a commit the hub does not have")), "{warning}");
+        assert!(warning.ends_with(&format!("; if `git merge-base {head}` with it finds nothing and one is needed, run git_fetch with unshallow: true")), "{warning}");
+        assert_eq!(warning.contains("HEAD"), !checkout, "{warning}");
+    }
+
+    // On the side root instead, the hub cannot tell: a doubt the command it
+    // names settles.
+    let repo = on_both("on-side");
+    sh(&repo, &["checkout", "-q", "--detach", "origin/side"]);
+    commit(&repo, "mine.txt", "w\n", "W");
+    let got = w.fetch(&repo, &origin, false, args.clone()).await.unwrap();
+    assert!(got["warning"].as_str().is_some_and(|warning| warning.contains(MAYBE)), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", from]), b2);
+
+    // Joined to the one root there is.
+    bridge_at_most(&w.url, 7);
+    let repo = w.on_dev("joined");
+    commit(&repo, "mine.txt", "w\n", "W");
+    let got = w.fetch(&repo, &origin, false, args).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(7), None), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &w.f]), w.b0);
+}
+
+/// With `checkout: true` HEAD is the fetched commit by the time a warning is
+/// read: what it says is not joined, and what its commands name, is the
+/// commit HEAD was at.
+#[tokio::test]
+async fn a_warning_after_a_checkout_names_the_commit_head_was_at() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let b2 = sh(&w.dev, &["rev-parse", "main~1"]);
+    w.push("side", &b2, &["S1"]);
+    let on_both = |name: &str| {
+        let repo = w.on_dev(name);
+        sh(&repo, &["fetch", "-q", "--depth=1", "origin", "side:refs/remotes/origin/side"]);
+        repo
+    };
+    let (was, from, to) = (&w.d3[..12], &w.b3[..12], &w.f[..12]);
+    let args = json!({ "branch": "feat/far", "checkout": true });
+    // The rebase it advises puts F alone on what the checkout was on.
+    let rebased = |repo: &Path, warning: &str| {
+        let onto = format!("git rebase --onto {was} {from} refs/pill/handoffs/feat/far");
+        assert!(warning.contains(&format!("`{onto}`")) && warning.contains(&format!("a rebase onto {was}")) && !warning.contains("HEAD"), "{warning}");
+        sh(repo, &onto.split(' ').skip(1).collect::<Vec<_>>());
+        assert_eq!(sh(repo, &["rev-parse", "HEAD~1"]), w.d3);
+        assert_eq!(sh(repo, &["diff", "--name-only", "HEAD~1..HEAD"]), "far.txt");
+    };
+
+    // Joined to the side root alone.
+    bridge_at_most(&w.url, 3);
+    let repo = on_both("side-root");
+    let got = w.fetch(&repo, &origin, false, args.clone()).await.unwrap();
+    assert_eq!((got["checked_out"].as_bool(), sh(&repo, &["rev-parse", "HEAD"])), (Some(true), w.f.clone()), "{got}");
+    assert!(joined(&repo, "HEAD", from) && !joined(&repo, was, from));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.contains(&format!("joined it only to a side shallow root, not to {was}; `git diff {from}..{to}` works; for `git merge-base {was} {from}`")), "{warning}");
+    rebased(&repo, warning);
+
+    // Joined to nothing.
+    let repo = w.on_dev("alone");
+    let got = w.fetch(&repo, &origin, false, args.clone()).await.unwrap();
+    assert_eq!((got["checked_out"].as_bool(), got["bridged_commits"].as_u64()), (Some(true), Some(1)), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.contains("the two histories not joined"), "{warning}");
+    rebased(&repo, warning);
+
+    // `git_fetch`.
+    let repo = on_both("fetched");
+    let got = w.fetch(&repo, &origin, true, json!({ "branch": "main", "checkout": true })).await.unwrap();
+    assert_eq!((got["checked_out"].as_bool(), sh(&repo, &["rev-parse", "HEAD"])), (Some(true), w.b3.clone()), "{got}");
+    assert!(!joined(&repo, was, &w.b3));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.ends_with(&format!("not to {was}; if `git merge-base {was}` with it is needed, run git_fetch with unshallow: true")) && !warning.contains("HEAD"), "{warning}");
+
+    // From the cache while origin is away, on a commit it never held.
+    hub_git().sync_cache(&w.store.cache_path(w.project.as_str(), &w.url), &Remote { url: w.url.clone(), auth: None, allow_local: true }).unwrap();
+    let late = w.push("late", "dev", &["L"]).pop().unwrap();
+    let repo = w.on("stale", "late");
+    std::fs::rename(&w.bare, w.tmp.0.join("away.git")).unwrap();
+    let got = w.fetch(&repo, &WarmOrigin::cli_offline(&w.url), false, args).await.unwrap();
+    assert_eq!(got["checked_out"].as_bool(), Some(true), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    let was = &late[..12];
+    assert!(warning.contains(&format!("the history this checkout was on is not joined to it: `git diff {from}..{to}` works; to rebase it onto {was}, `git rebase --onto {was} {from} refs/pill/handoffs/feat/far`")) && !warning.contains("HEAD"), "{warning}");
+}
+
 /// A checkout with boundary commits on both sides of what it fetches, HEAD on
 /// the newer one: joined up from the older alone, it is said older, and not
 /// joined to HEAD. With room for HEAD's way, that is taken and nothing is said.

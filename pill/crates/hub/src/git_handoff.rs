@@ -4976,16 +4976,16 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
     // Fetched, but its base's history not joined to the checkout's: said as
     // it is, never as origin's failure.
     let once = if delivered.warning.is_some() { "once origin is reachable, " } else { "" };
-    let unjoined = delivered.unjoined.map(|(lies, most)| {
-        let (from, to) = (&handoff.base_commit[..12], &handoff.commit[..12]);
-        format!("the handoff's base {from} {}; `git diff {from}..{to}` works; for `git merge-base`, `--remerge-diff` or a rebase onto this checkout, {once}run git_fetch with unshallow: true first (or `git rebase --onto HEAD {from} {target}`)", why_unjoined(lies, most))
-    });
-    let unjoined = unjoined.or_else(|| {
-        delivered.unjoined_head.map(|lies| {
-            let (from, to) = (&handoff.base_commit[..12], &handoff.commit[..12]);
-            format!("the handoff's base {from} {}; `git diff {from}..{to}` works; for `git merge-base HEAD {from}` or a rebase onto this checkout, {once}run git_fetch with unshallow: true first (or `git rebase --onto HEAD {from} {target}`)", why_head_unjoined(lies))
-        })
-    });
+    let (from, to) = (&handoff.base_commit[..12], &handoff.commit[..12]);
+    let head = delivered.head.as_str();
+    let onto = if delivered.applied.checked_out { head } else { "this checkout" };
+    let rebase = format!("`git rebase --onto {head} {from} {target}`");
+    let unjoined = match (delivered.unjoined, delivered.unjoined_head) {
+        (Some((lies, most)), _) => Some(format!("the handoff's base {from} {}; `git diff {from}..{to}` works; for `git merge-base`, `--remerge-diff` or a rebase onto {onto}, {once}run git_fetch with unshallow: true first (or {rebase})", why_unjoined(lies, most))),
+        (None, Some(off @ OffHead { unknown: true, .. })) => Some(format!("the handoff's base {from} {}; `git diff {from}..{to}` works; if `git merge-base {head} {from}` finds nothing, then before a rebase onto {onto}, {once}run git_fetch with unshallow: true (or {rebase})", why_head_unjoined(off, head))),
+        (None, Some(off)) => Some(format!("the handoff's base {from} {}; `git diff {from}..{to}` works; for `git merge-base {head} {from}` or a rebase onto {onto}, {once}run git_fetch with unshallow: true first (or {rebase})", why_head_unjoined(off, head))),
+        (None, None) => None,
+    };
     let applied = delivered.applied;
     let mut out = Seen::of(flow.remotes, &flow.thread, [handoff.source_thread.as_str()], handoff.item.as_deref()).await.json(&handoff);
     out["ref"] = json!(applied.target_ref);
@@ -5053,7 +5053,10 @@ pub(crate) struct Delivered {
     /// The base is joined to a side shallow root of the receiver's alone,
     /// not to its HEAD ([`pill_git_handoff::BridgePlan::unjoined_head`]).
     /// Never with `unjoined`.
-    pub unjoined_head: Option<UnjoinedBridge>,
+    pub unjoined_head: Option<OffHead>,
+    /// What a warning calls the HEAD its history was judged by: `HEAD`, or,
+    /// what was fetched being checked out since, the commit HEAD was at.
+    pub head: String,
     /// The receiver was shallow, asked to be unshallowed, and is no more:
     /// its machine said it has no boundary left; or (a node from before,
     /// which never says) it named fewer boundary commits than it may
@@ -5069,6 +5072,23 @@ pub(crate) struct Delivered {
     /// ([`Git::build_unshallow_bridge`]), and a shallow boundary is left.
     /// Never when its machine said none is.
     pub unshallow_partial: bool,
+}
+
+/// A base joined to a side shallow root of a checkout's and not to its HEAD,
+/// or maybe not: where it lies from the checkout's history, and whether the
+/// hub does not know that HEAD
+/// ([`pill_git_handoff::BridgePlan::head_unknown`]).
+#[derive(Clone, Copy)]
+pub(crate) struct OffHead {
+    lies: UnjoinedBridge,
+    unknown: bool,
+}
+
+/// What a warning said once a fetch is done calls the HEAD that was there
+/// before it, at `was`: `HEAD`, or that commit when what was fetched is now
+/// checked out (`moved`).
+fn head_before(moved: bool, was: Option<&str>) -> String {
+    was.filter(|sha| moved && check_commit_sha(sha).is_ok()).map_or_else(|| "HEAD".to_owned(), |sha| sha[..12].to_owned())
 }
 
 /// The base check of the caller's repository: in `folder`, or (none named,
@@ -5314,7 +5334,9 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 // the caller).
                 if plan.unjoined.is_none() && plan.unjoined_head.is_none() && receiver.is_shallow && receiver.shallow_roots.iter().any(|root| !git.has_commit(at, root)) {
                     let (from, to) = (&base[..12], &tip[..12]);
-                    warned.said.push(format!("this checkout's history is not joined to it: `git diff {from}..{to}` works; to rebase it onto this checkout, `git rebase --onto HEAD {from} {landing}`"));
+                    let head = head_before(checkout, receiver.head_commit.as_deref());
+                    let (this, onto) = if checkout { ("the history this checkout was on", head.as_str()) } else { ("this checkout's history", "this checkout") };
+                    warned.said.push(format!("{this} is not joined to it: `git diff {from}..{to}` works; to rebase it onto {onto}, `git rebase --onto {head} {from} {landing}`"));
                 }
                 Ok((Some(plan), Some(warned)))
             })
@@ -5328,7 +5350,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         plan.map(|plan| {
             (bridged_commits, bridged_packs) = (plan.commits, plan.packs.len());
             unjoined = plan.unjoined.map(|lies| (lies, bridge_most));
-            unjoined_head = plan.unjoined_head;
+            unjoined_head = plan.unjoined_head.map(|lies| OffHead { lies, unknown: plan.head_unknown });
             // A new boundary, or one of those it named left: deepened, not
             // yet whole.
             unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
@@ -5394,7 +5416,8 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         Some(true) => false,
         None => needs_unshallow && !unshallow_partial && !capped_roots,
     };
-    Ok(Delivered { applied, bridged_commits, bridged_packs, warning, unjoined, unjoined_head, unshallowed, capped_roots, unshallow_partial })
+    let head = head_before(applied.checked_out, checked.head_commit.as_deref());
+    Ok(Delivered { applied, bridged_commits, bridged_packs, warning, unjoined, unjoined_head, head, unshallowed, capped_roots, unshallow_partial })
 }
 
 /// Why what came alone is not joined to the checkout's history, as a warning
@@ -5404,12 +5427,18 @@ fn why_unjoined(lies: UnjoinedBridge, most: usize) -> String {
     format!("{}, and a bridge joining the two would carry more than {most} commits, the most the hub sends: it came cut off at a shallow root, the two histories not joined", lies_from(lies))
 }
 
-/// Why `git merge-base HEAD` finds nothing for a base a bridge joined to a
-/// side shallow root, as a warning says it of the commit it names first. Not
-/// that HEAD's way was past the most a bridge carries: a nearer side root may
-/// be taken for other reasons.
-fn why_head_unjoined(lies: UnjoinedBridge) -> String {
-    format!("{}, and the bridge joined it only to a side shallow root, not to HEAD", lies_from(lies))
+/// Why `git merge-base` with `head` (what the checkout's HEAD is called,
+/// [`Delivered::head`]) finds nothing, or may not, for a base a bridge joined
+/// to a side shallow root, as a warning says it of the commit it names first.
+/// Not that HEAD's way was past the most a bridge carries: a nearer side root
+/// may be taken for other reasons.
+fn why_head_unjoined(off: OffHead, head: &str) -> String {
+    let lies = lies_from(off.lies);
+    if off.unknown {
+        format!("{lies}, and the bridge joined it to only some of this checkout's shallow roots, maybe not to {head}, a commit the hub does not have from origin")
+    } else {
+        format!("{lies}, and the bridge joined it only to a side shallow root, not to {head}")
+    }
 }
 
 /// Where a commit lies from the checkout's history, as a warning says it.
@@ -6942,7 +6971,11 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     };
     let unjoined = match (delivered.unjoined, delivered.unjoined_head) {
         (Some((lies, most)), _) => Some(format!("{} {}; if `git merge-base` or the whole history across both is needed, {once}run git_fetch with unshallow: true", fetched(), why_unjoined(lies, most))),
-        (None, Some(lies)) => Some(format!("{} {}; if `git merge-base HEAD` with it is needed, {once}run git_fetch with unshallow: true", fetched(), why_head_unjoined(lies))),
+        (None, Some(off)) => {
+            let head = delivered.head.as_str();
+            let needed = if off.unknown { format!("`git merge-base {head}` with it finds nothing and one is needed") } else { format!("`git merge-base {head}` with it is needed") };
+            Some(format!("{} {}; if {needed}, {once}run git_fetch with unshallow: true", fetched(), why_head_unjoined(off, head)))
+        }
         (None, None) => None,
     };
     let left = if unshallow && delivered.unshallow_partial {

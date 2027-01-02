@@ -1952,7 +1952,7 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
     let tmp = Dir::new("drifted-two");
     let git = Git::default();
     let d = diverged(&tmp);
-    let [_, _, b3] = d.b.clone();
+    let [b1, b2, b3] = d.b.clone();
     let [c1, _, c3] = d.c.clone();
     sh(&d.dev, &["checkout", "-q", "--orphan", "lone"]);
     sh(&d.dev, &["commit", "-q", "-m", "O"]);
@@ -1990,11 +1990,14 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
         assert!(fsck_full(&r), "{most}");
     }
 
-    // The plans alone, for a receiver of the roots and HEAD named.
-    let plan = |roots: [&String; 2], head: &String, targets: &[String], primary: Option<&str>, most: usize| {
-        let receiver = BaseCheck { is_shallow: true, head_commit: Some(head.clone()), shallow_roots: roots.into_iter().cloned().collect(), ..BaseCheck::default() };
+    // The plans alone, for a receiver of the roots and HEAD named, and one
+    // that names origin's commits it knows too.
+    let plan_knowing = |known: &[&String], roots: &[&String], head: &String, targets: &[String], primary: Option<&str>, most: usize| {
+        let named = |commits: &[&String]| commits.iter().map(|c| (*c).clone()).collect::<Vec<_>>();
+        let receiver = BaseCheck { is_shallow: true, head_commit: Some(head.clone()), shallow_roots: named(roots), known_commits: named(known), ..BaseCheck::default() };
         git.build_bridge_for(&cache, targets, primary, &receiver, most, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("plan-")))
     };
+    let plan = |roots: [&String; 2], head: &String, targets: &[String], primary: Option<&str>, most: usize| plan_knowing(&[], &roots, head, targets, primary, most);
     let base = std::slice::from_ref(&d.b0);
     let primary = Some(d.b0.as_str());
     // HEAD's root is taken wherever it is listed.
@@ -2009,12 +2012,57 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
     assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.drop_shallow_roots.as_slice()), (2, base, std::slice::from_ref(&c1)), "{got:?}");
     // C1 lies under HEAD on origin, but HEAD is cut off at C3 here.
     assert_eq!((got.unjoined, got.unjoined_head), (None, Some(UnjoinedBridge::Drifted)), "{got:?}");
-    // The same of a base beside both, whatever the most.
-    let got = plan([&c3, &c1], &c3, std::slice::from_ref(&b3), Some(&b3), BRIDGE_COMMITS_MOST).unwrap();
-    assert_eq!((got.commits, got.drop_shallow_roots.as_slice(), got.unjoined_head), (5, std::slice::from_ref(&c1), Some(UnjoinedBridge::Beside)), "{got:?}");
-    // A HEAD the cache never had, one that shares no history with the base
-    // on origin, and a base that is only a prerequisite: nothing said.
-    for (roots, head, primary) in [([&c3, &c1], &"1".repeat(40), primary), ([&lone, &c1], &lone, primary), ([&c3, &c1], &c3, None)] {
+    assert!(!got.head_unknown, "{got:?}");
+    // The same of a base beside both, HEAD's way (seven) past the most.
+    // Within it HEAD's is taken, though C1's is the shorter.
+    let beside = std::slice::from_ref(&b3);
+    let got = plan([&c3, &c1], &c3, beside, Some(&b3), 6).unwrap();
+    assert_eq!((got.commits, got.drop_shallow_roots.as_slice(), got.unjoined_head, got.head_unknown), (5, std::slice::from_ref(&c1), Some(UnjoinedBridge::Beside), false), "{got:?}");
+    for most in [7, BRIDGE_COMMITS_MOST] {
+        for roots in [[&c3, &c1], [&c1, &c3]] {
+            let got = plan(roots, &c3, beside, Some(&b3), most).unwrap();
+            assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.unjoined, got.unjoined_head), (7, base, None, None), "{most}: {got:?}");
+            assert_eq!(sorted(got.drop_shallow_roots), sorted(vec![c1.clone(), c3.clone()]), "{most}");
+        }
+    }
+    // So under three roots no one bridge takes them all of: C3's way (four)
+    // before C1's (two), cut off from HEAD here.
+    for roots in [[&c3, &c1, &b3], [&b3, &c1, &c3]] {
+        let got = plan_knowing(&[], &roots, &c3, base, primary, 6).unwrap();
+        assert_eq!((got.commits, got.unjoined, got.unjoined_head), (4, None, None), "{got:?}");
+        assert_eq!(sorted(got.drop_shallow_roots), sorted(vec![c1.clone(), c3.clone()]), "{roots:?}");
+    }
+
+    // A HEAD the cache never had, a local commit: a base joined to C1 and not
+    // to C3, where origin's commits there are, may be off it, and the plan
+    // says so and that it is a doubt.
+    let local = "1".repeat(40);
+    for known in [&[&c3][..], &[&c3, &c1]] {
+        let got = plan_knowing(known, &[&c3, &c1], &local, base, primary, 3).unwrap();
+        assert_eq!((got.commits, got.unjoined, got.unjoined_head, got.head_unknown), (2, None, Some(UnjoinedBridge::Drifted), true), "{known:?}: {got:?}");
+        let got = plan_knowing(known, &[&c3, &c1], &local, beside, Some(&b3), 6).unwrap();
+        assert_eq!((got.commits, got.unjoined, got.unjoined_head, got.head_unknown), (5, None, Some(UnjoinedBridge::Beside), true), "{known:?}: {got:?}");
+    }
+    // Ahead of one root and under a known one.
+    let between = |known: &String| plan_knowing(&[known], &[&b1, &b3], &local, std::slice::from_ref(&b2), Some(&b2), 1).unwrap();
+    let got = between(&b3);
+    assert_eq!((got.commits, got.unjoined, got.unjoined_head, got.head_unknown), (1, None, Some(UnjoinedBridge::Drifted), true), "{got:?}");
+    // Said of none joined to all that origin's commits there are on, of a
+    // prerequisite alone, nor of a root that shares no history with the base.
+    let joined = [
+        between(&b1),
+        plan_knowing(&[&c1], &[&c3, &c1], &local, base, primary, 3).unwrap(),
+        plan_knowing(&[&c3, &c1], &[&c3, &c1], &local, base, primary, 4).unwrap(),
+        plan_knowing(&[&c3], &[&c3, &c1], &local, base, None, 3).unwrap(),
+        plan_knowing(&[&lone, &c1], &[&lone, &c1], &local, base, primary, 3).unwrap(),
+    ];
+    for got in joined {
+        assert_eq!((got.unjoined, got.unjoined_head, got.head_unknown), (None, None, false), "{got:?}");
+    }
+    // Nor with none of origin's commits named, of a HEAD that shares no
+    // history with the base on origin, and of a base that is only a
+    // prerequisite.
+    for (roots, head, primary) in [([&c3, &c1], &local, primary), ([&lone, &c1], &lone, primary), ([&c3, &c1], &c3, None)] {
         let got = plan(roots, head, base, primary, 3).unwrap();
         assert_eq!((got.commits, got.unjoined, got.unjoined_head), (2, None, None), "{got:?}");
     }
