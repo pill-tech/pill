@@ -1242,11 +1242,15 @@ fn read_reason(said: &str) -> (String, Option<Option<bool>>) {
 /// Whether one provider's reason (lowercase) says its start was refused
 /// for good: a repository that asked for a sign-in among them, unless its
 /// token did not come only for now, or, its note not saying which, other
-/// words of the reason say that it passes.
+/// words of the reason say that it passes. A 403 the forge says is its rate
+/// limit ([`crate::sandbox_git::is_rate_limit_error`]) refuses nothing by
+/// itself, where Git said no other refusal with it
+/// ([`crate::sandbox_git::is_transient_git_error`]).
 fn sandbox_reason_permanent(said: &str) -> bool {
     let (words, token) = read_reason(said);
+    let rate_limited = crate::sandbox_git::is_rate_limit_error(&words) && crate::sandbox_git::is_transient_git_error(&words);
     SANDBOX_START_PERMANENT.iter().any(|word| words.contains(word))
-        || SANDBOX_START_PERMANENT_STATUS.iter().any(|code| has_status(&words, code))
+        || SANDBOX_START_PERMANENT_STATUS.iter().any(|code| has_status(&words, code) && !(rate_limited && *code == "403"))
         || token.is_some_and(|passes| !passes.unwrap_or_else(|| words_say_transient(&words)))
 }
 
@@ -4345,6 +4349,41 @@ mod tests {
         // A bare `endpoint:` says nothing of its own: neither, unless the
         // rest of its words do.
         assert!(!is_transient_sandbox_start_error("endpoint: something odd") && !is_permanent_sandbox_start_error("endpoint: something odd"));
+    }
+
+    /// GitHub answers its rate limits with a 403: a clone that failed so,
+    /// its tries on the hub spent, is waited out as any rate limit is,
+    /// unless any other word or status of a refusal comes with it.
+    #[test]
+    fn a_clone_refused_by_the_rate_limit_is_waited_out() {
+        let failed = |said: &str| format!("https://github.com/acme/web.git could not be seeded: its clone failed: remote: {said}\nfatal: unable to access 'https://github.com/acme/web.git/': The requested URL returned error: 403");
+        let several = |why: &str| format!("no sandbox provider could make this thread's sandbox: Lab: {why}; Mock: unauthorized: create: no");
+        for limit in ["API rate limit exceeded for user ID 1234567.", "You have exceeded a secondary rate limit."] {
+            let why = failed(limit);
+            says_it_passes(&why);
+            says_it_passes(&several(&why));
+            // Its seeding's note of a key that did not come changes nothing.
+            says_it_passes(&why.replace("its clone failed: ", "its clone failed (Git account octo@github.com does not reach this project): "));
+            for refusal in [
+                "fatal: Authentication failed for 'https://github.com/acme/web.git/'",
+                "remote: Invalid username or token.",
+                "remote: Repository not found.",
+                "remote: Access denied",
+                "remote: Forbidden",
+                "The requested URL returned error: 401",
+                "The requested URL returned error: 404",
+                "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            ] {
+                let refused = format!("{why}\n{refusal}");
+                says_for_good(&refused);
+                says_for_good(&several(&refused));
+            }
+        }
+        // A 403 alone, or of a repository named for the limit: for good.
+        says_for_good(&failed("Write access to repository not granted."));
+        for name in ["api-rate-limit-exceeded", "secondary-rate-limit"] {
+            says_for_good(&failed("Write access to repository not granted.").replace("acme/web", &format!("acme/{name}")));
+        }
     }
 
     /// A repository's address is no reason: one named for a word of a

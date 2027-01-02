@@ -458,13 +458,7 @@ impl Retry {
 /// it is its rate limit ([`is_rate_limit_error`]).
 const FORBIDDEN: &str = "returned error: 403";
 
-/// Whether `lower` (in lowercase, with no address in it) holds GitHub's own
-/// word that it is asked too often for now. It answers that with a 403, as
-/// it does a refusal: only that code is then no refusal, and any other word
-/// of one (a 401, bad credentials, `forbidden`) still is.
-pub(crate) fn is_rate_limit_error(lower: &str) -> bool {
-    ["api rate limit exceeded", "secondary rate limit"].iter().any(|limit| lower.contains(limit))
-}
+pub(crate) use pill_git_handoff::is_rate_limit_error;
 
 /// Whether Git's failure is the forge or the network failing for a while
 /// (a 5xx, a 429, a dropped or refused connection, a timeout): worth
@@ -481,12 +475,13 @@ pub fn is_transient_git_error(said: &str) -> bool {
     let rate_limited = is_rate_limit_error(&said);
     const PERMANENT: &[&str] = &[
         "returned error: 401",
-        "returned error: 403",
+        FORBIDDEN,
         "returned error: 404",
         "authentication failed",
         "invalid username or token",
         "invalid username or password",
         "repository not found",
+        "access denied",
         "permission denied",
         "could not read username",
         "could not read password",
@@ -3637,12 +3632,16 @@ fn says_refused(said: &str) -> bool {
     let rate_limited = is_rate_limit_error(&said);
     const REFUSED: &[&str] = &[
         "returned error: 401",
-        "returned error: 403",
+        FORBIDDEN,
         "returned error: 404",
         "authentication failed",
         "invalid username or token",
         "invalid username or password",
         "access denied",
+        // As the forge says it alone: a file the hub or the sandbox may not
+        // open is `Permission denied` too, and no refusal of the forge's.
+        "remote: permission denied",
+        "permission denied (publickey",
         "repository not found",
         "could not read username",
         "could not read password",
@@ -5728,6 +5727,47 @@ pub(crate) mod tests {
         assert!(seeds[0].token.as_deref() == Some("gho_fromTheMachine7") && seeds[0].token_note.is_none() && seeds[0].cli_account.is_none(), "{seeds:?}");
     }
 
+    /// The same profile, which names no machine of its own, where it may not
+    /// be used: its connection's machine is never asked in its place. Switched
+    /// off, the account goes on with its own CLI alone; taken from the project
+    /// by the member, no key goes at all, nor does one once it is off as well.
+    #[test]
+    fn a_moved_accounts_own_profile_not_to_be_used_is_asked_of_no_machine() {
+        let mut w = World::new("moved-onto-own-not-given");
+        let node = w.run("node.pair", serde_json::json!({ "name": "the mac", "public_key": format!("sha256:{}", "7a".repeat(32)) }));
+        w.mirror();
+        let connection = w.run("integration.connect", serde_json::json!({ "integration_id": "github", "default_node": node }));
+        let personal = w.run("integration.profile_add", serde_json::json!({ "integration_id": "github", "name": "Personal", "account_label": "octo", "capability_tier": "standard" }));
+        let account = w.run("git_account.add", serde_json::json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": node, "program": "gh" } }));
+        let account_id: GitAccountId = account.parse().unwrap();
+        let project = w.run("project.create", serde_json::json!({ "name": "Site" }));
+        w.run("project.set_repos", serde_json::json!({ "project": project, "repos": [{ "repo": "octo/site", "git_account": account }] }));
+        let project_id: ProjectId = project.parse().unwrap();
+        let own = |w: &World| {
+            let moved: IntegrationProfileRow = w.store.find(&personal).unwrap().unwrap();
+            assert!(moved.node_id.is_none() && pill_record::moved_onto_own(&moved, &account_id), "{moved:?}");
+        };
+        own(&w);
+        let given = seeds_of(&w.store, &w.keys, &project_id, &in_sandbox()).unwrap();
+        assert_eq!(given[0].profile_ask.as_ref().map(|ask| ask.node.as_str()), Some(node.as_str()), "given: its connection's machine is asked");
+
+        w.run("integration.update", serde_json::json!({ "connection": connection, "enabled": false }));
+        own(&w);
+        let off = seeds_of(&w.store, &w.keys, &project_id, &in_sandbox()).unwrap();
+        assert!(off[0].profile_ask.is_none() && off[0].token.is_none() && off[0].token_note.is_none(), "{off:?}");
+        assert_eq!(off[0].cli_account.as_ref().map(|a| &a.id), Some(&account_id), "the account's own CLI alone");
+
+        w.run("integration.update", serde_json::json!({ "connection": connection, "enabled": true }));
+        w.run("integration.set_access", serde_json::json!({ "place": { "kind": "project", "project": project }, "integration_id": "github", "profiles": [] }));
+        for enabled in [true, false] {
+            w.run("integration.update", serde_json::json!({ "connection": connection, "enabled": enabled }));
+            own(&w);
+            let declined = seeds_of(&w.store, &w.keys, &project_id, &in_sandbox()).unwrap();
+            assert!(declined[0].profile_ask.is_none() && declined[0].cli_account.is_none() && declined[0].token.is_none(), "{declined:?}");
+            assert!(declined[0].token_note.as_deref().is_some_and(|n| n.ends_with("does not reach this project")), "{declined:?}");
+        }
+    }
+
     /// A profile made for an app-token account at its move names no machine:
     /// its connection's is not asked for a key it does not hold.
     #[test]
@@ -6466,6 +6506,23 @@ pub(crate) mod tests {
             "fatal: unable to access 'https://github.com/acme/secondary-rate-limit.git/': The requested URL returned error: 403".to_owned(),
         ] {
             assert!(!is_transient_git_error(&said) && says_refused(&said), "{said}");
+        }
+    }
+
+    /// Both ways a forge says its access is denied are a refusal, whatever
+    /// passing failure is said beside them. A file the hub or the sandbox may
+    /// not open is not tried again either, but is no refusal of the forge's:
+    /// the hub's copy is made anew for it, and the repository not left out
+    /// for good.
+    #[test]
+    fn access_denied_by_the_forge_is_told_from_a_file_not_to_be_opened() {
+        for denied in ["remote: HTTP Basic: Access denied", "remote: Permission denied", "git@github.com: Permission denied (publickey)."] {
+            for said in [denied.to_owned(), format!("{denied}\nfatal: the remote end hung up unexpectedly")] {
+                assert!(says_refused(&said) && !is_transient_git_error(&said), "{said}");
+            }
+        }
+        for local in ["fatal: cannot open '/srv/cache/a.git/HEAD': Permission denied", "error: unable to create temporary file: Permission denied", "cat: p0000: Permission denied"] {
+            assert!(!says_refused(local) && !is_transient_git_error(local), "{local}");
         }
     }
 

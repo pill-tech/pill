@@ -3677,6 +3677,41 @@ fn a_failure_for_a_while_is_told_from_a_refusal() {
     }
 }
 
+/// GitHub answers its rate limits with a 403: a failure for a while, unless
+/// any other word or status of a refusal comes with it.
+#[test]
+fn a_403_of_the_rate_limit_is_a_failure_for_a_while() {
+    use pill_git_handoff::is_transient_remote_error as transient;
+    for limit in ["API rate limit exceeded for user ID 1234567.", "You have exceeded a secondary rate limit."] {
+        for code in ["The requested URL returned error: 403", "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403"] {
+            let said = format!("remote: {limit} / fatal: unable to access 'https://github.com/a/b/': {code}");
+            assert!(transient(&said), "a failure for a while: {said}");
+            for refusal in [
+                "The requested URL returned error: 401",
+                "The requested URL returned error: 404",
+                "fatal: Authentication failed for 'https://github.com/a/b/'",
+                "remote: Invalid username or token.",
+                "remote: Invalid username or password.",
+                "remote: Repository not found.",
+                "remote: Permission to a/b.git denied to octo.",
+                "remote: HTTP Basic: Access denied",
+                "! [remote rejected] main -> main (pre-receive hook declined)",
+            ] {
+                let said = format!("{said} / {refusal}");
+                assert!(!transient(&said), "a refusal: {said}");
+            }
+        }
+    }
+    // A 403 alone, or of a repository named for the limit: a refusal.
+    for said in [
+        "remote: Write access to repository not granted. / fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 403",
+        "fatal: unable to access 'https://github.com/acme/api-rate-limit-exceeded/': The requested URL returned error: 403",
+        "fatal: unable to access 'https://github.com/acme/secondary-rate-limit/': The requested URL returned error: 403",
+    ] {
+        assert!(!transient(said), "a refusal: {said}");
+    }
+}
+
 /// A `git` that fails the first runs of a command it is told to (`fetch`,
 /// `ls-remote`, `push`) saying what it is told, landing a push first when
 /// told, and counts every run of each and keeps its arguments: the system's
@@ -3784,6 +3819,7 @@ exec git "$@"
 
 const BUSY: &str = "error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503\nfatal: expected flush after ref listing";
 const FORBIDDEN: &str = "fatal: unable to access 'https://forge.invalid/a.git/': The requested URL returned error: 403";
+const RATE_LIMITED: &str = "remote: API rate limit exceeded for user ID 1234567.\nfatal: unable to access 'https://forge.invalid/a.git/': The requested URL returned error: 403";
 
 #[test]
 fn a_read_of_origin_failing_for_a_while_is_tried_again_and_a_refusal_never() {
@@ -3812,6 +3848,11 @@ fn a_read_of_origin_failing_for_a_while_is_tried_again_and_a_refusal_never() {
     assert_eq!(flaky.tries("ls-remote"), 2);
     flaky.fail("fetch", 1, "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502", false);
     assert_eq!(git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap().commit, b0);
+    assert_eq!(flaky.tries("fetch"), 2);
+
+    // GitHub's rate limit, which it answers with a 403.
+    flaky.fail("fetch", 1, RATE_LIMITED, false);
+    git.sync_cache(&cache, &remote).unwrap();
     assert_eq!(flaky.tries("fetch"), 2);
 
     // A refusal is said at once, never asked again.

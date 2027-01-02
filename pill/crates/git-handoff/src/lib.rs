@@ -372,14 +372,23 @@ impl Default for Git {
     }
 }
 
+/// Whether `lower` (in lowercase, with no address in it) holds GitHub's own
+/// word that it is asked too often for now. It answers that with a 403, as
+/// it does a refusal: only that code is then no refusal, and any other word
+/// of one (a 401, bad credentials, `forbidden`) still is.
+pub fn is_rate_limit_error(lower: &str) -> bool {
+    ["api rate limit exceeded", "secondary rate limit"].iter().any(|limit| lower.contains(limit))
+}
+
 /// Whether what origin (or the way to it) said of a failed read or push
-/// is a failure for a while, worth trying again: an HTTP 5xx, 408 or 429,
-/// or the connection cut, timed out or refused (TLS and DNS too). Never a
+/// is a failure for a while, worth trying again: an HTTP 5xx, 408 or 429, a
+/// 403 origin says is its rate limit ([`is_rate_limit_error`]), or the
+/// connection cut, timed out or refused (TLS and DNS too). Never a
 /// refusal that would say the same again: any other 4xx, a sign-in that
 /// failed, a repository, ref or commit not found, a commit origin gives by
 /// no id, or a push refused as not a fast-forward or by a hook.
 pub fn is_transient_remote_error(said: &str) -> bool {
-    const REFUSED: [&str; 17] = [
+    const REFUSED: [&str; 19] = [
         "non-fast-forward",
         "not a fast-forward",
         "rejected",
@@ -387,6 +396,8 @@ pub fn is_transient_remote_error(said: &str) -> bool {
         "stale info",
         "hook declined",
         "authentication failed",
+        "invalid username or token",
+        "invalid username or password",
         "could not read username",
         "could not read password",
         "repository not found",
@@ -425,11 +436,14 @@ pub fn is_transient_remote_error(said: &str) -> bool {
     if REFUSED.iter().any(|word| text.contains(word)) {
         return false;
     }
+    // Read with no address in it: a repository named for a limit is none.
+    let words: Vec<&str> = text.split_whitespace().filter(|word| !word.contains("://")).collect();
+    let rate_limited = is_rate_limit_error(&words.join(" "));
     let codes = http_codes(&text);
-    if codes.iter().any(|code| (400..500).contains(code) && !matches!(code, 408 | 429)) {
+    if codes.iter().any(|code| (400..500).contains(code) && !matches!(code, 408 | 429) && !(rate_limited && *code == 403)) {
         return false;
     }
-    codes.iter().any(|code| (500..600).contains(code) || matches!(code, 408 | 429)) || CUT.iter().any(|word| text.contains(word))
+    rate_limited || codes.iter().any(|code| (500..600).contains(code) || matches!(code, 408 | 429)) || CUT.iter().any(|word| text.contains(word))
 }
 
 /// Whether a run failed for its own time alone ([`Git::run`]): never for a

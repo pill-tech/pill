@@ -1357,6 +1357,13 @@ impl Forges {
     /// by the caller for one clone or push alone. Refused at once for a
     /// machine that is from before it or away: the caller signs in as the
     /// profile's Git settings say instead. A reason names no token.
+    ///
+    /// Whose token it is is not checked: its machine answers with no login,
+    /// and a profile's check that passed says that its sign-in works, never
+    /// whose it is. A Git account moved onto the member's one profile with no
+    /// label on its host fills the label with its own login
+    /// (`same_account_profile` in `pill_record`), so that label is taken on
+    /// trust until the member writes one.
     #[allow(clippy::too_many_arguments)] // The profile by its id and by its folder, and where it is.
     pub(crate) async fn profile_token(&self, node: &NodeId, node_name: &str, id: &pill_proto::IntegrationProfileId, integration_id: &str, profile: &str, host: &str, within: Duration) -> Result<String, String> {
         use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
