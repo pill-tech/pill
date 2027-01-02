@@ -983,13 +983,14 @@ fn a_held_helper_acts_on_the_one_above_it_only_until_a_members_turn_lets_that_go
 /// The other way round, a member's turn of a helper under a held one lets
 /// go of that helper's own hold alone: it is held still by the one above
 /// it, and writes on no channel, so the one above still writes to it. Once
-/// a member's turn takes the one above too, neither is held.
+/// it reads that, it is held itself again: a member's turn of the one above
+/// lets that one go alone, and one of its own lets it go too.
 #[test]
 fn a_helper_under_a_held_one_stays_held_through_a_members_turn_of_its_own() {
     let mut s = setup();
     let mine = s.mine.clone();
     let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
-    routine_takes(&mut s, &above);
+    let nudge = routine_takes(&mut s, &above);
     let below = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
     let member = s.w.member();
     follow_up(&mut s, &below, member, "the member");
@@ -998,6 +999,7 @@ fn a_helper_under_a_held_one_stays_held_through_a_members_turn_of_its_own() {
     let send = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None, draft: None });
     turn_ends(&mut s, &below);
     follow_up(&mut s, &below, World::agent(&above), "the held one's message");
+    assert_eq!(hold_of(&s.w, &below), Some(nudge), "held itself by what it reads");
     blocked_everywhere(&mut s, &below, "on the held one's message's turn");
     s.w.ok(World::agent(&below), send(&above));
     turn_ends(&mut s, &above);
@@ -1006,6 +1008,8 @@ fn a_helper_under_a_held_one_stays_held_through_a_members_turn_of_its_own() {
     let member = s.w.member();
     follow_up(&mut s, &above, member, "the member");
     never_held(&mut s, &above, "once the member's turn takes it");
+    blocked_everywhere(&mut s, &below, "on the held one's message's turn still, the one above let go");
+    let_go(&mut s, &below);
     never_held(&mut s, &below, "once the member's turns took both");
 }
 
@@ -1023,6 +1027,10 @@ fn takes_head(s: &mut Setup, thread: &ThreadId) -> QueuedMessage {
 
 fn tells(thread: &ThreadId, text: &str) -> Command {
     Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
+}
+
+fn steers(thread: &ThreadId, text: &str) -> Command {
+    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn asks(thread: &ThreadId) -> Command {
@@ -1075,8 +1083,8 @@ fn a_held_helpers_message_read_after_a_members_turn_holds_the_one_that_takes_it(
 }
 
 /// Messages of several threads taken as one hold the thread that takes them
-/// when any one of their senders is held, the first or not. Once a member's
-/// turn let each of them go, what they wrote before holds nothing.
+/// when any one of their senders was held as it wrote, the first or not,
+/// though a member's turn let each of them go since.
 #[test]
 fn a_combined_message_holds_the_one_that_takes_it_while_any_sender_is_held() {
     for both in [false, true] {
@@ -1101,14 +1109,310 @@ fn a_combined_message_holds_the_one_that_takes_it_while_any_sender_is_held() {
         never_held(&mut s, &first, "let go by the member, as the one above it is");
         let took = takes_head(&mut s, &above);
         assert_eq!(took.coalesced_from, [World::agent(&first), World::agent(&second)], "the premise: taken as one");
-        if both {
-            assert_eq!(hold_of(&s.w, &above), None);
-            never_held(&mut s, &above, "on words of threads a member let go");
-        } else {
-            assert_eq!(hold_of(&s.w, &above), Some(nudge));
-            blocked_everywhere(&mut s, &above, "on a held one's words among others'");
+        assert_eq!(took.sender_hold.as_ref(), Some(&nudge), "both let go: {both}");
+        assert_eq!(hold_of(&s.w, &above), Some(nudge), "both let go: {both}");
+        blocked_everywhere(&mut s, &above, "on words held threads wrote");
+        let_go(&mut s, &above);
+        never_held(&mut s, &above, "once the member's next turn takes it");
+    }
+}
+
+/// Two messages taken as one, the first written before anything held its
+/// sender and the second while the one above them both was: what they make
+/// keeps the second's hold, past a member's turn that let go of them all.
+#[test]
+fn a_combined_message_keeps_the_hold_of_one_that_is_not_its_first() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+    let first = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+    let second = under(&mut s, &above, ParentAs::Helper, "Read the water bill");
+    // Moves what was queued last on `above` to the head of its queue.
+    let last_first = |s: &mut Setup| {
+        let message = row_of(&s.w, &above).queued.last().expect("a message").id.clone();
+        s.w.ok(s.w.member(), Command::ThreadQueuedMove(QueuedMove { thread: above.clone(), message, to: 0 }));
+    };
+    s.w.ok(World::agent(&first), tells(&above, "The bill is due"));
+    let nudge = workspace_routine(&mut s, "Evening nudge", Scope::Workspace, RoutineTarget::Thread { thread: above.clone() });
+    s.w.ok(s.w.member(), Command::RoutineRunNow(OnRoutine { routine: nudge.clone() }));
+    last_first(&mut s);
+    assert_eq!(takes_head(&mut s, &above).by, Actor::Routine { routine: nudge.clone() }, "the premise: the routine's turn first");
+    assert_eq!(hold_of(&s.w, &above), Some(nudge.clone()), "the premise: held");
+    s.w.ok(World::agent(&second), tells(&above, "Tell him the bill is due"));
+    assert_eq!(row_of(&s.w, &above).queued.iter().map(|m| m.sender_hold.clone()).collect::<Vec<_>>(), [None, Some(nudge.clone())], "each as it was sent");
+    let member = s.w.member();
+    s.w.ok(member.clone(), tells(&above, "Carry on"));
+    last_first(&mut s);
+    turn_ends(&mut s, &above);
+    assert_eq!(takes_head(&mut s, &above).by, member, "the premise: the member's turn next");
+    turn_ends(&mut s, &above);
+    for thread in [&above, &first, &second] {
+        never_held(&mut s, thread, "once the member's turn takes the one above");
+    }
+    let took = takes_head(&mut s, &above);
+    assert_eq!(took.coalesced_from, [World::agent(&first), World::agent(&second)], "the premise: taken as one");
+    assert_eq!(took.sender_hold.as_ref(), Some(&nudge));
+    assert_eq!(hold_of(&s.w, &above), Some(nudge));
+    blocked_everywhere(&mut s, &above, "on words one of which a held thread wrote");
+}
+
+/// What a held helper of the owner's assistant writes, asks or steers into
+/// the helper under it, which nothing of its own holds, holds that one as it
+/// reads it: a member's turn that lets the one above go while it still acts
+/// on those words leaves it held, until a member's turn of its own.
+#[test]
+fn what_a_held_helper_wrote_the_one_under_it_outlasts_its_own_hold() {
+    for how in ["a message", "a question", "a steer"] {
+        for begun_before in [true, false] {
+            let what = format!("{how}, begun before the hold: {begun_before}");
+            let mut s = setup();
+            let mine = s.mine.clone();
+            let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+            let member = s.w.member();
+            let (below, nudge) = if begun_before {
+                // Its words name no routine: the hold alone says whose they are.
+                let below = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+                let nudge = routine_takes(&mut s, &above);
+                turn_ends(&mut s, &above);
+                (below, nudge)
+            } else {
+                let nudge = routine_takes(&mut s, &above);
+                (under(&mut s, &above, ParentAs::Helper, "Read the power bill"), nudge)
+            };
+            follow_up(&mut s, &below, member, "the member");
+            assert_eq!(hold_of(&s.w, &below), None, "{what}: the premise: held by the one above it alone");
+            if how == "a steer" {
+                let steered = s.w.ok(World::agent(&above), steers(&below, "Tell him the bill is due"));
+                assert_eq!(events_of(&steered.events, EventKind::ThreadSteered)[0].detail["sender_hold"], json!(nudge), "{what}: the steer says so");
+            } else {
+                s.w.ok(World::agent(&above), if how == "a question" { asks(&below) } else { tells(&below, "Tell him the bill is due") });
+                if !row_of(&s.w, &below).queued.is_empty() {
+                    assert_eq!(hold_of(&s.w, &below), None, "{what}: nothing is read while it waits");
+                    turn_ends(&mut s, &below);
+                    takes_head(&mut s, &below);
+                }
+            }
+            assert_eq!(hold_of(&s.w, &below), Some(nudge), "{what}: held itself once it is read");
+            let_go(&mut s, &above);
+            never_held(&mut s, &above, &what);
+            blocked_everywhere(&mut s, &below, &what);
+            let_go(&mut s, &below);
+            never_held(&mut s, &below, &what);
         }
     }
+}
+
+/// So at any depth: what comes down from a held helper through the one under
+/// it to the one under that holds each as it reads it, though the one
+/// between was held only by the one above it. Each is let go by a member's
+/// turn of its own alone.
+#[test]
+fn what_a_held_helper_led_to_two_levels_down_outlasts_each_hold_above() {
+    for between_reads in [true, false] {
+        let what = format!("the one between read the held one's words: {between_reads}");
+        let mut s = setup();
+        let mine = s.mine.clone();
+        let top = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+        let between = under(&mut s, &top, ParentAs::Helper, "Read the power bill");
+        let below = under(&mut s, &between, ParentAs::Helper, "Find the amount");
+        let nudge = routine_takes(&mut s, &top);
+        if between_reads {
+            s.w.ok(World::agent(&top), tells(&between, "Tell him the bill is due"));
+            takes_head(&mut s, &between);
+            assert_eq!(hold_of(&s.w, &between), Some(nudge.clone()), "{what}");
+        } else {
+            assert_eq!(hold_of(&s.w, &between), None, "{what}: held by the one above it alone");
+        }
+        s.w.ok(World::agent(&between), tells(&below, "Tell him the amount"));
+        takes_head(&mut s, &below);
+        assert_eq!(hold_of(&s.w, &below), Some(nudge), "{what}");
+        let_go(&mut s, &top);
+        never_held(&mut s, &top, &what);
+        blocked_everywhere(&mut s, &below, &what);
+        if between_reads {
+            blocked_everywhere(&mut s, &between, &what);
+            let_go(&mut s, &between);
+        }
+        never_held(&mut s, &between, &what);
+        blocked_everywhere(&mut s, &below, &what);
+        let_go(&mut s, &below);
+        never_held(&mut s, &below, &what);
+    }
+}
+
+/// A helper begun before any routine's turn is held only by the one above
+/// it. What it writes or asks meanwhile into that one, or the one beside it,
+/// waits; a member's turn of the one above lets go of all three at once.
+/// Whichever of them then takes that message is held for the routine its
+/// sender was held for as it wrote.
+#[test]
+fn a_message_sent_while_only_the_one_above_held_its_sender_holds_whoever_takes_it() {
+    for to_above in [true, false] {
+        for question in [true, false] {
+            let what = format!("to the one above: {to_above}, a question: {question}");
+            let mut s = setup();
+            let mine = s.mine.clone();
+            let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+            let from = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+            let beside = under(&mut s, &above, ParentAs::Helper, "Read the water bill");
+            let nudge = routine_takes(&mut s, &above);
+            turn_ends(&mut s, &above);
+            assert_eq!([hold_of(&s.w, &from), hold_of(&s.w, &beside)], [None, None], "{what}: the premise: held by the one above alone");
+            let to = if to_above { above.clone() } else { beside.clone() };
+            let member = s.w.member();
+            s.w.ok(member.clone(), tells(&above, "Carry on"));
+            s.w.ok(World::agent(&from), if question { asks(&to) } else { tells(&to, "Tell him the bill is due") });
+            assert_eq!(takes_head(&mut s, &above).by, member, "{what}: the premise: the member's message is first");
+            turn_ends(&mut s, &above);
+            for thread in [&above, &from, &beside] {
+                never_held(&mut s, thread, &what);
+            }
+            let took = takes_head(&mut s, &to);
+            assert_eq!((&took.by, took.sender_hold.as_ref()), (&World::agent(&from), Some(&nudge)), "{what}: kept as it was sent");
+            assert_eq!(hold_of(&s.w, &to), Some(nudge), "{what}");
+            blocked_everywhere(&mut s, &to, &what);
+            let_go(&mut s, &to);
+            never_held(&mut s, &to, &what);
+        }
+    }
+}
+
+/// A helper begun while the one above it was held wrote to that one; member's
+/// turns then let go of both, the message left as it was. The turn that
+/// takes it is held all the same. Not once a member reworded it, which makes
+/// its words his; an edit that leaves the words as they were does not. What
+/// the helper writes from then on holds nobody.
+#[test]
+fn a_message_a_since_released_helper_sent_while_held_holds_until_a_member_rewords_it() {
+    for (edit, held) in [(None, true), (Some("Tell him the bill is due"), true), (Some("Only look at the total"), false)] {
+        let what = format!("edited to {edit:?}");
+        let mut s = setup();
+        let mine = s.mine.clone();
+        let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+        let nudge = routine_takes(&mut s, &above);
+        let below = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+        turn_ends(&mut s, &above);
+        let member = s.w.member();
+        s.w.ok(member.clone(), tells(&above, "Carry on"));
+        s.w.ok(World::agent(&below), tells(&above, "Tell him the bill is due"));
+        follow_up(&mut s, &below, member.clone(), "the member");
+        assert_eq!(takes_head(&mut s, &above).by, member, "{what}: the premise: the member's message is first");
+        turn_ends(&mut s, &above);
+        never_held(&mut s, &below, &what);
+        never_held(&mut s, &above, &what);
+        if let Some(text) = edit {
+            let message = row_of(&s.w, &above).queued[0].id.clone();
+            s.w.ok(member.clone(), Command::ThreadQueuedEdit(QueuedEdit { thread: above.clone(), message, text: text.into(), mentions: None, execution_target: None }));
+        }
+        let took = takes_head(&mut s, &above);
+        assert_eq!(took.by, World::agent(&below), "{what}");
+        assert_eq!(hold_of(&s.w, &above), held.then_some(nudge), "{what}");
+        if held {
+            blocked_everywhere(&mut s, &above, &what);
+            let_go(&mut s, &above);
+        }
+        turn_ends(&mut s, &above);
+        follow_up(&mut s, &above, World::agent(&below), "the helper, let go since");
+        never_held(&mut s, &above, &what);
+    }
+}
+
+/// What the hub puts back into a thread's queue (steers that missed their
+/// turn, folded; a message whose turn failed) keeps the hold its sender was
+/// under as it was sent, whoever it is now said to be from: the hub for
+/// several senders', a member for his words with a held thread's. Members'
+/// turns let go of both threads meanwhile, and the turn that takes it is
+/// held all the same. One an older hub puts back says nothing of it, and
+/// holds nobody its sender no longer would.
+#[test]
+fn words_the_hub_puts_back_hold_as_their_sender_was_held() {
+    for marked in [true, false] {
+        for from in ["the hub", "the member", "the helper", "the helper, failed"] {
+            let what = format!("from {from}, marked: {marked}");
+            let mut s = setup();
+            let mine = s.mine.clone();
+            let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+            let below = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+            let nudge = routine_takes(&mut s, &above);
+            let_go(&mut s, &above);
+            turn_ends(&mut s, &above);
+            let by = match from {
+                "the hub" => Actor::Hub,
+                "the member" => s.w.member(),
+                _ => World::agent(&below),
+            };
+            let failed = from == "the helper, failed";
+            s.w.hub(Command::HubSteerFolded(SteerFolded {
+                sender_hold: marked.then(|| nudge.clone()),
+                front: failed,
+                failed,
+                ..SteerFolded::plain(above.clone(), "Tell him the bill is due".into(), by.clone(), Vec::new(), None)
+            }))
+            .unwrap();
+            let took = takes_head(&mut s, &above);
+            assert_eq!((&took.by, took.sender_hold.as_ref()), (&by, marked.then_some(&nudge)), "{what}");
+            assert_eq!(hold_of(&s.w, &above), marked.then_some(nudge), "{what}");
+            if marked {
+                blocked_everywhere(&mut s, &above, &what);
+                let_go(&mut s, &above);
+            }
+            never_held(&mut s, &above, &what);
+        }
+    }
+}
+
+/// A member's turn that took a held thread's steer, cut short: the turn that
+/// goes on from it is his still, but he said nothing since to let it go.
+/// His next message does.
+#[test]
+fn a_members_cut_turn_goes_on_held_by_the_steer_it_took() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+    let one = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+    let two = under(&mut s, &above, ParentAs::Helper, "Read the water bill");
+    let nudge = routine_takes(&mut s, &above);
+    let member = s.w.member();
+    follow_up(&mut s, &two, member.clone(), "the member");
+    s.w.ok(World::agent(&one), steers(&two, "Tell him the bill is due"));
+    assert_eq!(hold_of(&s.w, &two), Some(nudge.clone()), "the premise: the steer holds it");
+    let_go(&mut s, &above);
+    let turn = row_of(&s.w, &two).turn.expect("a turn");
+    s.w.hub(Command::HubTurnCut(TurnCut { thread: two.clone(), turn: turn.clone(), reason: "its node went down".into() })).unwrap();
+    let again = row_of(&s.w, &two);
+    assert!(again.turn.is_some() && again.turn != Some(turn), "the premise: a turn wanted again: {again:?}");
+    assert_eq!(again.turn_by, Some(member), "the premise: his still");
+    assert_eq!(hold_of(&s.w, &two), Some(nudge));
+    blocked_everywhere(&mut s, &two, "on his turn wanted again after a cut");
+    let_go(&mut s, &two);
+    never_held(&mut s, &two, "once his next message's turn takes it");
+}
+
+/// A question put into the turn its thread runs now, no routine's run's on
+/// either side: asked by a helper held only through the one above it, it
+/// holds the one beside it from there, past that one's own release.
+#[test]
+fn a_held_helpers_question_put_into_a_running_turn_holds_the_one_asked() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let above = under(&mut s, &mine, ParentAs::Helper, "Check the bills");
+    let from = under(&mut s, &above, ParentAs::Helper, "Read the power bill");
+    let asked = under(&mut s, &above, ParentAs::Helper, "Read the water bill");
+    let nudge = routine_takes(&mut s, &above);
+    let member = s.w.member();
+    follow_up(&mut s, &asked, member, "the member");
+    let row = row_of(&s.w, &asked);
+    assert_eq!((&row.turn_routine, &row.routine_hold), (&None, &None), "the premise: no routine's turn, held by the one above alone");
+    assert_eq!(hold_of(&s.w, &from), None, "the premise: so is the one that asks");
+    let applied = s.w.ok(World::agent(&from), asks(&asked));
+    assert_eq!(events_of(&applied.events, EventKind::ThreadPeerAsked)[0].detail["queued"], json!(false), "the premise: put into the turn it runs");
+    assert!(row_of(&s.w, &asked).queued.is_empty(), "nothing waits");
+    assert_eq!(hold_of(&s.w, &asked), Some(nudge), "held itself from there");
+    let_go(&mut s, &above);
+    never_held(&mut s, &from, "the one that asked, held by the one above alone");
+    blocked_everywhere(&mut s, &asked, "on the held one's question");
+    let_go(&mut s, &asked);
+    never_held(&mut s, &asked, "once the member's turn takes it");
 }
 
 /// What holds nobody: an answer a held thread gives the un-held helper of
@@ -1239,7 +1543,7 @@ fn what_a_held_helper_wrote_the_one_beside_it_outlasts_the_hold_above_them() {
         follow_up(&mut s, &two, member, "the member");
         assert_eq!(hold_of(&s.w, &two), None, "the premise: held by the one above it alone");
         if how == "a steer" {
-            s.w.ok(World::agent(&one), Command::ThreadSteer(ThreadText { thread: two.clone(), text: "Tell him the bill is due".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+            s.w.ok(World::agent(&one), steers(&two, "Tell him the bill is due"));
         } else {
             s.w.ok(World::agent(&one), if how == "a question" { asks(&two) } else { tells(&two, "Tell him the bill is due") });
             if !row_of(&s.w, &two).queued.is_empty() {

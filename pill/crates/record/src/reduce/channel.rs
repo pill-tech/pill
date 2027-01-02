@@ -2037,6 +2037,7 @@ fn deliver(
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold: None,
         in_transcript: false,
     };
     let mut message = message;
@@ -4163,6 +4164,7 @@ mod tests {
             opened_file: false,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            sender_hold: None,
             in_transcript: false,
         }
     }

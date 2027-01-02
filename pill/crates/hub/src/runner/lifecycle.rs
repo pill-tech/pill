@@ -5338,7 +5338,7 @@ impl Runner {
                         Some(kept) => led_by(words, kept, &self.carry_ons()),
                         None => words.to_owned(),
                     };
-                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
+                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold: None, in_transcript: false };
                     self.again.insert(row.id.clone(), message);
                 }
                 // An end its node wrote that the record was never told
@@ -7737,6 +7737,7 @@ pub(super) fn folded_back(thread: &ThreadId, message: &QueuedMessage, front: boo
         opened_file,
         coalesced_ids,
         coalesced_from,
+        sender_hold,
         in_transcript,
     } = message;
     SteerFolded {
@@ -7766,6 +7767,8 @@ pub(super) fn folded_back(thread: &ThreadId, message: &QueuedMessage, front: boo
         opened_file: *opened_file,
         coalesced_ids: coalesced_ids.clone(),
         coalesced_from: coalesced_from.clone(),
+        // So does the hold its sender was under as it wrote it.
+        sender_hold: sender_hold.clone(),
         sent_at: Some(*at),
         // Shown already by the turn it is put back from: the turn that takes
         // it again shows it no second time.

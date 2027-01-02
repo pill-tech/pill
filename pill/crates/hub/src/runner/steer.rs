@@ -96,6 +96,13 @@ pub struct ChannelSteer {
     /// whatever turn the thread runs by then ([`SteerFolded::from_routine`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<pill_proto::RoutineId>,
+    /// The workspace routine that held the thread that sent it off every
+    /// channel as it did, as its event said (`sender_hold`,
+    /// [`QueuedMessage::sender_hold`]): kept when it misses its turn, so the
+    /// turn that takes it is held, whoever else's words it is folded with
+    /// and whatever a member let go of meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_hold: Option<pill_proto::RoutineId>,
     /// It was sent with the hub's local key alone while a device was paired,
     /// as its event said (`local_key`, [`QueuedMessage::local_key`]): kept
     /// when it misses its turn, so folded back it is no more than it was.
@@ -137,6 +144,7 @@ impl ChannelSteer {
             via_unproven: detail.get("via_unproven").and_then(serde_json::Value::as_bool).unwrap_or(false),
             via_from_name: field("via_from_name").as_str().map(|name| pill_proto::untrusted(name, pill_proto::GROUP_MEMBER_NAME_MOST)).filter(|name| !name.is_empty()),
             routine: Self::routine_of(detail),
+            sender_hold: serde_json::from_value(field("sender_hold")).ok(),
             local_key: detail.get("local_key").and_then(serde_json::Value::as_bool).unwrap_or(false),
             attached: detail.get("attached").and_then(serde_json::Value::as_bool),
             opened_file: detail.get("opened_file").and_then(serde_json::Value::as_bool).unwrap_or(false),
@@ -187,6 +195,7 @@ impl ChannelSteer {
             opened_file: self.opened_file,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            sender_hold: self.sender_hold.clone(),
             in_transcript: false,
         }
     }
@@ -194,12 +203,16 @@ impl ChannelSteer {
 
 /// A carry-on (`again`) a routine's folded steer joins is that run's
 /// (invariant 9), and one sent with the hub's local key alone stays so
-/// ([`QueuedMessage::local_key`]), as the record keeps a joined message's
+/// ([`QueuedMessage::local_key`]), as one a held thread sent stays that
+/// ([`QueuedMessage::sender_hold`]), as the record keeps a joined message's
 /// marks (`keep_routine_mark`), so the record is told so if it is put back
 /// ([`Runner::keep_carry_on`]).
 pub(super) fn keep_routine(message: &mut QueuedMessage, channel: &ChannelSteer) {
     if message.from_routine.is_none() {
         message.from_routine = channel.routine.clone();
+    }
+    if message.sender_hold.is_none() {
+        message.sender_hold = channel.sender_hold.clone();
     }
     message.local_key |= channel.local_key;
 }
@@ -295,7 +308,7 @@ pub(super) fn late_folded(thread: &ThreadId, run: &FoldRun, after: Option<String
     // Every field of the line named: one a steer gains is decided here,
     // never dropped unseen. Whether its words keep a reply is the runner's
     // alone, as before.
-    let ChannelSteer { via, via_id, via_from, via_group, via_event, attachments, keeps_reply: _, via_reply_to, via_reply_to_text, via_parts, via_from_name, via_unproven, routine, local_key, attached, opened_file, sent_at } = run.channel.clone();
+    let ChannelSteer { via, via_id, via_from, via_group, via_event, attachments, keeps_reply: _, via_reply_to, via_reply_to_text, via_parts, via_from_name, via_unproven, routine, sender_hold, local_key, attached, opened_file, sent_at } = run.channel.clone();
     SteerFolded {
         thread: thread.clone(),
         text: run.text.clone(),
@@ -322,6 +335,7 @@ pub(super) fn late_folded(thread: &ThreadId, run: &FoldRun, after: Option<String
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
         sent_at,
+        sender_hold,
         in_transcript: false,
     }
 }
@@ -485,6 +499,11 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
         // it never take the mark away.
         if run.channel.routine.is_none() {
             run.channel.routine = late.channel.routine;
+        }
+        // Nor the hold the thread that sent one was under, whoever they are
+        // all said to be from ([`plain_by`]).
+        if run.channel.sender_hold.is_none() {
+            run.channel.sender_hold = late.channel.sender_hold;
         }
         // Nor does it take away that one was sent with the local key alone.
         run.channel.local_key |= late.channel.local_key;

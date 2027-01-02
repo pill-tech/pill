@@ -7114,8 +7114,8 @@ impl<'a> Seer<'a> {
     /// ([`Seer::routine_seen`], as `record.rows` decides a routine's own
     /// row): a value that is exactly an unseen routine's id is dropped
     /// wherever it sits (`turn_routine`, `from_routine_turn`,
-    /// `routine_hold`, a queued message's `from_routine`, `origin`'s
-    /// `routine`, and any field to come), so `origin` still says a routine
+    /// `routine_hold`, a queued message's `from_routine` and
+    /// `sender_hold`, `origin`'s `routine`, and any field to come), so `origin` still says a routine
     /// started it, never which. That routine's runs go with it: the turn's
     /// (`turn_routine_run`) and each held queued message's, one it sent
     /// or one sent as it (`routine_runs`). Free text is not scrubbed.
@@ -14033,7 +14033,7 @@ mod thread_refs {
             "cut_for": { "by": { "kind": "routine", "routine": routine }, "message": "m1" },
             "versions": [{ "n": 2, "parent": 1, "by": { "kind": "routine", "routine": routine }, "at": 1 }],
             "queued": [
-                { "id": "q1", "text": "from the routine", "by": { "kind": "routine", "routine": routine }, "at": 1, "from_routine": routine },
+                { "id": "q1", "text": "from the routine", "by": { "kind": "routine", "routine": routine }, "at": 1, "from_routine": routine, "sender_hold": routine },
                 { "id": "q2", "text": "from the member", "by": { "kind": "member", "member": "mem_01JD0000000000000000000001" }, "at": 2 },
                 { "id": "q3", "text": "as the routine", "by": { "kind": "routine", "routine": routine }, "at": 3 },
             ],

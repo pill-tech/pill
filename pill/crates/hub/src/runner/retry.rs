@@ -917,6 +917,10 @@ pub(super) fn unread_with_run_again(steered: &mut SteeredIds, thread: &ThreadId,
     unread.attached = again.attached;
     // Nor is it less the local key's for what joined it.
     unread.local_key |= again.local_key;
+    // Nor free of the hold a thread whose words joined it was under.
+    if unread.sender_hold.is_none() {
+        unread.sender_hold = again.sender_hold.clone();
+    }
     // The word that a file was opened, once the member's own words joined
     // it, is his message ([`words_join`]).
     if unread.opened_file && !again.opened_file {
@@ -3627,6 +3631,8 @@ impl Runner {
         let folded = self.again.remove(&thread);
         // Whether any of it was sent with the hub's local key alone.
         let mut local_key = unread.as_ref().is_some_and(|message| message.local_key);
+        // The routine that held the sender of any of it, as it was sent.
+        let mut sender_hold = unread.as_ref().and_then(|message| message.sender_hold.clone());
         let mut behind = Vec::new();
         // Whether someone else's words go into the hub's: its summary says
         // so. One run again whose carry-on held them already still does.
@@ -3659,6 +3665,7 @@ impl Runner {
                     attached = pill_proto::joined_attached(attached, folded.attached);
                 }
                 local_key |= folded.local_key;
+                sender_hold = sender_hold.or(folded.sender_hold);
                 merge_tags(&mut mentions, &folded.mentions);
                 via = via.or(folded.via);
                 attachments.extend(folded.attachments);
@@ -3691,6 +3698,7 @@ impl Runner {
                 text = format!("{text}\n\n{words}");
                 attached = pill_proto::joined_attached(attached, steer.channel.attached);
                 local_key |= steer.channel.local_key;
+                sender_hold = sender_hold.or(steer.channel.sender_hold);
                 merge_tags(&mut mentions, &steer.mentions);
                 // A member's files sent from the app go with his words.
                 attachments.extend(steer.channel.attachments);
@@ -3705,8 +3713,8 @@ impl Runner {
         let mut message = match &unread {
             // Another thread's keeps when it was sent, and several taken
             // together whose they are: its turn is told both again.
-            Some(said) => QueuedMessage { id, text, by, at: if matches!(said.by, Actor::Thread { .. }) { said.at } else { self.clock.now() }, via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: said.coalesced_ids.clone(), coalesced_from: said.coalesced_from.clone(), in_transcript },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false },
+            Some(said) => QueuedMessage { id, text, by, at: if matches!(said.by, Actor::Thread { .. }) { said.at } else { self.clock.now() }, via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: said.coalesced_ids.clone(), coalesced_from: said.coalesced_from.clone(), sender_hold, in_transcript },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached, opened_file, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold, in_transcript: false },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {

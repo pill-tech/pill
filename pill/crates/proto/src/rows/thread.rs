@@ -441,6 +441,15 @@ pub struct QueuedMessage {
     /// that takes it is that routine's run's doing (invariant 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
+    /// The workspace routine that held the thread that wrote it off every
+    /// channel as it was sent ([`Thread::routine_hold`], its own or that of
+    /// one above it), or that held one whose words were folded or combined
+    /// into it. The turn that takes it is held for that routine, whatever a
+    /// member let go of meanwhile, unless a member reworded it. Never on an
+    /// answer to a question, which its asker asked for. None on one from a
+    /// record that kept none: its sender is then read as its turn starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_hold: Option<RoutineId>,
     /// The member's direct instruction it carries: his own message, or a
     /// same-request continuation of one (his job's end to the thread that
     /// started it, a helper's settling, a peer's answer to its asker, his

@@ -529,6 +529,7 @@ fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> 
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold: None,
         in_transcript: false,
     };
     row.queued.push(message.clone());

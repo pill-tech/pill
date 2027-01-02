@@ -26,7 +26,7 @@ fn outside(name: &str) -> Actor {
 const LEAVE_TO_OUT: &str = "leave `to` out";
 
 fn queued(id: &str, by: Actor, via: Option<&str>) -> QueuedMessage {
-    QueuedMessage { id: id.into(), text: format!("message {id}"), by, at: 0, via: via.map(str::to_owned), via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false }
+    QueuedMessage { id: id.into(), text: format!("message {id}"), by, at: 0, via: via.map(str::to_owned), via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold: None, in_transcript: false }
 }
 
 fn kept(name: &str, mime: &str, size: u64, dims: Option<(u32, u32)>) -> pill_proto::AttachmentMeta {
@@ -374,7 +374,7 @@ fn discussion(w: &mut HiveWorld, title: &str) -> ThreadId {
 }
 
 fn queued_message(id: &str) -> QueuedMessage {
-    QueuedMessage { id: id.into(), text: "Check in".into(), by: Actor::Hub, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false }
+    QueuedMessage { id: id.into(), text: "Check in".into(), by: Actor::Hub, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold: None, in_transcript: false }
 }
 
 /// A project thread's opening, with and without a registry note.
@@ -951,7 +951,7 @@ fn picture(id: &str) -> pill_proto::AttachmentMeta {
 }
 
 fn on_line(via: &str, from: &str, id: Option<&str>, event: pill_proto::InboundEvent, files: Vec<pill_proto::AttachmentMeta>) -> ChannelSteer {
-    ChannelSteer { via: Some(via.into()), via_id: id.map(str::to_owned), via_from: Some(phone(from)), via_group: None, via_event: event, attachments: files, keeps_reply: false, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), via_unproven: false, via_from_name: None, routine: None, local_key: false, attached: None, opened_file: false, sent_at: None }
+    ChannelSteer { via: Some(via.into()), via_id: id.map(str::to_owned), via_from: Some(phone(from)), via_group: None, via_event: event, attachments: files, keeps_reply: false, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), via_unproven: false, via_from_name: None, routine: None, sender_hold: None, local_key: false, attached: None, opened_file: false, sent_at: None }
 }
 
 fn late(id: &str, text: &str, by: Actor, channel: ChannelSteer) -> Late {

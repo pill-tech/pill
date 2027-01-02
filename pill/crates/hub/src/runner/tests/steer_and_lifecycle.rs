@@ -5065,6 +5065,43 @@ fn a_routines_late_steer_keeps_its_mark_through_a_fold_with_a_members_words() {
     assert_eq!(plain[0].channel.routine, None);
 }
 
+/// A held thread's steer that misses its turn keeps the routine that held
+/// it however it folds: with a member's words, in either order, which are
+/// then said to be the member's, and with another thread's, which are then
+/// the hub's. So the record is told, and so is a carry-on it joins.
+#[test]
+fn a_held_threads_late_steer_keeps_its_hold_through_a_fold_whoever_it_is_from() {
+    let mut ids = pill_proto::IdGen::new();
+    let thread: ThreadId = ids.id(1);
+    let nudge: pill_proto::RoutineId = ids.id(2);
+    let member = Actor::Member { member: ids.id(3) };
+    let (one, two) = (Actor::Thread { thread: ids.id(4) }, Actor::Thread { thread: ids.id(5) });
+    let held = ChannelSteer::of_detail(&serde_json::json!({ "message": "told-1", "sender_hold": nudge }));
+    assert_eq!((held.sender_hold.as_ref(), &held.routine), (Some(&nudge), &None), "a hold is no run's mark");
+    assert_eq!(ChannelSteer::of_detail(&serde_json::json!({ "sender_hold": "not a routine" })).sender_hold, None);
+    let free = ChannelSteer::default;
+    for (what, steers, by) in [
+        ("alone", vec![late("a", "The bill", one.clone(), held.clone())], &one),
+        ("after the member's", vec![late("a", "Mine", member.clone(), free()), late("b", "The bill", one.clone(), held.clone())], &member),
+        ("before the member's", vec![late("a", "The bill", one.clone(), held.clone()), late("b", "Mine", member.clone(), free())], &member),
+        ("with another held thread's", vec![late("a", "The bill", one.clone(), held.clone()), late("b", "The rent", two.clone(), held.clone())], &Actor::Hub),
+        ("after a free thread's", vec![late("a", "The rent", two.clone(), free()), late("b", "The bill", one.clone(), held.clone())], &Actor::Hub),
+    ] {
+        let runs = fold_runs(steers, 0);
+        assert_eq!(runs.len(), 1, "{what}: the premise: one plain stretch");
+        let folded = late_folded(&thread, &runs[0], None);
+        assert_eq!((&folded.by, folded.sender_hold.as_ref(), &folded.from_routine), (by, Some(&nudge), &None), "{what}");
+        assert_eq!(runs[0].channel.message("q", "x", by, 0, Vec::new()).sender_hold.as_ref(), Some(&nudge), "{what}");
+        let mut again = ChannelSteer::default().message("again-1", "Carry on", &Actor::Hub, 0, Vec::new());
+        assert_eq!(again.sender_hold, None);
+        keep_routine(&mut again, &runs[0].channel);
+        assert_eq!(again.sender_hold.as_ref(), Some(&nudge), "{what}");
+    }
+    // Free threads' and the member's fold as held by nobody.
+    let plain = fold_runs(vec![late("a", "The rent", two, free()), late("b", "Mine", member, free())], 0);
+    assert_eq!(late_folded(&thread, &plain[0], None).sender_hold, None);
+}
+
 /// HM-15b M5: a thread whose turn completed with a change kept to wake it,
 /// while a carry-on of the hub's own waits to run for it (`Runner::again`),
 /// is never woken besides: the wake is let go, and what waits stays queued
@@ -5484,6 +5521,22 @@ fn an_unread_opened_files_word_is_his_only_once_his_words_joined_it() {
     }
 }
 
+/// Nor does a held thread's word that joined a run again, refused, lose the
+/// hold that thread was under as it goes back onto the unread message; the
+/// unread message's own stays.
+#[test]
+fn an_unread_message_keeps_the_hold_of_what_joined_its_run_again() {
+    let mut ids = IdGen::new();
+    let thread: ThreadId = ids.id(1);
+    let (own, joined): (pill_proto::RoutineId, pill_proto::RoutineId) = (ids.id(2), ids.id(3));
+    for (had, came, kept) in [(None, Some(&joined), Some(&joined)), (Some(&own), Some(&joined), Some(&own)), (Some(&own), None, Some(&own)), (None, None, None)] {
+        let mut unread = QueuedMessage { sender_hold: had.cloned(), ..queued("m1", owner(), None) };
+        let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: format!("{}\n\nMore", unread.text), sender_hold: came.cloned(), ..unread.clone() };
+        unread_with_run_again(&mut SteeredIds::new(), &thread, &mut unread, &again);
+        assert_eq!((unread.text.as_str(), unread.sender_hold.as_ref()), (again.text.as_str(), kept));
+    }
+}
+
 /// A message with every field a channel line, a routine and the app can
 /// give it: what the copy-through sites below are checked to carry whole.
 fn full_message(id: &str, attached: Option<bool>) -> QueuedMessage {
@@ -5503,6 +5556,7 @@ fn full_message(id: &str, attached: Option<bool>) -> QueuedMessage {
         via_reply_to_text: Some("Which one?".into()),
         via_parts: vec![pill_proto::ChannelMessagePart { text: "Look".into(), id: Some("msg-7".into()), ..Default::default() }],
         from_routine: Some(pill_proto::RoutineId::parse("rtn_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap()),
+        sender_hold: Some(pill_proto::RoutineId::parse("rtn_01M90DMF1XHGBMYFXVJ7MR53FC").unwrap()),
         local_key: true,
         attached,
         opened_file: true,
@@ -5546,6 +5600,7 @@ fn a_message_folded_back_keeps_all_it_came_with_and_whether_send_attached_wrote_
                 via_unproven: true,
                 via_from_name: message.via_from_name.clone(),
                 from_routine: message.from_routine.clone(),
+                sender_hold: message.sender_hold.clone(),
                 local_key: true,
                 attached,
                 opened_file: true,
@@ -5582,6 +5637,7 @@ fn late_steers_folded_into_the_queue_keep_their_line_and_whether_send_attached_w
             via_from_name: m.via_from_name.clone(),
             via_unproven: true,
             routine: m.from_routine.clone(),
+            sender_hold: m.sender_hold.clone(),
             local_key: true,
             attached,
             opened_file: true,
@@ -5594,7 +5650,7 @@ fn late_steers_folded_into_the_queue_keep_their_line_and_whether_send_attached_w
         assert_eq!((&folded.text, &folded.by, &folded.mentions), (&m.text, &owner(), &m.mentions));
         assert_eq!((&folded.via, &folded.via_id, &folded.via_from, &folded.via_from_name, &folded.via_group, folded.via_event), (&m.via, &m.via_id, &m.via_from, &m.via_from_name, &m.via_group, m.via_event));
         assert_eq!((&folded.via_reply_to, &folded.via_reply_to_text, &folded.via_parts), (&m.via_reply_to, &m.via_reply_to_text, &m.via_parts));
-        assert_eq!((&folded.attachments, &folded.from_routine), (&m.attachments, &m.from_routine));
+        assert_eq!((&folded.attachments, &folded.from_routine, &folded.sender_hold), (&m.attachments, &m.from_routine, &m.sender_hold));
         assert_eq!((folded.via_unproven, folded.local_key, folded.opened_file, folded.sent_at), (true, true, true, Some(1_234)));
         // A steer took no other thread's message, and no turn showed it.
         assert_eq!((&folded.coalesced_ids, &folded.coalesced_from, folded.in_transcript), (&Vec::new(), &Vec::new(), false));

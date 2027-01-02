@@ -2246,8 +2246,10 @@ impl Runner {
         self.turn_default_reply.remove(thread);
         let mut attachments = Vec::new();
         // Whether any of what is folded in was sent with the hub's local key
-        // alone ([`Runner::on_retry`] keeps it the same).
+        // alone ([`Runner::on_retry`] keeps it the same), and the routine that
+        // held the sender of any of it as it was sent.
         let mut local_key = false;
+        let mut sender_hold = None;
         // Someone outside's words folded in already are never the hub's: they
         // wait right behind the carry-on as their own message, with who sent
         // them and where ([`Runner::on_retry`] does the same).
@@ -2272,6 +2274,7 @@ impl Runner {
                     text = format!("{text}\n\n{}", folded.text);
                 }
                 local_key |= folded.local_key;
+                sender_hold = folded.sender_hold;
                 merge_tags(&mut mentions, &folded.mentions);
                 via = via.or(folded.via);
                 attachments = folded.attachments;
@@ -2293,13 +2296,14 @@ impl Runner {
             senders.join(&steer.by);
             text = format!("{text}\n\n{}", steer.text);
             local_key |= steer.channel.local_key;
+            sender_hold = sender_hold.or(steer.channel.sender_hold);
             merge_tags(&mut mentions, &steer.mentions);
             // A member's files sent from the app go with his words.
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
         self.note_turn_words(thread, &format!("{AGAIN}{seq}"), turn_words);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold, in_transcript: false };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();

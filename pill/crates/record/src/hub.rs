@@ -976,6 +976,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 opened_file: false,
                 coalesced_ids: Vec::new(),
                 coalesced_from: Vec::new(),
+                sender_hold: None,
                 in_transcript: false,
             };
             row.queued.push(message.clone());
@@ -5033,6 +5034,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 opened_file: false,
                 coalesced_ids: Vec::new(),
                 coalesced_from: Vec::new(),
+                sender_hold: None,
                 in_transcript: false,
             };
             let id = message.id.clone();
@@ -11447,6 +11449,7 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold: None,
         in_transcript: false,
     };
     row.queued.push(message.clone());
@@ -18642,6 +18645,7 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold: None,
         in_transcript: false,
     };
     row.queued.push(message.clone());

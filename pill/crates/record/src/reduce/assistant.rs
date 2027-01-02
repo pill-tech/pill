@@ -197,6 +197,22 @@ pub(crate) fn workspace_routine_hold_applies(conn: &rusqlite::Connection, routin
 /// with no lineage left. A thread begun in a project with no parent (a
 /// discussion there) inherits nothing: its callers ask only for lineage.
 pub(crate) fn inherited_workspace_routine_hold(conn: &rusqlite::Connection, from: &ThreadId) -> R<Option<RoutineId>> {
+    hold_up_line(conn, from, false)
+}
+
+/// The workspace routine that holds `from` off every channel as it writes
+/// now: [`inherited_workspace_routine_hold`], and the routine whose run
+/// opened it or one above it. Some just where [`is_workspace_routine_thread`]
+/// is true. What a message it sends is marked with
+/// ([`QueuedMessage::sender_hold`]).
+pub(crate) fn sender_hold(conn: &rusqlite::Connection, from: &ThreadId) -> R<Option<RoutineId>> {
+    hold_up_line(conn, from, true)
+}
+
+/// The first workspace routine's hold met up `from`'s lineage, `from` read
+/// first. A routine's run with no hold on it ends the walk: with that
+/// routine where it is a workspace one and `runs` counts, else with none.
+fn hold_up_line(conn: &rusqlite::Connection, from: &ThreadId, runs: bool) -> R<Option<RoutineId>> {
     let assistant = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread);
     let mut seen = std::collections::HashSet::new();
     let Some(mut at) = ctx::get::<Thread>(conn, from.as_str())? else { return Ok(None) };
@@ -207,8 +223,8 @@ pub(crate) fn inherited_workspace_routine_hold(conn: &rusqlite::Connection, from
         if let Some(routine) = held_by(conn, &at)? {
             return Ok(Some(routine));
         }
-        if matches!(at.origin, ThreadOrigin::Routine { .. }) {
-            return Ok(None);
+        if let ThreadOrigin::Routine { routine, .. } = &at.origin {
+            return Ok(if runs && workspace_routine_owns(conn, routine, &at)? { Some(routine.clone()) } else { None });
         }
         let next = match (&at.parent, &at.origin) {
             (Some(parent), _) => parent.thread.clone(),
@@ -226,63 +242,64 @@ pub(crate) fn inherited_workspace_routine_hold(conn: &rusqlite::Connection, from
 }
 
 /// Keeps [`Thread::routine_hold`] with the turn that takes `row` now (its
-/// `turn_by` just set): a member's turn lets it go; a workspace routine's
-/// turn ([`workspace_routine_hold_applies`]) holds it for that routine;
-/// any other (the hub's, a thread's, another routine's) leaves it as it
-/// was, so the turns a routine's run leads to (a wake, its own or a peer's
-/// message, a job's end) stay held. `turn_by` itself is never made to
-/// stick. Whether what a held thread wrote holds it is
+/// `turn_by` just set): a member's turn lets it go, unless it only goes on
+/// from a cut one (`goes_on`), which let go as it started of what held it
+/// before: what holds it now came into that turn since (a held thread's or
+/// a routine's steer), and nothing the member said lets go of it. A
+/// workspace routine's turn ([`workspace_routine_hold_applies`]) holds it
+/// for that routine; any other (the hub's, a thread's, another routine's)
+/// leaves it as it was, so the turns a routine's run leads to (a wake, its
+/// own or a peer's message, a job's end) stay held. `turn_by` itself is
+/// never made to stick. Whether what a held thread wrote holds it is
 /// [`take_senders_hold`]'s.
-pub(crate) fn keep_routine_hold(conn: &rusqlite::Connection, row: &mut Thread) -> R<()> {
+pub(crate) fn keep_routine_hold(conn: &rusqlite::Connection, row: &mut Thread, goes_on: bool) -> R<()> {
     match &row.turn_by {
-        Some(Actor::Member { .. }) => row.routine_hold = None,
+        Some(Actor::Member { .. }) if !goes_on => row.routine_hold = None,
         Some(Actor::Routine { routine }) if workspace_routine_hold_applies(conn, routine, row)? => row.routine_hold = Some(routine.clone()),
         _ => {}
     }
     Ok(())
 }
 
-/// Holds `row` as one of `senders` is held, as it acts from here on what
-/// that one wrote it (a turn starting now takes its message, or it steers
-/// the turn that runs): a thread a workspace routine holds
-/// ([`is_workspace_routine_thread`]) writes to one that works for the
-/// owner's assistant only while that one is held too
-/// ([`is_assistants_beside`]), but what it wrote may be read later. A
-/// member's turn may have let `row` go while the message waited, or may yet
+/// Holds `row` as it acts from here on what a held thread wrote it (a turn
+/// starting now takes its message, or it steers or asks into the turn that
+/// runs): a thread a workspace routine holds ([`is_workspace_routine_thread`])
+/// writes to one that works for the owner's assistant only while that one is
+/// held too ([`is_assistants_beside`]), but what it wrote may be read later.
+/// A member's turn may have let `row` go while the message waited, or may yet
 /// let go the thread above that alone holds `row`; on that message's turn
 /// it would then write on a channel, or to his assistant, what the routine
 /// led to. The message is kept, never dropped, and `row` is held with a
 /// hold of its own until a member's turn takes it, as any hold is.
 ///
-/// Read of each sender as it is now: one a member's turn let go since gives
-/// no hold, and one held since it wrote does (fail closed: a message does
-/// not say how its sender stood). None is taken by a thread with a hold of
-/// its own, nor from a thread `row` is under while that holds it (`row` is
-/// held through it exactly as long as it is), nor by a thread that does not
-/// work for the assistant, which a routine's run may write to and which
-/// stays free, nor ever by his assistant thread or a contact's
-/// conversation.
-pub(crate) fn take_senders_hold(conn: &rusqlite::Connection, row: &mut Thread, senders: &[ThreadId]) -> R<()> {
-    if senders.iter().all(|from| *from == row.id) || held_by(conn, row)?.is_some() {
+/// Held for the routine the message says held its sender as it was sent
+/// (`sent`, [`QueuedMessage::sender_hold`]), whoever the message is now said
+/// to be from and whatever a member let go of since; else for the one that
+/// holds any of `senders` now, other than `row` itself (one sent before
+/// messages said so, or by a thread held since: fail closed). That sender
+/// may be a thread `row` is under: `row` is held through it already, but
+/// only until a member's turn lets that one go, which may come while `row`'s
+/// turn still acts on what it wrote.
+///
+/// None is taken by a thread with a hold of its own, nor by one that does
+/// not work for the assistant, which a routine's run may write to and which
+/// stays free, nor ever by his assistant thread or a contact's conversation.
+pub(crate) fn take_senders_hold(conn: &rusqlite::Connection, row: &mut Thread, sent: Option<&RoutineId>, senders: &[ThreadId]) -> R<()> {
+    if (sent.is_none() && senders.iter().all(|from| *from == row.id)) || held_by(conn, row)?.is_some() {
         return Ok(());
     }
     let Some(assistant) = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(()) };
-    let over_row = told_line(conn, row)?;
-    if !over_row.contains(&assistant) {
+    if !told_line(conn, row)?.contains(&assistant) {
         return Ok(());
     }
-    let held_above = is_workspace_routine_thread(conn, row)?;
-    for from in senders {
-        if *from == row.id || (held_above && over_row.contains(from)) {
-            continue;
+    if let Some(routine) = sent {
+        if workspace_routine_hold_applies(conn, routine, row)? {
+            row.routine_hold = Some(routine.clone());
+            return Ok(());
         }
-        let Some(by) = ctx::get::<Thread>(conn, from.as_str())? else { continue };
-        if !is_workspace_routine_thread(conn, &by)? {
-            continue;
-        }
-        // A routine's own run has no hold to give: what it sends is marked
-        // as that routine's, and so is the turn that takes it.
-        let Some(routine) = inherited_workspace_routine_hold(conn, from)?.or_else(|| row.turn_routine.clone()) else { continue };
+    }
+    for from in senders.iter().filter(|from| **from != row.id) {
+        let Some(routine) = sender_hold(conn, from)? else { continue };
         if workspace_routine_hold_applies(conn, &routine, row)? {
             row.routine_hold = Some(routine);
             return Ok(());
@@ -4359,6 +4376,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
                 opened_file: true,
                 coalesced_ids: Vec::new(),
                 coalesced_from: Vec::new(),
+                sender_hold: None,
                 in_transcript: false,
             };
             // Its message was taken by a turn already: a turn that runs
@@ -5604,7 +5622,7 @@ fn land(ctx: &mut Ctx, thread: &ThreadId, text: String, by: Actor) -> R<()> {
         return Ok(());
     }
     let local_key = super::direct::by_local_key(ctx)?;
-    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false };
+    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false), opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold: None, in_transcript: false };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;
     ctx.emit(EventKind::ThreadMessageQueued, ctx::row_ref(&row), json!({ "message": message.id, "waiting": row.queued.len() }));

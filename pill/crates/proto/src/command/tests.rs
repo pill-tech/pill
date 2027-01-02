@@ -963,6 +963,12 @@ fn a_folded_steer_keeps_its_channel_and_files_and_reads_old_json() {
     let json = serde_json::to_value(&shown).unwrap();
     assert_eq!(json["in_transcript"], true);
     assert_eq!(serde_json::from_value::<SteerFolded>(json).unwrap(), shown);
+    // So does one a held thread sent; an older hub says nothing of it.
+    assert_eq!(read.sender_hold, None);
+    let held = SteerFolded { sender_hold: Some(crate::RoutineId::parse("rtn_01ARZ3NDEKTSV4RRFFQ69G5FA1").unwrap()), ..read.clone() };
+    let json = serde_json::to_value(&held).unwrap();
+    assert_eq!(json["sender_hold"], "rtn_01ARZ3NDEKTSV4RRFFQ69G5FA1");
+    assert_eq!(serde_json::from_value::<SteerFolded>(json).unwrap(), held);
 
     let file = crate::assistant::AttachmentMeta { pages: None, encrypted: false,
         id: "att_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),

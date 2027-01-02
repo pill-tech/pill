@@ -969,6 +969,11 @@ pub struct SteerFolded {
     /// the turn's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<crate::RoutineId>,
+    /// The workspace routine that held the sender of any of them as it was
+    /// sent ([`crate::QueuedMessage::sender_hold`]), kept whoever is said to
+    /// have sent them all. None from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_hold: Option<crate::RoutineId>,
     /// Whether any of them was sent with the hub's local key alone while a
     /// device was paired ([`crate::QueuedMessage::local_key`]).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
@@ -1031,6 +1036,7 @@ impl SteerFolded {
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
             sent_at: None,
+            sender_hold: None,
             in_transcript: false,
         }
     }

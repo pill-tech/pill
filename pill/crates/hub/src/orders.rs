@@ -555,6 +555,8 @@ mod tests {
             via_from_name: Some("Ana B".into()),
             // So does whose routine's run it is (invariant 9).
             routine: Some(ids.id(2)),
+            // And the routine that held its sender as it was sent.
+            sender_hold: Some(ids.id(3)),
             local_key: false,
             attached: Some(true),
             // And that it only tells a file was opened.

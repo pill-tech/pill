@@ -934,7 +934,7 @@ mod tests {
             }
             transcripts.flush().await;
 
-            let message = QueuedMessage { id: "failed-1".into(), text: SAID.into(), by: Actor::Member { member: member.clone() }, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: true };
+            let message = QueuedMessage { id: "failed-1".into(), text: SAID.into(), by: Actor::Member { member: member.clone() }, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold: None, in_transcript: true };
             assert_eq!(source_seq_of(&transcripts, &thread, began, over, &message), shown.then_some(opener), "shown {shown}, {silent} silent runs of {streamed}");
         }
         drop(transcripts);

@@ -8411,6 +8411,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold: None,
         in_transcript: false,
     };
     row.queued.push(message.clone());

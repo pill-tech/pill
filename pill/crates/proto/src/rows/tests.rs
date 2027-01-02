@@ -1081,6 +1081,20 @@ fn a_queued_message_keeps_whether_it_was_sent_attached_and_joined_ones_fail_clos
     }
 }
 
+/// A queued message says which routine held its sender only where one
+/// did: one from before that was said reads, and is written as it was.
+#[test]
+fn a_queued_message_keeps_the_hold_its_sender_was_under_and_an_older_one_reads() {
+    let legacy = serde_json::json!({ "id": "q-1", "text": "hi", "by": { "kind": "hub" }, "at": 5 });
+    let message: QueuedMessage = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(message.sender_hold, None);
+    assert_eq!(serde_json::to_value(&message).unwrap(), legacy);
+    let held = QueuedMessage { sender_hold: Some(RoutineId::parse("rtn_01M90DMF1XHGBMYFXVJ7MR53FC").unwrap()), ..message };
+    let json = serde_json::to_value(&held).unwrap();
+    assert_eq!(json["sender_hold"], "rtn_01M90DMF1XHGBMYFXVJ7MR53FC");
+    assert_eq!(serde_json::from_value::<QueuedMessage>(json).unwrap(), held);
+}
+
 /// One message keeps what it answers on itself; several keep it on each
 /// part and none on the message. A queued message from before replies
 /// reads, and is written as it was.

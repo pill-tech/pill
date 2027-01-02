@@ -4792,7 +4792,7 @@ mod tests {
     }
 
     fn queued_with(attachments: Vec<AttachmentMeta>) -> pill_proto::QueuedMessage {
-        pill_proto::QueuedMessage { id: "m1".into(), text: "look".into(), by: pill_proto::Actor::Hub, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: false }
+        pill_proto::QueuedMessage { id: "m1".into(), text: "look".into(), by: pill_proto::Actor::Hub, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), sender_hold: None, in_transcript: false }
     }
 
     #[test]

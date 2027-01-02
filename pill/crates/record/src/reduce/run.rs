@@ -1645,6 +1645,9 @@ pub(crate) fn thread_send_carrying(
         },
         _ => None,
     };
+    // Written by a thread a workspace routine holds, it says so: it may be
+    // read once a member let that thread go, or the one it is written to.
+    let sender_hold = actors_hold(ctx)?;
     let message = QueuedMessage {
         id: String::new(),
         text,
@@ -1671,6 +1674,7 @@ pub(crate) fn thread_send_carrying(
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold,
         in_transcript: false,
     };
     // A thread's blind retry (its call timed out while the record kept the
@@ -1873,11 +1877,22 @@ fn sent_again<'a>(ctx: &Ctx, row: &'a Thread, message: &QueuedMessage) -> Option
             && m.mentions == message.mentions
             && m.execution_target == message.execution_target
             && m.from_routine == message.from_routine
+            && m.sender_hold == message.sender_hold
             && m.directed_by == message.directed_by
             && m.local_key == message.local_key
             && m.attached == message.attached
     })
     .map(|m| m.id.as_str())
+}
+
+/// The workspace routine that holds the thread acting now off every channel
+/// ([`super::assistant::sender_hold`]), for what it writes another. None for
+/// anyone else.
+fn actors_hold(ctx: &Ctx) -> R<Option<RoutineId>> {
+    match &ctx.actor {
+        Actor::Thread { thread } => super::assistant::sender_hold(ctx.conn, thread),
+        _ => Ok(None),
+    }
 }
 
 /// A parent sent its own helper a task ([`thread_send_carrying`]): its
@@ -4341,7 +4356,18 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     // edit of its tags or target alone keeps what it was.
     // Nor are they several threads' messages taken together any more.
     // Nor does the transcript show these words: the turn that takes them does.
+    // Nor, once a member reworded it, are its words those of a thread a
+    // workspace routine held as it wrote them. A thread's own rewording is
+    // written as that thread is held now, and never lifts what it was.
     if reworded {
+        match &ctx.actor {
+            Actor::Member { .. } => row.queued[at].sender_hold = None,
+            _ => {
+                if let Some(hold) = actors_hold(ctx)? {
+                    row.queued[at].sender_hold = Some(hold);
+                }
+            }
+        }
         row.queued[at].in_transcript = false;
         row.queued[at].attached = Some(false);
         row.queued[at].coalesced_ids.clear();
@@ -4672,6 +4698,7 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         opened_file: a.opened_file,
         coalesced_ids: a.coalesced_ids.clone(),
         coalesced_from: a.coalesced_from.clone(),
+        sender_hold: a.sender_hold.clone(),
         in_transcript: a.in_transcript && !version_unbegun(&row),
     };
     // The word that a file of his was opened brings none of his either.
@@ -4773,10 +4800,14 @@ pub const STOP_KEPT: &str = "requeue-failed:stop-kept:";
 /// A message joined into `into` (`hub.steer_folded`, a line's message
 /// joining the one waiting before it) keeps whose run it was: one a
 /// routine's run sent taints the message it joins, so the turn that takes
-/// that message is that run's too.
+/// that message is that run's too. Likewise the routine that held the sender
+/// of either as it was sent ([`QueuedMessage::sender_hold`]).
 pub(crate) fn keep_routine_mark(into: &mut QueuedMessage, joined: &QueuedMessage) {
     if into.from_routine.is_none() {
         into.from_routine = joined.from_routine.clone();
+    }
+    if into.sender_hold.is_none() {
+        into.sender_hold = joined.sender_hold.clone();
     }
     // A member's word stays only when both carry the same member's, and
     // never on a routine's run's (fail closed).
@@ -8022,15 +8053,17 @@ pub(crate) fn turn_routine_of(ctx: &Ctx, row: &Thread, turn: &TurnId) -> R<Optio
 /// (`direct::starts_with_head`), as is whether it goes back to the hub's
 /// local key alone (`direct::heard`), and the thread's workspace routine hold
 /// follows the turn that takes it ([`keep_routine_hold`]), as does that of a
-/// held thread whose message it takes ([`take_senders_hold`]). Messages
-/// other threads sent that wait together are taken as one
-/// ([`coalesce_peers`]).
+/// held thread whose message it takes, held as it wrote it or still
+/// ([`take_senders_hold`]), a member's turn that takes both his words and
+/// that one's included. Messages other threads sent that wait together are
+/// taken as one ([`coalesce_peers`]).
 ///
 /// [`keep_routine_hold`]: super::assistant::keep_routine_hold
 /// [`take_senders_hold`]: super::assistant::take_senders_hold
 /// [`mark_stale_wake`]: super::board::mark_stale_wake
 pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<()> {
-    if carried || takes_cut_carry_on(row) || takes_hubs_put_back(row) {
+    let goes_on = carried || takes_cut_carry_on(row);
+    if goes_on || takes_hubs_put_back(row) {
         super::direct::goes_on(row);
     }
     if !carried {
@@ -8042,10 +8075,11 @@ pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<
         super::board::mark_stale_wake(ctx, row)?;
         coalesce_peers(ctx, row)?;
     }
-    super::assistant::keep_routine_hold(ctx.conn, row)?;
+    super::assistant::keep_routine_hold(ctx.conn, row, goes_on)?;
     if !carried {
+        let sent = row.queued.first().and_then(|head| head.sender_hold.clone());
         let senders = head_senders(row);
-        super::assistant::take_senders_hold(ctx.conn, row, &senders)?;
+        super::assistant::take_senders_hold(ctx.conn, row, sent.as_ref(), &senders)?;
     }
     Ok(())
 }
@@ -8359,6 +8393,8 @@ fn coalesce_peers(ctx: &Ctx, row: &mut Thread) -> R<()> {
             from.push(m.by);
         }
         head.attached = pill_proto::joined_attached(head.attached, m.attached);
+        // Any of them written by a held thread, all it says is that one's.
+        head.sender_hold = head.sender_hold.take().or(m.sender_hold);
         head.coalesced_ids.push(m.id);
     }
     head.mentions = mentions;
@@ -11625,12 +11661,18 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
         ctx.put(&mut row)?;
     }
     // Steered by a thread a workspace routine holds, it is held from here
-    // as a turn that takes that one's message is.
+    // as a turn that takes that one's message is. The steer says so too:
+    // should it miss its turn and wait, a member's turn may come first, or
+    // be told it with words of his own.
     if let Actor::Thread { thread } = &ctx.actor {
         let hold = row.routine_hold.clone();
-        super::assistant::take_senders_hold(ctx.conn, &mut row, std::slice::from_ref(thread))?;
+        let sent = actors_hold(ctx)?;
+        super::assistant::take_senders_hold(ctx.conn, &mut row, sent.as_ref(), std::slice::from_ref(thread))?;
         if row.routine_hold != hold {
             ctx.put(&mut row)?;
+        }
+        if let Some(sent) = sent {
+            detail["sender_hold"] = json!(sent);
         }
     }
     if !attachments.is_empty() {
@@ -12877,6 +12919,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         opened_file: false,
         coalesced_ids: Vec::new(),
         coalesced_from: Vec::new(),
+        sender_hold: None,
         in_transcript: false,
     };
     row.versions.push(ThreadVersion {
@@ -12911,7 +12954,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         super::direct::heard(&mut row, &ctx.actor, message.local_key);
         row.turn_routine = None;
         row.turn_routine_run = None;
-        super::assistant::keep_routine_hold(ctx.conn, &mut row)?;
+        super::assistant::keep_routine_hold(ctx.conn, &mut row, false)?;
     }
     // A cut turn of the old version is no member's now: its carry-on, if
     // still queued, runs as the hub's.
@@ -13591,9 +13634,10 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
         row.directed_by = None;
         super::direct::heard(&mut row, &ctx.actor, asker.local_key);
         // Nor does it read a held thread's words un-held, as with a steer.
-        super::assistant::take_senders_hold(ctx.conn, &mut row, std::slice::from_ref(&from))?;
+        super::assistant::take_senders_hold(ctx.conn, &mut row, None, std::slice::from_ref(&from))?;
     }
     if turn.is_none() {
+        let sender_hold = actors_hold(ctx)?;
         row.queued.push(QueuedMessage {
             id: question.id.clone(),
             text: a.text.clone(),
@@ -13620,6 +13664,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             opened_file: false,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            sender_hold,
             in_transcript: false,
         });
     }
@@ -13887,6 +13932,8 @@ fn back_to_asker(
             opened_file: false,
             coalesced_ids: Vec::new(),
             coalesced_from: Vec::new(),
+            // The asker asked for it: it holds nobody ([`head_senders`]).
+            sender_hold: None,
             in_transcript: false,
         });
     }
