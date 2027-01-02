@@ -80,11 +80,14 @@ step() {
     build)
       rust
       cargo --version
-      # Debug builds: the suite drives them, it does not time them, and they build in about half the time.
+      # Debug builds: the suite drives them, it does not time them. The hub's also builds
+      # in about half the time; the node's, below, does not.
       cargo build -p pill-hub
       # The hub puts at most 256 MiB of pill-node into a thread's sandbox (sandbox_bin.rs MAX_BIN_BYTES). An
       # unoptimised one is past that even stripped (~287 MiB), so the node alone is built at opt-level 1, without
-      # debug info, then stripped. It is still a dev build: its debug assertions stay on.
+      # debug info, then stripped (~152 MiB). That saves size, not time: it took 20 to 26 minutes from cold with 2
+      # cargo jobs. The crate's `quick` profile fits too (~110 MiB) but was only about 7% faster there, and it turns
+      # off the debug assertions this dev build keeps on.
       (cd crates/node && CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-1}" CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-false}" cargo build --bin pill-node)
       strip -o target/debug/pill-node crates/node/target/debug/pill-node 2>/dev/null || cp crates/node/target/debug/pill-node target/debug/pill-node
       ls -la target/debug/pill-hub target/debug/pill-node
