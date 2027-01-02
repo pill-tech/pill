@@ -1359,7 +1359,7 @@ test("RC3: Back puts its screen up in the press's own turn, said once, with that
     assert.deepEqual([R.place(), R.previousPlace()], [TB, TA]);
     land();
     assert.deepEqual([R.place(), location.hash], [TB, R.hashOf(TB)]);
-    assert.equal(said.length, 2);
+    assert.deepEqual(said, [`${R.hashOf(TB)} > ${R.hashOf(TA)}`, `${R.hashOf(TA)} > ${R.hashOf(TB)}`], "said once, from the screen it left");
   });
 });
 

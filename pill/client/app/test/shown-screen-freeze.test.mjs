@@ -117,9 +117,10 @@ test("a trail and the Inbox's open row are read from the screen shown (#53621 M3
     assert.match(source(rel), /<ScreenTrail\b/, `${rel}: its trail`);
     assert.doesNotMatch(source(rel), /\bpreviousPlace\(\)/, `${rel}: no live entry behind`);
   }
-  // What moves still reads the live one: a file closed to its folder, the contact's page a wiki was opened from.
+  // What moves still reads the live one: a file closed to its folder, the contact's page a wiki was opened from (past
+  // every screen of that wiki, so a doc reloaded keeps it).
   assert.match(source("files/Files.tsx"), /const back = previousPlace\(\);/);
-  assert.match(source("wiki/Wiki.tsx"), /const p = previousPlace\(\);/);
+  assert.match(source("wiki/Wiki.tsx"), /const p = beforeFlow\(\(at\) => at\.screen\.kind === "wiki" && at\.screen\.contact === id\);/);
   const needs = source("asks/NeedsYou.tsx");
   assert.match(needs, /const openBeside = \(\): string \| null => \{\s*const s = shownScreen\(\);/);
   assert.match(needs, /go\(inboxPlace\(inboxScopeOf\(place\(\)\), \{ notice: id\(\) \}\)/, "a press still goes from the live place");
