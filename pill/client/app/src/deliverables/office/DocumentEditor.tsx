@@ -1588,12 +1588,15 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   /**
    * Whether this mouseup ends a bare click into words already selected: the pointer stayed put (no drag that selected
    * anew) and the selection is the one the press found. Then the caret goes where the click landed, as a plain click.
+   * The page drawn again under the press (`redrawn`) moves the ends that stood in the words it took away: across two
+   * paragraphs the selection is left open then, and is still the one the press found.
    */
-  const clickedIntoSelection = (ev: MouseEvent, s: Selection | null): boolean => {
+  const clickedIntoSelection = (ev: MouseEvent, s: Selection | null, redrawn: boolean): boolean => {
     const press = pressInSel;
     pressInSel = null;
     if (!press || !s || s.isCollapsed || ev.button !== 0 || ev.shiftKey) return false;
     if (Math.abs(ev.clientX - press.x) > 3 || Math.abs(ev.clientY - press.y) > 3) return false;
+    if (redrawn) return true;
     return s.anchorNode === press.anchor && s.anchorOffset === press.anchorOffset && s.focusNode === press.focus && s.focusOffset === press.focusOffset;
   };
   /** The caret position under a point, where the browser says (`caretPositionFromPoint`, else WebKit's `caretRangeFromPoint`). */
@@ -1630,7 +1633,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     // Never a press on what keeps its own clicks (a box, a button, a note's marker, a table): the words stay selected
     // there, as the page's own selection (`sel`) still says. The press is read either way, so it never outlives it.
     const pressed = window.getSelection();
-    const into = clickedIntoSelection(ev, pressed);
+    const into = clickedIntoSelection(ev, pressed, redrawn);
     if (editable() && into && !target?.closest?.(OWN_CLICKS)) {
       const at = caretFromPoint(ev.clientX, ev.clientY);
       if (at) pressed!.collapse(at.node, at.offset);
@@ -2167,7 +2170,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   /**
    * Runs a tool, a menu item or a shortcut on the words they act on, whichever way it was pressed. The edit box's
    * selection is taken first (or the one taken as a toolbar or menu was pressed): words formatted stay selected and
-   * drawn, so the next format finds them; anything else puts the caret back where it was, so typing goes on.
+   * drawn, so the next format finds them; anything else puts the caret back where it was, so typing goes on. Not when
+   * the page was pressed meanwhile: that press has the caret, and the box it opened may hold words typed since.
    */
   async function keep(run: () => Promise<Range16 | boolean | null>): Promise<void> {
     const box = editNow && editor ? { block: editNow.block, from: editor.selectionStart, to: editor.selectionEnd } : captured;
@@ -2175,6 +2179,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const since = presses;
     const r = await run();
     captured = null;
+    if (presses !== since) return;
     // A caret in the box: typing goes on where it was, whatever the tool did (the format shows once the box closes).
     if (box && box.from === box.to) {
       if (!editNow) startEdit(box.block, box.from, true);

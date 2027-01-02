@@ -267,13 +267,15 @@ test("a bare click into words still selected opens the box where it landed (note
   // A drag or a new selection is never taken for a click: the pointer stayed within 3px and the selection is the same.
   assert.match(view, /Math\.abs\(ev\.clientX - press\.x\) > 3 \|\| Math\.abs\(ev\.clientY - press\.y\) > 3/);
   assert.match(view, /s\.anchorNode === press\.anchor && s\.anchorOffset === press\.anchorOffset && s\.focusNode === press\.focus && s\.focusOffset === press\.focusOffset/);
+  // Drawn again under a press held still, the page moves the selection's ends: it is the same selection all the same.
+  assert.match(view, /> 3\) return false;\s*if \(redrawn\) return true;\s*return s\.anchorNode === press\.anchor/);
   // The selection goes to a caret at the click before the mouseup reads it, so the plain-click path opens the box.
   const up = view.slice(view.indexOf("const onDocMouseUp = "));
   const collapse = up.indexOf("pressed!.collapse(at.node, at.offset)");
   assert.ok(collapse > 0 && collapse < up.indexOf("if (s && s.rangeCount > 0 && !s.isCollapsed)"), "collapsed before the selection path");
   // The press is always read (never outliving its mouseup), and the caret is never placed on what keeps its own clicks
   // (Review 1 P2-1): the same guard the rest of the mouseup keeps.
-  assert.match(up, /const into = clickedIntoSelection\(ev, pressed\);\s*if \(editable\(\) && into && !target\?\.closest\?\.\(OWN_CLICKS\)\)/);
+  assert.match(up, /const into = clickedIntoSelection\(ev, pressed, redrawn\);\s*if \(editable\(\) && into && !target\?\.closest\?\.\(OWN_CLICKS\)\)/);
   assert.match(up, /if \(!target \|\| target\.closest\(OWN_CLICKS\)\) return;/);
   assert.match(view, /const OWN_CLICKS = "textarea, input, button, \.dlv-marker, \.dlv-doc-table, \.dlv-doc-picwrap";/);
 });

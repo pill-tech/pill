@@ -1029,6 +1029,77 @@ async function openDoc(app, k, id, project) {
   await sleep(400);
 }
 
+/** How long a press is held: well past a drawing. */
+const HOLD = 700;
+
+/**
+ * The review open in the app, with what the held-press tests share: the button alone, a letter's place on the page, a
+ * box with words selected in it, the page's frames and the engine's edits held and let go, and what each press found.
+ */
+async function pressApp(t, name) {
+  const { openApp } = await import("./browser.mjs");
+  const { cmd, registerKept, rows } = await import("./deliverables-seed.mjs");
+  const { glue } = await engine();
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const project = rows(app.hub, "project")[0]?.id ?? null;
+    const title = `Docs 3B ${name} ${Date.now().toString(36)}`;
+    cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });
+    const thread = rows(app.hub, "thread").find((t) => t.title === title)?.id;
+    const id = registerKept(app.hub, { project, thread, name: `${name}.docx`, mime: DOCX, bytes: reviewDoc(glue) });
+    const k = kit(app);
+    const { Q, until } = k;
+    await openDoc(app, k, id, project);
+    await until(`[1, 2].every((i) => document.querySelector(${J(MAIN)} + ' [data-block="' + i + '"] [data-text] span'))`, 30_000);
+    await app.run(`(() => {
+      const ends = (s) => [[s.anchorNode, s.anchorOffset], [s.focusNode, s.focusOffset]];
+      let found = [];
+      window.__press = {};
+      window.addEventListener("mousedown", () => { const s = getSelection(); found = ends(s); window.__press = { before: s.isCollapsed ? "" : s.toString() }; }, true);
+      window.addEventListener("mouseup", () => { const s = getSelection(); window.__press.selected = s.toString(); window.__press.moved = ends(s).filter(([n, at], i) => n !== found[i][0] || at !== found[i][1]).length; }, true);
+      const raf = window.requestAnimationFrame.bind(window);
+      let frames = null;
+      window.requestAnimationFrame = (fn) => (frames ? (frames.push(fn), 0) : raf(fn));
+      window.__frames = { hold: () => ((frames = []), true), go: () => { const was = frames ?? []; frames = null; for (const fn of was) raf(fn); return was.length; } };
+      const post = Worker.prototype.postMessage;
+      let edits = null;
+      Worker.prototype.postMessage = function (...args) { if (edits && args[0]?.method === "apply_operations_detailed") edits.push([this, args]); else post.apply(this, args); };
+      window.__edits = { hold: () => ((edits = []), true), waiting: () => edits?.length ?? 0, go: () => { const was = edits ?? []; edits = null; for (const [w, args] of was) post.apply(w, args); return was.length; } };
+      return true;
+    })()`);
+    const mouse = (type, c, buttons) => app.send("Input.dispatchMouseEvent", { type, x: c.x, y: c.y, button: "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+    const down = (c) => mouse("mousePressed", c, 1);
+    const up = (c) => mouse("mouseReleased", c, 0);
+    /** Where the letter at `offset` of a paragraph is drawn. */
+    const letter = async (block, offset) => {
+      const c = await app.run(`(() => { const w = document.createTreeWalker(document.querySelector(${Q(`[data-block="${block}"] [data-text]`)}), NodeFilter.SHOW_TEXT); let at = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { if (${offset} < at + n.data.length) { const r = document.createRange(); r.setStart(n, ${offset} - at); r.setEnd(n, ${offset} - at + 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; } at += n.data.length; } return null; })()`);
+      assert.ok(c, `letter ${offset} of paragraph ${block} is drawn`);
+      return c;
+    };
+    const boxOf = (block) => Q(`[data-block="${block}"] textarea`);
+    /** The paragraph's box open, `from..to` selected in it. */
+    const boxed = async (block, from, to) => {
+      await sleep(2500); // the last words formatted are selected again no more
+      if (!(await app.run(`!!document.querySelector(${boxOf(block)})`))) await k.press(`${MAIN} [data-block="${block}"] [data-text]`);
+      await until(`!!document.querySelector(${boxOf(block)})`);
+      await app.run(`(() => { const t = document.querySelector(${boxOf(block)}); t.focus(); t.setSelectionRange(${from}, ${to}); t.dispatchEvent(new Event("select")); return true; })()`);
+    };
+    /** The box the keys are in: its paragraph (or cell) and its selection. */
+    const at = () => app.run(`(() => { const e = document.activeElement; const open = e?.matches("textarea, input"); return { block: open ? (e.closest("[data-block]")?.dataset.block ?? null) : null, cell: open ? (e.closest("td[data-cell]")?.dataset.cell ?? null) : null, from: open ? e.selectionStart : null, to: open ? e.selectionEnd : null }; })()`);
+    /** The button let go, and the box that opened in `block`. */
+    const release = async (block, c) => {
+      await up(c);
+      const opened = await until(`!!document.querySelector(${boxOf(block)})`, 5_000).catch(() => false);
+      return { opened, caret: await app.run(`document.querySelector(${boxOf(block)})?.selectionStart ?? null`), ...(await app.run("window.__press")) };
+    };
+    const bold = (on) => `[...document.querySelectorAll(${Q('[data-block="1"] [data-text] span')})].some((e) => e.textContent === "revenue" && Number(getComputedStyle(e).fontWeight) >= 600) === ${on}`;
+    return { app, k, down, up, drag: (c) => mouse("mouseMoved", c, 1), letter, boxed, boxOf, at, release, bold };
+  } catch (e) {
+    await app.close();
+    throw e;
+  }
+}
+
 describe("Iter 3B · Docs in the app", { skip: browserSkip }, () => {
   test("Find & Replace, table cell keys, Docs shortcuts and the bar's layout on a phone on its side", { timeout: 900_000 }, async (t) => {
     const { openApp } = await import("./browser.mjs");
@@ -1394,7 +1465,6 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       const box = Q('[data-block="0"] textarea');
       const field = Q('.dlv-doclink input[aria-label="Link address"]');
       const linked = (url) => `[...document.querySelectorAll(${Q('[data-block="0"] .dlv-doc-link')})].some((e) => e.textContent === "site" && e.dataset.link === ${J(url)})`;
-      const HOLD = 700;
       const WORD = 24; // inside "data", well off "site" (9 to 13)
       const button = (type, c) => app.send("Input.dispatchMouseEvent", { type, x: c.x, y: c.y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
       /** Where the letter at `offset` of the paragraph is drawn. */
@@ -1468,6 +1538,196 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       for (const [when, got] of Object.entries(held)) {
         assert.equal(got.opened, true, `${when}: the box opened`);
         assert.ok(Math.abs(got.caret - WORD) <= 1, `${when}: the caret where the press landed (${got.caret})`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  // The same press under a format tool (`keep`, as every tool on the strip and every shortcut): bold on "revenue", the
+  // button down on "office" in the same paragraph.
+  test("a press held while a format tool's words are drawn opens the paragraph's box where it landed", { timeout: 300_000 }, async (t) => {
+    const { app, k, down, letter, boxed, boxOf, release, bold } = await pressApp(t, "Held Format");
+    const { until } = k;
+    try {
+      const WORD = 30;
+      const held = {};
+      const say = (when) => console.log(`# held press, bold, ${when}:`, J(held[when]));
+      const press = async () => {
+        const c = await letter(1, WORD);
+        await down(c);
+        return c;
+      };
+      const boldKey = () => k.key("b", "KeyB", 66, CTRL);
+
+      // Down with the bold drawn and its words not selected again yet; they would be while it is held.
+      await boxed(1, 5, 12);
+      await app.run("window.__frames.hold()");
+      await boldKey();
+      await until(bold(true));
+      let c = await press();
+      assert.ok((await app.run("window.__frames.go()")) > 0, "a frame was waiting");
+      await sleep(HOLD);
+      held.drawn = await release(1, c);
+      say("drawn");
+
+      // Down with the words selected again already.
+      await boxed(1, 5, 12);
+      await boldKey();
+      await until(`${bold(false)} && getSelection().toString() === "revenue"`);
+      c = await press();
+      await sleep(HOLD);
+      held.selected = await release(1, c);
+      say("selected");
+
+      // Down while the bold is still being written, up once it is drawn.
+      const writing = async () => {
+        await boxed(1, 5, 12);
+        await app.run("window.__edits.hold()");
+        await boldKey();
+        await until(`window.__edits.waiting() > 0 && !document.querySelector(${boxOf(1)})`);
+        return press();
+      };
+      c = await writing();
+      await app.run("window.__edits.go()");
+      await until(bold(true));
+      await sleep(HOLD);
+      held.writing = await release(1, c);
+      say("writing");
+
+      // Down and up while it is being written: the box stays as the bold lands.
+      c = await writing();
+      await release(1, c);
+      assert.ok((await app.run("window.__edits.go()")) > 0, "the bold was still being written");
+      await sleep(HOLD);
+      held.letGo = { opened: await app.run(`document.activeElement === document.querySelector(${boxOf(1)})`), caret: await app.run(`document.querySelector(${boxOf(1)})?.selectionStart ?? null`) };
+      say("letGo");
+
+      assert.equal(held.drawn.before, "", "drawn: down before the words were selected again");
+      assert.equal(held.selected.before, "revenue", "selected: down after they were");
+      for (const [when, got] of Object.entries(held)) {
+        assert.equal(got.opened, true, `${when}: the box opened`);
+        assert.ok(Math.abs(got.caret - WORD) <= 1, `${when}: the caret where the press landed (${got.caret})`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  // A tool that gives the box back (alignment, lists, styles) did so whatever was pressed while it was being written:
+  // the box opened by that press went to the old paragraph's, with the words typed in it.
+  test("a press on another paragraph or a cell while a tool is being written keeps its box, and the words typed in it", { timeout: 300_000 }, async (t) => {
+    const { app, k, down, letter, boxed, boxOf, at, release } = await pressApp(t, "Pressed Away");
+    const { Q, until } = k;
+    try {
+      const WORD = 11; // "held" in "The Levant held its line."
+      const aligned = (to) => `getComputedStyle(document.querySelector(${Q('[data-block="1"]')})).textAlign === ${J(to)}`;
+      const got = {};
+      const say = (when) => console.log(`# pressed away, ${when}:`, J(got[when]));
+      /** An alignment asked for from the first paragraph's box, its edit held on its way to the engine. */
+      const align = async (from, to, key, code, vk) => {
+        await boxed(1, from, to);
+        await app.run("window.__edits.hold()");
+        await k.key(key, code, vk, CTRL | SHIFT);
+        await until(`window.__edits.waiting() > 0 && !document.querySelector(${boxOf(1)})`);
+      };
+      const land = async (to) => {
+        assert.ok((await app.run("window.__edits.go()")) > 0, `${to}: still being written`);
+        await until(aligned(to));
+        await sleep(HOLD);
+      };
+
+      // Nothing pressed: the box comes back, its words selected.
+      await align(5, 12, "E", "KeyE", 69);
+      await land("center");
+      got.stayed = await at();
+      say("stayed");
+
+      // Pressed, let go and typed in while the tool is being written.
+      await align(5, 12, "R", "KeyR", 82);
+      let c = await letter(2, WORD);
+      await down(c);
+      const early = await release(2, c);
+      await k.type("firmly ");
+      await land("right");
+      got.letGo = { ...(await at()), early: early.opened, text: await app.run(`document.querySelector(${boxOf(2)})?.value ?? document.querySelector(${Q('[data-block="2"] [data-text]')})?.textContent`) };
+      say("letGo");
+
+      // Down while it is being written, up once it has landed: no box opens under the press.
+      await align(5, 12, "E", "KeyE", 69);
+      c = await letter(2, WORD);
+      await down(c);
+      await land("center");
+      const under = await app.run(`!!document.querySelector(${boxOf(1)})`);
+      await release(2, c);
+      got.held = { ...(await at()), under };
+      say("held");
+
+      // From a bare caret, and a table's cell pressed: the cell keeps its box.
+      await align(8, 8, "R", "KeyR", 82);
+      await k.press(`${MAIN} td[data-cell="1:1"]`);
+      await until(`!!document.activeElement?.closest('td[data-cell="1:1"]')`, 5_000).catch(() => false);
+      await land("right");
+      got.cell = await at();
+      say("cell");
+
+      assert.deepEqual([got.stayed.block, got.stayed.from, got.stayed.to], ["1", 5, 12], "nothing pressed: the box is back, its words selected");
+      assert.equal(got.letGo.early, true, "let go: the box opened while the tool was being written");
+      assert.equal(got.letGo.text, "The Levant firmly held its line.", "let go: the words typed are kept");
+      assert.deepEqual([got.letGo.block, got.letGo.from], ["2", WORD + "firmly ".length], "let go: typing goes on in the paragraph pressed");
+      assert.equal(got.held.under, false, "held: the old paragraph's box stays closed under the press");
+      assert.equal(got.held.block, "2", "held: the box of the paragraph pressed");
+      assert.ok(Math.abs(got.held.from - WORD) <= 1, `held: the caret where the press landed (${got.held.from})`);
+      assert.equal(got.cell.cell, "1:1", "cell: the cell pressed keeps its box");
+    } finally {
+      await app.close();
+    }
+  });
+
+  // Words selected across two paragraphs, one of them drawn again under the press: one end of the selection moves with
+  // its words and the other stays, so the selection is neither gone nor the one the press found, and no box opened.
+  test("a press held on words selected across two paragraphs opens a box where it landed when one of them is drawn again under it", { timeout: 300_000 }, async (t) => {
+    const { app, k, down, up, drag, letter, boxed, release, bold } = await pressApp(t, "Across Two");
+    const { until } = k;
+    try {
+      await boxed(1, 5, 12);
+      await k.key("b", "KeyB", 66, CTRL);
+      await until(bold(true));
+      await sleep(2500); // its words are selected again no more
+      const held = {};
+      /** Words dragged over from the first paragraph into the second, then a press held on them at a letter. */
+      const across = async (when, [block, offset], under) => {
+        await app.run("(getSelection().removeAllRanges(), true)");
+        const from = await letter(1, 20);
+        const to = await letter(2, 20);
+        await down(from);
+        await drag({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
+        await drag(to);
+        await up(to);
+        const c = await letter(block, offset);
+        await down(c);
+        await under?.();
+        await sleep(HOLD);
+        held[when] = { ...(await release(block, c)), offset };
+        console.log(`# held press, across two paragraphs, ${when}:`, J(held[when]));
+      };
+      await across("quiet", [2, 6]);
+      // Undo and Redo draw the first paragraph again, the second as it was.
+      await across("onKept", [2, 6], async () => {
+        await k.key("z", "KeyZ", 90, CTRL);
+        await until(bold(false));
+      });
+      await across("onRedrawn", [1, 30], async () => {
+        await k.key("Z", "KeyZ", 90, CTRL | SHIFT);
+        await until(bold(true));
+      });
+
+      assert.equal(held.quiet.moved, 0, "quiet: the selection as the press found it");
+      for (const when of ["onKept", "onRedrawn"]) assert.equal(held[when].moved, 1, `${when}: one end moved, the other kept`);
+      for (const [when, got] of Object.entries(held)) {
+        assert.ok(got.before.includes("\n") && got.selected, `${when}: words selected across both, down and up`);
+        assert.equal(got.opened, true, `${when}: the box opened`);
+        assert.ok(Math.abs(got.caret - got.offset) <= 1, `${when}: the caret where the press landed (${got.caret})`);
       }
     } finally {
       await app.close();

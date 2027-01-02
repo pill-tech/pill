@@ -487,6 +487,7 @@ test("the toolbar: Docs' order, every tool through the same path as its key, ali
   const early = rf.indexOf("if (origin.from === origin.to && !wordAt(editNow?.block === origin.block ? draftNow : (blockAt(origin.block)?.text ?? \"\"), origin.from)) return null;");
   assert.ok(early > 0 && early < rf.indexOf("await behindWords();"), "no word at the caret: nothing is committed, the box stays");
   assert.match(src, /if \(box && box\.from === box\.to\) \{\s*if \(!editNow\) startEdit\(box\.block, box\.from, true\);\s*\} else if \(r && typeof r === "object" && r\.to > r\.from\) reselect\(r, since\);/);
+  assert.match(src, /const since = presses;\s*const r = await run\(\);\s*captured = null;\s*if \(presses !== since\) return;/, "a press made while the tool ran keeps its box");
   // R2-P2-3: the words formatted are selected again each time the engine draws the paragraph anew, for a while.
   assert.match(src, /export const RESELECT_MS = 2000;/);
   assert.match(src, /createEffect\(\s*\(\) => \(\{ page: blocks\(\), drawn: engineBlocks\(\) \}\),\s*\(\) => \{\s*const held = pendingSel;[\s\S]{0,260}requestAnimationFrame\(\(\) => \{\s*if \(pendingSel === held\) applySel\(held\.r\);/);
