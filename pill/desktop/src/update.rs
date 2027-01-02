@@ -2000,7 +2000,12 @@ finish() {
   fi
   if [ "$relaunch" = "1" ] && [ "$gone" = "1" ] && [ -e "$target" ]; then
     case "$target" in
-      *.app) open -n "$target" >/dev/null 2>&1 ;;
+      *.app)
+        if [ -n "${PILL_DESKTOP_DATA_DIR:-}" ]; then
+          open -n --env "PILL_DESKTOP_DATA_DIR=$PILL_DESKTOP_DATA_DIR" "$target" >/dev/null 2>&1
+        else
+          open -n "$target" >/dev/null 2>&1
+        fi ;;
       *) [ -x "$target" ] && { "$target" </dev/null >/dev/null 2>&1 & } ;;
     esac
   fi
@@ -2180,11 +2185,23 @@ pub fn relaunch(target: &Path) -> Result<(), String> {
     relaunch_command(target).spawn().map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
 }
 
+/// What `open` is told of the data folder this Pill was given
+/// (`data_dir`), as [`SWAP_SCRIPT`] tells it: it is not sure to hand on its
+/// own variables, and the app would open on the person's own folder.
+#[cfg(not(windows))]
+fn data_dir_for_open(given: Option<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let Some(given) = given.filter(|given| !given.is_empty()) else { return Vec::new() };
+    let mut named = std::ffi::OsString::from(crate::data_dir::OVERRIDE);
+    named.push("=");
+    named.push(given);
+    vec!["--env".into(), named]
+}
+
 #[cfg(not(windows))]
 fn relaunch_command(target: &Path) -> std::process::Command {
     let mut command = if this_os() == "macos" {
         let mut c = std::process::Command::new("/usr/bin/open");
-        c.arg("-n").arg(target);
+        c.arg("-n").args(data_dir_for_open(std::env::var_os(crate::data_dir::OVERRIDE))).arg(target);
         c
     } else {
         std::process::Command::new(target)
@@ -3324,6 +3341,37 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         crate::test_programs::write_program(&bin.join("open"), "#!/bin/sh\n[ \"$1\" = -n ] || exit 2\nexec \"$2/Contents/MacOS/pill-desktop\"\n");
         bin
+    }
+
+    /// A Pill on a data folder of its own opens again on that one, and any other as it always did.
+    #[cfg(unix)]
+    #[test]
+    fn a_pill_on_another_data_folder_opens_again_on_it() {
+        use std::ffi::OsString;
+        assert!(data_dir_for_open(None).is_empty() && data_dir_for_open(Some(OsString::new())).is_empty());
+        assert_eq!(data_dir_for_open(Some("/tmp/a b".into())), ["--env", "PILL_DESKTOP_DATA_DIR=/tmp/a b"]);
+
+        let scratch = Scratch::new("open-again");
+        let (target, stage, bin, told) = (scratch.0.join("Pill.app"), scratch.0.join("stage"), scratch.0.join("bin"), scratch.0.join("told"));
+        for dir in [&target, &bin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        crate::test_programs::write_program(&bin.join("open"), &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >'{}'\n", told.display()));
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        // No build there: the swap is refused, and the app opened all the same.
+        let build = Staged { version: "0.2.0".into(), file: stage.join("none"), sha256: "0".repeat(64) };
+        for (given, args) in [(None, vec!["-n"]), (Some(""), vec!["-n"]), (Some("/tmp/a b"), vec!["-n", "--env", "PILL_DESKTOP_DATA_DIR=/tmp/a b"])] {
+            std::fs::create_dir_all(&stage).unwrap();
+            let _ = std::fs::remove_file(&told);
+            let mut command = swap_command(gone_pid(), &build, &target, &stage, "", true);
+            command.env("PATH", &path).env_remove(crate::data_dir::OVERRIDE);
+            if let Some(given) = given {
+                command.env(crate::data_dir::OVERRIDE, given);
+            }
+            assert!(!command.status().unwrap().success());
+            let said = std::fs::read_to_string(&told).unwrap();
+            assert_eq!(said.lines().collect::<Vec<_>>(), [args, vec![target.to_str().unwrap()]].concat(), "{given:?}");
+        }
     }
 
     #[cfg(unix)]

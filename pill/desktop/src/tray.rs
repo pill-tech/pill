@@ -1056,6 +1056,7 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
         .disable_drag_drop_handler()
         // No node id: the popover never gets `__pillHere` or `__pillHostProof`.
         .initialization_script(crate::script::init_script_in(&page, None, true));
+    let builder = crate::data_dir::attach(builder, app);
     let builder = crate::attach_navigation(builder, port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
@@ -1443,7 +1444,7 @@ fn overrides(version: Option<&str>) -> bool {
 }
 
 /// This Mac's version (`kern.osproductversion`); none on another system.
-fn macos_version() -> Option<String> {
+pub fn macos_version() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         let mut text = [0u8; 32];

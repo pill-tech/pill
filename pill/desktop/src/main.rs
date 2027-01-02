@@ -24,6 +24,9 @@
 //! running copy's window forward, and a copy opened while one quits waits for
 //! it and starts in its place.
 //!
+//! `PILL_DESKTOP_DATA_DIR` names another data folder, whose Pill shares nothing
+//! the page stores with this one (`data_dir`).
+//!
 //! Nothing the shell shows names a hub, a node or a device: the window is
 //! "Pill", and when the hub cannot start the one page says so with a way to
 //! try again.
@@ -35,6 +38,7 @@ mod appimage;
 #[cfg(any(windows, test))]
 mod console_peers;
 mod control;
+mod data_dir;
 mod device_token;
 mod downloads;
 mod files_native;
@@ -863,6 +867,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
             }
             oauth_capture::on_page_load(window.app_handle(), load.event())
         });
+    let builder = data_dir::attach(builder, app);
     let builder = windows::plain_title_bar(builder);
     let builder = attach_navigation(builder, port);
     let builder = permissions::attach(builder, port);
@@ -1023,6 +1028,7 @@ fn show_failure(app: &AppHandle) {
         Some(words) => failure.initialization_script(words),
         None => failure,
     };
+    let failure = data_dir::attach(failure, app);
     let failure = refuse_new_windows(failure);
     let failure = permissions::refuse_all(failure);
     match downloads::refuse_all(failure).build() {
@@ -1131,11 +1137,20 @@ fn main() {
     if let Some(code) = win_swap::run_helper() {
         std::process::exit(code);
     }
+    // Told of a folder it cannot use, Pill does not start, rather than on the person's own.
+    let web_store = match data_dir::WebStore::for_launch() {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("pill-desktop: {err}");
+            std::process::exit(2);
+        }
+    };
     // Filled once the single-instance lock is taken, between `build` and
     // `run`: Tauri runs `setup` inside `run` (on the event loop's `Ready`).
     let instance: Arc<Mutex<Option<single_instance::Guard>>> = Arc::default();
     let for_setup = instance.clone();
     let app = tauri::Builder::default()
+        .manage(web_store)
         .invoke_handler(tauri::generate_handler![
             retry,
             host_proof,
@@ -1206,7 +1221,7 @@ fn main() {
         .setup(move |app| {
             notify::init(app.handle());
             files_native::init();
-            let data = app.path().app_data_dir()?;
+            let data = data_dir::of(app)?;
             std::fs::create_dir_all(&data)?;
             let resources = app.path().resource_dir().ok();
             // Off by default: the tray goes up and the shortcut in only when the person turned them on. The language
@@ -1265,7 +1280,7 @@ fn main() {
     // One copy at a time, decided before anything starts (no tray, shortcut,
     // notifications or hub): another copy already running is brought
     // forward and this one ends, its event loop never run.
-    let data = app.path().app_data_dir();
+    let data = data_dir::of(&app);
     let outcome = match &data {
         Ok(data) => match std::fs::create_dir_all(data) {
             Ok(()) => {
