@@ -199,7 +199,7 @@ describe("the file beside a thread", () => {
     assert.match(layout, /void Promise\.resolve\(i\.closeFile\?\.\(\) \?\? true\)\.then\(\(ok\) => \{\s*if \(!ok\) return;/);
     // Escape and the scrim run those steps and no more: the focus goes back once the frame is gone, whatever closed it.
     assert.match(layout, /const close = \(\) => props\.onClose\(\);/);
-    assert.match(layout, /return \(\) => queueMicrotask\(\(\) => besideGone\(pane\)\);/);
+    assert.match(layout, /return \(\) => queueMicrotask\(\(\) => besideGone\(pane, overEmpty\)\);/);
   });
 });
 
