@@ -211,10 +211,9 @@ impl Sessions {
         Some(stored::document(kept, id, &path))
     }
 
-    /// One session as the harness prints it: from the person's own store,
-    /// or (`at_home`) from the harness's in the node's folder.
-    fn export(&self, harness: &str, commands: &SessionCommands, id: &str, at_home: bool) -> anyhow::Result<Value> {
-        let printed = self.command(harness, &commands.read, &[("id", id)], &home(), at_home)?;
+    /// One session as the harness prints it, from the person's own store.
+    fn export(&self, harness: &str, commands: &SessionCommands, id: &str) -> anyhow::Result<Value> {
+        let printed = self.command(harness, &commands.read, &[("id", id)], &home(), false)?;
         json_in(&printed, b'{')?.ok_or_else(|| anyhow::anyhow!("{harness} printed nothing for the session {id}"))
     }
 
@@ -222,7 +221,7 @@ impl Sessions {
     /// A session an earlier version kept in files, which the command no
     /// longer prints, is read from them.
     pub(super) fn listed_entries(&self, harness: &str, shape: &SessionShape, commands: &SessionCommands, id: &str) -> Result<Vec<PastEntry>, String> {
-        let document = match self.export(harness, commands, id, false) {
+        let document = match self.export(harness, commands, id) {
             Ok(document) => document,
             Err(err) => match Self::stored_document(commands, id) {
                 Some(document) => document.map_err(|err| format!("{err:#}"))?,
@@ -371,7 +370,7 @@ fn read_listed(sessions: &Sessions, harness: &str, shape: &SessionShape, command
         let mut found = Found { path: session.id.clone(), size: 0, mtime: session.changed * 1_000_000, born: session.began.unwrap_or(session.changed), id: Some(session.id.clone()), stamp: None };
         let document = match (&session.stored, &commands.stored) {
             (Some(path), Some(kept)) => stored::document(kept, &session.id, path),
-            _ => sessions.export(harness, commands, &session.id, false),
+            _ => sessions.export(harness, commands, &session.id),
         };
         let head = document.map_err(|err| format!("{err:#}")).and_then(|document| {
             found.size = serde_json::to_vec(&document).map(|bytes| bytes.len() as u64).unwrap_or(0);

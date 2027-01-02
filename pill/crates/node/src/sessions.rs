@@ -450,10 +450,12 @@ impl Sessions {
         self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Held from before the line is put in for a copy of the open format until
-    /// the copy is there and remembered, and while one is taken away and its
-    /// line with it. Else another thread's copy, taken away between the two,
-    /// would find none left in that repository and take the line out. It is not
+    /// Held while a copy of the open format that an older node made for a
+    /// thread (its row in `continued`) is put back ([`Self::place_again`]),
+    /// from before its line is put in until the copy is there, and while one
+    /// is taken away and its line with it ([`Self::unplace`]). Else another
+    /// thread's copy, taken away between the two, would find none left in that
+    /// repository and take the line out. No new copy is made. It is not
     /// the database's lock, which is not held while the disk is looked at: this
     /// one is taken first, never with that one held.
     fn placing(&self) -> std::sync::MutexGuard<'_, ()> {

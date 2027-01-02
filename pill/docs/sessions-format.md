@@ -2,8 +2,9 @@
 
 A way to bring past work with an agent into pill.dev, whatever tool it was done in. It is a
 folder of files. pill.dev reads the folder where it lies, as a `source` (see `record.md`),
-and never changes it. A session in it is found by search and by a question about past work,
-opens to be read, and becomes a thread when someone continues it.
+and never changes it. A session in it is for Memory only: it is found by search
+(`recall.search`) and by a question about past work, and opens to be read (`recall.read`). It
+is never continued as a thread.
 
 The sessions of the agent programs a machine already carries need none of this: the node
 reads those in their own shape. This format is for everything else.
@@ -72,7 +73,7 @@ Hand this to an agent that can read the history, with the two places filled in:
 
 ```
 Write my past sessions from <where they are> into the folder <folder>, in the pill.dev open
-session format, so that I can search them and go on from them.
+session format, so that I can search and read them there.
 
 One file for each session, named <id>.session.jsonl, UTF-8, one JSON object on each line.
 

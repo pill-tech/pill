@@ -342,22 +342,21 @@ hub offers `onboarding_memory_import`, it knows the other folders a few programs
 in, a second home or one an app like Orca keeps). And a folder in pill.dev's open session format
 (`sessions-format.md`), into which any history can be written; the same document carries a
 prompt a person can hand to an agent to do the writing. Both can be added later too. A past
-session is found by search and by a question about past work, and opens to be read. It
-becomes a thread only when someone continues it, and then from a copy: the person's own
-file is never written to. Past sessions are not rows of the thread index, so tens of
-thousands of them cost a client nothing. Measured on 18 Nov: 10,000 sessions of either real
-program are listed (folder, first message, title) in under 0.7 s; the engine has a public
-call that takes up a session it did not start, which is how a copy continues as a thread.
-Built and measured on 19 Nov: the node keeps its own index of each source (a harness's
-layout of its sessions is data in the harness's settings, so no harness is named in code),
-indexes 10,000 sessions in 0.6 to 1.6 s, and sends a changed session's row to the hub in
-about 50 ms. Both real programs, continued from a copy, answered from the copied history;
-the original file was byte for byte the same. The copy the node makes is not indexed as a
-new session of that source, and its link is removed with the thread. A session in the open
-format, which no harness wrote, continues as a new thread whose first turn carries the
-history as a file the agent can read, with the last screenful in the message itself. A cold
+session is for Memory only: it is found by search (`recall.search`) and by a question about
+past work, and opens to be read (`recall.read`). It is never continued as a thread, and the
+person's own file is never written to. Past sessions are not rows of the thread index, so
+tens of thousands of them cost a client nothing. Measured on 18 Nov: 10,000 sessions of
+either real program are listed (folder, first message, title) in under 0.7 s. Built and
+measured on 19 Nov: the node keeps its own index of each source (a harness's layout of its
+sessions is data in the harness's settings, so no harness is named in code), indexes 10,000
+sessions in 0.6 to 1.6 s, and sends a changed session's row to the hub in about 50 ms. A cold
 disk (19 Nov): 100,000 sessions (4.5 GB) indexed in 22 s, 65 MB of node memory, a 133 MB
 index; a change to one session reaches the hub in about 40 ms however large the folder.
+
+An older node could make a thread that went on from a copy of a past session. None is made
+now. What such a node kept of them (the `continued` rows of its `sessions.sqlite3`) is only
+looked after until those threads are removed: the copy is put back for a thread's turns,
+taken away when the thread is archived or removed, and left out of the index.
 
 Setup asks a node what it has: each supported harness, installed or not, its version, and
 its own folder of sessions counted (not indexed) in under a second. A harness is installed by
@@ -1492,8 +1491,9 @@ Second part, 19 Nov, with both real programs through the real node, gateway and 
 
 Third part, 19 Nov: the hub starts this machine's node itself (welcomed 82 ms after the hub
 starts; ended cleanly 324 ms after the hub is told to stop) and starts it again if it dies. A
-past session of a real program, found by a word in it through the hub's search, continued as
-a thread and answered from its history in 1.5 s; its own file unchanged. A turn cut by a crash
+past session of a real program is found by a word in it through the hub's search, and its own
+file is unchanged. (A thread could then also go on from a copy of it; past sessions are now
+for Memory only, and no such thread is made.) A turn cut by a crash
 is taken up again ahead of the queue with one message telling the program to carry on from
 where it stopped (its history holds what it had done), not by sending the opener again.
 
@@ -1519,6 +1519,6 @@ Not in these numbers: anything to a client's screen, and a real network.
 8. A streamed word to a client's socket, and to its screen. The node's share is 43 ms; the
    hub's write is not on that path.
 10. Past sessions of a harness that keeps them in its own database are read only through its
-    own commands (listing, exporting, importing a copy with new ids); proven with OpenCode on
-    19 Nov. Each command takes 0.5 to 1.1 s, so a first index of 100,000 such sessions would
-    take hours: it should run in the background, newest first.
+    own commands (listing and exporting; none is imported, since past sessions are for Memory
+    only); proven with OpenCode on 19 Nov. Each command takes 0.5 to 1.1 s, so a first index
+    of 100,000 such sessions would take hours: it should run in the background, newest first.
