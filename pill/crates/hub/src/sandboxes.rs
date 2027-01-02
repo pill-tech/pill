@@ -8273,6 +8273,16 @@ impl Ledger {
         self.clear_upload_manifest(provider, sandbox);
     }
 
+    /// The provider of `leased` is gone, so it can be asked nothing any more:
+    /// its note is let go, and that is said, as the sandbox may be there
+    /// still. Only where the providers there are were read: with none known,
+    /// every one would seem gone.
+    pub(crate) fn forget_out_of_reach(&self, leased: &Leased) {
+        let unseen = pill_proto::places::escape_unseen;
+        eprintln!("pill-hub: sandbox {} is no longer kept track of: its provider {} was removed before it could be destroyed there, where it may be still", unseen(&leased.sandbox), unseen(&leased.provider));
+        self.remove(&leased.provider, &leased.sandbox);
+    }
+
     /// Its job keeps it: noted as kept until the job's end is recorded.
     pub fn keep(&self, provider: &str, sandbox: &str) {
         self.change(|all| {
@@ -11040,7 +11050,7 @@ pub async fn destroy_leftovers_skipping(sandboxes: &Sandboxes, providers: &[Sand
     let mut destroyed = Vec::new();
     for leased in ledger.all().into_iter().filter(|l| !only_doomed || l.doomed).filter(|l| l.doomed || !skip.contains(&(l.provider.clone(), l.sandbox.clone()))) {
         let Some(provider) = providers.iter().find(|p| p.id.as_str() == leased.provider) else {
-            ledger.remove(&leased.provider, &leased.sandbox);
+            ledger.forget_out_of_reach(&leased);
             continue;
         };
         if destroy_leased(sandboxes, provider, ledger, &leased).await {

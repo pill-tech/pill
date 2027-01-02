@@ -1856,11 +1856,11 @@ impl Warm {
     }
 
     /// Forgets the staging sandboxes noted at providers not `known`: they can
-    /// be asked nothing any more.
+    /// be asked nothing any more. Each is said, as it may be there still.
     pub fn forget_staging_out_of_reach(&self, known: &[SandboxProvider]) {
         let Some(ledger) = &self.ledger else { return };
         for leased in ledger.all().into_iter().filter(|l| !known.iter().any(|p| p.id.as_str() == l.provider)) {
-            ledger.remove(&leased.provider, &leased.sandbox);
+            ledger.forget_out_of_reach(&leased);
         }
     }
 
