@@ -13828,6 +13828,8 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     let rows = many["integrations"].as_array().unwrap();
     assert!(serde_json::to_vec(&many).unwrap().len() <= AGENT_READ_BYTE_CAP && many["total"].as_u64().unwrap() > 3, "{many}");
     assert!(rows.iter().any(|row| row["recommend_when"].is_string()) && many["truncated"] == true && many["note"].is_string(), "{many}");
+    // The note tells an index row by what it lacks, true whatever else it carries.
+    assert!(rows.iter().any(|row| row.get("recommend_when").is_none()) && many["note"].as_str().is_some_and(|note| note.contains("without `recommend_when`")), "{many}");
     assert_eq!(said[..3], ["github", "vercel", "docker"], "usable by id, then connected: {said:?}");
     for usable in &shown[..2] {
         assert!(usable["connected"] == json!(true) && usable["usable"].as_array().is_some_and(|u| !u.is_empty()), "{usable}");
@@ -13919,6 +13921,19 @@ async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole()
     let none = w.answered("integration_catalog", json!({ "setup": true, "query": "zzyzx quux" })).await;
     assert_eq!((&none["entries"], &none["plugins"], &none["node_capabilities"], &none["total"]), (&json!([]), &json!([]), &json!({}), &json!(0)), "{none}");
     assert!(none["note"].as_str().is_some_and(|note| note.contains("No integration matches")) && none.get("truncated").is_none(), "{none}");
+
+    // `usable_only` holds here too: of the index, and of what a query
+    // matches, counted so; none left says how to see the rest, never that
+    // nothing matched or that one could not be read.
+    for args in [json!({ "setup": true, "usable_only": true }), json!({ "setup": true, "usable_only": true, "query": "vercel" })] {
+        let usable = w.answered("integration_catalog", args.clone()).await;
+        assert_eq!((ids(&usable), &usable["total"]), (vec!["vercel".to_owned()], &json!(1)), "{args}: {usable}");
+        assert!(usable.get("truncated").is_none() && !usable["note"].to_string().contains("could not be read"), "{args}: {usable}");
+    }
+    let unusable = w.answered("integration_catalog", json!({ "setup": true, "usable_only": true, "query": "pagerduty" })).await;
+    assert_eq!((&unusable["entries"], &unusable["total"]), (&json!([]), &json!(0)), "{unusable}");
+    let note = unusable["note"].as_str().unwrap_or_else(|| panic!("{unusable}"));
+    assert!(note.contains("leave `usable_only` out") && !note.contains("No integration matches") && !note.contains("could not be read"), "{note}");
 
     // The machines alone, asked for so: as before.
     let machines = w.answered("integration_catalog", json!({ "setup": true, "only": "node_capabilities" })).await;

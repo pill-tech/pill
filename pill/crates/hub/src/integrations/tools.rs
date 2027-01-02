@@ -2501,7 +2501,7 @@ pub(super) async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result
     // Past what a harness keeps inline: the index, and with a query as many
     // of its matches in full as fit.
     let note = if query.is_some() {
-        "Cut short: a row of `id`, `name`, `connected` and `usable` alone is the index. Pass one's id as `query` for all of it, or narrower words."
+        "Cut short: a row without `recommend_when` is its index line. Pass its id as `query` for all of it, or narrower words."
     } else {
         "The index alone, cut short: pass `query` (an id or a few words) for what one does and any not listed here, or `usable_only: true`."
     };
@@ -2529,6 +2529,12 @@ pub(super) fn listing(shown: &[Value], total: usize, note: &str) -> Value {
 /// thread was given none. Left out of every other.
 pub(super) const ACCESS_UNREADABLE: &str = "access_unreadable";
 
+/// Whether the thread a catalog row was described for may use it now: what
+/// `usable_only` keeps.
+pub(super) fn usable_now(one: &Value) -> bool {
+    one["usable"].as_array().is_some_and(|usable| !usable.is_empty())
+}
+
 /// What `thread` is told of each of `entries` ([`described`], with its
 /// [`catalog_note`]), in their order; with `usable_only`, only of those it
 /// may use now. One whose own connection or profiles do not read is left out
@@ -2549,7 +2555,7 @@ pub(super) async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<E
                 if unread {
                     one[ACCESS_UNREADABLE] = json!(true);
                 }
-                if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
+                if !usable_only || usable_now(&one) {
                     if let Some(fields) = one.as_object_mut() {
                         fields.extend(catalog_note(entry));
                     }

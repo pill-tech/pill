@@ -3059,7 +3059,7 @@ pub fn reads() -> Vec<ReadSpec> {
         // (`setup: true`), never a second tool of this read's name.
         ReadSpec {
             name: INTEGRATION_CATALOG_READ,
-            description: "Read the whole integrations catalog as Settings reads it: every built-in manifest, the owner's approved plugins and what each machine can do with one. Never a secret. A thread reads it through `integration_catalog` with `setup`.",
+            description: "Read the whole integrations catalog as Settings reads it: every built-in manifest, the owner's approved plugins and what each machine can do with one. Never a secret. A thread reads its index, or what a `query` matches, through `integration_catalog` with `setup`.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {

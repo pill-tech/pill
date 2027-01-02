@@ -2323,8 +2323,8 @@ pub fn read_tools(only: Option<&[String]>) -> Vec<(ToolSpec, &'static str)> {
 }
 
 /// Reads whose tool is a hub tool of the same name: offered once, as the
-/// hub's (`integration_catalog`, whose `setup` reads the whole catalog as
-/// the `integration.catalog` read does).
+/// hub's (`integration_catalog`, whose `setup` answers a thread what the
+/// `integration.catalog` read does: the index, or what its `query` matches).
 pub const READS_SERVED_BY_HUB_TOOLS: &[&str] = &[pill_proto::reads::INTEGRATION_CATALOG_READ];
 
 /// [`read_tools`], from the list of reads made once ([`Catalog::build`]).
@@ -2332,7 +2332,7 @@ fn read_tools_from(reads: &[pill_proto::reads::ReadSpec], only: Option<&[String]
     par_filter_map(reads, |spec| {
         // A member's own reads (a revealed file's bytes) are never a tool,
         // and a cloud sandbox's are offered beside a tier's list alone.
-        // A read whose tool is the hub's own of the same name (the whole
+        // A read whose tool is the hub's own of the same name (Settings'
         // integrations catalog: `integration_catalog` with `setup`) is
         // offered once, as the hub's ([`READS_SERVED_BY_HUB_TOOLS`]).
         let offered = !pill_proto::reads::MEMBER_ONLY_READS.contains(&spec.name)

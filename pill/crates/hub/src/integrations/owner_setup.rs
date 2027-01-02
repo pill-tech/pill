@@ -1161,7 +1161,8 @@ pub(crate) async fn setup_asker_holds(way: &WayIn, thread: &ThreadId, command: &
 /// it names first), the rest a line each marked `setup_omitted`. `total` is
 /// all that matched and could be read, `truncated` said where some of those
 /// are not listed at all, and `note` how to read on, and how many could not be
-/// read (`listed_rows_of`). None matching is an empty answer, never an error.
+/// read (`listed_rows_of`). With `usable_only`, those the thread may use now
+/// alone, `total` too. None matching is an empty answer, never an error.
 pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let id = thread.clone();
     let contact = way.record.read(move |store| Ok(store.find::<Thread>(id.as_str())?.is_none_or(|row| row.contact_conversation()))).await.map_err(|err| err.to_string())?;
@@ -1186,7 +1187,12 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
     let mut listed = described_for(way, thread, found, false).await?;
     // One whose own rows do not read is left out of what is listed: said as
     // that, never as one there was no room for.
-    let (total, omitted) = (listed.len(), matched.saturating_sub(listed.len()));
+    let omitted = matched.saturating_sub(listed.len());
+    if args.get("usable_only").and_then(Value::as_bool) == Some(true) {
+        listed.retain(usable_now);
+    }
+    let total = listed.len();
+    let none_usable = total == 0 && matched > omitted;
     listed.sort_by_key(|one| (!query.as_deref().is_some_and(|q| is_named(one, q)), catalog_rank(one), one["connected"] != true));
     let named = query.as_deref().is_some_and(|q| listed.first().is_some_and(|one| is_named(one, q)));
     // A thread draws nothing: it starts Telegram's sign-in with its own
@@ -1227,6 +1233,9 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
             notes.push("No integration matches: try fewer or other words, or leave `query` out for the index.".into());
         } else if shown.len() < total || shown.iter().any(|one| one["setup_omitted"] == true) {
             notes.push("One marked `setup_omitted` is its index line: pass its id as `query` for its setup, or narrower words.".into());
+        }
+        if none_usable {
+            notes.push("None is usable now: leave `usable_only` out for the rest.".into());
         }
         match omitted {
             0 => {}

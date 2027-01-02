@@ -1701,6 +1701,10 @@ fn listed(tool: &ToolSpec) -> Value {
     listed
 }
 
+/// What a call that names no tool is told on a thread not listed
+/// [`TOOL_RUN`].
+const UNNAMED: &str = "a tool call needs the tool's name: call one of this thread's tools by its own name";
+
 /// Who answers a call a thread may make.
 #[derive(Debug, PartialEq, Eq)]
 enum Answers {
@@ -1729,12 +1733,13 @@ fn answered_by(store: &Store, thread: &ThreadId, name: &str, arguments: &Value, 
     let Ok(Some(row)) = store.thread(thread) else {
         return Err("this machine no longer has the thread".into());
     };
-    let mut kind = CallKind::Reads;
+    let (mut kind, mut runs_by_name) = (CallKind::Reads, false);
     let answers = if name == WAIT_ON_BACKGROUND {
         waits(&row.chat).then_some(Answers::Node)
     } else {
         let tools = store.tools(thread).unwrap_or_default();
         kind = call_kind(&tools, name, arguments);
+        runs_by_name = tools.iter().any(|tool| tool.name == TOOL_RUN);
         // A thread on the tiered surface (listed `tool_run`) may call any
         // tool it is allowed by its own name, listed or not: the hub, which
         // alone knows what it is allowed, answers or refuses it. A thread
@@ -1744,9 +1749,10 @@ fn answered_by(store: &Store, thread: &ThreadId, name: &str, arguments: &Value, 
     let answers = answers.or_else(|| store.listed(thread).ok().filter(|listed| listed.contains(name)).map(|_| Answers::Retired));
     match answers {
         Some(answers) => Ok((row, answers, kind)),
-        // A call that names nothing: what a call needs, as `tool_run` with no
-        // `name` is told it, never a guess at the tool meant.
-        None if name.trim().is_empty() => Err(format!("{NEEDS_NAME}: {}", run_shape(None))),
+        // A call that names nothing: what a call needs, never a guess at the
+        // tool meant. Where `tool_run` is listed, as it with no `name` is told
+        // it; a thread not listed it would be refused it.
+        None if name.trim().is_empty() => Err(if runs_by_name { format!("{NEEDS_NAME}: {}", run_shape(None)) } else { UNNAMED.to_owned() }),
         None => Err(format!("this thread has no tool named {name}")),
     }
 }
@@ -4867,10 +4873,10 @@ mod tests {
             assert_eq!(answered_by(&store, &tiered, name, &json!({}), never).unwrap().1, Answers::Hub, "{name}");
         }
         // Never an empty name, and never the node's own where it may not wait.
-        // It is told what a call needs, as `tool_run` with no `name` is, on
-        // any thread and whatever its arguments.
+        // It is told what a call needs, whatever its arguments: as `tool_run`
+        // with no `name` is, or never of `tool_run` where that is not listed.
         let needs = "`tool_run` needs `name`, the tool's name (`tool_find` finds it), and its `args`: {\"name\": \"<tool>\", \"args\": {...}}";
-        for thread in [&tiered, &full, &empty] {
+        for (thread, needs) in [(&tiered, needs), (&full, UNNAMED), (&empty, UNNAMED)] {
             for name in ["", "   ", "\t\n"] {
                 for arguments in [json!({}), json!({ "query": "x" })] {
                     assert_eq!(answered_by(&store, thread, name, &arguments, never).unwrap_err(), needs, "{name:?}");

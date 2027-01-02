@@ -1537,7 +1537,8 @@ kept on the thread with no message and no turn, and the integration is offered
 in that thread no more.
 
 It returns it with the summary line, tags, examples and safety notes;
-`integration_catalog` lists it beside each entry and finds a program by
+`integration_catalog` gives it with each entry it lists in full (a listing
+cut short gives the rest an index line without it) and finds a program by
 its name (`pscale`). Every built-in has a `recommend_when` (the catalog
 audit refuses one without it, or with fewer than two capability tags).
 When a member's task fits an integration that is not set up, the agent
@@ -1568,8 +1569,9 @@ What is enforced today:
 
 - **The manifest contract.** `retention` is checked as the manifest is
   read (it says something, its bound is 1 to 365 days, its terms are
-  `https://`), and `integration_catalog` lists it beside the entry, so
-  the owner and every agent read the same rule.
+  `https://`), and the entry's setup manifest carries it (Settings, or
+  `integration_catalog` with `setup` and its id as `query`), so the owner
+  and every agent read the same rule.
 - **What the hub itself holds of a hosted server.** On every disconnect,
   profile removal or lowered level, whether or not the manifest says
   `purge_on_disconnect`, the hub lets go of the sign-in it keeps, every
