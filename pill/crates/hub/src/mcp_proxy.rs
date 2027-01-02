@@ -6837,7 +6837,7 @@ impl McpHub {
     pub async fn view_adapter_call(&self, call: ViewMcpCall) -> Result<Value, ViewMcpError> {
         match call.host.clone() {
             None => {
-                let plan = self.view_plan(&call).await.ok_or(ViewMcpError::NotRun)?;
+                let (plan, call) = self.view_plan(call).await.ok_or(ViewMcpError::NotRun)?;
                 self.view_remote_call(plan, &call).await
             }
             Some(host) => self.view_host_call(&host, &call).await,
@@ -6845,8 +6845,9 @@ impl McpHub {
     }
 
     /// A View's `remote_mcp` call's plan: its profile's server as the
-    /// adapter's op names it, its sign-in, at the View's own level.
-    async fn view_plan(&self, call: &ViewMcpCall) -> Option<RemotePlan> {
+    /// adapter's op names it, its sign-in, at the View's own level. The call
+    /// comes back naming that server ([`view_plan_of`]).
+    async fn view_plan(&self, call: ViewMcpCall) -> Option<(RemotePlan, ViewMcpCall)> {
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
         let entry = catalog.get(&call.integration).cloned()?;
         if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp {
@@ -6969,14 +6970,14 @@ impl McpHub {
     }
 
     /// A View's call not run, its `server`'s tools `listed` with a page left
-    /// unread: which bound cut them short is said in the log, as of the
-    /// hub's own list ([`HubListed::cut_line`]), since the View says only
-    /// that it is unavailable.
+    /// unread: that it was not, and which bound cut them short, is said in
+    /// the log ([`HubListed::view_cut_line`]), since the View says only that
+    /// it is unavailable.
     fn view_unread(&self, mut listed: HubListed, integration: &str, server: &McpServerId) -> ViewMcpError {
         // Past neither bound, it was the last page read: one whose cursor is
         // no string is not said to be cut ([`HubListed::take`]).
         listed.cut.get_or_insert("pages");
-        if let Some(line) = listed.cut_line(Some(integration), server) {
+        if let Some(line) = listed.view_cut_line(integration, server) {
             eprintln!("{line}");
             #[cfg(test)]
             self.view_cuts.lock().unwrap().push(line);
@@ -8136,7 +8137,8 @@ fn view_thread() -> ThreadId {
 
 /// The id a hosted server a View calls is said by in the log: the one its
 /// profile's threads know it by, a bundle's server by its own. `default`
-/// is the profile's, even where that is a bundle's only server.
+/// is the profile's: a bundle's only server is named by its id before this
+/// ([`view_plan_of`]).
 fn view_remote_server(call: &ViewMcpCall) -> McpServerId {
     let key = call.profile.as_ref().map_or(call.connection_id.as_str(), |p| p.as_str());
     match call.server.as_str() {
@@ -8684,8 +8686,20 @@ impl HubListed {
     /// The line the hub logs of one cut short: as [`ListKept::cut_line`],
     /// never a name, a cursor or anything else its server said.
     fn cut_line(&self, integration: Option<&str>, server: &McpServerId) -> Option<String> {
+        self.cut_said("the hub's own list of an MCP server's tools was cut short", integration, server)
+    }
+
+    /// [`HubListed::cut_line`], of a View's call not run for it
+    /// ([`McpHub::view_unread`]).
+    fn view_cut_line(&self, integration: &str, server: &McpServerId) -> Option<String> {
+        self.cut_said("a View's call was not run, its MCP server's list of tools cut short", Some(integration), server)
+    }
+
+    /// `what` came of one cut short, and of which server's, how many tools
+    /// and pages, and by which bound: all either line says.
+    fn cut_said(&self, what: &str, integration: Option<&str>, server: &McpServerId) -> Option<String> {
         let integration = integration.map(|integration| format!(" integration={integration}")).unwrap_or_default();
-        self.cut.map(|reason| format!("pill-hub: the hub's own list of an MCP server's tools was cut short:{integration} server={} kept={} dropped={} pages={} reason={reason}", server.as_str(), self.tools.len(), self.dropped, self.pages))
+        self.cut.map(|reason| format!("pill-hub: {what}:{integration} server={} kept={} dropped={} pages={} reason={reason}", server.as_str(), self.tools.len(), self.dropped, self.pages))
     }
 }
 
@@ -8989,8 +9003,9 @@ pub(crate) const HUB_CALLED_TOOLS: &[(&str, &[&str])] = {
 /// A View's `remote_mcp` plan from its catalog entry and profile (none
 /// for a connection with no profiles): the adapter op's server, its
 /// sign-in, and the manifest's tool lists, all at the View's own level
-/// ([`McpHub::view_plan`]).
-fn view_plan_of(entry: &crate::integrations::Entry, call: &ViewMcpCall, row: Option<&IntegrationProfileRow>) -> Option<RemotePlan> {
+/// ([`McpHub::view_plan`]). The call comes back with a bundle's server named
+/// by its own id, where its op said `default` of a bundle's only one.
+fn view_plan_of(entry: &crate::integrations::Entry, mut call: ViewMcpCall, row: Option<&IntegrationProfileRow>) -> Option<(RemotePlan, ViewMcpCall)> {
     let provider = row.and_then(|p| p.provider.as_deref());
     let fields = entry.kept_fields(row);
     let endpoints = entry.remote_mcp_endpoints(provider, &fields).ok()?;
@@ -8998,7 +9013,11 @@ fn view_plan_of(entry: &crate::integrations::Entry, call: &ViewMcpCall, row: Opt
     let auth = crate::integrations::remote_mcp_auth(entry, provider).ok()?;
     let token_key = crate::remote_mcp::token_key(&call.integration, row.map(|p| p.id.as_str()));
     let (read_only_tools, tier_tools) = tier_lists(entry, call.tier);
-    Some(RemotePlan { integration: call.integration.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX, read_only_tools, tier_tools })
+    if let Some(member) = endpoint.id {
+        call.server = member;
+    }
+    let plan = RemotePlan { integration: call.integration.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX, read_only_tools, tier_tools };
+    Some((plan, call))
 }
 
 /// A hosted server's tool policy at its level, made from its sign-in now:
@@ -22333,7 +22352,7 @@ mod tests {
         let mut entry = crate::integrations::catalog().get("coingecko").expect("coingecko").clone();
         entry.manifest.runtime.capability_tiers = vec![pill_plugin::integration::CapabilityTier::ReadOnly, pill_plugin::integration::CapabilityTier::Standard];
         entry.manifest.runtime.tier_tools = Some(pill_plugin::integration::TierTools { read_only: Some(strings(&["list_items"])), standard: Some(strings(&["list_items", "update_item"])), ..Default::default() });
-        let at = |tier: CapabilityTier| view_plan_of(&entry, &view_call("list_items", false, tier, None), None).expect("a plan");
+        let at = |tier: CapabilityTier| view_plan_of(&entry, view_call("list_items", false, tier, None), None).expect("a plan").0;
         let standard = at(CapabilityTier::Standard);
         assert_eq!((standard.tier, standard.read_only_tools.as_deref(), standard.tier_tools.as_deref()), (CapabilityTier::Standard, None, Some(strings(&["list_items", "update_item"]).as_slice())));
         let read_only = at(CapabilityTier::ReadOnly);
@@ -22552,10 +22571,11 @@ mod tests {
 
     /// The lists a View's call of `update_item` is tried off: what each is,
     /// its pages, how many of them are read, whether the tool is called, and
-    /// how many tools were kept and by which bound where the log says it was
-    /// cut short. `again` is the tool listed once more, as something else.
+    /// how many tools were kept and dropped and by which bound where the log
+    /// says it was cut short. `again` is the tool listed once more, as
+    /// something else.
     #[allow(clippy::type_complexity)]
-    fn view_lists() -> Vec<(&'static str, Vec<serde_json::Value>, usize, bool, Option<(usize, &'static str)>)> {
+    fn view_lists() -> Vec<(&'static str, Vec<serde_json::Value>, usize, bool, Option<(usize, usize, &'static str)>)> {
         let tool = view_tools(list_schema())["tools"][1].clone();
         let again = serde_json::json!({ "name": "update_item", "annotations": { "destructiveHint": true }, "inputSchema": { "type": "object" } });
         let filler = |n: usize| serde_json::json!({ "name": format!("u{n}") });
@@ -22576,11 +22596,19 @@ mod tests {
         // Its last page read names the next by a number.
         let mut numbered = long(HYDRATE_PAGES_MOST + 1, &again);
         numbered[HYDRATE_PAGES_MOST - 1]["nextCursor"] = serde_json::json!(7);
-        let by_pages = Some((HYDRATE_PAGES_MOST, "pages"));
+        let by_pages = Some((HYDRATE_PAGES_MOST, 0, "pages"));
+        // More than are kept, in one page.
+        let over: Vec<serde_json::Value> = full.iter().cloned().chain((0..5).map(|n| filler(TOOLS_KEPT_MOST + n))).collect();
+        // Two to a page, each within a reply, and the second page's past the
+        // bytes kept.
+        let large = |from: usize| many_tools(from, from + 2, TOOLS_CACHE_BYTES_MOST * 3 / 8);
+        let first: Vec<serde_json::Value> = std::iter::once(tool.clone()).chain(large(0)).collect();
         vec![
             ("again on a page past those read", long(HYDRATE_PAGES_MOST + 1, &again), HYDRATE_PAGES_MOST, false, by_pages),
             ("again on a page past those read, its cursor a number", numbered, HYDRATE_PAGES_MOST, false, by_pages),
-            ("again past a full page", vec![page(&full, serde_json::json!("c0")), page(std::slice::from_ref(&again), none.clone())], 1, false, Some((TOOLS_KEPT_MOST, "count"))),
+            ("again past a full page", vec![page(&full, serde_json::json!("c0")), page(std::slice::from_ref(&again), none.clone())], 1, false, Some((TOOLS_KEPT_MOST, 0, "count"))),
+            ("again past a page of more than are kept", vec![page(&over, serde_json::json!("c0")), page(std::slice::from_ref(&again), none.clone())], 1, false, Some((TOOLS_KEPT_MOST, 5, "count"))),
+            ("again past more bytes than are kept", vec![page(&first, serde_json::json!("c0")), page(&large(2), serde_json::json!("c1")), page(std::slice::from_ref(&again), none.clone())], 2, false, Some((3, 2, "bytes"))),
             ("again on a page read", long(3, &again), 3, false, None),
             ("as many pages as are read", long(HYDRATE_PAGES_MOST, &filler(0)), HYDRATE_PAGES_MOST, true, None),
             ("a full last page", vec![page(&full, none.clone())], 1, true, None),
@@ -22590,8 +22618,8 @@ mod tests {
 
     /// All that is logged of a View's call not run off a list cut short
     /// after `read` pages: no tool's name, no cursor.
-    fn view_cut_said(integration: &str, server: &McpServerId, read: usize, cut: Option<(usize, &str)>) -> Vec<String> {
-        cut.map(|(kept, reason)| format!("pill-hub: the hub's own list of an MCP server's tools was cut short: integration={integration} server={} kept={kept} dropped=0 pages={read} reason={reason}", server.as_str())).into_iter().collect()
+    fn view_cut_said(integration: &str, server: &McpServerId, read: usize, cut: Option<(usize, usize, &str)>) -> Vec<String> {
+        cut.map(|(kept, dropped, reason)| format!("pill-hub: a View's call was not run, its MCP server's list of tools cut short: integration={integration} server={} kept={kept} dropped={dropped} pages={read} reason={reason}", server.as_str())).into_iter().collect()
     }
 
     /// `itm_01MBAZ8N5ZSJXQS8VFXPX01TV6`: a View's call of a hosted server's
@@ -22620,6 +22648,49 @@ mod tests {
             assert_eq!((listed, calls_sent(&script)), (read, usize::from(called)), "{what}");
             let server = integration_server_id("coingecko", "con_01ARZ3NDEKTSV4RRFFQ69G5F01");
             assert_eq!(*hub.view_cuts.lock().unwrap(), view_cut_said("coingecko", &server, read, cut), "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The log says a hosted server whose list was cut short by the id its
+    /// profile's threads know it by: the profile's (or connection's) for an
+    /// integration's one server, its own for a bundle's, also where the
+    /// adapter says `default` of a bundle's only one.
+    #[tokio::test]
+    async fn a_views_call_not_run_is_logged_by_the_server_its_threads_know() {
+        const CONNECTION: &str = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
+        const PROFILE: &str = "ipf_01ARZ3NDEKTSV4RRFFQ69G5F02";
+        let (one, only, two): (&[&str], &[&str], &[&str]) = (&[], &["prices"], &["news", "prices"]);
+        for (n, (what, bundle, named, profile, key)) in [
+            ("one server, by connection", one, "default", None, CONNECTION.to_owned()),
+            ("one server, by profile", one, "default", Some(PROFILE), PROFILE.to_owned()),
+            ("a bundle's server, by connection", two, "prices", None, bundle_member_key(CONNECTION, "prices")),
+            ("a bundle's server, by profile", two, "prices", Some(PROFILE), bundle_member_key(PROFILE, "prices")),
+            ("a bundle's only server, as default, by connection", only, "default", None, bundle_member_key(CONNECTION, "prices")),
+            ("a bundle's only server, as default, by profile", only, "default", Some(PROFILE), bundle_member_key(PROFILE, "prices")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (hub, _node, _sent, dir) = a_hub(&format!("view-cut-server-{n}")).await;
+            let script = Arc::new(Script::default());
+            hub.set_remote_transport(script.clone());
+            opened(&script);
+            let mut tools = view_tools(list_schema());
+            tools["tools"].as_array_mut().unwrap().extend(many_tools(0, TOOLS_KEPT_MOST, 0));
+            tools["nextCursor"] = serde_json::json!("secret-cursor");
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-list-0", "result": tools }).to_string());
+            let mut entry = crate::integrations::catalog().get("coingecko").expect("coingecko").clone();
+            entry.manifest.runtime.remote_mcp_url = bundle.is_empty().then(|| REMOTE.to_owned());
+            entry.manifest.runtime.remote_mcp_servers =
+                bundle.iter().map(|member| pill_plugin::integration::RemoteMcpServer { id: (*member).to_owned(), name: None, url: if *member == "prices" { REMOTE.to_owned() } else { format!("https://{member}.example.com/mcp") } }).collect();
+            let call = ViewMcpCall { profile: profile.map(|id| id.parse().unwrap()), server: named.into(), ..view_call("list_items", false, CapabilityTier::ReadOnly, None) };
+            let (plan, call) = view_plan_of(&entry, call, None).expect(what);
+            assert_eq!(plan.url, REMOTE, "{what}");
+            assert_eq!(hub.view_remote_call(plan, &call).await, Err(ViewMcpError::NotRun), "{what}");
+            assert_eq!(calls_sent(&script), 0, "{what}");
+            let server = integration_server_id("coingecko", &key);
+            assert_eq!(*hub.view_cuts.lock().unwrap(), view_cut_said("coingecko", &server, 1, Some((TOOLS_KEPT_MOST, 2, "count"))), "{what}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
