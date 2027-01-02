@@ -1568,6 +1568,13 @@ test("the repository of a batch is the one every candidate names, or none", () =
   assert.equal(of("pill-tech/pill", "pill-tech/pill.git", "github.com/pill-tech/pill"), "pill-tech/pill", "one repository, however it is spelled");
   assert.equal(of("https://KEY@github.com/acme/web"), "acme/web", "never the key in its address");
   assert.equal(of("acme/web", "https://KEY@github.com/acme/web/pull/7"), "acme/web", "nor what a link into it goes on to");
+  assert.equal(of("acme/web", "acme/web/pull/7"), "acme/web", "with its host or without");
+  for (const none of [of("n/a"), of("none"), of("pill-tech/pill", "n/a")]) assert.equal(none, undefined, "a word for no repository is not one");
+  // An owner that looks like a host stays where the whole name is the checkout's own.
+  const own = (...repos) => mergedRepo(repos.map((repo) => ({ cand: { labels: { repo } } })), "group.x/sub/pill");
+  assert.equal(own("group.x/sub/pill"), "group.x/sub/pill");
+  assert.equal(own("Group.X/sub/pill.git", "https://git.example.com/group.x/sub/pill", "git.example.com/group.x/sub/pill/"), "group.x/sub/pill");
+  assert.equal(own("git.example.com/acme/web"), "acme/web", "a host is still cut from any other");
 });
 
 test("happy path: stacks clean branches, pushes main fast-forward, labels merged, closes items, frees locks", (t) => {
@@ -8112,6 +8119,17 @@ test("repoOfUrl / otherRepo: the checkout's repository from its remote, and a ro
     // A link to something in a GitHub repository names that repository.
     [null, "https://github.com/pill-tech/pill/pull/123", "https://github.com/Pill-Tech/Pill/tree/main/", "github.com/pill-tech/pill/pull/123/files", "https://www.github.com/pill-tech/pill/issues?q=is%3Aopen", "https://KEY@github.com/pill-tech/pill#readme", "ssh://git@github.com:22/pill-tech/pill.git"],
     ["pill-tech/pill-link", "https://github.com/pill-tech/pill-link/pull/4#issuecomment-1", "github.com/pill-tech/pill-link/tree/main"],
+    // The same link without its host.
+    [null, "pill-tech/pill/pull/123", "Pill-Tech/Pill/tree/main/", "pill-tech/pill/blob/main/a.txt#L3", "pill-tech/pill/commit/abc123", "pill-tech/pill/issues/9?x=1"],
+    ["pill-tech/pill-link", "pill-tech/pill-link/pull/4", "pill-tech/pill-link/tree/main/src"],
+    // A word for no repository names none; any other bare word may be a repository's name.
+    [null, "none", "None ", "N/A", "n/a/", "null", "undefined", "-"],
+    ["main", "main"],
+    ["acme/none", "acme/none"],
+    // Not GitHub's word third, nothing after it, or a host first: a whole name, or another host's.
+    ["group/sub/pill", "group/sub/pill"],
+    ["pill-tech/pill/pull", "pill-tech/pill/pull"],
+    ["pill/tree/main", "git.example.com/pill/tree/main"],
     // Another host's may be this deep, and one that only ends or starts as GitHub's is another host.
     ["group/sub/pill", "https://git.example.com/group/sub/pill", "git.example.com/group/sub/pill"],
     ["pill-tech/pill/pull/1", "https://notgithub.com/pill-tech/pill/pull/1", "https://github.com.example.com/pill-tech/pill/pull/1"],
@@ -8121,6 +8139,30 @@ test("repoOfUrl / otherRepo: the checkout's repository from its remote, and a ro
   assert.equal(otherRepo({ repo: "group.x/sub/web" }, "group.x/sub/pill"), "sub/web");
   assert.equal(otherRepo({ repo: "pill" }, "pill-tech/pill-link"), "pill", "a bare name is the checkout's own, or another");
   for (const repo of ["pill-tech/pill-link", "pill-link"]) assert.equal(otherRepo({ repo }, null), null, "a checkout that names none holds nobody back");
+});
+
+test("repoOfUrl / otherRepo: a long run of slashes costs no more than its length", () => {
+  // Retried from each slash, a run this long takes many seconds.
+  const run = "/".repeat(100_000);
+  const start = performance.now();
+  assert.equal(otherRepo({ repo: `pill-tech/pill-link${run}` }, "pill-tech/pill"), "pill-tech/pill-link");
+  assert.equal(otherRepo({ repo: `pill-tech/pill${run}x` }, "pill-tech/pill"), null);
+  assert.equal(repoOfUrl(`https://github.com/pill-tech/pill.git${run}`), "pill-tech/pill");
+  assert.equal(repoOfUrl(`https://github.com/pill-tech/pill${run}x`), null);
+  const ms = performance.now() - start;
+  assert.ok(ms < 2_000, `${Math.round(ms)} ms`);
+});
+
+test("a checkout whose owner looks like a host merges its own root, and has the wiki check that very repository", (t) => {
+  const fx = fixture(t);
+  const url = "https://git.example.com/group.x/sub/pill.git";
+  sh(fx.runner, "remote", "set-url", "origin", url);
+  sh(fx.runner, "config", `url.${fx.origin}.insteadOf`, url);
+  const a = fx.branch("fix/a", { "a.txt": "a\n" });
+  const board = new MockBoard([post(101, "fix/a", a, { repo: "group.x/sub/pill" })]);
+  const d = deps(fx, board);
+  assert.equal(runBatch(opts(fx), d).status, "merged", d.lines.join("\n"));
+  assert.deepEqual(board.watched, [{ paths: ["a.txt"], commit: fx.originMain(), repo: "group.x/sub/pill" }]);
 });
 
 test("a root whose repo label names another repository stays ready: never fetched, no slot of the batch, and what stacks on it waits", (t) => {

@@ -639,28 +639,47 @@ function repoName(value) {
   return /^[\w.-]+(\/[\w.-]+)+$/.test(name) ? name : null;
 }
 
+/** `s` without the slashes at its end, in linear time: `/\/+$/` retries a long run of them from each one. */
+function trimSlashes(s) {
+  let end = s.length;
+  while (s[end - 1] === "/") end--;
+  return s.slice(0, end);
+}
+
 /** The repository a remote's URL names (`https://host/owner/name.git`, `git@host:owner/name`), as repoName; null for a path. */
 export function repoOfUrl(url) {
-  const m = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|[^/:]+:(?!\/))(.+?)(?:\.git)?\/*$/i.exec(String(url ?? "").trim());
+  const m = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|[^/:]+:(?!\/))(.+?)(?:\.git)?$/i.exec(trimSlashes(String(url ?? "").trim()));
   return m ? repoName(m[1]) : null;
 }
 
 /** A `repo` label's own words: lowercased, with no `/` or `.git` at its end. */
 function labelWords(value) {
-  return String(value ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  return trimSlashes(String(value ?? "").trim().toLowerCase()).replace(/\.git$/, "");
 }
 
 /** A GitHub address, with or without its scheme, and the `owner` and `name` it starts with. */
 const GITHUB_ADDRESS = /^(?:[a-z]+:\/\/)?(?:[^/@]*@)?(?:www\.)?github\.com(?::\d+\/|[:/])([\w.-]+\/[\w.-]+)(?=[/?#]|$)/;
 
 /**
+ * The same link without its host (`owner/name/pull/1`), known by GitHub's own word third and something after it: any
+ * other path this deep may be a whole name (`group/sub/name`). No dot in the owner, as GitHub has none: that is a host.
+ */
+const GITHUB_PATH = /^([\w-]+\/[\w.-]+)\/(?:pull|issues|discussions|tree|blob|blame|raw|commits?|compare|releases|actions|wiki)\/[^/]/;
+
+/** What a `repo` label says for "no repository". Not `main` or the like: a bare word may be a repository's name. */
+const NO_REPO = new Set(["none", "n/a", "null", "undefined", "-"]);
+
+/**
  * The repository a root's `repo` label names, however it is spelled: a remote's URL, `github.com/owner/name`, a `.git`
  * at its end, a link to something in a GitHub repository (`https://github.com/owner/name/pull/1`), all as `owner/name`;
- * a bare `name` as it is. Null for anything else.
+ * a bare `name` as it is. `own` (the checkout's, repoOfUrl) as written is `own`: `group.x/sub/name` may be a whole
+ * name, not a host's `sub/name`. Null for anything else, and for a word that says there is none (NO_REPO).
  */
-function labelRepo(value) {
+function labelRepo(value, own = null) {
   const name = labelWords(value);
-  const github = GITHUB_ADDRESS.exec(name);
+  if (own && name === own) return own;
+  if (NO_REPO.has(name)) return null;
+  const github = GITHUB_ADDRESS.exec(name) ?? GITHUB_PATH.exec(name);
   if (github) return github[1].replace(/\.git$/, "");
   const url = repoOfUrl(value);
   if (url) return url;
@@ -670,15 +689,14 @@ function labelRepo(value) {
 
 /**
  * The repository `labels.repo` names (labelRepo) when it is not `repo` (the
- * checkout's, repoOfUrl), or null: one of them names none, or they agree (as
- * written, too: `group.x/sub/name` may be a whole name, not a host's `sub/name`). A
+ * checkout's, repoOfUrl), or null: one of them names none, or they agree. A
  * bare name is held against the checkout's own name alone. Such a root is
  * left ready, not ejected: a train run in its own repository takes it, and a
  * train run in the wrong checkout ejects nobody.
  */
 export function otherRepo(labels, repo) {
-  const named = labelRepo(labels?.repo);
-  if (!repo || !named || labelWords(labels.repo) === repo) return null;
+  const named = labelRepo(labels?.repo, repo);
+  if (!repo || !named) return null;
   return named === (named.includes("/") ? repo : repo.split("/").at(-1)) ? null : named;
 }
 
@@ -5522,7 +5540,7 @@ export function runBatch(opts, deps) {
     }
     for (const f of stack.generated || []) paths.add(f);
     if (paths.size > 0) {
-      const res = board.checkWatchPaths([...paths].sort(), head, mergedRepo(stack.merged));
+      const res = board.checkWatchPaths([...paths].sort(), head, mergedRepo(stack.merged, repo));
       if (!res.ok) log(`wiki watch paths: ${res.error}`);
     }
     return summary;
@@ -5648,9 +5666,9 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
   return { live: [], stack: emptyStack(base), ejected, deferred };
 }
 
-/** The repository every merged candidate's `repo` label names (labelRepo, as `owner/name`); none when one names none, a bare name or another. */
-export function mergedRepo(merged) {
-  const repos = new Set(merged.map((m) => repoName(labelRepo(m.cand.labels.repo))));
+/** The repository every merged candidate's `repo` label names (labelRepo, as `owner/name`, `own` being the checkout's); none when one names none, a bare name or another. */
+export function mergedRepo(merged, own = null) {
+  const repos = new Set(merged.map((m) => repoName(labelRepo(m.cand.labels.repo, own))));
   const [repo] = repos;
   return repos.size === 1 && repo ? repo : undefined;
 }
