@@ -25,7 +25,8 @@
 //! it and starts in its place.
 //!
 //! `PILL_DESKTOP_DATA_DIR` names another data folder, whose Pill shares nothing
-//! the page stores with this one (`data_dir`).
+//! the page stores with this one, but is updated with it when both run from
+//! one app (`data_dir`).
 //!
 //! Nothing the shell shows names a hub, a node or a device: the window is
 //! "Pill", and when the hub cannot start the one page says so with a way to

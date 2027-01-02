@@ -1,12 +1,23 @@
 //! Where Pill keeps all it has: the app's own data folder, or the one
 //! `PILL_DESKTOP_DATA_DIR` names, for a second Pill beside the person's own
-//! (a test, a demo) that touches nothing of it and leaves `$HOME` alone.
+//! (a test, a demo) that keeps its data, what its pages store and its keys
+//! apart from that one's, and leaves `$HOME` alone.
 //!
 //! With the variable set, the folder is used for everything the shell derives
 //! from it (the one-copy lock, the hub, the device token, updates), and its
 //! windows get a web view store of their own ([`WebStore`]): cookies and
 //! `localStorage` lie by the app's identifier, not in the data folder, so the
-//! folder alone would leave them shared with the Pill in daily use.
+//! folder alone would leave them shared with the Pill in daily use. Below
+//! macOS 14 there are no such stores to name: each window has one of its own
+//! that is not kept, so windows share no sign-in and none outlasts its window.
+//!
+//! The app itself is not set apart. A Pill with the variable set still updates
+//! itself (so that updating can be tried on a folder of its own), and an
+//! update replaces the app it runs from, whichever folder it was started on:
+//! the old one waits beside it (`.Pill.app.pill-old`) until a new one is up
+//! ([`crate::update`]). Two Pills run from one app share all that. To keep
+//! updates apart too, run the second from its own copy of the app, never from
+//! the `/Applications/Pill.app` in daily use.
 //!
 //! One that cannot be used is refused, and Pill does not start: it never goes
 //! on with the person's own folder when it was told to leave that alone.
@@ -103,11 +114,40 @@ fn name_for(folder: &Path) -> std::io::Result<[u8; 16]> {
 /// with no store said ([`WebStore::for_launch`], managed by `main`) is a
 /// fault, never a window on the app's own.
 pub fn attach<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, app: &impl Manager<R>) -> WebviewWindowBuilder<'a, R, M> {
-    match app.state::<WebStore>().inner() {
-        WebStore::Own => builder,
-        WebStore::Named(name) => builder.profile_identifier(*name),
-        WebStore::Unkept => builder.incognito(true),
-        WebStore::In(folder) => builder.data_directory(folder.clone()),
+    app.state::<WebStore>().give(builder)
+}
+
+/// What a window being built is told of its store. Tauri's builder shows
+/// nothing of what it was told, so the tests put one that does in its place.
+trait Takes: Sized {
+    fn profile(self, name: [u8; 16]) -> Self;
+    fn unkept(self, unkept: bool) -> Self;
+    fn folder(self, folder: PathBuf) -> Self;
+}
+
+impl<R: Runtime, M: Manager<R>> Takes for WebviewWindowBuilder<'_, R, M> {
+    fn profile(self, name: [u8; 16]) -> Self {
+        self.profile_identifier(name)
+    }
+
+    fn unkept(self, unkept: bool) -> Self {
+        self.incognito(unkept)
+    }
+
+    fn folder(self, folder: PathBuf) -> Self {
+        self.data_directory(folder)
+    }
+}
+
+impl WebStore {
+    /// `window`, told of this store and of nothing else.
+    fn give<W: Takes>(&self, window: W) -> W {
+        match self {
+            WebStore::Own => window,
+            WebStore::Named(name) => window.profile(*name),
+            WebStore::Unkept => window.unkept(true),
+            WebStore::In(folder) => window.folder(folder.clone()),
+        }
     }
 }
 
@@ -215,6 +255,61 @@ mod tests {
     }
 
     const FIXED: [u8; 16] = [0x2e, 0x5b, 0x91, 0x64, 0x07, 0xcd, 0x8e, 0xe1, 0xad, 0x7b, 0xc6, 0x2b, 0x55, 0x54, 0xc9, 0xa1];
+
+    /// A window that shows what it was told.
+    #[derive(Debug, Default, PartialEq)]
+    struct Told {
+        profile: Option<[u8; 16]>,
+        unkept: Option<bool>,
+        folder: Option<PathBuf>,
+    }
+
+    impl Takes for Told {
+        fn profile(self, name: [u8; 16]) -> Self {
+            Told { profile: Some(name), ..self }
+        }
+
+        fn unkept(self, unkept: bool) -> Self {
+            Told { unkept: Some(unkept), ..self }
+        }
+
+        fn folder(self, folder: PathBuf) -> Self {
+            Told { folder: Some(folder), ..self }
+        }
+    }
+
+    #[test]
+    fn a_window_is_told_of_its_store_and_of_nothing_else() {
+        let folder = own().join("webview");
+        for (store, told) in [
+            (WebStore::Own, Told::default()),
+            (WebStore::Named(FIXED), Told { profile: Some(FIXED), ..Told::default() }),
+            (WebStore::Unkept, Told { unkept: Some(true), ..Told::default() }),
+            (WebStore::In(folder.clone()), Told { folder: Some(folder), ..Told::default() }),
+        ] {
+            assert_eq!(store.give(Told::default()), told, "{store:?}");
+        }
+    }
+
+    /// Tauri's own builder, on its stand-in for the system's windows.
+    fn window_on(app: &tauri::App<tauri::test::MockRuntime>) -> tauri::Result<tauri::WebviewWindow<tauri::test::MockRuntime>> {
+        attach(WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default()), app).build()
+    }
+
+    #[test]
+    fn a_window_is_made_with_each_store() {
+        for store in [WebStore::Own, WebStore::Named(FIXED), WebStore::Unkept, WebStore::In(own().join("webview"))] {
+            let app = tauri::test::mock_app();
+            app.manage(store.clone());
+            assert!(window_on(&app).is_ok(), "{store:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "state() called before manage()")]
+    fn a_window_with_no_store_said_is_a_fault() {
+        let _ = window_on(&tauri::test::mock_app());
+    }
 
     /// The needles are put together here: other modules' tests count some of them in whole files.
     #[test]
