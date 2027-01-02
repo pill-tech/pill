@@ -268,14 +268,15 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   const steps = fullSuite(all);
   assert.deepEqual(
     steps.map((s) => s.name),
-    ["rust: pill workspace nextest", "rust: pill workspace doc tests", "rust: pill-node workspace nextest", "rust: pill-node workspace doc tests", "e2e: build", "client/app: npm test (Chrome)", "e2e: pill-e2e --fast (Chrome)"],
+    ["rust: pill workspace nextest", "rust: pill workspace doc tests", "rust: pill-node workspace nextest", "rust: pill-node workspace doc tests", "e2e: build", "e2e: build pill-node", "client/app: npm test (Chrome)", "e2e: pill-e2e --fast (Chrome)"],
   );
   assert.match(steps[0].cmd, /boat-rust-env\.sh && .*cargo nextest run --locked --profile boat --no-fail-fast/);
   assert.equal(steps[0].cwd, "pill");
   assert.equal(steps[2].cwd, "pill/crates/node");
   // P1-2: the release pill-hub the app's tests start is built first, and Chrome is found as offbox-verify.sh finds it.
-  const app = steps[5];
+  const app = steps[6];
   assert.deepEqual(app.needs, ["e2e: build"]);
+  assert.deepEqual(app.uses, ["e2e: build pill-node"]);
   assert.equal(app.pkg, undefined, "the build's npm ci is the install");
   assert.equal(app.cwd, "pill/client/app");
   assert.match(app.cmd, /CHROME="\$\{CHROME:-\$\{PILL_CHROME_BIN:-\$\(sh \.\.\/sync\/bench\/chrome\.sh\)\}\}".*PILL_CHROME_BIN="\$CHROME".* && npm test$/);
@@ -287,16 +288,16 @@ test("fullSuite / stepsFor: the CI's Boat + Chrome suites by what the tree has; 
   const noBuild = fullSuite(has(["pill/client/app/package.json"]));
   assert.deepEqual(noBuild.map((s) => [s.name, s.pkg, s.needs]), [["client/app: npm test (Chrome)", "pill/client/app", undefined]], "no e2e script: the verifier installs");
   assert.ok(!fullSuite(has(["pill/Cargo.toml"]))[0].cmd.includes("--profile"), "no nextest profile file: no --profile");
-  assert.deepEqual(fullSuite(all, { suite: ["e2e"] }).map((s) => s.suite), ["e2e", "e2e"]);
+  assert.deepEqual(fullSuite(all, { suite: ["e2e"] }).map((s) => s.suite), ["e2e", "e2e", "e2e"]);
   const appOnly = fullSuite(all, { suite: ["app"] });
-  assert.deepEqual(appOnly.map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)"], "--suite app still builds first");
-  assert.deepEqual(stepsFor(appOnly, "client/app: npm test (Chrome)").map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)"]);
+  assert.deepEqual(appOnly.map((s) => s.name), ["e2e: build", "e2e: build pill-node", "client/app: npm test (Chrome)"], "--suite app still builds first");
+  assert.deepEqual(stepsFor(appOnly, "client/app: npm test (Chrome)").map((s) => s.name), ["e2e: build", "e2e: build pill-node", "client/app: npm test (Chrome)"]);
   assert.deepEqual(fullSuite(has([])), []);
   assert.deepEqual(fullSuite(all, { verifyCmd: "make ci" }), [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: "make ci" }]);
   const extra = fullSuite(has(["pill/Cargo.toml"]), { extra: [{ name: "lint", cwd: ".", cmd: "true" }] });
   assert.equal(extra.at(-1).suite, "custom");
-  assert.deepEqual(stepsFor(steps, "e2e: pill-e2e --fast (Chrome)").map((s) => s.name), ["e2e: build", "e2e: pill-e2e --fast (Chrome)"]);
-  assert.deepEqual(stepsFor(steps, "client/app: npm test (Chrome)").map((s) => s.name), ["e2e: build", "client/app: npm test (Chrome)"], "a bisect probe of app builds the hub first");
+  assert.deepEqual(stepsFor(steps, "e2e: pill-e2e --fast (Chrome)").map((s) => s.name), ["e2e: build", "e2e: build pill-node", "e2e: pill-e2e --fast (Chrome)"]);
+  assert.deepEqual(stepsFor(steps, "client/app: npm test (Chrome)").map((s) => s.name), ["e2e: build", "e2e: build pill-node", "client/app: npm test (Chrome)"], "a bisect probe of app builds the hub and pill-node first");
   assert.deepEqual(stepsFor(steps, "rust: pill workspace doc tests").map((s) => s.name), ["rust: pill workspace doc tests"]);
   assert.deepEqual(stepsFor(steps, "not planned"), [], "not planned at this commit: nothing to run");
 
@@ -719,7 +720,7 @@ test("--revert main: the culprit is reverted on main under main-push, fast-forwa
   const [inc] = board.posts("ops/deploys", "incident");
   assert.equal(inc.labels.revert, main);
   assert.match(inc.replies.at(-1), /Reverted on main/);
-  assert.equal(board.labels(board.state).revert, main);
+  assert.equal(decodeIncident(board.labels(board.state)[`inc.${slugOf(inc.labels.step)}`]).revert, main);
   assert.equal(board.labels(LOCKS["main-push"]).lock, "free");
   assert.ok(board.writes.some((w) => w.label === LOCKS["main-push"] && w.set.lock === "claimed"));
   assert.match(board.msgs.get(bad.seq).replies[0], /turned main red.*Reverted in/s);
@@ -1438,21 +1439,58 @@ test("P1-2 the app step gets Chrome, CI's env and no tokens; e2e: build runs bef
   assert.deepEqual(order.map((o) => o[0]), ["e2e: build", "client/app: npm test (Chrome)"], "a bisect probe builds the release hub first");
 });
 
-test("e2e: build makes the real pill-node the browser tests start, unless the box says PILL_E2E_BUILD_NODE=0", (t) => {
+/** A tree whose steps build: an offbox-verify.sh and a cargo that say what they were asked, and `cargo` failing while `broken` is there. */
+function buildTree(t) {
   const root = mkdtempSync(join(tmpdir(), "gmw-e2e-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, "pill/e2e/scripts"), { recursive: true });
-  writeFileSync(join(root, "pill/e2e/scripts/offbox-verify.sh"), 'echo "$1 node=${PILL_E2E_BUILD_NODE:-unset}"\n');
-  const fs = { exists: (p) => ["pill/client/app/package.json", "pill/client/app/tools/run-tests.mjs", "pill/e2e/scripts/offbox-verify.sh"].includes(p) };
+  write(root, {
+    "pill/e2e/scripts/offbox-verify.sh": 'echo "$1 node=${PILL_E2E_BUILD_NODE:-unset}"\n',
+    "pill/scripts/boat-rust-tools.sh": "",
+    "pill/scripts/boat-rust-env.sh": "",
+    "pill/crates/node/Cargo.toml": "",
+    "bin/cargo": '#!/bin/sh\necho "$(basename "$PWD"): cargo $*"\n[ ! -e ../../../broken ] || exit 101\nmkdir -p target/release && echo "built here" > target/release/pill-node\n',
+  });
+  chmodSync(join(root, "bin/cargo"), 0o755);
+  const paths = ["pill/client/app/package.json", "pill/client/app/tools/run-tests.mjs", "pill/e2e/scripts/offbox-verify.sh", "pill/crates/node/Cargo.toml"];
+  const fs = { exists: (p) => paths.includes(p) };
+  const beside = join(root, "pill/target/release/pill-node");
   // Through the watcher's own environment, as a step runs: what the box says must get past the allowlist.
-  const built = (suite, box = {}) => {
-    const { cmd } = fullSuite(fs, { suite: [suite] }).find((s) => s.name === "e2e: build");
-    return execFileSync("/bin/sh", ["-c", cmd], { cwd: root, encoding: "utf8", env: suiteEnv({ PATH: process.env.PATH, ...box }) }).trim();
+  const sh = (suite, name, box = {}) => {
+    const { cmd, cwd } = fullSuite(fs, { suite }).find((s) => s.name === name);
+    const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: join(root, cwd), encoding: "utf8", env: suiteEnv({ PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, ...box }) });
+    return { code: r.status, out: r.stdout.trim(), node: existsSync(beside) ? readFileSync(beside, "utf8").trim() : null };
   };
-  for (const suite of ["app", "app-browser", "e2e"]) assert.equal(built(suite), "build node=1", suite);
-  assert.equal(built("app", { PILL_E2E_BUILD_NODE: "" }), "build node=1", "empty is not set");
-  assert.equal(built("app", { PILL_E2E_BUILD_NODE: "0" }), "build node=0", "the box's own");
-  // Two release builds: longer than another step may take, and still under the watcher's lock, refreshed only around a step.
+  return { root, fs, sh };
+}
+
+test("M1 e2e: build pill-node makes the real pill-node the browser tests start: not for app-unit alone, and PILL_E2E_BUILD_NODE has the last word", (t) => {
+  const { root, fs, sh: step } = buildTree(t);
+  const stale = () => write(root, { "pill/target/release/pill-node": "another commit's\n" });
+  const node = (suite, box) => (stale(), step(suite, "e2e: build pill-node", box));
+  const built = { code: 0, out: "node: cargo build --release --bin pill-node", node: "built here" };
+  const not = { code: 0, out: "pill-node not built: the tests that start a real one skip", node: null };
+  for (const suite of [null, ["app"], ["app-browser"], ["e2e"], ["app-unit", "app-browser"], ["app-unit", "e2e"], ["app", "app-unit"]]) assert.deepEqual(node(suite), built, String(suite));
+  assert.deepEqual(node(["app-unit"]), not, "no test there starts one; and none of another commit is left to be taken for this one's");
+  assert.deepEqual(node(["app-unit"], { PILL_E2E_BUILD_NODE: "1" }), built, "the box asks for it");
+  assert.deepEqual(node(["app"], { PILL_E2E_BUILD_NODE: "0" }), not, "the box wants none");
+  assert.deepEqual(node(["app"], { PILL_E2E_BUILD_NODE: "" }), built, "empty is not set");
+  assert.deepEqual(node(["app-unit"], { PILL_E2E_BUILD_NODE: "" }), not, "empty is not set");
+  // One that does not build is red, and leaves none there.
+  write(root, { broken: "" });
+  assert.deepEqual(node(["app"]), { code: 101, out: built.out, node: null });
+  // Never in `e2e: build`, whatever the box says: there it would hold up every step that needs that one.
+  for (const PILL_E2E_BUILD_NODE of [undefined, "0", "1"]) assert.equal(step(["app"], "e2e: build", PILL_E2E_BUILD_NODE ? { PILL_E2E_BUILD_NODE } : {}).out, "build node=0");
+
+  // Who can start one waits for it; who cannot does not. A commit with no pill-node has no such step.
+  const uses = (suite, tree = fs) => fullSuite(tree, { suite }).filter((s) => s.uses).map((s) => [s.name, ...s.uses]);
+  assert.deepEqual(uses(null), [["client/app: npm test (Chrome)", "e2e: build pill-node"], ["e2e: pill-e2e --fast (Chrome)", "e2e: build pill-node"]]);
+  assert.deepEqual(uses(["app-unit", "app-browser"]), [["client/app: test:browser (Chrome)", "e2e: build pill-node"]]);
+  const before = { exists: (p) => fs.exists(p) && !p.startsWith("pill/crates/node/") };
+  assert.deepEqual(uses(null, before), []);
+  assert.ok(!fullSuite(before).some((s) => s.name === "e2e: build pill-node"));
+  assert.equal(slugOf("e2e: build pill-node"), "e2e-build-pill-node", "built-in: plain slug");
+
+  // The other release build: longer than another step may take, and still under the watcher's lock, refreshed only around a step.
   const { stepTimeoutMs, breakStaleLockMin } = parseArgs(["--dry-run"], {});
   const limit = stepTimeoutMs * fullSuite(fs, { suite: ["e2e"] }).find((s) => s.name === "e2e: build").timeoutFactor;
   assert.equal(limit, 135 * 60_000);
@@ -1493,10 +1531,12 @@ test("BoardState incidents: inc.<slug> labels within the hub's limits; a write r
   const st = new BoardState(board, board.state, "thr_W");
   st.acquire("run_1");
   const sha = "a".repeat(40);
+  board.labels(board.state).revert = sha; // a mirror an older watcher left
   assert.equal(st.write({ incidents: { "rust-pill-workspace-nextest": { seq: 16500, kind: "regression", culprit: sha, revert: "b".repeat(40) }, "e2e-build": { seq: 16501, kind: "base-red" } } }).ok, true);
   const labels = board.labels(board.state);
   assert.equal(labels["inc.rust-pill-workspace-nextest"], `16500|regression|${sha}|${"b".repeat(40)}`);
   assert.equal(labels["inc.e2e-build"], "16501|base-red||");
+  assert.equal(labels.revert, undefined, "its label is an incident's now");
   for (const [k, v] of Object.entries(labels)) {
     assert.match(k, /^[a-z][a-z0-9_.-]{0,63}$/, k);
     assert.ok(Buffer.byteLength(v) <= 256, k);
@@ -1510,9 +1550,9 @@ test("BoardState incidents: inc.<slug> labels within the hub's limits; a write r
   assert.match(slugOf("1st step"), /^s-1st-step-[0-9a-f]{6}$/, "sanitized: a hash keeps it apart");
   assert.ok(`inc.${slugOf("x".repeat(200))}`.length <= 64);
   assert.equal(decodeIncident("nope|x"), null);
-  assert.deepEqual(legacyOf({}), { incident: null, red_step: null, culprit: null, revert: null });
-  assert.deepEqual(legacyOf({ b: { seq: 2, kind: "flaky", culprit: sha, revert: "r" }, a: { seq: 1, kind: "no-baseline", culprit: "unknown" } }, ["a", "b"]), { incident: 1, red_step: "a", culprit: null, revert: null });
-  assert.deepEqual(legacyOf({ a: { seq: 3, kind: "candidates", culprit: sha, revert: null } }, ["a"]), { incident: 3, red_step: "a", culprit: null, revert: null }, "an unpinned culprit is never mirrored");
+  assert.deepEqual(legacyOf({}), { incident: null, red_step: null, culprit: null });
+  assert.deepEqual(legacyOf({ b: { seq: 2, kind: "flaky", culprit: sha, revert: "r" }, a: { seq: 1, kind: "no-baseline", culprit: "unknown" } }, ["a", "b"]), { incident: 1, red_step: "a", culprit: null });
+  assert.deepEqual(legacyOf({ a: { seq: 3, kind: "candidates", culprit: sha, revert: null } }, ["a"]), { incident: 3, red_step: "a", culprit: null }, "an unpinned culprit is never mirrored");
   assert.deepEqual(decodeIncident(`3|candidates|${sha}|`), { seq: 3, kind: "candidates", culprit: sha, revert: null });
 });
 
@@ -1626,6 +1666,232 @@ test("R1(a) a killed step that passes on its retry: the steps skipped behind it 
   assert.equal(st.red_head, undefined, "skipped behind a killed step: not judged, the head is looked at again");
   assert.equal(st.last_checked, fx.originMain());
   assert.ok(st["inc.app"], "app's incident stays open: app was not seen passing");
+});
+
+/**
+ * The suite as the real verifier runs it over the tree (makeSuiteVerifier), on
+ * the steps of a pill-node built apart: `browser` needs `build` and uses
+ * `node`, `unit` needs `build` alone. A step is red while BROKEN_<STEP>* is in
+ * the tree; `browser` also with BROKEN_REALNODE*, which only its tests on a
+ * real node see: with no `node` built there, it passes. `kill` as depVerifier's;
+ * `flake`, asked the same, true turns a step red on that run.
+ */
+function nodeVerifier(t, fx, { kill = () => false, flake = () => false } = {}) {
+  const git = makeGit(fx.runner);
+  const logDir = mkdtempSync(join(fx.root, "nlogs-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const steps = [{ name: "build" }, { name: "node" }, { name: "unit", needs: ["build"] }, { name: "browser", needs: ["build"], uses: ["node"] }].map((s) => ({ cwd: ".", cmd: "", ...s }));
+  const calls = [];
+  let call;
+  const runStep = ({ name }, { cwd }) => {
+    call.ran.push(name);
+    if (kill({ step: name, ...call })) return { code: 137, signal: "SIGKILL", infra: true, stdout: "", stderr: "killed" };
+    const broken = (what) => readdirSync(cwd).some((f) => f.startsWith(`BROKEN_${what}`));
+    const flaked = flake({ step: name, ...call });
+    if (name === "node") call.node = !flaked && !broken("NODE");
+    const red = flaked || broken(name.toUpperCase()) || (name === "browser" && call.node && broken("REALNODE"));
+    return { code: red ? 1 : 0, stdout: "", stderr: red ? `${name} is red` : "" };
+  };
+  const inner = makeSuiteVerifier({ git, worktree, opts: { logDir, steps, suite: [], stepTimeoutMs: 60_000 }, fsOf: () => ({ exists: () => false }), runStep });
+  const verify = (args) => {
+    calls.push((call = { tip: args.tip, onlyStep: args.onlyStep, onlySteps: args.onlySteps, ran: [] }));
+    return inner(args);
+  };
+  return Object.assign(verify, { calls });
+}
+const outcomesOf = (s) => s.results.map((r) => [r.step, r.outcome]);
+
+test("M2 a pill-node that does not build turns the tick red by itself: every other suite runs and is judged, and main is not green", (t) => {
+  const { fx, board, tick } = setup(t);
+  assert.equal(tick(nodeVerifier(t, fx)).status, "seeded");
+  const green = fx.originMain();
+  const bad = fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  const n1 = fx.merge("feat/n1", { "n1.txt": "x\n" });
+  const v = nodeVerifier(t, fx);
+  const s = tick(v);
+  assert.deepEqual(v.calls[0].ran, ["build", "node", "unit", "browser"], "nothing is held up");
+  assert.deepEqual([s.status, s.step, s.culprit], ["red", "node", bad.sha]);
+  assert.deepEqual(outcomesOf(s), [["node", "red"]], "nothing skipped, nobody else blamed");
+  assert.ok(v.calls.slice(1).every((c) => c.ran.join() === "node"), "its bisect builds pill-node alone");
+  assert.match(s.notes.join("\n"), /`browser` passed, but `node` did not, so its tests that want that were skipped$/m);
+  assert.ok(!s.notes.some((n) => n.startsWith("`unit`")));
+  let st = board.labels(board.state);
+  assert.equal(st.last_green, green);
+  assert.equal(st.red_head, fx.originMain(), "every step judged");
+
+  // A browser test breaks while pill-node still does not build: told, and pinned on its own commit. It was
+  // red without a pill-node, so a pass without one clears the commits before it.
+  const badBrowser = fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
+  fx.merge("feat/n2", { "n2.txt": "x\n" });
+  const s2 = tick(nodeVerifier(t, fx));
+  assert.deepEqual(outcomesOf(s2), [["node", "still-red"], ["browser", "red"]]);
+  assert.equal(s2.culprit, badBrowser.sha);
+  const inc = incidentsOf(board).find((i) => i.labels.step === "browser");
+  assert.equal(s2.results.find((r) => r.step === "browser").bisect.candidates, undefined, "pinned");
+  assert.equal(inc.labels.candidates, undefined);
+  assert.match(inc.body, new RegExp(`its parent \`${n1.sha.slice(0, 10)}\` passed without \`node\` \\(not passing there, nor where \`browser\` was red\\)`));
+  assert.match(inc.body, /browser is red/);
+  assert.ok(!inc.body.includes("node is red"), "its own output, not pill-node's");
+  st = board.labels(board.state);
+  assert.equal(st.last_green, green);
+
+  // Both fixed: both resolved, and main green.
+  fx.merge("fix/both", { "BROKEN_NODE.txt": null, "BROKEN_BROWSER.txt": null });
+  assert.equal(tick(nodeVerifier(t, fx)).status, "recovered");
+  assert.equal(inc.labels.status, "resolved");
+  assert.equal(board.labels(board.state).last_green, fx.originMain());
+});
+
+test("M2 a browser step that passes without a pill-node was checked in part: its incident stays open, and a bisect does not take it for green", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  // A test on a real node breaks, with pill-node not building on the commits before it: theirs to be asked, none blamed for sure.
+  const nodeBreak = fx.merge("feat/node-break", { "BROKEN_NODE.txt": "x\n" });
+  fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  const bad = fx.merge("feat/bad-real-node", { "BROKEN_REALNODE.txt": "x\n" });
+  fx.merge("feat/n3", { "n3.txt": "x\n" });
+  const s = tick(nodeVerifier(t, fx));
+  assert.deepEqual(outcomesOf(s), [["browser", "red"]]);
+  assert.equal(s.culprit, bad.sha);
+  const atBreak = s.bisect.tested.find((p) => p.sha === nodeBreak.sha);
+  if (atBreak) assert.equal(atBreak.red, null, "passed there without a pill-node: neither red nor green");
+  const [inc] = incidentsOf(board);
+
+  // pill-node breaks again: browser passes, its broken test skipped. Nothing says it is mended.
+  fx.merge("feat/node-break-2", { "BROKEN_NODE.txt": "x\n" });
+  const s2 = tick(nodeVerifier(t, fx));
+  assert.deepEqual(outcomesOf(s2), [["node", "red"]]);
+  assert.equal(inc.labels.status, "open");
+  assert.match(s2.notes.join("\n"), new RegExp(`\`browser\` passed, but \`node\` did not.*: #${inc.seq} stays open`));
+  // pill-node builds again: browser is seen red still, then mended.
+  fx.merge("fix/node-2", { "BROKEN_NODE.txt": null });
+  assert.deepEqual(outcomesOf(tick(nodeVerifier(t, fx))).sort(), [["browser", "still-red"], ["node", "resolved"]]);
+  fx.merge("fix/real-node", { "BROKEN_REALNODE.txt": null });
+  assert.equal(tick(nodeVerifier(t, fx)).status, "recovered");
+  assert.equal(inc.labels.status, "resolved");
+});
+
+test("M2 a commit before the culprit that passed without a pill-node is a candidate, not cleared", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const real = fx.merge("feat/bad-real-node", { "BROKEN_REALNODE.txt": "x\n", "BROKEN_NODE.txt": "x\n" });
+  const mended = fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  const s = tick(nodeVerifier(t, fx), { revert: "main" });
+  assert.equal(s.status, "red");
+  assert.deepEqual(s.bisect.candidates, [real.sha, mended.sha], "green there would have blamed the mend");
+  assert.equal(s.revert, null, "never reverted");
+  assert.match(incidentsOf(board)[0].body, /a step it needs or uses failed there/);
+});
+
+test("M2 pill-node broken over a long range: a browser regression is pinned in a bisect's few runs, and its revert, not checked in full, is not pushed", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  for (let i = 0; i < 9; i++) fx.merge(`feat/a${i}`, { [`a${i}.txt`]: "x\n" });
+  const bad = fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
+  for (let i = 0; i < 6; i++) fx.merge(`feat/b${i}`, { [`b${i}.txt`]: "x\n" });
+  const v = nodeVerifier(t, fx);
+  const s = tick(v, { revert: "main" });
+  const res = s.results.find((r) => r.step === "browser");
+  assert.deepEqual([res.outcome, res.culprit, res.bisect.range, res.bisect.candidates, res.bisect.skipped], ["red", bad.sha, 17, undefined, undefined]);
+  assert.ok(res.bisect.tested.length <= 5, `log2(17) probes, not one a commit: ${res.bisect.tested.length}`);
+  const runs = v.calls.filter((c) => c.onlyStep === "browser").length;
+  assert.ok(runs <= 8, `the last green, the probes, the confirm run and the revert's: ${runs}`);
+  assert.match(res.revert.reason, /`node`, which `browser` uses, is red with the revert .*could not be checked in full, not pushed/);
+  assert.equal(incidentsOf(board).find((i) => i.labels.step === "browser").labels.severity, "p0");
+});
+
+test("M2 pill-node broken over a long range: a browser step red once is flaky, P1, in a bisect's few runs", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  for (let i = 0; i < 15; i++) fx.merge(`feat/a${i}`, { [`a${i}.txt`]: "x\n" });
+  const v = nodeVerifier(t, fx, { flake: ({ step, onlyStep }) => step === "browser" && !onlyStep });
+  const s = tick(v);
+  assert.deepEqual(outcomesOf(s), [["node", "red"], ["browser", "flaky"]]);
+  const runs = v.calls.filter((c) => c.onlyStep === "browser").length;
+  assert.ok(runs <= 7, `the last green, the probes and the confirm run: ${runs}`);
+  const inc = incidentsOf(board).find((i) => i.labels.step === "browser");
+  assert.deepEqual([inc.labels.severity, inc.labels.flaky, inc.labels.candidates], ["p1", "true", undefined]);
+  assert.match(inc.body, /It passed without `node` \(not passing there, nor where `browser` was red\)/);
+});
+
+test("M2 head red without a pill-node, the bisect's culprit red with one: a pass without one does not clear the commits before it", (t) => {
+  const { fx, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const real = fx.merge("feat/bad-real-node", { "BROKEN_REALNODE.txt": "x\n", "BROKEN_NODE.txt": "x\n" });
+  const mended = fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  fx.merge("feat/bad-both", { "BROKEN_NODE.txt": "x\n", "BROKEN_BROWSER.txt": "x\n" });
+  const s = tick(nodeVerifier(t, fx), { revert: "main" });
+  const res = s.results.find((r) => r.step === "browser");
+  assert.deepEqual(res.bisect.candidates, [real.sha, mended.sha], "not the mend alone");
+  assert.equal(res.revert, null, "never reverted");
+});
+
+test("M2 a culprit red with a pill-node that passes its confirm runs without one is unconfirmed, not flaky", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const real = fx.merge("feat/bad-real-node", { "BROKEN_REALNODE.txt": "x\n" });
+  fx.merge("feat/bad-both", { "BROKEN_NODE.txt": "x\n", "BROKEN_BROWSER.txt": "x\n" });
+  // pill-node builds there for the probe, and no more after it.
+  let built = 0;
+  const v = nodeVerifier(t, fx, { flake: ({ step, tip, onlyStep }) => step === "node" && tip === real.sha && onlyStep === "browser" && ++built > 1 });
+  const s = tick(v);
+  const res = s.results.find((r) => r.step === "browser");
+  assert.deepEqual([res.outcome, res.culprit, res.bisect.unconfirmed], ["red", real.sha, true]);
+  assert.equal(built, 3, "one probe, two confirm runs");
+  assert.match(incidentsOf(board).find((i) => i.labels.step === "browser").body, /passed there without the tests that want it/);
+});
+
+test("M2 a pill-node killed while it builds: once more with the browser step behind it; killed again, the browser step still runs", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const green = fx.originMain();
+  fx.merge("feat/n0", { "n0.txt": "x\n" });
+  const once = nodeVerifier(t, fx, { kill: ({ step, onlySteps }) => step === "node" && !onlySteps });
+  assert.equal(tick(once).status, "green");
+  assert.deepEqual(once.calls.map((c) => c.ran), [["build", "node", "unit"], ["build", "node", "browser"]], "browser runs once, with the pill-node it wants");
+
+  const head = fx.originMain();
+  const bad = fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
+  const twice = nodeVerifier(t, fx, { kill: ({ step, onlyStep }) => step === "node" && !onlyStep });
+  const s = tick(twice);
+  assert.deepEqual(outcomesOf(s), [["node", "infra-error"], ["browser", "red"]]);
+  assert.equal(s.culprit, bad.sha);
+  const st = board.labels(board.state);
+  assert.notEqual(head, green);
+  assert.equal(st.last_green, head);
+  assert.equal(st.red_head, undefined, "node was not judged: the head is looked at again");
+});
+
+test("M2 a red pill-node and a killed build: the browser step runs on the retry, and pill-node keeps the red it had", (t) => {
+  const { fx, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const bad = fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  const v = nodeVerifier(t, fx, { kill: ({ step, onlyStep, onlySteps }) => step === "build" && !onlyStep && !onlySteps });
+  const s = tick(v);
+  assert.deepEqual(v.calls.slice(0, 2).map((c) => c.ran), [["build", "node"], ["build", "node", "unit", "browser"]]);
+  assert.deepEqual(outcomesOf(s), [["node", "red"]]);
+  assert.equal(s.culprit, bad.sha);
+});
+
+test("M2 pill-node no longer builds on the last green either (the box changed): a browser regression is still told from it", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const bad = fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
+  // Red wherever it is built, whatever the tree.
+  const v = nodeVerifier(t, fx);
+  const box = (args) => {
+    const r = v(args);
+    if (!r.steps.some((s) => s.name === "node")) return r;
+    const failures = [{ step: "node", tail: "no linker", code: 1, infra: false }, ...r.failures];
+    const own = failures.find((f) => f.step === args.onlyStep) || failures[0];
+    return { ...r, ok: false, failures, failed: own.step, tail: own.tail, infra: false };
+  };
+  const s = tick(box);
+  assert.deepEqual(outcomesOf(s), [["node", "base-red"], ["browser", "red"]]);
+  assert.equal(incidentsOf(board).find((i) => i.labels.step === "browser").labels.culprit, bad.sha);
 });
 
 test("R1(a) recorded only when every skipped step sits behind a really red step", (t) => {
@@ -2126,7 +2392,7 @@ test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is b
   const name = "rust: Windows check and clippy (MSVC)";
   const has = (paths) => ({ exists: (p) => paths.includes(p) });
   const steps = fullSuite(has(["pill/crates/node/Cargo.toml", script, "pill/e2e/scripts/offbox-verify.sh"]));
-  assert.deepEqual(steps.map((s) => s.suite), ["rust-node", "rust-node", "windows-msvc", "e2e", "e2e"], "on by default, before the e2e build");
+  assert.deepEqual(steps.map((s) => s.suite), ["rust-node", "rust-node", "windows-msvc", "e2e", "e2e", "e2e"], "on by default, before the e2e build");
   const step = steps[2];
   assert.equal(step.name, name);
   assert.equal(step.cwd, ".");
@@ -2461,7 +2727,7 @@ test("scripts: every pill/scripts node test runs first by default, as the merge 
   const name = "pill/scripts: node tests";
   const has = (paths) => ({ exists: (p) => paths.includes(p) });
   const steps = fullSuite(has([train, "pill/Cargo.toml", "pill/crates/node/Cargo.toml", "pill/scripts/ci/check-windows-msvc.sh", "pill/e2e/scripts/offbox-verify.sh"]));
-  assert.deepEqual(steps.map((s) => s.suite), ["scripts", "rust-pill", "rust-pill", "rust-node", "rust-node", "windows-msvc", "e2e", "e2e"], "on by default, before every build");
+  assert.deepEqual(steps.map((s) => s.suite), ["scripts", "rust-pill", "rust-pill", "rust-node", "rust-node", "windows-msvc", "e2e", "e2e", "e2e"], "on by default, before every build");
   const step = steps[0];
   assert.equal(step.name, name);
   assert.equal(step.cwd, ".");

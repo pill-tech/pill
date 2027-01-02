@@ -47,8 +47,9 @@
 //      need that passed before failed). Every step is judged on its own from
 //      here.
 //   4. A step that passes resolves its own open incident at once, even while
-//      another step is red. `last_green` moves to head only when every step
-//      passed.
+//      another step is red; not one that passed without a step it `uses`, as
+//      the tests that want that one were skipped. `last_green` moves to head
+//      only when every step passed.
 //   5. A red step with its incident open: one "still red" reply per new head;
 //      no second bisect. (An incident filed with no green commit to bisect
 //      from is bisected again, and superseded, once one is known: once per
@@ -58,11 +59,13 @@
 //      first-parent commits `last_green..head` (one per merge-train merge) on
 //      that step alone (a culprit another step already found this tick, and
 //      its parent, first; a commit where a step it `needs` fails is skipped,
-//      not red: a culprit not pinned down to one commit is named with its
-//      candidates and never reverted), and run the culprit once more (green
-//      this time: `flaky`, P1, no revert; a step it needs failing there
-//      settles nothing: once more again, and still unsettled the culprit is
-//      not pinned, as above). A regression files a P0 incident on
+//      not red, and so is one where it passes without a step it `uses`, unless
+//      it was red on head without that one too; a culprit not pinned down to
+//      one commit is named with its candidates and never reverted), and run
+//      the culprit once more (green this time: `flaky`, P1, no revert; a step
+//      it needs failing there, or a pass without one it uses that its red run
+//      had, settles nothing: once more again, and still unsettled the culprit
+//      is not pinned, as above). A regression files a P0 incident on
 //      `ops/deploys` (labels kind=incident severity=p0 status=open
 //      source=green-main-watch culprit last_green red_head step) and replies
 //      on the culprit's `waves/merges` root when its merge names one. Its
@@ -88,7 +91,7 @@
 //      `red_head` (only once every red step is on record, nothing killed twice
 //      or unsettled, and every skipped step sits behind a red one), one
 //      `inc.<step>=<seq>|<kind>|<culprit>|<revert>` label per open incident,
-//      and `incident`/`red_step`/`culprit`/`revert` mirroring the first (a
+//      and `incident`/`red_step`/`culprit` mirroring the first (a
 //      hosted workflow's incident has its `inc.*` label alone).
 //
 // The state post is a root in `ops/deploys` labelled `kind=green-main-watch`,
@@ -108,10 +111,14 @@
 // --step-timeout) + doc tests, `rust-node` pill-node's workspace nextest,
 // `windows-msvc` the Windows compile and clippy ratchet cross-checked from Linux
 // (pill/scripts/ci/check-windows-msvc.sh, which sets itself up: root or
-// passwordless sudo, for Clang 19), `e2e: build` (the release pill-hub,
-// pill-node and clients, via pill/e2e/scripts/offbox-verify.sh, 1.5 times
-// --step-timeout; with PILL_E2E_BUILD_NODE=0 no pill-node, and the browser
-// tests that start a real one skip), `app` the boot gate's tests
+// passwordless sudo, for Clang 19), `e2e: build` (the release pill-hub and
+// clients, via pill/e2e/scripts/offbox-verify.sh, 1.5 times --step-timeout),
+// `e2e: build pill-node` (the release pill-node beside that pill-hub; not with
+// PILL_E2E_BUILD_NODE=0, nor for `app-unit` alone unless the box says 1, as no
+// test there starts one), a step of its own so that one that does not build
+// turns main red by itself: the browser tests and pill-e2e run all the same,
+// those of their tests that start a real node skipped (so a pass then resolves
+// no incident of theirs), `app` the boot gate's tests
 // on the built client/app/dist
 // (pill/scripts/tests/app-boot-gate.sh, Chrome required:
 // its negative controls and the real app), pill/client/app `npm test`
@@ -127,7 +134,8 @@
 // resolves the incidents of steps it does not have, and --hosted-repo to one
 // box alone. Each such box runs `e2e: build` itself and knows only its own
 // state, so one broken build files a P0 from every box (nine, for `app-unit`
-// and eight browser shards), each after a bisect of its own: give --revert
+// and eight browser shards; a broken pill-node from the eight), each after a
+// bisect of its own: give --revert
 // queue or main to one box at most, and leave the others at off.
 // --suite picks some, --step adds one, --verify-cmd replaces them all (and step 2's
 // look at the hosted workflows, which --suite leaves on). Also as CI: the
@@ -164,7 +172,7 @@ export const INCIDENT_CHANNEL = "ops/deploys";
 export const MERGES_CHANNEL = "waves/merges";
 export const STATE_KIND = "green-main-watch";
 /** State labels the watcher owns on its post (or keys in its file). */
-export const STATE_KEYS = Object.freeze(["last_green", "last_checked", "red_head", "red_step", "culprit", "incident", "revert", "rebisect_at"]);
+export const STATE_KEYS = Object.freeze(["last_green", "last_checked", "red_head", "red_step", "culprit", "incident", "rebisect_at"]);
 export const REVERT_MODES = Object.freeze(["off", "queue", "main"]);
 const LOG_TAIL_LINES = 60;
 const USAGE = `usage: node pill/scripts/green-main-watch.mjs [--once] [--interval SECS] [--dry-run] [--json]
@@ -352,10 +360,19 @@ const APP_CHROME = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh ../sync/bench/chro
 /** The boot gate's own tests in Chrome (a missing Chrome a failure, not a skip) and on the app `e2e: build` built (run from the root). */
 const APP_BOOT_GATE = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh pill/client/sync/bench/chrome.sh)}}" && export CHROME && APP_BOOT_GATE_REQUIRED=1 APP_BOOT_GATE_DIST=pill/client/app/dist bash pill/scripts/tests/app-boot-gate.sh';
 
-/** The release build, pill-node with it unless the box says PILL_E2E_BUILD_NODE=0: without one, the tests on a real node skip and say nothing. */
-const E2E_BUILD = 'PILL_E2E_BUILD_NODE="${PILL_E2E_BUILD_NODE:-1}" bash pill/e2e/scripts/offbox-verify.sh build';
-/** With pill-node it took 63 minutes on one large box and over the default 90 on a slower one, where the rest alone took 78. */
+/** The release build without pill-node, which is a step of its own (below): one that does not build holds up nothing here. */
+const E2E_BUILD = "PILL_E2E_BUILD_NODE=0 bash pill/e2e/scripts/offbox-verify.sh build";
+/** It took 78 of the default 90 minutes on a slow box. */
 const E2E_BUILD_TIMEOUT_FACTOR = 1.5;
+const E2E_BUILD_NODE = "e2e: build pill-node";
+/**
+ * The release pill-node, put beside pill-hub where the browser tests and pill-e2e look for it (run from pill/), or not
+ * built: as PILL_E2E_BUILD_NODE says, `byDefault` when it says nothing. Spelled out here, not in offbox-verify.sh, so
+ * that a bisect builds it on the commits from before this step too. The one there goes first, whatever follows: the
+ * worktree keeps target/ from commit to commit, and a test would take another commit's pill-node for this one's.
+ */
+const e2eBuildNode = (byDefault) =>
+  `rm -f target/release/pill-node && if [ "\${PILL_E2E_BUILD_NODE:-${byDefault}}" != 1 ]; then echo "pill-node not built: the tests that start a real one skip"; else ${RUST_SETUP} && (cd crates/node && cargo build --release --bin pill-node) && mkdir -p target/release && cp crates/node/target/release/pill-node target/release/pill-node; fi`;
 
 /**
  * The environment the suite's steps run in: the merge train's buildVerifyEnv
@@ -370,10 +387,12 @@ export function suiteEnv(baseEnv = process.env, { tip = "", lastGreen = "" } = {
 
 /**
  * The full post-merge suite for a tree (`fs.exists`), in order: cheap and
- * broad first. Each: { name, suite, cwd, cmd, pkg?, needs?, timeoutFactor? }
- * (that many times --step-timeout). `e2e: build`
- * builds the release pill-hub, pill-node and the clients the app's browser
- * tests and pill-e2e drive, so it runs before both and each `needs` it.
+ * broad first. Each: { name, suite, cwd, cmd, pkg?, needs?, uses?,
+ * timeoutFactor? } (that many times --step-timeout). `e2e: build`
+ * builds the release pill-hub and the clients the app's browser tests and
+ * pill-e2e drive, so it runs before both and each `needs` it. Some of their
+ * tests start the pill-node `e2e: build pill-node` makes and skip without one,
+ * so they `uses` it: it runs before them, and red it does not hold them up.
  */
 export function fullSuite(fs, { suite = null, browserShard = null, extra = [], verifyCmd = null } = {}) {
   if (verifyCmd) return [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: verifyCmd }];
@@ -425,6 +444,11 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
   }
   const e2eBuild = (appOrUnit || want("app-browser") || want("e2e")) && fs.exists("pill/e2e/scripts/offbox-verify.sh");
   if (e2eBuild) steps.push({ name: "e2e: build", suite: "e2e", cwd: ".", timeoutFactor: E2E_BUILD_TIMEOUT_FACTOR, cmd: E2E_BUILD });
+  // Nothing in `app-unit` starts a pill-node: a box that runs that alone builds none unless told to.
+  const usesNode = want("app") || want("app-browser") || want("e2e");
+  const e2eNode = e2eBuild && fs.exists("pill/crates/node/Cargo.toml");
+  if (e2eNode) steps.push({ name: E2E_BUILD_NODE, suite: "e2e", cwd: "pill", cmd: e2eBuildNode(usesNode ? 1 : 0) });
+  const onBuildAndNode = { needs: ["e2e: build"], ...(e2eNode ? { uses: [E2E_BUILD_NODE] } : {}) };
   // The release's boot gate, kept honest on main: its negative controls (a TDZ, the init listener, the reload counter,
   // the watchdog) still fail what they should, and the app the build just made still boots.
   if (appOrUnit && e2eBuild && fs.exists("pill/scripts/tests/app-boot-gate.sh")) {
@@ -436,7 +460,7 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
     // checks out commits from before `test:built`: those run `npm test`, as they did.
     const built = e2eBuild && fs.exists("pill/client/app/tools/run-tests.mjs");
     const app = { name: "client/app: npm test (Chrome)", suite: "app", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${built ? "npm run test:built" : "npm test"}` };
-    steps.push(e2eBuild ? { ...app, needs: ["e2e: build"] } : { ...app, pkg: "pill/client/app" });
+    steps.push(e2eBuild ? { ...app, ...onBuildAndNode } : { ...app, pkg: "pill/client/app" });
   }
   // A part of `npm test`, by the runner itself: a commit from before it has none. built-dist.mjs first, as `test:built`:
   // the dist/ tested is the build's, or one made now.
@@ -447,7 +471,7 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
     if (part("app-browser")) {
       // A bisect may reach a commit from before shards: every browser test runs there, slow but no false green.
       const shard = browserShard && fs.exists("pill/client/app/tools/test-shard.mjs") ? ` --shard ${browserShard}` : "";
-      steps.push({ name: `client/app: test:browser${browserShard ? ` ${browserShard}` : ""} (Chrome)`, suite: "app-browser", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${runPart(`browser${shard}`)}`, ...after });
+      steps.push({ name: `client/app: test:browser${browserShard ? ` ${browserShard}` : ""} (Chrome)`, suite: "app-browser", cwd: "pill/client/app", cmd: `${APP_CHROME} && ${runPart(`browser${shard}`)}`, ...(e2eBuild ? onBuildAndNode : after) });
     }
   }
   // By the runner itself: a commit from before it has a chrome.sh that knows no --full.
@@ -455,7 +479,7 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
     steps.push({ name: "client/app: swipe-back (full Chrome)", suite: appOrUnit, cwd: "pill/client/app", cmd: "npm run test:full-chrome", needs: ["e2e: build"] });
   }
   if (want("e2e") && e2eBuild) {
-    steps.push({ name: "e2e: pill-e2e --fast (Chrome)", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh fast", needs: ["e2e: build"] });
+    steps.push({ name: "e2e: pill-e2e --fast (Chrome)", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh fast", ...onBuildAndNode });
   }
   for (const s of extra) steps.push({ suite: "custom", ...s });
   return steps;
@@ -466,16 +490,22 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
  * checks out `tip` and runs:
  * - the whole suite (no `onlyStep`): every step, a red one stopping nothing
  *   (one red step never hides another); a step whose `needs` went red is
- *   skipped, neither red nor green;
- * - or only `onlyStep` and the steps it `needs`, the first red one stopping
- *   it; `onlyStep` not planned at this commit is nothing to run (green);
+ *   skipped, neither red nor green. One it only `uses` and that went red
+ *   holds it up no more than any other; one that was killed does, as the
+ *   retry runs both again;
+ * - or only `onlyStep` and the steps it `needs` and `uses`, the first red one
+ *   stopping it, but for a red one it only `uses`: `onlyStep` still runs, red
+ *   there is red, and a pass leaves that other failure alone (not ok, and no
+ *   failure of `onlyStep`: it was only partly checked). `onlyStep` not planned
+ *   at this commit is nothing to run (green);
  * - or `onlySteps` (a retry of killed steps with what was skipped behind
- *   them) and what they `needs`, as the whole suite: nothing stops it, a step
- *   whose `needs` went red is skipped.
+ *   them) and what they `needs` and `uses`, as the whole suite: nothing stops
+ *   it, a step whose `needs` went red is skipped. One it `uses` killed again
+ *   holds nothing up either.
  * `beat` (or the factory's) runs before each install and before and after
  * each step, so a long suite keeps the watcher's claim fresh.
  * Returns { ok, steps, failures: [{ step, tail, code, signal, timedOut, infra, logFile }],
- * skipped: [names], failed, tail, infra, logFile } (`failed`... from the first failure).
+ * skipped: [names], failed, tail, infra, logFile } (`failed`... from `onlyStep`'s own failure, else the first).
  */
 export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, runStep = runShell, beat: factoryBeat = null }) {
   let n = 0;
@@ -493,10 +523,12 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
     const failures = [];
     const skipped = [];
     const red = new Set();
+    const killed = new Set();
     const prepared = new Set();
+    const needed = onlyStep ? needsOf(steps, onlyStep).add(onlyStep) : null;
     const done = () => {
       writeFileSync(logFile, text);
-      const first = failures[0];
+      const first = failures.find((f) => f.step === onlyStep) || failures[0];
       return first
         ? { ok: false, steps, failures, skipped, failed: first.step, tail: first.tail, code: first.code, signal: first.signal, timedOut: first.timedOut, infra: first.infra, logFile }
         : { ok: true, steps, failures, skipped, logFile };
@@ -504,9 +536,12 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
     const fail = (step, res) => {
       failures.push({ step: step.name, tail: failureTail(res), code: res.code, signal: res.signal || null, timedOut: !!res.timedOut, infra: !!res.infra, logFile });
       red.add(step.name);
+      if (res.infra) killed.add(step.name);
     };
+    /** Whether `onlyStep` ends here: not for a red step it only uses. */
+    const stops = (step, res) => !!onlyStep && (needed.has(step.name) || !!res.infra);
     for (const step of steps) {
-      const blocked = (step.needs || []).find((d) => red.has(d) || skipped.includes(d));
+      const blocked = (step.needs || []).find((d) => red.has(d) || skipped.includes(d)) || (onlySteps ? null : (step.uses || []).find((d) => killed.has(d)));
       if (blocked) {
         skipped.push(step.name);
         red.add(step.name);
@@ -520,7 +555,7 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
         text += `\n## ${step.pkg}: node_modules ${p.how}${p.res ? ` (exit ${p.res.code})\n${p.res.stdout}${p.res.stderr}` : "\n"}`;
         if (!p.ok) {
           fail(step, p.res);
-          if (onlyStep) return done();
+          if (stops(step, p.res)) return done();
           continue;
         }
       }
@@ -532,7 +567,7 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
       text += `\n## ${step.name} (exit ${res.code}${res.timedOut ? ", timed out" : res.signal ? `, ${res.signal}` : ""}, ${Math.round((Date.now() - started) / 1000)}s)\n$ ${step.cmd}\n${res.stdout || ""}${res.stderr || ""}`;
       if (res.code !== 0) {
         fail(step, res);
-        if (onlyStep) return done();
+        if (stops(step, res)) return done();
       }
     }
     return done();
@@ -543,25 +578,26 @@ function runShell(step, { cwd, env, timeoutMs }) {
   return run("sh", ["-c", step.cmd], { cwd, env, replaceEnv: true, timeoutMs, group: true });
 }
 
-/** `name` (or each of a list) and the steps it `needs` (at any depth), in suite order; none when not planned here (nothing to run: green). */
+/** `name` (or each of a list) and the steps it `needs` or `uses` (at any depth), in suite order; none when not planned here (nothing to run: green). */
 export function stepsFor(steps, name) {
   const want = new Set();
   const add = (n) => {
     const step = steps.find((s) => s.name === n);
     if (!step || want.has(n)) return;
     want.add(n);
-    for (const dep of step.needs || []) add(dep);
+    for (const dep of [...(step.needs || []), ...(step.uses || [])]) add(dep);
   };
   for (const n of [].concat(name)) add(n);
   return steps.filter((s) => want.has(s.name));
 }
 
-/** Every step `name` needs, at any depth, by the planned steps' `needs`. */
-export function needsOf(steps, name) {
+/** Every step `name` needs, at any depth, by the planned steps' `needs`; with `uses`, those it only uses too. */
+export function needsOf(steps, name, { uses = false } = {}) {
   const byName = new Map(steps.map((s) => [s.name, s]));
   const out = new Set();
   const walk = (n) => {
-    for (const d of byName.get(n)?.needs || []) {
+    const step = byName.get(n);
+    for (const d of [...(step?.needs || []), ...((uses && step?.uses) || [])]) {
       if (out.has(d)) continue;
       out.add(d);
       walk(d);
@@ -840,7 +876,7 @@ export function laneOf(files) {
 // State
 //
 // Every store answers read() -> { last_green, last_checked, red_head,
-// red_step, culprit, incident, revert, incidents } where `incidents` maps a
+// red_step, culprit, incident, incidents } where `incidents` maps a
 // step's slug to its open incident { seq, kind, culprit, revert } (kind:
 // regression | candidates | flaky | base-red | no-baseline | hosted; `hosted`
 // is a workflow GitHub ran, its `culprit` the commit of the last red run told
@@ -849,20 +885,20 @@ export function laneOf(files) {
 // red: never reverted, never mirrored). On the board each is one
 // label `inc.<slug>=<seq>|<kind>|<culprit>|<revert>`, inside the hub's limits
 // (32 labels a post, 256 bytes a value, keys [a-z][a-z0-9_.-]{0,63}). The
-// single `incident`/`red_step`/`culprit`/`revert` keys mirror the first open
+// single `incident`/`red_step`/`culprit` keys mirror the first open
 // incident for people and older readers.
 
 export const INCIDENT_PREFIX = "inc.";
 /**
  * At most this many open step incidents are kept. The state post's other
- * labels take 14 of the hub's 32 (6 lock labels: kind, lock, holder, run,
- * claimed_at, head; and the 8 STATE_KEYS), so 18 `inc.*` keys, one for each of
+ * labels take 13 of the hub's 32 (6 lock labels: kind, lock, holder, run,
+ * claimed_at, head; and the 7 STATE_KEYS), so 19 `inc.*` keys, one for each of
  * BUILTIN_STEPS but verify-cmd (which runs alone), leave none spare: another
  * step needs a label freed first (`app`'s two parts take npm test's one, so a
  * run of both with every other suite would want one more). One past it is not
  * kept, and would be filed again at every look.
  */
-export const MAX_STEP_INCIDENTS = 18;
+export const MAX_STEP_INCIDENTS = 19;
 
 /** The default suite's step names (the parts of `app` are not in it, and end in a hash as a custom step does): their slugs are plain (and on live state posts already), and never collide with each other. */
 export const BUILTIN_STEPS = Object.freeze([
@@ -878,6 +914,7 @@ export const BUILTIN_STEPS = Object.freeze([
   "rust: pill-node vault fill (Chrome)",
   "rust: Windows check and clippy (MSVC)",
   "e2e: build",
+  E2E_BUILD_NODE,
   "client/app: boot gate (Chrome)",
   "client/app: npm test (Chrome)",
   "client/app: swipe-back (full Chrome)",
@@ -966,6 +1003,7 @@ export class BoardState {
       else set[k] = String(v);
     }
     if (fields.incidents) {
+      unset.push("revert"); // one more mirror, up to when its label was wanted for an incident: a live state post may still have it
       const want = Object.entries(fields.incidents).slice(0, MAX_STEP_INCIDENTS);
       for (const k of Object.keys(this.#labels())) if (k.startsWith(INCIDENT_PREFIX) && !want.some(([slug]) => `${INCIDENT_PREFIX}${slug}` === k)) unset.push(k);
       for (const [slug, i] of want) set[`${INCIDENT_PREFIX}${slug}`] = encodeIncident(i);
@@ -1292,11 +1330,15 @@ export function runTick(opts, deps) {
     const killed = fullFailures.filter((f) => f.infra).map((f) => f.step);
     const infra = [];
     let skipped = [...(full.skipped || [])];
+    // What did not pass in the run that judged a step: the full suite, or the retry for the steps run again.
+    const didNotPass = (r) => new Set([...failuresOf(r).map((f) => f.step), ...(r.skipped || [])]);
+    const onFull = didNotPass(full);
+    let notPassedWith = () => onFull;
     if (killed.length) {
       const redOnFull = new Set(failures.map((f) => f.step));
       const behind = skipped.filter((name) => {
-        const needs = needsOf(plannedSteps, name);
-        return killed.some((k) => needs.has(k)) && ![...needs].some((d) => redOnFull.has(d));
+        const after = needsOf(plannedSteps, name, { uses: true });
+        return killed.some((k) => after.has(k)) && ![...needsOf(plannedSteps, name)].some((d) => redOnFull.has(d));
       });
       const retry = [...killed, ...behind];
       log(`verify ${short(head)}: ${killed.join(", ")} killed; once more${behind.length ? `, with ${behind.join(", ")}` : ""}`);
@@ -1304,6 +1346,8 @@ export function runTick(opts, deps) {
       beat();
       const againFailures = failuresOf(again);
       const againSkipped = new Set(again.skipped || []);
+      const onRetry = didNotPass(again);
+      notPassedWith = (name) => (retry.includes(name) ? onRetry : onFull);
       skipped = skipped.filter((name) => !behind.includes(name));
       for (const name of retry) {
         const fa = againFailures.find((x) => x.step === name);
@@ -1312,8 +1356,9 @@ export function runTick(opts, deps) {
         else if (againSkipped.has(name)) skipped.push(name);
       }
       // A step that passed on the full suite and failed on the retry (a need of a killed step): not judged this tick.
+      // One red on the full suite already (a step only used by those run again) is judged by that.
       for (const fa of againFailures) {
-        if (retry.includes(fa.step) || infra.some((i) => i.step === fa.step)) continue;
+        if (retry.includes(fa.step) || redOnFull.has(fa.step) || infra.some((i) => i.step === fa.step)) continue;
         infra.push({ step: fa.step, tail: fa.tail, logFile: fa.logFile });
         summary.notes.push(`\`${fa.step}\` passed on the full suite and ${fa.infra ? "was killed" : "failed"} when run again under ${killed.join(", ")}: neither red nor green this tick`);
       }
@@ -1328,13 +1373,23 @@ export function runTick(opts, deps) {
     for (const i of infra) summary.results.push({ step: i.step, outcome: "infra-error", tail: i.tail });
     for (const s of skipped) summary.results.push({ step: s, outcome: "skipped" });
 
+    // A step that passed while one it uses did not: the tests that want that one skipped, so it resolves nothing.
+    const partly = new Set();
+    for (const { name, uses = [] } of plannedSteps) {
+      const without = uses.filter((d) => notPassedWith(name).has(d));
+      if (!without.length || redSteps.has(name) || unknown.has(name)) continue;
+      partly.add(name);
+      const inc = incidents[slugOf(name)];
+      summary.notes.push(`\`${name}\` passed, but \`${without.join("`, `")}\` did not, so its tests that want that were skipped${inc ? `: #${inc.seq} stays open` : ""}`);
+    }
+
     // Steps that passed (or are no longer in the suite) resolve their own incidents now.
     const plannedSlugs = new Map(planned.map((n) => [slugOf(n), n]));
     for (const [slug, inc] of Object.entries(incidents)) {
       if (inc.kind === "hosted") continue; // watchHosted's, whatever passed here
       const name = plannedSlugs.get(slug);
       const gone = planned.length > 0 && !name;
-      const passed = name && !redSteps.has(name) && !unknown.has(name);
+      const passed = name && !redSteps.has(name) && !unknown.has(name) && !partly.has(name);
       if (!(allGreen || passed || gone)) continue;
       const why = gone ? "its step is no longer in the suite" : `\`${name || slug}\` passes at \`${short(head)}\``;
       resolveIncident(board, summary, inc.seq, why, { green: head });
@@ -1366,7 +1421,8 @@ export function runTick(opts, deps) {
       }
       let res;
       try {
-        res = judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, summary, deps, reverts, repliedRoots, culprits, incidentOf });
+        const without = (plannedSteps.find((s) => s.name === f.step)?.uses || []).filter((d) => notPassedWith(f.step).has(d));
+        res = judgeStep(opts, { git, board, lastGreen, head, f, without, check, log, sleep, summary, deps, reverts, repliedRoots, culprits, incidentOf });
       } catch (err) {
         if (!(err instanceof TickAbort)) throw err;
         summary.results.push({ step: f.step, outcome: "infra-error", tail: err.detail.tail });
@@ -1426,15 +1482,15 @@ export function runTick(opts, deps) {
   }
 }
 
-/** The single legacy keys, from the first open incident (suite order): culprit and revert only where there is one. */
+/** The single legacy keys, from the first open incident (suite order): a culprit only where there is one. */
 export function legacyOf(incidents, planned = []) {
   const order = planned.map(slugOf);
   const slugs = Object.keys(incidents).filter((s) => incidents[s].kind !== "hosted").sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9));
   const slug = slugs[0];
-  if (!slug) return { incident: null, red_step: null, culprit: null, revert: null };
+  if (!slug) return { incident: null, red_step: null, culprit: null };
   const i = incidents[slug];
   const name = planned.find((n) => slugOf(n) === slug) || slug;
-  return { incident: i.seq, red_step: name, culprit: namedCulprit(i), revert: i.kind === "regression" ? i.revert : null };
+  return { incident: i.seq, red_step: name, culprit: namedCulprit(i) };
 }
 
 /** The culprit an incident names for sure (a regression, or a flaky bisect): an unpinned `candidates` one names none. */
@@ -1471,10 +1527,11 @@ function supersede(board, summary, old, by) {
 
 /**
  * A newly red step: no baseline, red on the last green too, flaky, or a
- * regression with its culprit (and revert). Files its incident.
+ * regression with its culprit (and revert). Files its incident. `without`: the
+ * steps it only uses that had not passed either in the run that saw it red on head.
  * Returns { result, incident: { seq, kind, culprit, revert } | null }.
  */
-function judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, summary, deps, reverts, repliedRoots, culprits = [], incidentOf = new Map() }) {
+function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, log, sleep, summary, deps, reverts, repliedRoots, culprits = [], incidentOf = new Map() }) {
   const step = f.step;
   const filed = (kind, seq, culprit = null, revert = null) => (seq ? { seq, kind, culprit, revert } : null);
   if (!lastGreen) {
@@ -1489,8 +1546,9 @@ function judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, su
     return { result: { step, outcome: "no-baseline-red", incident: seq }, incident: filed("no-baseline", seq, "unknown") };
   }
   // Main is never assumed green: the last green runs the failing step again before anyone is blamed.
+  // (Passing there without a step it only uses, it is not red there: the bisect says what it can.)
   const baseRun = check({ tip: lastGreen, onlyStep: step });
-  if (!baseRun.ok) {
+  if (!baseRun.ok && !(onlyUsed(baseRun, step) && !stepRedIn(baseRun, step))) {
     const seq = fileIncident(opts, board, summary, {
       severity: "p1",
       title: `\`${step}\` is red on main's head \`${short(head)}\` and on the last green \`${short(lastGreen)}\` too: a flaky test or a change on the box, not a commit`,
@@ -1503,15 +1561,17 @@ function judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, su
   }
   const commits = firstParentRange(git, lastGreen, head);
   log(`bisect: ${commits.length} first-parent commits ${short(lastGreen)}..${short(head)} on ${step}`);
-  // Each commit's verdict on this step: red, green, or null (a step it needs failed there: `git bisect skip`).
+  // Each commit's verdict on this step: red, green, or null (`git bisect skip`: a step it needs failed there, or
+  // it passed without one it uses that the red on head had; red without that one too, such a pass is a green).
   const runs = new Map([[head, f]]);
+  const redWithout = (sha) => (sha === head ? without : usesNotPassed(runs.get(sha), step));
   const verdicts = new Map([[head, true], [lastGreen, false]]);
   const tested = [];
   const probe = (sha) => {
     if (verdicts.has(sha)) return verdicts.get(sha);
     const r = check({ tip: sha, onlyStep: step });
-    const v = r.ok ? false : stepRedIn(r, step) ? true : null;
-    if (v === null) log(`bisect ${short(sha)}: \`${r.failed}\` (needed by ${step}) failed there: skipped`);
+    const v = passedLike(r, step, without) ? false : stepRedIn(r, step) ? true : null;
+    if (v === null) log(`bisect ${short(sha)}: \`${r.failed}\` (${onlyUsed(r, step) ? "used" : "needed"} by ${step}) failed there: skipped`);
     runs.set(sha, r);
     verdicts.set(sha, v);
     tested.push([sha, v]);
@@ -1532,29 +1592,40 @@ function judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, su
   if (!found) found = bisectFirstRed(commits, probe);
   const culprit = found.sha;
   const red = runs.get(culprit);
+  // Only a pass like the culprit's own red run clears a commit before it: that run may have had a step the red on
+  // head did not (or the other way round). So its candidates go back to the nearest such pass, or the last green.
+  let from = found.index;
+  while (from > 0 && !(runs.has(commits[from - 1]) && passedLike(runs.get(commits[from - 1]), step, redWithout(culprit)))) from--;
+  found.candidates = commits.slice(from, found.index + 1);
   // Once more on the culprit: red twice is a regression, green the second time is a flake. A step it
   // needs failing on the confirm run settles nothing (the step never ran): once more again, and still
   // unsettled the culprit is not pinned (filed with its candidates, never reverted).
   let again = check({ tip: culprit, onlyStep: step });
   let confirms = 1;
-  if (!again.ok && !stepRedIn(again, step)) {
-    log(`confirm ${short(culprit)}: \`${needOf(again)}\` (needed by ${step}) failed there; once more`);
+  const unsettled = () => !stepRedIn(again, step) && !passedLike(again, step, redWithout(culprit));
+  if (unsettled()) {
+    log(`confirm ${short(culprit)}: \`${needOf(again)}\` (${onlyUsed(again, step) ? "used" : "needed"} by ${step}) failed there; once more`);
     again = check({ tip: culprit, onlyStep: step });
     confirms++;
   }
-  const unconfirmed = !again.ok && !stepRedIn(again, step);
+  const unconfirmed = unsettled();
   const need = unconfirmed ? needOf(again) : null;
+  const needs = unconfirmed && onlyUsed(again, step) ? "uses" : "needs";
   const unsure = found.candidates.length > 1 || unconfirmed;
   const info = culpritInfo(git, culprit);
   const bisect = { range: commits.length, tested: tested.map(([sha, r]) => ({ sha, red: r })), ...(found.known ? { known: true } : {}), ...(found.skipped.length ? { skipped: found.skipped } : {}), ...(unsure ? { candidates: found.candidates } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) };
-  const skippedText = found.skipped.length ? `, ${found.skipped.length} skipped (a step \`${step}\` needs failed there)` : "";
+  const skippedText = found.skipped.length ? `, ${found.skipped.length} skipped (a step \`${step}\` needs or uses failed there)` : "";
   const runsText = `${tested.length} bisect probe${tested.length === 1 ? "" : "s"}${found.known ? " (a culprit already found this tick, and its parent)" : ""}${skippedText} + ${confirms} confirm run${confirms === 1 ? "" : "s"} (after the full suite on head and a check of the last green)`;
-  if (again.ok) {
+  const lacking = (r) => {
+    const names = r ? usesNotPassed(r, step) : [];
+    return names.length ? ` without \`${names.join("`, `")}\` (not passing there, nor where \`${step}\` was red)` : "";
+  };
+  if (!unconfirmed && !stepRedIn(again, step)) {
     const seq = fileIncident(opts, board, summary, {
       severity: "p1",
       title: `\`${step}\` is flaky on main: red at \`${short(head)}\`, bisected to \`${short(culprit)}\` ${quoteSubject(info)}, which then passed when run again`,
       labels: { culprit, last_green: lastGreen, red_head: head, step, flaky: "true" },
-      lines: [`Range \`${short(lastGreen)}..${short(head)}\` (${commits.length} first-parent commits, ${runsText}). Nothing reverted.`],
+      lines: [`Range \`${short(lastGreen)}..${short(head)}\` (${commits.length} first-parent commits, ${runsText}).${lacking(again) ? ` It passed${lacking(again)}.` : ""} Nothing reverted.`],
       tail: red?.tail || f.tail,
       logFile: red?.logFile || f.logFile,
     });
@@ -1567,25 +1638,26 @@ function judgeStep(opts, { git, board, lastGreen, head, f, check, log, sleep, su
     const seq = fileIncident(opts, board, summary, {
       severity: "p0",
       title: several
-        ? `main went red on \`${step}\` at one of ${list.length} commits \`${list[0]}\`..\`${short(culprit)}\`: the step could not be checked on all but the last (a step it needs failed there)`
-        : `main went red on \`${step}\`, first seen red at \`${short(culprit)}\` ${quoteSubject(info)}, but not confirmed there (a step it needs failed on ${confirms} confirm runs)`,
+        ? `main went red on \`${step}\` at one of ${list.length} commits \`${list[0]}\`..\`${short(culprit)}\`: the step could not be checked in full on all but the last (a step it needs or uses failed there)`
+        : `main went red on \`${step}\`, first seen red at \`${short(culprit)}\` ${quoteSubject(info)}, but not confirmed there (a step it ${needs} failed on ${confirms} confirm runs)`,
       labels: { culprit, last_green: lastGreen, red_head: head, step, candidates: list.join(",").slice(0, 250), ...(unconfirmed ? { unconfirmed: "true" } : {}) },
       lines: [
-        `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}. \`${short(culprit)}\` ${quoteSubject(info)} is the first commit it ran red on${unconfirmed ? `, once: on the confirm run${confirms === 1 ? "" : "s"} \`${need}\`, which \`${step}\` needs, failed there, so \`${step}\` never ran again` : ", twice"}${several ? `; the commits before it back to a green one could not run it: ${before}` : ""}.`,
-        `Nothing reverted (the culprit is not known for sure). ${unconfirmed ? `Fix \`${need}\` (flaky?)` : "Fix the step it needs on those commits"}, or find the culprit by hand.`,
+        `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}. \`${short(culprit)}\` ${quoteSubject(info)} is the first commit it ran red on${unconfirmed ? `, once: on the confirm run${confirms === 1 ? "" : "s"} \`${need}\`, which \`${step}\` ${needs}, failed there, so \`${step}\` ${needs === "uses" ? "passed there without the tests that want it" : "never ran again"}` : ", twice"}${several ? `; the commits before it back to a green one could not check it in full: ${before}` : ""}.`,
+        `Nothing reverted (the culprit is not known for sure). ${unconfirmed ? `Fix \`${need}\` (flaky?)` : "Fix the step it needs or uses on those commits"}, or find the culprit by hand.`,
       ],
       tail: red?.tail || f.tail,
       logFile: red?.logFile || f.logFile,
     });
     return { result: { step, outcome: "red", incident: seq, culprit, culpritInfo: info, bisect, revert: null }, incident: filed("candidates", seq, culprit) };
   }
+  const parent = found.index > 0 ? commits[found.index - 1] : lastGreen;
   // The P0 goes out first; a revert (one more run of the failing step, or more if main moves) follows on it.
   const seq = fileIncident(opts, board, summary, {
     severity: "p0",
     title: `main went red at \`${short(culprit)}\` ${quoteSubject(info)}: \`${step}\``,
     labels: { culprit, last_green: lastGreen, red_head: head, step, ...(info.seq ? { merge_seq: String(info.seq) } : {}) },
     lines: [
-      `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}; the culprit failed twice and its parent \`${short(found.index > 0 ? commits[found.index - 1] : lastGreen)}\` passed.`,
+      `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}; the culprit failed twice and its parent \`${short(parent)}\` passed${lacking(parent === lastGreen ? baseRun : runs.get(parent))}.`,
       ...(incidentOf.has(culprit) ? [`The same culprit broke another step this tick: #${incidentOf.get(culprit)}.`] : []),
       `Culprit: \`${culprit}\` ${quoteSubject(info)} by ${info.author}${info.seq ? ` (\`${MERGES_CHANNEL}\` #${info.seq}${info.branch ? `, branch \`${info.branch}\`` : ""}${info.item ? `, ${info.item}` : ""})` : ""}.`,
       opts.revert === "off" ? "Revert it (`git revert -m 1` for a merge) or fix forward; other lanes keep merging." : `Revert (\`--revert ${opts.revert}\`): being made and checked; the outcome follows here.`,
@@ -1632,9 +1704,29 @@ function stepRedIn(r, step) {
   return failuresOf(r).some((x) => x.step === step);
 }
 
-/** The step that failed in a check of a step that is not red itself (a need). */
+/** The steps `step` only uses that did not pass in the run `r`. */
+function usesNotPassed(r, step) {
+  const failed = new Set([...failuresOf(r).map((f) => f.step), ...(r.skipped || [])]);
+  return ((r.steps || []).find((s) => s.name === step)?.uses || []).filter((d) => failed.has(d));
+}
+
+/**
+ * Whether `step` passed in the run `r` as far as a red run of it could tell:
+ * in full, or without steps it only uses that the red run was `without` too
+ * (the same tests skipped in both).
+ */
+function passedLike(r, step, without) {
+  return r.ok || failuresOf(r).every((f) => without.includes(f.step));
+}
+
+/** The step that failed in a check of a step that is not red itself (one it needs or uses). */
 function needOf(r) {
   return failuresOf(r)[0]?.step || r.failed || "a needed step";
+}
+
+/** Whether that step is one `step` only uses: it ran and passed, without the tests that want the other. */
+function onlyUsed(r, step) {
+  return !!(r.steps || []).find((s) => s.name === step)?.uses?.includes(needOf(r));
 }
 
 function quoteSubject(info) {
@@ -1691,7 +1783,7 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
     try {
       const r = check({ tip: commit, onlyStep: step });
       if (r.ok) return null;
-      if (!stepRedIn(r, step)) return `\`${r.failed}\`, which \`${step}\` needs, is red with the revert (${short(commit)}): \`${step}\` could not be checked, not pushed`;
+      if (!stepRedIn(r, step)) return `\`${r.failed}\`, which \`${step}\` ${onlyUsed(r, step) ? "uses" : "needs"}, is red with the revert (${short(commit)}): \`${step}\` could not be checked${onlyUsed(r, step) ? " in full" : ""}, not pushed`;
       return `\`${step}\` is still red with the revert (${short(commit)}): more than one commit is involved`;
     } catch (err) {
       if (err instanceof TickAbort) return `checking the revert ${short(commit)} was killed twice (${err.detail.step || step}): not pushed`;
