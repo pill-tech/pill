@@ -121,9 +121,9 @@ impl World {
         panic!("thread.find {args}: its totals are never exact");
     }
 
-    /// Each hit as (thread's name, relation, seq).
+    /// Each hit as (thread's name, relation, seq), every one on the page ([`Self::finds_exactly`]).
     async fn found_where(&self, actor: &Actor, args: Value) -> Vec<(String, String, u64)> {
-        let found = self.finds(actor, args).await;
+        let found = self.finds_exactly(actor, args).await;
         hits(&found).iter().map(|hit| (self.name_of(hit["thread_id"].as_str().unwrap()), hit["relation"].as_str().unwrap().to_owned(), hit["seq"].as_u64().unwrap())).collect()
     }
 
@@ -817,7 +817,7 @@ async fn thread_find_reads_one_thread_and_on_request_those_linked_within_sight()
     w.flush().await;
     let seen = w.found_where(&by_hive, json!({ "thread": hive, "query": "osprey", "include_linked": true })).await;
     assert!(seen.iter().all(|(name, _, _)| name == "hive" || name == "helper"), "{seen:?}");
-    let all = w.finds(&me, json!({ "thread": hive, "query": "osprey", "include_linked": true })).await;
+    let all = w.finds_exactly(&me, json!({ "thread": hive, "query": "osprey", "include_linked": true })).await;
     assert!(hits(&all).iter().any(|hit| hit["thread_id"] == sealed_helper.as_str()), "the member sees every thread: {all}");
 
     let linked_all = w.finds(&by_hive, json!({ "thread": hive, "query": "osprey", "include_linked": true })).await;
@@ -842,7 +842,7 @@ async fn thread_find_reads_one_thread_and_on_request_those_linked_within_sight()
     assert_eq!(hits(&path)[0]["match_count"], 1, "{path}");
     let part = w.finds(&me, json!({ "thread": task, "query": "search" })).await;
     assert_eq!(hits(&part)[0]["match_count"], 3, "`search` in `thread_search`, `THREAD_SEARCH` and `threadSearch`: {part}");
-    assert!(hits(&w.finds(&me, json!({ "thread": task, "query": "thread_searcher" })).await).is_empty());
+    assert!(hits(&w.finds_exactly(&me, json!({ "thread": task, "query": "thread_searcher" })).await).is_empty());
 
     // Inside a word, or a script written without spaces: each entry read.
     w.say("task", "the meeting is in 北京 at 0x4a2f").await;
@@ -968,8 +968,8 @@ async fn thread_find_never_matches_the_title_of_an_ask_or_a_page_kept_from_its_c
     let find = json!({ "thread": hive, "query": "kittiwake" });
     let every = ["Kittiwake closing", "Kittiwake merged", "Kittiwake open page", "Kittiwake owed", "Kittiwake plain", "Kittiwake raised", "Kittiwake side page", "Kittiwake sign-in", "Kittiwake studio page"];
     let task = Actor::Thread { thread: w.t("task") };
-    assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member");
-    assert_eq!(titles(&w.finds(&task, find.clone()).await), every, "the premise: before the wall");
+    assert_eq!(titles(&w.finds_exactly(&me, find.clone()).await), every, "the member");
+    assert_eq!(titles(&w.finds_exactly(&task, find.clone()).await), every, "the premise: before the wall");
 
     w.member.done("thread.move", json!({ "thread": side, "project": vault }));
     let compartment = w.member.created("compartment.create", json!({ "name": "Studio's", "sealed": true }));
@@ -978,11 +978,11 @@ async fn thread_find_never_matches_the_title_of_an_ask_or_a_page_kept_from_its_c
         if gone {
             w.member.done("thread.remove", json!({ "thread": side }));
         }
-        assert_eq!(titles(&w.finds(&task, find.clone()).await), ["Kittiwake open page", "Kittiwake plain"], "a thread outside the wall (removed: {gone})");
+        assert_eq!(titles(&w.finds_exactly(&task, find.clone()).await), ["Kittiwake open page", "Kittiwake plain"], "a thread outside the wall (removed: {gone})");
         // Found in a thread linked to the one asked of: the same.
-        let linked = w.finds(&task, json!({ "thread": w.t("task"), "query": "kittiwake", "extra_threads": [hive] })).await;
+        let linked = w.finds_exactly(&task, json!({ "thread": w.t("task"), "query": "kittiwake", "extra_threads": [hive] })).await;
         assert_eq!(titles(&linked), ["Kittiwake open page", "Kittiwake plain"], "through another thread (removed: {gone})");
-        assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member (removed: {gone})");
+        assert_eq!(titles(&w.finds_exactly(&me, find.clone()).await), every, "the member (removed: {gone})");
     }
     w.hub.stop().await;
 }
@@ -1036,22 +1036,22 @@ async fn thread_find_never_matches_an_ask_the_assistant_holds_or_of_a_sealed_pro
     let mut every = vec!["Kittiwake merged".to_owned(), "Kittiwake owed".into(), "Kittiwake plain".into(), setting.title.clone()];
     every.sort();
     let task = Actor::Thread { thread: w.t("task") };
-    assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member");
-    assert_eq!(titles(&w.finds(&task, find.clone()).await), every, "the premise: before either is kept");
+    assert_eq!(titles(&w.finds_exactly(&me, find.clone()).await), every, "the member");
+    assert_eq!(titles(&w.finds_exactly(&task, find.clone()).await), every, "the premise: before either is kept");
 
     // Each kept apart from the other, so neither hides for both.
     w.member.done("thread.move", json!({ "thread": side, "project": null }));
     let mut left = vec!["Kittiwake plain".to_owned(), setting.title.clone()];
     left.sort();
-    assert_eq!(titles(&w.finds(&task, find.clone()).await), left, "held by the assistant");
+    assert_eq!(titles(&w.finds_exactly(&task, find.clone()).await), left, "held by the assistant");
     let compartment = w.member.created("compartment.create", json!({ "name": "Colony's", "sealed": true }));
     w.member.done("project.set_compartment", json!({ "project": colony, "compartment": compartment }));
     for gone in [false, true] {
         if gone {
             w.member.done("thread.remove", json!({ "thread": side }));
         }
-        assert_eq!(titles(&w.finds(&task, find.clone()).await), ["Kittiwake plain"], "and its project sealed (removed: {gone})");
-        assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member (removed: {gone})");
+        assert_eq!(titles(&w.finds_exactly(&task, find.clone()).await), ["Kittiwake plain"], "and its project sealed (removed: {gone})");
+        assert_eq!(titles(&w.finds_exactly(&me, find.clone()).await), every, "the member (removed: {gone})");
     }
     w.hub.stop().await;
 }

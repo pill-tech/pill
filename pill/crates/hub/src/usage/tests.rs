@@ -648,10 +648,10 @@ fn ticks_bring_a_view_to_what_a_fresh_read_says() {
 ///
 /// The lane that holds them is a release run on an idle box, before a
 /// change to `usage/`, or to Find or Memory's search in `transcripts.rs`,
-/// merges:
+/// merges, one test at a time so that none is timed beside another:
 ///
 /// ```text
-/// cd pill && cargo test --release -p pill-hub --lib -- usage::tests:: transcripts::tests::find::a_page_of
+/// cd pill && cargo test --release -p pill-hub --lib -- usage::tests:: transcripts::tests::find::a_page_of --test-threads=1
 /// ```
 ///
 /// `PILL_PERF_TESTS=1` holds them in a test build too, where `pill-hub` is

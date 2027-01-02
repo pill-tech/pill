@@ -20448,6 +20448,15 @@ mod tests {
             ask.times = said::FindTimes { scan: Duration::ZERO, count: Duration::MAX };
             let page = store.find(&ask).unwrap();
             assert_eq!((seqs(&page), page.has_more, page.total_exact, page.total_matches), (vec![5], true, false, 5), "{page:?}");
+            // Read one by one, a page is ended by the time to read it alone:
+            // with none to count, it is as full, and so is the one after it.
+            let mut ask = FindQuery { limit: 2, ..query("検索", &[&thread]) };
+            ask.times = said::FindTimes { scan: Duration::MAX, count: Duration::ZERO };
+            for hits in [[5, 4], [3, 2]] {
+                let page = store.find(&ask).unwrap();
+                assert_eq!((seqs(&page), page.scanned, page.has_more, page.total_exact, page.total_matches), (hits.to_vec(), true, true, false, 2), "{page:?}");
+                ask.cursor = page.next;
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
 
