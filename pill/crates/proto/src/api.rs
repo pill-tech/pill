@@ -1526,7 +1526,20 @@ pub fn source_offers(harness: &str, source: &str, model: &str, linked: &dyn Fn(&
 /// one that may offer it (its own account where the hub holds no sign-in
 /// of it); else its first source that is ready, else its first. With
 /// none, its [`harness_auth`] (which says why nothing runs).
+///
+/// With the model's row at hand, ask [`resolve_turn_auth_of`]: only the row
+/// says that the harness's own account runs a model its list leaves out.
 pub fn resolve_turn_auth(harness: &str, model: Option<&str>, preferred_source: Option<&str>, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> EffectiveAuth {
+    resolve_turn_auth_of(harness, None, model, preferred_source, routing, accounts, pill_router)
+}
+
+/// [`resolve_turn_auth`], with the record's row of the model (`row`; none
+/// where it has none). The harness's own account, where it is on and runs
+/// the row though its list leaves it out ([`own_account_runs`]), comes
+/// before a source that serves the model but is switched off. Where the
+/// account does not run it, the turn still resolves to the one switched
+/// off, and is refused naming it.
+pub fn resolve_turn_auth_of(harness: &str, row: Option<&crate::rows::Model>, model: Option<&str>, preferred_source: Option<&str>, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> EffectiveAuth {
     if !is_multi_source_harness(harness) {
         return harness_auth(harness, routing, accounts);
     }
@@ -1546,9 +1559,10 @@ pub fn resolve_turn_auth(harness: &str, model: Option<&str>, preferred_source: O
         }
     }
     type Pass<'p> = &'p dyn Fn(&str, &EffectiveAuth) -> bool;
-    let passes: [Pass<'_>; 4] = [
+    let passes: [Pass<'_>; 5] = [
         &|key, auth| offers(key) == Some(true) && on(key) && ready(auth),
         &|key, auth| offers(key).is_none() && on(key) && ready(auth),
+        &|key, auth| key == SOURCE_ACCOUNT && ready(auth) && row.is_some_and(|row| own_account_runs(harness, row, routing, accounts, pill_router)),
         &|key, _| offers(key) == Some(true) && on(key),
         &|key, _| offers(key).is_none() && on(key),
     ];
@@ -1560,6 +1574,29 @@ pub fn resolve_turn_auth(harness: &str, model: Option<&str>, preferred_source: O
         }
     }
     keyed.iter().find(|(_, auth)| ready(auth)).or(keyed.first()).map(|(_, auth)| auth.clone()).unwrap_or(EffectiveAuth::NotSetUp)
+}
+
+/// Whether a multi-source harness's own account, its sign-in at the hub,
+/// runs `row` as the record holds it (its `could_run`), though the account's
+/// list may leave it out: the row names the harness, or names none and no
+/// account that is on serves it; the harness has it on there; and the
+/// sign-in is not known to refuse it ([`own_sign_in_bars`]). Never one
+/// switched off everywhere: accounts know it and none that is on serves it.
+fn own_account_runs(harness: &str, row: &crate::rows::Model, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
+    let id = harness_id(harness);
+    let linked = |a: &str| row.accounts.iter().any(|n| n == a);
+    let serves = |a: &Account| linked(&a.name) || a.models.contains_key(&row.name);
+    // One that serves only a member's own turns never counts, as the
+    // record's lists leave it out.
+    let gateway = || accounts.iter().filter(|a| !a.serves.own_turns());
+    let served = gateway().any(|a| a.state != AccountState::Off && serves(a));
+    let known = gateway().any(|a| serves(a) || a.catalog.models.get(&row.name).is_some_and(|m| m.refused.is_none()));
+    if known && !served {
+        return false;
+    }
+    let named = row.harnesses();
+    let may = if named.is_empty() { !served } else { named.iter().any(|h| harness_id(h) == id) };
+    may && harness_model_enabled_linked(harness, SOURCE_ACCOUNT, &row.name, &linked, routing, accounts, pill_router) && !own_sign_in_bars(harness, row, routing, accounts, pill_router)
 }
 
 /// Whether the source `source` of `harness` may run `model` for it: it is
@@ -1585,11 +1622,20 @@ pub fn resolve_turn_source(harness: &str, model: Option<&str>, preferred_source:
 /// that asks how the harness is signed in for this turn (its grant, the
 /// gateway's views, its limits) reads that one source. Any other harness,
 /// or one with nothing chosen, reads `routing` as it is.
+///
+/// With the model's row at hand, ask [`routing_for_turn_of`].
 pub fn routing_for_turn<'a>(harness: &str, model: Option<&str>, preferred_source: Option<&str>, routing: &'a Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> std::borrow::Cow<'a, Routing> {
+    routing_for_turn_of(harness, None, model, preferred_source, routing, accounts, pill_router)
+}
+
+/// [`routing_for_turn`], with the record's row of the model
+/// ([`resolve_turn_auth_of`]). Everything that reads one turn's routing asks
+/// with its row, so all of it reads the same source.
+pub fn routing_for_turn_of<'a>(harness: &str, row: Option<&crate::rows::Model>, model: Option<&str>, preferred_source: Option<&str>, routing: &'a Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> std::borrow::Cow<'a, Routing> {
     if chosen_sources(harness, routing).is_none() {
         return std::borrow::Cow::Borrowed(routing);
     }
-    let auth = resolve_turn_auth(harness, model, preferred_source, routing, accounts, pill_router);
+    let auth = resolve_turn_auth_of(harness, row, model, preferred_source, routing, accounts, pill_router);
     let id = harness_id(harness);
     let mut narrowed = routing.clone();
     narrowed.harness_sources.retain(|h, _| harness_id(h) != id);
@@ -2241,8 +2287,12 @@ pub fn sign_in_scopes_models(account: &Account) -> bool {
 /// it. The record (what may run a model), the hub (which harness a job on a
 /// model goes to) and the client's picker (`offOwnSignIn`) all ask this
 /// one.
+///
+/// A multi-source harness is not off it while another of its sources offers
+/// it, one switched off too: a turn or a job there is refused naming what is
+/// switched off. Whether the account alone would run it is
+/// [`own_sign_in_bars`]'s to say.
 pub fn off_own_sign_in(harness: &str, row: &crate::rows::Model, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
-    let serves_model = |account: &Account| row.accounts.contains(&account.name) || account.models.contains_key(&row.name);
     if chosen_sources(harness, routing).is_some() {
         // Several sources: the model runs on another of them that offers
         // it, whatever the harness's own account would say of it.
@@ -2255,6 +2305,13 @@ pub fn off_own_sign_in(harness: &str, row: &crate::rows::Model, routing: &Routin
             return false;
         }
     }
+    own_sign_in_bars(harness, row, routing, accounts, pill_router)
+}
+
+/// [`off_own_sign_in`] of the sign-in alone, whatever other sources a
+/// multi-source harness has beside it.
+pub fn own_sign_in_bars(harness: &str, row: &crate::rows::Model, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
+    let serves_model = |account: &Account| row.accounts.contains(&account.name) || account.models.contains_key(&row.name);
     let Some(name) = harness_auth(harness, routing, accounts).account().map(str::to_owned) else { return false };
     let Some(own) = accounts.iter().find(|a| a.name == name && a.kind == AccountKind::SignIn) else { return false };
     let scoped = sign_in_scopes_models(own);

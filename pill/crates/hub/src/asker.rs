@@ -399,10 +399,10 @@ fn added_harnesses(setting: &JobSetting) -> Vec<&pill_proto::rows::Harness> {
 /// by the family its name says, and a name of no maker's family, none),
 /// but for one that runs on an API provider that does not serve it (as the
 /// record holds it, `could_run`): its maker's own harness first, then one
-/// on an API provider that serves it, then the rest, each earliest added
-/// first. Only harnesses on this hub, each once. One whose source gives it
-/// the model runs it too, whatever maker's
-/// ([`pill_proto::api::source_grants`]), as the record has it.
+/// on an API provider that serves it, then the rest, then any on an API
+/// provider switched off, each earliest added first. Only harnesses on this
+/// hub, each once. One whose source gives it the model runs it too, whatever
+/// maker's ([`pill_proto::api::source_grants`]), as the record has it.
 pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, setting: &JobSetting) -> Result<Vec<String>, String> {
     let added = added_harnesses(setting);
     let on_hub = |name: &str| added.iter().find(|h| harness_id(&h.name) == harness_id(name)).map(|h| h.name.clone());
@@ -452,7 +452,9 @@ pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, sett
     // not, else None, kept in its place. While pill-router is not connected
     // or switched off ([`pill_proto::api::pill_router_refusal`]) it is kept
     // too, so its turn is refused in pill-router's own words, never as one
-    // no harness runs.
+    // no harness runs. So is one on an API provider that serves the model
+    // but is switched off: tried after every other, and refused naming it.
+    let off = |account: &Account| account.state == pill_proto::rows::AccountState::Off;
     let serves = |account: &Account| row.is_some_and(|row| row.accounts.contains(&account.name)) || account.models.contains_key(model);
     // A harness that turned the model off for itself on what it runs on
     // (`harness.set_model`) is as one its provider does not serve.
@@ -472,18 +474,25 @@ pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, sett
                     && pill_proto::api::harness_native_models(harness, &setting.models, &setting.accounts).is_some_and(|native| pill_proto::api::pill_router_native_allows(harness, &native, m, &setting.models))
             })
     };
-    let on_serving = |harness: &str| match pill_proto::api::resolve_turn_auth(harness, Some(model), None, &routing, &setting.accounts, pill_router) {
+    let turn_auth = |harness: &str| pill_proto::api::resolve_turn_auth_of(harness, row, Some(model), None, &routing, &setting.accounts, pill_router);
+    let on_serving = |harness: &str| match turn_auth(harness) {
         ref auth if !listed(harness, auth) => Some(false),
         EffectiveAuth::PillRouter => (pill_proto::api::pill_router_refusal(pill_router).is_none() && pill_proto::api::pill_router_refuses_for(harness, model, pill_router, &routing)).then_some(false),
         _ if !allowed(harness) => Some(false),
-        auth => auth.api().map(|provider| setting.accounts.iter().any(|a| a.name == provider && serves(a))),
+        auth => auth.api().and_then(|provider| {
+            let serving = setting.accounts.iter().find(|a| a.name == provider && serves(a));
+            (!serving.is_some_and(off)).then_some(serving.is_some())
+        }),
     };
+    let on_off_provider = |harness: &str| turn_auth(harness).api().is_some_and(|provider| setting.accounts.iter().any(|a| a.name == provider && off(a)));
     // The model's maker's own harness (Claude Code for Claude, Codex for
     // GPT, Antigravity for Gemini) ahead of one on an API provider that
-    // serves it, ahead of the rest (OpenCode, Pi on a sign-in or none);
-    // each earliest added first.
+    // serves it, ahead of the rest (OpenCode, Pi on a sign-in or none),
+    // ahead of any on an API provider switched off, which would only be
+    // refused; each earliest added first.
     let native = |harness: &str| family.is_some() && pill_proto::catalog::vendor_of_harness(&harness_id(harness)) == family;
     let tier = |harness: &str| match (native(harness), on_serving(harness)) {
+        _ if on_off_provider(harness) => 3,
         (true, _) => 0,
         (false, Some(true)) => 1,
         (false, _) => 2,
@@ -1695,7 +1704,7 @@ impl HarnessAsker {
         let (model, effort) = (&choice.model, choice.effort.as_deref());
         // A multi-source harness (OpenCode, Pi) runs the job on the one of
         // its sources that serves its model: everything below reads that.
-        let narrowed = pill_proto::api::routing_for_turn(harness, Some(model.as_str()), None, on.routing, on.accounts, on.pill_router);
+        let narrowed = pill_proto::api::routing_for_turn_of(harness, on.row, Some(model.as_str()), None, on.routing, on.accounts, on.pill_router);
         // A job off OpenCode's account, while its account is still one of
         // its sources, leaves the account's grant on the node.
         let keeps_grant = pill_proto::api::keeps_account_grant(harness, on.routing, &narrowed, on.accounts);
@@ -2726,6 +2735,46 @@ mod tests {
         // Neither: only the harness on its sign-in.
         setting.workspace = Some(workspace(&[("opencode", "router-openai"), ("pi", "router-openai")], None));
         assert_eq!(of(&setting).unwrap(), ["claude-code"]);
+    }
+
+    /// A harness on an API provider that serves the model but is switched
+    /// off is tried after every other, its maker's own too: its turn would
+    /// only be refused. It stays a candidate, so that refusal is said where
+    /// no other harness runs the model; one on a provider that does not
+    /// serve it is dropped as ever, on or off.
+    #[test]
+    fn a_harness_on_a_provider_switched_off_is_tried_last() {
+        let off = |mut account: Account| {
+            account.state = pill_proto::rows::AccountState::Off;
+            account
+        };
+        let glm = provider("router-glm", "responses", &[("glm-5", "z-ai/glm-5")]);
+        let openai = provider("router-openai", "responses", &[("gpt-6-luna", "gpt-6-luna")]);
+        let mut setting = JobSetting {
+            harnesses: vec![harness("pi", 1), harness("claude-code", 2)],
+            models: vec![model("glm-5", &[], &[])],
+            accounts: vec![off(glm.clone()), openai.clone()],
+            workspace: Some(workspace(&[("pi", "router-glm")], None)),
+            ..JobSetting::default()
+        };
+        let of = |model: &str, setting: &JobSetting| harnesses_for(model, None, None, setting);
+        assert_eq!(of("glm-5", &setting).unwrap(), ["claude-code", "pi"], "its own sign-in first");
+        setting.harnesses = vec![harness("pi", 1)];
+        assert_eq!(of("glm-5", &setting).unwrap(), ["pi"], "alone: kept, its refusal said");
+        setting.workspace = Some(workspace(&[("pi", "router-openai")], None));
+        setting.accounts = vec![glm, off(openai)];
+        assert!(of("glm-5", &setting).is_err(), "off and not serving it: dropped");
+
+        // The maker's own harness on a provider switched off, after one on a
+        // provider that is on.
+        let claude = |name: &str| provider(name, "messages", &[("claude-haiku-5-5", "claude-haiku-5-5")]);
+        setting.models = vec![model("claude-haiku-5-5", &["claude-code", "opencode"], &[])];
+        setting.harnesses = vec![harness("claude-code", 1), harness("opencode", 2)];
+        setting.accounts = vec![claude("router-a"), claude("router-b")];
+        setting.workspace = Some(workspace(&[("claude-code", "router-a"), ("opencode", "router-b")], None));
+        assert_eq!(of("claude-haiku-5-5", &setting).unwrap(), ["claude-code", "opencode"], "both on: its maker's first");
+        setting.accounts = vec![off(claude("router-a")), claude("router-b")];
+        assert_eq!(of("claude-haiku-5-5", &setting).unwrap(), ["opencode", "claude-code"]);
     }
 
     /// A workspace with every harness given on pill-router or its own

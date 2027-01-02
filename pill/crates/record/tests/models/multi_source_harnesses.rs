@@ -637,6 +637,83 @@ fn a_turn_passes_over_a_switched_off_source() {
     thread_on(&mut w, "glm-5.3", "opencode", None).expect("Moon serves it");
 }
 
+/// OpenCode on its own sign-in, which is on and does not list the model,
+/// and an API provider that serves it but is switched off. A model named for
+/// OpenCode that another account serves runs on the sign-in: its thread is
+/// accepted, and its turn resolves there. One the sign-in does not run, or
+/// with the sign-in off too, still resolves to the provider switched off, so
+/// the turn is refused naming it; so does a thread that chose that provider.
+#[test]
+fn a_turn_runs_on_the_harness_own_account_ahead_of_a_provider_switched_off() {
+    let mut w = World::new();
+    for harness in ["opencode", "pi"] {
+        w.harness(harness);
+    }
+    for (name, harnesses) in [("named", &["opencode"][..]), ("only-off", &["opencode"]), ("for-pi", &["pi"]), ("bare", &[])] {
+        w.ok(
+            w.member(),
+            Command::ModelAdd(ModelAdd {
+                name: name.into(),
+                names: ModelNames { harnesses: harnesses.iter().map(|h| HarnessName { harness: (*h).into(), name: name.into() }).collect(), providers: Vec::new() },
+                efforts: Vec::new(),
+                accounts: Vec::new(),
+            }),
+        );
+    }
+    sign_in(&mut w, "OpenCode", "opencode", "chat", &["zen-1"]);
+    w.ok(w.member(), provider("Router", ApiWire::OpenaiCompatible, &[], &["named", "only-off", "for-pi", "bare"]));
+    w.ok(w.member(), provider("Elsewhere", ApiWire::OpenaiCompatible, &["pi"], &["named", "for-pi", "bare"]));
+    w.ok(w.member(), sources("opencode", true, false, &["Router"]));
+    let resolves = |w: &World, model: &str, source: Option<&str>| {
+        let ws = workspace(w);
+        let row = w.store.find::<Model>(model).unwrap().unwrap();
+        pill_proto::api::resolve_turn_auth_of("opencode", Some(&row), Some(model), source, &ws.routing, &accounts(w), ws.pill_router.as_ref())
+    };
+    let router = EffectiveAuth::Api { provider: Some("Router".into()) };
+    let account = EffectiveAuth::Account { account: Some("OpenCode".into()) };
+    let all = ["named", "only-off", "for-pi", "bare"];
+    for model in all {
+        assert_eq!(resolves(&w, model, None), router, "{model}: on and serving it");
+    }
+
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "Router".into() }));
+    let made = thread_on(&mut w, "named", "opencode", None).unwrap();
+    assert_eq!(thread(&w, &made).harness.as_deref(), Some("opencode"));
+    assert_eq!(resolves(&w, "named", None), account, "its own account is on and runs it");
+    assert_eq!(resolves(&w, "named", Some("api:Router")), router, "the source its thread chose, refused by name");
+    for model in ["only-off", "for-pi", "bare"] {
+        assert_eq!(resolves(&w, model, None), router, "{model}: its account does not run it");
+        thread_on(&mut w, model, "opencode", None).unwrap_err();
+    }
+
+    // Turned off for its account, or the account off: the provider again.
+    w.ok(w.member(), set_model("opencode", "account", "named", false));
+    assert_eq!(resolves(&w, "named", None), router, "turned off for its account");
+    w.ok(w.member(), set_model("opencode", "account", "named", true));
+    assert_eq!(resolves(&w, "named", None), account);
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "OpenCode".into() }));
+    assert_eq!(resolves(&w, "named", None), router, "every source off");
+    thread_on(&mut w, "named", "opencode", None).unwrap_err();
+}
+
+/// An API provider that lists nothing serves what it is asked. Switched
+/// off, it is no reason to accept a thread on a model no account serves and
+/// OpenCode's own sign-in, which listed its models, leaves out.
+#[test]
+fn a_provider_switched_off_that_lists_nothing_lets_no_thread_onto_the_account() {
+    let mut w = World::new();
+    w.harness("opencode");
+    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "bare".into(), names: ModelNames::default(), efforts: Vec::new(), accounts: Vec::new() }));
+    sign_in(&mut w, "OpenCode", "opencode", "chat", &["zen-1"]);
+    w.ok(w.member(), provider("Open", ApiWire::OpenaiCompatible, &[], &[]));
+    w.ok(w.member(), sources("opencode", true, false, &["Open"]));
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "Open".into() }));
+    match thread_on(&mut w, "bare", "opencode", None) {
+        Err(Rejected::HarnessNeeded { harnesses, .. }) => assert!(!harnesses.iter().any(|h| h == "opencode"), "{harnesses:?}"),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
 /// P2-1: a source is chosen only where it runs the model, a pinned source
 /// that does not serve a turn's model is passed over, and a role's source
 /// goes with its model.

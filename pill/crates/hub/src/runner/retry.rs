@@ -4488,6 +4488,7 @@ impl Runner {
         };
         let Some(harness) = row.as_ref().and_then(|row| row.harness.clone()).or_else(|| self.config.harness.clone()) else { return false };
         let role_id = row.as_ref().and_then(|r| r.role.clone());
+        let wanted = row.as_ref().and_then(|r| r.model.clone());
         let read = self
             .record
             .read(move |store| {
@@ -4495,17 +4496,21 @@ impl Runner {
                     Some(role) => store.find::<pill_proto::Role>(role.as_str())?,
                     None => None,
                 };
-                Ok((store.find::<Workspace>(WORKSPACE_KEY)?, store.all::<pill_proto::Account>()?, role))
+                let model_row = match &wanted {
+                    Some(model) => store.find::<pill_proto::Model>(model)?,
+                    None => None,
+                };
+                Ok((store.find::<Workspace>(WORKSPACE_KEY)?, store.all::<pill_proto::Account>()?, role, model_row))
             })
             .await;
-        let Ok((workspace, accounts, role)) = read else { return false };
+        let Ok((workspace, accounts, role, model_row)) = read else { return false };
         let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
         let routing = workspace.map(|w| w.routing).unwrap_or_default();
         // A multi-source harness's turn on the source it ran on: its
         // thread's pin, else its role's.
         let model = row.as_ref().and_then(|r| r.model.clone());
         let source = row.as_ref().and_then(|r| super::context::pinned_source(r, role.as_ref(), model.as_deref()));
-        let routing = pill_proto::api::routing_for_turn(&harness, model.as_deref(), source.as_deref(), &routing, &accounts, pill_router.as_ref());
+        let routing = pill_proto::api::routing_for_turn_of(&harness, model_row.as_ref(), model.as_deref(), source.as_deref(), &routing, &accounts, pill_router.as_ref());
         uses_gateway_auth(&harness, &routing, &accounts)
     }
 

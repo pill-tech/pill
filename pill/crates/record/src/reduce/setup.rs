@@ -1189,7 +1189,9 @@ fn serves_model(account: &Account, row: &Model) -> bool {
 /// is off only where none of them serves `row` with it on for the harness. One
 /// a member switched off serves nothing: counted, a turn would resolve to it
 /// ([`pill_proto::api::resolve_turn_auth`]) whatever else is on. Its own
-/// account not set up yet still counts, as it may serve `row` once it is.
+/// account not set up yet still counts, as it may serve `row` once it is;
+/// signed in, it counts unless it is known not to serve `row`
+/// ([`pill_proto::api::own_sign_in_bars`]).
 /// An AI lab's harness on an API provider or pill-router is off a model the
 /// harness itself does not list ([`Natives`]).
 fn on_other_provider(harness: &str, row: &Model, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>, natives: &Natives) -> bool {
@@ -1205,7 +1207,7 @@ fn on_other_provider(harness: &str, row: &Model, routing: &Routing, accounts: &[
                 EffectiveAuth::Api { provider: Some(provider) } => accounts.iter().any(|a| &a.name == provider && serves_model(a, row)),
                 EffectiveAuth::Api { provider: None } => false,
                 EffectiveAuth::PillRouter => !pill_proto::api::pill_router_refuses_for(harness, &row.name, pill_router, routing),
-                EffectiveAuth::Account { .. } | EffectiveAuth::NotSetUp => true,
+                EffectiveAuth::Account { .. } | EffectiveAuth::NotSetUp => !pill_proto::api::own_sign_in_bars(harness, row, routing, accounts, pill_router),
             };
             serves && pill_proto::api::harness_model_enabled_linked(harness, &key, &row.name, &linked, routing, accounts, pill_router)
         };

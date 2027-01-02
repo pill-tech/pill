@@ -4316,7 +4316,7 @@ impl Runner {
             let routing = workspace.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
             let pill_router = workspace.as_ref().and_then(|w| w.pill_router.as_ref());
             let on_gateway = |harness: &str| {
-                let routing = pill_proto::api::routing_for_turn(harness, runs.model.as_deref(), runs.source.as_deref(), &routing, &accounts, pill_router);
+                let routing = pill_proto::api::routing_for_turn_of(harness, model_row.as_ref(), runs.model.as_deref(), runs.source.as_deref(), &routing, &accounts, pill_router);
                 uses_gateway_auth(harness, &routing, &accounts)
             };
             if runs.harness.as_deref().or(self.config.harness.as_deref()).is_some_and(on_gateway) {
@@ -5328,7 +5328,7 @@ impl Runner {
             // A multi-source harness (OpenCode, Pi) runs this turn on one of
             // its sources: the thread's choice, else the first that serves
             // its model. Everything below reads that one.
-            let routing = pill_proto::api::routing_for_turn(&auth_harness, runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
+            let routing = pill_proto::api::routing_for_turn_of(&auth_harness, row.as_ref(), runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
             let keeps_grant = pill_proto::api::keeps_account_grant(&auth_harness, &full, &routing, &accounts);
             let sign_in = pill_proto::api::harness_auth(&auth_harness, &routing, &accounts);
             let on_account = sign_in.account().and_then(|name| accounts.iter().find(|a| a.name == name));
@@ -9126,7 +9126,8 @@ pub(super) fn handoff_caps(harness: &str, model: Option<&str>, source: Option<&s
     // or any harness on a provider; a multi-source one's that serves the
     // model). Pill-router names no account of the workspace's: its models
     // fall back to their family's window.
-    let auth = pill_proto::api::resolve_turn_auth(harness, model, source, &routing, accounts, pill_router);
+    let row = model.and_then(|model| models.iter().find(|m| m.name == model));
+    let auth = pill_proto::api::resolve_turn_auth_of(harness, row, model, source, &routing, accounts, pill_router);
     let on_account = auth.account().or_else(|| auth.api()).and_then(|name| accounts.iter().find(|a| a.name == name));
     crate::handoff::target_caps(model, on_account, models)
 }
@@ -9273,7 +9274,7 @@ impl Runner {
         let turn_key = row.turn.as_ref().map(ToString::to_string);
         let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
         let full = workspace.map(|w| w.routing).unwrap_or_default();
-        let routing = pill_proto::api::routing_for_turn(&harness, runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
+        let routing = pill_proto::api::routing_for_turn_of(&harness, model_row.as_ref(), runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
         let keeps_grant = pill_proto::api::keeps_account_grant(&harness, &full, &routing, &accounts);
         let on_account = pill_proto::api::harness_auth(&harness, &routing, &accounts).account().and_then(|name| accounts.iter().find(|a| a.name == name));
         let feed = self.gateway.as_ref().map(|g| g.feed().clone());
@@ -9510,7 +9511,7 @@ impl Runner {
         if self.gateway.as_ref().is_some_and(|gateway| !gateway.view().link.connected) {
             let routing = workspace.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
             let pill_router = workspace.as_ref().and_then(|w| w.pill_router.as_ref());
-            let routing = pill_proto::api::routing_for_turn(&harness, runs.model.as_deref(), runs.source.as_deref(), &routing, &accounts, pill_router);
+            let routing = pill_proto::api::routing_for_turn_of(&harness, model_row.as_ref(), runs.model.as_deref(), runs.source.as_deref(), &routing, &accounts, pill_router);
             if uses_gateway_auth(&harness, &routing, &accounts) {
                 return false;
             }

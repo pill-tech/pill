@@ -119,17 +119,18 @@ impl CacheRun {
         self
     }
 
-    /// Whether a compaction run now in `harness`, on `model` from `source`,
-    /// reads the cache it left: in the same harness, on the same model and
-    /// signed in as it was. Else it would re-read the whole context cold,
-    /// which is what it is run to avoid.
-    pub(crate) fn read_by(&self, harness: &str, model: Option<&str>, source: Option<&str>, workspace: Option<&Workspace>, accounts: &[pill_proto::Account]) -> bool {
+    /// Whether a compaction run now in `harness`, on `model` (`row`, the
+    /// record's, where it has one) from `source`, reads the cache it left:
+    /// in the same harness, on the same model and signed in as it was. Else
+    /// it would re-read the whole context cold, which is what it is run to
+    /// avoid.
+    pub(crate) fn read_by(&self, harness: &str, row: Option<&pill_proto::Model>, model: Option<&str>, source: Option<&str>, workspace: Option<&Workspace>, accounts: &[pill_proto::Account]) -> bool {
         if !same_harness(&self.harness, harness) || self.model.as_deref() != model {
             return false;
         }
         let routing = workspace.map(|workspace| workspace.routing.clone()).unwrap_or_default();
         let pill_router = workspace.and_then(|workspace| workspace.pill_router.as_ref());
-        let routing = pill_proto::api::routing_for_turn(harness, model, source, &routing, accounts, pill_router);
+        let routing = pill_proto::api::routing_for_turn_of(harness, row, model, source, &routing, accounts, pill_router);
         pill_proto::api::harness_auth(harness, &routing, accounts) == self.sign_in
     }
 }
@@ -456,7 +457,11 @@ impl Runner {
                 let policy = ContextPolicy::of(role.as_ref());
                 let (harness, set, sign_in, cache_readable) = match ran {
                     Some(ran) => {
-                        let readable = ran.read_by(&harness, row.model.as_deref(), source.as_deref(), workspace.as_ref(), &accounts);
+                        let model_row = match &row.model {
+                            Some(model) => store.find::<pill_proto::Model>(model)?,
+                            None => None,
+                        };
+                        let readable = ran.read_by(&harness, model_row.as_ref(), row.model.as_deref(), source.as_deref(), workspace.as_ref(), &accounts);
                         (ran.harness, ran.set, ran.sign_in, readable)
                     }
                     None => {
@@ -830,7 +835,7 @@ mod tests {
     fn a_cache_is_readable_only_while_its_harness_is_signed_in_as_it_was() {
         use pill_proto::api::EffectiveAuth;
         let run = |sign_in| CacheRun { since: 1, harness: "claude-code".into(), model: None, set: None, sign_in };
-        let read = |run: CacheRun| run.read_by("claude-code", None, None, None, &[]);
+        let read = |run: CacheRun| run.read_by("claude-code", None, None, None, None, &[]);
         assert!(read(run(EffectiveAuth::NotSetUp)), "nothing set up, then and now");
         for was in [EffectiveAuth::PillRouter, EffectiveAuth::Account { account: Some("Claude".into()) }, EffectiveAuth::Api { provider: Some("Plain".into()) }] {
             assert!(!read(run(was.clone())), "{was:?}");
@@ -845,7 +850,7 @@ mod tests {
     fn a_cache_is_readable_only_in_its_own_harness_and_on_its_own_model() {
         let sign_in = pill_proto::api::EffectiveAuth::NotSetUp;
         let ran = CacheRun { since: 1, harness: "claude-code".into(), model: Some("a".into()), set: None, sign_in };
-        let read = |harness: &str, model: Option<&str>| ran.read_by(harness, model, None, None, &[]);
+        let read = |harness: &str, model: Option<&str>| ran.read_by(harness, None, model, None, None, &[]);
         assert!(read("claude-code", Some("a")) && read("Claude Code", Some("a")), "as it ran");
         assert!(!read("codex", Some("a")), "another harness");
         assert!(!read("claude-code", Some("b")) && !read("claude-code", None), "another model");
@@ -864,7 +869,7 @@ mod tests {
         let sources = pill_proto::api::MultiHarnessSources { account: true, pill_router: false, providers: vec!["Plain".into()] };
         workspace.routing.harness_sources.insert("opencode".into(), sources);
         let ran = CacheRun { since: 1, harness: "opencode".into(), model: None, set: None, sign_in: pill_proto::api::EffectiveAuth::Api { provider: Some("Plain".into()) } };
-        let read = |source: &str| ran.read_by("opencode", None, Some(source), Some(&workspace), &accounts);
+        let read = |source: &str| ran.read_by("opencode", None, None, Some(source), Some(&workspace), &accounts);
         assert!(read("api:Plain"), "the source it ran from");
         assert!(!read("account"), "moved to its own account since");
     }
