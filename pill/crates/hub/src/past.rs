@@ -2659,21 +2659,11 @@ fn snippet_with_detail(terms: &[String], said: [Option<&str>; 3], detail: Option
     Some(format!("{} … {}{tail}", found.trim_end_matches('…'), window_text(detail, terms, from, SECOND_WINDOW_TOKENS)))
 }
 
-/// What a thread that goes on from a past session names in its origin:
-/// the node, the session and the source.
+/// What a thread made from a copy of a past session, before, names in its
+/// origin: the node, the session and the source. None is made now: this is
+/// only matched against the origins kept, so its form must not change.
 pub fn origin_of(node: &NodeId, source: &str, session: &str) -> String {
     format!("past:{node}:{session}:{source}")
-}
-
-/// The node, source and session a thread's origin names, when it goes on
-/// from a past session.
-pub fn continued_from(from: &str) -> Option<(NodeId, String, String)> {
-    let rest = from.strip_prefix("past:")?;
-    let mut parts = rest.splitn(3, ':');
-    let node = NodeId::parse(parts.next()?).ok()?;
-    let session = parts.next()?.to_owned();
-    let source = parts.next()?.to_owned();
-    Some((node, source, session))
 }
 
 /// One session of a store from before [`WORDS_V2`], for tests: its
@@ -4271,12 +4261,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The form kept in the origins of threads made before: changed, their
+    /// links to their sessions would be lost.
     #[test]
-    fn a_threads_origin_names_the_session_it_goes_on_from() {
+    fn a_past_sessions_origin_keeps_the_form_threads_hold() {
         let node: NodeId = IdGen::new().id(1);
-        let from = origin_of(&node, "~/a folder: with a colon", "0199-ab");
-        assert_eq!(continued_from(&from), Some((node, "~/a folder: with a colon".into(), "0199-ab".into())));
-        assert_eq!(continued_from("a member"), None);
+        assert_eq!(origin_of(&node, "~/a folder: with a colon", "0199-ab"), format!("past:{node}:0199-ab:~/a folder: with a colon"));
     }
 
     /// A node's hello reads its sessions by an index of its own for each
