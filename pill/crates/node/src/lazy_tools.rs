@@ -1208,14 +1208,15 @@ mod tests {
 
     /// What a Hive's check-in is listed beside its core on the tiered surface
     /// (`hub::tools::CHECK_IN_LISTED`), measured as [`LIVE_SIZES`]
-    /// (`LAZY-SIZE check-in` lines, on main at `ee06e416`, 2026-12-30).
+    /// (`LAZY-SIZE check-in` lines, on main at `f964028d` with the ledger's
+    /// `commitments` trimmed, 2027-01-02).
     const LIVE_CHECK_IN_SIZES: &[(&str, usize, usize, usize)] = &[
         ("hold_release", 118, 118, 195),
         ("item_batch", 1_577, 1_577, 209),
         ("outcome_hand_over", 268, 268, 383),
-        ("project_check_in_state", 599, 599, 333),
-        ("project_set_check_in_ledger", 1_832, 1_832, 140),
-        ("project_set_check_in_policy", 2_204, 917, 303),
+        ("project_check_in_state", 599, 599, 283),
+        ("project_set_check_in_ledger", 1_811, 1_811, 150),
+        ("project_set_check_in_policy", 2_233, 946, 303),
         ("thread_member_messages", 545, 545, 383),
     ];
 
@@ -1236,7 +1237,7 @@ mod tests {
     /// Hill-Climb 25A and 31A: a tiered Hive's check-in is told the schemas
     /// it reads first, whole: its ledger and its state. They take the room
     /// `job_start` is given in any other Hive's opening, which says everything
-    /// else it did. The 1,250 B left at these sizes hold `integration_exec`
+    /// else it did. The 1,271 B left at these sizes hold `integration_exec`
     /// first where it is listed, then the smallest of its unranked tools
     /// ([`note_rank`]). The hub's
     /// `a_check_ins_opening_says_its_ledger_state_and_integration_exec_whole`
@@ -1263,7 +1264,7 @@ mod tests {
             let mut names = names_said(said);
             names.sort_unstable();
             assert_eq!(names, wanted);
-            assert_eq!(schemas_said(said), 15_134 + filled);
+            assert_eq!(schemas_said(said), 15_113 + filled);
             assert!(schemas_said(said) <= BUDGET);
         }
 

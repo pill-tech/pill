@@ -3244,14 +3244,14 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// What room is left (1,236 B after 15,148 B, 2027-01-01) goes to its
+/// What room is left (1,257 B after 15,127 B, 2027-01-02) goes to its
 /// unranked tools (`node::lazy_tools::note_rank`): with a command-line
 /// integration, `integration_exec` first (799 B as a check-in is served it,
 /// without `CHECK_IN_CLI_OMITTED`), whole, then `integration_catalog` (88 B)
-/// and `hold_release` (118 B), which leaves 231 B, 37 B too few for
+/// and `hold_release` (118 B), which leaves 252 B, 16 B too few for
 /// `outcome_hand_over`, and too few for a cloud sandbox's preview and file
-/// tools; with none, the smallest of its own. Growth past those 231 B drops
-/// `hold_release`, past 437 B `integration_exec`, and fails here: trim on
+/// tools; with none, the smallest of its own. Growth past those 252 B drops
+/// `hold_release`, past 458 B `integration_exec`, and fails here: trim on
 /// purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_integration_exec_whole() {
