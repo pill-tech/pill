@@ -236,8 +236,9 @@ cut='function cut(line, max) {
 # without the backtrace), or how it ended and, where that says too little, the
 # last of its output. nextest quotes the last panic of any thread, whatever
 # ended the test: so a timeout is said as one, with the last of the output
-# first, and a failure by the panic of the test's own thread (or the error it
-# returned, or the panic it was to have) before another thread's. A record per
+# first, and a failure or an abort by the panic of the test's own thread (or the
+# error it returned, or the panic it was to have) before another thread's, and
+# by the one that began it all before those of a Drop as it unwound. A record per
 # tag: a test's output is escaped there, so holds no `<`. A retry's own output
 # (in its rerunFailure) is left out: the first try's is the test's.
 failing_tests() {
@@ -251,21 +252,47 @@ failing_tests() {
     function ended() { return type (time != "" ? " after " time " s" : "") }
     function clean(line) { gsub(/[\t\r]/, " ", line); return cut(line, 1500) }
     function panics(line) { return line ~ /^thread &apos;.*&apos; (\([0-9]+\) )?panicked at / }
+    # A line of a log: a time, a level or the name of a pill binary first.
+    function logs(line) {
+      return line ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:/ || line ~ /^( *(TRACE|DEBUG|INFO|WARN|ERROR)|pill(-[a-z]+)*:) /
+    }
+    # nextest lists the errors of a test that had several, an abort and a panic
+    # say, each after `* ` and its further lines indented as far: leaves the
+    # panic alone in part, and how the process died in `signal`.
+    function unlist(   i, j, at) {
+      signal = ""
+      if (part[1] !~ /^[0-9]+ errors occurred executing test:/) return
+      for (i = 2; i <= n; i++) if (part[i] ~ /^\* / && panics(substr(part[i], 3))) at = i
+      if (!at) return
+      for (i = 2; i <= n; i++) if (part[i] ~ /^\* process aborted with signal /) signal = substr(clean(part[i]), 18)
+      for (i = at; i <= n && (i == at || part[i] !~ /^\* /); i++) part[++j] = substr(part[i], 3)
+      n = j
+    }
     # Sets why[1..whys] to what part[i] and the lines after it say, up to a
-    # backtrace or the next panic; `where` is the first of them as it was.
-    function say(i) {
+    # backtrace, the next panic, a log line or what follows the right side of an
+    # assert_eq!; `where` is the first of them as it was, `message` the second
+    # of a panic.
+    function say(i,   right) {
       for (whys = 0; i <= n && whys < 13; i++) {
-        if (part[i] ~ /^(note: run with |stack backtrace:)/ || (whys && panics(part[i]))) break
+        if (part[i] ~ /^(note: run with |stack backtrace:|thread caused non-unwinding panic)/) break
+        if (whys && panics(part[i])) break
+        if (right && part[i] ~ /^[^ \t\r})\]]/) break
+        # (What a panic said may itself start as a log line does.)
+        if (whys > panics(why[1]) && logs(part[i])) break
         if (part[i] ~ /[^ \t\r]/) why[++whys] = clean(part[i])
+        if (part[i] ~ /^ right: /) right = 1
       }
       where = whys ? why[1] : ""
       panicked = panics(where)
+      message = panicked && whys > 1 ? why[2] : ""
       # The thread is said only when it is not the one of the test itself.
       own = panicked && index(where, mine) == 1
       if (own) {
         why[1] = substr(where, length(mine) + 1)
         sub(/^\([0-9]+\) /, "", why[1])
       }
+      place = why[1]
+      sub(/:$/, "", place)
       # Where it panicked and the first line of what it said, on one line.
       if (panicked && whys > 1) {
         why[1] = why[1] " " why[2]
@@ -290,21 +317,59 @@ failing_tests() {
       for (i = split(out, line, "\n"); i > 0; i--) if (line[i] ~ start) return clean(line[i])
       return ""
     }
+    # Where in part the last panic of a thread (its line starts with `who`) is
+    # that was not raised as another one unwound: Rust prints those with a full
+    # backtrace (an address in each frame) whatever RUST_BACKTRACE is. With
+    # RUST_BACKTRACE=full each has one: then it is the last, or the one before
+    # where a Drop panicked. The panic Rust aborts with is none of the test:
+    # `latest` is the last one but for it.
+    function root(who,   i, k, at, found, now, seen) {
+      for (i = 1; i <= n; i++) {
+        if (panics(part[i])) {
+          if (at) found = at
+          at = now = 0
+          if (index(part[i], who) == 1) at = now = seen[++k] = i
+        } else if (now && part[i] ~ /^thread caused non-unwinding panic/) {
+          k--
+          at = now = 0
+        } else if (part[i] ~ /^ +[0-9]+: +0x/) at = 0
+      }
+      latest = k ? seen[k] : 0
+      if (at) found = at
+      if (found) return found
+      return k > 1 && dropped && index(where, who) == 1 ? seen[k - 1] : latest
+    }
     # nextest quoted a panic: puts what failed the test first, if that is not
     # it, then the panic a #[should_panic] test was to have.
-    function cause(   other, line, i, at) {
+    function cause(   other, line, i, at, last_words, theirs, also) {
       other = why[1]
       line = harness("^note: test did not panic as expected")
       if (line != "") {
         why[1] = line
         whys = 1
-      } else if (own) other = ""
-      else {
+      } else {
         n = split(err, part, "\n")
-        for (i = n; i > 0 && !(index(part[i], mine) == 1 && panics(part[i])); i--)
-          if (!at && part[i] ~ /^Error: /) at = i
-        if (i || at) say(i ? i : at)
-        else other = ""
+        dropped = message == "panic in a destructor during cleanup"
+        i = root(mine)
+        match(where, /panicked at /)
+        theirs = root(substr(where, 1, RSTART - 1))
+        # An error returned, or what Rust itself died of (a stack overflow), is
+        # said after any panic the test caught.
+        last_words = type ~ /^test abort/ ? "^fatal runtime error: " : "^Error: "
+        for (at = n; at > i && part[at] !~ last_words; at--);
+        if (at > i) {
+          if (part[at - 1] ~ / has overflowed its stack/) at--
+          i = at
+        }
+        if (!i) i = theirs
+        # That a Drop panicked says less than what it panicked with.
+        also = i != theirs ? theirs : dropped ? latest : 0
+        if (also) {
+          say(also)
+          other = why[1]
+        }
+        if (i) say(i)
+        if (!i || why[1] == other) other = ""
       }
       line = harness("^ +expected substring: ")
       if (line != "") {
@@ -324,18 +389,25 @@ failing_tests() {
       if (type == "") type = "failed"
       mine = "thread &apos;" name "&apos; "
       n = split(fail, part, "\n")
+      unlist()
       say(1)
       if (type ~ /^test timeout/) {
-        # A panic before it hung did not end it: said last, unless seen.
+        # A panic before it hung did not end it: said last, unless seen, and
+        # only where it was if what it said is.
         before = whys ? why[1] : ""
         why[1] = ended()
         whys = 1
         last("stderr", err)
         last("stdout", out)
-        for (i = 2; i <= whys; i++) if (why[i] == "stderr: " where) seen = 1
+        for (i = 2; i <= whys; i++) {
+          if (why[i] == "stderr: " where) seen = 1
+          if (message != "" && why[i] == "stderr: " message) before = place
+        }
         if (before != "" && !seen) why[++whys] = "earlier: " before
-      } else if (panicked && type ~ /^(test failure|failed)/) cause()
-      else {
+      } else if (panicked && type ~ /^(test failure|test abort|failed)/) {
+        cause()
+        if (type ~ /^test abort/) why[1] = ended() signal ": " why[1]
+      } else {
         # Its output is wanted when nothing panicked and it did not say why.
         quote = !panicked && (!whys || type !~ /^test failure/)
         if (!whys) why[++whys] = ended()

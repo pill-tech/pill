@@ -9,10 +9,11 @@
 # runs and deleted after (the bin itself kept), that a failing or unbuildable
 # batch fails the run without stopping the next, that the end of the output
 # names what failed in every batch and why (the panics, timeouts and aborts of
-# a JUnit as nextest writes it; the test's own panic before another thread's,
-# the first line of each one's why, no character cut in two) within what an
-# incident quotes, that each batch's JUnit is kept, --keep, the args after `--`, that no cargo can eat the plan from
-# stdin, --help (exit 0, also called by a relative path) and usage errors
+# a JUnit as nextest writes it; the test's own panic before another thread's or
+# its Drop's as it aborted, no log lines after it, the first line of each one's
+# why, no character cut in two) within what an incident quotes, that each
+# batch's JUnit is kept, --keep, the args after `--`, that no cargo can eat the
+# plan from stdin, --help (exit 0, also called by a relative path) and usage errors
 # (exit 2), the memory warning, and that its sampler holds no output open.
 # Runs its script under sh, dash and bash, or the shells given, with the
 # system's awk, or the one PILL_TEST_AWK names; runs of it can go side by side. The merge train runs it when
@@ -320,6 +321,211 @@ took the process down
 </system-err>
         </testcase>
 EOF
+# What ends an abort hides: a panic in a Drop as the test's own panic unwound.
+# As nextest 0.9.152 and Rust 1.101 write it (job_01MBBM9J7VM377GK5ZC1K2VTCZ),
+# the backtraces shortened: the first panic has none, or a short one with
+# RUST_BACKTRACE=1, a full one only with `full`; those raised as it unwound
+# always a full one; the one Rust aborts with may have one or not. Then what
+# a caught panic hides, and log lines after a panic.
+full='stack backtrace:
+   0:     0x5562dfc74ca1 - std[c48635be1e3e3079]::backtrace_rs::backtrace::libunwind::trace
+                               at /rustc/4fe83d83/library/std/src/../../backtrace/src/backtrace/libunwind.rs:117:9'
+run_with='note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace'
+in_drop="panicked at /rustc/4fe83d83/library/core/src/panicking.rs:233:5:
+panic in a destructor during cleanup"
+in_c="panicked at /rustc/4fe83d83/library/core/src/panicking.rs:225:5:
+panic in a function that cannot unwind
+$full"
+abort() { # <test> <the panicking thread, as nextest names it> <its last panic>, stderr before it on stdin
+  echo "<testcase name=\"t::$1\" classname=\"pill-hub::abort\" time=\"0.1\">"
+  echo "            <failure message=\"2 errors occurred executing test\" type=\"test abort\">2 errors occurred executing test:"
+  echo "* process aborted with signal 6 (SIGABRT)"
+  printf '%s\n' "thread &apos;$2 $3" "thread caused non-unwinding panic. aborting." | sed '1s/^/* /; 2,$s/^/  /'
+  echo "</failure>"
+  printf '            <system-out>\nrunning 1 test\n</system-out>\n            <system-err>'
+  cat
+  printf '%s\n' "" "thread &apos;$2 $3" "thread caused non-unwinding panic. aborting." "</system-err>" "        </testcase>"
+}
+{
+  abort drop "t::drop&apos; (11)" "$in_drop" <<EOF
+
+thread &apos;t::drop&apos; (11) panicked at src/caught.rs:1:1:
+caught before
+$run_with
+
+thread &apos;t::drop&apos; (11) panicked at src/lib.rs:20:9:
+assertion \`left == right\` failed: the lists
+  left: 1
+ right: 2
+pill-hub: stopped
+
+thread &apos;t::drop&apos; (11) panicked at src/node.rs:9:9:
+node dropped too soon
+$full
+EOF
+  # With RUST_BACKTRACE=1, and a panic caught in the Drop.
+  abort nested "t::nested&apos; (12)" "$in_drop
+$full" <<EOF
+
+thread &apos;t::nested&apos; (12) panicked at src/lib.rs:21:9:
+the first
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/4fe83d83/library/std/src/panicking.rs:676:5
+note: Some details are omitted, run with \`RUST_BACKTRACE=full\` for a verbose backtrace.
+
+thread &apos;t::nested&apos; (12) panicked at src/node.rs:8:8:
+caught in the drop
+$full
+
+thread &apos;t::nested&apos; (12) panicked at src/node.rs:9:9:
+node dropped too soon
+$full
+EOF
+  # With RUST_BACKTRACE=full.
+  abort full "t::full&apos; (13)" "$in_drop" <<EOF
+
+thread &apos;t::full&apos; (13) panicked at src/caught.rs:2:2:
+caught before
+$full
+
+thread &apos;t::full&apos; (13) panicked at src/lib.rs:25:9:
+the second
+$full
+
+thread &apos;t::full&apos; (13) panicked at src/node.rs:9:9:
+node dropped too soon
+$full
+EOF
+  abort worker "&lt;unnamed&gt;&apos; (14)" "$in_drop" <<EOF
+
+thread &apos;&lt;unnamed&gt;&apos; (14) panicked at src/worker.rs:5:5:
+worker failed
+$run_with
+
+thread &apos;&lt;unnamed&gt;&apos; (14) panicked at src/node.rs:9:9:
+node dropped too soon
+$full
+EOF
+  # The test's own panic, then another thread's.
+  abort both "&lt;unnamed&gt;&apos; (21)" "$in_drop" <<EOF
+
+thread &apos;t::both&apos; (20) panicked at src/lib.rs:26:9:
+its own
+$run_with
+
+thread &apos;&lt;unnamed&gt;&apos; (21) panicked at src/worker.rs:6:6:
+worker failed
+$run_with
+
+thread &apos;&lt;unnamed&gt;&apos; (21) panicked at src/node.rs:9:9:
+node dropped too soon
+$full
+EOF
+  abort in_c "t::in_c&apos; (22)" "$in_c" <<EOF
+
+thread &apos;t::in_c&apos; (22) panicked at src/caught.rs:1:1:
+caught before
+$run_with
+
+thread &apos;t::in_c&apos; (22) panicked at src/ffi.rs:7:7:
+in C
+EOF
+  cat <<'EOF'
+<testcase name="t::caught_abort" classname="pill-hub::abort" time="0.1">
+            <failure message="2 errors occurred executing test" type="test abort">2 errors occurred executing test:
+* process aborted with signal 6 (SIGABRT)
+* thread &apos;t::caught_abort&apos; (15) panicked at src/caught.rs:3:3:
+  caught before
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</failure>
+            <system-err>
+thread &apos;t::caught_abort&apos; (15) panicked at src/caught.rs:3:3:
+caught before
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="t::overflow" classname="pill-hub::abort" time="0.1">
+            <failure message="2 errors occurred executing test" type="test abort">2 errors occurred executing test:
+* process aborted with signal 6 (SIGABRT)
+* thread &apos;t::overflow&apos; (23) panicked at src/caught.rs:3:3:
+  caught before
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</failure>
+            <system-err>
+thread &apos;t::overflow&apos; (23) panicked at src/caught.rs:3:3:
+caught before
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread &apos;t::overflow&apos; (23) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+</system-err>
+        </testcase>
+        <testcase name="t::full_own" classname="pill-hub::abort" time="0.1">
+            <failure message="x" type="test failure with exit code 101">thread &apos;&lt;unnamed&gt;&apos; (25) panicked at src/worker.rs:5:5:
+channel closed
+stack backtrace:
+   0:     0x5562dfc74ca1 - std[c48635be1e3e3079]::backtrace_rs::backtrace::libunwind::trace</failure>
+            <system-err>
+thread &apos;t::full_own&apos; (24) panicked at src/lib.rs:27:9:
+its own
+stack backtrace:
+   0:     0x5562dfc74ca1 - std[c48635be1e3e3079]::backtrace_rs::backtrace::libunwind::trace
+
+thread &apos;&lt;unnamed&gt;&apos; (25) panicked at src/worker.rs:5:5:
+channel closed
+stack backtrace:
+   0:     0x5562dfc74ca1 - std[c48635be1e3e3079]::backtrace_rs::backtrace::libunwind::trace
+</system-err>
+        </testcase>
+        <testcase name="t::returned_after" classname="pill-hub::abort" time="0.1">
+            <failure message="x" type="test failure with exit code 101">thread &apos;t::returned_after&apos; (16) panicked at src/caught.rs:4:4:
+caught before
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-err>
+Error: of a child, before
+
+thread &apos;t::returned_after&apos; (16) panicked at src/caught.rs:4:4:
+caught before
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Error: &quot;no such vault&quot;
+pill-hub: stopped
+</system-err>
+        </testcase>
+        <testcase name="t::error_before" classname="pill-hub::abort" time="0.1">
+            <failure message="x" type="test failure with exit code 101">thread &apos;t::error_before&apos; (17) panicked at src/lib.rs:22:9:
+pill-hub: said no
+2027-01-02T14:58:58.473Z  INFO hub: stopped</failure>
+            <system-err>Error: of a child, before
+
+thread &apos;t::error_before&apos; (17) panicked at src/lib.rs:22:9:
+pill-hub: said no
+2027-01-02T14:58:58.473Z  INFO hub: stopped
+</system-err>
+        </testcase>
+        <testcase name="t::logged" classname="pill-hub::abort" time="0.1">
+            <failure message="x" type="test failure with exit code 101">thread &apos;t::logged&apos; (18) panicked at src/lib.rs:23:9:
+assertion `left == right` failed
+  left: 1
+ right: Node {
+    up: true,
+}
+node 1 stopped</failure>
+        </testcase>
+        <testcase name="t::hung_after" classname="pill-hub::abort" time="600.1">
+            <failure message="x" type="test timeout">thread &apos;t::hung_after&apos; (19) panicked at src/caught.rs:5:5:
+caught before it hung
+node 1 up
+node 2 up</failure>
+            <system-err>
+thread &apos;t::hung_after&apos; (19) panicked at src/caught.rs:5:5:
+caught before it hung
+node 1 up
+node 2 up
+</system-err>
+        </testcase>
+EOF
+} > "$tmp/abort.xml"
 # <count> <width>: failures whose why is two lines of about that width, but a
 # short one for each third.
 wide() {
@@ -505,6 +711,60 @@ boat-hub-tests: failed batches: 2"
     earlier: panicked at src/caught.rs:2:2: caught before it hung
   pill-hub::hidden t::other
     thread '<unnamed>' (52) panicked at src/worker.rs:8:8: took the process down
+boat-hub-tests: failed batches: 2"
+
+  # An abort in a Drop says the panic it unwound from first, then the Drop's;
+  # a returned error comes before a panic caught; no log line is quoted as part
+  # of a panic, nor a caught panic's message twice.
+  run "$sh" abort FAKE_FAIL=alpha FAKE_JUNIT="$tmp/abort.xml" -- --batch 2
+  same "$sh: an abort in a Drop, a caught panic or a log hides no failure" "$(sed -n '/^batch 2 FAILED (exit 100):$/,$p' "$tmp/abort.out")" \
+    "batch 2 FAILED (exit 100):
+  pill-hub::abort t::drop
+    test abort after 0.1 s with signal 6 (SIGABRT): panicked at src/lib.rs:20:9: assertion \`left == right\` failed: the lists
+      left: 1
+     right: 2
+    also: panicked at src/node.rs:9:9: node dropped too soon
+  pill-hub::abort t::nested
+    test abort after 0.1 s with signal 6 (SIGABRT): panicked at src/lib.rs:21:9: the first
+    also: panicked at src/node.rs:9:9: node dropped too soon
+  pill-hub::abort t::full
+    test abort after 0.1 s with signal 6 (SIGABRT): panicked at src/lib.rs:25:9: the second
+    also: panicked at src/node.rs:9:9: node dropped too soon
+  pill-hub::abort t::worker
+    test abort after 0.1 s with signal 6 (SIGABRT): thread '<unnamed>' (14) panicked at src/worker.rs:5:5: worker failed
+    also: thread '<unnamed>' (14) panicked at src/node.rs:9:9: node dropped too soon
+  pill-hub::abort t::both
+    test abort after 0.1 s with signal 6 (SIGABRT): panicked at src/lib.rs:26:9: its own
+    also: thread '<unnamed>' (21) panicked at src/worker.rs:6:6: worker failed
+  pill-hub::abort t::in_c
+    test abort after 0.1 s with signal 6 (SIGABRT): panicked at src/ffi.rs:7:7: in C
+    also: panicked at /rustc/4fe83d83/library/core/src/panicking.rs:225:5: panic in a function that cannot unwind
+  pill-hub::abort t::caught_abort
+    test abort after 0.1 s with signal 6 (SIGABRT): panicked at src/caught.rs:3:3: caught before
+  pill-hub::abort t::overflow
+    test abort after 0.1 s with signal 6 (SIGABRT): thread 't::overflow' (23) has overflowed its stack
+    fatal runtime error: stack overflow, aborting
+    also: panicked at src/caught.rs:3:3: caught before
+  pill-hub::abort t::full_own
+    panicked at src/lib.rs:27:9: its own
+    also: thread '<unnamed>' (25) panicked at src/worker.rs:5:5: channel closed
+  pill-hub::abort t::returned_after
+    Error: \"no such vault\"
+    also: panicked at src/caught.rs:4:4: caught before
+  pill-hub::abort t::error_before
+    panicked at src/lib.rs:22:9: pill-hub: said no
+  pill-hub::abort t::logged
+    panicked at src/lib.rs:23:9: assertion \`left == right\` failed
+      left: 1
+     right: Node {
+        up: true,
+    }
+  pill-hub::abort t::hung_after
+    test timeout after 600.1 s
+    stderr: caught before it hung
+    stderr: node 1 up
+    stderr: node 2 up
+    earlier: panicked at src/caught.rs:5:5
 boat-hub-tests: failed batches: 2"
 
   # Many failures with long first lines, in one batch and in two: each one
