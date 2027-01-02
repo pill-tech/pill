@@ -1582,9 +1582,10 @@ impl Tokens {
 
     /// Whether a thread's token is good for model requests now: the record
     /// has a turn open for it, or its node runs one or holds work for it in
-    /// the background; and it is neither archived nor parked.
+    /// the background; and it is neither archived nor parked. Never on a copy
+    /// of the hub a move left, which serves no token ([`Tokens::whose_asks`]).
     pub fn turn_open(&self, thread: &ThreadId) -> bool {
-        self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).open(thread)
+        !self.keys.is_demoted() && self.seats.read().unwrap_or_else(std::sync::PoisonError::into_inner).open(thread)
     }
 
     /// The caller a token speaks as on the local socket: its thread, while
@@ -2927,6 +2928,7 @@ mod tests {
         }
         assert!(matches!(tokens.whose_asks(&grace), Whose::SideGrace(_)));
         assert_eq!(tokens.caller(&runs), Some(running.clone()));
+        assert!(tokens.turn_open(&running), "its token is said to be good");
         let kept = tokens.keys.tokens().unwrap();
 
         let whose = asked_while(&tokens, &waits, "a wake that will not come", || record.found_demoted()).await;
@@ -2935,6 +2937,7 @@ mod tests {
             assert!(matches!(tokens.whose_asks(token), Whose::Closed(of) if of == *thread), "{what}");
             assert_eq!(tokens.caller(token), None, "{what}");
         }
+        assert!(!tokens.turn_open(&running), "nor is it said to be good");
         assert!(matches!(tokens.whose_asks("no token of any"), Whose::Unknown));
         tokio::time::timeout(Duration::from_secs(5), ending).await.expect("it ends").unwrap();
         assert_eq!(*told.lock().unwrap(), HashSet::from([running, graced, waiting, jobs]), "the gateway is told of each");

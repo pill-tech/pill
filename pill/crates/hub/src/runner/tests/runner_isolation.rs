@@ -5840,6 +5840,74 @@ async fn a_demoted_copy_ends_no_turn_left_open_and_serves_its_token_to_nobody() 
     }
 }
 
+/// What of a hub's upkeep goes on in `hub`, which has a gateway: its
+/// accounts' limits read, dictation's and speech's local models followed.
+fn kept_up(hub: &crate::Hub) -> [bool; 3] {
+    let read = hub.gateway.as_ref().unwrap().feed().discover_models(None);
+    [read, Arc::strong_count(&hub.places.dictation.following) > 1, Arc::strong_count(&hub.places.tts.following) > 1]
+}
+
+/// `itm_01MB9KH117EEVYVSGRV8AGAZFX`: what a hub keeps up by itself stops as
+/// a move demotes it, and a copy a move left begins none of it: no sign-in
+/// is renewed or let go, no limits are read, no local model is followed, no
+/// Agent-Managed node is looked after, and what an older hub left in its
+/// folder stays. The same hub, not demoted, does each as it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_demoted_copy_keeps_nothing_up_that_is_the_moved_hubs() {
+    use std::sync::atomic::Ordering;
+    for demoted in [true, false] {
+        let what = format!("demoted: {demoted}");
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let (hub, owner, dir) = hub_that_runs_with(&format!("moved-away-upkeep-{demoted}"), "claude-code", clock.clone(), |config| config.gateway = Some(config.data.join("no-gateway-here"))).await;
+        assert_eq!(kept_up(&hub), [true; 3], "{what}: the premise");
+        within("the nodes are looked after", || async { (hub.places.agent_nodes.rounds.load(Ordering::Relaxed) > 0).then_some(()) }).await;
+        // A sign-in begun, lapsed by the next start.
+        let begun = crate::oauth::Flow {
+            account: "old".into(),
+            provider: "google-antigravity".into(),
+            state: "s".into(),
+            verifier: "v".into(),
+            redirect_uri: "http://127.0.0.1:8085/".into(),
+            lapses_at: 1_900_000_001_000,
+            device_code: None,
+            interval_s: None,
+            sign_in_rev: None,
+        };
+        hub.keys.put_secret("signin:old", &serde_json::to_string(&begun).unwrap(), 1).unwrap();
+        if demoted {
+            let digest = crate::keys::digest("the move's token");
+            owner_does(&hub, &owner, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" }, "digest": digest })).await;
+            let moved = pill_proto::command::HubDemoted { to: "a new machine".into(), export_id: "e1".into() };
+            hub.record.hub("demoted:e1", Command::HubDemoted(moved)).await.unwrap();
+            hub.places.demote();
+            within("its upkeep stops", || async { (kept_up(&hub) == [false; 3]).then_some(()) }).await;
+        }
+        let config = hub.config.clone();
+        hub.stop().await;
+        let replies = config.data.join("channel-replies.json");
+        std::fs::write(&replies, "{}").unwrap();
+        clock.advance(60_000);
+
+        let hub = crate::Hub::start((*config).clone(), clock).await.unwrap();
+        assert_eq!(hub.record.is_demoted(), demoted);
+        tokio::time::timeout(SOON, hub.settle()).await.expect("it settles");
+        let signing_in = |hub: &crate::Hub| hub.keys.secret("signin:old").is_some();
+        let looked_after = |hub: &crate::Hub| hub.places.agent_nodes.rounds.load(Ordering::Relaxed) > 0;
+        assert_eq!(kept_up(&hub), [!demoted; 3], "{what}: started again");
+        assert_eq!(replies.exists(), demoted, "{what}: its folder");
+        if demoted {
+            // Long enough for a first round of any of it, begun at once.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(signing_in(&hub), "its keys are as the move left them");
+            assert!(!looked_after(&hub), "no node is looked after");
+        } else {
+            within("each is done", || async { (!signing_in(&hub) && looked_after(&hub)).then_some(()) }).await;
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // ------------------ a compaction over, its message's turn being prepared
 
 /// `node` writes piece `seq` of `thread`: a turn of it begun, or ended.

@@ -644,7 +644,7 @@ pub struct AgentNodes {
     wanted: tokio::sync::Notify,
     /// Tests only: how many rounds were planned, due or not.
     #[cfg(test)]
-    rounds: std::sync::atomic::AtomicU32,
+    pub(crate) rounds: std::sync::atomic::AtomicU32,
 }
 
 /// The folder in the hub's data its projects' Agent-Managed servers' SSH

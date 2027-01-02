@@ -2774,10 +2774,14 @@ async fn settle_gone(way: &WayIn, kept: &Handed) {
 /// [`SCOPE_BACKOFF_MOST`] for its scopes alone); one renewed whose
 /// machine was away is handed over again on the next tick; one signed out
 /// is not tried again. What a machine still owes of a sign-in let go is
-/// asked for again ([`handed`]).
+/// asked for again ([`handed`]). Nothing on a copy of the hub a move left:
+/// the sign-ins, and the machines that hold them, are the hub's it moved to.
 #[doc(hidden)]
 pub async fn refresh_all(way: &WayIn) {
     let Ok(rows) = way.record.read(|store| store.all::<IntegrationProfileRow>()).await else { return };
+    if way.record.is_demoted() {
+        return;
+    }
     let catalog = way.custom_plugins.for_owner();
     let flows = &way.remote_mcp_oauth.cli;
     let ledger = || {
@@ -2799,6 +2803,10 @@ pub async fn refresh_all(way: &WayIn) {
         })
         .collect();
     futures_util::future::join_all(gone.iter().map(|kept| settle_gone(way, kept))).await;
+    // Demoted meanwhile: no machine is asked for anything from here on.
+    if way.record.is_demoted() {
+        return;
+    }
     let owed: Vec<Place> = ledger().into_iter().filter(|kept| kept.owed).map(|kept| kept.place).collect();
     let now = Instant::now();
     let due: Vec<(Entry, IntegrationProfileRow)> = rows
@@ -2827,14 +2835,14 @@ pub async fn refresh_all(way: &WayIn) {
 
 /// Renews the hub's CLI sign-ins every [`REFRESH_EVERY`] while the hub
 /// runs: the triggers a machine polls by itself (Zoho Cliq's
-/// `messages.new`) always hold a live token.
-pub fn spawn_refresher(way: &Arc<WayIn>) {
+/// `messages.new`) always hold a live token. None where it is turned off.
+pub fn spawn_refresher(way: &Arc<WayIn>) -> Option<tokio::task::JoinHandle<()>> {
     // A test that drives the refresher itself ([`refresh_all`]) turns it off.
     if std::env::var_os("PILL_HUB_NO_OAUTH_REFRESHER").is_some() {
-        return;
+        return None;
     }
     let weak = Arc::downgrade(way);
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(30), REFRESH_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -2842,7 +2850,7 @@ pub fn spawn_refresher(way: &Arc<WayIn>) {
             let Some(way) = weak.upgrade() else { break };
             refresh_all(&way).await;
         }
-    });
+    }))
 }
 
 #[cfg(test)]
@@ -5035,6 +5043,43 @@ pub(crate) mod tests {
             assert_eq!(keeping.access().as_deref(), kept.then_some("at-kept"), "{name}");
             assert_eq!(keeping.noted(), if kept { vec![(false, true)] } else { vec![] }, "{name}");
             assert_eq!(way.remote_mcp_oauth.cli.was_handed_any(&keeping.key, &keeping.flow.node), kept, "{name}: what it was handed is known still");
+        }
+    }
+
+    /// The refresher on a copy of the hub a move left: what a machine holds
+    /// and owes is the hub's it moved to, so nothing is asked of it and the
+    /// list stays as the move left it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_refresher_asks_nothing_of_a_machine_once_its_hub_moved() {
+        for demoted in [true, false] {
+            let keeping = Keeping::new(&format!("refresher-moved-{demoted}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let way = keeping.hub.way.clone();
+            let mut machine = keeping.pinned().await;
+            let spot = Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: keeping.flow.node.clone() };
+            let to = Handing { spot, envs: v(&[TOKEN_ENV]), profile: keeping.flow.profile_id.clone(), provider: None };
+            way.remote_mcp_oauth.cli.ledger.change(&way.keys, 1, |all| to.entries().iter().for_each(|one| handed::note(all, one))).unwrap();
+            owe(&way, "zoho-cliq", &keeping.flow.profile_id, &[]);
+            let owed = keeping.noted();
+            assert!(owed.iter().any(|(owed, _)| *owed), "the premise: {owed:?}");
+            if demoted {
+                let moving = json!({ "name": "workspace.move_hub", "args": { "dest": { "kind": "new", "mode": "standalone" }, "digest": format!("sha256:{}", "ab".repeat(32)) } });
+                keeping.hub.record.apply(Envelope::new("move", Actor::Member { member: keeping.flow.member.clone() }, serde_json::from_value(moving).unwrap())).await.unwrap();
+                let moved = pill_proto::command::HubDemoted { to: "another machine".into(), export_id: "exp-1".into() };
+                keeping.hub.record.hub("demoted", Command::HubDemoted(moved)).await.unwrap();
+            }
+            let refreshing = tokio::spawn({
+                let way = way.clone();
+                async move { refresh_all(&way).await }
+            });
+            if demoted {
+                assert!(order(&mut machine, 500).await.is_none(), "nothing is asked of it");
+            } else {
+                let back = order(&mut machine, 30_000).await.expect("asked for");
+                assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[TOKEN_ENV]) });
+                done(&machine, back);
+            }
+            soon(refreshing, "the refresher").await.unwrap();
+            assert_eq!(keeping.noted(), if demoted { owed } else { vec![] }, "demoted: {demoted}");
         }
     }
 

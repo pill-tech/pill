@@ -786,6 +786,9 @@ impl Hub {
         // without a gateway.
         let keep = usage::Keep { rows: config.requests_keep, ms: config.requests_keep_ms };
         let usage_store = Arc::new(usage::Requests::open(&config.requests_path(), keep)?);
+        // What a demotion stops of what is begun before the rest of what it
+        // stops is known (`stop_on_demotion`, below).
+        let mut stops_early = Vec::new();
         let mut dictation_feed = None;
         let gateway = match &config.gateway {
             Some(program) => {
@@ -794,9 +797,15 @@ impl Hub {
                 tasks.push(telling);
                 feed.reread(&record).await;
                 // The sign-ins it holds: renewed ahead of time, their limits
-                // read, their projects found.
-                tasks.push(upkeep::renewing(feed.clone(), clock.clone(), upkeep::RENEW_EVERY));
-                tasks.push(quota::start(feed.clone(), record.clone(), clock.clone(), quota::Pace::default()));
+                // read, their projects found. Never on a copy a move left,
+                // nor a shadow: a refresh token used there is used up for the
+                // hub itself.
+                if !no_turns {
+                    let renewing = upkeep::renewing(feed.clone(), clock.clone(), upkeep::RENEW_EVERY);
+                    let reading = quota::start(feed.clone(), record.clone(), clock.clone(), quota::Pace::default());
+                    stops_early.extend([renewing.abort_handle(), reading.abort_handle()]);
+                    tasks.extend([renewing, reading]);
+                }
                 for row in &threads {
                     feed.seat(row);
                 }
@@ -872,9 +881,12 @@ impl Hub {
         if let Some(feed) = dictation_feed {
             places.dictation.use_feed(feed);
         }
-        if !shadow {
-            tasks.push(places.dictation.clone().follow().await);
-            tasks.push(places.tts.clone().follow().await);
+        // Local models and their runners, downloaded and removed as the record
+        // says: never on a copy a move left.
+        if !no_turns {
+            let following = [places.dictation.clone().follow().await, places.tts.clone().follow().await];
+            stops_early.extend(following.iter().map(JoinHandle::abort_handle));
+            tasks.extend(following);
         }
         // The product features this hub offers, worked out once: what its
         // welcome says and what its tools ask (`WayIn::offers_feature`).
@@ -971,11 +983,13 @@ impl Hub {
         // The record told how the Vault password stands, as `keys.db` has
         // it, before anyone is served (VP-1): a hub that stopped between
         // the two never takes a plain yes for a locked item, nor refuses
-        // one for good once the password is off.
-        if !shadow {
+        // one for good once the password is off. A copy a move left takes no
+        // command, so is told nothing.
+        if !no_turns {
             way.vault_lock_noted().await;
-            // When each device was last seen, kept from the first that
-            // connects.
+        }
+        // When each device was last seen, kept from the first that connects.
+        if !shadow {
             way.lines.keep_seen(record.clone());
         }
         // The owner's own integration plugins added, changed or removed (no
@@ -990,8 +1004,9 @@ impl Hub {
         // before they run out, for the triggers a machine polls by itself.
         // Never on a copy a move left: a refresh token used there is used up
         // for the hub it moved to.
-        if !no_turns {
-            integrations::oauth_pkce::spawn_refresher(&way);
+        if let Some(refreshing) = (!no_turns).then(|| integrations::oauth_pkce::spawn_refresher(&way)).flatten() {
+            stops_early.push(refreshing.abort_handle());
+            tasks.push(refreshing);
         }
         // Metered integration sessions (NI-P4): kept as they start, their
         // frames held, stopped by the leader's supervisor below.
@@ -1371,8 +1386,11 @@ impl Hub {
 
         // Antigravity's account where the hub is told of pill-router's grant
         // broker: one row leased from it, serving Antigravity's models, made
-        // now; with none, the row an earlier start made goes.
-        announce_antigravity_broker(&record, config.antigravity_grant_broker.is_some(), clock.now()).await;
+        // now; with none, the row an earlier start made goes. A copy a move
+        // left, or a shadow, leases nothing and keeps the row it was left.
+        if !no_turns {
+            announce_antigravity_broker(&record, config.antigravity_grant_broker.is_some(), clock.now()).await;
+        }
 
         // Steers and stops on their way to a node, kept across a restart.
         let orders = Arc::new(orders::PendingOrders::open(&config.transcripts_path())?);
@@ -1430,7 +1448,6 @@ impl Hub {
         // on: now, each time it is asked (`workspace.pill_router_sync_wanted`,
         // the runner wakes it), every five minutes, and sooner while it is
         // unreachable (10 s doubling to a minute); what it routes kept.
-        let mut stops_early = Vec::new();
         let pill_router_sync = if no_turns {
             Arc::new(tokio::sync::Notify::new())
         } else {
@@ -1978,8 +1995,9 @@ impl Hub {
         // What stops once the hub is demoted: channels kept, pull requests
         // followed, the clock's tick, the providers counted, the threads'
         // sandboxes put to sleep once idle (a sweep under way too) or left
-        // being made (those are the hub's that moved), pill-router asked and
-        // cut short renders told.
+        // being made (those are the hub's that moved), pill-router asked, cut
+        // short renders told, and the sign-ins held, local models and
+        // programs' sign-ins kept up.
         let mut stop_on_demotion = sandboxes_looked_after;
         stop_on_demotion.extend(stops_early);
         // The pill.link relay: connected while the owner keeps it on, and
@@ -2005,7 +2023,10 @@ impl Hub {
             let _ = places.relay.set(relaying.clone());
             tasks.push(relay::turn_early_keys(way.early_keys.clone()));
             tasks.push(relaying.run(record.clone(), clients.clone(), places.demoted()));
-
+        }
+        // The providers counted and the Agent-Managed nodes looked after, over
+        // SSH: never begun on a copy the hub left behind, not only stopped.
+        if runs_here {
             let counting = places.counting(Duration::from_secs(60));
             stop_on_demotion.push(counting.abort_handle());
             tasks.push(counting);
@@ -2043,13 +2064,14 @@ impl Hub {
         // any changed channel is); landed before, at its next change or the
         // hub's next start.
         // The In-app channel is the hub's own: installed whatever folder of
-        // packages it is given, or none.
-        if !shadow {
+        // packages it is given, or none. Neither on a copy the hub left
+        // behind, whose record takes no more commands.
+        if runs_here {
             if let Err(why) = in_app::install_built_in(&record).await {
                 eprintln!("pill-hub: the built-in plugin {} was not installed: {why}", pill_proto::IN_APP_PLUGIN_ID);
             }
         }
-        if let Some(folder) = config.plugins.as_ref().filter(|_| !shadow) {
+        if let Some(folder) = config.plugins.as_ref().filter(|_| runs_here) {
             let said = |failed: Vec<(String, String)>| {
                 for (plugin, why) in failed {
                     eprintln!("pill-hub: the built-in plugin {plugin} was not installed: {why}");
@@ -2249,10 +2271,12 @@ impl Hub {
             let _ = way.page_actions.set(actions.clone());
             // Refreshes that waited for their machines when the hub last
             // stopped wait again (or have their marks cleared).
-            tokio::spawn({
+            let resuming = tokio::spawn({
                 let actions = actions.clone();
                 async move { actions.resume().await }
             });
+            stop_on_demotion.push(resuming.abort_handle());
+            tasks.push(resuming);
             let ticking = actions.start(Duration::from_secs(15));
             stop_on_demotion.push(ticking.abort_handle());
             tasks.push(ticking);
@@ -2265,9 +2289,9 @@ impl Hub {
         // so the channels it starts late are backfilled when they are kept,
         // and nothing it starts or stops crosses what the keeping does.
         // Aborted (a stop, a demotion), the waiting takes both down.
-        // Never from a shadow, which starts no channel (so nothing is still
-        // starting) and keeps none.
-        if !shadow {
+        // Never from a shadow or a copy the hub left behind, which start no
+        // channel (so nothing is still starting) and keep none.
+        if runs_here {
             let keeping = match still_starting {
                 None => channels::keep(record.clone(), book.clone(), channel_host.clone(), channels_started),
                 Some(starting) => {
@@ -2679,10 +2703,13 @@ impl Hub {
         // Channel and assistant threads' harness sessions rotate in place
         // after a while (4 hours by default): idle ones at their next turn,
         // busy ones nudged hourly until they rotate or drain idle. Nothing
-        // running is ever stopped for it.
-        let rotating = session_rotation::keep(record.clone(), clock.clone(), session_rotation::SWEEP_EVERY);
-        stop_on_demotion.push(rotating.abort_handle());
-        tasks.push(rotating);
+        // running is ever stopped for it. Only where turns run: never on a
+        // shadow or a copy the hub left behind.
+        if runs_here {
+            let rotating = session_rotation::keep(record.clone(), clock.clone(), session_rotation::SWEEP_EVERY);
+            stop_on_demotion.push(rotating.abort_handle());
+            tasks.push(rotating);
+        }
 
         // The yeses the hub was stopped in the middle of, finished now that
         // everything they may need (nodes, channels, the usage store) is up.

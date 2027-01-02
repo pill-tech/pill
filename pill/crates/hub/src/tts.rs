@@ -261,6 +261,9 @@ pub struct Tts {
     sessions: Mutex<HashMap<u64, Session>>,
     /// Where frames to lines go, from the feed's start on.
     lines: OnceLock<Box<dyn ToLines>>,
+    /// Tests only: held once more by each [`Tts::follow`] going on.
+    #[cfg(test)]
+    pub(crate) following: Arc<()>,
 }
 
 fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -383,6 +386,8 @@ impl Tts {
             cloud_turns: Semaphore::new(CLOUD_SPEAKING_MOST),
             sessions: Mutex::default(),
             lines: OnceLock::new(),
+            #[cfg(test)]
+            following: Arc::default(),
         })
     }
 
@@ -685,7 +690,11 @@ impl Tts {
         if let Ok(row) = self.row().await {
             self.heal(&row.config);
         }
+        #[cfg(test)]
+        let following = self.following.clone();
         tokio::spawn(async move {
+            #[cfg(test)]
+            let _following = following;
             while changes.changed().await.is_ok() {
                 let (events, set) = self.model_events().await;
                 for event in events.into_iter().filter(|event| event.seq > seen).collect::<Vec<_>>() {

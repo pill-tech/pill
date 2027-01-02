@@ -606,6 +606,9 @@ pub struct Dictation {
     /// A test's builds in place of those pinned ([`Dictation::pin_ffmpeg`]).
     #[cfg(test)]
     ffmpeg_pins_instead: OnceLock<Vec<FfmpegArchive>>,
+    /// Tests only: held once more by each [`Dictation::follow`] going on.
+    #[cfg(test)]
+    pub(crate) following: Arc<()>,
 }
 
 /// How the hub's own install of `ffmpeg` stands this hub run.
@@ -850,6 +853,8 @@ impl Dictation {
             ffmpeg_retry_cooldown_ms: AtomicU64::new(ms(FFMPEG_RETRY_COOLDOWN)),
             #[cfg(test)]
             ffmpeg_pins_instead: OnceLock::new(),
+            #[cfg(test)]
+            following: Arc::default(),
         })
     }
 
@@ -1478,7 +1483,11 @@ impl Dictation {
         if let Some(t) = &chosen {
             self.heal(t);
         }
+        #[cfg(test)]
+        let following = self.following.clone();
         tokio::spawn(async move {
+            #[cfg(test)]
+            let _following = following;
             loop {
                 if changes.changed().await.is_err() {
                     return;
