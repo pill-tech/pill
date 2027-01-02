@@ -39,7 +39,7 @@ A new icon is a line icon unless it names something only Pill has. New hallmarks
 | Corners | Outer 3 to 4.5, never square | Outer 9 to 15, inner 3 |
 | Colour | `currentColor` | `currentColor` |
 
-- **One pill.** Exactly one per icon. If an idea needs two, it is two icons. The one exception is Love, the tapback's heart: two capsules crossed, both solid. As a pill and a line, its other lobe closed to a nick at the 14px it is seen at.
+- **One pill.** Exactly one per icon. If an idea needs two, it is two icons. The one exception is Love, the tapback's heart: two capsules crossed, both solid. As a pill and a line, its other lobe closed to a nick at the 14px it is seen at. A glyph has no pill, and that holds for a bare sign with a closed outline too: the ask bubble (`ui/ask.svg`) and Stop (`ui/stop.svg`) carry `data-part="glyph"`.
 - **The pill does the work.** It is the door, the handle, the hand of the clock, the clapper. Never an ornament.
 - **Upright, level or 45°.** No other angle. The 12° lean belongs to Glossy Buddy.
 - **On the pixel.** At 16 every straight edge and seam of a hallmark falls on a whole pixel. Where the middle falls between two, the seam moves, never blurs: the Wiki's gutter stands one module to the left.
@@ -84,7 +84,7 @@ On light ground the 40% body is 2.6:1 against the page, so the tone edition alwa
 
 ## Right to left
 
-Hallmarks never flip. These line icons and glyphs do, because they point along the line of reading: back, forward, chevron right, arrow left, arrow right, reply, reply from, fork, hand over, undo, redo, open outside, open in app, leave, sidebar, split pane, menu, text, wrap lines, the bulleted list, outline, indent, threads (its tail). Steer is a wheel now, and does not. The numbered list does not either: its 1 and 2 would be read backwards. A pair turns together or not at all, and a control that says a physical side (Slides' Position) holds both still.
+Hallmarks never flip. These line icons and glyphs do, because they point along the line of reading: back, forward, chevron right, arrow left, arrow right, reply, reply from, fork, hand over, undo, redo, open outside, open in app, leave, sidebar, split pane, menu, text, wrap lines, the bulleted list, outline, indent, threads (its tail). Steer is a wheel now, and does not. The numbered list does not either: its 1 and 2 would be read backwards. Nor does the ask bubble (`i-ask`), tail and all: its question mark would be backwards. A pair turns together or not at all, and a control that says a physical side (Slides' Position) holds both still.
 
 ## Keeping it this way
 
