@@ -967,7 +967,10 @@ enum Tok {
     Out,
     /// Another redirect taking a word (`<`, `2>`, `<<<`): skipped.
     Skip,
-    /// A here-document's body, for the command it feeds.
+    /// The `<<` of a here-document, in the command it feeds.
+    Feeds,
+    /// A here-document's body, at the end of its `<<`'s line: after what
+    /// else stands on it.
     Here(String),
 }
 
@@ -1217,6 +1220,7 @@ impl Lexer {
                             lx.at += 3;
                         } else {
                             lx.at += 2;
+                            lx.toks.push(Tok::Feeds);
                             if here(&lx.chars, &mut lx.at, &mut lx.heredocs).is_none() {
                                 // Where it ends is not known, nor then what
                                 // follows it.
@@ -1266,7 +1270,9 @@ impl Lexer {
                             lx.variable(true);
                             continue;
                         }
-                        if let Some(end) = lx.substitution() {
+                        // One in a `${…}` is within its end already, and
+                        // may be text there (`${f%'$('}`).
+                        if let Some(end) = if lx.at < braces { None } else { lx.substitution() } {
                             lx.word.extend(&lx.chars[lx.at..end]);
                             lx.at = end;
                             continue;
@@ -1327,8 +1333,8 @@ impl Lexer {
 /// Past what closes the parenthesis at `open`, or the `${…}` in double quotes
 /// that begins there, if anything does: quotes (and a `$(…)` in them, with
 /// quotes of its own), `${…}`, comments and here-documents aside. All of
-/// `chars` where a here-document's end is not known. In one pass, but for
-/// what [`quotes_in_braces`] has `looked` ahead through.
+/// `chars` where a here-document's end is not known, or cannot come. In one
+/// pass, but for what [`quotes_in_braces`] has `looked` ahead through.
 fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum In {
@@ -1426,6 +1432,10 @@ fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
                 at += 1;
                 let Some(In::Parens { from, .. }) = now else { continue };
                 for (delimiter, strip) in heredocs.drain(from..) {
+                    if delimiter.contains(&'\n') {
+                        // No one line is it: all the rest is the body.
+                        return Some(chars.len());
+                    }
                     loop {
                         let line = chars.get(at..)?;
                         let end = line.iter().position(|&c| c == '\n');
@@ -1613,8 +1623,14 @@ struct Simple {
     outs: Vec<String>,
     here: Vec<String>,
     sums: Vec<String>,
+    /// Whether a redirect stands in it, which makes it a command with no
+    /// word too. A here-document's body alone may be an earlier one's.
+    redirected: bool,
     before: Sep,
     after: Sep,
+    /// Whether commands that `&&` and `||` may join begin with it: not with
+    /// what stands right after a `(`, a `)` or a function's `()`.
+    begins: bool,
 }
 
 /// A command's simple commands, where its subshells open and close, and
@@ -1628,7 +1644,7 @@ enum Part {
 
 fn parts(toks: Vec<Tok>) -> Vec<Part> {
     let mut all: Vec<Part> = Vec::new();
-    let mut now = Simple::default();
+    let mut now = Simple { begins: true, ..Simple::default() };
     let mut toks = toks.into_iter().peekable();
     let end = |all: &mut Vec<Part>, now: &mut Simple, after: Sep| {
         let mut done = std::mem::take(now);
@@ -1641,20 +1657,24 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
             // Only a word is either's: a `>(…)` is none, and what stands
             // after it is not theirs to take.
             Tok::Out => {
+                now.redirected = true;
                 if let Some(Tok::Word(target)) = toks.next_if(|tok| matches!(tok, Tok::Word(_))) {
                     now.outs.push(target);
                 }
             }
             Tok::Skip => {
+                now.redirected = true;
                 toks.next_if(|tok| matches!(tok, Tok::Word(_)));
             }
+            Tok::Feeds => now.redirected = true,
             Tok::Here(body) => now.here.push(body),
             Tok::Sum(sum) => now.sums.push(sum),
             // A new line right after `&&`, `||` or `|`: what they join goes on.
-            Tok::Sep(Sep::Then) if matches!(now.before, Sep::And | Sep::Or | Sep::Pipe) && now.words.is_empty() && now.outs.is_empty() && now.sums.is_empty() => {}
+            Tok::Sep(Sep::Then) if matches!(now.before, Sep::And | Sep::Or | Sep::Pipe) && now.words.is_empty() && now.sums.is_empty() && !now.redirected => {}
             Tok::Sep(sep) => {
                 end(&mut all, &mut now, sep);
                 now.before = sep;
+                now.begins = !matches!(sep, Sep::And | Sep::Or | Sep::Pipe);
             }
             Tok::Open => {
                 end(&mut all, &mut now, Sep::Then);
@@ -1931,6 +1951,8 @@ impl Shell {
     fn arm(&mut self) {
         let from = self.open.last().map_or(0, |frame| frame.made);
         self.unsure(from).iter().for_each(|name| self.vars.undo(name));
+        // What the `else` itself was read to begin counted those.
+        self.list();
     }
 
     /// Commands that `&&` and `||` may join begin here.
@@ -2019,8 +2041,9 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
             Part::Close => shell.close(),
             Part::Defines => shell.defines = true,
             Part::Simple(simple) => {
-                // What stands after a subshell has no words.
-                if !matches!(simple.before, Sep::And | Sep::Or | Sep::Pipe) && !simple.words.is_empty() {
+                // A function's body goes on with what its name stands in,
+                // on a line of its own too.
+                if simple.begins && !shell.defines {
                     shell.list();
                 }
                 written_by_one(&simple, &mut shell, depth, out);
@@ -2082,7 +2105,8 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
         at += 1;
     }
     let said = &words[at.min(words.len())..];
-    if !said.is_empty() {
+    // A count is a whole body too (`f() ((1))`), as is a lone redirect.
+    if !said.is_empty() || !simple.sums.is_empty() || simple.redirected {
         shell.defines = false;
     }
     simple.sums.iter().for_each(|sum| shell.vars.count(sum));

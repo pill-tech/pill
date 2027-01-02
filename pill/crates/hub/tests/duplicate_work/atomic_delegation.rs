@@ -1105,6 +1105,9 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("f=/a.md; x=\"p ${y:-a \"it's\" b} q\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("f=/a.md; x=\"${y:-\"$(echo \"it's\")\"}\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         ("f=/a.md; y=k; x=\"${y%'\"'}\"; f=/b.md # \"\necho x > \"$f\"", &["/b.md"]),
+        // Nor does a `$(` that a pattern quotes open one.
+        ("f=/a.md; y=k; x=\"${y%'$('}\"; f=/b.md # it's )\"\necho x > \"$f\"", &["/b.md"]),
+        ("f=/a.md; y=; x=\"${y:-$(f=/c.md; echo \"it's $f }\")}\"; echo x > \"$f\"", &["/a.md"]),
         ("f=/a.md; x=\"${y:-\"a\"}${z:-\"it's\"}\"; f=/b.md # don't\necho x > \"$f\"", &["/b.md"]),
         // A here-document whose `$(…)` ends before its line does not wait for one
         // outside it; one of a plain subshell's does.
@@ -1126,6 +1129,8 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("cat <<$'A\\u0041\\U00000042'\nit's\nAAB\necho x > /a.md", &["/a.md"]),
         ("cat <<-$'A B'\nit's\n\tA B\necho x > /a.md", &["/a.md"]),
         ("cat <<$'A\\'B'; echo y > /b.md\nit's\nA'B\necho x > /a.md", &["/b.md", "/a.md"]),
+        // One of two lines is never found: all that follows is its body.
+        ("cat <<$'A\\nB'; echo y > /b.md\nits\nA\nB\necho x > /a.md", &["/b.md"]),
         ("x=$(cat <<$'\\x41\\x2e'\nit's\nA.\n); echo x > /a.md", &["/a.md"]),
         ("x=\"$(cat <<$'A\\x41B'\nit's\nAAB\n)\"; echo x > /a.md", &["/a.md"]),
         // A `local` that runs on every call is one whatever `||` has follow it.
@@ -1134,6 +1139,29 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("g() { local f=/c.md || return; f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
         ("g() { local f || { : & wait; }; f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
         ("g() { local f; : || : & wait; f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        // Before a subshell, a count or a lone redirect that `&` runs apart, too.
+        ("g() { local f; ( : ) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f\n( : ) || ( : ) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f; ((1)) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f; >/dev/null & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        // And in an `else`, or after a function or an array.
+        ("g() { if [ -n \"$1\" ]; then local a; else local f; : & f=/b.md; fi; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f; h() { :; } & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f; a=(1) b=2 & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        // A function's body may stand on a line of its own, and what follows
+        // it begins others, though the body is but a count.
+        ("g() { local f; h()\n{ :; } & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f; function h\n{ :; } & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f; function h\n( : ) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f || h() ((1)); : & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f || h()\n((1))\n: & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        // So does what follows a redirect alone after `||`.
+        ("g() { local f || </dev/null\n: & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        ("g() { local f || <<EOF\nx\nEOF\n: & f=/b.md; }; f=/a.md; g; echo x > \"$f\"", &["/a.md"]),
+        // A here-document's body is on the lines after its `|`, and what it is
+        // piped to after those.
+        ("cat <<EOF |\necho x > /a.md\nEOF\nsh", &["/a.md"]),
+        ("cat <<EOF |\n\nEOF\n\ntee /a.md", &["/a.md"]),
     ];
     for (command, want) in cases {
         assert_eq!(exec_written_paths(command), want.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>(), "{command}");
@@ -1256,6 +1284,27 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "g() { local f && : & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
         "g() { { local f; } || : & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
         "g() { local f || ( : ) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        // In an `else`, an `elif` or a later arm of a `case` too, and where a
+        // function or an array is made in it.
+        "g() { if [ -n \"$1\" ]; then local a; else local f || : & f=/b.md; fi; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { if [ -n \"$1\" ]; then local a; elif local f || : & f=/b.md; then :; fi; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { case x in y) local a ;; x) local f || : & f=/b.md ;; esac; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || h() { :; } & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || h()\n{ :; } & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || a=(1) b=2 & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || function h\n{ :; } & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || function h\n( : ) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || function h\n((1)) & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        "g() { local f || function h\nif :; then :; fi & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
+        // Nor is a here-document fed to what comes after its command: not past a
+        // function whose body is a count, nor past a `||` it stands after.
+        "h() ((1)) <<EOF\necho y > /wrong.md\nEOF\nsh </dev/null",
+        "h()\n((1)) <<EOF\necho y > /wrong.md\nEOF\nsh </dev/null",
+        ": || <<EOF\necho y > /wrong.md\nEOF\nsh </dev/null",
+        ": && <<EOF\necho y > /wrong.md\nEOF\nsh </dev/null",
+        ": | <<EOF\necho y > /wrong.md\nEOF\nsh </dev/null",
+        // And a command on the line after its body is still what `&&` joins.
+        "f=/a.md; false <<EOF &&\nx\nEOF\nf=/b.md; echo x > \"$f\"",
         "g() { : && local f || : & f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
         "g() { [ -z \"$1\" ] || local f || return; f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
         "g() { echo hi | local f || return; f=/b.md; }; f=/a.md; g; echo x > \"$f\"",
@@ -1282,6 +1331,8 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "x=\"$(echo \"${y:-${z%'}}\" \"c d\")\"; echo x > /a.md",
         "x=$(cat <<$'A'\nit's\n$A\n); echo x > /a.md",
         "x=$(cat <<A\\\nB\nit's\nA\n); echo x > /a.md",
+        "x=\"$(cat <<$'A\\nB'\nit's\nA\nB\n)\"\necho x > /a.md",
+        "x=\"$(cat <<'A\nB'\nits\nA\nB\n)\"\necho x > /a.md",
         // Nor one a pipe's last command makes, which zsh runs in this shell.
         "echo hi | { h() { f=/b.md; }; }; f=/a.md; h; echo x > \"$f\"",
         "echo hi | { declare -l f; }; f=/A.md; echo x > \"$f\"",
@@ -1511,6 +1562,7 @@ fn a_pathological_command_is_read_quickly() {
         fill("", "cat <<$'\\x41' ", ""),
         fill("", "cat <<$'", ""),
         fill("", "\"$(c <<$'\\-' ", ""),
+        fill("", "\"$(c <<$'A\\nB')\"\n", ""),
         // Quotes in a `${…}` of others, closed or never, and indexes in many
         // a `$(…)` of its own.
         fill("", "\"${x:-\"", ""),
@@ -1518,10 +1570,14 @@ fn a_pathological_command_is_read_quickly() {
         fill("", "\"${x:-\"it's\"}\" ", ""),
         fill("", "\"${a[`}\" ", ""),
         fill("", "\"$(\"${a[`}\")\" ", ""),
+        fill("\"", "${x%'$('}${x:-$(b \"$c\")}", ""),
         // Lists that `&` runs apart, each with variables of its own.
         fill(&format!("{never}g() {{ "), "local a || b & ", ""),
         fill(&format!("{vars}g() {{ "), "local v1 v2 v3 v4 v5 || b & ", ""),
         fill(&format!("{vars}g() {{ "), "{ local v1 || b; } || b & ", ""),
+        fill(&format!("{never}g() {{ "), "if a; then local a; else local a || h()\n{ b; } & fi; ", ""),
+        fill(&format!("{never}g() {{ "), "local a || function h\n{ b; } & local a || h() ((1)); b & ", ""),
+        fill("", "a || <<E\nx\nE\n", ""),
     ] {
         assert!(command.len() <= EXEC_COMMAND_MOST, "{}", command.len());
         assert!(read_beside(&command, "ls", |_| READ_MOST).is_empty(), "{}", &command[command.len() - 40..]);
