@@ -6,15 +6,24 @@ import type { Accessor } from "solid-js";
 import { coversThread, reachOf, reachingWork } from "@pill/sync";
 import type { Reaching, Row } from "@pill/sync";
 import { hydrator, link, useReachParents, useRows, useRowsOf, workingSetActive } from "../sync";
+import { useSharedRows } from "../thread/sharedRows";
 import { str } from "../ui";
 import { parentStateFrom, resolveThreadReaching, sameReaching } from "./threadReach";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";
 
+/** By name, as a list ordered by `name` has them (the sync package's `comparer`): no locale, then by id. */
+const byName = (a: Row, b: Row): number => {
+  const [x, y] = str(a.name) === str(b.name) ? [str(a.id), str(b.id)] : [str(a.name), str(b.name)];
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+
 /** The rows a reach reads, kept current: projects, compartments, threads and lines. */
 export function useReachRows() {
   const projects = useRows("project", () => ({ kind: "project", order: [{ field: "name" }] }));
-  const compartments = useRows("compartment", () => ({ kind: "compartment", order: [{ field: "name" }] }));
+  // The list every pane shares comes in no order: the pickers list these by name.
+  const sharedCompartments = useSharedRows("compartment").rows;
+  const compartments = createMemo(() => [...sharedCompartments()].sort(byName));
   const byId = createMemo(() => new Map([...projects(), ...compartments()].map((r) => [str(r.id), r])));
   const look = {
     project: (id: string) => byId().get(id),

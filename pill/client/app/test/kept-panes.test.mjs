@@ -238,18 +238,86 @@ test("rows from a copy kept from before are whole at once, and loaded only when 
 });
 
 test("no pane, composer or picker, nor a part a pane draws, watches one of those lists on its own", () => {
+  const kinds = '"(?:role|harness|account|compartment|node)"';
+  // By its kind (`useRows("role", …)`), or by its spec alone (`useList(() => ({ kind: "account" }))`).
+  const alone = new RegExp(`\\buseRows(?:Loaded|In|Answered)?\\(\\s*${kinds}|\\buse(?:List|Picks)(?:Loaded)?\\(\\s*\\(\\)\\s*=>[^;]*?\\bkind:\\s*${kinds}`);
+  for (const hook of ["useRows", "useRowsLoaded", "useRowsIn", "useRowsAnswered"]) assert.match(`const rows = ${hook}("harness", () => ({ kind: "harness" }));`, alone, hook);
+  for (const hook of ["useList", "useListLoaded", "usePicks", "usePicksLoaded"]) assert.match(`const keys = ${hook}(() => ({ kind: "account" }));`, alone, hook);
+  assert.match('const keys = useList(() =>\n  on() ? { order: [{ field: "name" }], kind: "node" } : null,\n);', alone, "over several lines, its kind last");
+  assert.doesNotMatch('const a = useList(() => ({ kind: "thread" }));\nconst b = { kind: "account" };', alone, "another list, and a kind named after it");
+  assert.doesNotMatch('const a = useSharedRows("account").rows;', alone);
   const own = ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts", "thread/ExecBadge.tsx", "thread/VerificationCard.tsx", "thread/MoveTo.tsx"];
-  for (const file of [...own, "settings/useTargets.ts", "asks/ReviewBlocks.tsx", "asks/SecretPart.tsx", "attach/RefPicker.tsx"])
-    assert.doesNotMatch(source(file), /useRows(?:Loaded|In|Answered)?\(\s*"(?:role|harness|account|compartment|node)"/, file);
+  for (const file of [...own, "settings/useTargets.ts", "settings/reachRows.ts", "shell/hub.ts", "asks/ReviewBlocks.tsx", "asks/SecretPart.tsx", "attach/RefPicker.tsx"])
+    assert.doesNotMatch(source(file), alone, file);
   // The parts drawn in a pane, each list they read: from the shared watch.
   const reads = (file) => [...source(file).matchAll(/useSharedRows\("(\w+)"\)/g)].map((m) => m[1]).sort();
   assert.deepEqual(reads("thread/ExecBadge.tsx"), ["node", "role"]);
   assert.deepEqual(reads("thread/VerificationCard.tsx"), ["account", "role"]);
   assert.deepEqual(reads("thread/MoveTo.tsx"), ["role"]);
   assert.deepEqual(reads("settings/useTargets.ts"), ["compartment", "node"]);
+  assert.deepEqual(reads("settings/reachRows.ts"), ["compartment"]);
+  assert.deepEqual(reads("shell/hub.ts"), ["account", "harness"]);
   assert.deepEqual(reads("asks/ReviewBlocks.tsx"), ["node"]);
   assert.deepEqual(reads("asks/SecretPart.tsx"), ["compartment"]);
   assert.deepEqual(reads("attach/RefPicker.tsx"), ["compartment"]);
+});
+
+test("a reach's compartments come by name from the shared list, which has no order, as a list ordered by name gives them", async () => {
+  const [rows, setRows] = createSignal([], { ownedWrite: true });
+  globalThis.__reach = { rows };
+  const R = await load("settings/reachRows", {
+    "solid-js": `import { createEffect, createMemo } from ${J(SOLID)};`,
+    "@pill/sync": "const coversThread = () => true, reachOf = () => null, reachingWork = () => null;",
+    "../sync": "const hydrator = {}, link = () => 0, useReachParents = () => () => [], useRows = () => () => [], useRowsOf = () => () => [], workingSetActive = () => false;",
+    "../thread/sharedRows": "const useSharedRows = (kind) => ({ rows: () => (kind === 'compartment' ? globalThis.__reach.rows() : []) });",
+    "../ui": "const str = (v) => (typeof v === 'string' ? v : '');",
+    "./threadReach": "const parentStateFrom = () => null, resolveThreadReaching = () => ({}), sameReaching = () => true;",
+  });
+  const { comparer } = await load("../../sync/src/lists");
+  const given = [["c5", "apps"], ["c2", "Zoo"], ["c4", "Ärzte"], ["c3", "Apps"], ["c1", "apps"], ["c6", "Apps 2"]].map(([id, name]) => ({ id, name }));
+  const byName = comparer({ kind: "compartment", order: [{ field: "name" }] });
+  const ordered = (list) => list.map((r) => [r.id, r]).sort(byName).map(([id]) => id);
+  let gone;
+  const reach = createRoot((d) => ((gone = d), R.useReachRows()));
+  setRows(given);
+  flush();
+  assert.deepEqual(reach.compartments().map((r) => r.id), ["c3", "c6", "c2", "c1", "c5", "c4"], "no locale, and one name twice by id");
+  assert.deepEqual(reach.compartments().map((r) => r.id), ordered(given), "as the sync package orders them");
+  assert.equal(given[0].id, "c5", "the list every pane shares is left as it was");
+  const renamed = given.map((r) => (r.id === "c2" ? { ...r, name: "Aardvark" } : r));
+  setRows(renamed);
+  flush();
+  assert.deepEqual(reach.compartments().map((r) => r.id), ordered(renamed), "a name changed moves its row");
+  assert.equal(reach.name.compartment("c2"), "Aardvark");
+  gone();
+});
+
+test("whether the hub can run a thread is asked again as a harness is added or an account comes or goes, never as one only changes", async () => {
+  const signal = (v) => createSignal(v, { ownedWrite: true });
+  const [harnesses, setHarnesses] = signal([{ id: "h1", name: "codex", state: "ready" }, { id: "h2", name: "claude-code", state: "available" }]);
+  const [accounts, setAccounts] = signal([{ id: "a1" }]);
+  const said = { asked: [], rows: { harness: harnesses, account: accounts } };
+  globalThis.__setup = said;
+  const H = await load("shell/hub", {
+    "solid-js": `import { createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from ${J(SOLID)};`,
+    "../platform/foreground": "const isForeground = () => true, onForegroundEvent = () => () => {};",
+    "../sync": "const status = () => null, link = () => 0, pairedRelay = () => false, useRows = () => () => [], the = () => ({ read: async (what) => (globalThis.__setup.asked.push(what), { setup: { ready: true, needs: [] } }) });",
+    "../thread/sharedRows": "const useSharedRows = (kind) => ({ rows: globalThis.__setup.rows[kind] });",
+  });
+  let gone, hub;
+  createRoot((d) => ((gone = d), (hub = H.useHubSetup())));
+  const asks = (set, rows) => (set && set(rows), flush(), said.asked.length);
+  assert.equal(asks(), 1);
+  await new Promise((r) => setImmediate(r));
+  flush();
+  assert.deepEqual(hub.setup(), { ready: true, needs: [] });
+  assert.equal(asks(setHarnesses, [{ id: "h2", name: "claude-code", state: "available" }, { id: "h1", name: "codex", state: "ready", version: "2" }]), 1, "busier, and in another order");
+  assert.equal(asks(setAccounts, [{ id: "a1", used: 3 }]), 1, "an account only used");
+  assert.equal(asks(setHarnesses, harnesses().map((h) => ({ ...h, state: "ready" }))), 2, "a harness added");
+  assert.equal(asks(setAccounts, [{ id: "a1" }, { id: "a2" }]), 3, "an account added");
+  assert.equal(asks(setAccounts, [{ id: "a2" }]), 4, "an account gone");
+  assert.deepEqual([...new Set(said.asked)], ["hub.status"]);
+  gone();
 });
 
 // ── Kept by thread ──────────────────────────────────────────────────────────────────────────────────────────────────

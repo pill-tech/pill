@@ -5,7 +5,8 @@
 import { createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
-import { link, pairedRelay, status, the, useList, useRows } from "../sync";
+import { link, pairedRelay, status, the, useRows } from "../sync";
+import { useSharedRows } from "../thread/sharedRows";
 import { NO_LATCHES, cutOff, firstSyncRuns, linkWord, nextLatches, showsBackgroundSync, showsFirstSync, syncProgressOf, workspaceKnown } from "./link";
 import type { LinkWord, SyncLatches, SyncPhase, SyncProgress } from "./link";
 
@@ -288,8 +289,8 @@ export interface HubSetup {
  */
 export function useHubSetup(): { setup: Accessor<HubSetup>; refresh: () => void } {
   const [setup, setSetup] = createSignal<HubSetup>({ ready: undefined, needs: [] }, { ownedWrite: true });
-  const harnesses = useRows("harness", () => ({ kind: "harness" }));
-  const accounts = useList(() => ({ kind: "account" }));
+  const harnesses = useSharedRows("harness").rows;
+  const accounts = useSharedRows("account").rows;
   const workspace = useRows("workspace", () => ({ kind: "workspace" }));
   // What the hub's `setup_needs` reads, and nothing else, as one value: unchanged, nothing is asked again.
   const reads = createMemo(() => {

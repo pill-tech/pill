@@ -33,7 +33,8 @@ async function world(t, visibilityState = "visible", kind = "web") {
   const H = await load("shell/hub", {
     "solid-js": `import { createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from ${JSON.stringify(SOLID)};`,
     "../platform": "const getPlatform = () => globalThis.__hubSync.platform;",
-    "../sync": "const status = () => globalThis.__hubSync.status(), link = () => 0, pairedRelay = () => false, the = () => { throw new Error('not started'); }, useList = () => () => [], useRows = () => () => [];",
+    "../sync": "const status = () => globalThis.__hubSync.status(), link = () => 0, pairedRelay = () => false, the = () => { throw new Error('not started'); }, useRows = () => () => [];",
+    "../thread/sharedRows": "const useSharedRows = () => ({ rows: () => [] });",
   });
   const sync = H.useSync();
   flush();
