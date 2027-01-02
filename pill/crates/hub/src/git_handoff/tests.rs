@@ -706,9 +706,9 @@ async fn more_than_a_mebibyte_is_read_and_sent_in_pieces_of_at_most_one() {
     assert_eq!(std::fs::read(&out).unwrap(), body);
     assert_eq!(node.asked.load(Ordering::Relaxed), 3);
     // Sent back in pieces, staged in order, with the digest it is known by.
-    let (digest, mut tokens) = (sha256_file(&out).unwrap(), Vec::new());
-    let payload = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &out, &digest, &mut tokens).await.unwrap();
-    assert_eq!(tokens, ["gh-token"], "named once, as soon as it was said");
+    let (digest, tokens) = (sha256_file(&out).unwrap(), Mutex::<Vec<String>>::default());
+    let payload = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &out, &digest, &tokens, &alone()).await.unwrap();
+    assert_eq!(*tokens.lock().unwrap(), ["gh-token"], "named once, as soon as it was said");
     assert_eq!(*node.staged.lock().unwrap(), body);
     assert_eq!((payload.base64.as_deref(), payload.token.as_deref()), (None, Some("gh-token")));
     assert_eq!(payload.sha256, sha256_file(&out).unwrap());
@@ -716,8 +716,8 @@ async fn more_than_a_mebibyte_is_read_and_sent_in_pieces_of_at_most_one() {
     let small = tmp.0.join("small.bundle");
     std::fs::write(&small, b"tiny").unwrap();
     let before = node.asked.load(Ordering::Relaxed);
-    let inline = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &small, &digest, &mut tokens).await.unwrap();
-    assert_eq!(tokens.len(), 1, "nothing staged for it");
+    let inline = send_file(|order| node.answer(order), &ThreadId::parse("thr_01JD0000000000000000000009").unwrap(), GitStageKind::Bundle, &small, &digest, &tokens, &alone()).await.unwrap();
+    assert_eq!(tokens.lock().unwrap().len(), 1, "nothing staged for it");
     assert_eq!(inline.base64.as_deref(), Some("dGlueQ=="));
     assert_eq!(node.asked.load(Ordering::Relaxed), before);
     // A bundle that changes size while read is refused.
@@ -10722,7 +10722,7 @@ async fn pieces_at(size: usize, rate: u64, delay_ms: u64) -> Vec<u64> {
         tokio::time::sleep(Duration::from_millis(delay_ms + n * 1000 / rate)).await;
         answer
     };
-    send_file(ask, &thread_n(1), GitStageKind::Bundle, &path, "digest", &mut Vec::new()).await.unwrap();
+    send_file(ask, &thread_n(1), GitStageKind::Bundle, &path, "digest", &Mutex::default(), &alone()).await.unwrap();
     assert_eq!(*node.staged.lock().unwrap(), body);
     let sizes = sizes.lock().unwrap().clone();
     sizes
@@ -10961,6 +10961,122 @@ async fn what_a_publish_or_checkpoint_given_up_on_bundled_is_discarded() {
     given_up(3);
 }
 
+/// The line of a file sent with no other beside it.
+fn alone() -> Semaphore {
+    Semaphore::new(SEND_FILES_AT_ONCE as usize)
+}
+
+/// An [`EngineNode`] whose line carries `rate` bytes a second, one piece
+/// after another, and what was on its way to it.
+struct SharedLineNode<'n> {
+    node: &'n EngineNode,
+    rate: u64,
+    line: tokio::sync::Mutex<()>,
+    /// The pieces on their way now, each as long as it is.
+    on_its_way: Mutex<Vec<usize>>,
+    /// The most pieces, and the most bytes, on their way at once.
+    most: Mutex<(usize, usize)>,
+    /// The largest piece.
+    largest: AtomicUsize,
+}
+
+impl<'n> SharedLineNode<'n> {
+    fn new(node: &'n EngineNode, rate: u64) -> SharedLineNode<'n> {
+        SharedLineNode { node, rate, line: tokio::sync::Mutex::default(), on_its_way: Mutex::default(), most: Mutex::default(), largest: AtomicUsize::new(0) }
+    }
+}
+
+impl NodeLink for SharedLineNode<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let HubFrame::GitBundleStagePiece(piece) = &order else { panic!("only pieces are sent") };
+            let n = piece.base64.len();
+            self.largest.fetch_max(n, Ordering::SeqCst);
+            {
+                let mut on_its_way = self.on_its_way.lock().unwrap();
+                on_its_way.push(n);
+                let mut most = self.most.lock().unwrap();
+                *most = (most.0.max(on_its_way.len()), most.1.max(on_its_way.iter().sum()));
+            }
+            let carried = self.line.lock().await;
+            tokio::time::sleep(Duration::from_millis(n as u64 * 1000 / self.rate)).await;
+            drop(carried);
+            {
+                let mut on_its_way = self.on_its_way.lock().unwrap();
+                let at = on_its_way.iter().position(|len| *len == n).unwrap();
+                on_its_way.swap_remove(at);
+            }
+            self.node.answer(order)
+        })
+    }
+}
+
+/// The files of one delivery are staged a few at once on a quick line, so
+/// none waits for every piece of those before it: never more than that few,
+/// each whole, and named in their own order whichever was there first.
+#[tokio::test(start_paused = true)]
+async fn the_files_of_a_delivery_are_staged_a_few_at_once_and_named_in_order() {
+    let tmp = Tmp::new();
+    let engine = EngineNode { repos: HashMap::new(), dir: tmp.0.clone(), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let node = SharedLineNode::new(&engine, 50_000_000);
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(tmp.0.join("none.git"));
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let flow = project_flow(&store, &project, &origin, &node, &thread_n(68), false, 1);
+    // The first is the last to be there; one goes inline among them.
+    let bytes = noise(13 << 20);
+    let made: Vec<(PathBuf, String, &[u8])> = [12_500_000, 8_000_000, 7_000_000, 7_500_000, 10, 1_000_000, 200_000]
+        .iter()
+        .enumerate()
+        .map(|(n, len)| {
+            let path = tmp.0.join(format!("file{n}"));
+            std::fs::write(&path, &bytes[n..n + len]).unwrap();
+            let sha256 = sha256_file(&path).unwrap();
+            (path, sha256, &bytes[n..n + len])
+        })
+        .collect();
+    let files: Vec<(GitStageKind, &Path, &str)> = made.iter().map(|(path, sha256, _)| (GitStageKind::BridgePack, path.as_path(), sha256.as_str())).collect();
+    let tokens = Mutex::default();
+    let sent = send_files(&flow, &files, &tokens).await.unwrap();
+    assert_eq!(sent.len(), made.len());
+    for (payload, (path, sha256, body)) in sent.iter().zip(&made) {
+        assert_eq!(&payload.sha256, sha256, "{}", path.display());
+        match &payload.token {
+            Some(token) => assert!(engine.staged.lock().unwrap()[token] == *body, "{}", path.display()),
+            None => assert_eq!(body.len(), 10, "{}", path.display()),
+        }
+    }
+    assert_eq!(tokens.lock().unwrap().len(), made.len() - 1);
+    assert_eq!(node.most.lock().unwrap().0, SEND_FILES_AT_ONCE as usize);
+}
+
+/// Files sent together never take a slow line for a quick one: there, one
+/// piece is on its way at a time, as small as of a file sent alone, so a
+/// tool's answer behind it is not held up as long as its caller waits. A
+/// quick line soon carries whole mebibytes of several.
+#[tokio::test(start_paused = true)]
+async fn files_sent_together_go_one_small_piece_at_a_time_on_a_slow_line() {
+    let tmp = Tmp::new();
+    let engine = EngineNode { repos: HashMap::new(), dir: tmp.0.clone(), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(tmp.0.join("none.git"));
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let path = tmp.0.join("sent.pack");
+    std::fs::write(&path, noise(6 << 20)).unwrap();
+    let sha256 = sha256_file(&path).unwrap();
+    let files = [(GitStageKind::BridgePack, path.as_path(), sha256.as_str()); SEND_FILES_AT_ONCE as usize + 1];
+    let base64_of = |bytes: u64| bytes.div_ceil(3) as usize * 4;
+    for (rate, at_once, largest) in [(50_000, 1, SEND_PIECE_FIRST), (50_000_000, SEND_FILES_AT_ONCE as usize, ATTACHMENT_PIECE_MOST)] {
+        let node = SharedLineNode::new(&engine, rate);
+        let sent = send_files(&project_flow(&store, &project, &origin, &node, &thread_n(69), false, 1), &files, &Mutex::default()).await.unwrap();
+        assert_eq!(sent.len(), files.len());
+        assert_eq!(node.largest.load(Ordering::SeqCst), base64_of(largest), "{rate} bytes a second");
+        let (pieces, bytes) = *node.most.lock().unwrap();
+        assert_eq!(pieces, at_once, "{rate} bytes a second");
+        assert!((bytes as u64) < 30 * rate, "{rate} bytes a second: {bytes} ahead of an answer");
+    }
+}
+
 /// An [`EngineNode`] that stops answering at the first piece of the `left`th
 /// file staged from now (`hangs`: it never says so), and removes what it is
 /// told to discard.
@@ -11022,8 +11138,10 @@ async fn what_a_fetch_given_up_on_staged_is_discarded() {
     let args = json!({});
     let left = || std::fs::read_dir(store.scratch().unwrap()).unwrap().count();
 
-    // Three packs, then the commit itself: failed at the last of the four,
-    // and at the first, which staged nothing.
+    // Three packs and the commit itself: failed at the last of the four, and
+    // at the first, which staged nothing. Nothing of the checkout moves.
+    let was = || [&["for-each-ref"][..], &["rev-parse", "HEAD"], &["status", "--porcelain"]].map(|args| sh(&a, args));
+    let before = was();
     for (at, staged) in [(4, 3), (2, 1), (1, 0)] {
         let node = cut_short(at, false);
         let why = git_fetch_with(&project_flow(&store, &project, &origin, &node, &thread, false, 1), &args, false, true).await.unwrap_err();
@@ -11031,8 +11149,10 @@ async fn what_a_fetch_given_up_on_staged_is_discarded() {
         assert_eq!(node.discarded.lock().unwrap().len(), staged, "failed at file {at}");
         assert!(engine.staged.lock().unwrap().is_empty());
         assert_eq!(left(), 0);
+        assert_eq!(was(), before);
     }
-    // Its caller gone while a piece was on its way.
+    // Its caller gone while a piece was on its way: the two answered before
+    // it, and the fourth not sent beside it.
     let node = cut_short(3, true);
     {
         let flow = project_flow(&store, &project, &origin, &node, &thread, false, 1);
@@ -11043,6 +11163,7 @@ async fn what_a_fetch_given_up_on_staged_is_discarded() {
     }
     assert_eq!(node.discarded.lock().unwrap().len(), 2);
     assert!(engine.staged.lock().unwrap().is_empty());
+    assert_eq!(was(), before);
     // And one that lands.
     let node = cut_short(usize::MAX, false);
     let got = git_fetch_with(&project_flow(&store, &project, &origin, &node, &thread, false, 1), &args, false, true).await.unwrap();
@@ -12698,6 +12819,75 @@ fn a_joined_repository_left_behind_is_swept_once_stale() {
     }
     assert_eq!(store.sweep(1).unwrap(), 0);
     assert_eq!((cache.exists(), stale.exists(), fresh.exists()), (true, false, true));
+}
+
+#[cfg(unix)]
+fn packs_in(cache: &Path) -> usize {
+    std::fs::read_dir(cache.join("objects/pack")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "pack")).count()
+}
+
+/// A cache of origin due to be cleaned up is left so by `git_fetch`, whose
+/// caller waits for it, and is cleaned up by the sweep: never while a call
+/// holds it, and no longer than until one wants it: left to its work while
+/// none does. A `git_fetch` asked for with a clean-up well under way has that
+/// ended at once, the cache whole.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sweep_cleans_up_a_cache_of_origin_and_lets_go_of_it_for_a_git_fetch() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = StackWorld::new();
+    let (cache, root) = (w.cache(), w.tmp.0.join("hub/git-handoffs"));
+    w.sync();
+    sh(&cache, &["config", "gc.autoPackLimit", "1"]);
+    let repo = w.clone("caller", &[]);
+    let node = w.engine(&repo);
+    let flow = project_flow(&w.store, &w.project, &w.origin, &node, &thread_n(70), false, 2);
+    let args = json!({ "branch": "main" });
+    let moved = w.drift("one.txt");
+    let got = git_fetch_with(&flow, &args, false, true).await.unwrap();
+    assert_eq!(got["commit"].as_str(), Some(moved.as_str()), "{got}");
+    assert_eq!(packs_in(&cache), 2, "due, and left to the sweep");
+
+    // Held by a call: left alone.
+    let lock = cache_lock(&cache);
+    let held = lock.lock().await;
+    clean_caches_up(&root).await;
+    assert_eq!(packs_in(&cache), 2);
+    drop(held);
+    drop(lock);
+
+    // Git stops partway, where it asks this hook of an old object no ref has,
+    // until it is ended.
+    std::fs::write(w.tmp.0.join("old"), "old").unwrap();
+    let old = sh(&cache, &["hash-object", "-w", w.tmp.0.join("old").to_str().unwrap()]);
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 24 * 60 * 60);
+    std::fs::File::open(cache.join("objects").join(&old[..2]).join(&old[2..])).unwrap().set_modified(long_ago).unwrap();
+    let (hook, stalled) = (w.tmp.0.join("stall"), w.tmp.0.join("stalled"));
+    std::fs::write(&hook, format!("#!/bin/sh\n: > '{}'\nsleep 600\n", stalled.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    sh(&cache, &["config", "gc.recentObjectsHook", hook.to_str().unwrap()]);
+    let moved = w.drift("two.txt");
+    let fetching = async {
+        while !stalled.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Nobody wants the cache: looked for many times over, and git let be.
+        // (The lock is asked for last, for that alone may end it.)
+        tokio::time::sleep(CLEAN_UP_YIELDS * 40).await;
+        assert!(cache.join("gc.pid").exists() && cache_lock(&cache).try_lock().is_err(), "a clean-up is under way");
+        git_fetch_with(&flow, &args, false, true).await.unwrap()
+    };
+    // (Far less than the clean-up would take, or may.)
+    let ((), got) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(clean_caches_up(&root), fetching) }).await.expect("the fetch never waits for the clean-up");
+    assert_eq!(got["commit"].as_str(), Some(moved.as_str()), "{got}");
+    assert!(!cache.join("gc.pid").exists() && !cache.join("gc.log").exists(), "ended, and not held back from the next");
+    assert_eq!(packs_in(&cache), 3);
+    sh(&cache, &["fsck", "--strict", "--no-progress"]);
+
+    sh(&cache, &["config", "--unset", "gc.recentObjectsHook"]);
+    clean_caches_up(&root).await;
+    assert!(packs_in(&cache) < 3, "done by the next sweep");
+    assert!(Git::default().has_commit(&cache, &moved));
 }
 
 /// `main` was B0, S (a secret in), T (taken out), of handoffs still kept;

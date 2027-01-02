@@ -107,7 +107,8 @@ const CANCEL_POLL: Duration = Duration::from_millis(25);
 /// for a try again to be begun: with less it could only run out too.
 const RETRY_LEAST: Duration = Duration::from_secs(1);
 /// The most a clean-up of the hub's cache may take ([`Git::clean_up`]): its
-/// caller holds the cache meanwhile, and whoever wants it next waits.
+/// caller holds the cache meanwhile. Longer than whoever asks for a fetch
+/// waits for it, so none is done as part of one.
 const CLEAN_UP_WAIT: Duration = Duration::from_secs(300);
 /// How long after one that did not do its work the next is begun: what git
 /// leaves between its own (`gc.logExpiry`).
@@ -151,6 +152,10 @@ const EMPTY_PACK_BYTES: u64 = 32;
 /// (`pack has N unresolved deltas`) and omit what the bundled commits
 /// restore from below the prerequisite (`bad tree object`). Without the
 /// bitmap the walk takes only the prerequisites' own trees as held.
+///
+/// Set on a thin bridge too ([`Git::pack_one`]): given a bitmap, git copies
+/// what it sends as it lies in the pack, a file's newest version whole, and
+/// never looks for a delta against the older one its receiver has.
 const BUNDLE_NO_BITMAPS: &str = "pack.useBitmaps=false";
 
 /// In a bundle that may be large, git compares each file with one other for
@@ -159,6 +164,8 @@ const BUNDLE_NO_BITMAPS: &str = "pack.useBitmaps=false";
 /// against 25 s) and makes it no smaller. One is enough for a file changed a
 /// little, most often next to its older self, to go as a delta still.
 const BUNDLE_ONE_NEIGHBOUR: &str = "pack.window=1";
+/// The same, said to `git pack-objects` itself.
+const PACK_ONE_NEIGHBOUR: &str = "--window=1";
 
 /// What `git bundle create` is set to for a bundle of at most `max_bytes`.
 /// One kept to what an older hub or a checkpoint takes has git's usual ten:
@@ -169,6 +176,15 @@ fn bundle_settings(max_bytes: u64) -> &'static [&'static str] {
     } else {
         &["-c", BUNDLE_NO_BITMAPS]
     }
+}
+
+/// Whether git is to compare each file with one other alone
+/// ([`BUNDLE_ONE_NEIGHBOUR`]) where it packs what takes `disk` bytes in the
+/// hub's cache for a receiver that takes `most`: a lot of it, and what fits
+/// as it lies there. Past that, or where git cannot say, its usual ten, for
+/// the room they may save.
+fn one_neighbour(disk: Option<u64>, most: u64) -> bool {
+    disk.is_some_and(|disk| disk > GIT_HANDOFF_LEGACY_BUNDLE_MOST && disk <= most)
 }
 
 /// Set where git reads a thread's objects from a repository of ours, whose
@@ -273,9 +289,19 @@ const OWN_SETTINGS: [&str; 12] = [
 /// whatever reads them next.
 const NO_AUTO_UPKEEP: [&str; 2] = ["gc.auto=0", "maintenance.auto=false"];
 
+/// A fetch into the hub's cache keeps the pack origin sent. Git takes one of
+/// under 100 objects apart, however large they are, and a bridge cut from
+/// loose files has each read, compressed and compared anew: 12 s for 140 MiB
+/// of video, against 1 s copied out of a pack.
+const KEEP_FETCHED_PACK: &str = "fetch.unpackLimit=1";
+
 /// `gc --auto` done by the time it returns, never left running behind. (All
 /// `gc` itself goes by: `maintenance.autoDetach` is for `git maintenance`.)
-const UPKEEP_WAITED_FOR: [&str; 1] = ["gc.autoDetach=false"];
+/// And files of 16 MiB and more joined into one pack as they are, never
+/// compared for a delta (one they came with is kept): with each fetch a pack
+/// ([`KEEP_FETCHED_PACK`]) it has those of many to join (17 s for seven packs
+/// of 28 MiB, against 1 s).
+const UPKEEP_WAITED_FOR: [&str; 2] = ["gc.autoDetach=false", "core.bigFileThreshold=16m"];
 
 /// Where git says, in a repository, why its last upkeep in the background
 /// did not do its work. One that does it removes the file.
@@ -1426,10 +1452,12 @@ fn commit_fetch_error(commit: &str, url: &str, stderr: &str) -> String {
 }
 
 /// The packs (and their indexes) git began to write in `cache` and has not
-/// put in place: `objects/pack/tmp_*`. None where it cannot be read.
+/// put in place: `objects/pack/tmp_*`, and `.tmp-*`, as `git repack` names a
+/// pack it has written whole but not yet moved. None where it cannot be read.
 fn half_written_packs(cache: &Path) -> BTreeSet<PathBuf> {
     let entries = std::fs::read_dir(cache.join("objects/pack")).into_iter().flatten().flatten();
-    entries.filter(|entry| entry.file_name().to_string_lossy().starts_with("tmp_")).map(|entry| entry.path()).collect()
+    let half = |name: &str| name.starts_with("tmp_") || name.starts_with(".tmp-");
+    entries.filter(|entry| half(&entry.file_name().to_string_lossy())).map(|entry| entry.path()).collect()
 }
 
 /// A fetch's failure, with why the shallow recovery after it failed too.
@@ -3631,9 +3659,10 @@ impl Git {
             }
         }
         // No clean-up by a fetch itself: it may move the last ref off a
-        // commit that is to be kept first ([`Git::clean_up`] is run after).
+        // commit that is to be kept first ([`Git::clean_up`] is the cache's
+        // holder's to run, apart from any fetch).
         if args.first() == Some(&"fetch") {
-            for setting in NO_AUTO_UPKEEP {
+            for setting in NO_AUTO_UPKEEP.into_iter().chain([KEEP_FETCHED_PACK]) {
                 full.push("-c".into());
                 full.push(setting.into());
             }
@@ -3743,7 +3772,6 @@ impl Git {
         }
         kept?;
         stale?;
-        self.clean_up(cache);
         Ok(())
     }
 
@@ -3938,17 +3966,23 @@ impl Git {
     /// and waits for it: it removes objects' folders, which only the caller,
     /// who holds the cache, keeps from under the next to read there.
     ///
+    /// No sync or fetch does this: each leaves the cache a pack
+    /// ([`KEEP_FETCHED_PACK`]), so every fifty or so git finds them due to be
+    /// joined, all the cache written anew while whoever asked for the fetch
+    /// waits. It is for when nobody does, and to be cancelled once somebody
+    /// wants the cache.
+    ///
     /// Out of time ([`CLEAN_UP_WAIT`]) or cancelled, it is ended gently, and
     /// leaves the cache whole. The pack git was writing is then removed here:
     /// git leaves it, as big as it had got, and looks for such only at the
-    /// end of a clean-up that did its work. One that did not do its work (it failed, ran
-    /// out of time, or left the cache as due as before) would be begun again
-    /// by each sync, holding the cache each time: it is said in git's own
+    /// end of a clean-up that did its work. One that did not do its work (it
+    /// failed, ran out of time, or left the cache as due as before) would be
+    /// begun again each time, for nothing: it is said in git's own
     /// [`UPKEEP_LOG`], which git heeds only in the background, and none is
-    /// begun for [`CLEAN_UP_AGAIN`]. One cancelled is the next sync's to do,
+    /// begun for [`CLEAN_UP_AGAIN`]. One cancelled is the next call's to do,
     /// and so is one due while a dropped commit may have no pin yet
     /// ([`UNPINNED`]).
-    fn clean_up(&self, cache: &Path) {
+    pub fn clean_up(&self, cache: &Path) {
         let log = cache.join(UPKEEP_LOG);
         let lately = std::fs::metadata(&log).is_ok_and(|log| log.len() > 0 && log.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < CLEAN_UP_AGAIN)));
         if lately || self.cancelled() || cache.join(UNPINNED).exists() {
@@ -4811,7 +4845,6 @@ impl Git {
         }
         kept?;
         let commit = at.ok_or_else(|| format!("origin's {what} names no commit"))?;
-        self.clean_up(cache);
         Ok(FetchedRef { remote_ref, cache_ref, commit })
     }
 
@@ -4847,7 +4880,6 @@ impl Git {
             fetched?;
             deleted?;
         }
-        self.clean_up(cache);
         Ok(commit.to_owned())
     }
 
@@ -4957,9 +4989,11 @@ impl Git {
     /// parents the bundle's prerequisites (none for a root commit), so
     /// whatever history the receiver lacks goes to it as a bridge
     /// ([`Git::build_bridge_for`]). The ref it is bundled under is the
-    /// cache's for the moment it takes, and goes however it ends. Says the
-    /// commit the bundle is measured from: its first parent, else itself.
-    pub fn bundle_commit(&self, cache: &Path, commit: &str, branch: &str, out: &Path) -> Result<String, String> {
+    /// cache's for the moment it takes, and goes however it ends. `most`:
+    /// the bytes its receiver takes, held to by the caller; a large one is
+    /// made in less time where it fits either way ([`one_neighbour`]). Says
+    /// the commit the bundle is measured from: its first parent, else itself.
+    pub fn bundle_commit(&self, cache: &Path, commit: &str, branch: &str, most: u64, out: &Path) -> Result<String, String> {
         check_commit_sha(commit)?;
         check_git_ref_name(branch)?;
         let name = format!("refs/heads/{branch}");
@@ -4968,13 +5002,19 @@ impl Git {
             return Err("the hub does not hold that commit".into());
         }
         let parents = self.parents(cache, commit)?;
+        let alone: String = std::iter::once(format!("{commit}\n")).chain(parents.iter().map(|p| format!("^{p}\n"))).collect();
+        let near = one_neighbour(self.disk_usage(cache, &alone), most);
         let made = self.hub_git(cache, &["update-ref", &name, commit, ""])?;
         if !made.ok {
             return Err(format!("git update-ref failed: {}", said(&made.stderr)));
         }
         // No reachability bitmap (see `BUNDLE_NO_BITMAPS`): the cache is
         // bare, so `git gc` writes one by default.
-        let mut args: Vec<String> = vec!["-c".into(), BUNDLE_NO_BITMAPS.into(), "bundle".into(), "create".into(), "--quiet".into(), out.to_string_lossy().into_owned(), name.clone()];
+        let mut args: Vec<String> = vec!["-c".into(), BUNDLE_NO_BITMAPS.into()];
+        if near {
+            args.extend(["-c".into(), BUNDLE_ONE_NEIGHBOUR.into()]);
+        }
+        args.extend(["bundle".into(), "create".into(), "--quiet".into(), out.to_string_lossy().into_owned(), name.clone()]);
         args.extend(parents.iter().map(|p| format!("^{p}")));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let _ = std::fs::remove_file(out);
@@ -5230,11 +5270,7 @@ impl Git {
             if count > max_commits {
                 return Err(full_too_far(max_commits));
             }
-            let packs = match self.pack_one(cache, &["--revs", "--thin"], &revs, limits.max_pack_bytes, out)? {
-                Some(pack) => vec![pack],
-                None if limits.max_packs <= 1 => return Err(past_one_pack(limits.max_pack_bytes)),
-                None => self.pack_several(cache, &["--revs"], &revs, self.disk_usage(cache, &revs), limits, packs_dir)?,
-            };
+            let packs = self.pack_bridge(cache, &["--revs"], true, &revs, || self.disk_usage(cache, &revs), limits, out, packs_dir)?;
             return Ok(BridgePlan::of(packs, Vec::new(), Vec::new(), count, false));
         }
         // A boundary commit the receiver names but is itself asked for (a
@@ -5342,11 +5378,7 @@ impl Git {
         }
         let owned = self.objects_of(cache, &held.iter().chain(&view.anchors).cloned().collect::<Vec<_>>())?;
         let wanted: String = listed.text().lines().filter(|line| line.split_whitespace().next().is_some_and(|oid| !owned.contains(oid))).map(|line| format!("{line}\n")).collect();
-        let packs = match self.pack_one(cache, &[], &wanted, limits.max_pack_bytes, out)? {
-            Some(pack) => vec![pack],
-            None if limits.max_packs <= 1 => return Err(past_one_pack(limits.max_pack_bytes)),
-            None => self.pack_several(cache, &[], &wanted, self.objects_disk(cache, &wanted), limits, packs_dir)?,
-        };
+        let packs = self.pack_bridge(cache, &[], false, &wanted, || self.objects_disk(cache, &wanted), limits, out, packs_dir)?;
         Ok(BridgePlan { unjoined, unjoined_beside: unjoined == Some(UnjoinedBridge::Beside), ..BridgePlan::of(packs, new_roots, drop_roots, merged.len(), ancestor) })
     }
 
@@ -5442,12 +5474,47 @@ impl Git {
         Ok(set)
     }
 
+    /// Packs a bridge of what `input` names (`pack-objects` with `args`)
+    /// into one pack at `out` where it fits (against what the receiver holds,
+    /// if `thin`), else into several in `packs_dir` for a receiver that takes
+    /// them. What takes twice one pack's bytes in the cache already (`disk`)
+    /// is not tried in one first: all git packed until it passed them would
+    /// be thrown away, and packed again. Where `thin`, it always is: the
+    /// cache holds a file's newest version whole, but against the older one
+    /// its receiver has, an edit of it is a few bytes, and no other way sends
+    /// it as that (git never splits a thin pack). Each file is compared with
+    /// one other alone there once they are a lot ([`BUNDLE_ONE_NEIGHBOUR`]),
+    /// however much they take.
+    #[allow(clippy::too_many_arguments)]
+    fn pack_bridge(&self, cache: &Path, args: &[&str], thin: bool, input: &str, disk: impl FnOnce() -> Option<u64>, limits: BridgeLimits, out: &Path, packs_dir: &Path) -> Result<Vec<BridgePack>, String> {
+        let mut one = args.to_vec();
+        if thin {
+            one.push("--thin");
+        }
+        if limits.max_packs <= 1 {
+            return self.pack_one(cache, &one, input, limits.max_pack_bytes, out)?.map(|pack| vec![pack]).ok_or_else(|| past_one_pack(limits.max_pack_bytes));
+        }
+        let disk = disk();
+        if thin || disk.is_none_or(|disk| disk <= limits.max_pack_bytes.saturating_mul(2)) {
+            if one_neighbour(disk, if thin { u64::MAX } else { limits.max_total_bytes }) {
+                one.push(PACK_ONE_NEIGHBOUR);
+            }
+            if let Some(pack) = self.pack_one(cache, &one, input, limits.max_pack_bytes, out)? {
+                return Ok(vec![pack]);
+            }
+        }
+        self.pack_several(cache, args, input, disk, limits, packs_dir)
+    }
+
     /// Packs what `input` names (`pack-objects` with `args`) into `out`,
     /// never written past `max_bytes`: git is ended the moment its pack would
-    /// pass them, `out` removed, and none given back.
+    /// pass them, `out` removed, and none given back. A thin one is made with
+    /// no reachability bitmap ([`BUNDLE_NO_BITMAPS`]), which a clean-up of the
+    /// cache leaves there; all a history, whole, is quicker with it.
     fn pack_one(&self, cache: &Path, args: &[&str], input: &str, max_bytes: u64, out: &Path) -> Result<Option<BridgePack>, String> {
         let _ = std::fs::remove_file(out);
-        let packed = self.run(Some(cache), &os(&[&["pack-objects"], args, &["--stdout", "-q"]].concat()), Input::Bytes(input.as_bytes().to_vec()), Output::FileMost(out, max_bytes), &[], false);
+        let settings: &[&str] = if args.contains(&"--thin") { &["-c", BUNDLE_NO_BITMAPS] } else { &[] };
+        let packed = self.run(Some(cache), &os(&[settings, &["pack-objects"], args, &["--stdout", "-q"]].concat()), Input::Bytes(input.as_bytes().to_vec()), Output::FileMost(out, max_bytes), &[], false);
         let made = match packed {
             Ok(packed) if packed.overflowed => Ok(None),
             Ok(packed) if !packed.ok => Err(format!("the bridge could not be packed: {}", said(&packed.stderr))),
@@ -5494,7 +5561,8 @@ impl Git {
             let borrowed = alternate_line(&objects).ok_or("the hub's cache is in a folder Git cannot borrow from")?;
             write_private(&ours.join("info/alternates"), format!("{borrowed}\n").as_bytes(), 0o600)?;
             let split = format!("--max-pack-size={}", limits.max_pack_bytes);
-            let mut command = os(&[&["pack-objects"], args, &[&split, "-q"]].concat());
+            let near: &[&str] = if one_neighbour(disk, limits.max_total_bytes) { &[PACK_ONE_NEIGHBOUR] } else { &[] };
+            let mut command = os(&[&["pack-objects"], args, near, &[&split, "-q"]].concat());
             command.push(dir.join("p").into_os_string());
             let packed = self.run(Some(cache), &command, Input::Bytes(input.as_bytes().to_vec()), Output::Capture, &[("GIT_OBJECT_DIRECTORY".into(), ours.into_os_string())], false)?;
             if !packed.ok {
@@ -7514,7 +7582,7 @@ mod tests {
     }
 
     /// A clean-up out of time is ended with nothing half done, and not begun
-    /// again by each sync after it, but a day on.
+    /// again by each call after it, but a day on.
     #[cfg(unix)]
     #[test]
     fn a_clean_up_out_of_time_leaves_the_cache_whole_and_is_not_begun_again_at_once() {
@@ -7584,11 +7652,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (scratch, cache) = cache_due("gc-writing");
         let pack = cache.join("objects/pack");
-        let (earlier, stalled, bin) = (pack.join("tmp_pack_before"), scratch.0.join("stalled"), scratch.0.join("git"));
-        std::fs::write(&earlier, "another's").unwrap();
-        // A git that is always at its pack: written in part, by a helper.
-        // (Asked nothing, it does nothing.)
-        let script = format!("#!/bin/sh\n[ $# -gt 0 ] || exit 0\nsh -c \"echo half > objects/pack/tmp_pack_half; echo half > objects/pack/tmp_idx_half; : > '{}'; sleep 60\"\n", stalled.display());
+        let (earlier, stalled, bin) = (["tmp_pack_before", ".tmp-1-pack-before.pack"].map(|name| pack.join(name)), scratch.0.join("stalled"), scratch.0.join("git"));
+        for earlier in &earlier {
+            std::fs::write(earlier, "another's").unwrap();
+        }
+        // A git that is always at its pack: written in part, by a helper, and
+        // one written whole not yet in place. (Asked nothing, it does nothing.)
+        let script = format!("#!/bin/sh\n[ $# -gt 0 ] || exit 0\nsh -c \"echo half > objects/pack/tmp_pack_half; echo half > objects/pack/tmp_idx_half; for ext in pack idx rev bitmap; do echo half > objects/pack/.tmp-2-pack-half.\\$ext; done; : > '{}'; sleep 60\"\n", stalled.display());
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
         // Another test's child may hold the file just written open a moment
@@ -7597,10 +7667,14 @@ mod tests {
         while Command::new(&bin).status().is_err() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
+        // (By what is in the folder, whatever is taken for half written.)
+        let of_no_pack = || files_under(&pack).into_iter().filter(|at| !at.file_name().unwrap().to_string_lossy().starts_with("pack-")).collect::<BTreeSet<PathBuf>>();
         let only_the_earlier = |how: &str| {
             assert!(stalled.exists(), "{how}: it was under way");
-            assert_eq!(half_written_packs(&cache), BTreeSet::from([earlier.clone()]), "{how}");
-            assert_eq!(std::fs::read_to_string(&earlier).unwrap(), "another's", "{how}");
+            assert_eq!(of_no_pack(), BTreeSet::from(earlier.clone()), "{how}");
+            for earlier in &earlier {
+                assert_eq!(std::fs::read_to_string(earlier).unwrap(), "another's", "{how}");
+            }
         };
         Git::new(&bin).with_wait(Duration::from_secs(3)).clean_up(&cache);
         only_the_earlier("out of time");
@@ -7615,12 +7689,14 @@ mod tests {
             while !stalled.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(half_written_packs(&cache).len(), 3, "in part");
+            assert_eq!((of_no_pack().len(), half_written_packs(&cache).len()), (8, 8), "in part");
             cancel.store(true, Ordering::Release);
             cleaning.join().unwrap();
         });
         only_the_earlier("given up");
-        std::fs::remove_file(&earlier).unwrap();
+        for earlier in &earlier {
+            std::fs::remove_file(earlier).unwrap();
+        }
         nothing_half_done(&cache);
         assert_eq!(packs(&cache), 2);
 
@@ -7629,7 +7705,7 @@ mod tests {
     }
 
     /// One that leaves the cache as due as it was (loose objects no ref has,
-    /// too new to remove) is not done over by every sync.
+    /// too new to remove) is not done over by every call.
     #[cfg(unix)]
     #[test]
     fn a_clean_up_that_leaves_the_cache_due_is_not_begun_again_at_once() {

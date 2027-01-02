@@ -2041,7 +2041,7 @@ fn fetch_commit(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, co
     git.sync_cache(cache, &local(bare)).unwrap();
     let out = tmp.at(&unique_name("fetch-"));
     let carried = unique_name("pill-fetch/");
-    let base = git.bundle_commit(cache, commit, &carried, &out).unwrap();
+    let base = git.bundle_commit(cache, commit, &carried, GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap();
     let (needs, _) = bundle_header(&out).unwrap();
     let checked = git.check_prerequisites(repo, &base, &needs).unwrap();
     let pack = tmp.at(&unique_name("bridge-"));
@@ -3054,7 +3054,7 @@ fn an_origin_branch_or_tag_is_fetched_into_the_cache_and_bundled_one_commit() {
     }
     // Bundled alone, cut at its parent, under a ref that is gone after.
     let out = tmp.at("one.bundle");
-    let base = git.bundle_commit(&cache, &a1, "pill-fetch/one", &out).unwrap();
+    let base = git.bundle_commit(&cache, &a1, "pill-fetch/one", GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap();
     assert_eq!(base, b0);
     let (needs, carries) = bundle_header(&out).unwrap();
     assert_eq!(needs, std::slice::from_ref(&b0));
@@ -3063,9 +3063,9 @@ fn an_origin_branch_or_tag_is_fetched_into_the_cache_and_bundled_one_commit() {
     // A root commit: nothing needed, measured from itself.
     let root = sh(&cache, &["rev-list", "--max-parents=0", &a1]);
     let out = tmp.at("root.bundle");
-    assert_eq!(git.bundle_commit(&cache, &root, "pill-fetch/root", &out).unwrap(), root);
+    assert_eq!(git.bundle_commit(&cache, &root, "pill-fetch/root", GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap(), root);
     assert!(bundle_header(&out).unwrap().0.is_empty());
-    assert!(git.bundle_commit(&cache, &"d".repeat(40), "pill-fetch/x", &tmp.at("none.bundle")).is_err());
+    assert!(git.bundle_commit(&cache, &"d".repeat(40), "pill-fetch/x", GIT_HANDOFF_BRIDGE_SINGLE_MOST, &tmp.at("none.bundle")).is_err());
 }
 
 #[test]
@@ -3146,7 +3146,7 @@ fn an_origin_ref_lands_on_a_remote_tracking_ref_or_a_tag_and_a_held_tag_never_mo
     let deliver = |commit: &str, branch: &str, target: &str| -> Result<pill_git_handoff::Applied, String> {
         git.sync_cache(&cache, &local(&bare)).unwrap();
         let out = tmp.at(&unique_name("fetch-"));
-        let base = git.bundle_commit(&cache, commit, branch, &out).unwrap();
+        let base = git.bundle_commit(&cache, commit, branch, GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap();
         let (needs, _) = bundle_header(&out).unwrap();
         let checked = git.check_prerequisites(&repo, &base, &needs).unwrap();
         let pack = tmp.at(&unique_name("bridge-"));
@@ -3290,7 +3290,7 @@ fn a_commit_is_fetched_by_its_id_whether_or_not_a_branch_is_at_it() {
     sh(&cache, &["gc", "-q", "--prune=now"]);
     assert!(git.has_connected_commit(&cache, &b0) && git.has_connected_commit(&cache, &gone), "kept by its pin alone");
     // Bundled for a receiver as any fetched commit is.
-    assert_eq!(git.bundle_commit(&cache, &gone, "pill-fetch/gone", &tmp.at("gone.bundle")).unwrap(), b0);
+    assert_eq!(git.bundle_commit(&cache, &gone, "pill-fetch/gone", GIT_HANDOFF_BRIDGE_SINGLE_MOST, &tmp.at("gone.bundle")).unwrap(), b0);
     git.sync_cache(&cache, &remote).unwrap();
     assert_eq!(pinned(&cache), std::slice::from_ref(&gone), "main has B0");
 }
@@ -4834,7 +4834,7 @@ fn bundled_from_a_bitmap_cache(below: Below, kind: Bitmap) {
     }
     assert_stored_below(&cache, &h, below);
     let out = tmp.at("one.bundle");
-    let base = git.bundle_commit(&cache, &h.tip, "pill-fetch/bitmap", &out).unwrap();
+    let base = git.bundle_commit(&cache, &h.tip, "pill-fetch/bitmap", GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap();
     assert_eq!(base, h.p1);
     let recv = empty_repo(&tmp, "recv");
     deliver_bundle(&git, &tmp, &cache, &recv, &out, &base, "pill-fetch/bitmap", &h.tip).unwrap();
@@ -4945,7 +4945,7 @@ fn unshallow_within(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path
     git.sync_cache(cache, &local(bare))?;
     let out = tmp.at(&unique_name("fetch-"));
     let carried = unique_name("pill-fetch/");
-    let base = git.bundle_commit(cache, commit, &carried, &out)?;
+    let base = git.bundle_commit(cache, commit, &carried, GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out)?;
     let (needs, _) = bundle_header(&out)?;
     let checked = git.check_prerequisites(repo, &base, &needs)?;
     let nothing = checked.missing_prerequisites.is_empty() && checked.shallow_roots.is_empty() && checked.head_commit.is_none() && !checked.has_base;
@@ -5520,7 +5520,7 @@ fn a_new_shallow_root_over_parents_the_receiver_holds_is_never_cut() {
     let bridge = BridgeFiles { pack: &pack, sha256: &pack_sha, extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &[] };
     let carried = unique_name("pill-fetch/");
     let out = tmp.at("y.bundle");
-    git.bundle_commit(&cache, &y, &carried, &out).unwrap();
+    git.bundle_commit(&cache, &y, &carried, GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap();
     let sha = sha256_file(&out).unwrap();
     let applied = git.apply(&ApplyRequest { folder: &repo, branch: &carried, bundle: &out, bundle_sha256: &sha, bridge: Some(bridge), target_ref: "refs/remotes/origin/main", expected_commit: &y, checkout: false, reads_only: true }).unwrap();
     assert!(applied.bridged && applied.commit == y);
@@ -5572,7 +5572,7 @@ fn a_new_root_over_a_dangling_commit_is_put_in_however_deep_its_history_is_missi
     let bridge = BridgeFiles { pack: &pack, sha256: &pack_sha, extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &drop };
     let carried = unique_name("pill-fetch/");
     let out = tmp.at("a9.bundle");
-    git.bundle_commit(&cache, &a9, &carried, &out).unwrap();
+    git.bundle_commit(&cache, &a9, &carried, GIT_HANDOFF_BRIDGE_SINGLE_MOST, &out).unwrap();
     let sha = sha256_file(&out).unwrap();
     let applied = git.apply(&ApplyRequest { folder: &repo, branch: &carried, bundle: &out, bundle_sha256: &sha, bridge: Some(bridge), target_ref: "refs/remotes/origin/main", expected_commit: &a9, checkout: false, reads_only: true }).unwrap();
     assert!(applied.bridged && applied.commit == a9);
@@ -6760,7 +6760,8 @@ fn what_origin_dropped_is_kept_in_the_cache_for_a_while_then_let_go() {
         assert!(why.contains("dropped or rewritten there") && why.contains(&secret[..12]), "{when}: {why}");
     };
     git.sync_cache_at(&cache, &remote, dropped).unwrap();
-    assert_eq!(count(), 1, "cleaned up in that sync");
+    git.clean_up(&cache);
+    assert_eq!(count(), 1, "cleaned up after that sync");
     kept("just dropped");
     git.sync_cache_at(&cache, &remote, dropped + ttl).unwrap();
     kept("at the end of its time");
@@ -6780,8 +6781,8 @@ fn what_origin_dropped_is_kept_in_the_cache_for_a_while_then_let_go() {
 }
 
 /// Taking a handoff into the hub's cache starts no clean-up of git's own,
-/// which would go on removing what the checks after it read; a sync's own
-/// clean-up is still done.
+/// which would go on removing what the checks after it read; nor does a sync,
+/// and one asked for is still done.
 #[test]
 fn taking_a_handoff_in_starts_no_clean_up_of_the_cache() {
     let tmp = Dir::new("no-upkeep");
@@ -6808,7 +6809,9 @@ fn taking_a_handoff_in_starts_no_clean_up_of_the_cache() {
     assert_eq!(packs(), 2, "left as it was taken in");
     upkeep_behind(&cache);
     git.sync_cache(&cache, &remote).unwrap();
-    assert_eq!(packs(), 1, "cleaned up in that sync");
+    assert_eq!(packs(), 2, "nor by a sync");
+    git.clean_up(&cache);
+    assert_eq!(packs(), 1, "cleaned up once asked to");
     assert!(git.has_commit(&cache, tip));
 }
 
@@ -6843,26 +6846,30 @@ fn commit_many(dev: &Path, of: &str, files: usize) -> String {
     sh(dev, &["rev-parse", "HEAD"])
 }
 
-/// A cache of `bare`'s that keeps all it fetches loose, with upkeep it says
-/// is left running behind, due whenever it has two packs.
+/// A cache of `bare`'s with upkeep it says is left running behind, due
+/// whenever it has two packs.
 fn loose_cache(git: &Git, tmp: &Dir, bare: &Path) -> PathBuf {
     let cache = tmp.at("hub/cache.git");
     git.ensure_cache(&cache).unwrap();
-    for (name, value) in [("fetch.unpackLimit", "1000000"), ("gc.autoPackLimit", "1")] {
-        sh(&cache, &["config", name, value]);
-    }
+    sh(&cache, &["config", "gc.autoPackLimit", "1"]);
     upkeep_behind(&cache);
     git.sync_cache(&cache, &local(bare)).unwrap();
     sh(&cache, &["repack", "-q", "-a", "-d"]);
     cache
 }
 
-/// A clean-up of the cache is over when the sync or the fetch that ran it
-/// returns, whatever the cache's own config says of leaving it behind: who
-/// holds the cache then lets go of it, and the next to read there would have
-/// folders removed from under it.
+/// Has `cache` hold origin's `main` loose, as a cache from before each fetch
+/// was kept a pack does.
+fn hold_loose(cache: &Path, bare: &Path) {
+    sh(cache, &[&NO_UPKEEP[..], &["-c", "fetch.unpackLimit=1000000", "fetch", "-q", "--no-tags", &file_url(bare), "+refs/heads/main:refs/loose/main"]].concat());
+}
+
+/// A clean-up of the cache, after a sync or a fetch, is over when it returns,
+/// whatever the cache's own config says of leaving it behind: who holds the
+/// cache then lets go of it, and the next to read there would have folders
+/// removed from under it.
 #[test]
-fn a_clean_up_of_the_cache_is_over_when_its_sync_or_fetch_returns() {
+fn a_clean_up_of_the_cache_is_over_when_it_returns() {
     let tmp = Dir::new("waited-for");
     let git = Git::default();
     let (bare, dev, _) = origin(&tmp);
@@ -6875,21 +6882,25 @@ fn a_clean_up_of_the_cache_is_over_when_its_sync_or_fetch_returns() {
         let marker = sh(&cache, &["hash-object", "-w", dev.join(what).join("0.txt").to_str().unwrap()]);
         sh(&cache, &["update-ref", &format!("refs/tags/{what}"), &marker]);
         sh(&cache, &["repack", "-q"]);
+        hold_loose(&cache, &bare);
+        assert!(loose_folders(&cache) > 200);
         if what == "sync" {
             git.sync_cache(&cache, &remote).unwrap();
         } else {
             git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
         }
+        assert!(loose_folders(&cache) > 200, "{what}: none done as part of it");
+        git.clean_up(&cache);
         assert!(cleaned_up(&cache), "{what}: {} folders of loose objects, gc.pid there: {}", loose_folders(&cache), cache.join("gc.pid").exists());
         assert!(git.has_commit(&cache, &tip), "{what}");
     }
 }
 
-/// A handoff taken into the cache right after a sync that cleaned it up
+/// A handoff taken into the cache right after a clean-up that followed a sync
 /// reads it whole, time after time: nothing goes on removing the folders of
 /// loose objects that git, kept to the cache, goes through.
 #[test]
-fn a_handoff_is_taken_in_right_after_a_sync_that_cleaned_the_cache_up() {
+fn a_handoff_is_taken_in_right_after_a_clean_up_of_the_cache() {
     let tmp = Dir::new("after-clean-up");
     let git = Git::default();
     let (bare, dev, _) = origin(&tmp);
@@ -6906,12 +6917,14 @@ fn a_handoff_is_taken_in_right_after_a_sync_that_cleaned_the_cache_up() {
         commit_many(&dev, &format!("main{round}"), 600);
         sh(&dev, &["push", "-q", "origin", "main"]);
         // What is loose since the last clean-up in a second pack, its loose
-        // copies left: the sync finds a clean-up due, and has them to remove.
+        // copies left: git finds a clean-up due, and has them to remove.
+        hold_loose(&cache, &bare);
         let marker = sh(&cache, &["hash-object", "-w", dev.join(format!("main{round}/0.txt")).to_str().unwrap()]);
         sh(&cache, &["update-ref", "refs/tags/marker", &marker]);
         sh(&cache, &["repack", "-q"]);
-        assert!(loose_folders(&cache) > 0);
+        assert!(loose_folders(&cache) > 200);
         git.sync_cache(&cache, &remote).unwrap();
+        git.clean_up(&cache);
         let into = format!("refs/pill/handoffs/{round}");
         let taken = git.import_bundle(&cache, &bundle, &info.branch, &into, &tip);
         assert!(taken.is_ok(), "round {round}: {taken:?}");
@@ -7023,6 +7036,7 @@ fn a_sync_lets_go_of_the_fetched_copies_origin_no_longer_stands_behind() {
     let ttl = DROPPED_PIN_TTL.as_secs();
     clean_up_due(&cache);
     git.sync_cache_at(&cache, &remote, dropped).unwrap();
+    git.clean_up(&cache);
     assert_eq!(copies(&cache), ["heads/on", "heads/same", "tags/t-same"]);
     let secrets = sorted(["gone", "rewritten", "t-gone", "t-moved", "t-noted"].map(at).into());
     assert_eq!(pinned(&cache), secrets, "and not `merged`, which main has");
@@ -7094,6 +7108,7 @@ fn a_deleted_tags_commit_is_kept_too() {
     assert!(copies(&cache).is_empty());
     clean_up_due(&cache);
     git.sync_cache(&cache, &remote).unwrap();
+    git.clean_up(&cache);
     assert_eq!(pinned(&cache), sorted(vec![plain.clone(), noted.clone(), moved.clone()]));
     sh(&cache, &["gc", "-q", "--prune=now"]);
     assert!([&plain, &noted, &moved].iter().all(|sha| git.has_commit(&cache, sha)));
@@ -7136,8 +7151,9 @@ fn a_pin_that_could_not_be_made_is_made_by_the_next_sync() {
     push("main:refs/heads/two");
     let pins_none = update_ref_git(&tmp, "pins-none", "refs/pill/dropped/*", "echo 'fatal: out of luck' >&2; exit 128");
     assert!(pins_none.fetch_origin_ref(&cache, &remote, Some("two"), None).unwrap_err().contains("out of luck"));
-    // Fetched well, which would clean up.
+    // Fetched well, and a clean-up asked for.
     git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap();
+    git.clean_up(&cache);
     assert!(unpinned.exists() && git.has_commit(&cache, &one) && git.has_commit(&cache, &two));
     git.sync_cache(&cache, &remote).unwrap();
     assert!(!unpinned.exists());
@@ -7187,9 +7203,11 @@ fn a_commit_git_cannot_read_for_a_moment_is_not_taken_for_gone() {
     let why = misses_once(&tmp, 1, "").sync_cache(&cache, &remote).unwrap_err();
     assert!(why.contains(branch.as_str()), "{why}");
     assert!(!sh_ok(&cache, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/branch"]));
+    git.clean_up(&cache);
     assert!(listed().contains(branch.as_str()) && pinned(&cache).is_empty() && git.has_commit(&cache, branch));
     let why = misses_once(&tmp, 1, "error: too many open files").sync_cache(&cache, &remote).unwrap_err();
     assert!(why.contains("too many open files"), "{why}");
+    git.clean_up(&cache);
     assert!(listed().contains(branch.as_str()) && pinned(&cache).is_empty() && git.has_commit(&cache, branch));
     git.sync_cache(&cache, &remote).unwrap();
     assert_eq!((listed(), pinned(&cache)), (String::new(), vec![branch.clone()]));
@@ -7198,6 +7216,7 @@ fn a_commit_git_cannot_read_for_a_moment_is_not_taken_for_gone() {
     push(":refs/heads/copy");
     for nth in [1, 2] {
         assert!(misses_once(&tmp, nth, "").sync_cache(&cache, &remote).is_err(), "{nth}");
+        git.clean_up(&cache);
         assert!(copies(&cache).contains(&"heads/copy".to_owned()) && git.has_commit(&cache, copy), "{nth}");
     }
     git.sync_cache(&cache, &remote).unwrap();
@@ -7211,6 +7230,7 @@ fn a_commit_git_cannot_read_for_a_moment_is_not_taken_for_gone() {
     assert_eq!(named_at(), *named);
     assert!(misses_once(&tmp, 2, "").fetch_origin_ref(&cache, &remote, Some("named"), None).is_err());
     assert_ne!(named_at(), *named);
+    git.clean_up(&cache);
     assert!(listed().contains(named.as_str()) && git.has_commit(&cache, named));
     git.sync_cache(&cache, &remote).unwrap();
     assert_eq!((listed(), pinned(&cache)), (String::new(), sorted(vec![branch.clone(), copy.clone(), named.clone()])));
@@ -7261,7 +7281,7 @@ fn cut_for(git: &Git, tmp: &Dir, bare: &Path, repo: &Path, commit: &str, limits:
     git.sync_cache(&cache, &local(bare))?;
     let bundle = tmp.at(&unique_name("fetch-"));
     let carried = unique_name("pill-fetch/");
-    let base = git.bundle_commit(&cache, commit, &carried, &bundle)?;
+    let base = git.bundle_commit(&cache, commit, &carried, GIT_HANDOFF_BRIDGE_SINGLE_MOST, &bundle)?;
     let (needs, _) = bundle_header(&bundle)?;
     let checked = git.check_prerequisites(repo, &base, &needs)?;
     let (one, packs) = (tmp.at("one"), tmp.at("packs"));
@@ -7555,6 +7575,246 @@ fn a_file_past_the_split_has_a_pack_of_its_own_and_every_limit_refuses_cleanly()
         pill_git_handoff::remove_packs_dir(&tmp.at("packs"));
         assert!(!tmp.at("packs").exists());
     }
+}
+
+/// What a sync or a fetch of a branch brings the hub's cache stays the pack
+/// it came in, however few its objects: a bridge is copied out of it, where
+/// loose files would each be compressed anew.
+#[test]
+fn what_the_cache_fetches_stays_the_pack_it_came_in() {
+    let tmp = Dir::new("kept-packs");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let cache = tmp.at("cache.git");
+    let packs = || pack_files(&cache).iter().filter(|path| path.extension().is_some_and(|ext| ext == "pack")).count();
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    assert_eq!((packs(), loose_folders(&cache)), (1, 0));
+    let more = |name: &str| {
+        commit_bytes(&dev, name, &noise(1 << 20, 9), name);
+        sh(&dev, &["push", "-q", "origin", "main"]);
+    };
+    more("one.bin");
+    git.fetch_origin_ref(&cache, &local(&bare), Some("main"), None).unwrap();
+    assert_eq!((packs(), loose_folders(&cache)), (2, 0));
+    more("two.bin");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    assert_eq!((packs(), loose_folders(&cache)), (3, 0));
+}
+
+/// However many packs the fetches before it left, past the fifty git itself
+/// lets be, a fetch by branch or commit or a sync never has git join them,
+/// which writes all the cache anew while its caller waits: every pack stays
+/// as it came. A clean-up, asked for apart from them, does.
+#[cfg(unix)]
+#[test]
+fn no_fetch_past_the_fiftieth_has_the_cache_packed_anew() {
+    let tmp = Dir::new("many-fetches");
+    let (git, log) = logging_git(&tmp);
+    let (bare, dev, _) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("cache.git");
+    let packs = || pack_files(&cache).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "pack")).collect::<std::collections::BTreeSet<_>>();
+    git.sync_cache(&cache, &remote).unwrap();
+    let mut held = packs();
+    let mut tip = String::new();
+    for n in 1..=60 {
+        tip = commit_file(&dev, "more.txt", &format!("{n}\n"), &format!("M{n}"));
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        match n % 3 {
+            0 => git.sync_cache(&cache, &remote).unwrap(),
+            1 => drop(git.fetch_origin_ref(&cache, &remote, Some("main"), None).unwrap()),
+            _ => drop(git.fetch_origin_commit(&cache, &remote, &tip).unwrap()),
+        }
+        let now = packs();
+        assert!(now.len() == held.len() + 1 && now.is_superset(&held), "fetch {n}: {} packs, then {}", held.len(), now.len());
+        held = now;
+    }
+    let upkeep = || std::fs::read_to_string(&log).unwrap().lines().filter(|line| ["gc --", "repack", "maintenance run"].iter().any(|did| line.contains(did))).count();
+    assert_eq!((held.len(), upkeep()), (61, 0));
+
+    git.clean_up(&cache);
+    assert_eq!((packs().len(), upkeep()), (1, 1), "due all along, and done once asked for");
+    assert!(git.has_commit(&cache, &tip));
+}
+
+/// A full checkout is sent edits of large files as what changed, in one pack
+/// against what it holds, whatever they take in the cache (which holds the
+/// newest version of each whole): more than one pack carries, or than all a
+/// fetch's packs may.
+#[test]
+fn a_full_checkout_is_sent_edits_of_large_files_as_one_thin_pack() {
+    let tmp = Dir::new("thin-edits");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    for i in 0..10 {
+        commit_bytes(&dev, &format!("eval{i}.bin"), &noise(700 << 10, 200 + i), &format!("E{i}"));
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let full = full_clone(&tmp, "full", &bare);
+    for i in 0..10u64 {
+        let mut body = noise(700 << 10, 200 + i);
+        body.extend_from_slice(b"edited");
+        std::fs::write(dev.join(format!("eval{i}.bin")), body).unwrap();
+    }
+    sh(&dev, &["commit", "-q", "-a", "-m", "edit all"]);
+    let tip = commit_file(&dev, "tip.txt", "tip\n", "tip");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    for total in [16u64 << 20, 4 << 20, 3 << 20] {
+        let limits = BridgeLimits { max_pack_bytes: 1 << 20, max_total_bytes: total, ..split() };
+        let sent = cut_for(&git, &tmp, &bare, &full, &tip, limits, false).unwrap();
+        assert_eq!(sent.plan.packs.len(), 1);
+        assert!(sent.plan.packs[0].bytes < 100 << 10);
+        pill_git_handoff::remove_packs_dir(&tmp.at("packs"));
+    }
+}
+
+/// The same from a cache git has cleaned up, which leaves a reachability
+/// bitmap there: it has git send what it holds as it lies, and the cache holds
+/// the newest version of each whole, both having come in its first fetch.
+#[test]
+fn a_full_checkout_is_sent_edits_as_one_thin_pack_from_a_cache_cleaned_up() {
+    let tmp = Dir::new("thin-edits-bitmap");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    for i in 0..4 {
+        commit_bytes(&dev, &format!("eval{i}.bin"), &noise(700 << 10, 400 + i), &format!("E{i}"));
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let full = full_clone(&tmp, "full", &bare);
+    for i in 0..4u64 {
+        commit_bytes(&dev, &format!("eval{i}.bin"), &[noise(700 << 10, 400 + i).as_slice(), b"edited"].concat(), &format!("edit {i}"));
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    // A second pack: a clean-up is due.
+    let tip = commit_file(&dev, "tip.txt", "tip\n", "tip");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    clean_up_due(&cache);
+    git.clean_up(&cache);
+    let with = |ext: &str| pack_files(&cache).iter().filter(|path| path.extension().is_some_and(|e| e == ext)).count();
+    assert_eq!((with("pack"), with("bitmap")), (1, 1), "cleaned up, and a bitmap left");
+    for i in 0..4 {
+        let newest = sh(&dev, &["rev-parse", &format!("{tip}:eval{i}.bin")]);
+        assert_eq!(delta_base_of(&cache, &newest), None, "eval{i}.bin is held whole");
+    }
+
+    let sent = cut_for(&git, &tmp, &bare, &full, &tip, split(), false).unwrap();
+    assert!(sent.plan.packs.len() == 1 && sent.plan.bytes < 100 << 10, "{:?}", sent.plan);
+    land(&git, &full, &sent, &bridge_packs(&sent.plan)).unwrap();
+    assert_eq!(sh(&full, &["rev-parse", "refs/remotes/origin/main"]), tip);
+    sh(&full, &["fsck", "--full", "--no-progress"]);
+}
+
+/// The same once they are a lot, past all a fetch's packs may take: each
+/// compared with one other alone, which finds its older self still, and the
+/// checkout is whole with it.
+#[cfg(unix)]
+#[test]
+fn a_full_checkout_is_sent_edits_of_a_lot_as_one_thin_pack_without_a_long_search() {
+    let tmp = Dir::new("thin-edits-lot");
+    let (git, log) = logging_git(&tmp);
+    let (bare, dev, _) = origin(&tmp);
+    let body = |n: u64| noise(12 << 20, 300 + n);
+    for n in 0..4 {
+        commit_bytes(&dev, &format!("eval{n}.bin"), &body(n), &format!("E{n}"));
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let full = full_clone(&tmp, "full", &bare);
+    for n in 0..4 {
+        commit_bytes(&dev, &format!("eval{n}.bin"), &[body(n).as_slice(), b"edited"].concat(), &format!("edit {n}"));
+    }
+    let tip = commit_file(&dev, "tip.txt", "tip\n", "tip");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let limits = BridgeLimits { max_pack_bytes: 2 << 20, max_total_bytes: 4 << 20, ..split() };
+    let sent = cut_for(&git, &tmp, &bare, &full, &tip, limits, false).unwrap();
+    let ran = std::fs::read_to_string(&log).unwrap();
+    let cuts: Vec<&str> = ran.lines().filter(|line| line.contains("pack-objects ")).collect();
+    assert!(cuts.len() == 1 && cuts[0].contains("--thin") && cuts[0].contains("--window=1"), "{cuts:?}");
+    assert!(sent.plan.packs.len() == 1 && sent.plan.bytes < 1 << 20, "{:?}", sent.plan);
+    land(&git, &full, &sent, &bridge_packs(&sent.plan)).unwrap();
+    assert_eq!(sh(&full, &["rev-parse", "refs/remotes/origin/main"]), tip);
+    sh(&full, &["fsck", "--full", "--no-progress"]);
+}
+
+/// What takes twice one pack's bytes in the cache is cut into several at
+/// once for a shallow checkout, never first into one that is thrown away;
+/// what may still fit one is tried in one, as all is for a full checkout,
+/// which may need but what changed.
+#[cfg(unix)]
+#[test]
+fn a_bridge_far_past_one_pack_is_tried_in_one_only_for_a_full_checkout() {
+    let tmp = Dir::new("far-past-one");
+    let (git, log) = logging_git(&tmp);
+    let (bare, dev, _) = origin(&tmp);
+    let repos = [sandbox(&tmp, "shallow", &bare), full_clone(&tmp, "full", &bare)];
+    // Three files of 700 KiB in the bridge.
+    let tip = grow(&dev, 4);
+    for (repo, far) in repos.iter().zip([0, 1]) {
+        for (most, tried, packs) in [(1 << 20, far, 3), (3 << 19, 1, 2), (4 << 20, 1, 1)] {
+            let _ = std::fs::remove_file(&log);
+            let sent = cut_for(&git, &tmp, &bare, repo, &tip, BridgeLimits { max_pack_bytes: most, ..split() }, false).unwrap();
+            let ran = std::fs::read_to_string(&log).unwrap();
+            let cuts = |with: &str| ran.lines().filter(|line| line.contains("pack-objects") && line.contains(with)).count();
+            assert_eq!((cuts("--stdout"), cuts("--max-pack-size"), sent.plan.packs.len()), (tried, usize::from(packs > 1), packs), "split at {most}: {ran}");
+            pill_git_handoff::remove_packs_dir(&tmp.at("packs"));
+        }
+    }
+}
+
+/// Origin's `main` several commits of large files on from a shallow checkout,
+/// never asked to be unshallowed: git compares each with one other alone in
+/// the bridge and in the bundle, where it is a lot and fits as it lies in the
+/// cache; the checkout is joined to it, and is as it was but for the ref. A
+/// little, or what a receiver of one pack takes, is packed as ever.
+#[cfg(unix)]
+#[test]
+fn a_large_update_of_several_commits_is_packed_without_a_long_search_and_lands_shallow() {
+    let tmp = Dir::new("large-update");
+    let (git, log) = logging_git(&tmp);
+    let (bare, dev, b0) = origin(&tmp);
+    let (shallow, full) = (sandbox(&tmp, "shallow", &bare), full_clone(&tmp, "full", &bare));
+    // Git as it stores such files, only sooner.
+    for repo in [&bare, &dev] {
+        sh(repo, &["config", "core.bigFileThreshold", "1m"]);
+    }
+    // Whether each bundle, then each bridge, was asked for with one neighbour.
+    let asked = || {
+        let ran = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        let of = |command: &str, near: &str| ran.lines().filter(|line| line.contains(command)).map(|line| line.contains(near)).collect::<Vec<_>>();
+        (of(" bundle create ", "pack.window=1"), of("pack-objects ", "--window=1"))
+    };
+    let multipack = BridgeLimits::multipack(BRIDGE_COMMITS_MOST);
+    let tip = grow(&dev, 3);
+    cut_for(&git, &tmp, &bare, &shallow, &tip, multipack, false).unwrap();
+    assert_eq!(asked(), (vec![false], vec![false]), "a little");
+
+    for n in 1..=2 {
+        commit_bytes(&dev, &format!("part-0{n}.bin"), &noise(17 << 20, 90 + n), &format!("L{n}"));
+    }
+    std::fs::write(dev.join("part-03.bin"), noise(17 << 20, 93)).unwrap();
+    sh(&dev, &["add", "--", "part-03.bin"]);
+    let tip = commit_bytes(&dev, "part-04.bin", &noise(17 << 20, 94), "L3");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let was = || (sh(&shallow, &["rev-parse", "HEAD"]), sh(&shallow, &["status", "--porcelain"]), sh(&shallow, &["for-each-ref", "refs/heads"]));
+    let before = was();
+    let one = BridgeLimits::single(BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST);
+    let cut = BridgeLimits { max_pack_bytes: 16 << 20, ..multipack };
+    // Cut: what is small, either large file alone, and what is left.
+    for (repo, limits, near, packs) in [(&shallow, one, false, 1), (&full, multipack, true, 1), (&shallow, cut, true, 4)] {
+        let sent = cut_for(&git, &tmp, &bare, repo, &tip, limits, false).unwrap();
+        assert_eq!((sent.plan.commits, sent.plan.packs.len()), (5, packs), "{:?}", sent.plan);
+        assert_eq!(asked(), (vec![true], vec![near]), "{packs} packs");
+        if near {
+            land(&git, repo, &sent, &bridge_packs(&sent.plan)).unwrap();
+            assert_eq!(sh(repo, &["rev-parse", "refs/remotes/origin/main"]), tip);
+            assert_eq!(sh(repo, &["merge-base", "HEAD", "refs/remotes/origin/main"]), b0);
+            sh(repo, &["fsck", "--full", "--no-progress"]);
+        }
+    }
+    assert!(is_shallow(&shallow) && before == was(), "{:?}", was());
 }
 
 /// Every pack is checked before the repository is touched: one changed, one

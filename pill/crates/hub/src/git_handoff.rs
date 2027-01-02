@@ -141,7 +141,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use futures_util::stream::{FuturesOrdered, StreamExt as _};
+use futures_util::stream::{FuturesOrdered, FuturesUnordered, StreamExt as _};
 use pill_git_handoff::{check_lease, is_local_origin_url, is_past_bridge_bytes, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, remove_packs_dir, sha256_file, unique_name, Auth, BaseCheck, BridgeLimits, BundleImport, Git, Joined, PushOptions, Remote, UnjoinedBridge, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, DROPPED_PIN_TTL, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
 use pill_proto::wire::{
     check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
@@ -150,6 +150,7 @@ use pill_proto::wire::{
 use pill_proto::{Actor, ItemId, NodeId, ProjectId, ThreadId};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 
 use crate::way_in::WayIn;
 
@@ -197,6 +198,9 @@ const _: () = assert!(SCRATCH_MOST >= 2 * (2 * GIT_HANDOFF_BRIDGE_TOTAL_MOST + G
 const SCRATCH_WAIT: Duration = Duration::from_secs(60);
 /// How often kept handoffs are swept.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often a clean-up of a cache looks for a call that wants the cache
+/// ([`clean_cache_up`]).
+const CLEAN_UP_YIELDS: Duration = Duration::from_millis(50);
 /// How long a machine may take to bundle, check or fetch a handoff.
 const NODE_WAIT: Duration = Duration::from_secs(300);
 /// A machine lets go of a bundle's piece its line did not take by then.
@@ -229,6 +233,11 @@ const ORIGIN_WAIT: Duration = Duration::from_secs(20);
 /// How many pieces of a staged bundle are asked for at once
 /// ([`read_pieces`]): up to 8 MiB on the way, whatever the bundle's size.
 const READ_PIECES_WINDOW: usize = 8;
+/// How many files of one fetch (a bridge's packs, and the bundle) are sent
+/// to a machine at once ([`send_files`]), a piece of each on the way: up to
+/// 4 MiB, whatever they add up to. Only once the line carries pieces of
+/// [`ATTACHMENT_PIECE_MOST`]: a smaller one goes alone ([`send_file`]).
+const SEND_FILES_AT_ONCE: u32 = 4;
 /// How long a machine is given to let go of a bundle the hub gave up on.
 const RELEASE_WAIT: Duration = Duration::from_secs(5);
 /// How long the hub's git may take for one command (a first fetch of a
@@ -3230,7 +3239,12 @@ fn next_piece(most: u64, took: Duration, other: Option<(u64, Duration)>) -> u64 
 /// as the node says it. `sha256` is what the hub knows the file by: never
 /// worked out again here, as the node refuses a file that is not it before
 /// it touches the repository. Read off the runtime's own threads.
-pub async fn send_file<F, Fut>(mut ask: F, thread: &ThreadId, kind: GitStageKind, path: &Path, sha256: &str, staged: &mut Vec<String>) -> Result<GitPayload, String>
+///
+/// `line`, of [`SEND_FILES_AT_ONCE`] permits, is what the files sent beside
+/// it share: a piece under the largest takes it whole. Among others' pieces
+/// it would be timed by theirs, which says nothing of how quick the line is,
+/// and on a slow one a tool's answer would wait for them all.
+pub async fn send_file<F, Fut>(mut ask: F, thread: &ThreadId, kind: GitStageKind, path: &Path, sha256: &str, staged: &Mutex<Vec<String>>, line: &Semaphore) -> Result<GitPayload, String>
 where
     F: FnMut(HubFrame) -> Fut,
     Fut: Future<Output = Result<NodeFrame, String>>,
@@ -3267,9 +3281,12 @@ where
             return Err("the file changed on the hub while it was sent: fetch again".into());
         }
         let order = HubFrame::GitBundleStagePiece(GitBundleStagePiece { id: new_id("stage"), thread: thread.clone(), kind, token: token.clone(), offset, base64: text });
+        let shares = most >= ATTACHMENT_PIECE_MOST;
+        let on_line = line.acquire_many(if shares { 1 } else { SEND_FILES_AT_ONCE }).await.map_err(|e| e.to_string())?;
         let sent = tokio::time::Instant::now();
         let answer = ask(order).await?;
         let (sized, took) = (most, sent.elapsed());
+        drop(on_line);
         most = next_piece(sized, took, other);
         if most != sized {
             other = Some((sized, took));
@@ -3279,7 +3296,7 @@ where
             return Err(why);
         }
         if token.is_none() {
-            staged.extend(answer.token.clone());
+            staged.lock().unwrap_or_else(|e| e.into_inner()).extend(answer.token.clone());
         }
         offset += n;
         if answer.received != offset {
@@ -3290,19 +3307,58 @@ where
     Ok(GitPayload { base64: None, token, sha256 })
 }
 
+/// Files sent to a node for one [`GitBundleApply`], each what
+/// [`send_file`] takes of it: [`SEND_FILES_AT_ONCE`] at a time on a quick
+/// line, so one piece's way there and back is not waited for by every other. Their payloads in the
+/// order the files are named, whichever is there first. The first to fail
+/// ends it, the rest given up.
+async fn send_files(flow: &Flow<'_>, files: &[(GitStageKind, &Path, &str)], staged: &Mutex<Vec<String>>) -> Result<Vec<GitPayload>, String> {
+    let line = &Semaphore::new(SEND_FILES_AT_ONCE as usize);
+    let send = |at: usize| {
+        let (kind, path, sha256) = files[at];
+        async move { (at, send_file(|order| flow.ask(order), &flow.thread, kind, path, sha256, staged, line).await) }
+    };
+    let mut waiting = 0..files.len();
+    let mut sending: FuturesUnordered<_> = waiting.by_ref().take(SEND_FILES_AT_ONCE as usize).map(send).collect();
+    let mut sent: Vec<Option<GitPayload>> = vec![None; files.len()];
+    while let Some((at, payload)) = sending.next().await {
+        sent[at] = Some(payload?);
+        sending.extend(waiting.next().map(send));
+    }
+    Ok(sent.into_iter().flatten().collect())
+}
+
 /// What is staged on a machine for a fetch, or by it for the hub to read (a
 /// publish's bundle, a checkpoint's), so far. Dropped while it still names
 /// any (it failed, or its caller gave up on it), the machine is told to
 /// remove them ([`NodeLink::discard`]).
 struct Staged<'n> {
     node: &'n dyn NodeLink,
-    tokens: Vec<String>,
+    tokens: Mutex<Vec<String>>,
+}
+
+impl<'n> Staged<'n> {
+    /// What `node` staged itself under `token`, if it said one.
+    fn by(node: &'n dyn NodeLink, token: Option<&String>) -> Staged<'n> {
+        Staged { node, tokens: Mutex::new(token.into_iter().cloned().collect()) }
+    }
+
+    /// Those named so far.
+    fn named(&self) -> Vec<String> {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Those named so far, named no longer.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.tokens.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 impl Drop for Staged<'_> {
     fn drop(&mut self) {
-        if !self.tokens.is_empty() {
-            self.node.discard(std::mem::take(&mut self.tokens));
+        let tokens = self.take();
+        if !tokens.is_empty() {
+            self.node.discard(tokens);
         }
     }
 }
@@ -3370,10 +3426,55 @@ async fn cache_made(cache: &Path, git: Git) -> Result<(), String> {
     Ok(())
 }
 
-/// One lock per cache: one fetch or push at a time in it.
+/// One lock per cache: one fetch or push at a time in it. A clone is held
+/// only by who has the lock or waits for it: [`clean_cache_up`] counts them,
+/// and takes any past three (the map's here, its own, and its guard's) for a
+/// call that wants the cache. One kept for later would end every clean-up.
 fn cache_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     LOCKS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(path.to_path_buf()).or_default().clone()
+}
+
+/// Has git clean up each of the hub's caches under `root` that is due
+/// ([`Git::clean_up`]), one after another: apart from any call, for it may
+/// take longer than a caller waits.
+async fn clean_caches_up(root: &Path) {
+    let folders = |at: &Path| std::fs::read_dir(at).into_iter().flatten().flatten().map(|entry| entry.path());
+    let caches: Vec<PathBuf> = folders(&root.join("cache")).flat_map(|project| folders(&project)).filter(|at| at.extension().is_some_and(|ext| ext == "git") && at.join("HEAD").is_file()).collect();
+    for cache in caches {
+        clean_cache_up(cache).await;
+    }
+}
+
+/// Has git clean `cache` up if it is due and no call holds it, and ends that
+/// (the cache left whole, and the next sweep's to clean) as soon as one wants
+/// it.
+async fn clean_cache_up(cache: PathBuf) {
+    let lock = cache_lock(&cache);
+    let Ok(held) = lock.clone().try_lock_owned() else { return };
+    let cancel = Arc::new(AtomicBool::new(false));
+    // (Ended too should this be given up, as when the hub stops.)
+    let given_up = CancelOnDrop(Some(cancel.clone()));
+    let git = hub_git().with_cancel(cancel.clone());
+    // Held by the work itself until git has ended, whoever waits for it.
+    let mut cleaning = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        git.clean_up(&cache);
+    });
+    loop {
+        if let Ok(done) = tokio::time::timeout(CLEAN_UP_YIELDS, &mut cleaning).await {
+            if let Err(why) = done {
+                eprintln!("pill-hub: a cache of origin could not be cleaned up: {why}");
+            }
+            break;
+        }
+        // Whoever waits for a lock has it in hand: past the one all locks
+        // are kept in, this one and the work's, each is a call's.
+        if Arc::strong_count(&lock) > 3 {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+    given_up.disarm();
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -4121,10 +4222,10 @@ async fn inherited_item(flow: &Flow<'_>) -> Option<String> {
 /// most [`RELEASE_WAIT`]. Unanswered, `staged` still names it, and has it
 /// discarded as it goes. (A node from before it discards what it staged
 /// itself lets go of it by this order alone.)
-async fn release_staged(staged: &mut Staged<'_>) {
+async fn release_staged(staged: &Staged<'_>) {
     let node = staged.node;
-    if tokio::time::timeout(RELEASE_WAIT, release_all(&staged.tokens, |order| node.ask(order))).await == Ok(true) {
-        staged.tokens.clear();
+    if tokio::time::timeout(RELEASE_WAIT, release_all(&staged.named(), |order| node.ask(order))).await == Ok(true) {
+        staged.take();
     }
 }
 
@@ -4186,7 +4287,7 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
         return Err(why);
     }
     let (said, inline, token) = (exported.info, exported.base64, exported.token);
-    let mut staged = Staged { node: flow.node, tokens: token.iter().cloned().collect() };
+    let staged = Staged::by(flow.node, token.as_ref());
     let came = async {
         let info = bounded(said.ok_or("the machine said nothing of the bundle")?)?;
         let incoming = Removed(flow.store.scratch()?.join(unique_name("in-")));
@@ -4204,12 +4305,12 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     let (mut info, incoming) = match came {
         Ok(came) => came,
         Err(why) => {
-            release_staged(&mut staged).await;
+            release_staged(&staged).await;
             return Err(why);
         }
     };
     // Its last piece read, the machine removed it.
-    staged.tokens.clear();
+    staged.take();
     // What came is what was bundled: its size and digest, and its header
     // carries the branch at its commit, built on its base.
     let (path, said) = (incoming.0.clone(), info.clone());
@@ -4484,10 +4585,10 @@ async fn checkpoint_ask(node: &dyn NodeLink, at: &Checkpoint<'_>, order: HubFram
 
 /// Lets go of a bundle the machine staged and the hub will not read, within
 /// what time the checkpoint has left ([`release_staged`]).
-async fn checkpoint_release(at: &Checkpoint<'_>, staged: &mut Staged<'_>) {
+async fn checkpoint_release(at: &Checkpoint<'_>, staged: &Staged<'_>) {
     let node = staged.node;
-    if release_all(&staged.tokens, |order| checkpoint_ask(node, at, order)).await {
-        staged.tokens.clear();
+    if release_all(&staged.named(), |order| checkpoint_ask(node, at, order)).await {
+        staged.take();
     }
 }
 
@@ -4613,10 +4714,10 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
     if let Some(why) = exported.error {
         return Ok(checkpoint_refused(why));
     }
-    let mut staged = Staged { node, tokens: exported.token.iter().cloned().collect() };
+    let staged = Staged::by(node, exported.token.as_ref());
     let info = match exported.info.ok_or_else(|| "the machine said nothing of the bundle".to_owned()).and_then(bounded) {
         Ok(info) if listed.is_some_and(|l| l.branch != info.branch) => {
-            checkpoint_release(at, &mut staged).await;
+            checkpoint_release(at, &staged).await;
             return Err("the machine bundled another branch than the one asked for".into());
         }
         // An export looks at its own folder's working tree alone: whether
@@ -4624,11 +4725,11 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
         // list's to say.
         Ok(info) if info.bundle_bytes <= max_bytes => GitExportInfo { dirty: listed.map_or(info.dirty, |l| l.dirty), ..info },
         Ok(info) => {
-            checkpoint_release(at, &mut staged).await;
+            checkpoint_release(at, &staged).await;
             return Err(format!("the bundle of `{}` is {} MiB, past the {} MiB a checkpoint keeps", info.branch, info.bundle_bytes.div_ceil(1 << 20), max_bytes >> 20));
         }
         Err(why) => {
-            checkpoint_release(at, &mut staged).await;
+            checkpoint_release(at, &staged).await;
             return Err(why);
         }
     };
@@ -4637,7 +4738,7 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
     // earlier sleep's): reused, the machine's staged copy let go, nothing
     // kept twice.
     if let Some(existing) = at.store.find_for_thread_commit(at.project.as_str(), at.thread.as_str(), &repo, &info.branch, &info.commit, &info.base_commit, at.now)? {
-        checkpoint_release(at, &mut staged).await;
+        checkpoint_release(at, &staged).await;
         // Whether uncommitted changes were left out is said as they stand now.
         return Ok(CheckpointOutcome::Saved { handoff: Box::new(Handoff { dirty: info.dirty, ..existing }), reused: true });
     }
@@ -4650,10 +4751,10 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
         (None, Some(token)) => {
             if let Err(why) = read_pieces(|order| checkpoint_ask(node, at, order), &token, info.bundle_bytes, &incoming.0).await {
                 // Cut short: its staged copy let go, within what time is left.
-                checkpoint_release(at, &mut staged).await;
+                checkpoint_release(at, &staged).await;
                 return Err(why);
             }
-            staged.tokens.clear();
+            staged.take();
         }
         (None, None) => return Err("the machine sent no bundle".into()),
     }
@@ -4958,7 +5059,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         None
     };
     let (mut bridged_commits, mut bridged_packs) = (0usize, 0usize);
-    let mut staged = Staged { node: flow.node, tokens: Vec::new() };
+    let staged = Staged::by(flow.node, None);
     let mut warning = None;
     let mut unjoined = None;
     let mut unshallow_partial = false;
@@ -4995,7 +5096,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         let bridge_most = limits.max_commits;
         // Each boundary commit once, as the bridge reads them.
         let roots_named = receiver.shallow_roots.iter().collect::<std::collections::HashSet<_>>().len();
-        let ((plan, warned), _packs) = {
+        let ((plan, warned), packs) = {
             // The cache is held while it is fetched and the pack cut, never
             // while the pack goes to a machine. Both it and the packs' folder
             // are the work's until it is over, should this be given up first.
@@ -5134,30 +5235,37 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             (made, (pack, packs))
         };
         warning = warned;
-        match plan {
-            Some(plan) => {
-                (bridged_commits, bridged_packs) = (plan.commits, plan.packs.len());
-                unjoined = plan.unjoined.map(|lies| (lies, bridge_most));
-                // A new boundary, or one of those it named left: deepened,
-                // not yet whole.
-                unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
-                let mut sent = Vec::new();
-                for made in &plan.packs {
-                    sent.push(send_file(|order| flow.ask(order), &flow.thread, GitStageKind::BridgePack, &made.path, &made.sha256, &mut staged.tokens).await?);
-                }
-                let mut sent = sent.into_iter();
-                let first = sent.next().ok_or("the hub cut a bridge of no pack")?;
-                Some(GitBridge { pack: first, extra_packs: sent.collect(), new_shallow_roots: plan.new_shallow_roots, drop_shallow_roots: plan.drop_shallow_roots })
-            }
-            None => None,
-        }
+        plan.map(|plan| {
+            (bridged_commits, bridged_packs) = (plan.commits, plan.packs.len());
+            unjoined = plan.unjoined.map(|lies| (lies, bridge_most));
+            // A new boundary, or one of those it named left: deepened, not
+            // yet whole.
+            unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
+            (plan, packs)
+        })
     };
+    // The bundle beside the bridge's packs, which are on the hub's disk until
+    // they are all sent.
+    let mut files = vec![(bundle_stage, bundle, sha256)];
+    if let Some((plan, _)) = &bridge {
+        files.extend(plan.packs.iter().map(|made| (GitStageKind::BridgePack, made.path.as_path(), made.sha256.as_str())));
+    }
     // A kept bundle may be let go for space once it was checked, while its
     // bridge was cut and sent.
-    let payload = send_file(|order| flow.ask(order), &flow.thread, bundle_stage, bundle, sha256, &mut staged.tokens).await.map_err(|why| match handoff {
+    let sent = send_files(flow, &files, &staged.tokens).await.map_err(|why| match handoff {
         Some(handoff) => gone_or(bundle, handoff, why),
         None => why,
     })?;
+    let mut sent = sent.into_iter();
+    drop(files);
+    let payload = sent.next().ok_or("nothing was sent")?;
+    let bridge = match bridge {
+        Some((plan, _packs)) => {
+            let first = sent.next().ok_or("the hub cut a bridge of no pack")?;
+            Some(GitBridge { pack: first, extra_packs: sent.collect(), new_shallow_roots: plan.new_shallow_roots, drop_shallow_roots: plan.drop_shallow_roots })
+        }
+        None => None,
+    };
     let order = HubFrame::GitBundleApply(GitBundleApply {
         id: new_id("apply"),
         thread: flow.thread.clone(),
@@ -5171,7 +5279,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     });
     // The machine's from here on: it removes them itself however the fetch
     // ends there, and may still be at it once the hub waits no longer.
-    staged.tokens.clear();
+    staged.take();
     let answer = flow.ask(order).await?;
     let NodeFrame::GitBundleApplied(applied) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
     if let Some(why) = applied.error {
@@ -6551,7 +6659,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
                 };
                 (Some(fetched.remote_ref), fetched.commit, stale)
             };
-            let base = git.bundle_commit(&cache, &commit, &carried, &out)?;
+            let base = git.bundle_commit(&cache, &commit, &carried, fetch_bundle_most(&remote.url, multipack), &out)?;
             // Sized before a node is sent any of it, as a publish is.
             let bytes = std::fs::metadata(&out).map_err(|e| format!("the fetch's bundle: {e}"))?.len();
             let most = fetch_bundle_most(&remote.url, multipack);
@@ -6859,14 +6967,15 @@ pub(crate) async fn delete_batch_with(flow: &Flow<'_>, args: &Value, delete_id: 
     Ok(json!({ "repo": repo, "deleted": deleted, "already_absent": already_absent, "failed": failed }))
 }
 
-/// Sweeps every kept handoff past its time, now and then, for good.
+/// Sweeps every kept handoff past its time, and has the caches of origin
+/// cleaned up, now and then, for good.
 pub fn sweeping(data: PathBuf, clock: Arc<dyn crate::clock::Clock>, every: Duration) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(every);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            let (data, now) = (data.clone(), clock.now());
+            let (root, data, now) = (data.join("git-handoffs"), data.clone(), clock.now());
             // A hub that never kept a handoff makes no store for one.
             if !data.join(DB_FILE).exists() {
                 continue;
@@ -6875,6 +6984,7 @@ pub fn sweeping(data: PathBuf, clock: Arc<dyn crate::clock::Clock>, every: Durat
             if let Ok(Err(why)) = swept {
                 eprintln!("pill-hub: kept branch handoffs could not be swept: {why}");
             }
+            clean_caches_up(&root).await;
         }
     })
 }

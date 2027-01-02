@@ -515,7 +515,7 @@ pub async fn handoffs_left_cleared(data: std::path::PathBuf) {
 
 /// Sweeps the hub's kept branch handoffs ([`crate::git_handoff`]) every
 /// hour: each past its 14 days goes, with its bundle, and anything a
-/// transfer left on the way.
+/// transfer left on the way; and git cleans up its caches of origin.
 pub fn handoffs_sweeping(data: std::path::PathBuf, clock: std::sync::Arc<dyn crate::clock::Clock>) -> tokio::task::JoinHandle<()> {
     crate::git_handoff::sweeping(data, clock, crate::git_handoff::SWEEP_EVERY)
 }
