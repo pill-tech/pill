@@ -148,6 +148,8 @@ fn probe_file(path: Option<&Path>) -> (ProbeState, &'static str) {
     match File::open(path).and_then(|file| file.metadata()) {
         Ok(meta) if meta.is_file() => (ProbeState::Ready, "kdbx_found"),
         Ok(_) => (ProbeState::Missing, "kdbx_not_found"),
+        // Windows opens no folder as a file, and calls that a denial.
+        Err(_) if path.is_dir() => (ProbeState::Missing, "kdbx_not_found"),
         Err(err) => probe_open_error(err.kind()),
     }
 }
@@ -158,6 +160,13 @@ fn probe_open_error(kind: io::ErrorKind) -> (ProbeState, &'static str) {
         io::ErrorKind::PermissionDenied => (ProbeState::NeedsPermission, "kdbx_needs_permission"),
         _ => (ProbeState::Missing, "kdbx_not_found"),
     }
+}
+
+/// Whether reading the file `path` failed for want of a permission. Not when
+/// it is a folder: Windows denies reading one as a file, whoever asks, and no
+/// permission given would change that.
+fn not_permitted(path: &Path, err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::PermissionDenied && !path.is_dir()
 }
 
 /// Runs `work` (a KDF, a file's read and write) off the async runtime.
@@ -256,7 +265,7 @@ fn key_material(secrets: &SourceSecrets, settings: &BTreeMap<String, String>) ->
         if let Some(path) = setting_path(settings, "keyfile_path") {
             let bytes = fs::read(&path).map_err(|err| match err.kind() {
                 io::ErrorKind::NotFound => SyncError::Unavailable("keyfile_not_found".into()),
-                io::ErrorKind::PermissionDenied => SyncError::NeedsPermission,
+                _ if not_permitted(&path, &err) => SyncError::NeedsPermission,
                 _ => SyncError::Provider("keyfile_unreadable".into()),
             })?;
             keyfile = Some(Zeroizing::new(bytes));
@@ -271,7 +280,7 @@ fn key_material(secrets: &SourceSecrets, settings: &BTreeMap<String, String>) ->
 fn read_database_file(path: &Path) -> Result<Vec<u8>, SyncError> {
     fs::read(path).map_err(|err| match err.kind() {
         io::ErrorKind::NotFound => SyncError::Unavailable("kdbx_not_found".into()),
-        io::ErrorKind::PermissionDenied => SyncError::NeedsPermission,
+        _ if not_permitted(path, &err) => SyncError::NeedsPermission,
         _ => SyncError::Provider("kdbx_unreadable".into()),
     })
 }
@@ -1259,6 +1268,19 @@ mod tests {
         // The mapping alone: a test run as root opens a `chmod 000` file.
         assert_eq!(probe_open_error(io::ErrorKind::PermissionDenied), (ProbeState::NeedsPermission, "kdbx_needs_permission"));
         assert_eq!(probe_open_error(io::ErrorKind::NotFound), (ProbeState::Missing, "kdbx_not_found"));
+    }
+
+    /// Windows denies reading a folder as a file; asking for a permission
+    /// would send its owner after one that changes nothing.
+    #[tokio::test]
+    async fn a_folder_for_a_file_is_never_a_permission_to_ask_for() {
+        let scratch = Scratch::new();
+        assert_eq!(KeePassXcAdapter.pull(&pull_req(&scratch.0, Some(PASSWORD_A))).await, Err(SyncError::Provider("kdbx_unreadable".into())));
+        let mut req = pull_req(&fixture(&scratch), Some(PASSWORD_A));
+        req.settings.insert("keyfile_path".into(), scratch.0.display().to_string());
+        assert_eq!(KeePassXcAdapter.pull(&req).await, Err(SyncError::Provider("keyfile_unreadable".into())));
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(not_permitted(&scratch.file("vault.kdbx"), &denied) && !not_permitted(&scratch.0, &denied));
     }
 
     #[test]
