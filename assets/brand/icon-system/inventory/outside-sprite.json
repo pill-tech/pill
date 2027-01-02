@@ -45,6 +45,7 @@
   {"file": "pill/client/app/src/sidebar-pages/charts.ts", "kind": "svg", "why": "Chart"},
   {"file": "pill/client/app/src/usage/UsageChart.tsx", "kind": "svg", "why": "Chart"},
   {"file": "pill/client/app/src/usage/UsageRhythm.tsx", "kind": "svg", "why": "Chart"},
+  {"file": "pill/client/app/src/settings/MachineTelemetry.tsx", "match": "class=\"mtl-spark\"", "why": "Chart: a machine's last minute of readings, as bars"},
   {"file": "pill/client/app/src/usage/ShareCard.tsx", "kind": "svg", "n": 2, "why": "The usage picture people share: chart and brand"},
   {"file": "pill/client/app/src/chat/InAppCard.tsx", "kind": "svg", "n": 2, "why": "Chart"},
   {"file": "pill/client/app/src/cards2/Blocks.tsx", "kind": "svg", "why": "Chart: a whole and its parts, as a ring"},
