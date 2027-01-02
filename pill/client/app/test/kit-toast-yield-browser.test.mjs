@@ -17,6 +17,8 @@
 //   one menu closed at the press that opens the next never flashes it.
 // - m1 (Review 3, `waves/reviews #53998`): the front toast taken down from a fanned deck never blinks it for a menu the
 //   deck at rest is clear of.
+// - An open menu taken off the page with what drew it, never closed first (a file's More, its screen left): the browser
+//   fires no closing `toggle` for it, and the deck is given back all the same, its time running again.
 //
 // Runs on a real hub and a headless Chrome (CHROME=…).
 
@@ -202,6 +204,57 @@ test("the deck steps aside for a menu or a list it covers, never for a modal dia
     await app.until(BACK, 3_000);
     // Given back, its time runs out.
     await app.until(`!document.querySelector('.u-toast-item[data-toast="ty-b"]:not([data-leaving])')`, 8_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("an open menu taken off the page without closing gives the deck back, and its time", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, scale: 1, signal: t.signal });
+  try {
+    await ready(app);
+    await app.run(`(__pill.go({ project: null, screen: { kind: "none" } }), true)`);
+    await sleep(600);
+    await app.run(POPUP);
+    for (const gone of ["menu", "screen"]) {
+      step(gone === "menu" ? "the open menu itself removed" : "the screen the open menu hangs in removed");
+      await app.run(UNDO_TOAST("ty-a"));
+      await app.until(STILL, 10_000);
+      await sleep(300);
+      const a = await app.run(FRONT);
+      await app.run(`__popup("ty-pop", "menu", ${J({ left: Math.round(a.left - 40), top: Math.round(a.top + 6), width: 240, height: 200 })})`);
+      if (gone === "screen") {
+        // Moved into a screen of its own (a move closes a popover), and opened there.
+        await app.run(`(() => { const s = document.createElement("section"); s.id = "ty-screen"; const el = document.getElementById("ty-pop"); document.body.append(s); s.append(el); el.showPopover(); return true; })()`);
+      }
+      await app.until(STEPPED_ASIDE, 3_000);
+      // A 1.5s toast in place of the long one: held while the deck is aside, so it goes only once its time is given back.
+      await app.run(`(() => { document.querySelector('.u-toast-item[data-toast="ty-a"] .u-toast-x')?.click(); __pill.toast({ id: "ty-b", text: "Saved", duration: 1500 }); return true; })()`);
+      await sleep(2_500);
+      const held = await app.run(`({ up: !!document.querySelector('.u-toast-item[data-toast="ty-b"]:not([data-leaving])'), deck: ${DECK} })`);
+      assert.deepEqual(held, { up: true, deck: { yield: "1", visibility: "hidden", inert: true } }, `aside, its time held: ${J(held)}`);
+      // No `hidePopover()`: only the element goes. What the page is told of it, and the frames till the deck is back.
+      await app.run(`(() => {
+        const st = document.querySelector(".u-toast-stack");
+        const g = (window.__gone = { toggles: 0, frames: 0, atOnce: null });
+        document.addEventListener("toggle", (e) => { if (e.target.id === "ty-pop") g.toggles++; }, true);
+        document.getElementById(${J(gone === "menu" ? "ty-pop" : "ty-screen")}).remove();
+        g.atOnce = st.inert;
+        const read = () => { if (!st.inert) return; g.frames++; requestAnimationFrame(read); };
+        requestAnimationFrame(read);
+        return true;
+      })()`);
+      await app.until(BACK, 3_000).catch(async (e) => {
+        throw new Error(`the deck was never given back: ${J(await app.run(`({ gone: window.__gone, deck: ${DECK} })`))}\n${e.message}`);
+      });
+      const seen = await app.run(`({ gone: window.__gone, deck: ${DECK} })`);
+      console.log(`  ${gone}: ${J(seen)}`);
+      assert.equal(seen.gone.toggles, 0, "the browser says nothing of a menu removed while open");
+      assert.deepEqual(seen.deck, { yield: null, visibility: "visible", inert: false }, `given back: ${J(seen)}`);
+      await app.until(`!document.querySelector('.u-toast-item[data-toast="ty-b"]:not([data-leaving])')`, 8_000);
+      await app.run(`(document.getElementById("ty-screen")?.remove(), true)`);
+      await sleep(600);
+    }
   } finally {
     await app.close();
   }
