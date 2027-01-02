@@ -1632,6 +1632,9 @@ async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
     go.notify_one();
     let order = wiped_order(&mut sent, LONG).await.expect("the wipe");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() });
+    // Both still wait on the turn they did above, so this looks at one instant:
+    // that the wipe is waited for until its answer, however late, is
+    // `a_machine_slow_to_wipe_is_waited_for`'s to tell.
     waits_for_wipe(&files, &key, 2).await;
     assert_eq!(order_sent(&mut sent), None, "sent, and not answered yet");
     assert!(!signing_in.is_finished() && !second.is_finished());
@@ -1852,7 +1855,7 @@ async fn a_profile_added_before_the_removed_one_is_wiped_starts_clean() {
         let (hub, node, again) = (hub.clone(), node.clone(), again.clone());
         async move { runs(&hub, &node, &again).await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    waits_for_wipe(hub.way.files().unwrap(), &work_on(&node), 1).await;
     assert!(!first.is_finished() && machine.seen().len() == 1, "{:?}", machine.seen());
     spawn_reserved_wipes(&hub.way, reserved);
     assert_eq!(first.await.unwrap().as_deref(), Ok("nothing"));
@@ -1879,7 +1882,7 @@ async fn a_profile_added_as_the_removed_one_is_wiped_keeps_its_own_sign_in() {
         let (hub, node, again) = (hub.clone(), node.clone(), again.clone());
         async move { signs_in(&hub, &node, &again, "secret-Q").await }
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    waits_for_wipe(hub.way.files().unwrap(), &work_on(&node), 1).await;
     assert!(!set.is_finished() && machine.seen().is_empty(), "{:?}", machine.seen());
     machine.wipes(Wiping::Does);
     assert_eq!(set.await.unwrap(), Ok(()));
@@ -1928,7 +1931,7 @@ async fn a_removed_profiles_late_sign_in_is_never_put_back() {
                     async move { signs_in(&hub, &node, &row, "secret-P").await }
                 });
                 if held_up {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    waits_for_wipe(&files, &(node.clone(), "github".into(), slug.into()), 1).await;
                     assert!(!late.is_finished(), "{at}");
                     machine.wipes(Wiping::Does);
                 }
@@ -2043,7 +2046,8 @@ async fn what_was_let_in_before_a_disconnect_is_refused_after_its_wipe() {
             let (hub, node, first) = (hub.clone(), node.clone(), first.clone());
             async move { signs_in_planned(&hub, &node, &first, "secret-late").await }
         });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let own = (node.clone(), "github".into(), DEFAULT_PROFILE.into());
+        waits_for_wipe(hub.way.files().unwrap(), &own, 2 + usize::from(again)).await;
         assert!(!late.is_finished() && !signing_in.is_finished() && fresh.as_ref().is_none_or(|fresh| !fresh.is_finished()), "each waits for the wipe");
         assert_eq!(machine.seen(), ["run default: secret-own"], "again: {again}");
         machine.wipes(Wiping::Does);
@@ -2205,7 +2209,7 @@ async fn an_order_let_go_is_not_queued_once_a_wipe_has_begun() {
         } else {
             let turn = files.wipe_turn(&work_on(&node)).await;
             on.notify_one();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            waits_for_wipe(&files, &work_on(&node), 1).await;
             assert!(!order.is_finished() && machine.seen().is_empty(), "{came}: held back: {:?}", machine.seen());
             if came == "made" {
                 send_wiped(&hub, &actor, "remove", json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).await;
@@ -3809,10 +3813,11 @@ async fn found_signed_out(hub: &crate::Hub, id: &str, of: &IntegrationProfileRow
 /// that went there is wiped, and its owner told of nothing as that fails, though
 /// the hub started again since. One signed in there too, before a check or after,
 /// is told of.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_git_account_only_health_checked_on_its_machine_is_wiped_without_an_alert() {
-    for signed_in in [None, Some("before"), Some("after")] {
-        let (dir, hub, actor, node) = connected_hub("git-account-looked-at").await;
+    // All at once, as the polled ones below. None waits long between its wipes.
+    let cases = [None, Some("before"), Some("after")].map(|signed_in| tokio::spawn(async move {
+        let (dir, hub, actor, node) = connected_hub(&format!("git-account-looked-at-{}", signed_in.unwrap_or("never"))).await;
         let machine = Machine::connect(&hub, &node, 1);
         let (account, row) = token_account(&hub, &actor, "octo").await;
         if signed_in == Some("before") {
@@ -3830,6 +3835,7 @@ async fn a_git_account_only_health_checked_on_its_machine_is_wiped_without_an_al
         assert!(hub.way.outbox.take(&node, 1));
         let hub = started_again(hub, &dir).await;
         let files = hub.way.files().unwrap().clone();
+        files.wipe_backoff.set([Duration::from_millis(10); 2]).unwrap();
         assert_eq!(files.used_places(), std::slice::from_ref(&used), "{signed_in:?}");
         machine.back(&hub, &node, 2);
         machine.wipes(Wiping::Refuses);
@@ -3843,6 +3849,9 @@ async fn a_git_account_only_health_checked_on_its_machine_is_wiped_without_an_al
         drop(files);
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }));
+    for case in futures_util::future::join_all(cases).await {
+        case.unwrap();
     }
 }
 
