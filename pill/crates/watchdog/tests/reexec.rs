@@ -562,11 +562,14 @@ fn a_new_watchdog_put_in_place_ahead_of_the_reload_waits_until_its_hub_is_throug
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(lane.info()["execs"], 0, "{}", lane.log());
     assert_eq!(lane.hub(), Some(("0.1.0".into(), hub)), "{}", lane.log());
+    // Looked at all the while, and said once.
+    let waits = "a new pill-watchdog is in place; it waits for the pill-hub beside it to run";
+    assert_eq!(lane.log().matches(waits).count(), 1, "{}", lane.log());
     signal(lane.pid(), libc::SIGHUP);
     let hub = lane.up_after("0.2.0", hub);
     lane.taken_up(1);
     let log = lane.log();
-    let (through, run) = (log.find("pill-watchdog: 0.2.0 is up"), log.find("a new pill-watchdog is in place"));
+    let (through, run) = (log.find("pill-watchdog: 0.2.0 is up"), log.find("a new pill-watchdog is in place; running it"));
     assert!(through.is_some() && through < run, "the one before judged the hub\n{log}");
     assert_eq!(lane.hub(), Some(("0.2.0".into(), hub)), "the hub runs on\n{log}");
     lane.held_all_along();

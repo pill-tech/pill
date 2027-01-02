@@ -17,7 +17,10 @@
 //! The `pill-hub` in place is the one that runs, too. `install.sh` renames a
 //! release's `pill-hub` in, then its `pill-watchdog`, and asks for the reload
 //! only later: a new `pill-watchdog` seen with a `pill-hub` no one started yet
-//! waits until that one runs and is through.
+//! waits until that one runs and is through. An install that is not asked to
+//! set the hub up asks for no reload at all: both wait then until the hub is
+//! next started, however long that is, which is said once for each new
+//! `pill-watchdog`.
 //!
 //! **What first.** The file on disk is another than the one this process
 //! runs (by size, inode and time), and says on `--self-check`, with this
@@ -255,6 +258,8 @@ pub(crate) struct Own {
     /// The file this process last ran in place of another, or could not run
     /// for good.
     tried: Mutex<Option<Value>>,
+    /// The file last said to wait for the `pill-hub` beside it.
+    waits: Mutex<Option<Value>>,
     execs: u32,
     /// The version of the hub running, as [`Watchdog::run`] knows it.
     hub_version: Mutex<String>,
@@ -573,7 +578,7 @@ impl Successor {
 
 impl Own {
     fn new(program: Option<(PathBuf, Value)>, tried: Option<Value>, execs: u32) -> Own {
-        Own { program, tried: Mutex::new(tried), execs, hub_version: Mutex::default(), taken: Mutex::new(None), took_over: None }
+        Own { program, tried: Mutex::new(tried), waits: Mutex::default(), execs, hub_version: Mutex::default(), taken: Mutex::new(None), took_over: None }
     }
 
     /// The file this process runs and how many it ran before, for
@@ -608,18 +613,32 @@ impl Own {
         let tried = self.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (on_disk != *running && tried.as_ref() != Some(&on_disk)).then_some((path, on_disk))
     }
+
+    /// Says that the new program `id` waits for the `pill-hub` in place, once
+    /// for each file: it is looked at again all the while.
+    fn say_it_waits(&self, id: Value) {
+        let mut waits = self.waits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if waits.as_ref() != Some(&id) {
+            eprintln!("pill-watchdog: a new pill-watchdog is in place; it waits for the pill-hub beside it to run");
+            *waits = Some(id);
+        }
+    }
 }
 
 impl Watchdog {
     /// The program on disk, where it is one to take up now ([`Own::replaced`]):
     /// not while the `pill-hub` in place is another than the one that runs,
     /// started from `hub_file`. A release is on its way in then, and this
-    /// process is the one to watch its hub's probation.
+    /// process is the one to watch its hub's probation. That it waits is said.
     fn successor(&self, hub_file: &Option<Value>) -> Option<(&Path, Value)> {
         // In this order: a release's `pill-hub` is put in place ahead of its
         // `pill-watchdog`, so behind the new one of these the other is seen.
         let replaced = self.own.replaced()?;
-        (hub_file.is_some() && program_id(&self.hub_program()) == *hub_file).then_some(replaced)
+        if hub_file.is_some() && program_id(&self.hub_program()) == *hub_file {
+            return Some(replaced);
+        }
+        self.own.say_it_waits(replaced.1);
+        None
     }
 
     /// One look, while the hub is through and nothing is asked of it: takes
@@ -1221,7 +1240,12 @@ mod tests {
             let mut at = Successor::look(Duration::ZERO);
             step(&mut replaced, &mut at, started_from);
             assert!(matches!(&at, Successor::Look { wait, refused: None, .. } if *wait == replaced.watchdog.options.recheck), "{why}");
+            assert_eq!(*replaced.watchdog.own.waits.lock().unwrap(), Some(replaced.id.clone()), "said to wait: {why}");
         }
+        let another = put(&replaced.path, "#!/bin/sh\necho '{\"ok\":true,\"handoff\":1}' # another\n", 0o755);
+        step(&mut replaced, &mut Successor::look(Duration::ZERO), &running);
+        assert_eq!(*replaced.watchdog.own.waits.lock().unwrap(), Some(another.clone()), "another file is said too");
+        replaced.id = another;
         // The reload's hub runs, and is through.
         let at = soon("the new watchdog is asked", || {
             let mut at = Successor::look(Duration::ZERO);
