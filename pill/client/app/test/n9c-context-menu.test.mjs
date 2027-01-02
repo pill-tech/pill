@@ -431,6 +431,14 @@ test("the craft rules: [dir=\"rtl\"] only, string booleans, no dots, no orange, 
   assert.match(css, /\.cxm\{[^}]*border-radius:var\(--u-r-panel,12px\)/);
   assert.match(css, /\.cxm-touch \.cxm\{[^}]*border-radius:var\(--u-r-window,16px\)/);
   assert.match(css, /\.cxm-pv\{[^}]*border-radius:var\(--u-r-window,16px\)/);
+  // A scrolling box draws its bar square past its own rounded corners: the box clips, and its rows scroll.
+  assert.match(css, /\.cxm\{[^}]*overflow:hidden;/);
+  assert.match(css, /\.cxm-rows\{[^}]*overflow:hidden auto;overscroll-behavior:contain/);
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\.cxm-rows\{[^}]*\}/g, ""), /overflow(-y)?:[^;}]*(auto|scroll)/, "nothing else of the menu scrolls");
+  // The fade's mask is the rows' own style and its keyframes only switch it on: a var() inside them never follows the scroll.
+  assert.match(css, /@keyframes cxm-more\{from,to\{--cxm-more: ;\}\}/);
+  assert.equal(css.match(/mask-image:var\(--cxm-more\) linear-gradient\(/g)?.length, 2, "the mask and its -webkit- twin, behind the one switch");
+  assert.equal(src("kit/ContextMenu.tsx").match(/<div class="cxm-rows">\s*<Rows /g)?.length, 2, "the menu's rows and its submenu's, each in their own scroller");
   assert.doesNotMatch(css, /border(-color)?:\s*(1px solid (?!CanvasText)|var\(--u-line\))|color-mix\(in srgb,var\(--u-text\) 12%/, "no hairline on the menu or the preview, as .upop");
   assert.match(css, /\.cxm\{[^}]*background:var\(--u-float\);[^}]*border:0;[^}]*--u-step:var\(--u-float-step\)/, "the menu on the float tone, its cursor a step the other way");
   assert.match(css, /\.cxm-pv\{[^}]*border:0;/);
@@ -714,6 +722,16 @@ const skip = hasBrowser ? false : "CHROME is not set (a headless Chrome and a re
 const ROW = `document.querySelector('.col li.trw[data-row-id]')`;
 const state = (app) => app.run(`__pillContextMenu.state()`);
 const menuRect = (app) => app.run(`(() => { const m = document.querySelector('.cxm:not(.cxm-sub)'); if (!m) return null; const r = m.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, vw: innerWidth, vh: innerHeight, rows: [...m.querySelectorAll('.cxm-i')].map((b) => Math.round(b.getBoundingClientRect().height)) }; })()`);
+/**
+ * The open menu at rest: it, its submenu and its card placed, their way in over, and the fade of its rows drawn (it follows
+ * the scroll a frame late). Until then they measure as they start (a mouse's menu from 97% of its size, a card from 96%),
+ * and a busy machine may draw no frame of it for half a second: so waited for, never given a time. A working thread's
+ * pulse in the card never ends, so it is not waited for.
+ */
+const menuAtRest = async (app) => {
+  await app.until(`(() => { const l = document.querySelector('.cxm-layer:not([data-u-leave])'); return !!l?.querySelector('.cxm[data-placed]') && !l.querySelector('.cxm:not([data-placed])') && l.getAnimations({ subtree: true }).every((a) => a.timeline !== document.timeline || a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity); })()`, 10_000);
+  await placedAgain(app);
+};
 /** Frames a point must stand still for before it is pressed. */
 const STILL_FRAMES = 10;
 /**
@@ -867,6 +885,7 @@ test("with a mouse at 1440: a thread's, a project's, a file's, a message's and a
     assert.deepEqual(s.rows.filter((r) => order.includes(r)), order.filter((r) => s.rows.includes(r)), "in the spec's order");
     for (const r of ["pin", "move", "snooze", "settle", "copy-link"]) assert.ok(s.rows.includes(r), `${r} in ${J(s.rows)}`);
     assert.ok(!s.rows.includes("split"), "no Open in split without a split opener");
+    await menuAtRest(app);
     let rect = await menuRect(app);
     assert.ok(Math.abs(rect.l - at.x) <= 1 && Math.abs(rect.t - at.y) <= 1, `at the pointer: ${J({ rect, at })}`);
     assert.ok(rect.rows.every((h) => h === 32), `compact rows with a mouse: ${J(rect.rows)}`);
@@ -1009,7 +1028,7 @@ test("with a mouse at 1440: a thread's, a project's, a file's, a message's and a
 });
 
 /** The open submenu's rows: each its id and hint, a rule as "-". */
-const subRows = (app) => app.run(`[...document.querySelectorAll('.cxm-sub > *')].map((n) => n.classList.contains('cxm-r') ? '-' : { id: n.dataset.id, hint: n.querySelector('.cxm-h')?.textContent ?? '' })`);
+const subRows = (app) => app.run(`[...document.querySelectorAll('.cxm-sub > .cxm-rows > *')].map((n) => n.classList.contains('cxm-r') ? '-' : { id: n.dataset.id, hint: n.querySelector('.cxm-h')?.textContent ?? '' })`);
 const toastSaid = (words) => `[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-t')].some((t) => t.textContent === ${J(words)})`;
 
 test("the row's More, matched at 1440: Don't auto settle, Snooze and Unsnooze, Copy ID, Open in split pane, one menu at a time, M1 to M3", { skip }, async (t) => {
@@ -1280,6 +1299,9 @@ const column = (app) => app.run(`(() => {
   return { side: document.querySelector('.cxm-layer').dataset.side, z: getComputedStyle(document.querySelector('.cxm-pv')).zIndex, pvTop: pv.top, pvBottom: pv.bottom, menuTop: m.top, menuBottom: m.bottom, vh: innerHeight };
 })()`);
 
+/** Placed again: the menu's new rows are measured in the next frame, so two frames drawn, never a beat a busy machine draws none in. */
+const placedAgain = (app) => app.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))`);
+
 /**
  * A row held at the top and at the foot of a list: the preview stands on the row's own spot (read at the moment the
  * menu opened), the menu below the one and above the other, 10px clear and inside the window; Snooze's times and Back
@@ -1322,13 +1344,13 @@ async function heldInPlace(app) {
     // Snooze in the menu's place, and Back.
     await app.run(`document.querySelector('.cxm-i[data-id=snooze]').click()`);
     await app.until(`!!document.querySelector('.cxm .cxm-back')`);
-    await sleep(100);
+    await placedAgain(app);
     const drilled = await column(app);
     assert.deepEqual([drilled.side, drilled.pvTop], [side, open.pvTop], `Snooze's times leave it where it is: ${J({ open, drilled })}`);
     assert.ok(Math.abs((side === "below" ? drilled.menuTop - drilled.pvBottom : drilled.pvTop - drilled.menuBottom) - 10) <= 1, `10px still: ${J(drilled)}`);
     await app.run(`document.querySelector('.cxm .cxm-back').click()`);
     await app.until(`!!document.querySelector('.cxm-i[data-id=snooze]')`);
-    await sleep(100);
+    await placedAgain(app);
     assert.deepEqual(await column(app), open, "Back: as it was");
     assert.equal(await app.run(`window.__ways.filter((n) => n !== 'cxm-in').length`), 2, "no way in drawn again");
     await app.run(`__pillContextMenu.close()`);
@@ -1370,7 +1392,7 @@ async function heldFinger(app, { w, h, target }) {
     const scrim = getComputedStyle(document.querySelector('.cxm-scrim'));
     const menu = document.querySelector('.cxm:not(.cxm-sub)');
     return { side: document.querySelector('.cxm-layer').dataset.side, clear: Math.max(m.top - pv.bottom, pv.top - m.bottom), left: Math.min(pv.left, m.left), right: Math.max(pv.right, m.right), top: Math.min(pv.top, m.top), bottom: Math.max(pv.bottom, m.bottom),
-      scrolls: menu.scrollHeight > menu.clientHeight,
+      scrolls: (({ scrollHeight, clientHeight }) => scrollHeight > clientHeight)(menu.querySelector(':scope > .cxm-rows')),
       blur: (scrim.backdropFilter || scrim.webkitBackdropFilter || '').includes('blur'),
       rows: [...document.querySelectorAll('.cxm .cxm-i')].map((b) => b.getBoundingClientRect().height),
       title: document.querySelector('.cxm-pv-t')?.textContent ?? '', words: document.querySelector('.cxm-pv').textContent };
@@ -2143,7 +2165,7 @@ test("a phone with a notch: a middle row's column moves as one; a late preview, 
       if (!__pillContextMenu.open(${MARK}, { touch: true })) throw new Error('no menu');
       while (!document.querySelector('.cxm-layer:not([data-u-leave]) .cxm[data-placed]')) await new Promise((r) => requestAnimationFrame(r));
       const layer = document.querySelector('.cxm-layer'), pv = layer.querySelector('.cxm-pv'), menu = layer.querySelector('.cxm');
-      const all = layer.getAnimations({ subtree: true });
+      const all = layer.getAnimations({ subtree: true }).filter((a) => a.timeline === document.timeline); // the rows' fade goes by their scroll
       for (const a of all) a.pause();
       window.__cxmAll = all;
       return [0, 20, 40, 80, 120, 200, 279].map((t) => {
@@ -2165,7 +2187,7 @@ test("a phone with a notch: a middle row's column moves as one; a late preview, 
       __pillContextMenu.preview({ ...was, chips: ['Filled in later'] });
       for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
       const l = document.querySelector('.cxm-layer');
-      const got = { before, after: at(), chip: l.textContent.includes('Filled in later'), dy: l.style.getPropertyValue('--cxm-dy'), same: l.getAnimations({ subtree: true }).every((a) => window.__cxmAll.includes(a)) };
+      const got = { before, after: at(), chip: l.textContent.includes('Filled in later'), dy: l.style.getPropertyValue('--cxm-dy'), same: l.getAnimations({ subtree: true }).filter((a) => a.timeline === document.timeline).every((a) => window.__cxmAll.includes(a)) };
       for (const a of window.__cxmAll) a.finish();
       return got;
     })()`);
@@ -2213,7 +2235,7 @@ test("a phone with a notch: a middle row's column moves as one; a late preview, 
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "prefers-reduced-motion", value: "reduce" }] });
     await mark(380);
     await open();
-    const calm = { ...(await column(app)), moving: await app.run(`document.querySelector('.cxm-layer').getAnimations({ subtree: true }).length`) };
+    const calm = { ...(await column(app)), moving: await app.run(`document.querySelector('.cxm-layer').getAnimations({ subtree: true }).filter((a) => a.timeline === document.timeline).length`) };
     assert.deepEqual([calm.moving, calm.side, calm.pvTop, calm.menuTop], [0, mid.side, mid.pvTop, mid.menuTop], J({ calm, mid }));
     await close();
   } finally {
@@ -2245,8 +2267,7 @@ test("a tablet on its side: a sidebar row's card and menu from the row's own lea
     // RTL: the same row's width, from its right edge.
     await app.run(`(() => { document.documentElement.dir = 'rtl'; const e = document.createElement('div'); e.id = 'cxm-at'; e.dataset.threadId = ${J(s.target.id)}; e.style.cssText = 'position:fixed;z-index:5;left:700px;top:200px;width:232px;height:44px'; document.body.append(e); return true; })()`);
     assert.equal(await app.run(`__pillContextMenu.open(document.getElementById('cxm-at'), { touch: true })`), true);
-    await app.until(`!!document.querySelector('.cxm-layer:not([data-u-leave]) .cxm[data-placed]')`, 5000);
-    await sleep(450);
+    await menuAtRest(app);
     const r = await boxes(`document.getElementById('cxm-at')`);
     assert.ok(Math.abs(r.pv.right - r.row.right) <= 1 && Math.abs(r.menu.right - r.pv.right) <= 1, `RTL, from its right edge: ${J(r)}`);
     assert.ok(Math.abs(r.ox - (360 - 116)) <= 1, J(r));
@@ -2274,7 +2295,7 @@ test("a phone on its side with its keyboard up: a project's card gives its count
       const r = b.getBoundingClientRect(), on = (y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y));
       return { id: b.dataset.id, h: r.height, seen: r.top >= m.top && r.bottom <= m.bottom, top: on(r.top + 4), mid: on(r.top + r.height / 2), foot: on(r.bottom - 4) };
     });
-    menu.scrollTop = 0;
+    menu.querySelector(':scope > .cxm-rows').scrollTop = 0;
     pv.style.pointerEvents = '';
     const side = layer.dataset.side;
     return { side, overlap: layer.dataset.overlap ?? null, z: getComputedStyle(pv).zIndex, shadow: getComputedStyle(menu).boxShadow, gap: side === 'below' ? m.top - p.bottom : p.top - m.bottom,
@@ -2362,6 +2383,155 @@ test("a phone on its side with its keyboard up: a project's card gives its count
   }
 });
 
+/**
+ * A menu's box (`sel`) and the rows in it, as drawn now: the box clips and never scrolls, its rows do. `bar`, the room a
+ * scrollbar takes of them; `fade`, how far the mask as drawn fades each edge (never the numbers it is made from: they can
+ * move while it stands still); `rows`, each one's place against the box's edges.
+ */
+const scrollerOf = (app, sel) => app.run(`(() => {
+  const m = document.querySelector(${J(sel)}), l = m.querySelector(':scope > .cxm-rows'), b = m.getBoundingClientRect(), c = getComputedStyle(m), s = getComputedStyle(l);
+  return { clips: [c.overflowX, c.overflowY], radius: c.borderRadius, boxScrolls: m.scrollHeight > m.clientHeight || m.scrollTop > 0, top: b.top, bottom: b.bottom, vh: innerHeight,
+    at: l.scrollTop, most: l.scrollHeight - l.clientHeight, bar: l.offsetWidth - l.clientWidth, masked: s.maskImage !== 'none', fade: s.maskImage === 'none' ? [0, 0] : [...s.maskImage.matchAll(/min\\(([\\d.]+)px/g)].map((x) => Number(x[1])), cap: l.clientHeight * 0.18,
+    rows: [...l.querySelectorAll(':scope > .cxm-i')].map((e) => { const r = e.getBoundingClientRect(); return { id: e.dataset.id, above: r.top - b.top, below: b.bottom - r.bottom, top: r.top, focused: e === document.activeElement }; }) };
+})()`);
+
+test("a menu taller than its window: its rows scroll inside its rounded box, no bar over its corners, each edge with more to reach faded, the first and last rows whole (a phone on its side, 863x307)", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 863, height: 307, signal: t.signal });
+  const metrics = async (height) => {
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 863, height, screenWidth: 863, screenHeight: 384, deviceScaleFactor: 2, mobile: true });
+    await app.until(`innerHeight === ${height}`, 3000);
+    await sleep(300);
+  };
+  const MENU = ".cxm-layer:not([data-u-leave]) > .cxm";
+  const to = async (at) => {
+    await app.run(`new Promise((done) => { document.querySelector('${MENU} > .cxm-rows').scrollTop = ${at}; requestAnimationFrame(() => requestAnimationFrame(() => done(true))); })`);
+    return scrollerOf(app, MENU);
+  };
+  try {
+    await metrics(307);
+    await byTouch(app);
+    const ref = rows(app.hub, "thread").find((x) => x.title === "Client address in the dashboard");
+    await app.run(`__pill.go({ project: ${J(ref.project)}, screen: { kind: "none" } })`);
+    await app.until(`typeof __pillContextMenu === 'object' && !!${ROW}`, 20_000);
+    for (const height of [307, 220, 160]) {
+      await metrics(height);
+      await app.run(`(() => { document.getElementById('cxm-at')?.remove(); const e = document.createElement('button'); e.id = 'cxm-at'; e.dataset.entity = ${J(ref.id)}; e.dataset.kind = 'thread'; e.style.cssText = 'position:fixed;z-index:5;left:64px;top:8px;width:44px;height:44px;opacity:0'; document.body.append(e); return true; })()`);
+      assert.equal(await app.run(`__pillContextMenu.open(document.getElementById('cxm-at'), { touch: true })`), true);
+      await menuAtRest(app);
+      const start = await scrollerOf(app, MENU);
+      assert.ok(start.most > 0, `${height} high: it scrolls (else this is not the case under test): ${J(start)}`);
+      assert.deepEqual([start.clips, start.radius, start.boxScrolls, start.bar], [["hidden", "hidden"], "16px", false, 0], `${height}: its rounded box clips, with no bar: ${J(start)}`);
+      assert.deepEqual([start.at, start.fade, start.masked], [0, [0, 24], true], `${height}: more below alone: ${J(start)}`);
+      assert.ok(Math.abs(start.rows[0].above - 6) <= 0.5, `${height}: its first row whole: ${J(start)}`);
+      // A finger drags its rows, never its box.
+      const x = 180;
+      const from = start.bottom - 20;
+      await touch(app, "touchStart", x, from);
+      for (let i = 1; i <= 6; i++) await touch(app, "touchMove", x, from - i * 8);
+      await sleep(60);
+      const held = await scrollerOf(app, MENU);
+      await touch(app, "touchEnd");
+      assert.ok(held.at > 0 && !held.boxScrolls, `${height}: a finger scrolls its rows: ${J(held)}`);
+      await sleep(300);
+      const middle = await to(start.most / 2);
+      assert.deepEqual([middle.fade, middle.boxScrolls], [[24, 24], false], `${height}: more both ways: ${J(middle)}`);
+      const end = await to(1e6);
+      assert.deepEqual([end.fade, end.boxScrolls], [[24, 0], false], `${height}: more above alone: ${J(end)}`);
+      assert.ok(Math.abs(end.at - end.most) <= 1 && Math.abs(end.rows.at(-1).below - 6) <= 1, `${height}: its last row whole: ${J(end)}`);
+      await app.run(`__pillContextMenu.close()`);
+      await app.until(`!document.querySelector('.cxm-layer')`, 3000);
+    }
+    // Room for all of it: nothing scrolls, and nothing fades.
+    await metrics(844);
+    await app.run(`__pillContextMenu.open(document.getElementById('cxm-at'), { touch: true })`);
+    await menuAtRest(app);
+    const fits = await scrollerOf(app, MENU);
+    assert.deepEqual([fits.most, fits.boxScrolls, fits.fade, fits.masked], [0, false, [0, 0], false], `a menu that fits, its edges sharp: ${J(fits)}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("with a mouse in a short window: the menu and its submenu scroll inside their rounded boxes; a row the keys reach is clear of the fade; the submenu beside its row wherever the menu is scrolled to", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1100, height: 280, hover: true, signal: t.signal });
+  const MENU = ".cxm-layer:not([data-u-leave]) > .cxm:not(.cxm-sub)";
+  const SUB = ".cxm-layer:not([data-u-leave]) > .cxm-sub";
+  const open = async () => {
+    assert.equal(await app.run(`__pillContextMenu.open(${ROW}, { x: 240, y: 20 })`), true);
+    await menuAtRest(app);
+  };
+  // The fade follows the scroll one drawn frame late, so each look at it after a key waits for frames, not for a time.
+  // Up from the foot to a row, by the keys: the menu stays scrolled.
+  const upTo = async (id) => {
+    for (let i = 0; i < 20; i++) {
+      await key(app, "ArrowUp", { vk: 38 });
+      await placedAgain(app);
+      if ((await scrollerOf(app, MENU)).rows.find((r) => r.focused)?.id === id) return;
+    }
+    assert.fail(`the keys never reached ${id}: ${J(await scrollerOf(app, MENU))}`);
+  };
+  const clears = (m, what) => {
+    const r = m.rows.find((x) => x.focused);
+    assert.ok(r, `${what}: a row has the keys: ${J(m)}`);
+    assert.ok(r.above >= Math.min(m.fade[0], m.cap) - 1 && r.below >= Math.min(m.fade[1], m.cap) - 1, `${what}: ${r.id} clear of the fade: ${J(m)}`);
+    return r.id;
+  };
+  try {
+    await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "none" } })`);
+    await app.until(`typeof __pillContextMenu === 'object' && !!${ROW}`, 20_000);
+    await open();
+    const start = await scrollerOf(app, MENU);
+    assert.ok(start.most > 0, `it scrolls (else this is not the case under test): ${J(start)}`);
+    assert.deepEqual([start.clips, start.radius, start.boxScrolls, start.bar, start.fade], [["hidden", "hidden"], "12px", false, 0, [0, 24]], J(start));
+    // Down through every row and round to the first, then up to the last.
+    const reached = [];
+    for (let i = 0; i < start.rows.length * 2 + 2 && new Set(reached).size === reached.length; i++) {
+      await key(app, "ArrowDown", { vk: 40 });
+      await placedAgain(app);
+      reached.push(clears(await scrollerOf(app, MENU), "Down"));
+    }
+    assert.ok(reached.length >= 6 && reached.at(-1) === reached[0], `round to the first again: ${J(reached)}`);
+    await key(app, "ArrowUp", { vk: 38 });
+    await placedAgain(app);
+    const foot = await scrollerOf(app, MENU);
+    assert.equal(clears(foot, "Up"), reached.at(-2));
+    assert.ok(foot.at > 0, J(foot));
+    // Snooze's times beside its row, the menu still scrolled.
+    await upTo("snooze");
+    await key(app, "ArrowRight", { vk: 39 });
+    await app.until(`!!document.querySelector('${SUB}[data-placed]')`, 5000);
+    await menuAtRest(app);
+    const [menu, sub] = [await scrollerOf(app, MENU), await scrollerOf(app, SUB)];
+    const row = menu.rows.find((r) => r.id === "snooze");
+    assert.ok(menu.at > 0, `the menu is scrolled (else this is not the case under test): ${J(menu)}`);
+    const beside = Math.max(8, Math.min(row.top - 4, sub.vh - 8 - (sub.bottom - sub.top)));
+    assert.ok(Math.abs(sub.top - beside) <= 1, `beside its row, inside the window: ${J({ beside, row, sub })}`);
+    assert.deepEqual([sub.clips, sub.radius, sub.boxScrolls, sub.most, sub.fade], [["hidden", "hidden"], "12px", false, 0, [0, 0]], J(sub));
+    clears(sub, "Right");
+    await app.run(`__pillContextMenu.close()`);
+    await app.until(`!document.querySelector('.cxm-layer')`, 3000);
+    // Shorter than the submenu too: it scrolls as the menu does.
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 100, deviceScaleFactor: 0, mobile: false });
+    await app.until(`innerHeight === 100`, 3000);
+    await sleep(300);
+    await open();
+    await upTo("snooze");
+    await key(app, "ArrowRight", { vk: 39 });
+    await app.until(`!!document.querySelector('${SUB}[data-placed]')`, 5000);
+    await menuAtRest(app);
+    const short = await scrollerOf(app, SUB);
+    assert.ok(short.most > 0 && short.top >= 8 && short.bottom <= short.vh - 8, `it scrolls, inside the window: ${J(short)}`);
+    assert.deepEqual([short.clips, short.boxScrolls, short.bar, short.fade], [["hidden", "hidden"], false, 0, [0, 24]], J(short));
+    await key(app, "End", { vk: 35 });
+    await placedAgain(app);
+    clears(await scrollerOf(app, SUB), "End");
+  } finally {
+    await app.close();
+  }
+});
+
 test("a toast where the column comes to rest, clear of where it starts: measured again as the card's or the menu's own way in ends, never as a fade does", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
@@ -2395,7 +2565,7 @@ test("a toast where the column comes to rest, clear of where it starts: measured
     // Every way in held at its start, from its first frame, until the test moves it: what a busy machine draws in time
     // never decides what the first measure sees.
     await app.run(`(() => { const s = document.createElement('style'); s.textContent = '.cxm-layer *{animation-play-state:paused!important}'; document.head.append(s); return true; })()`);
-    const wayIn = (body) => app.run(`(() => { const all = document.querySelector('.cxm-layer').getAnimations({ subtree: true }); ${body} })()`);
+    const wayIn = (body) => app.run(`(() => { const all = document.querySelector('.cxm-layer').getAnimations({ subtree: true }).filter((a) => a.timeline === document.timeline); ${body} })()`);
     const tops = () => app.run(`['.cxm-pv', '.cxm'].map((s) => document.querySelector('.cxm-layer ' + s).getBoundingClientRect().top)`);
     // Below: a window where a card 60px down its spot has to come up under the toast, its menu behind it.
     // Above: a row whose menu comes to rest 5px too near, from 6px and a little of its height further down.

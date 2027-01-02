@@ -12,6 +12,9 @@
 //   given up for the menu; shorter still (160), its chips too, its name whole; shorter than both need (140), the menu
 //   over the card; the keyboard gone (375), the chips and the counts back. A reference held by its foot too (220, and 160,
 //   where its ID goes as the chips do).
+//   A menu taller than its window: a reference held on a phone on its side (863x307), and a thread's menu with Snooze's
+//   times open in a short window with a mouse (1100x280), each at its top, half way down and at its foot: rounded corners
+//   whole, no bar, a fade where there is more.
 //   Motion (Phone, Dark): a top, a middle and a bottom row held, Snooze and Back, as context-menu-motion.mp4 (ffmpeg).
 // facts.json says of each: the side the menu took, where the held thing stood and its preview stands (`deltaY`, 0 for a
 // row), the 10px between the two, how far the preview is from where it should stand across (`offX`: the held thing's
@@ -251,7 +254,7 @@ async function measure(app, name, want = {}) {
       id: pv?.querySelector('.cxm-id') ? pv.querySelector('.cxm-id').offsetHeight > 0 : null,
       counts: pv?.querySelector('.cxm-pv-n') ? pv.querySelector('.cxm-pv-n').offsetHeight > 0 : null,
       preview: pv ? { gap: px(side === 'above' ? p.top - r.bottom : r.top - p.bottom), words: pv.textContent } : null,
-      scrolls: m.scrollHeight > m.clientHeight,
+      scrolls: (({ scrollHeight, clientHeight }) => scrollHeight > clientHeight)(m.querySelector(':scope > .cxm-rows')),
       dot: document.querySelector('.cxm-layer').textContent.includes('\\u00b7') };
   })()`);
   const wrong = [
@@ -273,7 +276,13 @@ async function measure(app, name, want = {}) {
   facts.push({ shot: name, ...f, wrong });
   if (wrong.length) failed++;
 }
+/** Nothing of an open menu still on its way in, and two frames drawn since: a busy machine may draw none of it for half a second. */
+async function atRest(app) {
+  await app.until(`(() => { const l = document.querySelector('.cxm-layer:not([data-u-leave])'); return !l || (!l.querySelector('.cxm:not([data-placed])') && l.getAnimations({ subtree: true }).every((a) => a.timeline !== document.timeline || a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity)); })()`, 10_000);
+  await app.run(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))`);
+}
 async function shot(app, name, want) {
+  await atRest(app);
   await measure(app, name, want);
   await app.shot(`${out}/${name}.png`);
   console.log(`shot ${name}.png`);
@@ -467,6 +476,59 @@ async function shortWindow(mode) {
   }
 }
 
+/** The open menu's rows scrolled: to their top (0), half way (0.5) or their foot (1). */
+async function scrollRows(app, share) {
+  await app.run(`(() => { const l = document.querySelector('.cxm:not(.cxm-sub) > .cxm-rows'); l.scrollTop = (l.scrollHeight - l.clientHeight) * ${share}; return true; })()`);
+  await wait(200);
+}
+const SCROLLED = [["top", 0], ["middle", 0.5], ["foot", 1]];
+
+/** A phone on its side, its keyboard down: a reference's menu, taller than what is left of the window. */
+async function tallMenu(mode) {
+  const app = await openApp({ width: 863, height: 307 });
+  await app.listen();
+  try {
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 863, height: 307, screenWidth: 863, screenHeight: 384, deviceScaleFactor: 2, mobile: true });
+    await byTouch(app);
+    const ref = rows(app.hub, "thread").find((t) => t.title === "Client address in the dashboard");
+    await navigate(app, mode, `#/p/${ref.project}/`);
+    await app.until(`!!${ROW}`, 20_000);
+    await app.run(`(() => { const e = document.createElement('button'); e.id = 'cxm-at'; e.dataset.entity = ${J(ref.id)}; e.dataset.kind = 'thread'; e.style.cssText = 'position:fixed;z-index:5;left:64px;top:8px;width:44px;height:44px;opacity:0'; document.body.append(e); const r = e.getBoundingClientRect(); window.__anchor = { top: r.top, height: r.height, left: r.left, width: r.width }; return __pillContextMenu.open(e, { touch: true }); })()`);
+    await app.until(`!!document.querySelector('.cxm-touch .cxm[data-placed]')`, 10_000);
+    await wait(450);
+    for (const [at, share] of SCROLLED) {
+      await scrollRows(app, share);
+      await shot(app, `tall-${mode}-phone-${at}`, { short: true });
+    }
+  } finally {
+    await app.close();
+  }
+}
+
+/** A short window with a mouse: a thread's menu taller than it, Snooze's times beside their row wherever it is. */
+async function tallDesktop(mode) {
+  const app = await openApp({ width: 1100, height: 280, hover: true });
+  await app.listen();
+  try {
+    await navigate(app, mode, `#/p/${app.world.projects[0]}/`);
+    await app.until(`!!${ROW}`, 20_000);
+    for (const [at, share] of SCROLLED) {
+      await app.run(`__pillContextMenu.open(${ROW}, { x: 300, y: 20 })`);
+      await app.until(`!!document.querySelector('.cxm[data-placed]')`, 5000);
+      await wait(300);
+      await scrollRows(app, share);
+      const sn = await app.run(`(() => { const r = document.querySelector('.cxm-i[data-id=snooze]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: sn.x, y: sn.y });
+      await app.until(`!!document.querySelector('.cxm-sub[data-placed]')`, 5000);
+      await wait(300);
+      await shot(app, `tall-${mode}-desktop-${at}`, { short: true });
+      await closeMenu(app);
+    }
+  } finally {
+    await app.close();
+  }
+}
+
 async function phoneCell(mode) {
   const app = await openApp({ width: 390, height: 844 });
   await app.listen();
@@ -621,6 +683,7 @@ const SHEETS = [
   { name: "tablet-landscape", tile: 720, columns: 2, tiles: MODES.flatMap(([mode, name]) => ["top", "bottom"].flatMap((at) => [["before", "before"], ["hold", "held"]].map(([file, words]) => [`tablet-wide-${mode}-thread-${at}-${file}`, `${name}: a row at the ${at === "top" ? "top" : "foot"}, ${words}`]))) },
   { name: "phone", tile: 300, columns: 4, tiles: MODES.flatMap(([mode, name]) => [["thread-top-before", "a row at the top, before"], ["thread-top-hold", "held"], ["thread-middle-before", "a row half way, before"], ["thread-middle-hold", "held"], ["thread-bottom-before", "a row at the foot, before"], ["thread-bottom-hold", "held"], ["thread-bottom-snooze", "its Snooze times"], ["deliverable-hold", "a file"]].map(([file, words]) => [`phone-${mode}-${file}`, `${name}: ${words}`])) },
   { name: "short-window", tile: 600, columns: 2, tiles: both([[["short-*-before", "keyboard up, before"]], ...[["below", "its menu below"], ["above", "its menu above"]].flatMap(([side, words]) => [[[`short-*-220-${side}`, `keyboard up, a project held, ${words}`]], [[`short-*-160-${side}`, `an even shorter window, ${words}, the name alone`]], [[`short-*-140-${side}`, `the shortest, ${words}, over the card`]], [[`short-*-375-${side}`, `keyboard gone, ${words}, chips and counts back`]]]), [["short-*-220-reference-above", "keyboard up, a reference held, its menu above"]], [["short-*-160-reference-above", "an even shorter window, its name alone"]]]) },
+  { name: "tall-menu", tile: 600, columns: 2, tiles: both([["phone", "a phone on its side"], ["desktop", "a short window, Snooze open"]].flatMap(([where, words]) => SCROLLED.map(([at]) => [[`tall-*-${where}-${at}`, `${words}, its menu at its ${at}`]]))) },
 ];
 async function sheets() {
   const app = await openApp({ bare: true });
@@ -651,7 +714,7 @@ try {
   console.error(`FAIL motion: ${e.stack ?? e}`);
 }
 for (const mode of ["ink", "paper"]) {
-  for (const cell of [desktop, tablet, tabletWide, phoneCell, shortWindow]) {
+  for (const cell of [desktop, tablet, tabletWide, phoneCell, shortWindow, tallMenu, tallDesktop]) {
     try {
       await cell(mode);
     } catch (e) {

@@ -9,9 +9,9 @@
 /* The menu and its card are pressed and read, never selected or dragged. */
 .cxm-layer,.cxm-layer *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
 
-/* The menu: fixed where the JS places it, hidden until it is (one frame), scrolling inside itself when taller. */
+/* The menu: fixed where the JS places it, hidden until it is (one frame). Taller than its room, its rows scroll inside it. */
 .cxm{position:fixed;left:0;top:0;box-sizing:border-box;min-width:208px;max-width:min(320px,calc(100vw - 16px));
-  max-height:calc(100dvh - 16px);margin:0;padding:4px;overflow:hidden auto;overscroll-behavior:contain;
+  max-height:calc(100dvh - 16px);margin:0;display:flex;flex-direction:column;overflow:hidden;
   pointer-events:auto;visibility:hidden;
   border-radius:var(--u-r-panel,12px);background:var(--u-float);color:var(--u-text);font:var(--u-t-ui);border:0;
   box-shadow:var(--u-shadow-float); /* taste-skill-ignore: a real overlay, held off the page by its tone and this shadow */
@@ -20,6 +20,25 @@
   transition:opacity var(--u-fast,120ms) var(--u-ease-out),transform var(--u-fast,120ms) var(--u-ease-out)}
 .cxm[data-placed]{visibility:visible;opacity:1;transform:none}
 [dir="rtl"] .cxm{transform-origin:top right}
+/* The rows scroll, never the box: a scrolling box draws its scrollbar square past its own rounded corners, and this box
+   clips to its own (`overflow:hidden`). The padding is the rows', so one scrolls to the box's very edge. */
+.cxm-rows{padding:4px;overflow:hidden auto;overscroll-behavior:contain;scroll-padding-block:min(24px,18%)}
+/* More to reach fades over 24px at that edge (`rail-fade`, sidebar-ux.css, driven by the rows' own scroll), in place of a
+   bar over their ends. Less in the shortest menu (88px, two rows), so a row's words are never under both fades. It fades
+   to a third, never to nothing: a row cut a few pixels in is still seen there. The mask comes with the scroll: until
+   `cxm-more` sets its switch the whole value is invalid, so a menu that fits has no mask and its words are drawn as ever.
+   Only the switch is in the keyframes, never the mask: a var() inside them is read once (Chrome) or without what is
+   animated (Safari), and the fade would stand still or never show. Each animation names its own timeline: given one for
+   both, the build writes them out with a duration of 0s and the fade never moves. An engine with no scroll timelines
+   keeps its bar, cut to the corners. */
+@supports (animation-timeline:scroll()){
+  .cxm-rows{scrollbar-width:none;
+    -webkit-mask-image:var(--cxm-more) linear-gradient(to bottom,rgb(0 0 0/.35),#000 min(var(--rail-s),18%),#000 calc(100% - min(var(--rail-e),18%)),rgb(0 0 0/.35));
+    mask-image:var(--cxm-more) linear-gradient(to bottom,rgb(0 0 0/.35),#000 min(var(--rail-s),18%),#000 calc(100% - min(var(--rail-e),18%)),rgb(0 0 0/.35));
+    animation:rail-fade linear both,cxm-more linear both;animation-timeline:scroll(self block),scroll(self block)}
+  .cxm-rows::-webkit-scrollbar{display:none}
+}
+@keyframes cxm-more{from,to{--cxm-more: ;}}
 
 .cxm-i{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:32px;padding:0 8px;margin:0;
   border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;
@@ -48,7 +67,8 @@
 @media (pointer:coarse){.cxm-i{min-height:44px;padding:0 12px;gap:12px}}
 .cxm-touch .cxm-i{min-height:44px;padding:0 12px;gap:12px;font:var(--u-t-read)}
 .cxm-touch .cxm-h{font:var(--u-t-ui)}
-.cxm-touch .cxm{min-width:0;max-width:none;border-radius:var(--u-r-window,16px);padding:6px;transform-origin:top center;transform:translateY(-6px) scale(.98)}
+.cxm-touch .cxm-rows{padding:6px}
+.cxm-touch .cxm{min-width:0;max-width:none;border-radius:var(--u-r-window,16px);transform-origin:top center;transform:translateY(-6px) scale(.98)}
 /* It comes out of the card: down from under it, or up from over it (`data-side`). Which side is known only as it is
    placed, so its way in is an animation, never a transition from the other side's start. Where the card had to leave
    its spot (`--cxm-dy`, on the layer), the menu goes with it, on the card's own curve: one column, never one part

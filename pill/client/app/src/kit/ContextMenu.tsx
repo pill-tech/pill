@@ -220,7 +220,9 @@ function Layer(props: { seq: number }): JSX.Element {
   };
   const subLines = (): CtxLine[] => asItem(m.lines[sub() ?? -1])?.sub ?? [];
 
-  const itemEl = (list: HTMLElement | undefined, i: number) => list?.querySelector<HTMLElement>(`:scope > [data-i="${i}"]`) ?? null;
+  // The box is the menu (its role, its focus, its place); the rows in it are what scrolls (context-menu.css).
+  const rowsEl = (list: HTMLElement | undefined) => list?.querySelector<HTMLElement>(":scope > .cxm-rows") ?? null;
+  const itemEl = (list: HTMLElement | undefined, i: number) => rowsEl(list)?.querySelector<HTMLElement>(`:scope > [data-i="${i}"]`) ?? null;
   const focusRow = (list: HTMLElement | undefined, i: number) => {
     const el = itemEl(list, i);
     if (el) el.focus({ preventScroll: false });
@@ -242,7 +244,8 @@ function Layer(props: { seq: number }): JSX.Element {
       root.style.maxHeight = "";
       if (previewEl) previewEl.style.width = `${width}px`;
       const ph = previewEl?.offsetHeight ?? 0;
-      const mh = root.scrollHeight + (root.offsetHeight - root.clientHeight);
+      const list = rowsEl(root);
+      const mh = list ? list.scrollHeight + (root.offsetHeight - list.clientHeight) : root.offsetHeight;
       const s = placeStack({
         anchor: m.anchor,
         previewHeight: ph,
@@ -290,7 +293,7 @@ function Layer(props: { seq: number }): JSX.Element {
     if (!row) return;
     // The menu's own box as placed (left and top as set, its unscaled size), the row's place inside it.
     const left = parseFloat(root.style.left) || 0;
-    const top = (parseFloat(root.style.top) || 0) + root.clientTop + row.offsetTop - root.scrollTop;
+    const top = (parseFloat(root.style.top) || 0) + root.clientTop + row.offsetTop - (rowsEl(root)?.scrollTop ?? 0);
     const p = placeSubmenu({ parent: { left, top, width: root.offsetWidth, height: row.offsetHeight }, width: subEl.offsetWidth, height: subEl.offsetHeight, vw: window.innerWidth, vh: window.innerHeight, rtl: isRtl() });
     Object.assign(subEl.style, { left: `${p.left}px`, top: `${p.top}px` });
     subEl.dataset.placed = "";
@@ -601,7 +604,9 @@ function Layer(props: { seq: number }): JSX.Element {
           if (e.pointerType !== "touch" && sub() === null) setHl(-1);
         }}
       >
-        <Rows lines={shown} inSub={false} hl={hl} />
+        <div class="cxm-rows">
+          <Rows lines={shown} inSub={false} hl={hl} />
+        </div>
       </div>
       <Show when={!touch && sub() !== null}>
         <div
@@ -615,7 +620,9 @@ function Layer(props: { seq: number }): JSX.Element {
           onContextMenu={(e: MouseEvent) => e.preventDefault()}
           onPointerEnter={() => clearTimeout(hoverTimer)}
         >
-          <Rows lines={subLines} inSub hl={subHl} />
+          <div class="cxm-rows">
+            <Rows lines={subLines} inSub hl={subHl} />
+          </div>
         </div>
       </Show>
     </div>

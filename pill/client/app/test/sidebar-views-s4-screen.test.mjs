@@ -860,7 +860,7 @@ test("Kit 3 W3: pill.menu with an anchor opens the app's menu under its button o
       assert.ok(Math.abs(m.top - (b.bottom + 4)) <= 1, `${device}: the menu's top is ${m.top}, 4px under ${b.bottom}`);
       assert.ok(Math.abs(m.right - b.right) <= 1, `${device}: no room from its button's left edge, so their right edges in line (${J(m)}, ${J(b)})`);
       assert.equal(await app.run("!!document.querySelector('.vw-ov-menu')"), false, `${device}: no sheet as well`);
-      const drawn = await app.run(`[...document.querySelector(${J(MENU)}).children].map((e) => e.getAttribute("role") === "separator" ? "-" : [e.getAttribute("role"), e.querySelector(".cxm-l").textContent, e.getAttribute("aria-checked"), e.querySelector(".cxm-h")?.textContent ?? null, !!e.querySelector(".cxm-chk"), e.classList.contains("danger")])`);
+      const drawn = await app.run(`[...document.querySelector(${J(MENU)}).querySelector(":scope > .cxm-rows").children].map((e) => e.getAttribute("role") === "separator" ? "-" : [e.getAttribute("role"), e.querySelector(".cxm-l").textContent, e.getAttribute("aria-checked"), e.querySelector(".cxm-h")?.textContent ?? null, !!e.querySelector(".cxm-chk"), e.classList.contains("danger")])`);
       assert.deepEqual(drawn, [["menuitemcheckbox", "Squash and merge", "true", "Default", true, false], ["menuitemcheckbox", "Rebase and merge", "false", null, false, false], "-", ["menuitem", "Add to merge queue", null, "3 ahead", false, false], ["menuitem", "Close pull request", null, null, false, true]]);
 
       // A row chosen answers its id.
@@ -896,6 +896,8 @@ test("Kit 3 W3: pill.menu with an anchor opens the app's menu under its button o
       await app.until(`!!document.querySelector(${J(MENU)})`, 10_000);
       await sleep(300);
       inside(await rectOf(MENU), "40 rows");
+      const long = await app.run(`(() => { const m = document.querySelector(${J(MENU)}), l = m.querySelector(":scope > .cxm-rows"); l.scrollTop = 1e6; const r = l.lastElementChild.getBoundingClientRect(), b = m.getBoundingClientRect(); return { box: m.scrollTop, rows: l.scrollTop, whole: r.top >= b.top && r.bottom <= b.bottom }; })()`);
+      assert.ok(long.box === 0 && long.rows > 0 && long.whole, `${device}: its rows scroll inside its box, to the last: ${J(long)}`);
       await esc();
       await menuGone();
     }
