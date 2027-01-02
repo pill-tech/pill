@@ -131,8 +131,8 @@ const open = async (app, mode, hash, q = "") => {
 };
 /** How far Cancel's start edge is from the row's over it. */
 const CANCEL_OFF = "(() => { const at = (q) => document.querySelector(q)?.getBoundingClientRect().left ?? NaN; return Math.abs(at('.oac-f > .stfa > .btn') - at('.oac-go')); })()";
-/** Where every part of the waiting sign-in stands, but what turns. */
-const BOXES = "JSON.stringify([...document.querySelectorAll('.oac, .oac *, .oac-f, .oac-f > *')].filter((e) => !e.closest('.u-spin')).map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 10) / 10); }))";
+/** Where every part of the waiting sign-in stands, but what turns and the site, which "Not working?" takes the place of. */
+const BOXES = "JSON.stringify([...document.querySelectorAll('.oac, .oac *, .oac-f, .oac-f > *')].filter((e) => !e.closest('.u-spin, .um-int-paste-at')).map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 10) / 10); }))";
 /** The help's three buttons, the box each takes and what is painted of it: the same wherever it opens. As Settings has them, by screen. */
 const HELP_BUTTONS = "JSON.stringify([...document.querySelectorAll('.oac-help .u-btn')].map((b) => { const s = getComputedStyle(b); const r = b.getBoundingClientRect(), n = (v) => Math.round(v * 10) / 10; return [b.textContent.trim(), n(r.width), n(r.height), n(r.height - (s.backgroundClip === 'padding-box' ? parseFloat(s.borderTopWidth) + parseFloat(s.borderBottomWidth) : 0)), s.fontWeight, s.fontSize, s.paddingInlineStart, s.borderTopLeftRadius]; }))";
 const helpButtons = new Map();

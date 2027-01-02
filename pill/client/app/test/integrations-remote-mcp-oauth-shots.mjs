@@ -730,6 +730,8 @@ const VIEWS = [
 ].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
 const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process.env.SHOTS_MODES.split(",").includes(m));
 
+// A hub that catches no return: the wait that one draws is oauth-capture-shots.mjs's.
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-oauth_loopback_capture" });
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, hover: !finger, plugins: true, ...(process.env.SHOTS_DIST ? { dist: process.env.SHOTS_DIST } : {}) });
   try {
