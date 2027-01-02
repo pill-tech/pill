@@ -72,6 +72,19 @@ const model = createToastModel((next) => setItems(next), undefined, { exitMs: ()
 /** Pointer over the stack, focus in it. */
 const [hover, setHover] = createSignal(false, { ownedWrite: true });
 const [focused, setFocused] = createSignal(false, { ownedWrite: true });
+/** A pointer that hovers (never a finger, whose `:hover` stays behind it) is over the stack, as the page last said. */
+let pointerOver = false;
+/**
+ * The last toast down lets go of every hold (the model's `take`). One raised as it goes, where it stood (a download's
+ * failure over its bar, a View being customized), can be drawn under a pointer the page never says left the stack, or came:
+ * it is held again here. Raised elsewhere (a download's failure in the corner, its bar under the page's bar), the page says
+ * the pointer left, and lets go.
+ */
+function holdUnderPointer(): void {
+  if (!pointerOver || !stack?.matches(":hover")) return;
+  setHover(true);
+  model.hold("hover");
+}
 /** What the hidden live region says: the words of the last toast shown or changed (not `silent`). */
 const [said, setSaid] = createSignal("", { ownedWrite: true });
 
@@ -614,6 +627,7 @@ export function toast(a: string | ToastOptions, action?: ToastAction): string {
   // From the ask's foot to the corner (an answer, then its failure) or back: another card, never one that crosses the page.
   if (was && standsAtFoot && was.foot !== !!o.foot) model.dismiss(was.id);
   const id = model.show(o);
+  holdUnderPointer();
   if (!o.silent && o.text !== before) announce(o.heard ?? o.text);
   raiseSoon();
   if (!o.foot) raiseNow();
@@ -1180,10 +1194,12 @@ function ToastHost(): JSX.Element {
         aria-label={say("common.kit.toast.region")}
         onPointerEnter={(e: PointerEvent) => {
           if (e.pointerType === "touch") return;
+          pointerOver = true;
           setHover(true);
           model.hold("hover");
         }}
         onPointerLeave={() => {
+          pointerOver = false;
           setHover(false);
           model.release("hover");
         }}

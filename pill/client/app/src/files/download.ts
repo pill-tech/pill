@@ -103,6 +103,10 @@ let waiting = 0;
 /**
  * Runs `run` with the toasts: at once when they are loaded, so a transfer's bar is down before whoever it failed for
  * says so in a toast of their own. Until then, and behind anything still waiting, in the order it was asked.
+ *
+ * So a page's first bar can still go up, and down, behind a failure said meanwhile. That is let be: the app's entry has
+ * the module loaded, so the wait is a few milliseconds (4 measured, under 1 after), once a page, and begins only as the
+ * bar's own delay ends; the read would have to fail inside it, and its failure is said all the same.
  */
 function withToasts(run: (m: Toasts) => void): void {
   if (toasts && !waiting) return run(toasts);
