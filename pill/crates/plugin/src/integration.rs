@@ -12165,9 +12165,11 @@ mod aws_non_path_flag_tests {
     }
 
     /// AWS names its Parameter Store, CloudWatch Logs, IAM and Secrets
-    /// Manager resource keys, and what a remote machine's document is given,
-    /// each under the one operation that takes it, never everywhere, never `put-parameter --value`; it is checked clean,
-    /// and the rules ride the run as the manifest says them.
+    /// Manager resource keys, what a remote machine's document is given, and
+    /// the JSON and template payloads of ECS, Batch, Systems Manager, IAM and
+    /// CloudFormation, each under the one operation that takes it, never
+    /// everywhere, never `put-parameter --value`; it is checked clean, and the
+    /// rules ride the run as the manifest says them.
     #[test]
     fn aws_names_its_resource_key_flags_under_their_operations_alone() {
         let aws = aws();
@@ -12221,7 +12223,30 @@ mod aws_non_path_flag_tests {
         }
         assert!(has(&["ssm", "describe-parameters"], "--parameter-filters", false, true), "several shorthand values, no leading /");
         assert!(has(&["ssm", "send-command"], "--parameters", false, false), "one value, no leading /");
-        assert_eq!(rules.len(), 40, "nothing else");
+        for (sub, flag) in [
+            (&["ecs", "run-task"][..], "--overrides"),
+            (&["ecs", "start-task"], "--overrides"),
+            (&["ecs", "register-task-definition"], "--container-definitions"),
+            (&["ecs", "register-task-definition"], "--volumes"),
+            (&["batch", "submit-job"], "--container-overrides"),
+            (&["batch", "register-job-definition"], "--container-properties"),
+            (&["ssm", "create-document"], "--content"),
+            (&["ssm", "update-document"], "--content"),
+            (&["iam", "create-policy"], "--policy-document"),
+            (&["iam", "create-policy-version"], "--policy-document"),
+            (&["iam", "put-role-policy"], "--policy-document"),
+            (&["iam", "put-user-policy"], "--policy-document"),
+            (&["iam", "put-group-policy"], "--policy-document"),
+            (&["iam", "update-assume-role-policy"], "--policy-document"),
+            (&["iam", "create-role"], "--assume-role-policy-document"),
+            (&["cloudformation", "validate-template"], "--template-body"),
+            (&["cloudformation", "create-stack"], "--template-body"),
+            (&["cloudformation", "update-stack"], "--template-body"),
+            (&["cloudformation", "create-change-set"], "--template-body"),
+        ] {
+            assert!(has(sub, flag, false, false), "one payload, no leading /: {sub:?} {flag}");
+        }
+        assert_eq!(rules.len(), 59, "nothing else");
         assert!(!rules.iter().any(|rule| rule.flag == "--value" || rule.flag == "--cli-input-json" || rule.flag.starts_with("--cli")), "never a value or a paramfile flag");
         for excluded in [&["s3", "cp"][..], &["s3api", "put-object"], &["lambda", "invoke"]] {
             assert!(!rules.iter().any(|rule| rule.subcommand.as_deref() == Some(&words(excluded)[..])), "{excluded:?}");
@@ -12237,6 +12262,8 @@ mod aws_non_path_flag_tests {
         let o = pill_proto::integrations_exec::EscapeOptions::default();
         let reported = words(&["ssm", "get-parameters", "--names", "/crpko/dev/release-git-shas/reporting", "/crpko/dev/release-image-digests/reporting", "/crpko/dev/release-tags/reporting", "--region", "ap-south-1"]);
         assert_eq!(pill_proto::integrations_exec::proxied_escaping_word(&reported, o, &carried), None);
+        let overrides = words(&["ecs", "run-task", "--overrides", r#"{"containerOverrides":[{"name":"app","command":["sh","-c","OUT=/dev/null"]}]}"#]);
+        assert_eq!(pill_proto::integrations_exec::proxied_escaping_word(&overrides, o, &carried), None);
         let bad = words(&["ssm", "get-parameters", "--names", "/ok", "--cli-input-json", "file:///etc/passwd"]);
         assert_eq!(pill_proto::integrations_exec::proxied_escaping_word(&bad, o, &carried).map(String::as_str), Some("file:///etc/passwd"));
     }

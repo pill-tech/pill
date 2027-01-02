@@ -21065,10 +21065,12 @@ mod tests {
 
     /// AWS's resource-key rules as its manifest writes them, a few of each
     /// kind: one leading `/` under one operation, several values for a
-    /// list parameter, and a shorthand list with no `/` allowed.
+    /// list parameter, a shorthand list with no `/` allowed, and payloads
+    /// (JSON, a template, a script) with no `/` allowed.
     fn aws_non_path_flags() -> Vec<NonPathFlagRule> {
         let key = |sub: &[&str], flag: &str| NonPathFlagRule { subcommand: Some(v(sub)), flag: flag.into(), allow_leading_slash: true, multiple: false };
         let keys = |sub: &[&str], flag: &str| NonPathFlagRule { subcommand: Some(v(sub)), flag: flag.into(), allow_leading_slash: true, multiple: true };
+        let payload = |sub: &[&str], flag: &str| NonPathFlagRule { subcommand: Some(v(sub)), flag: flag.into(), ..NonPathFlagRule::default() };
         vec![
             key(&["ssm", "get-parameter"], "--name"),
             keys(&["ssm", "get-parameters"], "--names"),
@@ -21079,8 +21081,58 @@ mod tests {
             keys(&["logs", "start-query"], "--log-group-names"),
             key(&["iam", "list-roles"], "--path-prefix"),
             key(&["secretsmanager", "get-secret-value"], "--secret-id"),
-            NonPathFlagRule { subcommand: Some(v(&["ssm", "send-command"])), flag: "--parameters".into(), ..NonPathFlagRule::default() },
+            payload(&["ssm", "send-command"], "--parameters"),
+            payload(&["ecs", "run-task"], "--overrides"),
+            payload(&["ecs", "register-task-definition"], "--container-definitions"),
+            payload(&["iam", "create-policy"], "--policy-document"),
+            payload(&["cloudformation", "create-stack"], "--template-body"),
         ]
+    }
+
+    /// The reported `aws ecs run-task --overrides` passes, and so do a task
+    /// definition's containers, an IAM policy and a CloudFormation template:
+    /// inline JSON whose container paths or keys follow an `=`. A host path,
+    /// a paramfile, `..` or an `@`-file in one is refused, and so is anything
+    /// behind another operation or flag, a `--` or a flag before the
+    /// operation; every one with no rule (an older hub or node).
+    #[test]
+    fn aws_inline_json_payloads_name_their_own_paths_and_never_this_machines() {
+        let rules = aws_non_path_flags();
+        let o = EscapeOptions::default();
+        let reported = r#"{"containerOverrides":[{"name":"app","command":["sh","-c","OUT=/dev/null BIN=/usr/local/bin/risk-liquidation"]}]}"#;
+        let containers = r#"[{"name":"app","image":"app:1","command":["sh","-c","OUT=/dev/null; exec app --config=/etc/app.conf"]}]"#;
+        let policy = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*","Condition":{"StringLike":{"s3:prefix":"team=/app/*"}}}]}"#;
+        let template = r#"{"Resources":{"Topic":{"Type":"AWS::SNS::Topic","Properties":{"DisplayName":"OUT=/dev/null"}}}}"#;
+        for (call, flag, payload) in [
+            (&["ecs", "run-task", "--task-definition", "app"][..], "--overrides", reported),
+            (&["ecs", "register-task-definition", "--family", "app"], "--container-definitions", containers),
+            (&["iam", "create-policy", "--policy-name", "app"], "--policy-document", policy),
+            (&["cloudformation", "create-stack", "--stack-name", "app"], "--template-body", template),
+        ] {
+            let sent = |rest: &[&str]| v(&[call, rest].concat());
+            let refused = |argv: &[String], word: &str| assert_eq!(proxied_escaping_word(argv, o, &rules).map(String::as_str), Some(word), "{argv:?}");
+            let attached = |value: &str| format!("{flag}={value}");
+            for argv in [sent(&[flag, payload]), sent(&[&attached(payload)]), sent(&[flag, payload, "--region", "us-east-1"])] {
+                assert_eq!(proxied_escaping_word(&argv, o, &rules), None, "{argv:?}");
+            }
+            assert_eq!(proxied_escaping_word(&sent(&[flag, payload]), o, &[]).map(String::as_str), Some(payload), "the false positive this is for");
+            for bad in [
+                "/etc/passwd", "file:///etc/passwd", "fileb:///etc/passwd", "FILE:///etc/passwd", "file://notes.json", "containerOverrides@=file://notes.txt", "containerOverrides@=fileb://notes.txt", "../", "../x", "a/../../x", "@/etc/passwd", "~/x",
+                "$HOME/x",
+            ] {
+                refused(&sent(&[flag, bad]), bad);
+                refused(&sent(&[&attached(bad)]), &attached(bad));
+            }
+            refused(&sent(&[flag, "{}", "--", "/etc/passwd"]), "/etc/passwd");
+            refused(&sent(&[flag, "{}", "/etc/passwd"]), "/etc/passwd");
+            refused(&sent(&[flag, "{}", "--cli-input-json", "file:///etc/passwd"]), "file:///etc/passwd");
+            refused(&sent(&[flag, "--", payload]), payload);
+            // Another flag, a shortened one (the CLI takes it) included.
+            refused(&sent(&["--tags", payload]), payload);
+            refused(&sent(&[&flag[..flag.len() - 1], payload]), payload);
+            refused(&v(&[&["--region", "us-east-1"][..], call, &[flag, payload]].concat()), payload);
+            refused(&v(&[call[0], "describe-x", flag, payload]), payload);
+        }
     }
 
     /// The reported `aws ssm send-command --parameters` passes: what a remote
@@ -21144,7 +21196,7 @@ mod tests {
             ("coder paths blocked", EscapeOptions::of_run_on(&IntegrationRunSpec { block_coder_paths: true, ..run.clone() }, false)),
             ("a held browser", EscapeOptions::of_run_on(&IntegrationRunSpec { remote_browser: true, ..run.clone() }, false)),
         ];
-        let calls: [&[&str]; 11] = [
+        let calls: [&[&str]; 13] = [
             &["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"],
             &["ssm", "get-parameter", "--cli-input-json=file:///dev/stdin"],
             &["ssm", "get-parameter", "--name", "file:///dev/stdin"],
@@ -21152,6 +21204,8 @@ mod tests {
             &["ssm", "send-command", "--cli-input-json", "file:///dev/stdin"],
             &["ssm", "send-command", "--parameters", "file:///dev/stdin"],
             &["ssm", "send-command", "--parameters=file:///dev/stdin"],
+            &["ecs", "run-task", "--task-definition", "t", "--overrides", "file:///dev/stdin"],
+            &["ecs", "run-task", "--task-definition", "t", "--overrides=file:///dev/stdin"],
             &["cloudformation", "validate-template", "--template-body", "file:///dev/stdin"],
             &["cloudformation", "validate-template", "--template-body=file:///dev/stdin"],
             &["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body", "file:///dev/stdin"],

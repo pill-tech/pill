@@ -251,7 +251,7 @@ fn agents_are_told_to_pipe_through_the_operations_own_flag() {
     let told: Vec<&String> = manifest.agent_hints.safety_notes.iter().filter(|note| note.contains("file:///dev/stdin")).collect();
     let [note] = told[..] else { panic!("one note says it: {told:?}") };
     assert!(note.starts_with("Give --cli-input-json and --cli-input-yaml their text inline"), "{note}");
-    for call in ["aws ssm send-command --parameters file:///dev/stdin", "aws cloudformation validate-template --template-body file:///dev/stdin"] {
+    for call in ["aws ecs run-task --overrides file:///dev/stdin", "aws ssm send-command --parameters file:///dev/stdin", "aws cloudformation validate-template --template-body file:///dev/stdin"] {
         assert!(note.contains(call), "{call}: {note}");
     }
     assert!(!manifest.agent_hints.quick_examples.iter().any(|example| example.contains("--cli-input")), "no example teaches the flags that fail");

@@ -408,27 +408,37 @@ fn a_plan_takes_input_files_only_where_its_manifest_opts_in() {
 /// A manifest that takes no `input_files` says to send the content as
 /// `stdin` where the run takes it, and only there: at read-only, or where
 /// the manifest denies `stdin` at every level, the refusal stays bare.
+/// `file:///dev/stdin` is named only where the path check lets it by, so
+/// never for a program whose coder paths are blocked.
 #[test]
 fn a_refusal_of_input_files_offers_stdin_only_where_the_run_takes_it() {
     const BARE: &str = "takes no `input_files`: its manifest does not allow them (`runtime.allow_input_files`)";
-    const HINT: &str = "; send the content as `stdin` (many CLIs take `-` for the file)";
+    const DASH: &str = "; send the content as `stdin` (many CLIs take `-` for the file)";
+    const DASH_OR_FILE: &str = "; send the content as `stdin` (many CLIs take `-`, or `file:///dev/stdin` on POSIX, for the file)";
     let catalog = bundled();
     let given = [InputEntry { from: "x".into(), to: Some("body.json".into()), folder: false }];
-    for (id, tier, call, takes_stdin) in [
-        ("github", CapabilityTier::Standard, v(&["api", "graphql", "--input", "-"]), true),
-        ("github", CapabilityTier::Admin, v(&["api", "graphql", "--input", "-"]), true),
-        ("github", CapabilityTier::ReadOnly, v(&["api", "user"]), false),
-        ("betterleaks", CapabilityTier::ReadOnly, v(&["stdin", "--no-banner"]), true),
-        ("imagemagick", CapabilityTier::Standard, v(&["x"]), false),
+    for (id, tier, call, hint) in [
+        ("aws", CapabilityTier::Standard, v(&["ecs", "run-task", "--task-definition", "t", "--overrides", "file:///dev/stdin"]), DASH_OR_FILE),
+        ("aws", CapabilityTier::Admin, v(&["ecs", "run-task", "--task-definition", "t", "--overrides", "file:///dev/stdin"]), DASH_OR_FILE),
+        ("aws", CapabilityTier::ReadOnly, v(&["sts", "get-caller-identity"]), ""),
+        ("github", CapabilityTier::Standard, v(&["api", "graphql", "--input", "-"]), DASH_OR_FILE),
+        ("github", CapabilityTier::Admin, v(&["api", "graphql", "--input", "-"]), DASH_OR_FILE),
+        ("github", CapabilityTier::ReadOnly, v(&["api", "user"]), ""),
+        ("betterleaks", CapabilityTier::ReadOnly, v(&["stdin", "--no-banner"]), DASH_OR_FILE),
+        ("hledger", CapabilityTier::Standard, v(&["bal"]), DASH),
+        ("pandoc", CapabilityTier::Standard, v(&["-f", "markdown", "-t", "html"]), DASH),
+        ("imagemagick", CapabilityTier::Standard, v(&["x"]), ""),
     ] {
+        let takes_stdin = !hint.is_empty();
         let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
         assert!(!entry.manifest.runtime.allow_input_files(), "{id}");
         let run = plan_run_for_tier(entry, "default", tier, &call).unwrap_or_else(|why| panic!("{id} {tier:?}: {why}"));
         assert_eq!(run.disallow_stdin, !takes_stdin, "{id} {tier:?}");
         let why = input_files_check(entry, &run, &given, None, &preflight::Gate::Pass, false).unwrap_err();
-        assert_eq!(why, format!("{} {BARE}{}", entry.name(), if takes_stdin { HINT } else { "" }), "{id} {tier:?}");
+        assert_eq!(why, format!("{} {BARE}{hint}", entry.name()), "{id} {tier:?}");
         // What it offers is never refused in turn.
         assert_eq!(stdin_check(entry, &run, Some("{}")).is_ok(), takes_stdin, "{id} {tier:?}");
+        assert_eq!(pill_proto::integrations_exec::EscapeOptions::of_run_on(&run, false).allow_dev_stdin, hint == DASH_OR_FILE, "{id} {tier:?}");
     }
 }
 
