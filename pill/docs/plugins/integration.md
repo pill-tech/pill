@@ -608,8 +608,10 @@ keeps the defaults.
   single shorthand value (`--parameter-filters Key@=file://x`) plainly.
   That value is refused before dispatch by the new hub, the only one to
   plan a manifest naming these. AWS names them for its Parameter Store,
-  CloudWatch Logs, IAM and Secrets Manager keys, and a plain rule for the
-  script `ssm send-command --parameters` hands a remote machine
+  CloudWatch Logs, IAM and Secrets Manager keys, and plain rules for the
+  script `ssm send-command --parameters` hands a remote machine and for
+  inline JSON and template payloads (`ecs run-task --overrides`,
+  `cloudformation create-stack --template-body`)
   (`plugins/integrations/aws/AUDIT.md`).
 - `non_path_positionals` (a `cli` only) names subcommands whose positional
   words are never a path, such as a search's query:

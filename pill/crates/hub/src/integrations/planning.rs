@@ -558,9 +558,11 @@ pub(super) fn input_files_check(entry: &Entry, run: &IntegrationRunSpec, inputs:
     if !entry.manifest.runtime.allow_input_files() {
         // Said only where the run takes `stdin`, and `file:///dev/stdin` only
         // where the path check lets it by: never a way to a second refusal.
+        // The manifest's `remote_browser` is read too: whether this call drives
+        // a held browser is put on the run only after this check.
         let hint = if run.disallow_stdin {
             ""
-        } else if run.block_coder_paths || run.remote_browser {
+        } else if run.block_coder_paths || run.remote_browser || entry.manifest.runtime.remote_browser {
             "; send the content as `stdin` (many CLIs take `-` for the file)"
         } else {
             "; send the content as `stdin` (many CLIs take `-`, or `file:///dev/stdin` on POSIX, for the file)"

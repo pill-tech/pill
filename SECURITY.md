@@ -1378,7 +1378,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked
     only on a Windows host. The value of a flag the manifest declares no path
     (`runtime.non_path_flags`: GitHub's `--jq` filter and read `--template`s, the script AWS's
-    `ssm send-command --parameters` hands a remote machine) is not split at `=` or
+    `ssm send-command --parameters` hands a remote machine, and its inline JSON and template
+    payloads such as `ecs run-task --overrides`) is not split at `=` or
     read as a short-flag cluster, and is still refused host paths, `..` traversal, `@`-files and a
     `file:/` or `fileb:/` address anywhere in it; a word starting with `-` in its value place is
     held to the full check, and, in a call none of the positional rules below hold for, so is every

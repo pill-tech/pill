@@ -428,14 +428,20 @@ fn a_refusal_of_input_files_offers_stdin_only_where_the_run_takes_it() {
         ("hledger", CapabilityTier::Standard, v(&["bal"]), DASH),
         ("pandoc", CapabilityTier::Standard, v(&["-f", "markdown", "-t", "html"]), DASH),
         ("imagemagick", CapabilityTier::Standard, v(&["x"]), ""),
+        ("agent-browser", CapabilityTier::Standard, v(&["open", "https://example.com"]), DASH),
     ] {
         let takes_stdin = !hint.is_empty();
         let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
         assert!(!entry.manifest.runtime.allow_input_files(), "{id}");
-        let run = plan_run_for_tier(entry, "default", tier, &call).unwrap_or_else(|why| panic!("{id} {tier:?}: {why}"));
+        let mut run = plan_run_for_tier(entry, "default", tier, &call).unwrap_or_else(|why| panic!("{id} {tier:?}: {why}"));
         assert_eq!(run.disallow_stdin, !takes_stdin, "{id} {tier:?}");
+        // As a call is checked: before its run is said to drive a held browser.
+        assert!(!run.remote_browser, "{id} {tier:?}");
         let why = input_files_check(entry, &run, &given, None, &preflight::Gate::Pass, false).unwrap_err();
         assert_eq!(why, format!("{} {BARE}{hint}", entry.name()), "{id} {tier:?}");
+        // As it is then sent: the same hint, and the path check agrees with it.
+        run.remote_browser = entry.manifest.runtime.remote_browser;
+        assert_eq!(input_files_check(entry, &run, &given, None, &preflight::Gate::Pass, false).unwrap_err(), why, "{id} {tier:?}");
         // What it offers is never refused in turn.
         assert_eq!(stdin_check(entry, &run, Some("{}")).is_ok(), takes_stdin, "{id} {tier:?}");
         assert_eq!(pill_proto::integrations_exec::EscapeOptions::of_run_on(&run, false).allow_dev_stdin, hint == DASH_OR_FILE, "{id} {tier:?}");
