@@ -3137,11 +3137,13 @@ mod tests {
         }
         let dir = repo();
         let real = find("git", &[]).unwrap();
-        // Opening the repository is quick; writing a tree never answers.
+        // Opening the repository is quick; writing a tree never answers, and
+        // leaves `reached` to say that it was asked.
+        let reached = dir.0.join(".git").join("slow-reached");
         #[cfg(unix)]
         let (slow, says) = (
             dir.0.join(".git").join("slow-git"),
-            format!("#!/bin/sh\nfor arg in \"$@\"; do [ \"$arg\" = write-tree ] && exec sleep 30; done\nexec '{}' \"$@\"\n", real.display()),
+            format!("#!/bin/sh\nfor arg in \"$@\"; do [ \"$arg\" = write-tree ] && : >'{}' && exec sleep 30; done\nexec '{}' \"$@\"\n", reached.display(), real.display()),
         );
         #[cfg(unix)]
         crate::test_files::write_executable(&slow, says);
@@ -3152,13 +3154,21 @@ mod tests {
         #[cfg(windows)]
         std::fs::write(
             &slow,
-            format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"write-tree\" goto slow\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:slow\r\ncd /d \"%SystemRoot%\"\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 31 127.0.0.1 >nul 2>nul\r\n", real.display()),
+            format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"write-tree\" goto slow\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:slow\r\ntype nul >\"{}\"\r\ncd /d \"%SystemRoot%\"\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 31 127.0.0.1 >nul 2>nul\r\n", real.display(), reached.display()),
         )
         .unwrap();
-        let started = Instant::now();
-        let taken = take_with(slow, &dir.0, "thr_slow", 1, Phase::Pre, None, Duration::from_millis(1500)).await;
-        assert_eq!(taken, Taken::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(10));
+        // A machine too busy to get as far as the tree in time has shown
+        // nothing: it is given longer, if never as long as the tree takes.
+        for wait in [1500, 6000, 15_000].map(Duration::from_millis) {
+            let started = Instant::now();
+            let taken = take_with(slow.clone(), &dir.0, "thr_slow", 1, Phase::Pre, None, wait).await;
+            assert_eq!(taken, Taken::TimedOut);
+            assert!(started.elapsed() < wait + Duration::from_millis(8500));
+            if reached.exists() {
+                break;
+            }
+        }
+        assert!(reached.exists(), "given up before the tree was written");
         assert!(git_in(&dir.0, &["for-each-ref", "refs/pill/"]).trim().is_empty(), "nothing kept");
     }
 
