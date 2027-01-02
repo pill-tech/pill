@@ -3623,11 +3623,12 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
 /// `WORKER` is what a worker is guaranteed. Pi picks it a tenth tool today,
 /// `board_list_channels`, which is best effort and left out on purpose: it is
 /// not one of `PI_FIRST_REACHED`, and only fills the room the nine leave
-/// (2027-01-02: they take 11,785 B of 12,288 B, it takes 408 B, 95 B left).
-/// Should the nine grow by more than 95 B it no longer fits; should they
-/// shrink by 23 B or more, `item_renew` (526 B), ranked ahead of it, takes its
-/// place. Neither is a fault, and a worker without it still reaches it through
-/// Pi's meta-tools.
+/// (at `81feb9f504`, 2027-01-02: they take 11,803 B of 12,288 B, it takes
+/// 408 B, 77 B left). Should the nine grow by more than 77 B it no longer
+/// fits; should they shrink by 41 B or more, a tool ranked ahead of it
+/// (`item_renew`, 526 B, or from 74 B `wiki_read`, 559 B) takes its place.
+/// Neither is a fault, and a worker without it still reaches it through Pi's
+/// meta-tools.
 #[test]
 fn pi_eager_tools_keep_the_board_and_channels_bare() {
     const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_hold", "item_renew", "board_read", "board_post", "board_reply"];

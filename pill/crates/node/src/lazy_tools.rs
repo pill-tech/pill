@@ -902,7 +902,8 @@ mod tests {
     /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
     /// `LAZY-SIZE` lines, on main at `e2091ea991`, 2027-01-02). `node_pair` and
     /// `board_task_move`, which no tier ranks and no `LAZY-SIZE` line says,
-    /// were measured there the same day by a one-off print of the same sizes.
+    /// were measured earlier, at `ee06e416` (2026-12-30), by a one-off print
+    /// of the same sizes.
     /// `item_file`, `thread_create` and `threads_index` are as their tools
     /// show them
     /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
