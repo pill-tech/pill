@@ -8919,7 +8919,9 @@ impl Jobs {
                             break ran;
                         }
                         // Its sandbox did not answer before its command started
-                        // (and is gone), and no other provider can take it now:
+                        // (and is gone), and no other provider can take it now
+                        // (one seen paused by its operator is none, though it
+                        // would be asked as the last one left):
                         // a fresh sandbox on this one is made, once per provider,
                         // from the archive already here (never packed or read
                         // again). Neither counted against the provider nor
@@ -8929,6 +8931,7 @@ impl Jobs {
                             let elsewhere = !pinned && {
                                 let mut probe = out.clone();
                                 probe.insert(provider.id.clone(), Out::Failed);
+                                probe.extend(candidates.iter().filter(|p| setup.sandboxes.provider_paused_reason(&p.id).is_some()).map(|p| (p.id.clone(), Out::Failed)));
                                 scheduler.elsewhere(&ask_now(&probe, None)).is_ok()
                             };
                             if !elsewhere {
@@ -18301,6 +18304,53 @@ esac
         assert_eq!(text.matches(&fresh_line("Primary")).count(), 1, "{text}");
         assert!(text.contains("hello from the folder\n") && !text.contains("failing over"), "{text}");
         assert_eq!((lines(&primary.join("made")).len(), creates(&secondary), creates(&tertiary)), (2, 0, 0), "{text}");
+    }
+
+    /// The only other provider, seen paused by another job while this one
+    /// waited in line, is nowhere else to go: a job whose sandbox did not
+    /// answer before its command started gets its fresh one where it is, and
+    /// the paused one is never asked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fresh_sandbox_is_made_though_the_only_other_was_seen_paused_while_it_waited() {
+        let mut w = World::new("fresh-sandbox-paused-in-line").await;
+        let (jobs, primary, secondary, machine) = w.two_providers().await;
+        let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+        for (provider, mut args) in [(&first, json!({ "max_jobs": 1 })), (&second, json!({ "overflow": "when_full" }))] {
+            args["provider"] = json!(provider);
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": args })).unwrap();
+            assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        }
+        let gate = w.dir.join("primary-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job(&held_while(&gate), json!({ "provider": first, "upload": false })).await;
+        jobs.start(holder.clone()).await;
+        until_state(&w, &holder, JobState::Running).await;
+        // Both at their cap, so the job waits before either is seen paused.
+        let (second_gate, second_holder) = secondary_held(&mut w, &jobs).await;
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        std::fs::write(primary.join("upload-lost"), UPLOAD_PART_TRIES.to_string()).unwrap();
+        let job = w.sandbox_job("cat hello.txt", json!({})).await;
+        jobs.start(job.clone()).await;
+        // Its folder is packed before it waits in line for a provider.
+        w.pack_once(&jobs, &job, &folder).await;
+        until("it waits", || all_text(&jobs, &job).contains("sandbox: waiting for a free slot (")).await;
+        create_fails(&secondary, "provider_paused", "secondary is paused");
+        jobs.sandboxes.get().unwrap().sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
+        // Secondary has room again, and is paused: it waits on for Primary.
+        std::fs::remove_file(&second_gate).unwrap();
+        assert_eq!(w.ended(&second_holder).await.state, JobState::Done);
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {:?}", row.log);
+        assert_eq!(text.matches(&fresh_line("Primary")).count(), 1, "{text}");
+        assert!(text.contains(FRESH_TAIL) && text.contains("hello from the folder\n"), "{text}");
+        assert!(!text.contains("failing over") && !text.contains("sandbox: on Secondary"), "{text}");
+        // Each holder's one, and both of the job's on Primary.
+        assert_eq!((lines(&primary.join("made")).len(), creates(&secondary)), (3, 1), "{text}");
+        assert_eq!(w.ended(&holder).await.state, JobState::Done);
     }
 
     /// A job failed by its provider, the next paused and a third cooling
