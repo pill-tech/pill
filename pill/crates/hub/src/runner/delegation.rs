@@ -969,9 +969,10 @@ enum Tok {
     Out,
     /// What it is to read instead (`<`, `<<<`): the next word says.
     In,
-    /// A file opened to read and write (`<>`), which the next word names, and
-    /// whether it is what it is to read: not one on another stream (`3<>`).
-    Both { stdin: bool },
+    /// A file opened to read and write (`<>`), which the next word names,
+    /// whether it is what it is to read, and whether what it prints goes there
+    /// (`1<>`): neither for one on another stream (`3<>`).
+    Both { stdin: bool, stdout: bool },
     /// Another redirect taking a word (`2>`, `3<`, `<&0`): skipped.
     Skip,
     /// The `<<` of a here-document, in the command it feeds, and whether that
@@ -1027,11 +1028,12 @@ impl Lexer {
         self.toks.push(tok);
     }
 
-    /// The number of the stream a redirect here is for, right before it
-    /// (`2>`, `3<`): no word.
+    /// The stream a redirect here is for, right before it: its number (`2>`,
+    /// `3<`), or the variable to hold that of a new one (`{fd}<`). No word.
     fn stream(&mut self) -> Option<String> {
-        let numbered = !self.quoted && !self.word.is_empty() && self.word.chars().all(|c| c.is_ascii_digit());
-        numbered.then(|| std::mem::take(&mut self.word))
+        let numbered = !self.word.is_empty() && self.word.chars().all(|c| c.is_ascii_digit());
+        let held = self.word.strip_prefix('{').and_then(|word| word.strip_suffix('}')).is_some_and(is_name);
+        (!self.quoted && (numbered || held)).then(|| std::mem::take(&mut self.word))
     }
 
     /// Whether the word that follows here is `0`, the stream a command reads.
@@ -1230,7 +1232,12 @@ impl Lexer {
                             continue;
                         }
                     }
-                    lx.toks.push(if stream.as_deref().is_none_or(|n| n == "1") { Tok::Out } else { Tok::Skip });
+                    lx.toks.push(match stream.as_deref() {
+                        None | Some("1") => Tok::Out,
+                        // Its file is written, and what is printed is not there.
+                        Some(held) if held.starts_with('{') => Tok::Both { stdin: false, stdout: false },
+                        Some(_) => Tok::Skip,
+                    });
                 }
                 '<' if lx.peek(1) == Some('(') => {
                     // A process substitution reads, and its words are its
@@ -1241,7 +1248,8 @@ impl Lexer {
                     lx.at = lx.closing(lx.at + 1).unwrap_or(lx.chars.len());
                 }
                 '<' => {
-                    let stdin = lx.stream().is_none_or(|n| n == "0");
+                    let stream = lx.stream();
+                    let stdin = stream.as_deref().is_none_or(|n| n == "0");
                     lx.flush();
                     if lx.peek(1) == Some('<') {
                         if lx.peek(2) == Some('<') {
@@ -1257,7 +1265,7 @@ impl Lexer {
                             }
                         }
                     } else if lx.peek(1) == Some('>') {
-                        lx.toks.push(Tok::Both { stdin });
+                        lx.toks.push(Tok::Both { stdin, stdout: stream.as_deref() == Some("1") });
                         lx.at += 2;
                     } else {
                         lx.at += 1;
@@ -1668,6 +1676,9 @@ struct Simple {
     /// Whether it reads something else than a here-document or a pipe: the
     /// last it is told to (`sh <<EOF </dev/null`), but in zsh, which reads all.
     reads: bool,
+    /// Whether what it is told to read is what a command prints, which may
+    /// read what this one is fed (`< <(cat)`, `<<<"$(cat)"`).
+    asks: bool,
     /// Whether what it prints goes to a file.
     filed: bool,
     /// Whether a `(` ends it: what stands before a subshell, or an array's
@@ -1708,8 +1719,8 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
             // after it is not theirs to take.
             Tok::Out | Tok::Both { .. } => {
                 now.redirected = true;
-                now.filed |= matches!(tok, Tok::Out);
-                now.reads |= matches!(tok, Tok::Both { stdin: true });
+                now.filed |= matches!(tok, Tok::Out | Tok::Both { stdout: true, .. });
+                now.reads |= matches!(tok, Tok::Both { stdin: true, .. });
                 if let Some(Tok::Word(target)) = toks.next_if(|tok| matches!(tok, Tok::Word(_))) {
                     now.outs.push(target);
                 }
@@ -1717,7 +1728,9 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
             Tok::In | Tok::Skip => {
                 now.redirected = true;
                 now.reads |= matches!(tok, Tok::In);
-                toks.next_if(|tok| matches!(tok, Tok::Word(_)));
+                if let Some(Tok::Word(from)) = toks.next_if(|tok| matches!(tok, Tok::Word(_))) {
+                    now.asks |= matches!(tok, Tok::In) && asks(&from);
+                }
             }
             Tok::Feeds { stdin } => {
                 now.redirected = true;
@@ -1839,7 +1852,9 @@ fn told(all: &mut [Part]) -> VecDeque<Option<Vec<String>>> {
             Part::Defines => continue,
             Part::Simple(simple) => simple,
         };
-        let mut closed = closed.take();
+        // A word right after it is a command's, past an array it is given
+        // (`a=(x y) sh <<EOF`): what feeds that is its own.
+        let mut closed = closed.take().filter(|_| simple.words.is_empty());
         let mut at = if in_pattern(&simple.words, kind) { simple.words.len() } else { 0 };
         while at < simple.words.len() {
             match own(&simple.words, at, open.last().map(|(kind, _)| *kind)) {
@@ -1871,11 +1886,26 @@ fn told(all: &mut [Part]) -> VecDeque<Option<Vec<String>>> {
 /// Whether a command may read what it is fed: not one known to read nothing,
 /// which neither prints it nor takes it from the next in a group.
 fn reads_fed(words: &[String]) -> bool {
-    const NOT: [&str; 38] = [
-        ":", "true", "false", "echo", "printf", "test", "[", "[[", "case", "for", "select", "cd", "pushd", "popd", "pwd", "export", "declare", "typeset", "local", "readonly", "unset", "set", "shift",
-        "let", "trap", "wait", "sleep", "date", "ls", "mkdir", "rm", "cp", "mv", "ln", "touch", "chmod", "type", "which",
-    ];
-    words.get(command_at(words).0).is_some_and(|word| !NOT.contains(&program(word)))
+    words.get(command_at(words).0).is_some_and(|word| !READ_NOTHING.contains(&program(word)))
+}
+
+/// The commands that read nothing they are fed.
+const READ_NOTHING: [&str; 38] = [
+    ":", "true", "false", "echo", "printf", "test", "[", "[[", "case", "for", "select", "cd", "pushd", "popd", "pwd", "export", "declare", "typeset", "local", "readonly", "unset", "set", "shift", "let",
+    "trap", "wait", "sleep", "date", "ls", "mkdir", "rm", "cp", "mv", "ln", "touch", "chmod", "type", "which",
+];
+
+/// Whether `word` holds what a command prints (`$(…)`, backquotes, `<(…)`)
+/// that may read what the one `word` is of is fed (`echo "$(cat)"`): not one
+/// plain command known to read nothing (`$(date +%s)`), nor a count.
+fn asks(word: &str) -> bool {
+    word.match_indices(['$', '`']).any(|(at, _)| {
+        let rest = &word[at..];
+        let Some(said) = rest.strip_prefix("$(").or_else(|| rest.strip_prefix('`')) else { return rest.starts_with("$<") };
+        let plain = said.find(|c| ")`;|&\n$<>\"'\\(".contains(c)).filter(|end| said[*end..].starts_with([')', '`']));
+        // What is right after a closing backquote is taken for another's.
+        !said.starts_with('(') && plain.is_none_or(|end| said[..end].split_whitespace().next().is_some_and(|name| !READ_NOTHING.contains(&program(name))))
+    })
 }
 
 /// Where the command a simple command runs starts in its words: past
@@ -1981,6 +2011,12 @@ struct Frame {
     /// whether they are what it stands in was fed, which has them back.
     fed: Vec<String>,
     shares: bool,
+    /// Whether what a command in it prints may hold them ([`asks`]), for any
+    /// after it to print: where none reads them, it is taken to print them.
+    asked: bool,
+    /// Of an array's words, which read what the array stands in was fed: what
+    /// a pipe feeds the command the array is given (`… | a=(x y) sh`).
+    array: Option<Vec<String>>,
     /// What is printed in it ([`Shell::printed`]).
     printed: Vec<String>,
 }
@@ -2019,6 +2055,9 @@ struct Shell {
     /// Those a pipe feeds the command being read, or what opens in it or
     /// right after it; None where no pipe does.
     piped: Option<Vec<String>>,
+    /// [`Frame::array`] of what opens next, and of what was just left.
+    array: Option<Vec<String>>,
+    given: Option<Vec<String>>,
     /// What each thing still to open is told to read ([`told`]).
     told: VecDeque<Option<Vec<String>>>,
 }
@@ -2059,12 +2098,13 @@ impl Shell {
         let shares = given.is_none() && !defined;
         let around = self.open.last_mut().filter(|_| shares);
         let fed = given.or_else(|| around.map(|around| std::mem::take(&mut around.fed))).unwrap_or_default();
-        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made, fed, shares, printed: Vec::new() });
+        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made, fed, shares, asked: false, array: self.array.take(), printed: Vec::new() });
     }
 
-    /// Leaves what was opened last, `after` standing after it: the folder
-    /// and variables it was entered with, which its redirects are read by.
-    fn leave(&mut self, after: Sep) -> Option<(Option<Rc<str>>, Vars)> {
+    /// Leaves what was opened last, `after` standing after it, and what it
+    /// prints going to a file if `filed`: the folder and variables it was
+    /// entered with, which its redirects are read by.
+    fn leave(&mut self, after: Sep, filed: bool) -> Option<(Option<Rc<str>>, Vars)> {
         // Its caller's variables are as they were past a subshell, and past
         // what runs apart, whatever was its own in there.
         let apart = self.kind() == Some(Kind::Subshell) || after.apart();
@@ -2080,9 +2120,16 @@ impl Shell {
             // A function prints where it is called.
             gather(&mut self.printed, std::mem::take(&mut frame.printed));
         }
-        if let Some(around) = self.open.last_mut().filter(|_| frame.shares) {
-            around.fed = std::mem::take(&mut frame.fed);
+        if frame.asked && frame.body.is_none() && (!frame.shares || after == Sep::Pipe) {
+            gather(&mut self.printed, std::mem::take(&mut frame.fed));
         }
+        if let Some(around) = self.open.last_mut().filter(|_| frame.shares || frame.array.is_some()) {
+            around.asked |= frame.asked && !filed;
+            if frame.shares {
+                around.fed = std::mem::take(&mut frame.fed);
+            }
+        }
+        self.given = frame.array.take().filter(|piped| !piped.is_empty());
         let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, self.vars.unknown_within()));
         let entered = (cwd.clone(), if frame.body.is_some() { Vars::unknown() } else { vars.clone() });
         let folder = if cwd == self.cwd { cwd.clone() } else { None };
@@ -2116,15 +2163,15 @@ impl Shell {
     }
 
     /// A `)`: the end of a `case`'s pattern, else of the last subshell and
-    /// what was left open in it.
-    fn close(&mut self) {
+    /// what was left open in it, as [`Shell::leave`] does.
+    fn close(&mut self, after: Sep, filed: bool) {
         if let Some(Frame { kind: Kind::Case { pattern: pattern @ true }, .. }) = self.open.last_mut() {
             *pattern = false;
         } else if self.subshells > 0 {
             while self.kind() != Some(Kind::Subshell) {
                 self.open.pop();
             }
-            self.leave(Sep::Then);
+            self.leave(after, filed);
         }
     }
 
@@ -2270,15 +2317,20 @@ fn gather(all: &mut Vec<String>, mut more: Vec<String>) {
 fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
     let mut parts = parts(Lexer::lex(command));
     let mut shell = Shell { cwd: start.map(Rc::from), told: told(&mut parts), ..Shell::default() };
-    for part in parts {
+    let mut parts = parts.into_iter().peekable();
+    while let Some(part) = parts.next() {
         match part {
             // The one before a `case`'s pattern opens nothing.
             Part::Open if shell.kind() == Some(Kind::Case { pattern: true }) => {}
             Part::Open => shell.enter(Kind::Subshell, Sep::Then),
-            Part::Close => shell.close(),
+            Part::Close => match parts.peek() {
+                Some(Part::Simple(next)) if next.words.is_empty() => shell.close(next.after, next.filed),
+                _ => shell.close(Sep::Then, false),
+            },
             Part::Defines => shell.defines = true,
             Part::Simple(mut simple) => {
-                shell.piped = (simple.before == Sep::Pipe).then(|| std::mem::take(&mut shell.printed));
+                let given = shell.given.take();
+                shell.piped = if simple.before == Sep::Pipe { Some(std::mem::take(&mut shell.printed)) } else { given };
                 if simple.reads {
                     simple.here.clear();
                 }
@@ -2291,7 +2343,7 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
                 shell.pass_on(&mut simple);
                 if simple.opens && simple.words.last().is_some_and(|word| word.ends_with('=')) {
                     // An array's words read nothing.
-                    shell.piped = Some(Vec::new());
+                    shell.array = Some(shell.piped.replace(Vec::new()).unwrap_or_default());
                 }
                 if simple.after == Sep::Apart {
                     shell.listed_apart();
@@ -2330,7 +2382,7 @@ fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mu
                     break;
                 }
             }
-            Some(Own::Closes) => left = shell.leave(simple.after),
+            Some(Own::Closes) => left = shell.leave(simple.after, simple.filed),
             Some(Own::Names) => {
                 shell.defines = true;
                 at += 1;
@@ -2353,13 +2405,28 @@ fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mu
     // Nor does a function's definition or a count read any of it. A redirect
     // alone does, in zsh (`<<EOF | sh`).
     let reads = if said.is_empty() { simple.redirected && !defined && simple.sums.is_empty() } else { reads_fed(said) };
+    let asks = !simple.filed && (simple.asks || !matches!(said.first().map(String::as_str), Some("case" | "test" | "[" | "[[")) && said.iter().any(|word| asks(word)));
+    let piped_on = simple.after == Sep::Pipe;
+    // Only variables set print nothing.
+    let sets = !said.is_empty() && said.iter().all(|word| assigned(word).is_some());
     if !reads {
         simple.here.clear();
-    } else if simple.here.is_empty() && !simple.reads {
+    }
+    if asks && !sets && simple.here.is_empty() && (!reads || said.is_empty()) {
+        // What a command in its words reads is taken to be printed by it
+        // (`cat <<EOF | echo "$(cat)" | sh`).
+        let around = shell.open.last_mut().filter(|_| piped_on);
+        simple.here = shell.piped.take().or_else(|| around.map(|around| std::mem::take(&mut around.fed))).unwrap_or_default();
+    } else if reads && simple.here.is_empty() && !simple.reads {
         // Fed by a pipe, else from what it stands in, but for a redirect
         // alone: that may only end it (`} 2>&1`).
         let around = shell.open.last_mut().filter(|_| !said.is_empty());
         simple.here = shell.piped.take().or_else(|| around.map(|around| std::mem::take(&mut around.fed))).unwrap_or_default();
+    }
+    // Else what it stands in may print it yet (`x=$(cat); echo "$x"`), but for
+    // a variable set apart.
+    if let Some(around) = shell.open.last_mut().filter(|_| asks && before != Sep::Pipe && !(sets && piped_on)) {
+        around.asked = true;
     }
     simple.sums.iter().for_each(|sum| shell.vars.count(sum));
     said.iter().chain(&simple.outs).for_each(|word| shell.vars.count_in(word));
@@ -2371,7 +2438,7 @@ fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mu
     let maybe = before.may() || shell.open.last().is_some_and(|frame| frame.maybe);
     let holds = simple.after.carries() && before != Sep::Pipe;
     let sure = !simple.after.apart() && before != Sep::Pipe && !before.may();
-    if said.iter().all(|word| assigned(word).is_some()) {
+    if sets || said.is_empty() {
         // Only variables set: they hold after it. Before a command, they
         // are that command's alone.
         for word in said {
