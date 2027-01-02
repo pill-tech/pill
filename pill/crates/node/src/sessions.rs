@@ -536,9 +536,27 @@ impl Sessions {
     }
 
     fn state_now(&self, node: &Node, source: &str, state: SourceState, reason: Option<String>) {
+        self.state_on(&node.link, source, state, reason);
+    }
+
+    fn state_on(&self, link: &crate::link::Link, source: &str, state: SourceState, reason: Option<String>) {
         let (found, sessions, skipped, skipped_why, version) = self.counts(source).unwrap_or_default();
         let (unreadable, unreadable_why) = self.unreadable.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(source).cloned().unwrap_or_default();
-        self.say(&node.link, SourceStateFrame { source: source.to_owned(), state, reason, found, sessions, skipped, skipped_why, unreadable, unreadable_why, version, at: now_ms() });
+        self.say(link, SourceStateFrame { source: source.to_owned(), state, reason, found, sessions, skipped, skipped_why, unreadable, unreadable_why, version, at: now_ms() });
+    }
+
+    /// Says how a source stands once a batch of its changes is read
+    /// ([`read_batch`]). A look at the whole folder says it with no row
+    /// changed too: what could not be read in it may be more or less than
+    /// before, and [`Sessions::say`] sends nothing when it is not.
+    fn batch_done(&self, link: &crate::link::Link, source: &str, changed: usize, everything: bool) {
+        if changed == 0 && !everything {
+            return;
+        }
+        self.state_on(link, source, SourceState::Ready, None);
+        if changed > 0 {
+            link.wake();
+        }
     }
 
     /// The folders of a source that could not be opened when it was walked.
@@ -1928,8 +1946,9 @@ enum Taken {
     Yes,
     /// Left out: what the index has of it goes.
     No,
-    /// A link whose target could not be read just now, and why: not seen, not
-    /// gone, so what the index has of it stays.
+    /// A link whose target could not be read just now, or the harness's own
+    /// copy is such a link, and why: not seen, not gone, so what the index has
+    /// of it stays.
     Unread(std::io::Error),
 }
 
@@ -1948,22 +1967,31 @@ impl Extra {
     }
 
     /// Whether the harness's own folder has a file at `relative` that is read
-    /// there: as its walk, through no link to a folder.
-    fn own_has(&self, relative: &str) -> bool {
-        let Some(own) = &self.own else { return false };
+    /// there: as its walk, through no link to a folder. An error when its copy
+    /// is a link that could not be read just now: its own folder keeps the row
+    /// it has of that one meanwhile, so read here too it would be there twice.
+    fn own_has(&self, relative: &str) -> std::io::Result<bool> {
+        let Some(own) = &self.own else { return Ok(false) };
         let mut at = own.clone();
         let mut parts = relative.split('/').peekable();
         while let Some(part) = parts.next() {
             at.push(part);
-            let Ok(meta) = std::fs::symlink_metadata(&at) else { return false };
+            let Ok(meta) = std::fs::symlink_metadata(&at) else { return Ok(false) };
             if parts.peek().is_none() {
-                return meta.is_file() || (meta.file_type().is_symlink() && self.guard.resolve(&at).is_some_and(|real| real.is_file()));
+                if !meta.file_type().is_symlink() {
+                    return Ok(meta.is_file());
+                }
+                return match self.guard.follow(&at) {
+                    Ok(real) => Ok(real.is_file()),
+                    Err(Lost::Out) => Ok(false),
+                    Err(Lost::Unread(err)) => Err(err),
+                };
             }
             if !meta.is_dir() {
-                return false;
+                return Ok(false);
             }
         }
-        false
+        Ok(false)
     }
 
     /// Whether the file at `path` under `root` is read here. A name that is
@@ -1974,20 +2002,38 @@ impl Extra {
         if self.uuid && !id.as_deref().is_some_and(|id| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()) {
             return Taken::No;
         }
-        if self.own_has(&relative) {
-            return Taken::No;
+        match self.own_has(&relative) {
+            Ok(false) => self.reached(root, path),
+            Ok(true) => Taken::No,
+            Err(err) => Taken::Unread(err),
         }
-        // A link is not followed where macOS would ask about what it names. One
-        // that could not be followed is not looked at again without the guard:
-        // it may open meanwhile, and lead there.
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => match self.guard.follow(path) {
-                Ok(_) => Taken::Yes,
-                Err(Lost::Out) => Taken::No,
-                Err(Lost::Unread(err)) => Taken::Unread(err),
-            },
-            _ => Taken::Yes,
+    }
+
+    /// Whether the file at `path` under `root` may be looked at, whatever it
+    /// is. A link, itself or a folder on the way to it, is not followed where
+    /// macOS would ask about what it names. One that could not be followed is
+    /// not looked at again without the guard: it may open meanwhile, and lead
+    /// there.
+    fn reached(&self, root: &Path, path: &Path) -> Taken {
+        let Ok(relative) = path.strip_prefix(root) else { return Taken::No };
+        let mut at = root.to_owned();
+        for part in relative.components() {
+            at.push(part);
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return match self.guard.follow(path) {
+                        Ok(_) => Taken::Yes,
+                        Err(Lost::Out) => Taken::No,
+                        Err(Lost::Unread(err)) => Taken::Unread(err),
+                    };
+                }
+                Ok(_) => {}
+                // No link so far, and nothing past it to reach: the reader
+                // finds the same.
+                Err(_) => break,
+            }
         }
+        Taken::Yes
     }
 }
 
@@ -2399,16 +2445,32 @@ fn known_file_gone(path: &Path, lookup: std::io::Result<std::fs::Metadata>) -> b
 }
 
 /// Reads the usage in a source's transcripts, for the harnesses whose
-/// transcripts say it: the whole folder, or the files a watch named.
+/// transcripts say it: the whole folder, or the files a watch named. The
+/// whole folder's reading takes no link; a file named may be one, and in a
+/// folder a look offered it is judged before anything looks through it
+/// ([`Extra::reached`]). Not by the rest of [`Extra`]'s rules: a subagent's
+/// transcript is no session, and its usage is read all the same.
 fn import_usage(sessions: &Sessions, source: &str, root: &Path, paths: Option<&[PathBuf]>) {
     let Ok(Some(SourceFormat::Harness { harness })) = sessions.format_of(source) else { return };
     let placed = sessions.placed();
     let result = match paths {
         None => crate::usage::import_root(&sessions.db, &sessions.usage_progress, &harness, root),
-        Some(paths) => {
-            let paths: Vec<PathBuf> = paths.iter().filter(|path| !placed.contains(*path)).cloned().collect();
+        Some(paths) => sessions.extra_of(source).and_then(|extra| {
+            let Some(extract) = crate::usage::Extract::of(&harness) else { return Ok(0) };
+            // The transcript itself is judged, not the log beside it that the
+            // watch named.
+            let transcripts: HashSet<PathBuf> = paths.iter().map(|path| extract.transcript_of(path)).filter(|path| !placed.contains(path)).collect();
+            let reached = |path: &PathBuf| match extra.as_ref().map_or(Taken::Yes, |extra| extra.reached(root, path)) {
+                Taken::Yes => true,
+                Taken::No => false,
+                Taken::Unread(err) => {
+                    tracing::debug!(path = %path.display(), error = %err, "a linked transcript could not be looked at: its usage is not read now");
+                    false
+                }
+            };
+            let paths: Vec<PathBuf> = transcripts.into_iter().filter(reached).collect();
             crate::usage::import_paths(&sessions.db, &sessions.usage_progress, &harness, &paths)
-        }
+        }),
     };
     if let Err(err) = result {
         tracing::warn!(source = %source, error = %err, "usage could not be read from a source");
@@ -2788,15 +2850,13 @@ async fn follow(node: Arc<Node>, source: String) {
                 result
             });
             match result {
-                Ok(Ok(0)) => {}
                 Ok(Ok(changed)) => {
                     // What a safety look after a silent watch finds, the
                     // watch missed: said, so that a watch gone silent shows.
-                    if safety {
+                    if safety && changed > 0 {
                         tracing::info!(source = %source, changed, "the safety look found changes after a silent watch");
                     }
-                    sessions.state_now(&node, &source, SourceState::Ready, None);
-                    node.link.wake();
+                    sessions.batch_done(&node.link, &source, changed, everything);
                 }
                 // The whole folder no longer read: failed, with why, and
                 // looked at again from the start.
@@ -3613,6 +3673,186 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A transcript a batch names in an offered folder has its usage read only
+    /// where the guard lets it be reached: not through a link into a folder
+    /// macOS asks about, be it the file or a folder on the way, nor one that
+    /// cannot be read now. A subagent's, which is no session, is read, and any
+    /// other source's links are followed as they always were.
+    #[cfg(unix)]
+    #[test]
+    fn usage_named_in_an_offered_folder_is_read_through_no_guarded_link() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("extra-usage");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = Some(dir.clone()));
+        let sessions = Sessions::open(&dir).unwrap();
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({
+            "folder": "~/own", "files": "*/{id}.jsonl", "lines": [{ "when": { "/type": "user" }, "entry": { "from": "person", "text": "/text" } }]
+        }))
+        .unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "claude-code".into(), sessions: Some(shape), ..Default::default() }]);
+        let put = |path: &str| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let line = serde_json::json!({
+                "type": "assistant", "timestamp": "2026-11-17T10:00:00.000Z", "sessionId": path, "cwd": "/w/pill",
+                "message": { "id": path, "model": "claude-opus-5-5", "usage": { "input_tokens": 10, "output_tokens": 5 } }
+            });
+            std::fs::write(&at, format!("{line}\n")).unwrap();
+            at
+        };
+        let link = |target: &Path, path: &str| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(target, &at).unwrap();
+            at
+        };
+        for (source, offered) in [("~/other", true), ("~/always", false)] {
+            if offered {
+                sessions.offered(&dir.join("other")).unwrap();
+            }
+            sessions.add_source(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap();
+        }
+        // The files read, by the cursor each leaves.
+        let read = |source: &str, paths: &[PathBuf]| -> Vec<PathBuf> {
+            import_usage(&sessions, source, &expand(source), Some(paths));
+            let db = sessions.db();
+            let mut statement = db.prepare("SELECT path FROM usage_cursor").unwrap();
+            let mut read: Vec<PathBuf> = statement.query_map([], |row| row.get::<_, String>(0)).unwrap().map(|path| path.unwrap().into()).collect();
+            db.execute("DELETE FROM usage_cursor", []).unwrap();
+            read.sort();
+            read
+        };
+
+        let plain = put("other/-work/plain.jsonl");
+        let subagent = put("other/-work/plain/subagents/agent-1.jsonl");
+        let open = link(&put("disk/open.jsonl"), "other/-work/open.jsonl");
+        let guarded = link(&put("Documents/a.jsonl"), "other/-work/guarded.jsonl");
+        put("Documents/claude/b.jsonl");
+        link(&dir.join("Documents/claude"), "other/-linked");
+        let behind = dir.join("other/-linked/b.jsonl");
+        put("flat");
+        let unread = link(&dir.join("flat/c.jsonl"), "other/-work/unread.jsonl");
+        assert!(std::fs::metadata(&guarded).is_ok() && std::fs::metadata(&behind).is_ok(), "both open, were they followed");
+        let named = [plain.clone(), subagent.clone(), open.clone(), guarded, behind, unread];
+        let mut expected = vec![open, plain, subagent];
+        expected.sort();
+        assert_eq!(read("~/other", &named), expected);
+
+        let followed = link(&dir.join("Documents/a.jsonl"), "always/-work/guarded.jsonl");
+        assert_eq!(read("~/always", std::slice::from_ref(&followed)), [followed], "the person's own source is read as ever");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = None);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The harness's own copy of a session is a link that cannot be read for
+    /// a while: its own folder keeps that row, so another's copy is not read
+    /// beside it, nor let go of if it was. A link that goes round for good is
+    /// no copy, and holds nothing back.
+    #[cfg(unix)]
+    #[test]
+    fn an_own_copy_that_cannot_be_read_now_is_not_imported_twice() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("extra-own-link");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = Some(dir.clone()));
+        let sessions = Sessions::open(&dir).unwrap();
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({
+            "folder": "~/own", "files": "*/{id}.jsonl", "lines": [{ "when": { "/type": "user" }, "entry": { "from": "person", "text": "/text" } }]
+        }))
+        .unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "claude-code".into(), sessions: Some(shape.clone()), ..Default::default() }]);
+        let line = "{\"type\":\"user\",\"text\":\"hello\"}\n";
+        let name = "-work/0199a213-81a0-7800-8aa0-000000000001.jsonl";
+        let (own, other, disk, away) = (dir.join("own"), dir.join("other"), dir.join("disk"), dir.join("disk-away"));
+        for folder in [own.join("-work"), other.join("-work"), disk.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(disk.join("a.jsonl"), line).unwrap();
+        std::fs::write(other.join(name), line).unwrap();
+        symlink(disk.join("a.jsonl"), own.join(name)).unwrap();
+        sessions.offered(&other).unwrap();
+        for source in ["~/own", "~/other"] {
+            sessions.add_source(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap();
+        }
+        let whole = |source: &str| index_all(&sessions, source, Kind::Shape(&shape), &expand(source)).map(|did| (did.found, did.changed, did.unreadable)).unwrap();
+        let has = |source: &str| sessions.known(source).unwrap().contains_key(name);
+        assert_eq!((whole("~/own"), whole("~/other")), ((1, 1, 0), (0, 0, 0)));
+
+        // What its own leads to cannot be read for a while.
+        let shut = || {
+            std::fs::rename(&disk, &away).unwrap();
+            std::fs::write(&disk, "").unwrap();
+        };
+        let open = || {
+            std::fs::remove_file(&disk).unwrap();
+            std::fs::rename(&away, &disk).unwrap();
+        };
+        shut();
+        assert_eq!((whole("~/own"), whole("~/other")), ((0, 0, 1), (0, 0, 1)));
+        assert!(has("~/own") && !has("~/other"), "listed once");
+        open();
+        assert_eq!((whole("~/own"), whole("~/other")), ((1, 0, 0), (0, 0, 0)));
+
+        // Its own goes round: the other's is the one there is, and stays so
+        // while its own is a link that cannot be read.
+        std::fs::remove_file(own.join(name)).unwrap();
+        symlink(own.join(name), own.join(name)).unwrap();
+        assert_eq!(whole("~/other"), (1, 1, 0));
+        std::fs::remove_file(own.join(name)).unwrap();
+        symlink(disk.join("a.jsonl"), own.join(name)).unwrap();
+        shut();
+        assert_eq!(whole("~/other"), (0, 0, 1));
+        assert!(has("~/other"), "not let go of");
+        open();
+
+        // A link in the offered folder that goes round is out, not unread.
+        std::fs::remove_file(own.join(name)).unwrap();
+        std::fs::remove_file(other.join(name)).unwrap();
+        symlink(other.join(name), other.join(name)).unwrap();
+        assert_eq!(whole("~/other"), (0, 1, 0));
+        assert!(!has("~/other"));
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = None);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A look at the whole folder that changes no row still tells the hub
+    /// when what could not be read in it changed, and says nothing when it
+    /// did not. A batch of named files that changes none says nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_look_that_changes_no_row_still_says_what_could_not_be_read() {
+        let dir = scratch("unreadable-said");
+        let data = dir.join("data");
+        let root = dir.join("sessions");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(root.join("p")).unwrap();
+        std::fs::write(root.join("p/a.session.jsonl"), "{}\n").unwrap();
+        let sessions = Sessions::open(&data).unwrap();
+        let source = root.to_string_lossy().into_owned();
+        let link = crate::link::Link::new();
+        let mut last_full = std::time::Instant::now();
+        let mut read = |everything: bool| {
+            let batch = Batch { everything, ..Batch::default() };
+            let changed = read_batch(&sessions, &source, Kind::Open, &root, batch, &mut last_full, &|_| {}).unwrap();
+            sessions.batch_done(&link, &source, changed, everything);
+            (changed, link.take_source_states(false).into_iter().map(|frame| (frame.found, frame.unreadable)).collect::<Vec<_>>())
+        };
+        assert_eq!(read(true), (1, vec![(1, 0)]));
+        assert_eq!(read(true), (0, vec![]), "nothing new to say");
+
+        // A session whose link leads through a file: not there to read.
+        std::fs::write(dir.join("flat"), "").unwrap();
+        std::os::unix::fs::symlink(dir.join("flat/b.jsonl"), root.join("p/b.session.jsonl")).unwrap();
+        assert_eq!(read(false), (0, vec![]), "named files say nothing of the whole");
+        assert_eq!(read(true), (0, vec![(1, 1)]), "one more unreadable");
+        assert_eq!(read(true), (0, vec![]));
+        std::fs::remove_file(root.join("p/b.session.jsonl")).unwrap();
+        assert_eq!(read(true), (0, vec![(1, 0)]), "and one less");
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// `known_under` reads `[folder/, folder0)` off the index: siblings whose
     /// names only start the same (`proj0/`, `proj_x/`, `proj-other/`, a file
     /// `proj0.session.jsonl`) sort outside it, so they never go with it.
@@ -4141,6 +4381,21 @@ pub(crate) mod tests {
         // Before it listed anything: said so, not as a folder macOS refuses.
         assert_eq!(walk(&|| true).err().unwrap().to_string(), STOPPED);
         assert_eq!(LOOKED.get(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A count whose time is up before it lists anything says so: its walk
+    /// asks the count's own deadline ([`count_extra`]), and does not take the
+    /// listing it then refuses for a folder that could not be read.
+    #[test]
+    fn a_count_past_its_time_says_so_not_that_its_folder_is_unreadable() {
+        let dir = scratch("count-late");
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({ "folder": "~/own", "files": "{id}.jsonl", "lines": [] })).unwrap();
+        std::fs::write(dir.join("a.jsonl"), "{}\n").unwrap();
+        let count = |until: std::time::Instant| count_extra(&shape, &dir, &HashSet::new(), None, until);
+        let now = std::time::Instant::now();
+        assert_eq!(count(now + Duration::from_secs(600)).unwrap().0, 1);
+        assert_eq!(count(now).unwrap_err().to_string(), STOPPED);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

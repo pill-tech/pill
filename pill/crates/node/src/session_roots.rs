@@ -267,6 +267,10 @@ impl Guard {
                         continue;
                     }
                     links += 1;
+                    // More than a system follows: links that go round, which
+                    // open at no later look either. So out, not unread: a row
+                    // of it is not kept, and a harness's own copy that does so
+                    // never holds back another that can be read.
                     if links > LINKS_MOST {
                         return Err(Lost::Out);
                     }
