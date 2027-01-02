@@ -75,8 +75,10 @@ impl Drop for Waits<'_> {
 fn named(from: &Backtrace) -> String {
     let text = from.to_string();
     let mut names: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let Some(name) = own_function(line) else { continue };
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let at = lines.next_if(|next| next.trim_start().starts_with("at "));
+        let Some(name) = own_function(line).or_else(|| own_bare_function(line, at?)) else { continue };
         // How a wait is kept off the runtime is no part of where it came from.
         let passed = name.starts_with("held_store::") || name == "vm::driver::aside" || name == "store::Store::db";
         if !passed && names.last() != Some(&name) {
@@ -106,6 +108,74 @@ fn own_function(line: &str) -> Option<String> {
     Some(name[..end].trim_end().to_owned())
 }
 
+/// As [`own_function`], of a line that names a function without its path, by
+/// where it is in the source (`at`, the line after it). With line tables alone
+/// for debug info, a function anything was inlined into is named so, and its
+/// closures and async blocks as `{closure#0}`; the others by their symbols.
+fn own_bare_function(line: &str, at: &str) -> Option<String> {
+    let line = line.trim_start();
+    // One that another was inlined into has no number of its own.
+    let name = line.split_once(": ").filter(|(number, _)| number.parse::<usize>().is_ok()).map_or(line, |(_, name)| name);
+    if name.starts_with('<') || name.split('<').next()?.contains("::") {
+        return None;
+    }
+    let mut at = at.trim_start().strip_prefix("at ")?.rsplitn(3, ':');
+    let (_column, number, file) = (at.next()?, at.next()?.parse().ok()?, at.next()?);
+    // Told from the package's folder, where its tests run.
+    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let file = package.join(file);
+    let module = file.strip_prefix(package).ok()?.strip_prefix("src").ok()?.with_extension("");
+    let mut path: Vec<String> = module.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+    path.pop_if(|last| matches!(last.as_str(), "mod" | "lib"));
+    path.extend(items_around(&std::fs::read_to_string(&file).ok()?, number)?);
+    Some(path.join("::"))
+}
+
+/// The items line `number` of `source` is in, down to its function, told by
+/// how rustfmt lays them out: an item ends at a `}` as far in as it begins.
+fn items_around(source: &str, number: usize) -> Option<Vec<String>> {
+    let mut around: Vec<(usize, Option<String>)> = Vec::new();
+    for (line, text) in (1..=number).zip(source.lines()) {
+        let item = text.trim_start();
+        let indent = text.len() - item.len();
+        if let Some(name) = item_named(item) {
+            around.retain(|(outer, _)| *outer < indent);
+            around.push((indent, name));
+        }
+        let ends = item == "}" || (item_named(item).is_some() && item.ends_with(['}', ';']));
+        if ends && line < number {
+            around.pop_if(|(begun, _)| *begun == indent);
+        }
+    }
+    around.into_iter().map(|(_, name)| name).collect()
+}
+
+/// What an item that begins with `line` adds to the paths of those in it:
+/// `Store` for `impl Store {` and `impl Drop for Store {`. None where none
+/// begins, and none within where what begins is not told.
+fn item_named(line: &str) -> Option<Option<String>> {
+    let mut line = line;
+    if let Some(seen) = line.strip_prefix("pub") {
+        line = seen.strip_prefix('(').and_then(|within| within.split_once(')')).map_or(seen, |(_, rest)| rest).trim_start();
+    }
+    while let Some(rest) = ["const ", "async ", "unsafe ", "extern \"C\" "].iter().find_map(|word| line.strip_prefix(word)) {
+        line = rest;
+    }
+    let of = if let Some(rest) = ["fn ", "mod ", "trait "].iter().find_map(|word| line.strip_prefix(word)) {
+        rest
+    } else {
+        let of = line.strip_prefix("impl").filter(|rest| rest.starts_with([' ', '<']))?;
+        let of = of.split(" where ").next().unwrap_or(of);
+        let of = of.rsplit_once(" for ").map_or(of, |(_, of)| of);
+        // `impl<T> Of<T>`: what it is generic over first.
+        let of = if of.starts_with('<') { of.split_once("> ").map_or("", |(_, of)| of) } else { of };
+        let of = of.trim_start().split(['<', ' ']).next().unwrap_or("");
+        of.rsplit("::").next().unwrap_or(of)
+    };
+    let name = of.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+    Some((!name.is_empty()).then(|| name.to_owned()))
+}
+
 #[test]
 fn a_look_is_named_by_the_nodes_own_functions() {
     for (line, name) in [
@@ -119,6 +189,55 @@ fn a_look_is_named_by_the_nodes_own_functions() {
         ("             at /workspace/pill/crates/node/src/store.rs:12:5", None),
     ] {
         assert_eq!(own_function(line).as_deref(), name, "{line}");
+    }
+}
+
+#[test]
+fn a_look_through_a_function_named_bare_is_named_by_its_source() {
+    let here = |line: u32| format!("             at ./src/held_store.rs:{line}:5");
+    let of = "held_store::a_look_through_a_function_named_bare_is_named_by_its_source";
+    for line in ["   3: a_look_through", "   3: {closure#0}", "   3: {async_block#0}<(), pill_node::drive::turn_of::{closure_env#0}>", "      a_look_through"] {
+        assert_eq!(own_bare_function(line, &here(line!())).as_deref(), Some(of), "{line}");
+    }
+    // Another crate's, whether its name or where it is says so.
+    assert_eq!(own_bare_function("   3: <tokio::task::Task<()>>::poll", &here(line!())), None);
+    assert_eq!(own_bare_function("   3: core::ops::function::FnOnce::call_once", &here(line!())), None);
+    for at in ["/rustc/4fe83d837d4f/library/core/src/future/future.rs:133:9", "/root/.cargo/registry/src/tokio-1.53.1/src/runtime/park.rs:284:71"] {
+        assert_eq!(own_bare_function("   4: poll<()>", &format!("             at {at}")), None, "{at}");
+    }
+
+    let source = r#"impl Drop for Start<'_> {
+    fn drop(&mut self) { let _ = 1; }
+
+    pub(crate) async fn reopen(
+        &self,
+    ) -> bool {
+        fn within() {
+            let _ = 1;
+        }
+        if true {
+            let _ = "
+}
+";
+            aside(|| 2);
+        }
+    }
+}
+
+impl<T: Into<String>> node::Shared<T> {
+    const fn one() -> u8 {
+        1
+    }
+}
+
+mod tests {
+    fn two() {
+        2
+    }
+}
+"#;
+    for (line, items) in [(2, "Start::drop"), (8, "Start::reopen::within"), (14, "Start::reopen"), (20, "Shared::one"), (26, "tests::two")] {
+        assert_eq!(items_around(source, line).unwrap().join("::"), items, "line {line}");
     }
 }
 
