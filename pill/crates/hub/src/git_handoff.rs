@@ -5229,7 +5229,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 Ok((Some(plan), Some(warned)))
             })
             .await
-            .map_err(|why| if !multipack && is_past_bridge_bytes(&why) { format!("{why}; {}", update_for_multipack(format!("up to {} MiB of missing history", GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20))) } else { why })
+            .map_err(|why| if is_past_bridge_bytes(&why) { past_bridge_bytes(&why, multipack) } else { why })
             .map_err(|why| if for_origin_fetch { of_fetched_commit(&why) } else { why })?;
             drop(held);
             (made, (pack, packs))
@@ -5252,7 +5252,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     }
     // A kept bundle may be let go for space once it was checked, while its
     // bridge was cut and sent.
-    let sent = send_files(flow, &files, &staged.tokens).await.map_err(|why| match handoff {
+    let sent = send_files(flow, &files, &staged.tokens).await.map_err(past_staged_bundle).map_err(|why| match handoff {
         Some(handoff) => gone_or(bundle, handoff, why),
         None => why,
     })?;
@@ -5407,25 +5407,25 @@ fn bridge_commits_most(url: &str) -> usize {
 /// shallow checkout, on a machine that takes several packs
 /// (`takes_multipack`), or one alone.
 fn bridge_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
-    limits_of(bridge_commits_most(url), bridge_pack_most(url), takes_multipack)
+    limits_of(bridge_commits_most(url), (bridge_pack_most(url), bridge_total_most(url)), takes_multipack)
 }
 
 /// [`bridge_limits`] for a full checkout: as many commits as unshallowing
 /// carries ([`unshallow_most`]), since one just unshallowed may lie as far
 /// behind the next branch it fetches.
 fn full_bridge_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
-    limits_of(unshallow_most(url).0, bridge_pack_most(url), takes_multipack)
+    limits_of(unshallow_most(url).0, (bridge_pack_most(url), bridge_total_most(url)), takes_multipack)
 }
 
 /// [`bridge_limits`] for an unshallowing one ([`unshallow_most`]).
 fn unshallow_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
     let (commits, bytes) = unshallow_most(url);
-    limits_of(commits, bytes, takes_multipack)
+    limits_of(commits, (bytes, bridge_total_most(url)), takes_multipack)
 }
 
-fn limits_of(commits: usize, pack_bytes: u64, takes_multipack: bool) -> BridgeLimits {
+fn limits_of(commits: usize, (pack_bytes, total_bytes): (u64, u64), takes_multipack: bool) -> BridgeLimits {
     if takes_multipack {
-        BridgeLimits { max_pack_bytes: pack_bytes, ..BridgeLimits::multipack(commits) }
+        BridgeLimits { max_pack_bytes: pack_bytes, max_total_bytes: total_bytes, ..BridgeLimits::multipack(commits) }
     } else {
         BridgeLimits::single(commits, pack_bytes)
     }
@@ -5439,6 +5439,55 @@ fn bridge_pack_most(url: &str) -> u64 {
     }
     let _ = url;
     GIT_HANDOFF_BRIDGE_MOST
+}
+
+/// The most all the packs of a bridge from `url` take together.
+fn bridge_total_most(url: &str) -> u64 {
+    #[cfg(test)]
+    if let Some(most) = tests::bridge_total_most(url) {
+        return most;
+    }
+    let _ = url;
+    GIT_HANDOFF_BRIDGE_TOTAL_MOST
+}
+
+/// Said of what is past the most the hub sends any machine: what brings it
+/// all the same, or keeps the next within it.
+const PAST_ANY_MACHINE: &str = "fetch it with git where origin's key is, or keep large files in Git LFS or in smaller commits";
+
+/// What else brings a fetch a machine takes too little for, short of
+/// updating it.
+fn or_elsewhere() -> String {
+    format!("or start a fresh cloud sandbox thread, which begins with the project's repositories (up to {} MiB each)", crate::sandbox_git::SeedLimits::default().most_bytes >> 20)
+}
+
+/// Why a bridge past the bytes it may take was refused
+/// ([`is_past_bridge_bytes`]), with what to do about it: what an updated
+/// machine takes where this one takes a single pack, else what goes around
+/// the hub's own limit (which one of unshallowing says already).
+fn past_bridge_bytes(why: &str, takes_multipack: bool) -> String {
+    let around = why.contains("where origin's key is");
+    if !takes_multipack {
+        let update = update_for_multipack(format!("up to {} MiB of missing history", GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20));
+        let git = if around { "" } else { ", or fetch it with git where origin's key is" };
+        format!("{why}; {update}, {}{git}", or_elsewhere())
+    } else if around {
+        why.to_owned()
+    } else {
+        format!("{why}: {PAST_ANY_MACHINE}")
+    }
+}
+
+/// Why a machine refused a file staged on it (in its node's own words), with
+/// what to do where it is one from before [`GIT_HANDOFF_BUNDLE_MOST`] was
+/// raised: the hub sends none larger than that, so a machine that takes less
+/// is older.
+fn past_staged_bundle(why: String) -> String {
+    if why.starts_with("a staged file holds at most ") {
+        format!("{why}; this machine runs an older pill.dev: update it to take up to {} MiB, {}", GIT_HANDOFF_BUNDLE_MOST >> 20, or_elsewhere())
+    } else {
+        why
+    }
 }
 
 /// What a machine that takes one pack alone is told of a fetch past it:
@@ -5461,8 +5510,8 @@ fn unshallow_most(url: &str) -> (usize, u64) {
 
 /// The most bytes the one commit `git_fetch` carries from `url` may take:
 /// as much as one bridge pack, as a repository begun from one whole commit
-/// may; more for a machine that takes a larger file staged
-/// ([`GIT_HANDOFF_BRIDGE_SINGLE_MOST`], `takes_multipack`).
+/// may; as much as a handoff's for a machine that takes larger files staged
+/// ([`GIT_HANDOFF_BUNDLE_MOST`], `takes_multipack`).
 fn fetch_bundle_most(url: &str, takes_multipack: bool) -> u64 {
     #[cfg(test)]
     if let Some(most) = tests::fetch_most(url, takes_multipack) {
@@ -5470,7 +5519,7 @@ fn fetch_bundle_most(url: &str, takes_multipack: bool) -> u64 {
     }
     let _ = url;
     if takes_multipack {
-        GIT_HANDOFF_BRIDGE_SINGLE_MOST
+        GIT_HANDOFF_BUNDLE_MOST
     } else {
         GIT_HANDOFF_BRIDGE_MOST
     }
@@ -5493,8 +5542,13 @@ fn bundle_stage_threshold(url: &str) -> u64 {
 /// alone, as one bundle otherwise (past what a pack may be, only a newer
 /// machine takes it at all).
 fn handoff_stage(bytes: u64, takes_multipack: bool) -> GitStageKind {
+    stage_past(GIT_HANDOFF_LEGACY_BUNDLE_MOST, bytes, takes_multipack)
+}
+
+/// [`handoff_stage`], a bundle up to `threshold` staged as one.
+fn stage_past(threshold: u64, bytes: u64, takes_multipack: bool) -> GitStageKind {
     let pack_most = if takes_multipack { GIT_HANDOFF_BRIDGE_SINGLE_MOST } else { GIT_HANDOFF_BRIDGE_MOST };
-    if bytes > GIT_HANDOFF_LEGACY_BUNDLE_MOST && bytes <= pack_most {
+    if bytes > threshold && bytes <= pack_most {
         GitStageKind::BridgePack
     } else {
         GitStageKind::Bundle
@@ -6664,13 +6718,18 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
             let bytes = std::fs::metadata(&out).map_err(|e| format!("the fetch's bundle: {e}"))?.len();
             let most = fetch_bundle_most(&remote.url, multipack);
             if bytes > most {
-                let update = if !multipack && bytes <= fetch_bundle_most(&remote.url, true) { format!("; or {}", update_for_multipack(format!("one commit of up to {} MiB", GIT_HANDOFF_BRIDGE_SINGLE_MOST >> 20))) } else { String::new() };
-                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is{update}", remote_ref.as_deref().unwrap_or(&commit), bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
+                let next = if !multipack && bytes <= fetch_bundle_most(&remote.url, true) {
+                    format!("fetch it with git where origin's key is; {}, {}", update_for_multipack(format!("one commit of up to {} MiB", GIT_HANDOFF_BUNDLE_MOST >> 20)), or_elsewhere())
+                } else {
+                    PAST_ANY_MACHINE.to_owned()
+                };
+                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: {next}", remote_ref.as_deref().unwrap_or(&commit), bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
             }
             // Past what a machine takes staged as a handoff's bundle, staged
             // as a bridge's pack: it opens either the same, so one from
-            // before a fetch carried this much takes it too.
-            let bundle_stage = if bytes > bundle_stage_threshold(&remote.url) { GitStageKind::BridgePack } else { GitStageKind::Bundle };
+            // before a fetch carried this much takes it too. Past what a pack
+            // may be, as a bundle again, as a handoff is.
+            let bundle_stage = stage_past(bundle_stage_threshold(&remote.url), bytes, multipack);
             let sha256 = sha256_file(&out)?;
             let needs = prerequisites_of(&out)?;
             Ok((remote_ref, commit, base, sha256, needs, stale, bundle_stage))

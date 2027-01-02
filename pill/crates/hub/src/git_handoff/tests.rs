@@ -8627,6 +8627,20 @@ fn bridge_split_at(url: &str, bytes: u64) {
     TEST_BRIDGE_PACK_MOST.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), bytes);
 }
 
+/// The most all the packs of a bridge from an origin take together, where a
+/// test sets it ([`super::bridge_total_most`]).
+static TEST_BRIDGE_TOTAL_MOST: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+pub(super) fn bridge_total_most(url: &str) -> Option<u64> {
+    TEST_BRIDGE_TOTAL_MOST.get()?.lock().unwrap().get(url).copied()
+}
+
+/// From now on the packs of a bridge from `url` take at most `bytes`
+/// together.
+fn bridge_total_at(url: &str, bytes: u64) {
+    TEST_BRIDGE_TOTAL_MOST.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), bytes);
+}
+
 /// origin's `main` (B0 to B3) and `dev` (D1 to D3 off B0), and a handoff
 /// `feat/far` (F) published on `main`: its base B3 is seven commits from
 /// `dev`'s tip through B0.
@@ -10550,7 +10564,9 @@ async fn a_checkpoint_kept_past_the_budget_makes_room_and_never_waits_on_itself(
 /// how much that is.
 #[tokio::test]
 async fn git_fetch_brings_a_large_new_root_into_a_checkout_of_the_replaced_history() {
-    assert_eq!((fetch_bundle_most("https://example.com/a.git", true), fetch_bundle_most("https://example.com/a.git", false)), (GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_MOST));
+    assert_eq!((fetch_bundle_most("https://example.com/a.git", true), fetch_bundle_most("https://example.com/a.git", false)), (GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_BRIDGE_MOST));
+    // Past what a machine takes as a pack, as the bundle it takes larger.
+    assert_eq!([GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST + 1, GIT_HANDOFF_BUNDLE_MOST].map(|bytes| stage_past(bundle_stage_threshold("https://example.com/a.git"), bytes, true)), [GitStageKind::BridgePack, GitStageKind::Bundle, GitStageKind::Bundle]);
     assert_eq!((fetch_bundle_most("https://example.com/a.git", false), bundle_stage_threshold("https://example.com/a.git")), (GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST));
     let tmp = Tmp::new();
     let (bare, dev, a, b0) = lease_world(&tmp);
@@ -10680,11 +10696,20 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
     publish_with(&flow(&tp, true, 1), &json!({}), "gho_late".into()).await.unwrap();
 
     // A machine from before: refused as it was, told what to do about it.
-    let hint = "past the 1 MiB the hub sends; this machine runs a pill.dev from before git_bridge_multipack: update it to take up to 1024 MiB of missing history";
+    let hint = "past the 1 MiB the hub sends; this machine runs a pill.dev from before git_bridge_multipack: update it to take up to 1024 MiB of missing history, or start a fresh cloud sandbox thread, which begins with the project's repositories (up to 1024 MiB each), or fetch it with git where origin's key is";
     let why = git_fetch_with(&flow(&ta, false, 2), &json!({}), false, true).await.unwrap_err();
     assert!(why.contains(hint), "{why}");
     let why = fetch_with(&flow(&tb, false, 3), &json!({ "handoff": "gho_late" })).await.unwrap_err();
     assert!(why.contains(hint), "{why}");
+    // One that takes several, past what they take together: updating it
+    // brings nothing, so what does is said instead.
+    bridge_total_at(&file_url(&bare), 2 << 20);
+    let past = "past the 2 MiB the hub sends: fetch it with git where origin's key is, or keep large files in Git LFS or in smaller commits";
+    let why = git_fetch_with(&flow(&ta, true, 2), &json!({}), false, true).await.unwrap_err();
+    assert!(why.ends_with(past) && !why.contains("update it"), "{why}");
+    let why = fetch_with(&flow(&tb, true, 3), &json!({ "handoff": "gho_late" })).await.unwrap_err();
+    assert!(why.ends_with(past) && !why.contains("update it"), "{why}");
+    bridge_total_at(&file_url(&bare), GIT_HANDOFF_BRIDGE_TOTAL_MOST);
     assert!(sent().is_empty() && engine.staged.lock().unwrap().is_empty(), "nothing sent");
     assert_eq!(left(), 0);
 
@@ -11493,7 +11518,7 @@ async fn git_fetch_of_one_large_commit_goes_to_a_machine_that_takes_a_larger_fil
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
     let flow = |takes: bool| Flow { takes_bridge_multipack: takes, ..project_flow(&store, &project, &origin, &node, &thread, false, 1) };
     let why = git_fetch_with(&flow(false), &json!({}), false, true).await.unwrap_err();
-    assert!(why.contains("one commit of 3 MiB, over the 1 MiB a fetch carries") && why.contains("from before git_bridge_multipack: update it to take one commit of up to 512 MiB"), "{why}");
+    assert!(why.contains("one commit of 3 MiB, over the 1 MiB a fetch carries") && why.contains("from before git_bridge_multipack: update it to take one commit of up to 1024 MiB, or start a fresh cloud sandbox thread"), "{why}");
     assert!(node.staged().is_empty());
     let got = git_fetch_with(&flow(true), &json!({}), false, true).await.unwrap();
     assert_eq!(got["commit"].as_str(), Some(tip.as_str()), "{got}");
@@ -11501,7 +11526,29 @@ async fn git_fetch_of_one_large_commit_goes_to_a_machine_that_takes_a_larger_fil
     // Past even that, updating brings nothing: not said.
     TEST_FETCH_MULTIPACK_MOST.get().unwrap().lock().unwrap().insert(url, 1 << 20);
     let why = git_fetch_with(&flow(false), &json!({}), false, true).await.unwrap_err();
-    assert!(why.contains("a fetch carries") && !why.contains("update it"), "{why}");
+    assert!(why.ends_with("a fetch carries: fetch it with git where origin's key is, or keep large files in Git LFS or in smaller commits"), "{why}");
+    // Nor to one updated already.
+    let why = git_fetch_with(&flow(true), &json!({}), false, true).await.unwrap_err();
+    assert!(why.ends_with("a fetch carries: fetch it with git where origin's key is, or keep large files in Git LFS or in smaller commits"), "{why}");
+    assert!(node.staged().is_empty());
+}
+
+/// Each refusal for size says what to do next, once: what one of
+/// unshallowing says already is not said again, and any other failure is
+/// left as it is.
+#[test]
+fn a_refusal_for_size_says_what_to_do_next() {
+    let unshallow = "unshallowing this repository would exceed the 128 MiB the hub carries: unshallow where origin's key is (e.g., CI fetch-depth: 0)";
+    assert_eq!(past_bridge_bytes(unshallow, true), unshallow);
+    let why = past_bridge_bytes(unshallow, false);
+    assert!(why.contains("update it to take up to 1024 MiB") && why.contains("fresh cloud sandbox thread") && why.matches("where origin's key is").count() == 1, "{why}");
+    let file = "one file in the bridge packs to 600 MiB, past the 512 MiB the hub sends in one pack";
+    assert_eq!(past_bridge_bytes(file, true), format!("{file}: {PAST_ANY_MACHINE}"));
+
+    // A machine that takes several packs, yet a bundle of 32 MiB alone.
+    let why = past_staged_bundle("a staged file holds at most 32 MiB".into());
+    assert!(why.starts_with("a staged file holds at most 32 MiB; this machine runs an older pill.dev: update it to take up to 1024 MiB, or start a fresh cloud sandbox thread"), "{why}");
+    assert_eq!(past_staged_bundle("the staged file is gone (it waited too long): fetch again".into()), "the staged file is gone (it waited too long): fetch again");
 }
 
 /// A folder of packs a hub that stopped midway left is swept once stale,
