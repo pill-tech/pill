@@ -1125,6 +1125,60 @@ fn putting_a_profile_back_may_itself_be_cut_short() {
     no_copies(&runner);
 }
 
+/// A folder a run shut its owner out of (`chmod 000`) goes with what an
+/// adoption keeps, as it is cleared and as the profile is put back, and what a
+/// link in it leads to stays. As root nothing is shut, so this tells only where
+/// it runs as another user.
+#[test]
+fn what_an_adoption_keeps_goes_with_a_folder_a_run_made_unreadable() {
+    let set_mode = |folder: &Path, mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    let outside = scratch("adoption-shut-outside");
+    put(&outside, "keep", "x");
+    set_mode(&outside, 0o500);
+    // SAFETY: geteuid takes no arguments and never fails.
+    let root = unsafe { libc::geteuid() } == 0;
+    let shut_in = |folder: &Path| {
+        let shut = folder.join("made/shut");
+        put(&shut, "f", "x");
+        symlink(&outside, shut.join("link")).unwrap();
+        set_mode(&shut, 0o000);
+        if !root {
+            assert_eq!(std::fs::read_dir(&shut).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "the premise: it is shut");
+        }
+    };
+
+    // Done but for the cleaning: what was before goes.
+    let (runner, live, _, at) = cut_short("shut-before", Step::Done);
+    shut_in(&at.join(BEFORE));
+    assert_eq!(sweep(&runner.data), 1, "what was before is cleared");
+    assert_eq!(std::fs::read_to_string(live.join("auth.json")).unwrap(), "after");
+    no_copies(&runner);
+
+    // Put back: the copy is set aside, and then cleared.
+    let (runner, live, _, at) = cut_short("shut-copy", Step::SecretsWritten);
+    shut_in(&live);
+    let mut record = Record::read(&at).unwrap().unwrap();
+    restore(&runner, &at, &mut record).unwrap();
+    assert!(at.join(AFTER).join("made/shut").is_dir(), "the premise: the copy is set aside with it");
+    clear(&runner, &at, Some(&record)).unwrap();
+    assert_eq!(std::fs::read_to_string(live.join("auth.json")).unwrap(), "before");
+    no_copies(&runner);
+
+    // Put back where one set aside earlier is in the way.
+    let (runner, live, _, at) = cut_short("shut-after", Step::SecretsWritten);
+    shut_in(&at.join(AFTER));
+    let record = Record::read(&at).unwrap().unwrap();
+    put_back(&runner, &at, &record).unwrap();
+    assert_eq!(std::fs::read_to_string(live.join("auth.json")).unwrap(), "before");
+    assert!(!at.join(AFTER).join("made").exists(), "the earlier one is gone");
+    assert_eq!(sweep(&runner.data), 1);
+    no_copies(&runner);
+
+    assert!(outside.join("keep").exists(), "a link's target stays");
+    assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o500, "and is not opened up");
+    set_mode(&outside, 0o700);
+}
+
 /// Put back, with the cleaning after it cut short: what the person does with
 /// the profile from then on is theirs, and no later start undoes it.
 #[test]

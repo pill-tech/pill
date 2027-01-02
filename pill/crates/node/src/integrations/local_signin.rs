@@ -1554,7 +1554,7 @@ fn put_back(runner: &Runner, at: &Path, record: &Record) -> Result<(), String> {
     let copied = if swap.had_folder { there(&before)? } else { !there(&copy)? };
     if copied && there(&live)? {
         if there(&after)? {
-            std::fs::remove_dir_all(&after).map_err(|err| err.to_string())?;
+            super::remove_opened(&after, &runner.data.join(DIR), &mut None).map_err(|err| err.to_string())?;
         }
         moved(&live, &after)?;
     }
@@ -1627,7 +1627,9 @@ fn restore(runner: &Runner, at: &Path, record: &mut Record) -> Result<(), String
     Ok(())
 }
 
-/// Removes an adoption's copy, then its folder: the record last of all.
+/// Removes an adoption's copy, then its folder: the record last of all. What it
+/// keeps was a live profile's, so a folder a run shut this user out of goes too
+/// ([`super::remove_opened`]).
 fn clear(runner: &Runner, at: &Path, record: Option<&Record>) -> Result<(), String> {
     if let Some(record) = record {
         runner.profile_wipe_whole(&record.integration, &record.copy)?;
@@ -1635,7 +1637,7 @@ fn clear(runner: &Runner, at: &Path, record: Option<&Record>) -> Result<(), Stri
     for left in [BEFORE, AFTER] {
         let left = at.join(left);
         if super::private_dir_there(&left)? {
-            super::remove_written_folder(&left, &runner.data.join(DIR), &mut None).map_err(|err| err.to_string())?;
+            super::remove_opened(&left, &runner.data.join(DIR), &mut None).map_err(|err| err.to_string())?;
         }
     }
     let gone = |path: PathBuf| match std::fs::remove_file(path) {
