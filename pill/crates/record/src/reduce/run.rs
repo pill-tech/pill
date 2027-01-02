@@ -61,8 +61,11 @@ pub(crate) const WORKSPACE_ROUTINE_A2A_ONLY: &str =
 /// to a helper of his assistant's, or any other thread whose end is told up
 /// to it (`assistant::is_assistants_beside`): what it wrote there would
 /// come back into his assistant thread as that thread's report. Threads of
-/// its own line that are held as it is, and a question one of them asked
-/// it, which it still answers (`thread.answer_peer`), are not refused. A
+/// its own line that are held as it is, those held beside it under one that
+/// is held, and a question one of them asked it, which it still answers
+/// (`thread.answer_peer`), are not refused. What it wrote to one of them
+/// holds that one too once it is read, should a member's turn have let it
+/// go meanwhile (`assistant::take_senders_hold`). A
 /// run the assistant holds that thread from is told it is not there before
 /// this (`assistant::holds_from`); a run of the owner's own routine (tagged
 /// his) sees it, and is told this.
@@ -8018,10 +8021,13 @@ pub(crate) fn turn_routine_of(ctx: &Ctx, row: &Thread, turn: &TurnId) -> R<Optio
 /// whether it lets go of the member's word is said by what it takes
 /// (`direct::starts_with_head`), as is whether it goes back to the hub's
 /// local key alone (`direct::heard`), and the thread's workspace routine hold
-/// follows the turn that takes it ([`keep_routine_hold`]). Messages other
-/// threads sent that wait together are taken as one ([`coalesce_peers`]).
+/// follows the turn that takes it ([`keep_routine_hold`]), as does that of a
+/// held thread whose message it takes ([`take_senders_hold`]). Messages
+/// other threads sent that wait together are taken as one
+/// ([`coalesce_peers`]).
 ///
 /// [`keep_routine_hold`]: super::assistant::keep_routine_hold
+/// [`take_senders_hold`]: super::assistant::take_senders_hold
 /// [`mark_stale_wake`]: super::board::mark_stale_wake
 pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<()> {
     if carried || takes_cut_carry_on(row) || takes_hubs_put_back(row) {
@@ -8036,7 +8042,27 @@ pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<
         super::board::mark_stale_wake(ctx, row)?;
         coalesce_peers(ctx, row)?;
     }
-    super::assistant::keep_routine_hold(ctx.conn, row)
+    super::assistant::keep_routine_hold(ctx.conn, row)?;
+    if !carried {
+        let senders = head_senders(row);
+        super::assistant::take_senders_hold(ctx.conn, row, &senders)?;
+    }
+    Ok(())
+}
+
+/// The threads that wrote what heads `row`'s queue: its sender, or each of
+/// those whose messages it holds ([`coalesce_peers`]). None for what came
+/// back for a question `row` asked: it asked for it, and a thread answers
+/// whoever asked ([`routine_kept_from_assistant`]).
+fn head_senders(row: &Thread) -> Vec<ThreadId> {
+    let Some(head) = row.queued.first().filter(|head| !head.id.starts_with(crate::hub::PEER_ANSWER_MSG)) else { return Vec::new() };
+    std::iter::once(&head.by)
+        .chain(&head.coalesced_from)
+        .filter_map(|by| match by {
+            Actor::Thread { thread } => Some(thread.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The most messages of other threads one turn takes together
@@ -11598,6 +11624,15 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
         row.turn_routine = Some(routine);
         ctx.put(&mut row)?;
     }
+    // Steered by a thread a workspace routine holds, it is held from here
+    // as a turn that takes that one's message is.
+    if let Actor::Thread { thread } = &ctx.actor {
+        let hold = row.routine_hold.clone();
+        super::assistant::take_senders_hold(ctx.conn, &mut row, std::slice::from_ref(thread))?;
+        if row.routine_hold != hold {
+            ctx.put(&mut row)?;
+        }
+    }
     if !attachments.is_empty() {
         detail["attachments"] = json!(attachments);
     }
@@ -13555,6 +13590,8 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     if turn.is_some() {
         row.directed_by = None;
         super::direct::heard(&mut row, &ctx.actor, asker.local_key);
+        // Nor does it read a held thread's words un-held, as with a steer.
+        super::assistant::take_senders_hold(ctx.conn, &mut row, std::slice::from_ref(&from))?;
     }
     if turn.is_none() {
         row.queued.push(QueuedMessage {

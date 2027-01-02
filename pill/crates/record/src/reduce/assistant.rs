@@ -85,55 +85,75 @@ pub(crate) fn is_workspace_routine_thread(conn: &rusqlite::Connection, row: &Thr
 }
 
 /// Whether `row` is the owner's assistant thread, or a thread that works for
-/// it beside `by`: one whose end is told up to it ([`told_up_to`]), so what
+/// it beside `by`: one whose end is told up to it ([`told_line`]), so what
 /// is written into it comes back into his assistant thread as its report.
 /// What a workspace routine's run acts on none of
 /// (`run::routine_kept_from_assistant`).
 ///
-/// `by` itself is never one, nor is a thread of its own line, under it or
-/// one it is under, that is held as it is
-/// ([`is_workspace_routine_thread`]): a thread of his assistant's that a
-/// workspace routine's turn holds steers the helpers it started, and they
-/// write to it. One `by` is under that nothing holds (a helper whose
-/// helper the routine posts into, or one a member's turn let go) is one:
-/// woken by `by`, it could write on a channel itself. The assistant thread
-/// is one even to a thread under it.
+/// `by` itself is never one, nor is a thread held as it is
+/// ([`is_workspace_routine_thread`]) that is of its own line, under it or
+/// one it is under, or that it works beside under a held one: a thread of
+/// his assistant's that a workspace routine's turn holds steers the helpers
+/// it started, they write to it, and they write to each other. What those
+/// write goes nowhere the held one above them does not stop it: the nearest
+/// thread both are told up to is the one that must be held. Under one that
+/// nothing holds, or under the assistant thread alone, two held threads are
+/// beside each other still. One `by` is under that nothing holds (a helper
+/// whose helper the routine posts into, or one a member's turn let go) is
+/// one: woken by `by`, it could write on a channel itself. The assistant
+/// thread is one even to a thread under it.
 pub(crate) fn is_assistants_beside(conn: &rusqlite::Connection, by: &Thread, row: &Thread) -> R<bool> {
     let Some(assistant) = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(false) };
     if row.id == assistant {
         return Ok(true);
     }
-    if row.id == by.id || !told_up_to(conn, row, &assistant)? {
+    if row.id == by.id {
         return Ok(false);
     }
-    let own_line = told_up_to(conn, row, &by.id)? || told_up_to(conn, by, &row.id)?;
-    Ok(!(own_line && is_workspace_routine_thread(conn, row)?))
+    let over_row = told_line(conn, row)?;
+    if !over_row.contains(&assistant) {
+        return Ok(false);
+    }
+    if !is_workspace_routine_thread(conn, row)? {
+        return Ok(true);
+    }
+    let over_by = told_line(conn, by)?;
+    if over_row.contains(&by.id) || over_by.contains(&row.id) {
+        return Ok(false);
+    }
+    let shared = over_row.iter().take_while(|up| **up != assistant).find(|up| over_by.contains(up));
+    Ok(match shared {
+        Some(shared) => match ctx::get::<Thread>(conn, shared.as_str())? {
+            Some(shared) => !is_workspace_routine_thread(conn, &shared)?,
+            None => true,
+        },
+        None => true,
+    })
 }
 
-/// Whether what `row` ends with is told, thread by thread, up to `to`
+/// The threads what `row` ends with is told up to, nearest first
 /// ([`pill_proto::waited_parent_of`]: a helper's parent, the thread a
 /// handoff took over from, the thread that started one with no parent;
 /// never a fork's source). A thread begun in a project with no parent (a
 /// discussion there) is that project's work and ends the walk, as it does
 /// for [`is_workspace_routine_thread`]. So does a thread that is gone,
 /// which is told nothing, and a lineage that comes back on itself.
-fn told_up_to(conn: &rusqlite::Connection, row: &Thread, to: &ThreadId) -> R<bool> {
+fn told_line(conn: &rusqlite::Connection, row: &Thread) -> R<Vec<ThreadId>> {
+    let mut line: Vec<ThreadId> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut at: std::borrow::Cow<'_, Thread> = std::borrow::Cow::Borrowed(row);
     loop {
         if at.parent.is_none() && at.project.is_some() {
-            return Ok(false);
+            return Ok(line);
         }
-        let Some(up) = pill_proto::waited_parent_of(&at).map(|(up, _)| up.clone()) else { return Ok(false) };
-        if &up == to {
-            return Ok(true);
+        let Some(up) = pill_proto::waited_parent_of(&at).map(|(up, _)| up.clone()) else { return Ok(line) };
+        if !seen.insert(up.clone()) {
+            return Ok(line);
         }
-        if !seen.insert(at.id.clone()) {
-            return Ok(false);
-        }
+        line.push(up.clone());
         match ctx::get::<Thread>(conn, up.as_str())? {
             Some(up) => at = std::borrow::Cow::Owned(up),
-            None => return Ok(false),
+            None => return Ok(line),
         }
     }
 }
@@ -211,12 +231,62 @@ pub(crate) fn inherited_workspace_routine_hold(conn: &rusqlite::Connection, from
 /// any other (the hub's, a thread's, another routine's) leaves it as it
 /// was, so the turns a routine's run leads to (a wake, its own or a peer's
 /// message, a job's end) stay held. `turn_by` itself is never made to
-/// stick.
+/// stick. Whether what a held thread wrote holds it is
+/// [`take_senders_hold`]'s.
 pub(crate) fn keep_routine_hold(conn: &rusqlite::Connection, row: &mut Thread) -> R<()> {
     match &row.turn_by {
         Some(Actor::Member { .. }) => row.routine_hold = None,
         Some(Actor::Routine { routine }) if workspace_routine_hold_applies(conn, routine, row)? => row.routine_hold = Some(routine.clone()),
         _ => {}
+    }
+    Ok(())
+}
+
+/// Holds `row` as one of `senders` is held, as it acts from here on what
+/// that one wrote it (a turn starting now takes its message, or it steers
+/// the turn that runs): a thread a workspace routine holds
+/// ([`is_workspace_routine_thread`]) writes to one that works for the
+/// owner's assistant only while that one is held too
+/// ([`is_assistants_beside`]), but what it wrote may be read later. A
+/// member's turn may have let `row` go while the message waited, or may yet
+/// let go the thread above that alone holds `row`; on that message's turn
+/// it would then write on a channel, or to his assistant, what the routine
+/// led to. The message is kept, never dropped, and `row` is held with a
+/// hold of its own until a member's turn takes it, as any hold is.
+///
+/// Read of each sender as it is now: one a member's turn let go since gives
+/// no hold, and one held since it wrote does (fail closed: a message does
+/// not say how its sender stood). None is taken by a thread with a hold of
+/// its own, nor from a thread `row` is under while that holds it (`row` is
+/// held through it exactly as long as it is), nor by a thread that does not
+/// work for the assistant, which a routine's run may write to and which
+/// stays free, nor ever by his assistant thread or a contact's
+/// conversation.
+pub(crate) fn take_senders_hold(conn: &rusqlite::Connection, row: &mut Thread, senders: &[ThreadId]) -> R<()> {
+    if senders.iter().all(|from| *from == row.id) || held_by(conn, row)?.is_some() {
+        return Ok(());
+    }
+    let Some(assistant) = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(()) };
+    let over_row = told_line(conn, row)?;
+    if !over_row.contains(&assistant) {
+        return Ok(());
+    }
+    let held_above = is_workspace_routine_thread(conn, row)?;
+    for from in senders {
+        if *from == row.id || (held_above && over_row.contains(from)) {
+            continue;
+        }
+        let Some(by) = ctx::get::<Thread>(conn, from.as_str())? else { continue };
+        if !is_workspace_routine_thread(conn, &by)? {
+            continue;
+        }
+        // A routine's own run has no hold to give: what it sends is marked
+        // as that routine's, and so is the turn that takes it.
+        let Some(routine) = inherited_workspace_routine_hold(conn, from)?.or_else(|| row.turn_routine.clone()) else { continue };
+        if workspace_routine_hold_applies(conn, &routine, row)? {
+            row.routine_hold = Some(routine);
+            return Ok(());
+        }
     }
     Ok(())
 }

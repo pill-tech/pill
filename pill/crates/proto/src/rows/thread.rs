@@ -1378,10 +1378,11 @@ pub struct Thread {
     pub from_routine_turn: Option<RoutineId>,
     /// The workspace routine whose turn of it holds it off every channel:
     /// set when such a routine's turn takes it (or it steers one), taken
-    /// by a thread begun while one is held, kept through the turns that
-    /// follow (a wake, its own or a peer's message, a job's end), and gone
-    /// only once a member's turn takes it. Unlike [`Thread::turn_by`],
-    /// which says only whose the turn now is.
+    /// by a thread begun while one is held, or by one that works for the
+    /// owner's assistant as it reads what a held thread wrote it, kept
+    /// through the turns that follow (a wake, its own or a peer's message,
+    /// a job's end), and gone only once a member's turn takes it. Unlike
+    /// [`Thread::turn_by`], which says only whose the turn now is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_hold: Option<RoutineId>,
     /// The member whose direct instruction the turn now running carries,
