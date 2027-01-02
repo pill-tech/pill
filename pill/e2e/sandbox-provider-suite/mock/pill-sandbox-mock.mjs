@@ -6,9 +6,11 @@
 //
 // Each "sandbox" is a folder beside this program (`mock-state/boxes/<id>`):
 // `work/` is the work folder `exec` runs in and `sync` copies back, `home/`
-// its HOME. Its private `endpoint` is a small token-checking edge proxy on
-// 127.0.0.1 (a loopback http:// URL, which a hub takes from tests alone), so
-// the closed-inbound and WebSocket checks dial something real.
+// its HOME, and its `pkill` and `pgrep` reach its own processes alone, as they
+// do where a sandbox is a machine of its own. Its private `endpoint` is a
+// small token-checking edge proxy on 127.0.0.1 (a loopback http:// URL, which a
+// hub takes from tests alone), so the closed-inbound and WebSocket checks dial
+// something real.
 //
 // The hub clears the environment of every call (PATH, HOME, TMPDIR, LANG and
 // the secret alone), so everything this program needs is found beside it:
@@ -17,7 +19,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { createServer as createTlsServer } from "node:tls";
 import { dirname, join, resolve } from "node:path";
@@ -251,13 +253,38 @@ function endProcesses(m) {
   }
 }
 
+/**
+ * `pkill` and `pgrep` for the box, first on its PATH: the machine's own, held to processes started in this box (by the
+ * `MOCK_SANDBOX_ID` they began with). Every box shares one machine, and the hub starts a sandbox's server by ending any
+ * `pill-node sandbox-server` it finds: unheld, one box starting would end every other's, another hub's too.
+ */
+function ownProcessTools(id) {
+  if (process.platform !== "linux") return;
+  const pgrep = (process.env.PATH || "/usr/local/bin:/usr/bin:/bin").split(":").map((d) => join(d, "pgrep")).find((f) => existsSync(f));
+  if (!pgrep) return;
+  const d = join(boxDir(id), "sbin");
+  mkdirSync(d, { recursive: true });
+  // The script's own shells are left out by their command line, which a pattern may match (`pkill -f`).
+  const mine = `for p in $("${pgrep}" "$@"); do
+  cmp -s "/proc/$p/cmdline" "/proc/$$/cmdline" && continue
+  tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "MOCK_SANDBOX_ID=${id}" || continue`;
+  const tools = {
+    pgrep: `#!/bin/sh\nfound=1\n${mine}\n  echo "$p"; found=0\ndone 2>/dev/null\nexit $found\n`,
+    pkill: `#!/bin/sh\nsig=-TERM\ncase "\${1:-}" in -[0-9]*|-[A-Z][A-Z]*) sig="$1"; shift ;; esac\nfound=1\n${mine}\n  kill "$sig" "$p" && found=0\ndone 2>/dev/null\nexit $found\n`,
+  };
+  for (const [name, text] of Object.entries(tools)) {
+    writeFileSync(join(d, name), text);
+    chmodSync(join(d, name), 0o755);
+  }
+}
+
 function accountSecret() {
   return `acct-${createHash("sha256").update(`mock-account:${CRED}`).digest("hex").slice(0, 24)}`;
 }
 
 function boxEnv(m) {
   const env = {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    PATH: `${join(boxDir(m.id), "sbin")}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
     HOME: join(boxDir(m.id), "home"),
     LANG: process.env.LANG ?? "C.UTF-8",
     TMPDIR: process.env.TMPDIR ?? "/tmp",
@@ -304,6 +331,7 @@ function create(p) {
   const d = boxDir(id);
   mkdirSync(join(d, "work"), { recursive: true });
   mkdirSync(join(d, "home"), { recursive: true });
+  ownProcessTools(id);
   const sized = res.sizes.find((s) => s.name === (opts.size ?? (res.sizes.some((s) => s.name === opts.image) ? opts.image : "default")));
   const m = {
     id,
@@ -340,6 +368,7 @@ function create(p) {
     const twin = { ...m, id: `mock-${randomBytes(6).toString("hex")}`, created_at: Date.now(), proxies: {} };
     mkdirSync(join(boxDir(twin.id), "work"), { recursive: true });
     mkdirSync(join(boxDir(twin.id), "home"), { recursive: true });
+    ownProcessTools(twin.id);
     saveMeta(twin);
     appendFileSync(join(STATE, "twins"), `${twin.id}\n`);
   }

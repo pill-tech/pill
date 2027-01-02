@@ -469,6 +469,41 @@ fn the_places_queue_is_first_come_first_served_past_a_model_at_its_limit() {
     assert_eq!(state(&w, &first), ThreadState::Running);
 }
 
+/// Room for several at once lets in several in one pass, each weighed
+/// against those let in just before it: never more than the place runs at
+/// once, nor than a role does, and each left waiting says what it lacks.
+#[test]
+fn one_pass_lets_in_no_more_than_there_is_room_for() {
+    let mut w = World::new();
+    let office = w.place("The office machine", 1);
+    model(&mut w, "quick");
+    let many = w.role("many at once", |role| role.model = Some("quick".into()));
+    let few = w.role("two at once", |role| (role.model, role.at_once) = (Some("quick".into()), Some(2)));
+    let launch = w.project("Spring launch");
+    one_place(&mut w, &launch, &office);
+
+    let going = w.thread_in(&launch, &many, "Already going");
+    assert_eq!(w.hub(wants(&going)).unwrap().output, Output::Started);
+    let mut waiting = Vec::new();
+    for (n, role) in [&few, &few, &few, &many, &many].into_iter().enumerate() {
+        w.pass(MINUTE);
+        let thread = w.thread_in(&launch, role, &format!("Waiting {n}"));
+        assert!(matches!(w.hub(wants(&thread)).unwrap().output, Output::Queued { .. }));
+        waiting.push(thread);
+    }
+
+    // Three more may run: two of the role that runs two, not its third, and
+    // the first of the others. The last finds the place full.
+    let update: PlaceUpdate = serde_json::from_value(serde_json::json!({ "place": office, "at_once": 4 })).unwrap();
+    w.ok(w.member(), Command::PlaceUpdate(update));
+    let states: Vec<ThreadState> = waiting.iter().map(|t| state(&w, t)).collect();
+    use ThreadState::{Queued, Running};
+    assert_eq!(states, [Running, Running, Queued, Running, Queued]);
+    let why = |t: &ThreadId| entry(&w, t).why.unwrap_or_default();
+    assert!(why(&waiting[2]).contains("two at once"), "{}", why(&waiting[2]));
+    assert!(why(&waiting[4]).contains("The office machine"), "{}", why(&waiting[4]));
+}
+
 /// A thread linked to a part of an outcome stands where that outcome
 /// stands: the member drags the top-level outcomes, and the threads on
 /// their parts move with them.
@@ -547,6 +582,51 @@ fn a_member_writing_to_a_waiting_hive_thread_starts_it_at_once() {
     assert!(queued(&w).is_empty());
     // It took none of Hive's room: the busy turn still runs.
     assert_eq!(state(&w, &busy), ThreadState::Running);
+}
+
+/// The member's message weighs the thread it was written in alone: that one
+/// starts where there is room for it, and otherwise waits on for what it
+/// lacks, no longer for Hive's room. What another waits for is left as it
+/// was.
+#[test]
+fn a_member_writing_to_a_waiting_hive_thread_weighs_it_alone() {
+    let mut w = World::new();
+    let office = w.place("The office machine", 3);
+    model(&mut w, "quick");
+    let quick = w.role("quick work", |role| role.model = Some("quick".into()));
+    let launch = w.project("Spring launch");
+    one_place(&mut w, &launch, &office);
+    let hive = w.project_role(&launch, ProjectRole::Hive);
+    let mut one = update(&hive);
+    one.at_once = Some(1);
+    one.model = Some("quick".into());
+    w.ok(w.member(), Command::RoleUpdate(one));
+    let busy = w.discussion(&launch, "Weekly tidy");
+    let worker = w.thread_in(&launch, &quick, "The figures");
+    let [first, second, third] = ["Plans", "Press", "Venue"].map(|title| w.discussion(&launch, title));
+    assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started);
+    for t in [&first, &second, &third] {
+        w.pass(MINUTE);
+        assert!(matches!(w.hub(wants(t)).unwrap().output, Output::Queued { waits_for: Capacity::Role { .. }, .. }));
+    }
+    let before = entry(&w, &first);
+
+    // Room on the machine: the last in line starts at once.
+    says(&mut w, &third, "Is the hall booked?");
+    assert_eq!(state(&w, &third), ThreadState::Running);
+    assert_eq!(queued(&w), vec![first.clone(), second.clone()]);
+
+    // The machine full: it waits on, and says it is for the machine now.
+    assert_eq!(w.hub(wants(&worker)).unwrap().output, Output::Started);
+    says(&mut w, &second, "Who writes the release?");
+    assert_eq!(state(&w, &second), ThreadState::Queued);
+    assert_eq!(entry(&w, &second).why.as_deref(), Some("The office machine runs 3 at once, and that many are running"));
+    assert_eq!(entry(&w, &first), before, "the other's own is not written");
+
+    // Room there again: it starts, and the other still waits for Hive's.
+    w.hub(ends(&worker)).unwrap();
+    assert_eq!((state(&w, &second), state(&w, &first)), (ThreadState::Running, ThreadState::Queued));
+    assert_eq!(entry(&w, &first), before);
 }
 
 /// A model held limited until a time is up again once the time has passed,
@@ -711,6 +791,56 @@ fn a_queued_turn_says_why_it_waits_and_a_kept_one_is_not_held() {
     w.hub(ends(&running)).unwrap();
     assert_eq!(state(&w, &kept), ThreadState::Running);
     assert_eq!(status(&w, &kept), ThreadStatus::Running);
+}
+
+/// Pausing or resuming a project weighs its own waiting threads alone, one
+/// moved into it since it came to wait among them: every other's entry is
+/// left as it was, and what it waits for with it. Resumed with room there,
+/// the project's first in line starts.
+#[test]
+fn pausing_or_resuming_a_project_weighs_only_its_own_waiting_threads() {
+    let mut w = World::new();
+    let office = w.place("The office machine", 1);
+    model(&mut w, "quick");
+    let quick = w.role("quick work", |role| role.model = Some("quick".into()));
+    let launch = w.project("Spring launch");
+    let fair = w.project("Autumn fair");
+    one_place(&mut w, &launch, &office);
+    one_place(&mut w, &fair, &office);
+    let going = w.thread_in(&fair, &quick, "Already going");
+    let moved = w.thread_in(&fair, &quick, "The banners");
+    let poster = w.thread_in(&launch, &quick, "The poster");
+    let stalls = w.thread_in(&fair, &quick, "The stalls");
+    assert_eq!(w.hub(wants(&going)).unwrap().output, Output::Started);
+    for t in [&moved, &poster, &stalls] {
+        w.pass(MINUTE);
+        assert!(matches!(w.hub(wants(t)).unwrap().output, Output::Queued { .. }));
+    }
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: moved.clone(), project: Some(launch.clone()) }));
+
+    let before = entry(&w, &stalls);
+    let why = |w: &World, t: &ThreadId| entry(w, t).why.unwrap_or_default();
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: launch.clone(), reason: "On hold".into(), keep: Keep::default() }));
+    let paused = QueueHold::Project { project: launch.clone(), state: ProjectState::Paused };
+    for t in [&moved, &poster] {
+        assert_eq!((why(&w, t).as_str(), entry(&w, t).held), ("the project Spring launch is paused", Some(paused.clone())));
+    }
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: launch.clone() }));
+    for t in [&moved, &poster] {
+        assert_eq!((why(&w, t), entry(&w, t).held), (before.why.clone().unwrap(), None));
+    }
+    assert_eq!(entry(&w, &stalls), before, "the fair's own is not written");
+
+    // Room comes while the launch is paused: the fair's takes it, though the
+    // last in line, and the launch's first starts once the launch resumes
+    // and there is room again.
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: launch.clone(), reason: "On hold".into(), keep: Keep::default() }));
+    w.hub(ends(&going)).unwrap();
+    assert_eq!(state(&w, &stalls), ThreadState::Running);
+    w.hub(ends(&stalls)).unwrap();
+    assert_eq!((state(&w, &moved), state(&w, &poster)), (ThreadState::Queued, ThreadState::Queued));
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: launch }));
+    assert_eq!((state(&w, &moved), state(&w, &poster)), (ThreadState::Running, ThreadState::Queued));
 }
 
 /// A wait for a resource says what holds it while its project is paused,

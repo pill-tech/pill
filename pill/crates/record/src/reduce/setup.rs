@@ -710,9 +710,24 @@ const LAST_USED_LOOKED: i64 = 64;
 
 /// The threads with a model a person last wrote in, the newest first: read
 /// down the index ([`crate::schema::THREAD_LAST_MEMBER_AT`]), never sorted.
+/// Written `>= 0`, not `IS NOT NULL`: with no statistics (the record never
+/// runs `ANALYZE`) only a range stops at the threads no one wrote in, and
+/// `IS NOT NULL` opens every one of them wherever fewer than the limit
+/// match. This is asked each time the queue is weighed, and again in that
+/// pass after each thread it lets in ([`crate::pass::Pass`]).
 pub(crate) const LAST_WRITTEN_IN: &str = "id IN (SELECT id FROM r_thread WHERE gone = 0 \
-     AND json_extract(body, '$.last_member_at') IS NOT NULL AND json_extract(body, '$.model') IS NOT NULL \
+     AND json_extract(body, '$.last_member_at') >= 0 AND json_extract(body, '$.model') IS NOT NULL \
      ORDER BY json_extract(body, '$.last_member_at') DESC, id DESC LIMIT ?)";
+
+/// Those threads, the newest first: each its id, its model and its harness.
+fn last_written_in(ctx: &Ctx) -> R<Vec<(String, String, Option<String>)>> {
+    let mut stmt = ctx.conn.prepare_cached(&format!(
+        "SELECT id, json_extract(body, '$.model'), json_extract(body, '$.harness') FROM r_thread WHERE gone = 0 AND ({LAST_WRITTEN_IN}) \
+         ORDER BY json_extract(body, '$.last_member_at') DESC, id DESC"
+    ))?;
+    let rows = stmt.query_map([LAST_USED_LOOKED], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
 
 /// The models the member's threads last ran on, the newest first, each
 /// once with its harness and the effort it still offers: what stands in
@@ -721,17 +736,18 @@ pub(crate) const LAST_WRITTEN_IN: &str = "id IN (SELECT id FROM r_thread WHERE g
 /// contact's conversation, or sealed work (its choice of model stays
 /// inside its compartment). Whether each runs now is the caller's to ask.
 fn last_used(ctx: &Ctx) -> R<Vec<RoleModel>> {
-    let mut threads = ctx.list::<Thread>(LAST_WRITTEN_IN, &[rusqlite::types::Value::Integer(LAST_USED_LOOKED)])?;
-    threads.sort_by(|a, b| (b.last_member_at, b.id.as_str()).cmp(&(a.last_member_at, a.id.as_str())));
     let mut used: Vec<RoleModel> = Vec::new();
-    for thread in threads {
+    for (id, model, harness) in last_written_in(ctx)? {
+        // Nearly every thread runs on a model one before it does: told by
+        // these two alone, its row is not read.
+        if used.iter().any(|u| u.model == model && u.harness == harness) {
+            continue;
+        }
+        let Some(thread) = ctx.get::<Thread>(&id)? else { continue };
         if thread.contact_conversation() || super::reach::reaching(ctx, &thread)?.sealed() {
             continue;
         }
-        let Some(ran) = ran_on(ctx, &thread)? else { continue };
-        if !used.iter().any(|u| u.model == ran.model && u.harness == ran.harness) {
-            used.push(ran);
-        }
+        used.extend(ran_on(ctx, &thread)?);
     }
     Ok(used)
 }

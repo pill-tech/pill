@@ -268,7 +268,7 @@ fn failed_before(thread: &str, failed: bool) -> bool {
 /// when it did; only the savepoint's own failure stops the tick.
 fn savepoint(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R<()>) -> R<Result<(), Stop>> {
     ctx.conn.execute_batch("SAVEPOINT auto_settle")?;
-    let (events, seq, room) = (ctx.events.len(), ctx.next_seq, ctx.room);
+    let (events, seq, room, room_in) = (ctx.events.len(), ctx.next_seq, ctx.room, ctx.room_in.clone());
     let moved: Vec<String> = ctx.behind_moves.keys().cloned().collect();
     match f(ctx) {
         Ok(()) => {
@@ -277,9 +277,10 @@ fn savepoint(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R<()>) -> R<Result<(), S
         }
         Err(stop) => {
             ctx.conn.execute_batch("ROLLBACK TO auto_settle; RELEASE auto_settle")?;
+            ctx.pass.undone();
             ctx.events.truncate(events);
             ctx.next_seq = seq;
-            ctx.room = room;
+            (ctx.room, ctx.room_in) = (room, room_in);
             ctx.behind_moves.retain(|key, _| moved.contains(key));
             Ok(Err(stop))
         }

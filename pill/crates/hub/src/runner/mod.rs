@@ -316,8 +316,8 @@ pub(crate) use steer::{
 pub enum Msg {
     /// The record appended these, in this order.
     Events(Vec<Event>),
-    /// Every live thread's seat, read off the loop after `generation` was
-    /// taken ([`Runner::seat_everyone`]), to be seated here.
+    /// The seat of every live thread a batch may have moved, read off the
+    /// loop after `generation` was taken ([`Runner::seat_moved`]), to be seated here.
     Reseated { generation: u64, every: Vec<(Thread, crate::reach::SeatReach)> },
     /// A turn's start or end is safely written.
     Mark { thread: ThreadId, seq: u64, mark: TurnMark },
@@ -772,6 +772,61 @@ const INGESTED_EVERY: Duration = Duration::from_secs(1);
 /// up, or the hub's seating of every thread run, before the hub says so.
 const SLOW_DISPATCH_MS: Millis = 200;
 
+/// How long the seating task waits to read again after a read that failed:
+/// twice as long after each more in a row, up to [`RESEAT_AGAIN_MAX`]. What
+/// a batch moves meanwhile is read for at once.
+const RESEAT_AGAIN_FIRST: Duration = Duration::from_millis(100);
+const RESEAT_AGAIN_MAX: Duration = Duration::from_secs(30);
+
+/// What the seating task does ([`Runner::seat_moved`]): reads the seats of
+/// what batches moved, all that waits in `woken` by one `read`, and hands
+/// them to the runner's loop. Until a read succeeds what it was for is
+/// kept, and read again with all that moved since: a seat left as it was
+/// would hold its thread, or let it work, against what the record says.
+/// Ends with the runner.
+async fn seat_as_moved<Reading>(
+    mut woken: mpsc::UnboundedReceiver<crate::reach::Moved>,
+    runner: mpsc::UnboundedSender<Msg>,
+    generation: impl Fn() -> u64,
+    read: impl Fn(crate::reach::Moved) -> Reading,
+) where
+    Reading: std::future::Future<Output = Result<Vec<(Thread, crate::reach::SeatReach)>, crate::record::RecordError>>,
+{
+    while let Some(mut moved) = woken.recv().await {
+        let mut again = RESEAT_AGAIN_FIRST;
+        loop {
+            while let Ok(more) = woken.try_recv() {
+                moved = moved.with(more);
+            }
+            // Taken before each read: a seat the runner makes of a thread
+            // after this read the record later, and stands.
+            let generation = generation();
+            let began = std::time::Instant::now();
+            match read(moved.clone()).await {
+                Ok(every) => {
+                    let ms = began.elapsed().as_millis();
+                    if ms >= SLOW_DISPATCH_MS as u128 {
+                        eprintln!("pill-hub: slow reseat: threads={} run_ms={ms}", every.len());
+                    }
+                    if runner.send(Msg::Reseated { generation, every }).is_err() {
+                        return;
+                    }
+                    break;
+                }
+                Err(err) => eprintln!("pill-hub: the seats a batch moved were not read, and are read again in {} ms at most: {err}", again.as_millis()),
+            }
+            tokio::select! {
+                more = woken.recv() => match more {
+                    Some(more) => moved = moved.with(more),
+                    None => return,
+                },
+                () = tokio::time::sleep(again) => {}
+            }
+            again = (again * 2).min(RESEAT_AGAIN_MAX);
+        }
+    }
+}
+
 /// Whether a turn is a member's, for the late-dispatch line: what its
 /// start says (`detail["member_origin"]`, from [`Thread::turn_by`]),
 /// whoever's command let it in. Only an event that does not say (written by
@@ -1221,10 +1276,10 @@ pub(crate) struct Runner {
     pub settings: NodeSettings,
     /// The gateway for model requests, where the hub keeps one.
     pub gateway: Option<Arc<crate::gateway::Kept>>,
-    /// Wakes the task that seats every thread again off the loop
-    /// ([`Runner::seat_everyone`]), started with the first batch that needs
+    /// Wakes the task that seats again, off the loop, the threads told
+    /// ([`Runner::seat_moved`]), started with the first batch that needs
     /// it; it ends with the runner.
-    pub seater: Option<mpsc::UnboundedSender<()>>,
+    pub seater: Option<mpsc::UnboundedSender<crate::reach::Moved>>,
     /// The runner's stale work off its loop ([`Runner::enqueue_stale_work`]):
     /// its one task, started with the first batch that has any and ending
     /// with the runner, and the batches out to it ([`StaleFlight`]).
@@ -3025,54 +3080,45 @@ impl Runner {
         }
     }
 
-    /// Every live thread seated again ([`crate::reach::seats`]) after a
-    /// batch moved what reaches others. A task of its own reads every
-    /// thread, so the read never holds up this loop nor the turns it
-    /// starts; batches that move it while it reads are seated by one more
-    /// read after. What it read comes back to this loop
-    /// ([`Msg::Reseated`], [`Runner::reseated`]), so every seat and what
-    /// the gateway is told of it happen here, one after another. A task
-    /// that has gone (it panicked) is started again.
-    fn seat_everyone(&mut self) {
-        if self.seater.as_ref().is_some_and(|seater| seater.send(()).is_ok()) {
-            return;
-        }
-        if self.seater.is_some() {
-            eprintln!("pill-hub: the task that seats every thread again had stopped: started again");
-        }
+    /// The live threads a batch may have moved seated again
+    /// ([`crate::reach::seats_moved`]): every one where it moved what
+    /// reaches others, a project's own where only that project's state
+    /// did. A task of its own reads them, so the read never holds up this
+    /// loop nor the turns it starts; what batches move while it reads is
+    /// seated by one more read after, of all they moved together. What it
+    /// read comes back to this loop ([`Msg::Reseated`],
+    /// [`Runner::reseated`]), so every seat and what the gateway is told of
+    /// it happen here, one after another. A read that fails is made again
+    /// ([`seat_as_moved`]): what moved is never forgotten. A task that has
+    /// gone (it panicked) is started again.
+    fn seat_moved(&mut self, moved: crate::reach::Moved) {
+        let moved = match &self.seater {
+            None => moved,
+            Some(seater) => match seater.send(moved) {
+                Ok(()) => return,
+                Err(mpsc::error::SendError(moved)) => {
+                    eprintln!("pill-hub: the task that seats threads again had stopped: started again");
+                    moved
+                }
+            },
+        };
         let seater = self.spawn_seater();
-        let _ = seater.send(());
+        let _ = seater.send(moved);
         self.seater = Some(seater);
     }
 
-    fn spawn_seater(&self) -> mpsc::UnboundedSender<()> {
-        let (wake, mut woken) = mpsc::unbounded_channel::<()>();
-        let (record, tokens, runner) = (self.record.clone(), self.tokens.clone(), self.tx.clone());
-        tokio::spawn(async move {
-            while woken.recv().await.is_some() {
-                while woken.try_recv().is_ok() {}
-                // Taken before the read: a seat the runner makes of a
-                // thread after this read the record later, and stands.
-                let generation = tokens.seat_generation();
-                let began = std::time::Instant::now();
-                match record.read(crate::reach::seats).await {
-                    Ok(every) => {
-                        let ms = began.elapsed().as_millis();
-                        if ms >= SLOW_DISPATCH_MS as u128 {
-                            eprintln!("pill-hub: slow reseat: threads={} run_ms={ms}", every.len());
-                        }
-                        if runner.send(Msg::Reseated { generation, every }).is_err() {
-                            return;
-                        }
-                    }
-                    Err(err) => eprintln!("pill-hub: every thread's seat was not read again: {err}"),
-                }
-            }
-        });
+    fn spawn_seater(&self) -> mpsc::UnboundedSender<crate::reach::Moved> {
+        let (wake, woken) = mpsc::unbounded_channel::<crate::reach::Moved>();
+        let (record, tokens) = (self.record.clone(), self.tokens.clone());
+        let read = move |moved: crate::reach::Moved| {
+            let record = record.clone();
+            async move { record.read(move |store| crate::reach::seats_moved(store, &moved)).await }
+        };
+        tokio::spawn(seat_as_moved(woken, self.tx.clone(), move || tokens.seat_generation(), read));
         wake
     }
 
-    /// Every thread's seat as the seating task read it, kept where no newer
+    /// Each thread's seat as the seating task read it, kept where no newer
     /// seat was made since, and the gateway told of each one that changed:
     /// on this loop, so it never crosses a seat the loop makes.
     pub(crate) fn reseated(&self, generation: u64, every: Vec<(Thread, crate::reach::SeatReach)>) {
@@ -3131,25 +3177,27 @@ impl Runner {
         // The gateway's view of a thread follows its row, and what reaches
         // it: an account added or removed, a reach, a project's compartment,
         // a compartment's seal or a thread's project that changed is worked
-        // out again for every live thread, and the gateway is told only of
-        // those whose answer changed. Each thread whose row the batch
+        // out again for every live thread, and a project's state for its own
+        // threads alone; the gateway is told only of those whose answer
+        // changed. Each thread whose row the batch
         // changed is seated on its own as well, so one archived in it is
         // ended though the full reseat leaves archived threads out.
         //
         // A batch that seats nothing (board posts, items, wiki pages) reads
-        // nothing. One that moved what reaches others reads every live
-        // thread ([`crate::reach::seats`]) on the shared readers; one that
+        // nothing. One that moved other threads' seats reads those threads
+        // ([`crate::reach::seats_moved`]) on the shared readers; one that
         // only changed some threads' or asks' rows reads those rows by
         // their keys, on the point look-up readers, so it never queues
         // behind the shared queue's long reads.
         //
-        // The read of every live thread is done off this loop
-        // ([`Runner::seat_everyone`]): a turn the batch started is never
+        // The read of the threads moved is done off this loop
+        // ([`Runner::seat_moved`]): a turn the batch started is never
         // held up behind it. The threads the batch named are seated here, on
         // the point look-up readers, as for any batch.
         if crate::reach::needs_reseat(&events) {
-            if crate::reach::moved(&events) {
-                self.seat_everyone();
+            match crate::reach::Moved::of(&events) {
+                crate::reach::Moved::Nothing => {}
+                moved => self.seat_moved(moved),
             }
             let batch = events.clone();
             let read = self.record.read_fast(move |store| crate::reach::reseat_named(store, &batch)).await;
@@ -4362,6 +4410,94 @@ mod after_batch {
             assert!(!spawned, "a task of its own is never inside the batch");
         }
         assert!(!in_event_batch(), "nor after it");
+    }
+}
+
+#[cfg(test)]
+mod seating {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+
+    use pill_proto::ProjectId;
+
+    use super::*;
+    use crate::reach::Moved;
+    use crate::record::RecordError;
+
+    fn project(n: u8) -> ProjectId {
+        format!("prj_01JD00000000000000000000{n:02}").parse().unwrap()
+    }
+
+    /// The seating task over reads that fail while `fails` says so: what
+    /// wakes it, what it tells the runner, and what each read was for.
+    #[allow(clippy::type_complexity)]
+    fn seating(fails: impl Fn(usize) -> bool + Send + Sync + 'static) -> (mpsc::UnboundedSender<Moved>, mpsc::UnboundedReceiver<Msg>, Arc<Mutex<Vec<Moved>>>, tokio::task::JoinHandle<()>) {
+        let (wake, woken) = mpsc::unbounded_channel();
+        let (tx, told) = mpsc::unbounded_channel();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let (taken, seen) = (AtomicU64::new(0), reads.clone());
+        let read = move |moved: Moved| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(moved);
+            let failed = fails(seen.len());
+            async move { if failed { Err(RecordError::Store("disk I/O error".into())) } else { Ok(Vec::new()) } }
+        };
+        let task = tokio::spawn(seat_as_moved(woken, tx, move || taken.fetch_add(1, Ordering::Relaxed) + 1, read));
+        (wake, told, reads, task)
+    }
+
+    fn generation(msg: Option<Msg>) -> u64 {
+        match msg {
+            Some(Msg::Reseated { generation, .. }) => generation,
+            _ => panic!("no seats were handed to the runner"),
+        }
+    }
+
+    /// A read that failed is made again with nothing more to wake it, for
+    /// the same projects and by a generation of its own; once it is done,
+    /// nothing is read until something moves.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_failed_is_made_again_by_itself() {
+        let (wake, mut told, reads, _task) = seating(|n| n <= 2);
+        wake.send(Moved::Projects(vec![project(1)])).unwrap();
+        assert_eq!(generation(told.recv().await), 3, "each read takes its own, before it");
+        assert_eq!(*reads.lock().unwrap(), vec![Moved::Projects(vec![project(1)]); 3]);
+        tokio::time::sleep(RESEAT_AGAIN_MAX * 2).await;
+        assert_eq!(reads.lock().unwrap().len(), 3);
+        // What was read is not read for again with what moves next.
+        wake.send(Moved::Projects(vec![project(2)])).unwrap();
+        assert_eq!(generation(told.recv().await), 4);
+        assert_eq!(reads.lock().unwrap().last(), Some(&Moved::Projects(vec![project(2)])));
+    }
+
+    /// What moves while a failed read waits to be made again is read for
+    /// at once, with what the failed one was for.
+    #[tokio::test(start_paused = true)]
+    async fn what_moves_after_a_failed_read_is_read_with_what_it_was_for() {
+        let (wake, mut told, reads, _task) = seating(|n| n == 1);
+        wake.send(Moved::Projects(vec![project(1)])).unwrap();
+        while reads.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let failed_at = tokio::time::Instant::now();
+        wake.send(Moved::Projects(vec![project(2)])).unwrap();
+        wake.send(Moved::Projects(vec![project(1), project(3)])).unwrap();
+        assert_eq!(generation(told.recv().await), 2);
+        assert!(failed_at.elapsed() < RESEAT_AGAIN_FIRST, "not held to the wait");
+        assert_eq!(*reads.lock().unwrap(), vec![Moved::Projects(vec![project(1)]), Moved::Projects(vec![project(1), project(2), project(3)])]);
+    }
+
+    /// Reads that go on failing are made ever further apart, never in a
+    /// spin, and end with the runner.
+    #[tokio::test(start_paused = true)]
+    async fn reads_that_go_on_failing_are_spaced_and_end_with_the_runner() {
+        let (wake, _told, reads, task) = seating(|_| true);
+        wake.send(Moved::Everyone).unwrap();
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let made = reads.lock().unwrap().len();
+        assert!((20..=40).contains(&made), "{made} reads in ten minutes");
+        drop(wake);
+        tokio::time::timeout(Duration::from_secs(1), task).await.expect("it ends with the runner").unwrap();
     }
 }
 

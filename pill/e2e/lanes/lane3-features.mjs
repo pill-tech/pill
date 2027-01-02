@@ -315,7 +315,8 @@ export const CHECKS = {
   },
 
   async "webhook-routines"({ hub, A }) {
-    const event = `e2e.webhook.${Date.now().toString(36)}`;
+    // An event the record keeps, and one nothing in this lane sets off.
+    const event = "compartment.created";
     const made = await hub.cmd("routine.create", { scope: { kind: "project", project: A }, name: `E2E on event ${event}`, when: { kind: "on", event }, does: { kind: "turn", text: "An event came in." } });
     const routine = madeId(made);
     if (!routine) throw new Error(`routine.create (on event): ${short(made, 400)}`);
@@ -323,8 +324,10 @@ export const CHECKS = {
     if (row?.when?.kind !== "on" || row?.when?.event !== event) throw new Error(`the event trigger did not round-trip: ${short(row?.when)}`);
     const unnamed = await hub.cmd("routine.create", { scope: { kind: "project", project: A }, name: "E2E on nothing", when: { kind: "on", event: " " }, does: { kind: "turn", text: "x" } });
     if (unnamed.ok) throw new Error("a routine on an unnamed event was accepted");
+    const unknown = await hub.cmd("routine.create", { scope: { kind: "project", project: A }, name: "E2E on no event", when: { kind: "on", event: "e2e.webhook.unknown" }, does: { kind: "turn", text: "x" } });
+    if (unknown.ok) throw new Error("a routine on an event the record does not keep was accepted, and would never run");
     must(await hub.cmd("routine.run_now", { routine }), "routine.run_now (on event)");
-    return `routine ${routine} on event ${event} made and asked to run; an unnamed event refused (Slice E's webhook additions are gated separately)`;
+    return `routine ${routine} on event ${event} made and asked to run; an unnamed event and one the record does not keep refused (Slice E's webhook additions are gated separately)`;
   },
 
   async "channel-roundtrip"({ ctx, hub }) {

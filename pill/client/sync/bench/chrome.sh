@@ -48,7 +48,8 @@ if [ ! -x "$bin" ]; then
   zip="$cache/headless-$version$tag.$$.zip"
   part="$cache/.$version$tag.$$.part"
   trap 'rm -rf "$zip" "$part"' EXIT
-  curl -fsS -o "$zip" "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/$name-linux64.zip"
+  # --retry alone passes over a connection cut mid-download. What lands is checked against the pin.
+  curl -fsS --retry 3 --retry-all-errors -o "$zip" "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/$name-linux64.zip"
   got=$(python3 -I -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(b) for b in iter(lambda: f.read(1<<20), b"")]; print(h.hexdigest())' "$zip")
   if [ "$got" != "$sha256" ]; then
     echo "chrome.sh: $name $version is not the pinned build: sha256 $got, want $sha256" >&2

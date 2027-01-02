@@ -2137,7 +2137,7 @@ fn retire_account(ctx: &mut Ctx, name: &str) -> R<usize> {
 /// back as words, and the change goes on.
 fn isolated<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<Result<T, String>> {
     ctx.conn.execute_batch("SAVEPOINT retire_row")?;
-    let (events, seq, room) = (ctx.events.len(), ctx.next_seq, ctx.room);
+    let (events, seq, room, room_in) = (ctx.events.len(), ctx.next_seq, ctx.room, ctx.room_in.clone());
     let moved: Vec<String> = ctx.behind_moves.keys().cloned().collect();
     match f(ctx) {
         Ok(done) => {
@@ -2146,9 +2146,10 @@ fn isolated<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<Result<T, S
         }
         Err(stop) => {
             ctx.conn.execute_batch("ROLLBACK TO retire_row; RELEASE retire_row")?;
+            ctx.pass.undone();
             ctx.events.truncate(events);
             ctx.next_seq = seq;
-            ctx.room = room;
+            (ctx.room, ctx.room_in) = (room, room_in);
             ctx.behind_moves.retain(|key, _| moved.contains(key));
             Ok(Err(match stop {
                 crate::ctx::Stop::No(refused) => refused.to_string(),
@@ -3222,7 +3223,7 @@ fn hidden_slug(ctx: &Ctx, row: &Account, harness: &str, model: &str, reason: &st
 /// the same and still fails the command.
 fn best_effort(ctx: &mut Ctx, change: impl FnOnce(&mut Ctx) -> R<()>) -> R<()> {
     ctx.conn.execute_batch("SAVEPOINT best_effort")?;
-    let (events, seq, room) = (ctx.events.len(), ctx.next_seq, ctx.room);
+    let (events, seq, room, room_in) = (ctx.events.len(), ctx.next_seq, ctx.room, ctx.room_in.clone());
     let moved: Vec<String> = ctx.behind_moves.keys().cloned().collect();
     match change(ctx) {
         Ok(()) => {
@@ -3234,12 +3235,13 @@ fn best_effort(ctx: &mut Ctx, change: impl FnOnce(&mut Ctx) -> R<()>) -> R<()> {
             // itself: undoing it may fail too, and never hides why the
             // change failed. A change only refused is undone for sure.
             let undone = ctx.conn.execute_batch("ROLLBACK TO best_effort; RELEASE best_effort");
+            ctx.pass.undone();
             if matches!(stop, ctx::Stop::No(_)) {
                 undone?;
             }
             ctx.events.truncate(events);
             ctx.next_seq = seq;
-            ctx.room = room;
+            (ctx.room, ctx.room_in) = (room, room_in);
             ctx.behind_moves.retain(|key, _| moved.contains(key));
             match stop {
                 ctx::Stop::No(_) => Ok(()),

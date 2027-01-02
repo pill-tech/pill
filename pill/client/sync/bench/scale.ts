@@ -1243,47 +1243,67 @@ async function main() {
   process.exit(failed.length ? 1 : 0);
 }
 
-/**
- * The hub's rows of the checked kinds, by key and revision: what a client
- * with nothing would hold once told the whole feed, which the hub answers a
- * page at a time. The hub may move on between two pages: a row put on one
- * and gone on a later one is taken out again, and the rows are the hub's at
- * the last page's revision.
- */
-function hubRows(hub: Hub): { rev: number; keyed: Map<string, Map<string, number>> } {
-  const keyed = new Map<string, Map<string, number>>(CHECKED.map((kind) => [kind, new Map()]));
-  for (let rev = 0; ; ) {
-    const page = hub.cli(["get", "changes", JSON.stringify({ rev, limit: 5000 })]);
-    if (!page.ok) throw new Error(`the hub's rows, from revision ${rev}: ${JSON.stringify(page).slice(0, 300)}`);
-    for (const change of page.result.changes as Array<{ change: "put"; row: { kind: string; row: Row } } | { change: "gone"; row: { kind: string; id: string } }>) {
-      const rows = keyed.get(change.row.kind);
-      if (!rows) continue;
-      if (change.change === "put") rows.set(keyOf(change.row.kind, change.row.row), Number(change.row.row.rev ?? 0));
-      else rows.delete(change.row.id);
-    }
-    rev = Number(page.result.rev);
-    if (!page.result.has_more) return { rev, keyed };
-  }
+/** The hub's rows of the checked kinds, by key and revision, at `rev`. */
+interface HubRows {
+  rev: number;
+  keyed: Map<string, Map<string, number>>;
 }
 
 /**
+ * Brings `rows` up to the hub's own: from revision 0, what a client with
+ * nothing would hold once told the whole feed, which the hub answers a page
+ * at a time; after that, what changed since. The hub may move on between two
+ * pages: a row put on one and gone on a later one is taken out again, and
+ * the rows are the hub's at the last page's revision. Returns how many rows
+ * of each kind (any kind, checked or not) the pages told of.
+ */
+function readOn(hub: Hub, rows: HubRows): Record<string, number> {
+  const told: Record<string, number> = {};
+  for (;;) {
+    const page = hub.cli(["get", "changes", JSON.stringify({ rev: rows.rev, limit: 5000 })]);
+    if (!page.ok) throw new Error(`the hub's rows, from revision ${rows.rev}: ${JSON.stringify(page).slice(0, 300)}`);
+    for (const change of page.result.changes as Array<{ change: "put"; row: { kind: string; row: Row } } | { change: "gone"; row: { kind: string; id: string } }>) {
+      told[change.row.kind] = (told[change.row.kind] ?? 0) + 1;
+      const kept = rows.keyed.get(change.row.kind);
+      if (!kept) continue;
+      if (change.change === "put") kept.set(keyOf(change.row.kind, change.row.row), Number(change.row.row.rev ?? 0));
+      else kept.delete(change.row.id);
+    }
+    rows.rev = Number(page.result.rev);
+    if (!page.result.has_more) return told;
+  }
+}
+
+/** How long the hub may go on writing before its rows are compared as they are. */
+const CHECK_WITHIN_MS = 60_000;
+
+/**
  * The hub's rows of the checked kinds at one revision, against every
- * client's copy: each row by its key and revision. Read again while the hub
- * moves past a copy, a few times.
+ * client's copy: each row by its key and revision. The hub still writes now
+ * and then (its own upkeep), so a copy may be past the rows read: then only
+ * what changed since is read, and the copies asked again, until both are at
+ * one revision. Never one that is: rows that differ there are an error.
  */
 async function checkRows(hub: Hub, procs: ClientProc[]): Promise<{ rev: number; counts: Record<string, number>; errors: string[]; attempts: number }> {
+  const rows: HubRows = { rev: 0, keyed: new Map(CHECKED.map((kind) => [kind, new Map()])) };
+  const end = Date.now() + CHECK_WITHIN_MS;
+  const moved: string[] = [];
   for (let attempt = 1; ; attempt++) {
-    const { rev, keyed } = hubRows(hub);
+    const from = rows.rev;
+    const told = readOn(hub, rows);
+    const { rev, keyed } = rows;
+    if (attempt > 1) moved.push(`${from} to ${rev}: ${Object.entries(told).map(([kind, n]) => `${n} ${kind}`).join(", ") || "nothing"}`);
     const hubDigests = Object.fromEntries(CHECKED.map((kind) => [kind, digestOf([...keyed.get(kind)!.entries()])]));
     const copies = (await Promise.all(procs.map((p) => p.ask("digest", { rev, within: 30_000 })))).flat() as Array<{
       index: number;
       rev: number;
       kinds: Record<string, { count: number; digest: string }>;
     }>;
-    if (copies.some((c) => c.rev > rev) && attempt < 5) {
-      await sleep(1_000);
+    if (copies.some((c) => c.rev > rev) && Date.now() < end) {
+      await sleep(200);
       continue;
     }
+    if (moved.length) console.log(`the hub wrote on while its rows were read (${moved.length} times): ${moved.slice(-5).join("; ")}`);
     const errors: string[] = [];
     for (const copy of copies) {
       if (copy.rev !== rev) {

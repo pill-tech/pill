@@ -11,7 +11,9 @@
 #           (PILL_E2E_BUILD_NODE=1 also builds pill-node, its own workspace, and puts it beside pill-hub)
 #   unit    node --test pill/e2e/test (the real-build Lane 1 + Lane 5 smoke only with
 #           PILL_E2E_SMOKE=1: `fast` runs both lanes anyway, so the sequence does not run them twice)
-#   fast    pill-e2e --fast, artifacts in pill/e2e/.artifacts/fast
+#   fast    pill-e2e --fast, artifacts in pill/e2e/.artifacts/fast. Builds pill-node first: Lane 5's
+#           layout-lint walks the Terminal on a real one. It is built here, not in `build`, whose step is
+#           the longer one; PILL_E2E_BUILD_NODE=0 uses the one already beside pill-hub, if any
 #   ui      Lane 4's UI scale driver alone (--ui-only --ui-tier S, threads seeded over the hub socket)
 #   self    pill-e2e --self-test
 #   install install.sh / install.ps1 supply-chain cases (test/install.test.mjs, Lane 8); sets up a
@@ -53,7 +55,8 @@ pwsh_setup() {
   if [ ! -x "$dir/pwsh" ]; then
     local tgz
     tgz="$(mktemp)"
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$tgz" "https://github.com/PowerShell/PowerShell/releases/download/v$PWSH_VERSION/powershell-$PWSH_VERSION-linux-$arch.tar.gz"
+    # --retry alone passes over a connection cut mid-download. What lands is checked against the pin.
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-all-errors -o "$tgz" "https://github.com/PowerShell/PowerShell/releases/download/v$PWSH_VERSION/powershell-$PWSH_VERSION-linux-$arch.tar.gz"
     echo "$sum  $tgz" | sha256sum -c - >&2
     mkdir -p "$dir"
     tar -xzf "$tgz" -C "$dir"
@@ -71,18 +74,28 @@ chrome() {
   export CHROME="$PILL_CHROME_BIN"
 }
 
+# Cargo's jobs held to the box's memory for release builds, unless the caller chose them. A count
+# boat-rust-env.sh chose earlier (PILL_CARGO_BUILD_JOBS_AUTO), maybe for `check`, is worked out again.
+release_jobs() {
+  if [ "$(uname -s)" = Linux ] && { [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$CARGO_BUILD_JOBS" = "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ]; }; then
+    # shellcheck disable=SC2034 # boat-rust-env.sh, sourced next, reads it
+    PILL_CARGO_BUILD_MODE=release
+    . "$pill/scripts/boat-rust-env.sh"
+  fi
+}
+
+# pill-node, a workspace of its own, put beside pill-hub where the app's tests look for it.
+build_node() {
+  (cd crates/node && cargo build --release --bin pill-node)
+  cp crates/node/target/release/pill-node target/release/pill-node
+}
+
 step="${1:-fast}"
 echo "offbox-verify $step: node $(node --version), $(uname -sm)"
 case "$step" in
   build)
     rust
-    # Cargo's jobs held to the box's memory for release builds, unless the caller chose them. A count
-    # boat-rust-env.sh chose earlier (PILL_CARGO_BUILD_JOBS_AUTO), maybe for `check`, is worked out again.
-    if [ "$(uname -s)" = Linux ] && { [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$CARGO_BUILD_JOBS" = "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ]; }; then
-      # shellcheck disable=SC2034 # boat-rust-env.sh, sourced next, reads it
-      PILL_CARGO_BUILD_MODE=release
-      . "$pill/scripts/boat-rust-env.sh"
-    fi
+    release_jobs
     echo "offbox-verify build: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}"
     cargo --version
     cargo build --release -p pill-hub -p pill-gateway -p pill-release
@@ -90,8 +103,7 @@ case "$step" in
     cargo build --release -p pill-plugin --bin pill-sendblue
     cargo build --release -p pill-sync --example stand_in --example stand_in_node
     if [ "${PILL_E2E_BUILD_NODE:-0}" = "1" ]; then
-      (cd crates/node && cargo build --release --bin pill-node)
-      cp crates/node/target/release/pill-node target/release/pill-node
+      build_node
     fi
     npm --prefix client/sync ci --no-audit --no-fund
     npm --prefix client/sync run build
@@ -106,8 +118,14 @@ case "$step" in
     PILL_E2E_SMOKE="${PILL_E2E_SMOKE:-0}" PILL_E2E_KEYCHAIN=0 node --test --test-concurrency=1 --test-timeout=1800000 --test-reporter=spec e2e/test/*.test.mjs
     ;;
   fast)
+    # The downloads come first: one that fails says so now, not after pill-node's long build.
     chrome
     pwsh_setup
+    if [ "${PILL_E2E_BUILD_NODE:-1}" = "1" ]; then
+      rust
+      release_jobs
+      build_node
+    fi
     out="$pill/e2e/.artifacts/fast"
     rm -rf "$out" && mkdir -p "$out"
     PILL_E2E_KEYCHAIN=0 node e2e/bin/pill-e2e.mjs --fast --isolation strict --out "$out"

@@ -3112,7 +3112,8 @@ mod tests {
     }
 
     /// The threads last written in (`setup::LAST_WRITTEN_IN`) are read down
-    /// their index, newest first: no sort, and no read of every thread.
+    /// their index, newest first: no sort, and no read of every thread. It is
+    /// searched, never scanned, so the threads no one wrote in are not opened.
     #[test]
     fn the_threads_last_written_in_are_read_down_their_index() {
         let conn = Connection::open_in_memory().unwrap();
@@ -3121,7 +3122,7 @@ mod tests {
         let n = json_indexes(RowKind::Thread).iter().position(|e| *e == THREAD_LAST_MEMBER_AT).expect("an index on when it was last written in");
         let cond = crate::reduce::setup::LAST_WRITTEN_IN.replace('?', "64");
         let steps = plan(&conn, &format!("SELECT body FROM {name} WHERE gone = 0 AND ({cond})"));
-        assert!(steps.contains(&format!("USING INDEX {name}_j{n}")) && !steps.contains("ORDER BY"), "{steps}");
+        assert!(steps.contains(&format!("SEARCH {name} USING INDEX {name}_j{n}")) && !steps.contains("ORDER BY"), "{steps}");
     }
 
     /// The threads that went on from past sessions (`registry::from_sessions`)

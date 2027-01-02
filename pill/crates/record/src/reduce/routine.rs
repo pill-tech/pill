@@ -5291,7 +5291,7 @@ fn rescheduled(ctx: &mut Ctx, row: &Routine) {
 /// back as words, and the change goes on.
 fn attempt<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<Result<T, String>> {
     ctx.conn.execute_batch("SAVEPOINT routine_run")?;
-    let (events, seq, room) = (ctx.events.len(), ctx.next_seq, ctx.room);
+    let (events, seq, room, room_in) = (ctx.events.len(), ctx.next_seq, ctx.room, ctx.room_in.clone());
     let moved: Vec<String> = ctx.behind_moves.keys().cloned().collect();
     match f(ctx) {
         Ok(done) => {
@@ -5300,9 +5300,10 @@ fn attempt<T>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<Result<T, St
         }
         Err(Stop::No(refused)) => {
             ctx.conn.execute_batch("ROLLBACK TO routine_run; RELEASE routine_run")?;
+            ctx.pass.undone();
             ctx.events.truncate(events);
             ctx.next_seq = seq;
-            ctx.room = room;
+            (ctx.room, ctx.room_in) = (room, room_in);
             ctx.behind_moves.retain(|key, _| moved.contains(key));
             Ok(Err(refused.to_string()))
         }

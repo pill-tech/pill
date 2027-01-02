@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::file::FileDecider;
+use crate::pass::Pass;
 use crate::said::Transcripts;
 use crate::schema;
 
@@ -66,7 +67,7 @@ pub(crate) fn not_allowed<T>(reason: impl Into<String>) -> R<T> {
 }
 
 /// A row type and how it is stored.
-pub trait Stored: Serialize + DeserializeOwned {
+pub trait Stored: Serialize + DeserializeOwned + Clone + 'static {
     const KIND: RowKind;
     fn key(&self) -> String;
     fn revs(&mut self) -> (&mut Revision, &mut Revision);
@@ -867,6 +868,18 @@ pub(crate) struct PendingUnblockWake {
     pub tell: bool,
 }
 
+/// Who alone a change may let in from the queue, or have wait for something
+/// else ([`Ctx::room_in`]): all a change names are weighed in one pass, in
+/// the queue's order.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RoomIn {
+    /// A project's own waiting threads: it was paused or resumed.
+    Project(ProjectId),
+    /// One waiting thread: its turn is a member's now, and a member talking
+    /// with Hive never waits for Hive's room.
+    Thread(ThreadId),
+}
+
 pub(crate) struct Ctx<'a> {
     pub conn: &'a Connection,
     /// The revision this change gets, if it changes anything.
@@ -882,6 +895,10 @@ pub(crate) struct Ctx<'a> {
     pub settled: usize,
     /// Room may have appeared somewhere: look at the queue.
     pub room: bool,
+    /// Those who alone may be let in, or wait for something else, than when
+    /// the queue was last looked at: no room appeared for anyone else.
+    /// Nothing more to look at where `room` is set.
+    pub room_in: Vec<RoomIn>,
     pub next_seq: u64,
     /// The items written in this change, each with the items it waited on
     /// when the change began and those it waits on now: what the hub needs
@@ -935,6 +952,9 @@ pub(crate) struct Ctx<'a> {
     /// one, each with who saw it before any of them was gone
     /// (`run::note_ask_sight`). Never written nor said on an event.
     pub removed_ask_sight: Vec<RemovedAskSight>,
+    /// What one pass over the queue has read and worked out so far
+    /// (`hub::admit_in`): empty and unused outside one.
+    pub pass: Pass,
 }
 
 /// Who saw an open ask about an open item before a thread it was raised on,
@@ -959,11 +979,14 @@ pub(crate) struct RemovedAskSight {
 
 impl Ctx<'_> {
     pub fn get<T: Stored>(&self, key: &str) -> R<Option<T>> {
-        get(self.conn, key)
+        self.pass.row(key, || get(self.conn, key))
     }
 
     pub fn need<T: Stored>(&self, key: &str) -> R<T> {
-        need(self.conn, key)
+        match self.get::<T>(key)? {
+            Some(row) => Ok(row),
+            None => no(Rejected::not_found(RowRef::new(T::KIND, key))),
+        }
     }
 
     pub fn exists(&self, kind: RowKind, key: &str) -> R<bool> {
@@ -971,6 +994,9 @@ impl Ctx<'_> {
     }
 
     pub fn list<T: Stored>(&self, cond: &str, params: &[Sql]) -> R<Vec<T>> {
+        if cond == "1" && params.is_empty() {
+            return self.pass.all(|| list(self.conn, cond, params));
+        }
         list(self.conn, cond, params)
     }
 
@@ -1045,6 +1071,7 @@ impl Ctx<'_> {
         debug_assert_eq!(params.len(), 4 + schema::extra_cols(T::KIND).len());
         let mut stmt = self.conn.prepare_cached(&schema::sql(T::KIND).upsert)?;
         stmt.execute(params_from_iter(params.iter()))?;
+        self.pass.wrote(T::KIND);
         if let Some(body) = curated {
             crate::curated::on_put(self.conn, T::KIND, &key, &body, self.now)?;
         }
@@ -1124,6 +1151,7 @@ impl Ctx<'_> {
         );
         let mut stmt = self.conn.prepare_cached(&schema::sql(kind).gone)?;
         let changed = stmt.execute(rusqlite::params![self.rev.0 as i64, key])?;
+        self.pass.wrote(kind);
         if changed > 0 {
             crate::curated::on_remove(self.conn, kind, key)?;
         }

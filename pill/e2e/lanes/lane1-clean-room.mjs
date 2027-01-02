@@ -25,7 +25,7 @@ export function plan(ctx, lane) {
   lane.plan("bundled-start", "empty hub folder; pill-hub run starts its local pill-node; both up and listed apart");
   lane.plan("explicit-start", "empty hub folder; pill-hub run + paired stand-in node");
   lane.plan("health", "get status, get nodes: one node online");
-  lane.plan("device-pairing", "pill-hub device; listed in get devices; token never stored");
+  lane.plan("device-pairing", "harness, model and account set up first; pill-hub device; listed in get devices; token never stored; the local key adds no harness after it");
   lane.plan("first-project-thread-turn", "project.create, thread.create, thread.send; turn pieces reach the transcript");
   lane.plan("hub-mobility", "Slice D: second node, switch default node, stop local node (capability-gated)");
 }
@@ -100,6 +100,11 @@ export async function run(ctx, lane) {
     });
 
     await lane.check("device-pairing", async () => {
+      // What a person sets up on the hub's own machine before any device is paired: from then on adding a harness,
+      // a model or an account is a signed-in device's to do, and the machine's local key is refused it.
+      const seeded = await seedMinimal(hub);
+      const refused = Object.entries(seeded).filter(([, v]) => !v.ok);
+      if (refused.length) throw new Error(`seed refused: ${JSON.stringify(refused).slice(0, 600)}`);
       const d = await hub.device("E2E browser");
       if (!d.ok || !d.device || !d.token) throw new Error(`device pairing: ${JSON.stringify({ ok: d.ok, error: d.error })}`);
       if (!/^[0-9a-f]{64}$/.test(d.token)) throw new Error("the device token is not 32 random bytes in hex");
@@ -108,13 +113,12 @@ export async function run(ctx, lane) {
       if (!text.includes(d.device)) throw new Error("the paired device is not listed");
       if (text.includes(d.token)) throw new Error("the hub shows the device's token itself, not its digest");
       ctx.device = { id: d.device };
-      return `device ${d.device} paired; the hub keeps only its digest`;
+      const late = await hub.cmd("harness.add", { name: "E2E after pairing", version: "1" });
+      if (late.ok || late.rejected?.why !== "not_allowed") throw new Error(`with a device paired, the local key still adds a harness: ${JSON.stringify(late).slice(0, 400)}`);
+      return `device ${d.device} paired; the hub keeps only its digest, and its local key adds no harness any more`;
     });
 
     await lane.check("first-project-thread-turn", async () => {
-      const seeded = await seedMinimal(hub);
-      const refused = Object.entries(seeded).filter(([, v]) => !v.ok);
-      if (refused.length) throw new Error(`seed refused: ${JSON.stringify(refused).slice(0, 600)}`);
       const project = await createProject(hub, "First project");
       const thread = await createThread(hub, project, "First thread");
       const turn = await sendAndAwaitTurn(hub, thread, "Say hello in one sentence.", 60_000);

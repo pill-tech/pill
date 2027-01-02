@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::item::capacity_exists;
 use super::{ask, created, named, setting};
-use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, R};
+use crate::ctx::{self, conflict, invalid, no, not_allowed, Ctx, RoomIn, R};
 use crate::hub::{self, Start};
 use crate::may;
 use crate::said;
@@ -1727,7 +1727,7 @@ pub(crate) fn thread_send_carrying(
         row.turn_routine_run = None;
         // The hold follows the turn once it starts ([`on_turn_starting`]).
         row.granted_models = member_models(row.queued.first());
-        ctx.room = true;
+        ctx.room_in.push(RoomIn::Thread(row.id.clone()));
     }
     // Waiting with nothing queued (a helper's turn, say), the turn is for
     // the message that now heads the queue.
@@ -7973,7 +7973,7 @@ pub(crate) fn sync_queued_turn(ctx: &mut Ctx, row: &mut Thread) -> R<bool> {
     let was_members = matches!(row.turn_by, Some(Actor::Member { .. }));
     head.apply(row);
     if !was_members && matches!(row.turn_by, Some(Actor::Member { .. })) {
-        ctx.room = true;
+        ctx.room_in.push(RoomIn::Thread(row.id.clone()));
     }
     Ok(true)
 }

@@ -311,41 +311,92 @@ pub fn narrowed_to_source(eligible: &[String], harness: &str, source: &str, rout
     Some(eligible)
 }
 
-/// Whether events change what reaches some thread other than their own
-/// rows: an account added or removed, a reach set, a project moved between
-/// compartments, a compartment sealed or opened, a thread moved (the
-/// threads under it move with it), or the workspace's pill-router
-/// connected, switched on or off, or disconnected. Or what holds threads
-/// from new work ([`Holds`]): a project paused, stopped, resumed or
-/// started, or the hub paused, turned off or on. An API provider changed
-/// (`AccountUpdated` with its `api`) does too. What an account learned,
-/// read or spent never does.
-pub fn moved(events: &[Event]) -> bool {
-    events.iter().any(|event| {
-        // An API provider changed (its address, wire or harnesses): a Codex
-        // Security thread's seat is judged by them
-        // ([`crate::codex_security::eligible_for`]).
-        (event.kind == EventKind::AccountUpdated && event.detail.get("api").is_some()) || matches!(
-            event.kind,
+/// What a batch of events moved for threads beside those it names: whose
+/// seats are read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moved {
+    Nothing,
+    /// These projects were paused, stopped, resumed, started or archived:
+    /// whether each of their own threads is held ([`Holds`]) may differ. A
+    /// project's state is no part of any thread's reach, so no thread
+    /// outside them is seated otherwise for it.
+    Projects(Vec<ProjectId>),
+    /// What reaches threads, or what holds every one of them.
+    Everyone,
+}
+
+impl Moved {
+    /// What events moved. An account added or removed, a reach set, a
+    /// project moved between compartments, a compartment sealed or opened,
+    /// a thread moved (the threads under it move with it), or the
+    /// workspace's pill-router connected, switched on or off, or
+    /// disconnected may reach any thread; so may an API provider changed
+    /// (`AccountUpdated` with its `api`). The hub paused, turned off or on
+    /// holds every thread or frees it ([`Holds`]). What an account learned,
+    /// read or spent moves nothing.
+    pub fn of(events: &[Event]) -> Moved {
+        let mut projects = Vec::new();
+        for event in events {
+            match Moved::by(event) {
+                Moved::Nothing => {}
+                Moved::Projects(of) => projects.extend(of),
+                Moved::Everyone => return Moved::Everyone,
+            }
+        }
+        Moved::Nothing.with(Moved::Projects(projects))
+    }
+
+    fn by(event: &Event) -> Moved {
+        let everyone = match event.kind {
+            // One whose row's id cannot be read seats every thread, rather
+            // than leave its own unseated.
+            EventKind::ProjectPaused | EventKind::ProjectResumed | EventKind::ProjectStopped | EventKind::ProjectStarted | EventKind::ProjectArchived => {
+                return ProjectId::parse(&event.row.id).map_or(Moved::Everyone, |project| Moved::Projects(vec![project]));
+            }
             EventKind::AccountAdded
-                | EventKind::AccountRemoved
-                | EventKind::ReachSet
-                | EventKind::ProjectCompartmentSet
-                | EventKind::CompartmentUpdated
-                | EventKind::ThreadMoved
-                | EventKind::ProjectPaused
-                | EventKind::ProjectResumed
-                | EventKind::ProjectStopped
-                | EventKind::ProjectStarted
-                | EventKind::ProjectArchived
-                | EventKind::HubStateSet
-                | EventKind::PillRouterSet
-        ) || (event.kind == EventKind::RoleUpdated && event.detail.get("source").is_some())
-            // A harness's auth or sources changed: a thread of a multi-source
-            // harness is seated on its sources again (a choice of models
-            // alone moves no seat).
-            || (event.kind == EventKind::WorkspaceRoutingSet && event.detail.get("models_only") != Some(&serde_json::Value::Bool(true)))
-    })
+            | EventKind::AccountRemoved
+            | EventKind::ReachSet
+            | EventKind::ProjectCompartmentSet
+            | EventKind::CompartmentUpdated
+            | EventKind::ThreadMoved
+            | EventKind::HubStateSet
+            | EventKind::PillRouterSet => true,
+            // An API provider changed (its address, wire or harnesses): a
+            // Codex Security thread's seat is judged by them
+            // ([`crate::codex_security::eligible_for`]).
+            EventKind::AccountUpdated => event.detail.get("api").is_some(),
+            EventKind::RoleUpdated => event.detail.get("source").is_some(),
+            // A harness's auth or sources changed: a thread of a
+            // multi-source harness is seated on its sources again (a choice
+            // of models alone moves no seat).
+            EventKind::WorkspaceRoutingSet => event.detail.get("models_only") != Some(&serde_json::Value::Bool(true)),
+            _ => false,
+        };
+        if everyone { Moved::Everyone } else { Moved::Nothing }
+    }
+
+    /// Both, each project once.
+    pub fn with(self, other: Moved) -> Moved {
+        match (self, other) {
+            (Moved::Everyone, _) | (_, Moved::Everyone) => Moved::Everyone,
+            (Moved::Nothing, Moved::Nothing) => Moved::Nothing,
+            (one, two) => {
+                let mut all: Vec<ProjectId> = Vec::new();
+                for project in [one, two].into_iter().flat_map(|moved| if let Moved::Projects(of) = moved { of } else { Vec::new() }) {
+                    if !all.contains(&project) {
+                        all.push(project);
+                    }
+                }
+                if all.is_empty() { Moved::Nothing } else { Moved::Projects(all) }
+            }
+        }
+    }
+}
+
+/// Whether events change the seat of some thread other than by its own row
+/// ([`Moved`]).
+pub fn moved(events: &[Event]) -> bool {
+    Moved::of(events) != Moved::Nothing
 }
 
 /// Whether a batch of events seats any thread again ([`reseat`]): what
@@ -360,26 +411,37 @@ pub fn needs_reseat(events: &[Event]) -> bool {
 /// Every thread not archived with its reach, the accounts read once. An
 /// archived thread has no seat: its token is nobody's.
 pub fn seats(store: &SqliteStore) -> Result<Vec<(Thread, SeatReach)>, StoreError> {
+    seats_moved(store, &Moved::Everyone)
+}
+
+/// The seats of the threads `moved` may have moved, as [`seats`] reads
+/// them: a project's own threads alone, by their index, where only
+/// projects' states did, never every thread of the workspace.
+pub fn seats_moved(store: &SqliteStore, moved: &Moved) -> Result<Vec<(Thread, SeatReach)>, StoreError> {
+    let threads: Vec<Thread> = match moved {
+        Moved::Nothing => return Ok(Vec::new()),
+        Moved::Projects(projects) => {
+            let mut threads = Vec::new();
+            for project in projects {
+                threads.extend(store.open_threads_of(project)?);
+            }
+            threads
+        }
+        Moved::Everyone => store.all::<Thread>()?.into_iter().filter(|t| t.state != ThreadState::Archived).collect(),
+    };
+    // A project with no thread open: nothing more is read.
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
     let accounts = store.all::<Account>()?;
     let pill_router = pill_router_of(store)?;
-    let threads: Vec<Thread> = store.all::<Thread>()?.into_iter().filter(|t| t.state != ThreadState::Archived).collect();
     let holds = Holds::read(store)?;
     // The routing and each role's chosen source, read once for all.
     let mut pins = Pins::new(store);
-    // Roots are shared by helpers: read each once.
-    let mut known: HashMap<ThreadId, Reaching> = HashMap::new();
     let mut out = Vec::with_capacity(threads.len());
     for row in threads {
-        let reaching = match known.get(&row.id) {
-            Some(reaching) => reaching.clone(),
-            None => {
-                let reaching = reaching(store, &row)?;
-                known.insert(row.id.clone(), reaching.clone());
-                reaching
-            }
-        };
         let held = holds.held(store, &row)?;
-        let reach = of(&reaching, row.harness.as_deref(), &accounts, pill_router.as_ref());
+        let reach = of(&reaching(store, &row)?, row.harness.as_deref(), &accounts, pill_router.as_ref());
         let reach = pins.apply(&row, &accounts, pill_router.as_ref(), SeatReach { held, ..reach })?;
         out.push((row, reach));
     }
@@ -418,10 +480,13 @@ fn asked(store: &SqliteStore, events: &[Event]) -> Result<Vec<ThreadId>, StoreEr
 /// What a batch of events seats again.
 #[derive(Debug, Default)]
 pub struct Reseat {
-    /// Every live thread, when the batch changed what reaches others.
+    /// Every live thread whose seat the batch may have moved though it did
+    /// not name it ([`Moved`]).
     pub every: Vec<(Thread, SeatReach)>,
-    /// Each thread whose row the batch changed and `every` left out: all
-    /// of them when nothing moved, else those archived in the batch.
+    /// Each thread whose row, or an ask of whose, the batch changed and
+    /// `every` left out: all of them when nothing moved, those outside the
+    /// projects that did where only projects' states moved, and always
+    /// those archived in the batch.
     pub each: Vec<(Thread, SeatReach)>,
 }
 
@@ -429,7 +494,7 @@ pub struct Reseat {
 /// that also moved what reaches others has no seat in the full reseat, so
 /// it is seated on its own, and its token ends.
 pub fn reseat(store: &SqliteStore, events: &[Event]) -> Result<Reseat, StoreError> {
-    reseat_with(store, events, moved(events))
+    reseat_with(store, events, &Moved::of(events))
 }
 
 /// [`reseat`] of only the threads whose rows (or asks) the batch changed,
@@ -437,11 +502,11 @@ pub fn reseat(store: &SqliteStore, events: &[Event]) -> Result<Reseat, StoreErro
 /// loop, the whole seating of a batch that [`moved`] being done beside it
 /// ([`seat_unless_newer`]).
 pub fn reseat_named(store: &SqliteStore, events: &[Event]) -> Result<Reseat, StoreError> {
-    reseat_with(store, events, false)
+    reseat_with(store, events, &Moved::Nothing)
 }
 
-fn reseat_with(store: &SqliteStore, events: &[Event], whole: bool) -> Result<Reseat, StoreError> {
-    let every = if whole { seats(store)? } else { Vec::new() };
+fn reseat_with(store: &SqliteStore, events: &[Event], moved: &Moved) -> Result<Reseat, StoreError> {
+    let every = seats_moved(store, moved)?;
     let mut each = Vec::new();
     let mut threads = named(events);
     // An ask raised, answered or withdrawn may block its thread or free it.
@@ -473,7 +538,7 @@ fn reseat_with(store: &SqliteStore, events: &[Event], whole: bool) -> Result<Res
     Ok(Reseat { every, each })
 }
 
-/// Every thread's seat (of [`seats`], read after `generation` was taken,
+/// Each thread's seat (of [`seats_moved`], read after `generation` was taken,
 /// [`Tokens::seat_generation`]) kept where no newer one was since; what the
 /// gateway is told, as [`seat`] says it.
 pub fn seat_unless_newer(tokens: &Tokens, every: Vec<(Thread, SeatReach)>, generation: u64) -> Vec<Thread> {
@@ -986,6 +1051,62 @@ pub(crate) mod tests {
             let (_, reach) = every.iter().find(|(row, _)| &row.id == thread).unwrap();
             assert_eq!(reach.held, !kept, "{thread}: kept through the pause in the full reseat");
         }
+    }
+
+    /// What a project's state moved is its own threads' seats alone: two
+    /// projects paused, resumed, stopped and archived, each time only
+    /// theirs are read, and every other thread's seat stands as a full
+    /// reseat would leave it.
+    #[test]
+    fn a_projects_state_seats_its_own_threads_alone() {
+        let mut w = HoldWorld::new();
+        let (one, two) = (w.project(), w.project());
+        let kept = w.outcome(&one);
+        w.thread(None, Vec::new());
+        w.thread(Some(&one), Vec::new());
+        w.thread(Some(&one), vec![kept.clone()]);
+        w.thread(Some(&two), Vec::new());
+        let archived = w.thread(Some(&one), Vec::new());
+        w.by_member(pill_proto::Command::ThreadArchive(serde_json::from_value(serde_json::json!({ "thread": archived })).unwrap()));
+        let all = |w: &HoldWorld| -> HashMap<ThreadId, SeatReach> { seats(&w.store).unwrap().into_iter().map(|(row, reach)| (row.id, reach)).collect() };
+        let mut known = all(&w);
+        for (kind, project, command) in [
+            (EventKind::ProjectPaused, &one, serde_json::json!({ "name": "project.pause", "args": { "project": one, "reason": "A break", "keep": { "outcomes": [kept] } } })),
+            (EventKind::ProjectResumed, &one, serde_json::json!({ "name": "project.resume", "args": { "project": one } })),
+            (EventKind::ProjectStopped, &two, serde_json::json!({ "name": "project.stop", "args": { "project": two, "reason": "Done for now" } })),
+            (EventKind::ProjectStarted, &two, serde_json::json!({ "name": "project.start", "args": { "project": two } })),
+            (EventKind::ProjectPaused, &two, serde_json::json!({ "name": "project.pause", "args": { "project": two, "reason": "A break" } })),
+        ] {
+            w.by_member(serde_json::from_value(command).unwrap());
+            let batch = [Event { row: RowRef::new(RowKind::Project, project.as_str()), ..event(kind, RowKind::Project) }];
+            assert_eq!(Moved::of(&batch), Moved::Projects(vec![project.clone()]), "{kind:?}");
+            let read = reseat(&w.store, &batch).unwrap();
+            assert!(read.each.is_empty() && !read.every.is_empty(), "{kind:?}");
+            for (row, reach) in read.every {
+                assert_eq!(row.project.as_ref(), Some(project), "{kind:?}: another project's thread was read");
+                assert_ne!(row.id, archived, "{kind:?}: an archived thread has no seat");
+                known.insert(row.id, reach);
+            }
+            assert_eq!(known, all(&w), "{kind:?}: seated as a full reseat would");
+        }
+    }
+
+    /// Batches taken up together seat all they moved: each project once,
+    /// and every thread once any of them moved what reaches others.
+    #[test]
+    fn what_several_batches_moved_is_seated_together() {
+        let of = |id: &str| ProjectId::parse(id).unwrap();
+        let (one, two) = (of("prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"), of("prj_01ARZ3NDEKTSV4RRFFQ69G5FAW"));
+        let paused = |project: &ProjectId| Event { row: RowRef::new(RowKind::Project, project.as_str()), ..event(EventKind::ProjectPaused, RowKind::Project) };
+        assert_eq!(Moved::of(&[paused(&one), paused(&two), paused(&one)]), Moved::Projects(vec![one.clone(), two.clone()]));
+        assert_eq!(Moved::Projects(vec![one.clone()]).with(Moved::Projects(vec![two.clone(), one.clone()])), Moved::Projects(vec![one.clone(), two.clone()]));
+        assert_eq!(Moved::Nothing.with(Moved::Projects(vec![one.clone()])), Moved::Projects(vec![one.clone()]));
+        assert_eq!(Moved::Projects(vec![one.clone()]).with(Moved::Nothing), Moved::Projects(vec![one.clone()]));
+        assert_eq!(Moved::Projects(vec![one.clone()]).with(Moved::Everyone), Moved::Everyone);
+        assert_eq!(Moved::of(&[paused(&one), event(EventKind::ReachSet, RowKind::Place)]), Moved::Everyone);
+        assert_eq!(Moved::of(&[event(EventKind::HubStateSet, RowKind::Workspace)]), Moved::Everyone);
+        assert_eq!(Moved::of(&[event(EventKind::ProjectPaused, RowKind::Project)]), Moved::Everyone, "a row's id that cannot be read");
+        assert_eq!(Moved::of(&[event(EventKind::ProjectRenamed, RowKind::Project)]), Moved::Nothing);
     }
 
     /// A thread outside projects, with the hub running and no ask of its

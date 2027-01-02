@@ -1093,6 +1093,9 @@ pub fn order_queue(entries: Vec<QueueEntry>) -> Vec<QueueEntry> {
     fn for_place(entry: &QueueEntry) -> bool {
         matches!(entry.waits_for, Capacity::Place { .. })
     }
+    // Its tier, whether it waits for a place, and its project: work for a
+    // place is one group, whatever its project.
+    type Group = (u8, bool, Option<ProjectId>);
     type Within = (u8, bool, Option<Rank>, Millis, String);
     // Within a project: by what it is for, by outcome rank (none last),
     // then age, then name. For a place: by age, then name.
@@ -1108,24 +1111,23 @@ pub fn order_queue(entries: Vec<QueueEntry>) -> Vec<QueueEntry> {
             entry.who.key(),
         )
     }
-    // Work for a place is one group, whatever its project.
-    let mut groups: HashMap<(u8, bool, Option<ProjectId>), Vec<QueueEntry>> = HashMap::new();
+    let mut groups: HashMap<Group, Vec<(Within, QueueEntry)>> = HashMap::new();
     for entry in entries {
         let place = for_place(&entry);
         let project = if place { None } else { entry.project.clone() };
         groups
             .entry((tier(&entry), place, project))
             .or_default()
-            .push(entry);
+            .push((within(&entry), entry));
     }
     let mut keyed: Vec<((u8, i64, usize), Within, QueueEntry)> = Vec::new();
     for ((tier, _, _), mut group) in groups {
-        group.sort_by_key(within);
-        for (turn, entry) in group.into_iter().enumerate() {
+        group.sort_by(|a, b| a.0.cmp(&b.0));
+        for (turn, (within, entry)) in group.into_iter().enumerate() {
             // The latest "run next" goes first.
             let said = -entry.run_next.unwrap_or(0);
             let turn = if tier == 0 { 0 } else { turn };
-            keyed.push(((tier, said, turn), within(&entry), entry));
+            keyed.push(((tier, said, turn), within, entry));
         }
     }
     keyed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));

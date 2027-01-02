@@ -19,7 +19,7 @@ use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use crate::check_in::readable;
-use crate::ctx::{self, Ctx, Moved, PendingUnblockWake, R};
+use crate::ctx::{self, Ctx, Moved, PendingUnblockWake, RoomIn, R};
 use crate::reduce::run::Begun;
 use crate::derive;
 use crate::may;
@@ -34,7 +34,10 @@ pub(crate) use crate::derive::held;
 
 /// [`derive::project_archived`]: the thread's project is archived.
 pub(crate) fn project_archived(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    derive::project_archived(ctx.conn, thread)
+    match &thread.project {
+        Some(project) => Ok(ctx.get::<Project>(project.as_str())?.is_some_and(|p| p.state == ProjectState::Archived)),
+        None => Ok(false),
+    }
 }
 
 /// Whether `project` starts no turn of `thread`: archived, nothing does,
@@ -6163,7 +6166,7 @@ pub(crate) fn cannot_place(ctx: &mut Ctx, thread: &Thread, since: Millis, barred
 /// never waits for the place's room, nor takes any of it, as a member
 /// talking with Hive never takes Hive's ([`running_in_role`]).
 pub(crate) fn running_on_place(ctx: &Ctx, place: &PlaceId) -> R<i64> {
-    running_on_place_in(ctx.conn, place)
+    ctx.pass.running_at(place, || running_on_place_in(ctx.conn, place))
 }
 
 /// [`running_on_place`] on a connection, for what weighs a place outside
@@ -6196,7 +6199,7 @@ pub(crate) fn room_for(ctx: &Ctx, thread: &Thread, place: &PlaceId) -> R<bool> {
 
 /// The owner's assistant thread, as the workspace names it now.
 fn owners_assistant(ctx: &Ctx) -> R<Option<ThreadId>> {
-    owners_assistant_in(ctx.conn)
+    Ok(ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread))
 }
 
 /// [`owners_assistant`] on a connection.
@@ -6239,6 +6242,10 @@ pub fn is_assistant_main_thread(thread: &Thread, owners_assistant: Option<&Threa
 /// scope. In a project's Hive role, a turn the member is talking in is not
 /// counted: a discussion with Hive never waits for Hive's room.
 pub(crate) fn running_in_role(ctx: &Ctx, role: &Role) -> R<i64> {
+    ctx.pass.running_as(&role.id, || count_in_role(ctx, role))
+}
+
+fn count_in_role(ctx: &Ctx, role: &Role) -> R<i64> {
     if role.project_role != Some(ProjectRole::Hive) {
         return ctx.count(
             RowKind::Thread,
@@ -6706,14 +6713,15 @@ pub(crate) fn why_waits(ctx: &Ctx, start: &Start) -> R<Option<(String, Option<Qu
 }
 
 /// A thread still waiting after it was weighed again says why on its queue
-/// entry, as it stands now: the entry is written only when that changed.
-fn weighed(ctx: &mut Ctx, key: &str, why: String, held: Option<QueueHold>) -> R<()> {
-    let Some(mut entry) = ctx.get::<QueueEntry>(key)? else {
-        return Ok(());
-    };
+/// entry, as it stands now: the entry is written only when that changed,
+/// and read again only to be written (`entry` is as the pass found it).
+fn weighed(ctx: &mut Ctx, entry: &QueueEntry, why: String, held: Option<QueueHold>) -> R<()> {
     if entry.why.as_deref() == Some(why.as_str()) && entry.held == held {
         return Ok(());
     }
+    let Some(mut entry) = ctx.get::<QueueEntry>(&entry.who.key())? else {
+        return Ok(());
+    };
     entry.why = Some(why);
     entry.held = held;
     ctx.put(&mut entry)
@@ -6814,7 +6822,7 @@ fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: b
         return match crate::reduce::assistant::place_of(ctx, target)? {
             Some(place) if only.is_none_or(|only| only == &place) && on_its_node(&place)? => {
                 let vm = vm_lets_in(ctx, thread, on_node)?;
-                start_among_in(ctx, thread, project.as_ref(), vec![place], over_room, vm.as_ref())
+                start_among_in(ctx, thread, &crate::reduce::reach::reaching(ctx, thread)?, project.as_ref(), vec![place], over_room, vm.as_ref())
             }
             _ => Ok(nowhere()),
         };
@@ -6875,7 +6883,7 @@ fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: b
         }
     }
     if let Some(place) = keeps {
-        return start_among_in(ctx, thread, project.as_ref(), vec![place], over_room, None);
+        return start_among_in(ctx, thread, &reaching, project.as_ref(), vec![place], over_room, None);
     }
     let covering = crate::reduce::reach::places_covering(ctx, &reaching)?;
     let listed: Vec<PlaceId> = project
@@ -6909,7 +6917,7 @@ fn try_start_in(ctx: &Ctx, thread: &Thread, only: Option<&PlaceId>, over_room: b
         true => vm_lets_in(ctx, thread, on_node)?,
         false => None,
     };
-    start_among_in(ctx, thread, project.as_ref(), candidates, over_room, vm.as_ref())
+    start_among_in(ctx, thread, &reaching, project.as_ref(), candidates, over_room, vm.as_ref())
 }
 
 /// The node whose Isolated VM a thread placed there (`vm:<node>`, its
@@ -7595,7 +7603,7 @@ pub(crate) fn start_among(
     project: Option<&Project>,
     candidates: Vec<PlaceId>,
 ) -> R<Start> {
-    start_among_in(ctx, thread, project, candidates, false, None)
+    start_among_in(ctx, thread, &crate::reduce::reach::reaching(ctx, thread)?, project, candidates, false, None)
 }
 
 /// [`start_among`]; with `over_room`, a role or a place with as many
@@ -7612,6 +7620,7 @@ pub(crate) fn start_among(
 fn start_among_in(
     ctx: &Ctx,
     thread: &Thread,
+    reaching: &Reaching,
     project: Option<&Project>,
     mut candidates: Vec<PlaceId>,
     over_room: bool,
@@ -7621,7 +7630,6 @@ fn start_among_in(
         Some(id) => ctx.get::<Role>(id.as_str())?,
         None => None,
     };
-    let reaching = crate::reduce::reach::reaching(ctx, thread)?;
     // A thread is placed only where its role may be, and only where the
     // place reaches it: a helper starts beside its parent only when that
     // place reaches it too.
@@ -7690,22 +7698,22 @@ fn start_among_in(
         Err(waits_for) => return Ok(Start::Full(Capacity::Model { model: waits_for })),
     };
     // No account of its model reaches it: it waits for one that does.
-    if !account_reaches(ctx, &runs, &reaching)? {
+    if !account_reaches(ctx, &runs, reaching)? {
         return Ok(Start::Full(crate::reduce::reach::waits_for(
             ReachNeeds::Account,
-            &reaching,
+            reaching,
         )));
     }
     if candidates.is_empty() {
         return Ok(match (confined, &role) {
             // None of the places it is offered is one its role may use. It
             // waits for its role, or for where it is offered, to change.
-            (Some(places), Some(role)) if any_reaches(ctx, places, &reaching)? => Start::Nowhere(Capacity::Role {
+            (Some(places), Some(role)) if any_reaches(ctx, places, reaching)? => Start::Nowhere(Capacity::Role {
                 role: role.id.clone(),
             }),
             // No place its role may use reaches it: it waits on its reach,
             // like any thread, and is said to.
-            (Some(_), Some(_)) => Start::Full(crate::reduce::reach::waits_for(ReachNeeds::Place, &reaching)),
+            (Some(_), Some(_)) => Start::Full(crate::reduce::reach::waits_for(ReachNeeds::Place, reaching)),
             // Its Isolated VM reaches its work, though no place does: it
             // runs there, at no place, if that VM has room.
             _ if vm.is_some() => match vm {
@@ -7720,7 +7728,7 @@ fn start_among_in(
                 Start::Go(None, runs)
             }
             // Places take threads and none reaches it: it waits, saying so.
-            _ => Start::Full(crate::reduce::reach::waits_for(ReachNeeds::Place, &reaching)),
+            _ => Start::Full(crate::reduce::reach::waits_for(ReachNeeds::Place, reaching)),
         });
     }
     // A top-level assistant main thread never waits for a place's room,
@@ -7864,7 +7872,7 @@ fn admit_stranded(ctx: &mut Ctx, entry: &QueueEntry, mut row: Thread) -> R<()> {
     }
     let Some((_, place)) = least else {
         let why = why_stranded(ctx, &entry.waits_for)?;
-        return weighed(ctx, &key, why, None);
+        return weighed(ctx, entry, why, None);
     };
     row.place = Some(place.clone());
     ctx.put(&mut row)?;
@@ -7886,13 +7894,24 @@ fn admit_stranded(ctx: &mut Ctx, entry: &QueueEntry, mut row: Thread) -> R<()> {
 /// let in by the hub alone ([`admit_sandbox`]): the record does not know
 /// which are awake, so here it only says what else holds it.
 fn admit(ctx: &mut Ctx) -> R<()> {
-    admit_in(ctx, None)
+    admit_in(ctx, &Among::Everyone)
 }
 
 /// The hub kept room for the cloud sandbox `thread` waits for: it is let in
 /// as the queue would let it in, or says what else holds it.
 pub(crate) fn admit_sandbox(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
-    admit_in(ctx, Some(thread))
+    admit_in(ctx, &Among::Sandbox(thread))
+}
+
+/// Which of those waiting a pass over the queue weighs ([`admit_in`]).
+enum Among<'a> {
+    /// All of them: room appeared that any may take.
+    Everyone,
+    /// The thread whose cloud sandbox the hub kept room for.
+    Sandbox(&'a ThreadId),
+    /// Those a change named ([`RoomIn`]), all in one pass and in the
+    /// queue's order: what any other waits for is as it was.
+    Some(&'a BTreeSet<RoomIn>),
 }
 
 /// A thread waiting in the queue for a cloud sandbox to have room, with
@@ -7982,13 +8001,60 @@ pub(crate) fn role_room_waiters(ctx: &Ctx, threads: &[ThreadId]) -> R<HashSet<Th
     Ok(waiting)
 }
 
-/// [`admit`]; with `kept`, only of the thread whose cloud sandbox the hub
-/// kept room for.
-fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
-    for entry in derive::queue_order(ctx.conn)? {
-        if kept.is_some_and(|kept| !matches!(&entry.who, Runner::Thread { thread } if thread == kept)) {
-            continue;
+/// [`admit`], of those `among` names. Each is weighed, and most ask the same
+/// things: what they read and worked out is kept for the next
+/// ([`crate::pass::Pass`]), until a write may have changed it.
+fn admit_in(ctx: &mut Ctx, among: &Among) -> R<()> {
+    let began = ctx.pass.begin();
+    let done = admit_each(ctx, among);
+    if began {
+        ctx.pass.end();
+    }
+    done
+}
+
+/// A waiting thread's entry in the queue, by its key.
+fn waiting_entry(ctx: &Ctx, thread: &ThreadId) -> R<Option<QueueEntry>> {
+    ctx.get::<QueueEntry>(&Runner::Thread { thread: thread.clone() }.key())
+}
+
+/// Those waiting that `of` names, in the order the queue serves them
+/// ([`derive::queue_order`]), whichever of `of` names each: two projects
+/// resumed by one change share what room there is as the queue says, never
+/// one project's before the other's.
+fn waiting_in(ctx: &Ctx, of: &BTreeSet<RoomIn>) -> R<Vec<QueueEntry>> {
+    // One thread alone, as a member's message names it: by its key, never
+    // the whole queue.
+    if let (Some(RoomIn::Thread(thread)), 1) = (of.first(), of.len()) {
+        return Ok(waiting_entry(ctx, thread)?.into_iter().collect());
+    }
+    // An entry names the project its thread was in as it came to wait: one
+    // moved since is that of the project it is in now.
+    let mut threads: HashSet<ThreadId> = HashSet::new();
+    let mut projects: HashSet<&ProjectId> = HashSet::new();
+    for room in of {
+        match room {
+            RoomIn::Thread(thread) => {
+                threads.insert(thread.clone());
+            }
+            RoomIn::Project(project) => {
+                projects.insert(project);
+                threads.extend(ctx.list::<Thread>("project = ? AND state = 'queued'", &[Sql::Text(project.to_string())])?.into_iter().map(|row| row.id));
+            }
         }
+    }
+    let mut waiting = derive::queue_order(ctx.conn)?;
+    waiting.retain(|entry| entry.project.as_ref().is_some_and(|project| projects.contains(project)) || matches!(&entry.who, Runner::Thread { thread } if threads.contains(thread)));
+    Ok(waiting)
+}
+
+fn admit_each(ctx: &mut Ctx, among: &Among) -> R<()> {
+    let waiting = match among {
+        Among::Everyone => derive::queue_order(ctx.conn)?,
+        Among::Sandbox(thread) => waiting_entry(ctx, thread)?.into_iter().collect(),
+        Among::Some(of) => waiting_in(ctx, of)?,
+    };
+    for entry in waiting {
         let key = entry.who.key();
         match (&entry.who, &entry.waits_for) {
             (who, Capacity::Resource { resource }) => {
@@ -8030,7 +8096,7 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                                 state: project.state,
                             };
                             let why = hold_words(ctx, &hold)?;
-                            weighed(ctx, &key, why, Some(hold))?;
+                            weighed(ctx, &entry, why, Some(hold))?;
                             continue;
                         }
                     }
@@ -8072,7 +8138,7 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                     // Nothing holds it now (its project resumed, say): it
                     // waits only for the resource, and says so.
                     let why = no_room(ctx, &entry.waits_for)?;
-                    weighed(ctx, &key, why, None)?;
+                    weighed(ctx, &entry, why, None)?;
                 }
             }
             (Runner::Thread { thread }, waits_for) => {
@@ -8150,14 +8216,14 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                         crate::reduce::run::HeadMove::Stay => None,
                         crate::reduce::run::HeadMove::Move(moved, detail) => Some((*moved, detail)),
                         crate::reduce::run::HeadMove::Held(why) => {
-                            weighed(ctx, &key, why, None)?;
+                            weighed(ctx, &entry, why, None)?;
                             continue;
                         }
                     }
                 };
                 let at = retargeted.as_ref().map_or(&row, |(moved, _)| moved);
                 let start = try_start(ctx, at, only.as_ref())?;
-                if matches!(waits_for, Capacity::Sandbox { .. }) && kept.is_none() {
+                if matches!(waits_for, Capacity::Sandbox { .. }) && !matches!(among, Among::Sandbox(_)) {
                     if in_cloud_sandbox(ctx, at)? {
                         // Nothing else in its way: it waits for that room
                         // alone, and says so.
@@ -8165,7 +8231,7 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                             Some(waits) => waits,
                             None => (no_room(ctx, waits_for)?, None),
                         };
-                        weighed(ctx, &key, why, held)?;
+                        weighed(ctx, &entry, why, held)?;
                         continue;
                     }
                     // It runs elsewhere now (its target changed, or the
@@ -8180,7 +8246,7 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
                     }
                 }
                 if let Some((why, held)) = why_waits(ctx, &start)? {
-                    weighed(ctx, &key, why, held)?;
+                    weighed(ctx, &entry, why, held)?;
                 }
                 if let Start::Go(place, runs) = start {
                     if let Some((moved, detail)) = retargeted {
@@ -8414,12 +8480,19 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         }
         // A fired wake's `ItemWoken` is placed by its `WakeFired`, never twice.
         E::ItemWoken => woken_directly(ctx, event)?,
+        // Neither makes room for anyone else: only the project's own waiting
+        // threads start, or say otherwise why they wait.
+        E::ProjectPaused => {
+            if let Ok(project) = ProjectId::parse(&event.row.id) {
+                ctx.room_in.push(RoomIn::Project(project));
+            }
+        }
         E::ProjectResumed | E::ProjectStarted => {
-            ctx.room = true;
             if let Ok(project) = ProjectId::parse(&event.row.id) {
                 if !hive_acting(ctx, &project)? {
                     auto_dispatch(ctx, &project, event.kind.as_str())?;
                 }
+                ctx.room_in.push(RoomIn::Project(project));
             }
         }
         // Lane limits raised or lifted: what waited for
@@ -8465,7 +8538,6 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         | E::ProjectPlacesSet
         | E::ModelUpdated
         | E::ModelStateSet
-        | E::ProjectPaused
         | E::ProjectStopped
         | E::QueueMoved
         | E::QueueRunNext
@@ -8616,12 +8688,19 @@ pub(crate) fn settle_timed(ctx: &mut Ctx, spans: &mut SettleSpans) -> R<()> {
         }
         if ctx.room {
             ctx.room = false;
+            ctx.room_in.clear();
             let at = Instant::now();
             let admitted = admit(ctx);
             spans.admit += at.elapsed();
             admitted?;
+        } else if !ctx.room_in.is_empty() {
+            let of: BTreeSet<RoomIn> = std::mem::take(&mut ctx.room_in).into_iter().collect();
+            let at = Instant::now();
+            let admitted = admit_in(ctx, &Among::Some(&of));
+            spans.admit += at.elapsed();
+            admitted?;
         }
-        if ctx.settled == ctx.events.len() && !ctx.room && ctx.pending_unblock_wakes.is_empty() {
+        if ctx.settled == ctx.events.len() && !ctx.room && ctx.room_in.is_empty() && ctx.pending_unblock_wakes.is_empty() {
             let at = Instant::now();
             let kept = keep_asks(ctx);
             spans.keep_asks += at.elapsed();
@@ -11488,6 +11567,13 @@ pub(crate) fn default_model(ctx: &Ctx, named: Option<&String>) -> R<Option<(Stri
 /// nobody chose a default. A default's own effort is worked out at each
 /// turn, never written down (`runner::turn_effort`).
 pub(crate) fn default_run(ctx: &Ctx, named: Option<&String>) -> R<Option<(String, String, Option<String>)>> {
+    match named {
+        None => ctx.pass.default_run(|| find_default_run(ctx, None)),
+        named => find_default_run(ctx, named),
+    }
+}
+
+fn find_default_run(ctx: &Ctx, named: Option<&String>) -> R<Option<(String, String, Option<String>)>> {
     let Some(workspace) = ctx.get::<Workspace>(WORKSPACE_KEY)? else { return Ok(None) };
     let chosen = workspace.default_model.is_some();
     let (model, harness, effort) = match workspace.default_model {
@@ -18292,6 +18378,7 @@ pub(crate) struct Mark {
     events: usize,
     next_seq: u64,
     room: bool,
+    room_in: Vec<RoomIn>,
     moved: BTreeSet<String>,
     unblock_wakes: usize,
     project_check_in_told: usize,
@@ -18308,6 +18395,7 @@ impl Mark {
             events: ctx.events.len(),
             next_seq: ctx.next_seq,
             room: ctx.room,
+            room_in: ctx.room_in.clone(),
             moved: ctx.behind_moves.keys().cloned().collect(),
             unblock_wakes: ctx.pending_unblock_wakes.len(),
             project_check_in_told: ctx.project_check_in_told.len(),
@@ -18323,9 +18411,10 @@ impl Mark {
 
     pub(crate) fn undo(self, ctx: &mut Ctx) -> R<()> {
         ctx.conn.execute_batch(&format!("ROLLBACK TO {MARK}; RELEASE {MARK}"))?;
+        ctx.pass.undone();
         ctx.events.truncate(self.events);
         ctx.next_seq = self.next_seq;
-        ctx.room = self.room;
+        (ctx.room, ctx.room_in) = (self.room, self.room_in);
         ctx.behind_moves.retain(|id, _| self.moved.contains(id));
         ctx.pending_unblock_wakes.truncate(self.unblock_wakes);
         ctx.project_check_in_told.truncate(self.project_check_in_told);
@@ -21930,6 +22019,126 @@ mod failed_opening_tests {
                 Ok(())
             })
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod room_in_tests {
+    //! What one change lets in by name ([`super::RoomIn`]) is weighed in
+    //! one pass, in the queue's order across all it names.
+
+    use pill_proto::command::OnProject;
+    use pill_proto::*;
+    use serde_json::{json, Value};
+
+    use super::{settle_timed, SettleSpans};
+    use crate::ctx::{Ctx, RoomIn, R};
+    use crate::{RecordStore, SqliteStore};
+
+    const MINUTE: Millis = 60 * 1000;
+
+    struct Scene {
+        store: SqliteStore,
+        member: Actor,
+        now: Millis,
+        sent: u32,
+    }
+
+    impl Scene {
+        fn new() -> Scene {
+            let mut store = SqliteStore::in_memory().unwrap();
+            let now = 1_800_000_000_000;
+            let member = Actor::Member { member: store.init("A workspace", "The owner", now).unwrap() };
+            Scene { store, member, now, sent: 0 }
+        }
+
+        fn send(&mut self, by: Actor, name: &str, args: Value) -> Output {
+            self.sent += 1;
+            self.now += MINUTE;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            self.store.apply(&Envelope::new(format!("c{}", self.sent), by, command), self.now).unwrap_or_else(|why| panic!("{name} refused: {why:?}")).output
+        }
+
+        fn made(&mut self, name: &str, args: Value) -> String {
+            match self.send(self.member.clone(), name, args) {
+                Output::Created { row } => row.id,
+                other => panic!("{name} made nothing: {other:?}"),
+            }
+        }
+
+        fn wants(&mut self, thread: &ThreadId) -> Output {
+            self.send(Actor::Hub, "hub.turn_wanted", json!({ "thread": thread }))
+        }
+    }
+
+    fn running(ctx: &Ctx, threads: &[&ThreadId]) -> R<Vec<ThreadId>> {
+        let mut at = Vec::new();
+        for thread in threads {
+            if ctx.need::<Thread>(thread.as_str())?.state == ThreadState::Running {
+                at.push((*thread).clone());
+            }
+        }
+        Ok(at)
+    }
+
+    /// Two projects that share a place with room for one turn, resumed by
+    /// one change: the thread first in the place's line starts, though the
+    /// other's project comes first by its id. So it goes where the change
+    /// names the other thread itself beside the project.
+    #[test]
+    fn projects_resumed_together_share_a_place_in_the_queues_order() {
+        let mut s = Scene::new();
+        let place = s.made("place.add", json!({ "name": "The office machine", "where": "here", "at_once": 1, "when_full": { "then": "queue" } }));
+        let mut projects: Vec<ProjectId> = Vec::new();
+        for name in ["Spring launch", "Press week", "Venue"] {
+            projects.push(s.made("project.create", json!({ "name": name })).parse().unwrap());
+        }
+        projects.sort();
+        let mut threads: Vec<ThreadId> = Vec::new();
+        for project in &projects {
+            s.send(s.member.clone(), "project.set_places", json!({ "project": project, "threads": [{ "place": place, "on": true }] }));
+            threads.push(s.made("thread.create", json!({ "project": project, "title": "The figures" })).parse().unwrap());
+        }
+        let [low, high, busy] = [&threads[0], &threads[1], &threads[2]];
+        assert_eq!(s.wants(busy), Output::Started);
+        // The one whose project's id comes last is first in line.
+        for thread in [high, low] {
+            let out = s.wants(thread);
+            assert!(matches!(out, Output::Queued { waits_for: Capacity::Place { .. }, .. }), "{out:?}");
+        }
+        for project in &projects[..2] {
+            s.send(s.member.clone(), "project.pause", json!({ "project": project, "reason": "The figures are being audited." }));
+        }
+        s.send(Actor::Hub, "hub.turn_ended_unnamed", json!({ "thread": busy }));
+
+        let (member, now) = (s.member.clone(), s.now);
+        s.store
+            .with_ctx(member.clone(), now, |ctx| {
+                assert!(running(ctx, &[low, high])?.is_empty(), "both held by their projects");
+                for project in &projects[..2] {
+                    crate::reduce::run(ctx, &Command::ProjectResume(OnProject { project: project.clone() }))?;
+                }
+                settle_timed(ctx, &mut SettleSpans::default())?;
+                assert_eq!(running(ctx, &[low, high])?, vec![high.clone()]);
+                Ok(())
+            })
+            .unwrap();
+
+        // A thread named itself is weighed in the same pass.
+        for (project, thread) in [(&projects[0], high), (&projects[1], low)] {
+            s.store
+                .with_ctx(member.clone(), now, |ctx| {
+                    for project in &projects[..2] {
+                        crate::reduce::run(ctx, &Command::ProjectResume(OnProject { project: project.clone() }))?;
+                    }
+                    ctx.settled = ctx.events.len();
+                    ctx.room_in = vec![RoomIn::Project(project.clone()), RoomIn::Thread(thread.clone())];
+                    settle_timed(ctx, &mut SettleSpans::default())?;
+                    assert_eq!(running(ctx, &[low, high])?, vec![high.clone()], "{project} and {thread}");
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 }
 

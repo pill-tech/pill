@@ -800,3 +800,34 @@ test("the mock holds a sandbox's id to the hub's rule, and lets destroy alone ta
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a mock sandbox's pkill and pgrep reach its own processes alone: one starting its server never ends another's", { skip: process.platform !== "linux" || spawnSync("pgrep", ["-V"]).status !== 0 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-mock-procs-"));
+  const mock = join(dir, "pill-sandbox-mock.mjs");
+  copyFileSync(fileURLToPath(new URL("../mock/pill-sandbox-mock.mjs", import.meta.url)), mock);
+  const env = { PATH: process.env.PATH, HOME: dir, PILL_SANDBOX_CREDENTIAL: "mock-key" };
+  const call = (...a) => JSON.parse(spawnSync(process.execPath, [mock, ...a], { encoding: "utf8", env }).stdout);
+  const sh = (id, script) => spawnSync(process.execPath, [mock, "exec", "--", id, "bash", "-c", script], { encoding: "utf8", env });
+  // A stand-in server under a name of this run's own, started as the hub's BOOTSTRAP starts one.
+  const name = `pill-node-${process.pid}`;
+  const pat = `^${name} sandbox-server( |$)`;
+  const start = `bash -c 'exec -a "${name} sandbox-server" sleep 60' > /dev/null 2>&1 < /dev/null & for i in $(seq 100); do pgrep -f '${pat}' && exit 0; sleep 0.05; done; exit 1`;
+  const boxes = ["a", "b"].map((t) => call("create", "--image", "default", "--thread", t).id);
+  try {
+    const [a, b] = boxes.map((id) => {
+      const ran = sh(id, start);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.match(ran.stdout.trim(), /^\d+$/, "its own server alone is listed, never the other's");
+      return ran.stdout.trim();
+    });
+    assert.notEqual(a, b);
+    assert.equal(sh(boxes[1], `pkill -f '${pat}'`).status, 0, "its own is ended");
+    assert.equal(sh(boxes[1], `for i in $(seq 100); do pgrep -f '${pat}' || exit 0; sleep 0.05; done; exit 1`).status, 0);
+    assert.equal(sh(boxes[1], `pkill -KILL -f '${pat}'`).status, 1, "none of its own left to end, the other's running");
+    assert.equal(sh(boxes[0], `pgrep -f '${pat}'`).stdout.trim(), a, "the other's runs on");
+    assert.equal(sh(boxes[0], `pkill -KILL -f '${pat}'`).status, 0);
+  } finally {
+    for (const id of boxes) call("destroy", "--", id);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

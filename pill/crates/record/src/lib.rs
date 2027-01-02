@@ -33,6 +33,7 @@ pub mod inflect;
 mod may;
 mod migrate;
 mod outward;
+mod pass;
 mod provenance;
 mod sidebar_page;
 mod snippet;

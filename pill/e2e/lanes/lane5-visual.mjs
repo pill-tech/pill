@@ -71,17 +71,27 @@ export async function run(ctx, lane) {
   await lane.check("layout-lint", async () => {
     const shots = join(ctx.sandbox.artifacts, "lint-shots");
     mkdirSync(shots, { recursive: true });
-    const r = await runCommand(process.execPath, [join(APP_DIR, "test/layout-lint.mjs"), "--shots", shots], { cwd: PILL_ROOT, env, timeoutMs: 1_200_000 });
-    writeFileSync(join(ctx.sandbox.artifacts, "layout-lint.log"), `${r.stdout}\n--- stderr ---\n${r.stderr}`);
-    lane.artifact(join(ctx.sandbox.artifacts, "layout-lint.log"), "log");
-    const m = r.stdout.match(/checked (\d+) views, found (\d+) issue/);
-    const views = m ? Number(m[1]) : null;
-    const issues = m ? Number(m[2]) : null;
+    // Ink and Paper each in a process of its own, side by side: one after the other they take most of an hour.
+    const modes = THEMES.map((t) => t.mode);
+    const runs = await Promise.all(modes.map((mode) => runCommand(process.execPath, [join(APP_DIR, "test/layout-lint.mjs"), "--modes", mode, "--shots", shots], { cwd: PILL_ROOT, env, timeoutMs: 2_700_000 })));
+    const walked = runs.map((r, i) => {
+      const log = join(ctx.sandbox.artifacts, `layout-lint-${modes[i]}.log`);
+      writeFileSync(log, `${r.stdout}\n--- stderr ---\n${r.stderr}`);
+      lane.artifact(log, "log");
+      const m = r.stdout.match(/checked (\d+) views, found (\d+) issue/);
+      return { mode: modes[i], r, views: m ? Number(m[1]) : null, issues: m ? Number(m[2]) : null };
+    });
+    // Null, not a part count, when either mode never said how it went.
+    const sum = (k) => (walked.every((w) => w[k] !== null) ? walked.reduce((n, w) => n + w[k], 0) : null);
+    const views = sum("views");
+    const issues = sum("issues");
     lane.metric("layoutLintViews", views);
     lane.metric("layoutLintIssues", issues);
-    ctx.report.visualChecks.lint = { views, issues, exit: r.code };
-    if (r.code === 3) throw new Error(`stale or missing client/app/dist: ${r.stderr.slice(-600)}`);
-    if (r.code !== 0 || issues !== 0) throw new Error(`exit ${r.code}, ${issues ?? "?"} issue(s): ${r.stdout.split("\n").filter((l) => l.trim().startsWith("[")).slice(0, 15).join("\n") || (r.stderr || r.stdout).slice(-1200)}`);
+    ctx.report.visualChecks.lint = { views, issues, exit: walked.find((w) => w.r.code !== 0)?.r.code ?? 0 };
+    const stale = walked.find((w) => w.r.code === 3);
+    if (stale) throw new Error(`stale or missing client/app/dist: ${stale.r.stderr.slice(-600)}`);
+    const failed = walked.filter((w) => w.r.code !== 0 || w.issues !== 0);
+    if (failed.length) throw new Error(failed.map(({ mode, r, issues }) => `${mode}: exit ${r.code}, ${issues ?? "?"} issue(s): ${r.stdout.split("\n").filter((l) => l.trim().startsWith("[")).slice(0, 15).join("\n") || (r.stderr || r.stdout).slice(-1200)}`).join("\n"));
     return `${views} views, 0 issues`;
   });
 
@@ -100,12 +110,12 @@ export async function run(ctx, lane) {
           const page = await browser.newPage();
           await page.navigate(app.url);
           await page.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 60_000);
-          const opened = await page.run("(() => { if (__pill.openSystem) { __pill.openSystem(); return true; } const b = document.querySelector('.sft .wsb'); b?.click(); return !!b; })()");
-          if (!opened) throw new Error("System Settings could not be opened");
-          const tabs = await page.until("(() => { const t = [...document.querySelectorAll('[role=\"dialog\"] .dn .mi, [role=\"dialog\"] [role=\"tab\"]')].map((b) => b.textContent.trim()).filter(Boolean); return t.length ? t : null; })()", 15_000);
+          await page.run("(() => { __pill.openSystem(); return true; })()");
+          // Settings is a place (`#/settings`), its areas the sidebar's list: no dialog and no tabs.
+          const tabs = await page.until(`(() => { const t = location.hash.startsWith("#/settings") ? [...document.querySelectorAll(".us-side .us-side-g[role=group] .us-side-row")].map((b) => b.textContent.trim()).filter(Boolean) : []; return t.length ? t : null; })()`, 15_000);
           await page.close();
-          if (tabs.some((t) => /^playbooks$/i.test(t))) throw new Error(`System Settings still has a Playbooks tab: ${tabs.join(", ")}`);
-          return `System Settings tabs: ${tabs.join(", ")}`;
+          if (tabs.some((t) => /^playbooks$/i.test(t))) throw new Error(`Settings still has a Playbooks area: ${tabs.join(", ")}`);
+          return `Settings areas: ${tabs.join(", ")}`;
         });
       }
       const screens = SCREENS.filter((s) => ctx.plan.live || s.core);
