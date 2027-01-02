@@ -57,9 +57,10 @@
 # libkrunfw.dll exports the libkrunfw ABI 6 symbols; none names a PDB (no
 # CodeView debug record, whose GUID would differ on every build); none holds
 # a path of this build (its temporary folder, this folder, CARGO_HOME,
-# RUSTUP_HOME or the xwin cache) or of the toolchain's rust-src. So two
-# builds are byte for byte the same, from any checkout, home or temporary
-# folder, whether or not the rust-src component is installed:
+# RUSTUP_HOME or the xwin cache, its links resolved or not) or of the
+# toolchain's rust-src. So two builds are byte for byte the same, from any
+# checkout, home or temporary folder, whether or not the rust-src component is
+# installed:
 # .github/workflows/vm-krun-windows.yml builds twice and compares.
 set -euo pipefail
 
@@ -244,6 +245,11 @@ table() { # file load|delay
 }
 imports() { { table "$1" load; table "$1" delay; } | sort -u; }
 exports() { "$objdump" -p "$1" | awk '/^Export Table:/ { on = 1; next } on && /^$/ { exit } on' | grep -oE '[A-Za-z_][A-Za-z0-9_]*$' | grep -viE '^(name|dll|ordinal|rva)$' | sort -u || true; }
+# cargo-xwin resolves the links in its cache's path before it names a file in
+# it, so a leak may be of the path as given or as resolved: both are looked for.
+xwin_cache="$(cd "$XWIN_CACHE_DIR" && pwd -P)" || { echo "build-windows.sh: no xwin cache at $XWIN_CACHE_DIR after the build: its path cannot be looked for" >&2; exit 1; }
+xwin_paths=("$XWIN_CACHE_DIR")
+[ "$xwin_cache" = "$XWIN_CACHE_DIR" ] || xwin_paths+=("$xwin_cache")
 failed=0
 for f in pill-vm-krun.exe krun.dll libkrunfw.dll; do
   dlls="$(imports "$out/$f" | tr '\n' ' ')"
@@ -271,7 +277,7 @@ for f in pill-vm-krun.exe krun.dll libkrunfw.dll; do
   # it was built (a remap missed: a crate's panic paths name CARGO_HOME's
   # registry), and so does rust-src's, which rustup's map alone would leave as
   # /rustup/toolchains/<name>/lib/rustlib/src/rust.
-  for p in "$work" "$here" "$cargo_home" "$rustup_home" "$XWIN_CACHE_DIR" lib/rustlib/src/rust; do
+  for p in "$work" "$here" "$cargo_home" "$rustup_home" "${xwin_paths[@]}" lib/rustlib/src/rust; do
     [ "${#p}" -gt 1 ] || continue
     if LC_ALL=C grep -aqF -- "$p" "$out/$f"; then
       echo "build-windows.sh: $f holds the build path $p: its bytes depend on where it was built" >&2

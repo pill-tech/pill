@@ -698,8 +698,10 @@ def arguments(argv):
     parser.add_argument("--defender-scan", action="store_true")
     args = parser.parse_args(argv)
     args.version = args.version[1:] if args.version.startswith("v") else args.version
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", args.version):
-        raise Refused(f"--version: {args.version} is not a version (X.Y.Z)")
+    # As check-windows-crt.py's --expected-version, which each program is held to.
+    found = re.fullmatch(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?", args.version)
+    if not found or any(int(part) > 0xFFFF for part in found.group(1, 2, 3)):
+        raise Refused(f"--version: {args.version!r} is not a version (MAJOR.MINOR.PATCH, each at most 65535, with an optional -pre)")
     args.targets = args.targets.split(",")
     if not set(args.targets) <= {"nsis", "msi"} or len(set(args.targets)) != len(args.targets):
         raise Refused("--targets is nsis, msi or both, with a comma between")

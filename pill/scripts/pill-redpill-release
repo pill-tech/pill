@@ -152,7 +152,8 @@
 #                         desktop app's installer; or, with --dist, take them
 #                         from there with the pill-v<v>-windows-x86_64.sums
 #                         they were built with. Each is held to its SHA-256
-#                         and to needing no C runtime DLL
+#                         and to needing no C runtime DLL, and each program
+#                         of Pill's to being of this version
 #                         (pill/scripts/check-windows-crt.py; a publish needs
 #                         7-Zip here, 7z or 7zz, to look in the installer),
 #                         and named in the manifest (windows, x86_64: cli
@@ -581,13 +582,15 @@ is_windows_file() { # name
 seven_zip() { command -v 7z || command -v 7zz; }
 
 # Fails unless <dir>'s Windows files are exactly a release's two, each the
-# bytes its build summed (<sums>, build-release.sh's), and nothing in them
-# needs a C runtime DLL: in the installer too, unpacked with 7-Zip. With none
-# here a publish is refused; a dry run (<dry> 1) says so and goes on, as its
-# build checked that too (build-windows-desktop.sh unpacks it) and the sums
-# say it is that build's. The app it installs looks for its updates at the
-# live site, unless this is a dry run, which may be for a test of them: that
-# is said.
+# bytes its build summed (<sums>, build-release.sh's), nothing in them needs a
+# C runtime DLL, and every program of Pill's says it is of <version>, so none
+# left from an earlier build is published: in the installer too, unpacked with
+# 7-Zip (the installer itself says no version: Tauri's template gives it none).
+# With no 7-Zip here a publish is refused; a dry run (<dry> 1) says so and goes
+# on, as its build checked that too (build-windows-desktop.sh unpacks it) and
+# the sums say it is that build's. The app it installs looks for its updates at
+# the live site, unless this is a dry run, which may be for a test of them:
+# that is said.
 check_windows_dist() { # dir version sums dry
   local dir="$1" v="$2" sums="$3" dry="$4" f want base inside zip
   [ -f "$sums" ] || fail "no pill-v$v-windows-x86_64.sums beside the Windows files: nothing says what was built"
@@ -601,13 +604,14 @@ check_windows_dist() { # dir version sums dry
     [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail "$(basename "$sums") says no SHA-256 of $f"
     [ "$(sha256_of "$dir/$f")" = "$want" ] || fail "$f is not the one its build summed ($(basename "$sums"))"
   done <<<"$(windows_files "$v")"
-  python3 -I "$here/check-windows-crt.py" "$dir/pill-v$v-windows-x86_64.tar.gz" "$dir/pill-desktop-v$v-windows-x86_64.exe" >&2 \
-    || fail "a Windows program of v$v needs a C runtime DLL, or could not be read (above)"
+  python3 -I "$here/check-windows-crt.py" --check-versioninfo --expected-version "$v" "$dir/pill-v$v-windows-x86_64.tar.gz" >&2 \
+    || fail "a program in v$v's Windows tarball cannot ship (above)"
+  python3 -I "$here/check-windows-crt.py" "$dir/pill-desktop-v$v-windows-x86_64.exe" >&2 || fail "v$v's Windows installer cannot ship (above)"
   if zip="$(seven_zip)"; then
     inside="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-inside.XXXXXX")" || fail "no folder to unpack the Windows installer in"
     "$zip" x -y -bd -o"$inside" "$dir/pill-desktop-v$v-windows-x86_64.exe" >/dev/null && [ -f "$inside/Pill.exe" ] \
-      && python3 -I "$here/check-windows-crt.py" "$inside" >&2 \
-      || { rm -rf "$inside"; fail "a program in v$v's Windows installer needs a C runtime DLL, or could not be read (above)"; }
+      && python3 -I "$here/check-windows-crt.py" --check-versioninfo --expected-version "$v" "$inside" >&2 \
+      || { rm -rf "$inside"; fail "v$v's Windows installer could not be unpacked, has no Pill.exe, or a program in it cannot ship (above)"; }
     rm -rf "$inside"
   elif [ "$dry" != 1 ]; then
     fail "no 7-Zip (7z or 7zz) here to check v$v's Windows installer with: a publish needs it"
@@ -2590,7 +2594,7 @@ if [ "$include_windows" = 1 ]; then
   sums="pill-v$version-windows-x86_64.sums"
   [ ! -f "$work/dist/$sums" ] || mv "$work/dist/$sums" "$work/$sums"
   check_windows_dist "$work/dist" "$version" "$work/$sums" "$dry"
-  echo "windows:   $(windows_files "$version" | paste -sd' ' -): as their build summed them, no C runtime DLL needed"
+  echo "windows:   $(windows_files "$version" | paste -sd' ' -): as their build summed them, no C runtime DLL needed, each program of this version"
 fi
 found=0
 for f in "$work/dist"/pill-v"$version"-*; do [ -f "$f" ] && found=1; done

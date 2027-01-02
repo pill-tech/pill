@@ -623,6 +623,24 @@ holds "  ... its .msi's version in numbers" grep -qx 1.2.3.4 "$fake/wix.version"
 v=1.2.3-rc release "a pre-release Windows Installer cannot count" 1 --
 v=1.2.3-rc release "  ... can still have an installer" 0 -- --targets nsis
 v=1.2 release "no version" 1 --
+# The versions check-windows-crt.py takes, and no other: one it would refuse is refused here, before anything is read.
+version_said() { # version: what the script, given nothing that is there, says of it
+  python3 -I "$repo/pill/scripts/sign-windows-release.py" --version "$1" --bin-dir "$tmp/gone" --pill-exe "$tmp/gone" --app-dist "$tmp/gone" --install-ps1 "$tmp/gone" \
+    --unsigned-sums "$tmp/gone" --out-dir "$tmp/gone-out" >"$tmp/out" 2>&1
+}
+checker_said() { python3 -I "$here/check-windows-crt.py" --check-versioninfo --expected-version "$1" "$tmp/shell/Pill.exe" >"$tmp/out" 2>&1; } # version
+for no in "" v vv1.2.3 1.2.3.0 1.2.3- 1.2.3-. 1.2.3-.a 1.2.3-a. 1.2.3-a..b 1.2.3+abc "1.2.3 " 01.2.3 1.02.3 1.2.03 1.2.70000 1.2.65536 1.2.100000 x; do
+  lacks "'$no' is no version" version_said "$no"
+  says "  ... said" "--version: '${no#v}' is not a version (MAJOR.MINOR.PATCH"
+  checker_said "$no"
+  says "  ... by check-windows-crt.py too" "--expected-version is MAJOR.MINOR.PATCH"
+done
+for yes in 1.2.3 v1.2.3 0.0.0 1.2.65535 1.2.3-redpill.4 1.2.3-a-b.0c; do
+  lacks "'$yes' with nothing there to sign" version_said "$yes"
+  lacks "  ... is a version all the same" grep -qF "is not a version" "$tmp/out"
+  checker_said "$yes"
+  lacks "  ... to check-windows-crt.py too" grep -qF -- "--expected-version is" "$tmp/out"
+done
 fi
 
 if [ "$part" = inputs ]; then

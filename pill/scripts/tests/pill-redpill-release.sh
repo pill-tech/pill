@@ -1084,7 +1084,17 @@ for a in "$@"; do case "$a" in -o*) mkdir -p "${a#-o}" && cp -R "$INSIDE/." "${a
 STUB
 chmod +x "$tmp/7z/7z"
 export INSIDE="$tmp/inside"
-for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+# A program of Pill's, which says it is, and of which version: as a sidecar
+# does (win_versioninfo.rs), or as Tauri has Pill.exe say it.
+winprog() { # file version [dll]...
+  local at="$1" v="$2" name numbers
+  shift 2
+  name="$(basename "$at")" numbers="${v%%-*}.0"
+  [ "$name" != Pill.exe ] || numbers="$v"
+  python3 -I "$here/tests/fake-pe.py" "$at" --says "CompanyName=Pill Technologies OÜ" --says ProductName=Pill --says "FileDescription=Pill" \
+    --says "OriginalFilename=$name" --says "FileVersion=$numbers" --says "ProductVersion=$v" KERNEL32.dll "$@"
+}
+for f in Pill pill-node; do winprog "$tmp/inside/$f.exe" 0.1.1-redpill.2; done
 # PATH as it was, less any 7-Zip of this machine's: a folder with one is
 # stood in for by links to all else in it.
 no7z=""
@@ -1100,7 +1110,8 @@ done <<<"$(tr ':' '\n' <<<"$PATH")"
 mkdir -p "$tmp/7zz"
 cp "$tmp/7z/7z" "$tmp/7zz/7zz"
 PATH="$tmp/7z:$PATH"
-windist() { # dir [missing] [crt-dll]
+# The installer says no version, as Tauri's does not; nor does Cua's program.
+windist() { # dir [missing] [crt-dll]; $stale: a program of another build's; $blank: one that says nothing
   local d="$1" v=0.1.1-redpill.2 top f
   top="pill-v$v-windows-x86_64"
   rm -rf "$d" "$tmp/winstage"; cp -R "$dist" "$d"
@@ -1109,7 +1120,11 @@ windist() { # dir [missing] [crt-dll]
   mv "$tmp/winstage/pill-v$v-linux-x86_64" "$tmp/winstage/$top"
   for f in pill pill-hub pill-node pill-gateway pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-vm-krun pill-vm-net cua/cua-driver; do
     rm -f "$tmp/winstage/$top/$f"
-    python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/$f.exe" KERNEL32.dll
+    case "$f" in
+      cua/cua-driver | "${blank:-}") python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/$f.exe" KERNEL32.dll ;;
+      "${stale:-}") winprog "$tmp/winstage/$top/$f.exe" 0.1.1-redpill.1 ;;
+      *) winprog "$tmp/winstage/$top/$f.exe" "$v" ;;
+    esac
   done
   rm -f "$tmp/winstage/$top/lib/libkrun.so.1"
   python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/krun.dll" KERNEL32.dll ${3:+"$3"}
@@ -1141,7 +1156,9 @@ exits "--dist with Windows files and no --include-windows" 0 run "${winargs[@]}"
 says "  ... leaves the installer out" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe in --dist is left out (no --include-windows)"
 says_not "  ... and the tarball" "$tmp/out" "windows-x86_64"
 exits "--include-windows --dist --dry-run takes both" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
-says "  ... held to their sums and imports" "$tmp/out" "as their build summed them, no C runtime DLL needed"
+says "  ... held to their sums and imports" "$tmp/out" "as their build summed them, no C runtime DLL needed, each program of this version"
+says "  ... the tarball's programs to their version" "$tmp/err" "11 programs say Pill made them, what they are and their version, 0.1.1-redpill.2"
+says "  ... and the installer's, not the installer itself" "$tmp/err" "2 programs say Pill made them, what they are and their version, 0.1.1-redpill.2"
 says_not "  ... nothing published" "$log" "PUBLISHED"
 for f in v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz v0.1.1-redpill.2/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe v0.1.1-redpill.2/manifest.json.sig \
   channels/redpill.json channels/redpill.json.sig channels/redpill-whats-new.json channels/redpill-whats-new.json.sig; do
@@ -1160,12 +1177,22 @@ for f in pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill
 done
 exits "--feed-out never writes into a folder with files in it" 2 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
 exits "--feed-out needs --dry-run" 2 run "${winargs[@]}" --dist "$dist" --feed-out "$tmp/winfeed2"
-python3 -I "$here/tests/fake-pe.py" "$tmp/inside/pill-node.exe" KERNEL32.dll VCRUNTIME140.dll
+winprog "$tmp/inside/pill-node.exe" 0.1.1-redpill.2 VCRUNTIME140.dll
 exits "a program in the installer that needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... naming it" "$tmp/err" "pill-node.exe: needs the C runtime's DLLs (VCRUNTIME140.dll)"
+winprog "$tmp/inside/pill-node.exe" 0.1.1-redpill.1
+: >"$log"
+exits "a program in the installer left from another build is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it and its version" "$tmp/err" "pill-node.exe: says its ProductVersion is '0.1.1-redpill.1', not '0.1.1-redpill.2'"
+says "  ... and where it is" "$tmp/err" "a program in it cannot ship"
+says_not "  ... nothing signed" "$log" "pill-release sign"
+winprog "$tmp/inside/pill-node.exe" 0.1.1-redpill.2
+winprog "$tmp/inside/Pill.exe" 0.1.1
+exits "  ... the app of the release it is before, too" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "Pill.exe: says its ProductVersion is '0.1.1', not '0.1.1-redpill.2'"
 rm "$tmp/inside/Pill.exe" "$tmp/inside/pill-node.exe"
 exits "an installer 7z finds no app in is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
-for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+for f in Pill pill-node; do winprog "$tmp/inside/$f.exe" 0.1.1-redpill.2; done
 # Renamed, not copied: on a case-insensitive file system (macOS's default) the
 # two spellings are one file, so no folder there can hold both. By way of
 # another folder, as GNU mv will not rename a file to itself.
@@ -1187,6 +1214,20 @@ says "  ... saying what is missing" "$tmp/err" "no pill-desktop-v0.1.1-redpill.2
 windist "$tmp/windist" "" VCRUNTIME140.dll
 exits "a DLL that needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... naming both" "$tmp/err" "krun.dll: needs the C runtime's DLLs (VCRUNTIME140.dll)"
+stale=pill-hub windist "$tmp/windist"
+: >"$log"
+exits "a program in the tarball left from another build is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it and its version" "$tmp/err" "pill-hub.exe: says its ProductVersion is '0.1.1-redpill.1', not '0.1.1-redpill.2'"
+says "  ... and where it is" "$tmp/err" "a program in v0.1.1-redpill.2's Windows tarball cannot ship"
+says_not "  ... nothing signed" "$log" "pill-release sign"
+blank=pill-shim windist "$tmp/windist"
+exits "  ... and one that does not say whose it is" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "pill-shim.exe: has no version resource"
+windist "$tmp/windist"
+python3 -I "$here/tests/fake-pe.py" "$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe" KERNEL32.dll VCRUNTIME140.dll
+winsums "$tmp/windist" https://releases.pill.dev
+exits "an installer that itself needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe: needs the C runtime's DLLs (VCRUNTIME140.dll)"
 for missing in krun.dll libkrunfw.dll pill-vm-net.exe cua/cua-driver.exe; do
   windist "$tmp/windist" "$missing"
   exits "a Windows tarball with no $missing is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
