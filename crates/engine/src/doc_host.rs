@@ -1018,34 +1018,63 @@ fn may_have_held(sent: &SessionCommandEntry) -> bool {
 }
 
 /// Which of one message's `dead` attempts, in the order the doc has them, goes
-/// out again: the latest speaks for it, but for two. A send `may_have_left` a
-/// row that failed since is not the latest, whatever its time: the row says
-/// what the message came to, edited or not. And one refused as the id was
-/// another message's ([`ID_TAKEN`]) is not that message: it goes again only
-/// where nothing else does.
+/// out again: the latest speaks for it, but for two. A send that may have left a
+/// row ([`may_have_held`]) that failed since is not the latest, whatever its
+/// time: the row says what the message came to, edited or not. And one refused
+/// as the id was another message's ([`ID_TAKEN`]) is not that message: it goes
+/// again only where nothing else does.
 ///
-/// The row that failed has the time of the send that left it, or an earlier one
-/// where that sender's clock is ahead ([`DocHost::hold_until_turn_end`]), and
-/// is recorded after it. The send's own entry may land later still, where it ran
-/// by relay: then only the same time tells that the row is its own.
-fn attempt_to_send_again<'a>(
-    dead: &[&'a SessionCommandEntry],
-    may_have_left: impl Fn(&SessionCommandEntry) -> bool,
-) -> Option<&'a SessionCommandEntry> {
-    let failed_since = |at: usize, sent: &SessionCommandEntry| {
-        may_have_left(sent)
-            && dead.iter().enumerate().any(|(then, row)| {
-                row.status == SessionCommandStatus::Rejected
-                    && row.resolution.as_deref() == Some(FILES_LOST)
-                    && (row.issued_at == sent.issued_at || then > at && row.issued_at < sent.issued_at)
-            })
-    };
+/// A send still pending counts though this device never ran it: its host may
+/// have, by relay, and its outcome not be here yet.
+fn attempt_to_send_again<'a>(dead: &[&'a SessionCommandEntry]) -> Option<&'a SessionCommandEntry> {
+    let mut left_a_row = vec![false; dead.len()];
+    for (then, row) in dead.iter().enumerate() {
+        if row.status == SessionCommandStatus::Rejected && row.resolution.as_deref() == Some(FILES_LOST) {
+            for at in sends_that_left(dead, then, row) {
+                left_a_row[at] = true;
+            }
+        }
+    }
     dead.iter()
-        .enumerate()
-        .filter(|(at, sent)| !failed_since(*at, sent))
-        .map(|(_, sent)| *sent)
+        .zip(left_a_row)
+        .filter(|(_, left_a_row)| !left_a_row)
+        .map(|(sent, _)| *sent)
         // (The last of those with the same time.)
         .max_by_key(|sent| (sent.resolution.as_deref() != Some(ID_TAKEN), sent.issued_at))
+}
+
+/// Where in `dead` the sends are that may have left the `row` that failed, the
+/// one at `then`.
+///
+/// It has the time of the send that left it, or an earlier one where that
+/// sender's clock is ahead ([`DocHost::hold_until_turn_end`]), and is recorded
+/// after it. That send's own entry may land later still, where it ran by relay:
+/// then the same time tells that the row is its own. With neither to go by, it
+/// is the first to land since that could be: from another device than the row,
+/// which is its host's, and with other words, as a retry of the row has the
+/// same. Only the first: one after it is a new send.
+fn sends_that_left(dead: &[&SessionCommandEntry], then: usize, row: &SessionCommandEntry) -> Vec<usize> {
+    let held = || dead.iter().enumerate().filter(|(_, sent)| may_have_held(sent));
+    let known: Vec<usize> = held()
+        .filter(|(at, sent)| {
+            row.issued_at == sent.issued_at || *at < then && row.issued_at < sent.issued_at
+        })
+        .map(|(at, _)| at)
+        .collect();
+    if !known.is_empty() {
+        return known;
+    }
+    held()
+        .find(|(at, sent)| {
+            *at > then
+                && row.issued_at < sent.issued_at
+                && row.issued_by != sent.issued_by
+                && row.by_agent == sent.by_agent
+                && command_said(row) != command_said(sent)
+        })
+        .map(|(at, _)| at)
+        .into_iter()
+        .collect()
 }
 
 /// The most relayed prompts a chat remembers while their rows are dark.
@@ -7740,13 +7769,7 @@ impl DocHost {
             }
             dead_attempts.entry(mid).or_default().push(c);
         }
-        // (One still pending that never ran has left nothing.)
-        let may_have_left = |c: &SessionCommandEntry| {
-            may_have_held(c)
-                && (c.status != SessionCommandStatus::Pending
-                    || self.inner.store.is_processed(&c.id).unwrap_or(false))
-        };
-        for old in dead_attempts.values().filter_map(|dead| attempt_to_send_again(dead, may_have_left)) {
+        for old in dead_attempts.values().filter_map(|dead| attempt_to_send_again(dead)) {
             if old.status == SessionCommandStatus::Pending {
                 // Terminalize the consumed-but-dead original so the doc tells
                 // the truth and the next retry pass doesn't see it again.
@@ -15108,7 +15131,7 @@ mod sent_message_tests {
     /// edits and gives a file that never comes: sent again, the edited words are
     /// told, once, under its id, and the first ones never. By relay no outcome
     /// says that it was held, its sender's clock may be ahead, and its entry may
-    /// land after its row failed. An agent's other words are refused under that
+    /// land after its row failed, or both. An agent's other words are refused under that
     /// id throughout, and are not what goes again, though they came last.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_row_edited_by_a_person_is_sent_again_once_its_file_is_lost() {
@@ -15119,17 +15142,23 @@ mod sent_message_tests {
             ("relay, its clock ahead", false),
             ("relay, its entry late", true),
             ("relay, its entry late", false),
+            ("relay, its clock ahead and its entry late", true),
+            ("relay, its clock ahead and its entry late", false),
         ] {
             let what = format!("by {by}, an agent's: {by_agent}");
-            let (by_relay, late) = (by != "row", by.ends_with("late"));
+            let (by_relay, ahead, late) = (by != "row", by.contains("ahead"), by.ends_with("late"));
             let rig = Rig::new();
             // Sent before the turn began, so held until it ends.
             let sent = now_ms();
             rig.send(&SessionCommandEntry { issued_at: sent - 3000, ..Rig::run("c-0", "m-0", "hold: busy") });
             rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
-            let first = if by.ends_with("ahead") {
+            let first = if ahead {
                 // (A steer: a run sent since the turn began would end it.)
-                SessionCommandEntry { issued_at: sent + 60_000, ..Rig::steer("c-1", "m-1", "FIRST") }
+                SessionCommandEntry {
+                    issued_at: sent + 60_000,
+                    issued_by: "device-b".into(),
+                    ..Rig::steer("c-1", "m-1", "FIRST")
+                }
             } else {
                 SessionCommandEntry { issued_at: sent - 2000, ..Rig::run("c-1", "m-1", "FIRST") }
             };
@@ -15175,6 +15204,7 @@ mod sent_message_tests {
                 let _no_drain = rig.handle.drain_lock.lock().await;
                 let row = rig.handle.doc.read_queue().unwrap().remove(0);
                 assert!(row.id == "m-1" && row.text == "EDITED" && row.by_agent == by_agent, "{what}: {row:?}");
+                assert!(!by_relay || row.issued_by != "device-b", "{what}: the row is its host's");
                 assert!(rig.host().fail_queued_row(&rig.handle, &row), "{what}");
             }
             assert!(!rig.queued("m-1") && rig.was_told("EDITED") == 0, "{what}: the premise");
@@ -15221,11 +15251,20 @@ mod sent_message_tests {
         };
         let goes = |dead: &[SessionCommandEntry]| {
             let dead: Vec<_> = dead.iter().collect();
-            attempt_to_send_again(&dead, may_have_held).map(|sent| sent.id.clone())
+            attempt_to_send_again(&dead).map(|sent| sent.id.clone())
         };
         let ahead = was("ahead", 900, &cut_short);
         let row = was("row", 100, FILES_LOST);
         let refused = was("refused", 950, ID_TAKEN);
+        let from_b = |id: &str, at: i64| SessionCommandEntry { issued_by: "device-b".into(), ..was(id, at, &cut_short) };
+        let late = from_b("late", 900);
+        let pending = SessionCommandEntry {
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            ..from_b("pending", 900)
+        };
+        // The row sent again, from another device and cut short.
+        let copy = |at: i64| SessionCommandEntry { payload: row.payload.clone(), ..from_b("copy", at) };
         for (what, dead, expected) in [
             ("nothing", vec![], None),
             ("the latest, in any order", vec![was("new", 300, "no"), was("old", 200, "no")], Some("new")),
@@ -15244,7 +15283,22 @@ mod sent_message_tests {
             ("one sent since", vec![ahead.clone(), row.clone(), was("since", 300, "no")], Some("since")),
             ("one sent since, cut short", vec![ahead, row.clone(), was("since", 300, &cut_short)], Some("since")),
             // It failed by itself, so the row is not its own.
-            ("one that left no row", vec![was("alone", 300, "no"), row], Some("alone")),
+            ("one that left no row", vec![was("alone", 300, "no"), row.clone()], Some("alone")),
+            // Its host may have run it, its outcome not here yet.
+            ("the row, its send still pending here", vec![pending.clone(), row.clone()], Some("row")),
+            ("the row, its send pending and landed late", vec![row.clone(), pending], Some("row")),
+            // Its clock ahead and its entry late.
+            ("the row, its send the first since", vec![row.clone(), late.clone()], Some("row")),
+            (
+                "the later row, the first's send landed last",
+                vec![row.clone(), copy(200), was("row-2", 200, FILES_LOST), late.clone()],
+                Some("row-2"),
+            ),
+            ("a new one after that", vec![row.clone(), late.clone(), from_b("new", 950)], Some("new")),
+            ("the row's own retry", vec![row.clone(), late, copy(950)], Some("copy")),
+            ("the row's own retry, alone", vec![row.clone(), copy(950)], Some("copy")),
+            ("one the row's device sent since", vec![row.clone(), was("since", 300, &cut_short)], Some("since")),
+            ("an agent's, the row a person's", vec![row, Rig::agents(from_b("other", 900))], Some("other")),
         ] {
             assert_eq!(goes(&dead).as_deref(), expected, "{what}");
         }

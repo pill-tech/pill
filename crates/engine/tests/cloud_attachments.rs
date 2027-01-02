@@ -417,12 +417,15 @@ fn text_request(prompt: &str) -> RunRequest {
 
 /// What reaches a host's doc over chat2, written there directly.
 fn arrive(core: &EngineCore, entry: &SessionCommandEntry) {
-    core.doc_host
-        .open(CHAT)
-        .unwrap()
-        .doc()
-        .queue_command(entry)
-        .unwrap();
+    let handle = core.doc_host.open(CHAT).unwrap();
+    handle.doc().queue_command(entry).unwrap();
+    // (Queued, an entry has no outcome yet, so its reason is not written.)
+    if let Some(why) = &entry.resolution {
+        handle
+            .doc()
+            .set_command_status(&entry.id, entry.status, Some(why))
+            .unwrap();
+    }
 }
 
 fn entry(id: &str, payload: SessionCommandPayload, issued_at: i64) -> SessionCommandEntry {
@@ -1746,4 +1749,75 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     wait_for(|| commands(&laptop).len() == 2, "a fresh attempt").await;
     assert_eq!(commands(&laptop)[1].status, SessionCommandStatus::Pending);
     laptop.shutdown().await;
+}
+
+/// A send its host ran by relay and held, a person then edited and gave a file
+/// that never came. Sent again from a device that has the row that failed and
+/// not yet the send's own outcome, its time up: the edited words go, once, and
+/// the first ones never, though that device's ledger has no run of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_away_from_the_host_sends_what_the_row_came_to() {
+    for (how, ahead_ms, late) in [
+        ("its clock ahead", 60_000, false),
+        ("its entry late", 0, true),
+        ("its clock ahead and its entry late", 60_000, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let edge = FakeEdge::start().await;
+        let laptop = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
+        stage(&laptop, "up-edit").await;
+        let held_at = now() - 8 * DAY_MS;
+        let words = SessionCommandPayload::Run {
+            request: text_request("FIRST"),
+            message_id: "m1".into(),
+        };
+        let mut first = entry("cmd-1", words, held_at + ahead_ms);
+        first.expires_at = Some(held_at + 7 * DAY_MS);
+        let mut row = entry("cmd-row", run_payload("m1", "up-edit"), held_at);
+        row.issued_by = HOST.into();
+        row.status = SessionCommandStatus::Rejected;
+        row.resolution = Some("attachments never arrived".into());
+        let arrived = if late { [&row, &first] } else { [&first, &row] };
+        for sent in arrived {
+            arrive(&laptop, sent);
+        }
+
+        laptop.doc_host.retry_delivery(CHAT).unwrap();
+        wait_for(|| commands(&laptop).len() == 3, "a fresh attempt").await;
+        let fresh = commands(&laptop).remove(2);
+        assert_eq!(fresh.status, SessionCommandStatus::Pending, "{how}");
+        assert_eq!(
+            fresh.payload.message_text(),
+            row.payload.message_text(),
+            "{how}"
+        );
+        // It is on its way: nothing else goes.
+        laptop.doc_host.retry_delivery(CHAT).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(commands(&laptop).len(), 3, "{how}");
+        laptop.shutdown().await;
+
+        // Its host, which knows by now how the first came out, runs it.
+        let machine = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
+        create_chat(&machine, HOST).await;
+        first.status = SessionCommandStatus::Rejected;
+        first.resolution = Some("interrupted before completion".into());
+        let arrived = if late {
+            [&row, &first, &fresh]
+        } else {
+            [&first, &row, &fresh]
+        };
+        for sent in arrived {
+            arrive(&machine, sent);
+        }
+        wait_for(|| replies(&machine) == 1, "the edited message to run").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(replies(&machine), 1, "{how}: once");
+        let told = user_text(&machine);
+        assert!(
+            told.contains("look at this") && !told.contains("FIRST"),
+            "{how}: {told}"
+        );
+        machine.shutdown().await;
+    }
 }
