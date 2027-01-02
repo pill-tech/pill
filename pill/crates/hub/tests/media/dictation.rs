@@ -3345,8 +3345,11 @@ async fn a_short_clip_whose_model_does_not_answer_never_fetches_ffmpeg() {
     std::fs::write(scratch.join("tone.wav"), wav()).unwrap();
     let archive = ffmpeg_tar_gz(&ffmpeg_script(&scratch.join("tone.wav"), &scratch.join("ffmpeg.log")));
     let files = ffmpeg_standin(archive.clone(), Duration::ZERO, None, Vec::new());
-    // Nobody listens there any more.
-    let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    // A port that refuses every dial: bound and never listening, and held to
+    // the end of the test, so no other test running now can be given it.
+    let refusing = tokio::net::TcpSocket::new_v4().unwrap();
+    refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let nobody = refusing.local_addr().unwrap();
     h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("http://{nobody}/v1"), "wire_format": "audio_transcriptions", "model": "m", "key": KEY })).await;
     let pin = ffmpeg_pin(&files.url(), &archive, ArchiveFormat::TarGz, "ffmpeg-test");
     let dictation = ffmpeg_dictation(&h, &scratch.join("own"), vec![], vec![], vec![pin]);
@@ -3356,6 +3359,7 @@ async fn a_short_clip_whose_model_does_not_answer_never_fetches_ffmpeg() {
         assert!(said.error.as_deref().unwrap().contains("could not be reached"), "{len}: {said:?}");
         assert_eq!(files.seen("/ffmpeg.archive").len(), fetched, "{len} bytes");
     }
+    drop(refusing);
     h.hub.stop().await;
 }
 
