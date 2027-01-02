@@ -268,17 +268,26 @@ failing_tests() {
       for (i = at; i <= n && (i == at || part[i] !~ /^\* /); i++) part[++j] = substr(part[i], 3)
       n = j
     }
+    # Where in part the message of the panic at i ends: at its backtrace or the
+    # note in place of one, or 0 where Rust printed neither (without
+    # RUST_BACKTRACE, only the first panic of a process has the note).
+    function finish(i) {
+      for (i++; i <= n && !panics(part[i]); i++) if (part[i] ~ /^(note: run with |stack backtrace:)/) return i
+      return 0
+    }
     # Sets why[1..whys] to what part[i] and the lines after it say, up to a
-    # backtrace, the next panic, a log line or what follows the right side of an
-    # assert_eq!; `where` is the first of them as it was, `message` the second
-    # of a panic.
-    function say(i,   right) {
+    # backtrace or the next panic. Where a panic has no such end, a log line or
+    # what follows the right side of an assert_eq! is taken for one: with it,
+    # they are of its message (many a test quotes a log there). `where` is the
+    # first of them as it was, `message` the second of a panic.
+    function say(i,   right, ends) {
+      ends = panics(part[i]) && finish(i)
       for (whys = 0; i <= n && whys < 13; i++) {
         if (part[i] ~ /^(note: run with |stack backtrace:|thread caused non-unwinding panic)/) break
         if (whys && panics(part[i])) break
-        if (right && part[i] ~ /^[^ \t\r})\]]/) break
+        if (!ends && right && part[i] ~ /^[^ \t\r})\]]/) break
         # (What a panic said may itself start as a log line does.)
-        if (whys > panics(why[1]) && logs(part[i])) break
+        if (!ends && whys > panics(why[1]) && logs(part[i])) break
         if (part[i] ~ /[^ \t\r]/) why[++whys] = clean(part[i])
         if (part[i] ~ /^ right: /) right = 1
       }
@@ -339,9 +348,27 @@ failing_tests() {
       if (found) return found
       return k > 1 && dropped && index(where, who) == 1 ? seen[k - 1] : latest
     }
+    # Where in part the last line from i on is that starts as asked and that the
+    # test itself said: not in the message of a panic, nor in a log the tests
+    # print as they fail (`--- the log of the node ---`, say, and all after it).
+    # `unsure` if it may be of the message of a panic whose end is not known.
+    function said(i, start,   at, open, end) {
+      unsure = 0
+      for (i = i ? i : 1; i <= n && part[i] !~ /^--- .* log ---/; i++) {
+        if (panics(part[i])) {
+          end = finish(i)
+          open = !end
+          if (end) i = end
+        } else if (part[i] ~ start) {
+          at = i
+          unsure = open
+        }
+      }
+      return at
+    }
     # nextest quoted a panic: puts what failed the test first, if that is not
     # it, then the panic a #[should_panic] test was to have.
-    function cause(   other, line, i, at, last_words, theirs, also) {
+    function cause(   other, line, i, j, at, theirs, also) {
       other = why[1]
       line = harness("^note: test did not panic as expected")
       if (line != "") {
@@ -354,22 +381,20 @@ failing_tests() {
         match(where, /panicked at /)
         theirs = root(substr(where, 1, RSTART - 1))
         # An error returned, or what Rust itself died of (a stack overflow), is
-        # said after any panic the test caught.
-        last_words = type ~ /^test abort/ ? "^fatal runtime error: " : "^Error: "
-        for (at = n; at > i && part[at] !~ last_words; at--);
-        if (at > i) {
-          if (part[at - 1] ~ / has overflowed its stack/) at--
-          i = at
-        }
+        # said after any panic the test caught: first, if it is sure to be that.
+        at = said(i, type ~ /^test abort/ ? "^fatal runtime error: " : "^Error: ")
+        if (at && part[at - 1] ~ / has overflowed its stack/) at--
+        if (at && !unsure) i = at
         if (!i) i = theirs
         # That a Drop panicked says less than what it panicked with.
-        also = i != theirs ? theirs : dropped ? latest : 0
+        also = at && unsure ? at : i != theirs ? theirs : dropped ? latest : 0
         if (also) {
           say(also)
           other = why[1]
         }
         if (i) say(i)
-        if (!i || why[1] == other) other = ""
+        if (!i) other = ""
+        for (j = 1; j <= whys; j++) if (why[j] == other) other = ""
       }
       line = harness("^ +expected substring: ")
       if (line != "") {

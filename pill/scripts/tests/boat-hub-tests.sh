@@ -526,6 +526,86 @@ node 2 up
         </testcase>
 EOF
 } > "$tmp/abort.xml"
+# A log in what a panic said, or after it: with an end to the message (a
+# backtrace, or the note in place of one) all before it is the message, and an
+# `Error: ` of a log is not the test's.
+log_case() { # <test>, its stderr on stdin, its last panic what nextest quotes
+  cat > "$tmp/stderr"
+  echo "<testcase name=\"t::$1\" classname=\"pill-hub::logs\" time=\"0.1\">"
+  echo "            <failure message=\"x\" type=\"test failure with exit code 101\">$(awk '/^thread / { said = "" } { said = said $0 "\n" } END { printf "%s", said }' "$tmp/stderr")</failure>"
+  echo "            <system-err>"
+  cat "$tmp/stderr"
+  printf '%s\n' "</system-err>" "        </testcase>"
+}
+short='stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/4fe83d83/library/std/src/panicking.rs:676:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.'
+{
+  log_case in_message <<EOF
+thread &apos;t::in_message&apos; (31) panicked at tests/common/mod.rs:496:17:
+the hub exited before its socket was up (exit status: 1):
+pill-hub: the store is newer than this hub: schema 412, it knows 409
+pill-hub: stopped
+$run_with
+EOF
+  log_case in_assert_eq <<EOF
+thread &apos;t::in_assert_eq&apos; (32) panicked at src/lib.rs:30:9:
+assertion \`left == right\` failed: the gate
+2027-01-02T14:58:58.473Z  INFO hub: up
+pill-hub: stopped
+  left: 1
+ right: 2
+$short
+EOF
+  # What a node that died says last, in the log printed as its test fails.
+  log_case dumped <<EOF
+thread &apos;t::dumped&apos; (33) panicked at src/lib.rs:31:9:
+assertion \`left == right\` failed: the place is listed
+  left: 0
+ right: 1
+$short
+--- the node&apos;s log ---
+2027-01-02T14:58:58.473Z  INFO node: up
+Error: the hub turned this node away: revoked
+EOF
+  # The same log in what the panic said.
+  log_case error_in_message <<EOF
+thread &apos;t::error_in_message&apos; (34) panicked at tests/common/mod.rs:1107:21:
+the node ended (exit status: 1) before a hub welcomed it:
+2027-01-02T14:58:58.473Z  INFO node: up
+Error: the hub turned this node away: revoked
+$run_with
+EOF
+  # Each after a caught panic, which took the note: no end is known.
+  log_case no_end <<EOF
+thread &apos;t::no_end&apos; (35) panicked at src/caught.rs:6:6:
+caught before
+$run_with
+
+thread &apos;t::no_end&apos; (35) panicked at tests/common/mod.rs:1107:21:
+the node ended (exit status: 1) before a hub welcomed it:
+pill-node: up
+Error: the hub turned this node away: revoked
+EOF
+  log_case no_end_quoted <<EOF
+thread &apos;t::no_end_quoted&apos; (36) panicked at src/caught.rs:6:6:
+caught before
+$run_with
+
+thread &apos;t::no_end_quoted&apos; (36) panicked at src/caught.rs:7:7:
+caught again
+Error: &quot;no such vault&quot;
+EOF
+  # Returned after a panic whose message has an end, a log and an error in it.
+  log_case returned <<EOF
+thread &apos;t::returned&apos; (37) panicked at src/caught.rs:8:8:
+the node ended:
+Error: of the node
+$short
+Error: &quot;no such vault&quot;
+EOF
+} > "$tmp/logs.xml"
 # <count> <width>: failures whose why is two lines of about that width, but a
 # short one for each third.
 wide() {
@@ -765,6 +845,38 @@ boat-hub-tests: failed batches: 2"
     stderr: node 1 up
     stderr: node 2 up
     earlier: panicked at src/caught.rs:5:5
+boat-hub-tests: failed batches: 2"
+
+  run "$sh" logs FAKE_FAIL=alpha FAKE_JUNIT="$tmp/logs.xml" -- --batch 2
+  same "$sh: a log in what a panic said is said, and no error of a log hides the panic" "$(sed -n '/^batch 2 FAILED (exit 100):$/,$p' "$tmp/logs.out")" \
+    "batch 2 FAILED (exit 100):
+  pill-hub::logs t::in_message
+    panicked at tests/common/mod.rs:496:17: the hub exited before its socket was up (exit status: 1):
+    pill-hub: the store is newer than this hub: schema 412, it knows 409
+    pill-hub: stopped
+  pill-hub::logs t::in_assert_eq
+    panicked at src/lib.rs:30:9: assertion \`left == right\` failed: the gate
+    2027-01-02T14:58:58.473Z  INFO hub: up
+    pill-hub: stopped
+      left: 1
+     right: 2
+  pill-hub::logs t::dumped
+    panicked at src/lib.rs:31:9: assertion \`left == right\` failed: the place is listed
+      left: 0
+     right: 1
+  pill-hub::logs t::error_in_message
+    panicked at tests/common/mod.rs:1107:21: the node ended (exit status: 1) before a hub welcomed it:
+    2027-01-02T14:58:58.473Z  INFO node: up
+    Error: the hub turned this node away: revoked
+  pill-hub::logs t::no_end
+    panicked at tests/common/mod.rs:1107:21: the node ended (exit status: 1) before a hub welcomed it:
+    also: Error: the hub turned this node away: revoked
+  pill-hub::logs t::no_end_quoted
+    panicked at src/caught.rs:7:7: caught again
+    Error: \"no such vault\"
+  pill-hub::logs t::returned
+    Error: \"no such vault\"
+    also: panicked at src/caught.rs:8:8: the node ended:
 boat-hub-tests: failed batches: 2"
 
   # Many failures with long first lines, in one batch and in two: each one
