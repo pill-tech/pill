@@ -1145,6 +1145,16 @@ async function clocked(kind, seed, body) {
   let landBy = 0;
   let hashBy = 0;
   const asked = [];
+  const land = (to) => {
+    at = to;
+    const was = location.hash;
+    location.hash = stack[at].url;
+    clock.landed++;
+    for (const f of listeners.popstate) f();
+    if (location.hash === was) return;
+    hashBy = Math.max(hashBy, now + upTo(6));
+    later(() => listeners.hashchange.forEach((f) => f({})), hashBy - now);
+  };
   const clock = {
     rand,
     upTo,
@@ -1152,8 +1162,19 @@ async function clocked(kind, seed, body) {
     landed: 0,
     /** The next `lost` steps are never taken, as by a browser that will not step. */
     lost: 0,
+    /**
+     * The next step lands `ms` after it is asked, whatever is asked or lands meanwhile: on the entry it was asked for, or
+     * (`moved`) as far from the one the browser stands on by then.
+     */
+    late: null,
     go(n) {
       if (clock.lost > 0) return void clock.lost--;
+      if (clock.late) {
+        const { ms, moved } = clock.late;
+        const on = at;
+        clock.late = null;
+        return void later(() => land((moved ? at : on) + n), ms);
+      }
       if (kind === "latest" || (kind === "either" && rand() < 0.5)) for (const k of asked.splice(0)) queue.delete(k);
       let from = null;
       const crosses = kind === "crossed" && n > 0;
@@ -1163,14 +1184,7 @@ async function clocked(kind, seed, body) {
         asked.splice(asked.indexOf(k), 1);
         const to = (from ?? at) + n;
         if (to < 0 || to >= stack.length || n === 0) return;
-        at = to;
-        const was = location.hash;
-        location.hash = stack[at].url;
-        clock.landed++;
-        for (const f of listeners.popstate) f();
-        if (location.hash === was) return;
-        hashBy = Math.max(hashBy, now + upTo(6));
-        later(() => listeners.hashchange.forEach((f) => f({})), hashBy - now);
+        land(to);
       }, crosses ? 4 + upTo(4) : landBy - now);
       asked.push(k);
     },
@@ -2527,28 +2541,71 @@ test("#107374: a flow of several entries closed, its step overtaken by the brows
   }
 });
 
-test("#107374: a second Back landing while the first, which overtook a close's step, is still asked about: a yes or a no, the browser stays where the second went", async () => {
+test("#107374: the Backs after the one that overtook a close's step, landing while that one is still asked about: a yes or a no, the browser stays where the last went", async () => {
   const R = await routeAt("#/");
-  const [, target, n, by] = CLOSES[0];
-  for (const [kind, lost] of OVERTAKEN) for (const word of [true, false]) for (const gap of [10, 80, 190]) for (let seed = 1; seed <= 4; seed++) {
+  for (const [how, target, n, by] of CLOSES) for (const [kind, lost] of OVERTAKEN) for (const word of [true, false]) for (const gap of [10, 80, 190]) for (let seed = 1; seed <= 4; seed++) {
     reopened();
     await clocked(kind, seed, async (clock) => {
-      const said = `${kind}, ${lost} lost, a ${word ? "yes" : "no"}, ${gap} ms between, seed ${seed}`;
+      const said = `${n} entries closed ${how}, ${kind}, ${lost} lost, a ${word ? "yes" : "no"}, ${gap} ms between, seed ${seed}`;
       for (const p of [thread("s"), ...flowOf(n)]) R.go(p);
       await clock.run();
       const urls = stack.map((e) => e.url);
       const top = at;
       clock.lost = lost;
       R.closeTo(target, inFlow);
-      const off = R.beforeLeave(() => new Promise((r) => clock.later(() => r(word), 300)));
-      history.back();
-      await clock.run(gap);
-      assert.equal(R.leaveCheckInFlight(), true, `${said}: the first asked about`);
-      history.back();
+      let asks = 0;
+      const off = R.beforeLeave(() => (asks++, new Promise((r) => clock.later(() => r(word), gap * by + 100))));
+      // The last lands on the entry the step was going to, the first not answered yet.
+      for (let i = 1; i <= by; i++) {
+        history.back();
+        await clock.run(gap);
+        assert.deepEqual([at, R.leaveCheckInFlight()], [top - i, true], `${said}: Back ${i} landed, the first asked about`);
+      }
       await clock.run();
       off();
+      assert.equal(asks, 1, `${said}: asked once`);
       assert.deepEqual([R.place(), at], [target, top - by], `${said}: the screen the close put up, on its own entry`);
-      agrees(R, urls, said);
+      // Written over the flow's first screen as the browser came to it, where that is what the close was to do.
+      agrees(R, urls.with(top - by, R.hashOf(target)), said);
+    });
+  }
+});
+
+// The follow-ups of #107472.
+
+test("#107472: a close's step landing after the browser's Back that overtook it: followed where it may be the member's next Back, undone where it can only be the step", async () => {
+  const R = await routeAt("#/");
+  // Never `latest`: there the Back drops the step for good.
+  for (const [how, target, n, by] of CLOSES) for (const kind of ["order", "crossed", "either"]) for (const moved of [false, true]) for (const answer of ["yes at once", "yes", "no"]) for (const ms of [20, 100, 180, 260, 700]) for (let seed = 1; seed <= 2; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${n} entries closed ${how}, ${kind}, landing ${ms} ms late${moved ? ", from where the Back went" : ""}, ${answer}, seed ${seed}`;
+      for (const p of [thread("s"), ...flowOf(n)]) R.go(p);
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      const top = at;
+      clock.late = { ms, moved };
+      R.closeTo(target, inFlow);
+      const asked = [];
+      // Answered at once, or for the Back once the step has landed.
+      const off = R.beforeLeave((next) => (asked.push(R.hashOf(next)), answer === "yes at once" || new Promise((r) => clock.later(() => r(answer === "yes"), ms + 100))));
+      history.back();
+      await clock.run(10);
+      assert.equal(at, top - 1, `${said}: the Back landed first`);
+      await clock.run();
+      off();
+      const lands = (moved ? top - 1 : top) - by;
+      // Two entries or more from where the Back went, on the very entry it was asked for: no Back of the member's goes so
+      // far, so it is known for the step while one is waited for (200 ms), and the Back is the latest.
+      const undone = !moved && by > 2 && ms < 200;
+      const ends = answer === "no" ? top - by : undone ? top - 1 : lands;
+      assert.equal(at, ends, `${said}: the entry the browser ends on`);
+      // The close is written over the flow's first screen as the browser comes to it, but not once the Back was let through.
+      const written = answer === "no" || (answer === "yes" && lands === top - by);
+      const now = written ? urls.with(top - by, R.hashOf(target)) : urls;
+      assert.equal(R.hashOf(R.place()), now[ends], `${said}: the screen that entry holds`);
+      agrees(R, now, said);
+      assert.deepEqual(asked, [urls[top - 1], ...(answer === "yes at once" && !undone ? [urls[lands]] : [])], `${said}: asked for the Back, and for the step only where it is followed`);
     });
   }
 });

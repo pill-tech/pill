@@ -1593,8 +1593,10 @@ function cameBack(): void {
  * after that Back lands too. A step of several entries (a flow closed) has the entry it was asked for where the member's
  * next Back lands too, once the one before is a single entry short of it. Either way it is taken for the step only while the
  * screen that step put up is the one to stay. That screen left, or still asked about, it is the member's latest: undone, a
- * press would be lost, while the step followed there only leaves the screen where its Forward and that Back come to, or
- * where the close was going.
+ * press would be lost, while the step followed there only leaves the screen where that step and the Back come to together,
+ * or on the entry the close was going to. That entry holds the close's screen, unless the close was to be written over the
+ * flow's first (`closeTo`) and the Back was let through before the step landed: the write is dropped then (`accepted`), and
+ * it is the flow's first screen that shows.
  */
 function ownStep(r: Return, before: number): boolean {
   if (cursor === before) return true;
