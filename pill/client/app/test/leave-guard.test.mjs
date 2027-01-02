@@ -2729,27 +2729,126 @@ test("#107696: a close made while a step taken by what waited before it is in fl
   }
 });
 
+// The follow-ups of #108054.
+
+test("#108054: a close asked as the step lands, behind a press that waited on the way back: never asked about while that press's step is in flight, and never made over the screen the step went to", async () => {
+  const list = P("prj_1", { kind: "none" });
+  const R = await routeAt("#/");
+  // A yes before the press's step lands, and long after it has. `lost`: the browser will not step home, and the press is made
+  // from where it stands: ahead of the close all the same.
+  for (const kind of ENGINES) for (const lost of [false, true]) for (const n of [1, 2, 3, 4]) for (const target of [thread("s"), list]) for (const wait of [0, 40, 900, 2500]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}${lost ? ", the way back given up" : ""}, ${n} entries, to ${R.hashOf(target)}, answered after ${wait} ms, seed ${seed}`;
+      const flow = flowOf(n);
+      for (const p of [thread("r"), thread("s"), ...flow]) R.go(p);
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      const top = at;
+      const first = top - n + 1;
+      R.goBack();
+      await clock.run();
+      // The app's Forward, lost, its screen up; the browser's Back over it, refused: the flow's last is stepped back to.
+      clock.lost = 1;
+      R.goForward();
+      const before = n > 1 ? flow.at(-2) : thread("s");
+      let back = false;
+      const asked = [];
+      const off = R.beforeLeave((next, from) => {
+        if (!back) {
+          if (lost) clock.lost = Infinity;
+          return false;
+        }
+        clock.lost = 0;
+        asked.push([R.hashOf(from), R.hashOf(next), R.stepInFlight()]);
+        return R.hashOf(next) === R.hashOf(before) || new Promise((r) => clock.later(() => r(true), wait));
+      });
+      // As the caller that waits for a step does (Files): only while the flow's screen is still the one shown.
+      R.afterStep(() => void (inFlow(R.place()) && R.closeTo(target, inFlow)));
+      const landed = clock.landed;
+      history.back();
+      while (clock.landed === landed) await clock.run(1);
+      assert.deepEqual([at, R.place()], [top - 2, flow.at(-1)], `${said}: refused, the browser on its way back`);
+      back = true;
+      // The screen behind: a step taken once home, just before the close.
+      R.go(before, { replace: true });
+      await clock.run();
+      off();
+      // The close is asked about from the screen the press went to, once the browser is there; out of the flow by that
+      // press, there is nothing left to close, and it is not asked about at all.
+      const press = [R.hashOf(flow.at(-1)), R.hashOf(before), false];
+      assert.deepEqual(asked, n > 1 ? [press, [R.hashOf(before), R.hashOf(target), false]] : [press], `${said}: what the guard was asked`);
+      const over = target === list && n > 1;
+      assert.deepEqual([at, R.hashOf(R.place())], over ? [first, R.hashOf(list)] : [first - 1, R.hashOf(thread("s"))], `${said}: closed`);
+      agrees(R, over ? urls.with(first, R.hashOf(list)) : urls, said);
+    });
+  }
+});
+
+test("#108054: a go asked as the step lands, behind a press that waited on the way back: asked about once that press's step has landed, from the screen it went to", async () => {
+  const R = await routeAt("#/");
+  for (const kind of ENGINES) for (const wait of [0, 40, 900, 2500]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, answered after ${wait} ms, seed ${seed}`;
+      const [first, last] = flowOf(2);
+      const to = thread("x");
+      for (const p of [thread("r"), thread("s"), first, last]) R.go(p);
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      const top = at;
+      R.goBack();
+      await clock.run();
+      clock.lost = 1;
+      R.goForward();
+      let back = false;
+      const asked = [];
+      const off = R.beforeLeave((next, from) => {
+        if (!back) return false;
+        asked.push([R.hashOf(from), R.hashOf(next), R.stepInFlight()]);
+        return R.hashOf(next) === R.hashOf(first) || new Promise((r) => clock.later(() => r(true), wait));
+      });
+      R.afterStep(() => R.go(to));
+      const landed = clock.landed;
+      history.back();
+      while (clock.landed === landed) await clock.run(1);
+      back = true;
+      R.go(first, { replace: true });
+      await clock.run();
+      off();
+      assert.deepEqual(asked, [[R.hashOf(last), R.hashOf(first), false], [R.hashOf(first), R.hashOf(to), false]], `${said}: what the guard was asked`);
+      assert.deepEqual([at, R.hashOf(R.place())], [top, R.hashOf(to)], `${said}: gone to`);
+      agrees(R, urls.with(top, R.hashOf(to)), said);
+    });
+  }
+});
+
 /**
  * One run of moves picked by `seed`, and all that must hold of it after. `rich` (#107097): several entries of the file, at one
  * address and at others, the app's own Back and Forward among the moves, started from any entry, and a guard of the file's alone,
  * so a step of the app's comes to the file too. Else one entry of the file, started on it, every screen guarded. `rich` closes
- * the file too (#107696), onto the screen behind it and onto one it was not opened from.
+ * the file too (#107696), onto the screen behind it and onto one it was not opened from. `returning` (#108054), a `rich` one:
+ * started on the way back to the file after a refused Back or Forward over a lost step of the app's, closes asked as that
+ * step lands and mostly a press to the screen behind waiting already, more such closes among the moves.
  */
-const anyRun = (R, kind, seed, rich, tally = { closed: 0, written: 0 }) => (reopened(), clocked(kind, seed, async (clock) => {
+const anyRun = (R, kind, seed, rich, tally = { closed: 0, written: 0, deferred: 0 }, returning = false) => (reopened(), clocked(kind, seed, async (clock) => {
   const of = (extra) => P("prj_1", { kind: "deliverable", id: "del_a", ...extra });
   const D = of({});
   let urls;
+  const opened = [C, thread("q"), COMPARE, thread("s"), D, thread("t"), D, COMPARE, D, thread("x")];
+  // `returning`: the file's entry come to, and the way the app steps there; the browser's own step is the other way.
+  const [onto, by] = [[3, 1], [5, 1], [8, 1], [8, 1], [3, -1], [8, -1]][returning ? clock.upTo(5) : 0];
   if (rich) {
-    for (const p of [C, thread("q"), COMPARE, thread("s"), D, thread("t"), D, COMPARE, D, thread("x")]) R.go(p);
+    for (const p of opened) R.go(p);
     await clock.run();
-    history.go(-clock.upTo(8));
+    history.go(returning ? onto - by - at : -clock.upTo(8));
     await clock.run();
     clock.landed = 0;
     urls = stack.map((e) => e.url);
   } else ({ urls } = await fileAmong(R, clock, ["q", "r", "s", "t"], ["x", "y"]));
   const home = at;
   // Odd: every answer a no, so the file stays (`rich`: once come to) and only its own entry may change.
-  const yes = seed % 2 === 0 ? 0.3 : 0;
+  const yes = seed % 2 === 0 ? (returning ? 0.6 : 0.3) : 0;
   // The entries as they should come to be, from the answers given and where the browser stood then, never read back from
   // the history written: a traversal changes none, and a `go` let through cuts what is ahead and adds its own. The file's
   // is known by its screen, its address any picked for it.
@@ -2793,9 +2892,13 @@ const anyRun = (R, kind, seed, rich, tally = { closed: 0, written: 0 }) => (reop
     unwritten.set(to, known ? first : null);
     tally.closed++;
   });
+  // The answer given at once, while one is set (`returning`, as it is started).
+  let set = null;
+  const asks = [];
   const off = R.beforeLeave((next, from) => {
-    const open = rich && screenOf(R.hashOf(from)) !== FILE;
-    const word = open || clock.rand() < yes;
+    asks.push(R.hashOf(next));
+    const open = set !== null || (rich && screenOf(R.hashOf(from)) !== FILE);
+    const word = set ?? (open || clock.rand() < yes);
     const to = R.hashOf(next);
     const landed = clock.landed;
     const answer = () => {
@@ -2829,8 +2932,30 @@ const anyRun = (R, kind, seed, rich, tally = { closed: 0, written: 0 }) => (reop
     if (behind && !from) return;
     const to = from ?? (fixed++ ? P("prj_1", { kind: "outcome", id: `out_${fixed}` }) : P(null, { kind: "settings-page" }));
     if (!from) closes.add(R.hashOf(to));
-    R.closeTo(to, ofFile);
+    // Neither asked about nor made as it is asked, and its flow read again later: one that waited.
+    const [asked, gone] = [asks.length, left.length];
+    let waited = false;
+    R.closeTo(to, (p) => {
+      if (waited) tally.deferred++;
+      waited = false;
+      return ofFile(p);
+    });
+    waited = !asks.slice(asked).includes(R.hashOf(to)) && !left.slice(gone).includes(screenOf(R.hashOf(to)));
   };
+  const closeAsLands = () => R.afterStep(() => close(clock.rand() < 0.3));
+  if (returning) {
+    clock.lost = 1;
+    set = true;
+    if (by > 0) R.goForward();
+    else R.goBack();
+    set = false;
+    for (let i = clock.upTo(2); i > 0; i--) closeAsLands();
+    history.go(-by);
+    while (clock.landed === 0) await clock.run(1);
+    set = null;
+    assert.deepEqual([at, screenOf(R.hashOf(R.place()))], [onto - 2 * by, FILE], `${kind}, seed ${seed}: refused, the browser on its way back`);
+    if (clock.rand() < 0.7) R.go(opened[onto - 2], { replace: true });
+  }
   let t = 0;
   for (let i = 3 + clock.upTo(4); i > 0; i--) {
     const [name, move] = [
@@ -2848,7 +2973,9 @@ const anyRun = (R, kind, seed, rich, tally = { closed: 0, written: 0 }) => (reop
       ["close", () => close(true)],
       ["close to a fixed screen", () => close(false)],
       ["close to a fixed screen", () => close(false)],
-    ][clock.upTo(rich ? 13 : 7)];
+      ["close as a step lands", closeAsLands],
+      ["close as a step lands", closeAsLands],
+    ][clock.upTo(returning ? 15 : rich ? 13 : 7)];
     did.push(`${name}@${t}`);
     clock.later(move, t);
     t += clock.rand() < 0.2 ? 1500 : clock.upTo(8);
@@ -2862,7 +2989,7 @@ const anyRun = (R, kind, seed, rich, tally = { closed: 0, written: 0 }) => (reop
   await clock.run();
   off2();
   offLeave();
-  const said = `${kind}, seed ${seed}${rich ? ", rich" : ""} (${did.join(" ")})`;
+  const said = `${kind}, seed ${seed}${returning ? ", on the way back" : rich ? ", rich" : ""} (${did.join(" ")})`;
   settle();
   assert.deepEqual(stack.map((e) => screenOf(e.url)), expected, `${said}: the entries the answers come to`);
   for (const { url } of stack) assert.ok(screenOf(url) !== FILE || picks.has(url), `${said}: the file's entry holds an address picked for it, not ${url}`);
@@ -2884,12 +3011,21 @@ for (const rich of [false, true]) {
   test(`#57752${rich ? ", #107097" : ""}: any run of the browser's traversals and the app's own moves, steps back lost now and then${rich ? ", several entries of the file and the app's own Back, Forward and closes among them" : ""}: no entry is written over but the screen's own`, async () => {
     const R = await routeAt("#/");
     for (const kind of ENGINES) {
-      const tally = { closed: 0, written: 0 };
+      const tally = { closed: 0, written: 0, deferred: 0 };
       for (let seed = 1; seed <= 300; seed++) await anyRun(R, kind, seed, rich, tally);
       assert.equal(tally.written > 0, rich, `${kind}: closes onto a fixed screen among them (${tally.closed}), and written (${tally.written})`);
     }
   });
 }
+
+test("#108054: any such run started on the way back after a refused Back, closes waiting for a step among its moves: no entry is written over but the file's own", async () => {
+  const R = await routeAt("#/");
+  for (const kind of ENGINES) {
+    const tally = { closed: 0, written: 0, deferred: 0 };
+    for (let seed = 1; seed <= 2000; seed++) await anyRun(R, kind, seed, true, tally, true);
+    assert.ok(tally.deferred > 50 && tally.written > 0, `${kind}: closes that waited among them (${tally.deferred}), and written (${tally.written})`);
+  }
+});
 
 test("DeliverablePage's Backs, read as source: every one goes through the route's guarded moves, none around them", () => {
   const sidebar = strip(source("shell/Sidebar.tsx"));

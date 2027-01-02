@@ -846,6 +846,12 @@ export function closeTo(target: Place, owns: Owns): void {
   if (!overFlow(k, next) && returning()) return;
   // The entry to go back to, when the one just behind the flow is `target`.
   const dest = entryAt(cursor - k) === write(next) ? cursor - k : null;
+  if (asking) return;
+  // Behind the moves that wait on the way back, which are made first: one of them may leave the flow, as a step may.
+  if (returning()) return void restoring!.then.push(() => closeWaited(target, owns, dest));
+  const from = shown;
+  if (atShown()) cameBack();
+  if (shown !== from) return closeWaited(target, owns, dest);
   guarded(next, shownPlace(), () => closeNow(target, owns, dest));
 }
 /** `closeTo` once the screen shown may be left. `dest`: the entry of `target` just behind the flow as it was asked, if any. */
@@ -860,9 +866,9 @@ function closeNow(target: Place, owns: Owns, dest: number | null): void {
   closeOverFlow(target, owns);
 }
 /**
- * A close that waited for a step, once it landed: to the same entry of `target`, however far that is from there, or with
- * none, over what the flow has behind it now. Not made where the step left the flow with no such entry to go to: there is
- * nothing left to close, and the screen come to is not the flow's to write over.
+ * A close that waited for a step, once it landed, or for the moves of a way back: to the same entry of `target`, however
+ * far that is from there, or with none, over what the flow has behind it now. Not made where the step or a move left the
+ * flow with no such entry to go to: there is nothing left to close, and the screen come to is not the flow's to write over.
  */
 function closeWaited(target: Place, owns: Owns, dest: number | null): void {
   if (stepping) return closeNow(target, owns, dest);
@@ -1348,7 +1354,8 @@ function step(by: number): void {
     restoring.wait = RETURN_MS;
     return comeBack();
   }
-  guarded(parse(to), shownPlace(), () => stepBy(by));
+  // A step taken by what waited on the way back is the one on its way: this one is dropped, as any is then (`goBack`).
+  guarded(parse(to), shownPlace(), () => void (stepping || stepBy(by)));
 }
 /**
  * `by` entries back (negative) or forward through this session's stack, as the browser's own buttons do. Its leave
@@ -2095,7 +2102,15 @@ function guarded(next: Place, from: Place, move: () => void): void {
   // the screen that one already left.
   if (returning()) return void restoring!.then.push(() => (stepping ? move() : guarded(next, shownPlace(), move)));
   // Home: the way back is over. Given up, its entry is kept until a yes: a no leaves the screen, and `home`, as they were.
-  if (atShown()) cameBack();
+  if (atShown()) {
+    cameBack();
+    // What waited on the way back has run, and may have left the screen or be leaving it. One still asked about: this one is
+    // dropped for it, as any asked meanwhile. A step on its way: joined or waited for, as above, never asked about first: a
+    // yes that came once the step had landed would move from another screen than the one asked about. Else asked anew.
+    if (asking) return;
+    if (stepping) return move();
+    from = shownPlace();
+  }
   const answered = (yes: boolean): void => {
     asking = false;
     const stray = takeStray();
@@ -2112,8 +2127,17 @@ function guarded(next: Place, from: Place, move: () => void): void {
         lapsedUnder = shownUnder();
         lapsedOn = restoring.home;
       }
-      cameBack();
-      return move();
+      // What waits for a step (`afterStep`) runs behind the move, as in `accepted`: run first, a close could leave the
+      // screen, and the move be made from another than the one asked about.
+      const running = resuming;
+      resuming = true;
+      try {
+        cameBack();
+        move();
+      } finally {
+        resuming = running;
+      }
+      return resume();
     }
     // The browser stepped through its history while the guard was asked (its Back during the close steps of the app's
     // own Back): `move` was asked from the entry it left. A no steps the history back to the screen shown; a yes puts up
