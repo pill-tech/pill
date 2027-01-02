@@ -528,11 +528,16 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
         await new Promise((r) => setTimeout(r, 20));
       }
     };
+    /** Edit turned on once the view's own read has begun: bytes Edit read first would open the view too. */
+    const edit = async (page, url) => {
+      await page.until(`!!document.querySelector(".pdfe-toggle")`);
+      if (url === "/f/slow.pdf") await served("the view's read", () => slow.base);
+      await page.run(`document.querySelector(".pdfe-toggle").click()`);
+    };
     /** Edit on (its save never lands), a blank page added and drawn, and the first page shown again. */
     const addPage = async (page, url) => {
       await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", hold: true, url: ${J(url)} }); true`);
-      await page.until(`!!document.querySelector(".pdfe-toggle")`);
-      await page.run(`document.querySelector(".pdfe-toggle").click()`);
+      await edit(page, url);
       await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
       await page.run(`window.__btn("Add a blank page").click()`);
       await page.until(`${readout}.includes("of 2")`, 30_000);
@@ -581,9 +586,8 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
         await page.run(`window.__m.dispose(); true`);
         slow.holdWhole = true;
         await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", hold: true, url: "/f/slow.pdf" }); true`);
-        await page.until(`!!document.querySelector(".pdfe-toggle")`);
-        await page.run(`document.querySelector(".pdfe-toggle").click()`);
-        await served("the view's read and Edit's", () => slow.base && slow.whole);
+        await edit(page, "/f/slow.pdf");
+        await served("Edit's read", () => slow.whole);
         slow.fail();
         await page.until(`document.querySelector(".dla-notice-t")?.textContent === "This PDF couldn’t be opened"`);
         slow.whole();
