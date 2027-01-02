@@ -2043,13 +2043,16 @@ fn sandbox_providers_like<'a>(providers: &'a [pill_proto::SandboxProvider], aske
 
 /// What a thread that reaches no sandbox provider may do instead of naming
 /// one to `tool`. A sandbox a job kept is found by its own id, whatever
-/// provider its caller reaches now (`board::kept_sandbox_for`); a job, or a
-/// list, is held to that reach with none named too
+/// provider its caller reaches now (`board::kept_sandbox_for`), unless two
+/// providers keep one of that id. Then, and for one a job left and none kept
+/// (looked for only in reach with none named, `board::destroy_orphan`), its
+/// provider's id finds it, in reach or not. A job, or a list, is held to
+/// that reach with none named too
 /// (`sandbox_jobs::job_providers_for`, `sandbox_jobs::list_provider_for`),
 /// so leaving it out is no way round there.
 fn none_reached_hint(tool: &str) -> &'static str {
     match tool {
-        "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => "leave `provider` out, a kept sandbox is found by its `sandbox` id alone",
+        "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => "leave `provider` out (a kept sandbox is found by its `sandbox` id alone), or give its `sbx_` id",
         _ => "add one in Places or set who may use it there first (leaving it out finds none either)",
     }
 }
@@ -19938,11 +19941,12 @@ pub(crate) mod tests {
     const NAME_A_PROVIDER: [&str; 5] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_preview_revoke", "sandbox_destroy"];
 
     /// What `tool` is told of the provider name `asked` where its thread
-    /// reaches no provider: to leave it out only where that finds one.
+    /// reaches no provider: to leave it out, or give its id, only where that
+    /// finds one.
     fn none_reached(asked: &str, tool: &str) -> String {
         let hint = match tool {
             "job_start" | "sandboxes_list" => "add one in Places or set who may use it there first (leaving it out finds none either)",
-            _ => "leave `provider` out, a kept sandbox is found by its `sandbox` id alone",
+            _ => "leave `provider` out (a kept sandbox is found by its `sandbox` id alone), or give its `sbx_` id",
         };
         format!("No sandbox provider is named `{asked}`, and this thread reaches none: {hint}")
     }
@@ -20142,12 +20146,20 @@ pub(crate) mod tests {
         for tool in NAME_A_PROVIDER {
             assert_eq!(w.named(&unplaced, tool, json!("boat")).await.unwrap_err(), none_reached("boat", tool));
         }
-        // As that hint says, a job or a list with none named finds none.
-        let open = w.open.clone();
+        // As that hint says, a job or a list with none named finds none: for
+        // the job, though there is a provider for heavy jobs.
+        w.sent("sandbox_provider.update", json!({ "provider": boat, "use_for_heavy_jobs": true })).await;
+        let (open, sealed) = (w.open.clone(), w.sealed.clone());
         assert_eq!(w.named(&open, "job_start", json!("boat")).await.unwrap_err(), none_reached("boat", "job_start"));
-        for (read, name, args, said) in [(false, "job.start", json!({ "thread": open, "command": "ls", "sandbox": {} }), "heavy"), (true, "sandboxes.list", json!({}), "no sandbox provider set up reaches this work")] {
+        for (read, name, args, said) in [(false, "job.start", json!({ "thread": open, "command": "ls", "sandbox": {} }), pill_proto::sandbox_jobs::NO_HEAVY_PROVIDER_REACHES), (true, "sandboxes.list", json!({}), "no sandbox provider set up reaches this work")] {
             let (content, error) = w.hub.tools.run_for_socket(&open, read, name, args, format!("out-{name}")).await;
             assert!(error.as_deref().is_some_and(|why| why.contains(said)), "{name}: {error:?} {content}");
+        }
+        // Its reach alone decides that: the same job of a thread it covers
+        // gets as far as the system asked for, which it does not allow.
+        for (thread, said) in [(&open, pill_proto::sandbox_jobs::NO_HEAVY_PROVIDER_REACHES), (&sealed, pill_proto::sandbox_jobs::NO_MACOS_PROVIDER_IN_REACH)] {
+            let (content, error) = w.hub.tools.run_for_socket(thread, false, "job.start", json!({ "thread": thread, "command": "ls", "sandbox": { "os": "macos" } }), format!("mac-{thread}")).await;
+            assert!(error.as_deref().is_some_and(|why| why.contains(said)), "{thread}: {error:?} {content}");
         }
     }
 
