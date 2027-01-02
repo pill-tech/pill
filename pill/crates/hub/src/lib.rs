@@ -2032,6 +2032,9 @@ impl Hub {
             let counting = places.counting(Duration::from_secs(60));
             stop_on_demotion.push(counting.abort_handle());
             tasks.push(counting);
+            let pauses = places.telling_pauses();
+            stop_on_demotion.push(pauses.abort_handle());
+            tasks.push(pauses);
         }
         // Curated enrichment writes the record: never on a copy the hub
         // left behind.

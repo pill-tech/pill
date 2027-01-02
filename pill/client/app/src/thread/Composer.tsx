@@ -4045,6 +4045,7 @@ export function Composer(props: {
                 modelless={inProject()}
                 reaching={threadReach().reaching}
                 reachingIncomplete={threadReach().incomplete}
+                reachingPending={threadReach().pending}
                 where={where()}
                 opener={(open) => (openPicker = open)}
                 // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it. Nothing

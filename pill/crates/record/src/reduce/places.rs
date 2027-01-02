@@ -2107,6 +2107,8 @@ pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder
         let at = before.iter().position(|p| &p.id == id).expect("checked above");
         row.sandbox_providers.push(before.swap_remove(at));
     }
+    // Kept in the providers' order, so the hub saying the same set again still writes nothing.
+    row.sandbox_paused.sort_by_key(|paused| a.providers.iter().position(|p| p == paused));
     ctx.put(&mut row)?;
     ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), said(&row, true));
     Ok(Output::Done)
@@ -2185,6 +2187,7 @@ pub(crate) fn sandbox_provider_remove(ctx: &mut Ctx, a: &OnSandboxProvider) -> R
         return invalid("no such sandbox provider");
     }
     row.sandbox_jobs.providers.remove(&a.provider);
+    row.sandbox_paused.retain(|p| p != &a.provider);
     ctx.put(&mut row)?;
     ctx.emit(EventKind::SandboxProviderRemoved, ctx::row_ref(&row), json!({ "provider": a.provider }));
     super::targets::sandbox_provider_gone(ctx, &a.provider, "its sandbox provider was removed")?;
@@ -2234,6 +2237,20 @@ pub(crate) fn sandbox_counted(ctx: &mut Ctx, a: &SandboxCounted) -> R<Output> {
     // Not `SandboxProviderUpdated`, which is a provider's settings or what it
     // can do: waiting turns and jobs are weighed again at each of those.
     ctx.emit(EventKind::SandboxProviderCounted, ctx::row_ref(&row), json!({ "provider": a.provider, "count": a.count }));
+    Ok(Output::Done)
+}
+
+/// The providers the hub takes as paused by their operator now, kept for the
+/// screens alone (`Workspace::sandbox_paused`): nothing here is held back by
+/// it. Told to no one as an event: it passes by itself.
+pub(crate) fn sandbox_paused(ctx: &mut Ctx, a: &SandboxPaused) -> R<Output> {
+    let mut row = workspace(ctx)?;
+    let paused: Vec<SandboxProviderId> = row.sandbox_providers.iter().map(|p| &p.id).filter(|id| a.providers.contains(id)).cloned().collect();
+    if row.sandbox_paused == paused {
+        return skipped("it is that already");
+    }
+    row.sandbox_paused = paused;
+    ctx.put(&mut row)?;
     Ok(Output::Done)
 }
 

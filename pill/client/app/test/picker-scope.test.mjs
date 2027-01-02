@@ -163,8 +163,39 @@ test("where new work would start is kept when the rows already say it cannot run
   assert.equal(X.placeChoiceBeforeTargets({ ...pw, home: `node:${N2}` }), true);
   assert.equal(X.placeChoiceBeforeTargets({ ...pw, inherited: `vm:${N2}` }), true);
   assert.equal(X.placeChoiceBeforeTargets({ ...pw, inherited: `node:${N1}` }), false, "one it reaches: the count says");
-  // Work named nowhere: the whole workspace, as before.
-  assert.equal(X.placeChoiceBeforeTargets({ nodes: [studio], workspace: { hub_state: "running", sandbox_providers: [] }, places, where: { thread: null, project: null }, inherited: `sandbox:${POOL}` }), false);
+  // Work named nowhere, the whole workspace: a provider no longer there is out of the answer too, so kept.
+  assert.equal(X.startsStuck(tg(["node", [t("node", `node:${N1}`, "Studio server")]]), null, `sandbox:${POOL}`), true);
+  assert.equal(X.placeChoiceBeforeTargets({ nodes: [studio], workspace: { hub_state: "running", sandbox_providers: [] }, places, where: { thread: null, project: null }, inherited: `sandbox:${POOL}` }), true);
+});
+
+test("work that starts at a paused provider keeps the picker at once; one only not known yet never brings it in", () => {
+  const studio = node(N1, "Studio server");
+  const places = [place(P1, "Studio place", N1)];
+  const ask = (more) => X.placeChoiceBeforeTargets({ nodes: [studio], places, where: { thread: null, project: null }, ...more });
+  const paused = poolWs({ sandbox_paused: [POOL] });
+  // One machine and one provider, paused: one target can take work, so the count alone hides it.
+  assert.equal(ask({ workspace: paused }), false, "control: nothing starts at the provider");
+  const answer = tg(["sandbox", [t("sandbox", `sandbox:${POOL}`, "Cloud pool", false)]], ["node", [t("node", `node:${N1}`, "Studio server")]]);
+  for (const starts of ["inherited", "home"]) {
+    assert.equal(X.startsStuck(answer, starts === "home" ? `sandbox:${POOL}` : null, starts === "home" ? null : `sandbox:${POOL}`), true, "the answer keeps it");
+    assert.equal(ask({ workspace: paused, [starts]: `sandbox:${POOL}` }), true, starts);
+  }
+  assert.equal(ask({ workspace: paused, inherited: "sandbox:auto" }), true, "the order, its one provider paused");
+  // A thread living in its own sandbox there.
+  assert.equal(ask({ workspace: paused, where: { thread: T1, project: null }, thread: { id: T1, place: null }, reached: reachedBy(work(null)), inherited: `sandbox:${POOL}` }), true);
+  // `offered`, the list the caller has, is the one read.
+  assert.equal(ask({ workspace: paused, inherited: `sandbox:${POOL}`, offered: tg(["sandbox", [t("sandbox", `sandbox:${POOL}`, "Cloud pool")]]) }), false);
+
+  // Not known yet, never stuck: no workspace read, an integrated provider the hub has not counted, and one that takes
+  // work only in a sandbox connected as a node while no node is read.
+  assert.equal(ask({ workspace: null, inherited: `sandbox:${POOL}` }), false);
+  const boat = (more) => ({ hub_state: "running", sandbox_providers: [{ id: POOL, name: "boat.dev", kind: "integrated", plugin: "boat.dev", ...more }] });
+  assert.equal(ask({ workspace: boat({}), inherited: `sandbox:${POOL}` }), false, "not counted");
+  assert.equal(ask({ workspace: { ...boat({}), sandbox_paused: [POOL] }, inherited: `sandbox:${POOL}` }), true, "not counted, and paused: known");
+  const jobs = { hub_state: "running", sandbox_providers: [{ id: POOL, name: "Job pool", kind: "custom", capabilities: { endpoint: false } }] };
+  assert.equal(ask({ nodes: [], workspace: jobs, inherited: `sandbox:${POOL}` }), false, "its sandboxes may only not have come yet");
+  assert.equal(ask({ workspace: jobs, inherited: `sandbox:${POOL}` }), true, "the nodes read, none of them its own");
+  assert.equal(ask({ nodes: [studio, node(SB, "pool box", { sandbox: POOL })], workspace: jobs, inherited: `sandbox:${POOL}` }), true, "one connected: two targets");
 });
 
 test("the chip's name before the answer is the one the answer will give (#64000 m3)", () => {
@@ -252,6 +283,88 @@ test("the chip's name before the answer is the one the answer will give (#64000 
   assert.equal(before({ target: "sandbox:sbx_gone" }).unlisted, "No longer available");
   assert.equal(before({ target: "node:nod_new" }).unlisted, "Machine", "one the rows do not hold yet: a row of its own too, so the list has it ticked");
   assert.equal(before({ target: `node:${N2}` }).unlisted, null);
+});
+
+test("a provider its operator paused reads Unavailable from the rows, as the answer says it", () => {
+  const LAB = "sbx_01JD0000000000000000000004";
+  const cloud = { id: POOL, name: "Cloud pool", kind: "custom", capabilities: { endpoint: true } };
+  const lab = { ...cloud, id: LAB, name: "Lab" };
+  const ws = (sandbox_providers, ...sandbox_paused) => ({ hub_state: "running", sandbox_providers, ...(sandbox_paused.length ? { sandbox_paused } : {}) });
+  const studio = [node(N1, "Studio server")];
+  const list = (workspace, nodes = []) => X.placeBeforeTargets({ nodes, places: [], workspace, where: { thread: T1 }, reached: null }).targets.groups.flatMap((g) => g.targets.map((t) => `${t.label}${t.available ? "" : " (Unavailable)"}`));
+  const choice = (workspace, nodes) => X.placeChoiceBeforeTargets({ nodes, places: [], workspace, where: { thread: T1 }, reached: null });
+  assert.deepEqual(list(ws([lab, cloud])), ["Lab", "Cloud pool", "Lab → Cloud pool"], "an older hub says no pause");
+  assert.deepEqual(list(ws([lab, cloud], LAB)), ["Lab (Unavailable)", "Cloud pool", "Lab → Cloud pool"], "their order still takes a thread, at the other");
+  assert.deepEqual(list(ws([lab, cloud], LAB, POOL)), ["Lab (Unavailable)", "Cloud pool (Unavailable)", "Lab → Cloud pool (Unavailable)"]);
+  // One for jobs alone takes a thread in a sandbox connected already, paused or not, as `sandbox_jobs` leaves it.
+  assert.deepEqual(list(ws([{ id: LAB, name: "Lab", kind: "custom" }], LAB), [node(SB, "lab box", { sandbox: LAB })]), ["Lab"]);
+  // Whether there is a choice counts it as the answer does: only what can take a thread now.
+  assert.equal(choice(ws([lab]), studio), true);
+  assert.equal(choice(ws([lab], LAB), studio), false, "one machine beside a paused provider");
+  assert.equal(choice(ws([lab, cloud], LAB), []), true, "the other, and their order");
+  assert.equal(choice(ws([lab, cloud], LAB, POOL), studio), false);
+  // Where work is said to run is not a choice of where: the indicators never come and go with a pause.
+  assert.equal(X.hasMultipleTargetsFromRows(studio, ws([lab], LAB)), true);
+});
+
+test("an Agent-Managed server is never one of a provider's sandboxes, as the hub's pool leaves it out", () => {
+  const jobs = { hub_state: "running", sandbox_providers: [{ id: POOL, name: "Lab", kind: "custom" }] };
+  const box = node(SB, "lab box", { sandbox: POOL });
+  const managed = { ...box, agent_managed: { label: "web-1", integration_id: "hetzner-cloud" } };
+  const offered = (nodes) => X.placeBeforeTargets({ nodes, places: [], workspace: jobs, where: { thread: T1 }, reached: null }).targets.groups[0].targets[0].available;
+  assert.equal(offered([box]), true);
+  assert.equal(offered([managed]), false);
+  assert.equal(X.countTargetsFromRows([node(N1, "Studio server"), box], jobs), 2);
+  assert.equal(X.countTargetsFromRows([node(N1, "Studio server"), managed], jobs), 1);
+});
+
+test("a parent not come yet: the list offers what the loaded part reaches, and a target set out of it stays in its own group", () => {
+  const nodes = [node(N1, "Studio server"), node(N2, "Home server")];
+  const places = [place(P1, "Studio place", N1), place(P2, "Home place", N2, { projects: { kind: "only", projects: [OTHER] }, threads: { kind: "none" } })];
+  const before = (more) => X.placeBeforeTargets({ nodes, places, workspace: { hub_state: "running", sandbox_providers: [] }, where: { thread: T1 }, thread: { id: T1 }, reached: reachedBy(work(PRJ)), reachUnsettled: true, ...more });
+  const list = (b) => b.targets.groups.flatMap((g) => g.targets.map((t) => t.label));
+  assert.deepEqual(list(before({})), ["Studio server"], "never a machine the loaded part does not reach");
+  const set = before({ target: `node:${N2}` });
+  assert.deepEqual([set.words, set.unlisted, list(set)], ["Home server", null, ["Home server", "Studio server"]], "kept as the choice, listed with the machines, never a row apart");
+  assert.equal(before({ inherited: `node:${N2}` }).words, "Home server");
+  assert.deepEqual([before({ target: `node:${N1}` }).words, before({ target: `node:${N1}` }).unlisted], ["Studio server", null]);
+  // The whole reach read: one it does not reach is lost, as the answer says.
+  assert.equal(before({ target: `node:${N2}`, reachUnsettled: false }).words, "No longer available");
+});
+
+test("a parent not come yet: a paused provider or an offline machine set as the place is Unavailable in its own group, as once the parent comes", () => {
+  const only = { kind: "only", projects: [OTHER] };
+  const nodes = [node(N1, "Studio server"), node(N2, "Home server", vmOn)];
+  const places = [place(P1, "Studio place", N1), place(P2, "Home place", N2, { projects: only, threads: { kind: "none" } })];
+  const SPARE = "sbx_01JD0000000000000000000003";
+  const provider = (id, name, more) => ({ id, name, kind: "custom", capabilities: { endpoint: true }, ...more });
+  const workspace = { hub_state: "running", sandbox_paused: [POOL], sandbox_providers: [provider(POOL, "Cloud pool", { reach: { projects: only, threads: { kind: "none" } } }), provider(SPARE, "Spare pool")] };
+  const offline = new Set([N2]);
+  const before = (target, more) => X.placeBeforeTargets({ nodes, places, workspace, offline, where: { thread: T1 }, thread: { id: T1 }, target, reached: reachedBy(work(PRJ)), reachUnsettled: true, ...more });
+  const row = (b, target) => b.targets.groups.flatMap((g) => g.targets.filter((x) => x.target === target).map((x) => [g.kind, x.label, x.available]));
+  const everywhere = { reached: reachedBy(work(OTHER)), reachUnsettled: false };
+  for (const [target, said] of [
+    [`sandbox:${POOL}`, ["sandbox", "Cloud pool", false]],
+    [`node:${N2}`, ["node", "Home server", false]],
+    [`vm:${N2}`, ["vm", "Home server, Isolated VM", false]],
+  ]) {
+    assert.deepEqual(row(before(""), target), [], `control: ${target} is out of the part that is in`);
+    const waiting = before(target);
+    assert.deepEqual([waiting.unlisted, row(waiting, target)], [null, [said]], target);
+    const come = before(target, everywhere);
+    assert.deepEqual([come.unlisted, row(come, target), come.words, come.chain], [null, [said], waiting.words, waiting.chain], `${target}, once the parent comes`);
+    // Nothing else out of reach comes in with it.
+    const others = (b) => b.targets.groups.flatMap((g) => g.targets.map((x) => x.target)).filter((x) => x !== target);
+    assert.deepEqual(others(waiting), others(before("")), target);
+  }
+});
+
+const REFUSED = await load("settings/targetsRefused");
+test("only a hub with no such read offers no targets; any other refusal is asked again, later each time, then no more", () => {
+  assert.equal(REFUSED.hubLacksRead(new Error("`places.targets` is not one of the reads")), true);
+  assert.equal(REFUSED.hubLacksRead("`places.targets` is not one of the reads"), true);
+  for (const e of [new Error("too many reads wait already"), new Error("no such thread"), new Error("offline"), null, undefined]) assert.equal(REFUSED.hubLacksRead(e), false, String(e));
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map(REFUSED.retryIn), [1000, 2000, 4000, 8000, 16000, 32000, null]);
 });
 
 test("a turn says Running once a node has taken it, or once its own cloud sandbox is ready", () => {

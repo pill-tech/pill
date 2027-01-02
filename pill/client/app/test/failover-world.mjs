@@ -32,18 +32,18 @@ export const rows = (hub, kind) => {
   return (Array.isArray(o) ? o : (o?.result ?? [])).map((r) => r?.row ?? r);
 };
 
-// A provider whose sandboxes run threads (`endpoint`) and that has none now.
+// A provider whose sandboxes run threads (`endpoint`) and that has none now; paused by its operator while `paused` is there.
 const PLUGIN = `#!/bin/sh
 case "$1" in
   describe) cat "$(dirname "$0")/describe.json" ;;
   list) printf '%s\\n' '{"sandboxes":[],"next":null}' ;;
   count) printf '%s\\n' '{"active":0}' ;;
   warm) printf '%s\\n' '{"bases":[],"next":null}' ;;
-  *) printf '%s\\n' '{"error":{"code":"unavailable","message":"no room now"}}'; exit 1 ;;
+  *) if [ -f "$(dirname "$0")/paused" ]; then printf '%s\\n' '{"error":{"code":"provider_paused","message":"paused by operator"}}'; else printf '%s\\n' '{"error":{"code":"unavailable","message":"no room now"}}'; fi; exit 1 ;;
 esac
 `;
 
-/** Adds the providers in order, in place of the demo's own (it runs threads too, and would come first). Gives their ids by name, the chain's words, and `done` to remove what it wrote. */
+/** Adds the providers in order, in place of the demo's own (it runs threads too, and would come first). Gives their ids by name, the chain's words, `pause` to have its operator pause one from now on and `unpause` to let it go, and `done` to remove what it wrote. */
 export function addChain(hub, names = FOUR_CHAIN) {
   for (const p of rows(hub, "workspace")[0].sandbox_providers ?? []) must(hub, "sandbox_provider.remove", { provider: p.id });
   const dir = mkdtempSync(join(tmpdir(), "pill-failover-"));
@@ -57,5 +57,5 @@ export function addChain(hub, names = FOUR_CHAIN) {
   });
   const providers = rows(hub, "workspace")[0].sandbox_providers;
   const ids = Object.fromEntries(names.map((n) => [n, providers.find((p) => p.name === n).id]));
-  return { ids, full: names.join(" → "), done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { ids, full: names.join(" → "), pause: (name) => writeFileSync(join(dir, `p${names.indexOf(name)}`, "paused"), ""), unpause: (name) => rmSync(join(dir, `p${names.indexOf(name)}`, "paused"), { force: true }), done: () => rmSync(dir, { recursive: true, force: true }) };
 }

@@ -10,6 +10,7 @@ import { useModel } from "../model";
 import { useSharedRows } from "../thread/sharedRows";
 import { str } from "../ui";
 import { displayedTargets } from "./placesWords";
+import { hubLacksRead, retryIn } from "./targetsRefused";
 
 /**
  * `fresh`: a thread this page just started in `project`, on no machine yet. Until its own answer comes, what the
@@ -33,8 +34,9 @@ function kept(scope: string, targets: PlaceTargets): void {
 /**
  * `places.targets` for some work (a project, a thread, or the workspace with neither), read again whenever what it
  * is drawn from changes: a node (its state, its VM, its name), the workspace (its providers and default), the
- * project, a node coming or going. `null` until the first answer (the line down is none); a hub that cannot answer
- * gives no targets.
+ * project, a node coming or going. `null` until the first answer; a hub with no such read gives no targets. The line
+ * down is no answer, nor is any other refusal (the hub's reads queue full, say): what was last told stays, else still
+ * `null`, and it is asked again (`retryIn`; the line down, on the next line).
  */
 export function useTargets(scope?: () => TargetScope | null): Accessor<PlaceTargets | null> {
   const m = useModel();
@@ -56,7 +58,7 @@ export function useTargets(scope?: () => TargetScope | null): Accessor<PlaceTarg
     const up = ((health()?.places as Row[] | undefined) ?? []).filter((x) => x.kind === "node").map((x) => `${str(x.id)}:${x.up ? 1 : 0}`);
     const w = m.workspace();
     // Only what a target is made of: a heartbeat that moves a row's rev and nothing else reads nothing.
-    const ws = [w?.default_target ?? null, w?.hub_state ?? null, w?.local_node ?? null, ((w?.sandbox_providers as Row[] | undefined) ?? []).map((p) => [p?.id, p?.name, p?.state])];
+    const ws = [w?.default_target ?? null, w?.hub_state ?? null, w?.local_node ?? null, w?.sandbox_paused ?? null, ((w?.sandbox_providers as Row[] | undefined) ?? []).map((p) => [p?.id, p?.name, p?.state])];
     const ns = nodes().map((n) => {
       const r = (n.microvm ?? null) as Row | null;
       // An Agent-Managed server attached or detached reads the targets again (the hub never offers one).
@@ -71,17 +73,24 @@ export function useTargets(scope?: () => TargetScope | null): Accessor<PlaceTarg
     const [, project, thread] = JSON.parse(k) as [number, string | null, string | null];
     const scope = scopeOf(project, thread);
     let live = true;
-    // A burst of changes (a node's report and the default it moved) is read once.
-    const t = setTimeout(() => {
+    let t: ReturnType<typeof setTimeout>;
+    const ask = (tried: number) => {
       read<unknown>("places.targets", { ...(project ? { project } : {}), ...(thread ? { thread } : {}) })
         .then((a) => {
           const targets = targetsOf(a);
           kept(scope, targets);
           if (live) setGot({ scope, targets });
         })
-        // The line down is no answer: still none, and the next line (`link` in the key) asks again.
-        .catch((e) => live && !lineDown(e) && setGot((was) => (was && was.scope === scope ? was : { scope, targets: NONE })));
-    }, 40);
+        .catch((e) => {
+          // The line down is no answer: still none, and the next line (`link` in the key) asks again.
+          if (!live || lineDown(e)) return;
+          if (hubLacksRead(e)) return void setGot((was) => (was && was.scope === scope ? was : { scope, targets: NONE }));
+          const wait = retryIn(tried);
+          if (wait !== null) t = setTimeout(() => ask(tried + 1), wait);
+        });
+    };
+    // A burst of changes (a node's report and the default it moved) is read once.
+    t = setTimeout(() => ask(0), 40);
     return () => {
       live = false;
       clearTimeout(t);

@@ -230,6 +230,13 @@ pub struct Workspace {
     /// they overflow, and each provider's minute budgets.
     #[serde(default, skip_serializing_if = "crate::places::SandboxJobLimits::is_empty")]
     pub sandbox_jobs: crate::places::SandboxJobLimits,
+    /// The sandbox providers the hub lately saw paused by their operator
+    /// (`hub.sandbox_paused`), in the providers' order: a screen shows them
+    /// unavailable before `places.targets` answers, as it will. The hub's
+    /// own sighting decides what runs, never this. Empty: none, or a record
+    /// from before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_paused: Vec<SandboxProviderId>,
     /// Screens that showed a pairing link and wait for a member's
     /// approval, and those answered in the last minutes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

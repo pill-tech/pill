@@ -64,18 +64,19 @@ export function useReaching() {
 /**
  * A thread's reach, kept current as its parents come (`useReachParents`, up to `ROOT_DEPTH`), for the composer's
  * picker. `incomplete`: a parent has not come yet, or is none the device holds, so the picker reads the hub's
- * `reaching` where it has it. With no thread, the work of `fallbackProject`.
+ * `reaching` where it has it. `pending`: only the first of these, so the reach is the loaded part's and still says what
+ * it reaches; a missing parent's fails closed. With no thread, the work of `fallbackProject`.
  */
-export function useThreadReaching(thread: () => Row | null | undefined, fallbackProject: () => string | null): Accessor<{ reaching: Reaching; incomplete: boolean }> {
+export function useThreadReaching(thread: () => Row | null | undefined, fallbackProject: () => string | null): Accessor<{ reaching: Reaching; incomplete: boolean; pending: boolean }> {
   const { look } = useReachRows();
   const parents = useReachParents(thread);
   return createMemo(
     () => {
       const t = thread();
-      if (!t) return { reaching: reachingWork(fallbackProject(), look), incomplete: false };
+      if (!t) return { reaching: reachingWork(fallbackProject(), look), incomplete: false, pending: false };
       const r = resolveThreadReaching(t, parentStateFrom(parents(), str(t.id)), look);
-      return { reaching: r.reaching, incomplete: r.loading || r.missing };
+      return { reaching: r.reaching, incomplete: r.loading || r.missing, pending: r.loading };
     },
-    { equals: (a, b) => a.incomplete === b.incomplete && sameReaching(a.reaching, b.reaching) },
+    { equals: (a, b) => a.incomplete === b.incomplete && a.pending === b.pending && sameReaching(a.reaching, b.reaching) },
   );
 }

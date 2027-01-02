@@ -168,7 +168,7 @@ test("sandboxTargetName: a cloud sandbox target named as the header says it; the
   assert.equal(X.sandboxTargetName(null, WS), "");
   assert.equal(X.sandboxTargetName("sandbox:auto", WS), X.resolveExecLocation({ thread: predicted({ target: "sandbox:auto" }), role: null, project: PROJECT, workspace: WS, nodes: NODES, places: [] })?.label, "the header's words");
   const picker = readFileSync(resolve(here, "../src/thread/Picker.tsx"), "utf8");
-  assert.match(picker, /const named = \(target: string \| null \| undefined\) => \{\n\s+const t = listed\(\);\n\s+return t && target \? targetLabel\(t, target\) \|\| sandboxTargetName\(target, m\.workspace\(\), t\) : "";\n\s+\};/);
+  assert.match(picker, /const named = \(target: string \| null \| undefined\) => \{\n\s+const t = naming\(\);\n\s+return t && target \? targetLabel\(t, target\) \|\| sandboxTargetName\(target, m\.workspace\(\), t\) : "";\n\s+\};/);
   assert.match(picker, /const targetName = \(\) => named\(shown\(\)\);\n\s+const inheritedName = \(\) => named\(props\.where\?\.inherited\);/);
   assert.match(picker, /return h\.startsWith\("sandbox:"\) && \(\(m\.workspace\(\)\?\.sandbox_providers as Row\[\] \| undefined\) \?\? \[\]\)\.some\(sandboxRunsThreads\) \? h : null;/);
 });

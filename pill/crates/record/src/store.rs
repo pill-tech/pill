@@ -1664,6 +1664,7 @@ impl SqliteStore {
                 enrollments: Vec::new(),
                 sandbox_providers: Vec::new(),
                 sandbox_jobs: Default::default(),
+                sandbox_paused: Vec::new(),
                 pairing_requests: Vec::new(),
                 moved_to: None,
                 rev: Revision::ZERO,

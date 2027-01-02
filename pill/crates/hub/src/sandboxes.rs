@@ -536,6 +536,10 @@ pub struct Sandboxes {
     /// sighting of a pause is told when it is over. Changed only with
     /// `paused` held, so a sighting and its count are of one moment.
     unpaused: tokio::sync::watch::Sender<HashMap<String, u64>>,
+    /// Woken as a provider is seen paused that was not, or a pause is
+    /// cleared: for [`crate::places::Places::telling_pauses`] alone, which
+    /// waits out by itself a sighting whose time is up.
+    pause_moved: tokio::sync::Notify,
     /// How long a sighting of a pause is kept: [`PROVIDER_PAUSE_TTL`],
     /// shorter in a test alone.
     pause_ttl: Duration,
@@ -1914,6 +1918,7 @@ impl Sandboxes {
             pushes: crate::sandbox_bin::PushLimiter::default().with_bulk_uploads(Arc::clone(&bulk_uploads)),
             paused: Mutex::default(),
             unpaused: tokio::sync::watch::Sender::new(HashMap::new()),
+            pause_moved: tokio::sync::Notify::new(),
             pause_ttl: PROVIDER_PAUSE_TTL,
             daemons: Arc::new(crate::sandbox_daemon::DaemonPool::default().with_bulk_uploads(Arc::clone(&bulk_uploads))),
             bulk_uploads,
@@ -1955,7 +1960,9 @@ impl Sandboxes {
     pub(crate) fn note_provider_paused_at(&self, provider_id: &SandboxProviderId, why: &str, at: Instant) -> PauseSeen {
         let reason = redact_token(why);
         let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        paused.insert(provider_id.clone(), ProviderPause { reason, at });
+        if paused.insert(provider_id.clone(), ProviderPause { reason, at }).is_none() {
+            self.pause_moved.notify_one();
+        }
         PauseSeen { until: at + self.pause_ttl, unpaused: self.provider_unpaused(provider_id) }
     }
 
@@ -1963,8 +1970,28 @@ impl Sandboxes {
     /// not, or it is gone. Whoever holds a sighting of it is told.
     pub(crate) fn clear_provider_paused(&self, provider_id: &str) {
         let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let had = paused.len();
         paused.retain(|id, _| id.as_str() != provider_id);
+        if paused.len() != had {
+            self.pause_moved.notify_one();
+        }
         self.unpaused.send_modify(|said| *said.entry(provider_id.to_owned()).or_default() += 1);
+    }
+
+    /// Every provider taken as paused by its operator as at `now`, in the
+    /// order of their ids, and when the first of the sightings is let go.
+    pub(crate) fn providers_paused_at(&self, now: Instant) -> (Vec<SandboxProviderId>, Option<Instant>) {
+        let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        paused.retain(|_, p| now.saturating_duration_since(p.at) < self.pause_ttl);
+        let mut ids: Vec<SandboxProviderId> = paused.keys().cloned().collect();
+        ids.sort();
+        (ids, paused.values().map(|p| p.at + self.pause_ttl).min())
+    }
+
+    /// Until [`Sandboxes::providers_paused_at`] may say otherwise for a
+    /// provider seen paused, or a pause cleared, since it was last waited on.
+    pub(crate) async fn pause_moved(&self) {
+        self.pause_moved.notified().await;
     }
 
     /// In tests alone: [`Sandboxes::clear_provider_paused`], and paused again
@@ -2284,9 +2311,11 @@ impl Sandboxes {
     /// A provider is removed: its daemon is let go now, with the secret it
     /// holds, once what it was asked is answered, and none is started again.
     /// What is still asked of the provider (to destroy what is left there) is
-    /// run as commands.
+    /// run as commands. A pause it was seen in goes with it
+    /// ([`Sandboxes::clear_provider_paused`]).
     pub(crate) fn provider_left(&self, provider: &SandboxProviderId) {
         self.daemons.leave(provider.as_str());
+        self.clear_provider_paused(provider.as_str());
     }
 
     /// Runs one command of a provider's plugin, given `env`
@@ -18683,6 +18712,12 @@ esac
         assert_eq!(sandboxes.provider_pause_seen_at(&home, at + Duration::from_secs(1)).map(|(_, seen)| seen.until), Some(at + PROVIDER_PAUSE_TTL), "let go when its time is up");
         assert_eq!(sandboxes.provider_paused_reason_at(&home, at + PROVIDER_PAUSE_TTL), None, "let go once its time is up");
         assert!(sandboxes.paused.lock().unwrap().is_empty(), "and pruned");
+        // Every one at once, by id, and when the first of them ends.
+        sandboxes.note_provider_paused_at(&home, "paused by operator", at);
+        sandboxes.note_provider_paused_at(&boat, "paused by operator", at + Duration::from_secs(9));
+        assert_eq!(sandboxes.providers_paused_at(at + Duration::from_secs(9)), (vec![boat.clone(), home.clone()], Some(at + PROVIDER_PAUSE_TTL)));
+        assert_eq!(sandboxes.providers_paused_at(at + PROVIDER_PAUSE_TTL), (vec![boat.clone()], Some(at + Duration::from_secs(9) + PROVIDER_PAUSE_TTL)));
+        assert_eq!(sandboxes.providers_paused_at(at + Duration::from_secs(9) + PROVIDER_PAUSE_TTL), (vec![], None));
         // Seen again, then cleared: at once, and only that one.
         sandboxes.note_provider_paused(&home, "provider_paused: resume: paused");
         sandboxes.note_provider_paused(&boat, "provider_paused: create: paused");
@@ -18703,6 +18738,10 @@ esac
         told.borrow_and_update();
         assert_eq!(sandboxes.note_provider_paused(&home, "provider_paused: create: paused").unpaused, sandboxes.provider_unpaused(&home));
         assert_eq!(sandboxes.provider_unpaused(&boat), 0, "only that one");
+        // Its provider removed: its pause goes with it, and who holds it is told.
+        sandboxes.provider_left(&boat);
+        assert_eq!(sandboxes.provider_paused_reason(&boat), None);
+        assert!(sandboxes.provider_unpaused(&boat) > 0 && sandboxes.provider_paused_reason(&home).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

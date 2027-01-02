@@ -39,6 +39,10 @@ const PROVIDERS_AT_ONCE: usize = 8;
 /// [`Places::counting`] give each all the time its call may take.
 pub(crate) const COUNT_WITHIN: Duration = Duration::from_secs(10);
 
+/// How soon the record is told of the pauses again, after it could not be
+/// ([`Places::telling_pauses`]).
+const PAUSES_AGAIN: Duration = Duration::from_secs(5);
+
 /// Runs each to its end, [`PROVIDERS_AT_ONCE`] at a time.
 async fn a_few_at_once(each: Vec<impl std::future::Future<Output = ()>>) {
     futures_util::StreamExt::for_each(futures_util::StreamExt::buffer_unordered(futures_util::stream::iter(each), PROVIDERS_AT_ONCE), |()| std::future::ready(())).await;
@@ -872,6 +876,49 @@ impl Places {
         })
     }
 
+    /// Keeps the workspace's row saying which providers are paused by their
+    /// operator (`hub.sandbox_paused`), as `places.targets` shows them: said
+    /// at the start, so what a hub stopped meanwhile left there goes, then
+    /// each time it changes. A pause seen again and again writes nothing.
+    /// One the record did not take is said again: once it thaws where it was
+    /// frozen for a move's copy, else after [`PAUSES_AGAIN`].
+    pub fn telling_pauses(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let places = self.clone();
+        tokio::spawn(async move {
+            let mut told: Option<Vec<SandboxProviderId>> = None;
+            let mut said = 0u64;
+            loop {
+                let (paused, until) = places.sandboxes.providers_paused_at(std::time::Instant::now());
+                let mut wait = until.map(|until| until.saturating_duration_since(std::time::Instant::now()));
+                if told.as_ref() != Some(&paused) {
+                    said += 1;
+                    let id = format!("sandbox-paused:{}:{said}", crate::now_ms());
+                    match places.record.hub(id, Command::HubSandboxPaused(SandboxPaused { providers: paused.clone() })).await {
+                        Ok(_) => told = Some(paused),
+                        Err(frozen) if crate::record::is_frozen_out(&frozen) => {
+                            if !places.record.thawed().await {
+                                // Demoted: the hub that moved says its own.
+                                return;
+                            }
+                            continue;
+                        }
+                        Err(_) => wait = Some(wait.map_or(PAUSES_AGAIN, |wait| wait.min(PAUSES_AGAIN))),
+                    }
+                }
+                let ends = async {
+                    match wait {
+                        Some(wait) => tokio::time::sleep(wait).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    () = places.sandboxes.pause_moved() => {}
+                    () = ends => {}
+                }
+            }
+        })
+    }
+
     /// One count of every provider that reports one or a list, a few at
     /// once, so one that hangs never holds up the others'. Given `within`,
     /// one not counted by then keeps the count it had: its plugin is
@@ -1451,6 +1498,82 @@ mod tests {
         assert_eq!(served_url(file, 7420), None);
         assert!(!proxies_to("http://10.0.0.2:7420", 7420));
         assert_eq!(pill_proto::places::tailscale_setup(7420), "tailscale serve --bg http://127.0.0.1:7420");
+    }
+
+    /// The providers paused by their operator as the workspace's row says
+    /// them: cleared as the hub starts, told as one is seen paused and as its
+    /// time runs out, and, where the record was frozen for a move's copy as
+    /// that changed, as soon as it thaws, well before [`PAUSES_AGAIN`].
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_paused_providers_are_told_at_the_start_as_they_change_and_once_the_record_thaws() {
+        let dir = std::env::temp_dir().join(format!("pill-telling-pauses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = data.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&data.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        for plugin in ["boat.dev", "e2b.dev"] {
+            let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: plugin.into(), name: None, credential: Some(format!("sandbox:{plugin}")), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false };
+            record.apply(Envelope::new(format!("add-{plugin}"), Actor::Member { member: owner.clone() }, Command::SandboxProviderAdd(add))).await.unwrap();
+        }
+        let row = async || record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap();
+        let providers = row().await.sandbox_providers;
+        let [boat, e2b] = [0, 1].map(|n| providers[n].id.clone());
+        // Under the 5 s after which a refusal is told again on its own.
+        let told = async |what: &str, paused: &[&SandboxProviderId]| {
+            let by = std::time::Instant::now() + Duration::from_secs(4);
+            while !row().await.sandbox_paused.iter().eq(paused.iter().copied()) {
+                assert!(std::time::Instant::now() < by, "{what}: {:?}", row().await.sandbox_paused);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+
+        // Left by a hub that stopped while one was paused.
+        record.hub("left", Command::HubSandboxPaused(SandboxPaused { providers: vec![e2b.clone()] })).await.unwrap();
+        let places = Places::new(Arc::new(Config::at(&data)), record.clone(), keys);
+        let telling = places.telling_pauses();
+        told("cleared at the start", &[]).await;
+        places.sandboxes.note_provider_paused(&boat, "paused by operator");
+        told("as one is seen paused", &[&boat]).await;
+
+        // Frozen: what changes meanwhile waits, and only what is so by then is told.
+        record.freeze(true).await;
+        places.sandboxes.clear_provider_paused(boat.as_str());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        places.sandboxes.note_provider_paused(&e2b, "paused by operator");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(row().await.sandbox_paused, std::slice::from_ref(&boat), "nothing is written while frozen");
+        record.freeze(false).await;
+        told("as it thaws", &[&e2b]).await;
+
+        // Seen so long ago that its time runs out 3 seconds from now.
+        places.sandboxes.clear_provider_paused(e2b.as_str());
+        told("as it is cleared", &[]).await;
+        let Some(before) = std::time::Instant::now().checked_sub(places.sandboxes.pause_ttl() - Duration::from_secs(3)) else {
+            panic!("this machine started less than two minutes ago");
+        };
+        places.sandboxes.note_provider_paused_at(&boat, "paused by operator", before);
+        told("as one is seen paused a while ago", &[&boat]).await;
+        told("as its time runs out, unasked", &[]).await;
+        assert!(!telling.is_finished());
+
+        // Demoted while it waits: nothing more is told here.
+        let to = "https://elsewhere.example";
+        let moving = pill_proto::command::HubMoveTo { to: Some(to.into()), keep_node: None, dest: None, old_node: None, digest: String::new() };
+        record.apply(Envelope::new("move", Actor::Member { member: owner }, Command::WorkspaceMoveHub(moving))).await.unwrap();
+        record.freeze(true).await;
+        places.sandboxes.note_provider_paused(&boat, "paused by operator");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        record.hub("demoted", Command::HubDemoted(HubDemoted { to: to.into(), export_id: "x".into() })).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), telling).await.expect("the demotion ends the wait").unwrap();
+        assert!(row().await.sandbox_paused.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

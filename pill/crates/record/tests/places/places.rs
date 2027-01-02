@@ -653,6 +653,40 @@ fn every_new_sandbox_count_is_told_to_the_screens() {
     assert!(gone.events.is_empty() && w.store.revision() == before);
 }
 
+/// The providers the hub sees paused by their operator are kept on the
+/// workspace's row whole, in the providers' order: one the workspace does
+/// not have is left out, the same set again writes nothing, and a provider
+/// removed goes from it; put in another order, they are in it too.
+#[test]
+fn the_providers_paused_by_their_operator_are_kept_as_the_hub_last_said() {
+    let mut w = World::new();
+    let add = |plugin: &str| Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: plugin.into(), name: None, credential: Some(format!("sandbox:{plugin}")), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false });
+    w.ok(w.member(), add("boat.dev"));
+    w.ok(w.member(), add("e2b.dev"));
+    let [boat, e2b] = [0, 1].map(|n| workspace(&w).sandbox_providers[n].id.clone());
+    let unknown = SandboxProviderId::parse("sbx_01JD0000000000000000000009").unwrap();
+    let say = |providers: &[&SandboxProviderId]| Command::HubSandboxPaused(SandboxPaused { providers: providers.iter().map(|p| (*p).clone()).collect() });
+    let skipped = |applied: &Applied| matches!(applied.output, Output::Skipped { .. });
+
+    assert!(skipped(&w.hub(say(&[])).unwrap()), "none, as it was");
+    let before = serde_json::to_value(workspace(&w)).unwrap();
+    assert!(before.get("sandbox_paused").is_none(), "left out while there is none: {before}");
+    let applied = w.hub(say(&[&unknown, &e2b, &boat])).unwrap();
+    assert!(!skipped(&applied) && applied.events.is_empty(), "kept, and told as no event");
+    assert_eq!(workspace(&w).sandbox_paused, [boat.clone(), e2b.clone()]);
+    assert!(skipped(&w.hub(say(&[&boat, &e2b])).unwrap()), "said again: nothing is written");
+    assert!(w.refused(w.member(), say(&[])).to_string().contains("the hub's alone"));
+
+    w.ok(w.member(), Command::SandboxProviderReorder(SandboxProviderReorder { providers: vec![e2b.clone(), boat.clone()], sandboxes_at_once: None, threads_at_once: None, jobs_at_once: None }));
+    assert_eq!(workspace(&w).sandbox_paused, [e2b.clone(), boat.clone()], "in the providers' new order");
+    assert!(skipped(&w.hub(say(&[&boat, &e2b])).unwrap()), "the same set said again: nothing is written");
+
+    w.ok(w.member(), Command::SandboxProviderRemove(OnSandboxProvider { provider: boat }));
+    assert_eq!(workspace(&w).sandbox_paused, [e2b]);
+    w.hub(say(&[])).unwrap();
+    assert!(workspace(&w).sandbox_paused.is_empty());
+}
+
 /// On the tailnet and at an address of the owner's own: a pairing link
 /// goes over the tailnet unless the owner said not to prefer it.
 #[test]

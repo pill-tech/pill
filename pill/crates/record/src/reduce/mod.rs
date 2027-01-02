@@ -708,6 +708,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubNodeReported(a) => places::node_reported(ctx, a),
         C::HubSandboxCounted(a) => places::sandbox_counted(ctx, a),
         C::HubSandboxDescribed(a) => places::sandbox_described(ctx, a),
+        C::HubSandboxPaused(a) => places::sandbox_paused(ctx, a),
         C::HubSandboxRoutingExpire(a) => places::sandbox_routing_expire(ctx, a),
         C::HubSandboxStatus(a) => run::sandbox_status(ctx, a),
         C::HubLeaseWait(a) => run::lease_wait(ctx, a),

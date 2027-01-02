@@ -66,6 +66,9 @@ const STUBS = {
     export const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));
     export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");`,
   Select: `export const Select = () => null;`,
+  "thread/sharedRows": `
+    import { useRows } from "prs:sync";
+    export const useSharedRows = (kind) => ({ rows: useRows(kind), loaded: () => true, whole: () => true });`,
   "thread/ExecBadge": `
     import { useRows } from "prs:sync";
     import { useModel } from "prs:model";
@@ -307,7 +310,7 @@ window.__placeChip = async () => {
     eye.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
     await sleep(SETTLE);
     if (between) {
-      between();
+      await between();
       flush();
       await sleep(SETTLE);
     }
@@ -345,6 +348,18 @@ window.__placeChip = async () => {
     ctl.answer(hub);
     ctl.redial();
   });
+  // Refused for a moment (the hub's reads queue full): no answer, so what the rows say stands, and it is asked again.
+  let refusals = 1;
+  ctl.answer(() => {
+    if (refusals-- > 0) throw new Error("too many reads wait already");
+    return hub();
+  });
+  out.refused = await settled({}, {}, () => sleep(1100));
+  // A hub from before the read has none to offer: its places are the choice, and it is not asked again.
+  ctl.answer(() => {
+    throw new Error("\`places.targets\` is not one of the reads");
+  });
+  out.lacks = await settled({}, {}, () => sleep(1100));
   // A hub that offers no targets: its places are the choice, so the thread's place is what the chip says.
   ctl.answer(() => ({ groups: [] }));
   out.older = await settled({}, {});
@@ -393,6 +408,12 @@ window.__placeChip = async () => {
   out.openNone = await pressed({}, {});
   out.openSet = await pressed({ target: "vm:" + N1 }, { inherited: "node:" + N2 });
   out.openSwept = await pressed({ target: "vm:" + N1 }, { inherited: "node:" + N2 }, { more: swept });
+  // Its parent not come yet: the loaded part (its own project) does not reach Loft, which is where it is set to run.
+  ctlM.setPlaces([places[0], { ...places[1], reach: { projects: { kind: "only", projects: ["prj_other"] }, threads: { kind: "none" } } }]);
+  const late = { reaching: reachingWork("prj_1", { project: () => undefined, compartment: () => undefined }), reachingIncomplete: true, reachingPending: true };
+  out.openPending = await pressed({}, {}, { more: late });
+  out.openPendingSet = await pressed({ target: "node:" + N2 }, {}, { more: late });
+  ctlM.setPlaces(places);
   out.openDown = await pressed({}, {}, { down: true });
   out.openPick = await pressed({}, {}, { pick: "Loft" });
   out.openPickDown = await pressed({}, {}, { pick: "Loft", down: true });
@@ -492,6 +513,7 @@ test("the place chip says where the work is set to run from its first draw, neve
     ["sweptSet", "Studio"],
     ["sweptInherits", "Studio"],
     ["offline", "Any place"],
+    ["refused", "Any place"],
   ]) {
     assert.equal(c[what].early, true, `${what}: watched from before the hub is asked`);
     assert.deepEqual(c[what].said, [word], `${what}: one word throughout`);
@@ -501,6 +523,8 @@ test("the place chip says where the work is set to run from its first draw, neve
   assert.deepEqual(c.chain.named, ["Where it runs: Lab → Cloud pool"]);
   assert.equal(c.none.reads, 1);
   assert.equal(c.offline.reads, 2, "asked again on the next line");
+  assert.equal(c.refused.reads, 2, "refused for a moment: asked again");
+  assert.deepEqual([c.lacks.said.at(-1), c.lacks.reads], ["This Mac", 1], "a hub with no such read: its places, asked once");
   assert.equal(c.older.said.at(-1), "This Mac", "a hub that offers no targets: the thread's place, once it has said so");
   // Pressed before the answer, it opens the list the answer gives, on what the chip says: never the places, with the
   // one it last ran at ticked. The list stays as it is when the answer comes.
@@ -515,6 +539,13 @@ test("the place chip says where the work is set to run from its first draw, neve
     assert.deepEqual(c[what].reading, { name: "Where it runs", head: "Where it runs", groups: ["Sandbox providers", "Isolated VMs on machines", "Machines (direct)"], options: [first, ...listed].map((w) => [w, w === ticked, false]) }, what);
     assert.deepEqual(c[what].answered, c[what].reading, `${what}: the same list once the answer is in`);
   }
+  // A parent not come yet: Loft, which the loaded part does not reach, is offered only once the hub says it may be.
+  const words = (l) => l.options.map(([w, on]) => (on ? "✓ " : "") + w);
+  assert.deepEqual(words(c.openPending.reading), ["✓ Anywhere with room, Where new runs start", "Cloud pool", "Studio, Isolated VM", "Studio"]);
+  assert.equal(c.openPendingSet.chip, "Loft", "set there: named, never lost");
+  // Ticked with the machines from the start, never a row apart that moves there as the answer comes.
+  assert.deepEqual(words(c.openPendingSet.reading), ["Anywhere with room, Where new runs start", "Cloud pool", "Studio, Isolated VM", "✓ Loft", "Studio"]);
+  assert.deepEqual(c.openPendingSet.answered, c.openPendingSet.reading, "the same list once the answer is in");
   for (const what of ["openPick", "openPickDown"]) assert.deepEqual(c[what].picks, [["node:nod_2", "plc_1"]], `${what}: a pick made then is where it runs, never a place`);
 });
 

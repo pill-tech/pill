@@ -1293,6 +1293,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubFleetAutoStart(_)
         | Command::HubSandboxCounted(_)
         | Command::HubSandboxDescribed(_)
+        | Command::HubSandboxPaused(_)
         | Command::HubSandboxRoutingExpire(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)

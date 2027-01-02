@@ -1567,6 +1567,13 @@ pub struct SandboxDescribed {
     pub resources: crate::places::SandboxResources,
 }
 
+/// Every provider the hub takes as paused by its operator now: the whole
+/// set each time, so one said late or twice is never wrong.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxPaused {
+    pub providers: Vec<SandboxProviderId>,
+}
+
 /// A pinned-only provider's time is up: it takes every job again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxRoutingExpire {

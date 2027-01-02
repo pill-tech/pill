@@ -151,7 +151,15 @@ export function sandboxTakesThreads(p: Row | null | undefined): boolean {
 export interface WorkScope {
   covers?: ((node: Row) => boolean) | null;
   livesOn?: string | null;
+  /** The providers seen paused by their operator (`pausedProviders`): one that runs threads takes none, as the answer says. */
+  paused?: ReadonlySet<string> | null;
 }
+
+/** The sandbox providers the hub lately saw paused by their operator (`workspace.sandbox_paused`); an older hub says none. */
+const pausedProviders = (workspace: Row | null | undefined): ReadonlySet<string> => new Set(((workspace?.sandbox_paused as unknown[] | undefined) ?? []).map(str).filter(Boolean));
+
+/** Whether a node is one of a provider's sandboxes, as the hub's `pool` counts them: never an Agent-Managed server. */
+const inPool = (n: Row | null | undefined, provider: string): boolean => !!n && !n.revoked && !n.agent_managed && str(n.sandbox) === provider && str(n.state || "running") === "running";
 
 /**
  * The same count as `places.targets` would give (the whole workspace, or the work `scope` names), from the synced rows
@@ -180,10 +188,14 @@ export function countTargetsFromRows(nodes: readonly Row[], workspace: Row | nul
   }
   for (const n of machines) if (vmRuns(n)) count++;
   const providers = ((workspace?.sandbox_providers as Row[] | undefined) ?? []).filter(Boolean);
+  const threads = providers.filter((p) => str(p.id) && sandboxRunsThreads(p));
+  const isPaused = (p: Row) => !!scope?.paused?.has(str(p.id)) && sandboxRunsThreads(p);
+  // One of several paused: the answer still offers the others both by name and as their order (`sandbox:auto`).
+  if (threads.length >= 2 && threads.some(isPaused) && threads.some((p) => !isPaused(p) && sandboxTakesThreads(p))) count++;
   for (const p of providers) {
     const id = str(p.id);
-    if (!id) continue;
-    if (sandboxTakesThreads(p) || nodes.some((n) => n && !n.revoked && str(n.sandbox) === id && str(n.state || "running") === "running" && up(n))) count++;
+    if (!id || isPaused(p)) continue;
+    if (sandboxTakesThreads(p) || nodes.some((n) => inPool(n, id) && up(n))) count++;
   }
   return count;
 }
@@ -198,8 +210,10 @@ export const hasMultipleTargetsFromRows = (nodes: readonly Row[], workspace: Row
  * Isolated VM's thread and a contact's conversation are locked instead, `mobilityLock`); `where.project` what reaches
  * the project's work; neither, the whole workspace. `reached`: whether the work reaches a place (a node with no place passes `undefined`); none, every place.
  * `target`: one already set keeps the picker, so it can be cleared. `home` and `inherited` (as `startsStuck` reads
- * them): where new work would start, kept when the rows already say it cannot run there (`stuckFromRows`). Where only
- * the answer can say (a VM that cannot run, a node gone from the rows), the picker still comes in once it does.
+ * them): where new work would start, kept when the rows already say it cannot run there (`stuckFromRows`; a cloud
+ * sandbox, `sandboxStuck`). Where only the answer can say (a VM that cannot run, a node gone from the rows), the picker
+ * still comes in once it does. `offered`: what the rows say the answer will list (`placeBeforeTargets`, `naming`), where
+ * the caller has it; else worked out here.
  */
 export function placeChoiceBeforeTargets(i: {
   nodes: readonly Row[];
@@ -212,19 +226,20 @@ export function placeChoiceBeforeTargets(i: {
   target?: string | null;
   home?: string | null;
   inherited?: string | null;
+  offered?: PlaceTargets | null;
 }): boolean {
   if (str(i.target)) return true;
   const scoped = !!(str(i.where?.thread) || str(i.where?.project));
   const reached = scoped ? i.reached : null;
-  const scope: WorkScope | null = scoped
-    ? {
-        covers: reached ? (n) => reached(i.places.find((p) => p && str(p.node) === str(n.id))) : null,
-        // A contact's conversation stays where it lives, as the hub's answer will say (`stays_on`); an owner's thread
-        // moves, so it is held nowhere.
-        livesOn: str(i.where?.thread) && str(i.thread?.id) === str(i.where?.thread) && isContact(i.thread) ? str(i.thread?.node) || null : null,
-      }
-    : null;
-  if (scope && stuckFromRows(i.nodes, scope, i.home, i.inherited)) return true;
+  const scope: WorkScope = {
+    covers: reached ? (n) => reached(i.places.find((p) => p && str(p.node) === str(n.id))) : null,
+    // A contact's conversation stays where it lives, as the hub's answer will say (`stays_on`); an owner's thread
+    // moves, so it is held nowhere.
+    livesOn: str(i.where?.thread) && str(i.thread?.id) === str(i.where?.thread) && isContact(i.thread) ? str(i.thread?.node) || null : null,
+    paused: pausedProviders(i.workspace),
+  };
+  if (stuckFromRows(i.nodes, scope, i.home, i.inherited)) return true;
+  if ([str(i.home), str(i.inherited)].some((target) => sandboxStuck(i, target))) return true;
   return hasMultipleTargetsFromRows(i.nodes, i.workspace, i.offline, scope);
 }
 
@@ -249,6 +264,21 @@ function stuckFromRows(nodes: readonly Row[], scope: WorkScope, home: string | n
 }
 
 /**
+ * Whether the rows already say `startsStuck` will hold for work that starts at `target`, a cloud sandbox: its provider
+ * is paused, gone from the workspace, or out of the work's reach, as the list they give says. Never where that may only
+ * not be known yet: no workspace read, a provider the hub has not counted (`sandboxTakesThreads`), or, for one that
+ * takes work only in a sandbox connected as a node, no node read.
+ */
+function sandboxStuck(i: Parameters<typeof placeChoiceBeforeTargets>[0], target: string): boolean {
+  if (!target.startsWith("sandbox:") || !i.workspace) return false;
+  const providers = ((i.workspace.sandbox_providers as Row[] | undefined) ?? []).filter((p) => p && (target === "sandbox:auto" ? sandboxRunsThreads(p) : str(p.id) === target.slice(8)));
+  const paused = pausedProviders(i.workspace);
+  const unknown = (p: Row) => (sandboxRunsThreads(p) ? !sandboxTakesThreads(p) && !paused.has(str(p.id)) : !i.nodes.length);
+  if (str(i.workspace.hub_state || "running") === "running" && providers.some(unknown)) return false;
+  return startsStuck(i.offered ?? placeBeforeTargets(i).naming, null, target);
+}
+
+/**
  * What `places.targets` will list for some work, from the synced rows alone (crates/proto/src/targets.rs
  * `Places::targets`): each provider, `sandbox:auto` said as its order where two or more run threads, each machine's
  * Isolated VM that can run, each machine; in the hub's groups and order (its own machine first, then by name), each
@@ -260,9 +290,10 @@ function targetsFromRows(nodes: readonly Row[], workspace: Row | null | undefine
   const up = (n: Row) => running && !offline?.has(str(n.id)) && str(n.state || "running") === "running";
   const providers = ((workspace?.sandbox_providers as Row[] | undefined) ?? []).filter((p) => p && str(p.id) && (!p.reach || own(p.reach)));
   const threads = providers.filter(sandboxRunsThreads);
-  // One that runs threads takes one only while the hub can run its plugin (`sandboxTakesThreads`), a sandbox connected or
-  // not; any other, once one of its sandboxes is connected.
-  const takes = (p: Row) => running && (sandboxRunsThreads(p) ? sandboxTakesThreads(p) : nodes.some((n) => n && !n.revoked && str(n.sandbox) === str(p.id) && up(n)));
+  // One that runs threads takes one only while the hub can run its plugin (`sandboxTakesThreads`) and its operator has not
+  // paused it, a sandbox connected or not; any other, once one of its sandboxes is connected.
+  const paused = pausedProviders(workspace);
+  const takes = (p: Row) => running && (sandboxRunsThreads(p) ? sandboxTakesThreads(p) && !paused.has(str(p.id)) : nodes.some((n) => inPool(n, str(p.id)) && up(n)));
   const local = str(workspace?.local_node);
   const first = (n: Row) => (local && str(n.id) === local ? 0 : 1);
   const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -298,23 +329,36 @@ function targetsFromRows(nodes: readonly Row[], workspace: Row | null | undefine
  * list offers meanwhile. `unlisted`: a target set and not among them, as {@link unlistedTarget} says it where the rows
  * hold what it names; one they do not hold may only not have come yet, so it says its kind ("Machine", "Isolated VM",
  * "Cloud sandbox"), never lost and never what the work would otherwise inherit.
+ * `reachUnsettled`: `reached` is only part of what the work may reach (a parent not come yet), so it narrows the list
+ * alone: `naming`, what a place is named by, leaves it out, and a target set out of that part is listed all the same, in
+ * its own group as the whole list has it, so its row stays where it is once the parent comes.
  */
-export function placeBeforeTargets(i: Parameters<typeof placeChoiceBeforeTargets>[0]): { words: string; chain: FailoverChain | null; targets: PlaceTargets; unlisted: string | null } {
+export function placeBeforeTargets(i: Parameters<typeof placeChoiceBeforeTargets>[0] & { reachUnsettled?: boolean }): { words: string; chain: FailoverChain | null; targets: PlaceTargets; naming: PlaceTargets; unlisted: string | null } {
   const scoped = !!(str(i.where?.thread) || str(i.where?.project));
-  const targets = targetsFromRows(i.nodes, i.workspace, i.places, scoped ? (i.reached ?? null) : null, i.offline);
+  const reached = scoped ? (i.reached ?? null) : null;
+  const listed = targetsFromRows(i.nodes, i.workspace, i.places, reached, i.offline);
+  const targets = reached && i.reachUnsettled ? targetsFromRows(i.nodes, i.workspace, i.places, null, i.offline) : listed;
+  const said = { targets: listed, naming: targets };
   const labelOf = (target: string): string => allTargets(targets).find((t) => t.target === target)?.label ?? "";
   const chainOf = (target: string): FailoverChain | null => (labelOf(target) ? offeredChain(allTargets(targets), target) : (targetWords(target, [], i.workspace)?.chain ?? null));
   const set = str(i.target);
   const held = set.startsWith("sandbox:") ? !!i.workspace : i.nodes.some((n) => n && str(n.id) === set.slice(set.indexOf(":") + 1));
   const unlisted = held ? unlistedTarget(targets, set, i.workspace) : (targetWords(set, i.nodes, i.workspace)?.words ?? null);
-  if (unlisted) return { words: unlisted, chain: unlisted === LOST_TARGET ? null : chainOf(set), targets, unlisted };
+  if (unlisted) return { words: unlisted, chain: unlisted === LOST_TARGET ? null : chainOf(set), ...said, unlisted };
+  // Named, and out of the part of the reach that is in: kept as the choice where the whole list has it, so neither its
+  // place nor its "Unavailable" changes once the parent comes.
+  if (set && labelOf(set) && !allTargets(listed).some((t) => t.target === set)) {
+    const offered = new Set([set, ...allTargets(listed).map((t) => t.target)]);
+    const groups = targets.groups.map((g) => ({ ...g, targets: g.targets.filter((t) => offered.has(t.target)) })).filter((g) => g.targets.length);
+    return { words: labelOf(set), chain: chainOf(set), targets: { ...targets, groups }, naming: targets, unlisted };
+  }
   const home = str(i.home);
   const starts = !!home && (!!labelOf(home) || (home.startsWith("sandbox:") && ((i.workspace?.sandbox_providers as Row[] | undefined) ?? []).some(sandboxRunsThreads)));
   for (const target of [set || (starts ? home : ""), str(i.inherited)]) {
     const words = target && (labelOf(target) || sandboxTargetName(target, i.workspace, targets));
-    if (words) return { words, chain: chainOf(target), targets, unlisted };
+    if (words) return { words, chain: chainOf(target), ...said, unlisted };
   }
-  return { words: "", chain: null, targets, unlisted };
+  return { words: "", chain: null, ...said, unlisted };
 }
 
 // ------------------------------------------------------------ where one runs

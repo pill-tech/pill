@@ -1784,6 +1784,8 @@ async fn a_provider_paused_by_its_operator_is_skipped_shown_paused_and_keeps_its
     assert_eq!(find(format!("sandbox:{}", cloud.id))["available"], true);
     assert_eq!(find("sandbox:auto".into())["available"], true);
     assert_ne!(targets["safest"], json!(format!("sandbox:{}", lab.id)), "{targets}");
+    // And on the workspace's row, for a screen to say so before it asks.
+    paused_on_the_row(&m, &[&lab.id]).await;
 
     // The next new thread: straight to Mock Cloud, the lab never asked.
     let second = thread_at(&mut m, "Second while paused", "sandbox:auto");
@@ -1813,6 +1815,20 @@ async fn a_provider_paused_by_its_operator_is_skipped_shown_paused_and_keeps_its
     let targets = m.member.get("read", json!({ "name": "places.targets" }));
     let lab_t = targets["groups"].as_array().unwrap().iter().flat_map(|g| g["targets"].as_array().unwrap().iter()).find(|t| t["target"] == format!("sandbox:{}", lab.id)).cloned().unwrap();
     assert_eq!(lab_t["jobs"]["available"], true, "the pause let go once it woke: {lab_t}");
+    paused_on_the_row(&m, &[]).await;
+}
+
+/// Waits until the workspace's row says just these providers are paused.
+async fn paused_on_the_row(m: &Many, paused: &[&pill_proto::SandboxProviderId]) {
+    let until = std::time::Instant::now() + WITHIN;
+    loop {
+        let said = m.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_paused;
+        if said.iter().eq(paused.iter().copied()) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "the row says {said:?}, not {paused:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// #48008: a thread whose message is parked for its sandbox at a provider

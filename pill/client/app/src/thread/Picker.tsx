@@ -153,7 +153,9 @@ function showChosen(list: HTMLElement): void {
  * (a model no account lists is left in: a harness's own sign-in serves it).
  * `reachingIncomplete`: the device's copy could not read it whole (a parent not
  * come yet, removed, or past what it watches): the hub's (`places.targets`
- * `reaching`) is read instead, where it has said it.
+ * `reaching`) is read instead, where it has said it. `reachingPending`: only a
+ * parent not come yet, so `reaching` is the loaded part's: it still says what to
+ * list, but not that a target set is lost.
  */
 /**
  * `clear`: the name of a first option that picks no model (back to what it inherits); its trigger then reads `none`.
@@ -173,7 +175,7 @@ function showChosen(list: HTMLElement): void {
  * `revert`: counts the picks refused: each puts an open model picker back on `value` (`ModelPicker`).
  * `heading`: where a pick on its way to the hub takes it: a pick back to `value` is then a change, and that pick again none.
  */
-export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean, left?: boolean, to?: Element | null) => void; opener?: (open: (mine?: boolean) => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
+export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; reachingPending?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean, left?: boolean, to?: Element | null) => void; opener?: (open: (mine?: boolean) => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
   const m = useModel();
   // Targets only for a picker that places work; the others never read them.
   const targets = untrack(() => props.where && !props.placeless) ? useTargets(() => ({ project: props.where?.project ?? null, thread: props.where?.thread ?? null, fresh: props.where?.fresh === true })) : () => null;
@@ -183,7 +185,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // a provider runs threads (as the hub checks a discussion target: `targets.rs` `check`).
   const home = () => {
     const h = props.where?.home;
-    const t = listed();
+    const t = naming();
     if (!h || !t) return null;
     if (allTargets(t).some((x) => x.target === h)) return h;
     return h.startsWith("sandbox:") && ((m.workspace()?.sandbox_providers as Row[] | undefined) ?? []).some(sandboxRunsThreads) ? h : null;
@@ -193,7 +195,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // A target's words as the answer lists them; a cloud sandbox it does not list, as the header says it (never "Any
   // place", nor where it would otherwise inherit, for a thread set to run in one).
   const named = (target: string | null | undefined) => {
-    const t = listed();
+    const t = naming();
     return t && target ? targetLabel(t, target) || sandboxTargetName(target, m.workspace(), t) : "";
   };
   const targetName = () => named(shown());
@@ -205,7 +207,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // A target as an order of providers, when it is one: as the answer lists it, else (a list of providers it never
   // lists) by the providers' own names.
   const chainOf = (target: string | null | undefined): FailoverChain | null => {
-    const t = listed();
+    const t = naming();
     if (!t || !target) return null;
     return targetLabel(t, target) ? offeredChain(allTargets(t), target) : (targetWords(target, [], m.workspace())?.chain ?? null);
   };
@@ -277,19 +279,23 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
     home: props.where?.home,
     inherited: props.where?.inherited,
   });
-  // While the device cannot read the work's reach whole (a parent swept, say), it fails closed: every machine would read
-  // as out of reach, and a sound one set as no longer available. What is said and listed leaves the reach out then: the
-  // hub's own comes with its answer, and it refuses a pick the work does not reach.
+  // While a parent has not come yet, the reach is the loaded part's: the list offers what that reaches, but a target set
+  // out of it is still named, never called lost. With one missing (swept, say) it fails closed, and every machine would
+  // read as out of reach: what is said and listed leaves the reach out then. The hub's own comes with its answer, and it
+  // refuses a pick the work does not reach.
   const before = createMemo(() => {
     if (!waiting()) return null;
     const rows = fromRows();
-    return placeBeforeTargets(props.reachingIncomplete ? { ...rows, reached: null } : rows);
+    if (!props.reachingIncomplete) return placeBeforeTargets(rows);
+    return placeBeforeTargets(props.reachingPending ? { ...rows, reachUnsettled: true } : { ...rows, reached: null });
   });
-  /** The targets as this picker names and lists them: the hub's answer, else what the rows say it will be. */
+  /** The targets as this picker lists them: the hub's answer, else what the rows say it will be. */
   const listed = () => targets() ?? before()?.targets ?? null;
+  /** The targets it names a place by: the same, but for one the work may yet reach (`placeBeforeTargets`, `naming`). */
+  const naming = () => targets() ?? before()?.naming ?? null;
   const showPlaceChoice = () => {
     const t = targets();
-    if (waiting()) return placeChoiceBeforeTargets(fromRows());
+    if (waiting()) return placeChoiceBeforeTargets({ ...fromRows(), offered: before()?.naming });
     const known = t && t.groups.length ? t : null;
     // Where new work would start is unavailable (a job-only sandbox as a project's discussions' target): kept, so it
     // can be moved.
