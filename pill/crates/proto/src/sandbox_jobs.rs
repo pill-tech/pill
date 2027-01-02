@@ -1598,14 +1598,21 @@ pub const TAR_FILE_CHANGED: &str = ": file changed as we read it$";
 /// named `.git` is in, only where the repository's own config files, without
 /// what they include, say neither that it is bare nor that its working tree is
 /// elsewhere (`gmt`, of `config` and of the main one's `config.worktree`, where
-/// Git moves both settings), and our own `gp` is not in it. Nothing else may
-/// be there: not what a worktree's own config includes, nor an excludes file.
+/// Git moves both settings), and our own `gp` is not in it. That
+/// `config.worktree` is asked wherever there is one, even where
+/// `extensions.worktreeConfig` is off and Git does not read it: one left over
+/// that says either, or that `gg` cannot read (a link, a folder), closes the
+/// main working tree, and never opens it. Each of the two files has to pass
+/// alone, so neither sets right what the other says. Nothing else may be
+/// there: not what a worktree's own config includes, nor an excludes file.
 ///
 /// Anything else ends it with a last line `unread` (never a key, which has a
-/// dot), `\001` and why (`gno`): a file outside, in a home folder or Git's
-/// own, a folder, a pipe, a name that is empty or has a control character, any
-/// `includeIf`, more than 10 deep as Git has it, or more than 32 in all (a
-/// character each in `includes` in `gp`, as they are followed in subshells).
+/// dot), `\001` and why (`gno`): a file outside (one in a home folder is, but
+/// where the main working tree is that folder or holds it), any named from a
+/// home folder (`~`) or from Git's own (`%(prefix)`), a folder, a pipe, a name
+/// that is empty or has a control character, any `includeIf`, more than 10
+/// deep as Git has it, or more than 32 in all (a character each in `includes`
+/// in `gp`, as they are followed in subshells).
 /// So does a listing of more than 4 MiB, of one file or of all together (the
 /// bytes so far are in `listed` in `gp`, a number alone): Git says a section's
 /// whole name again for each key in it, so a config of 1 MiB may list as more
@@ -5525,6 +5532,160 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
             git_in(&bare, &["config", "include.path", "../outside"]);
             pack_refused(&dir, &of, out);
         }
+    }
+
+    /// The main one's `config.worktree` is asked wherever there is one, though
+    /// Git reads it only with `extensions.worktreeConfig` on: one left over that
+    /// says the repository is bare, or its working tree elsewhere, closes the
+    /// main working tree to what the common config includes, and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_of_a_worktree_asks_a_main_config_worktree_that_git_does_not_read() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("include-main-left");
+        let (repo, linked, plain) = repo_with_worktree(&dir);
+        let config = |said: &str| std::fs::write(repo.join(".git/config"), format!("{plain}{said}")).unwrap();
+        let include = "[include]\n\tpath = ../.gitconfig\n";
+        dir.write("repo/.gitconfig", b"[core]\n\teol = lf\n");
+        for extension in ["", "[extensions]\n\tworktreeConfig = false\n"] {
+            for said in ["bare = true", "worktree = ../../outside"] {
+                let left = dir.write("repo/.git/config.worktree", format!("[core]\n\t{said}\n").as_bytes());
+                // Git does not read it: to Git the main one is a working tree.
+                config(&format!("{extension}{include}"));
+                assert_eq!(git_in(&repo, &["rev-parse", "--is-bare-repository", "--show-toplevel"]), format!("false\n{}", repo.display()), "{extension}{said}");
+                pack_refused(&dir, &linked, "includes another file that is not in the repository");
+                // Only an include of the main one's is refused for it.
+                config(extension);
+                pack_sent(&dir, &linked, &["a.txt"]);
+                // And only for what it says: not for being there.
+                config(&format!("{extension}{include}"));
+                std::fs::write(&left, "[core]\n\tbare = false\n").unwrap();
+                pack_sent(&dir, &linked, &["a.txt"]);
+                std::fs::remove_file(&left).unwrap();
+                pack_sent(&dir, &linked, &["a.txt"]);
+            }
+        }
+    }
+
+    /// A main `config.worktree` that is a link, even to a harmless file of the
+    /// repository's own, or a folder, cannot be asked, and so closes the main
+    /// working tree, whether Git reads it or not.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_of_a_worktree_takes_no_main_config_worktree_that_is_a_link_or_a_folder() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("include-main-kind");
+        let (repo, linked, plain) = repo_with_worktree(&dir);
+        let config = |said: &str| std::fs::write(repo.join(".git/config"), format!("{plain}{said}")).unwrap();
+        let include = "[include]\n\tpath = ../.gitconfig\n";
+        let harmless = b"[core]\n\tbare = false\n";
+        dir.write("repo/.gitconfig", b"[core]\n\teol = lf\n");
+        dir.write("repo/.git/harmless", harmless);
+        let at = repo.join(".git/config.worktree");
+        for extension in ["", "[extensions]\n\tworktreeConfig = true\n"] {
+            for link in [true, false] {
+                if link {
+                    std::os::unix::fs::symlink("harmless", &at).unwrap();
+                } else {
+                    std::fs::create_dir(&at).unwrap();
+                }
+                config(&format!("{extension}{include}"));
+                pack_refused(&dir, &linked, "includes another file that is not in the repository");
+                config(extension);
+                pack_sent(&dir, &linked, &["a.txt"]);
+                if link {
+                    std::fs::remove_file(&at).unwrap();
+                } else {
+                    std::fs::remove_dir(&at).unwrap();
+                }
+            }
+            // The same bytes in a file of its own are taken.
+            std::fs::write(&at, harmless).unwrap();
+            config(&format!("{extension}{include}"));
+            pack_sent(&dir, &linked, &["a.txt"]);
+            std::fs::remove_file(&at).unwrap();
+        }
+    }
+
+    /// Where the common config and the main one's `config.worktree` differ on
+    /// either setting, the one that says bare or elsewhere holds, whichever of
+    /// the two it is in: not the last, as Git has it.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_of_a_worktree_takes_no_main_one_that_either_of_its_configs_denies() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("include-main-differ");
+        let (repo, linked, plain) = repo_with_worktree(&dir);
+        dir.write("repo/.gitconfig", b"[core]\n\teol = lf\n");
+        dir.write("outside/x", b"x");
+        let say = |common: &str, main: &str| {
+            let on = "[extensions]\n\tworktreeConfig = true\n[include]\n\tpath = ../.gitconfig\n";
+            std::fs::write(repo.join(".git/config"), format!("{plain}[core]\n\t{common}\n{on}")).unwrap();
+            dir.write("repo/.git/config.worktree", format!("[core]\n\t{main}\n").as_bytes());
+        };
+        let here = format!("worktree = {}", repo.display());
+        for (fine, denies) in [
+            ("bare = false", "bare = true"),
+            ("worktree = ..", "worktree = ../../outside"),
+            (here.as_str(), "worktree = ../../outside"),
+            ("worktree = ..", "bare = true"),
+            ("bare = false", "worktree = ../../outside"),
+        ] {
+            for (common, main) in [(fine, denies), (denies, fine)] {
+                say(common, main);
+                pack_refused(&dir, &linked, "includes another file that is not in the repository");
+            }
+            say(fine, fine);
+            pack_sent(&dir, &linked, &["a.txt"]);
+        }
+        // Said in two ways, the same working tree is no difference.
+        say("worktree = ..", &here);
+        pack_sent(&dir, &linked, &["a.txt"]);
+    }
+
+    /// A main working tree is included from by its name as it is, where that
+    /// has spaces and what a shell takes for a pattern: not from another that
+    /// the pattern would match.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_of_a_worktree_includes_from_a_main_one_whose_name_is_a_pattern() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("include-main-pattern");
+        // `a [x]*?` as a pattern matches `a xyz`, and not itself.
+        let named = Scratch(dir.0.join("a [x]*?"));
+        let (repo, linked, plain) = repo_with_worktree(&named);
+        let config = |said: &str| std::fs::write(repo.join(".git/config"), format!("{plain}{said}")).unwrap();
+        for name in ["one", "two"] {
+            std::fs::write(linked.join(name), "x").unwrap();
+        }
+        std::fs::write(linked.join("one.ignore"), "one\n*.ignore\n").unwrap();
+        for at in ["a [x]*?/repo/.gitconfig", "a xyz/repo/.gitconfig"] {
+            dir.write(at, b"[core]\n\texcludesFile = one.ignore\n");
+        }
+        for core in [String::new(), "[core]\n\tworktree = ..\n".to_owned(), format!("[core]\n\tworktree = {}\n", repo.display())] {
+            for path in ["../.gitconfig".to_owned(), repo.join(".gitconfig").display().to_string()] {
+                config(&format!("{core}[include]\n\tpath = {path}\n"));
+                assert_eq!(git_keeps(&linked), ["a.txt", "two"], "{core}{path}");
+                pack_sent(&dir, &linked, &["a.txt", "two"]);
+            }
+            for path in ["../../../a xyz/repo/.gitconfig".to_owned(), dir.0.join("a xyz/repo/.gitconfig").display().to_string()] {
+                config(&format!("{core}[include]\n\tpath = {path}\n"));
+                // Git itself follows it there.
+                assert_eq!(git_keeps(&linked), ["a.txt", "two"], "{core}{path}");
+                pack_refused(&dir, &linked, "includes another file that is not in the repository");
+            }
+        }
+        // Nor is a working tree that the pattern matches taken for this one.
+        config("[core]\n\tworktree = ../../../a xyz/repo\n[include]\n\tpath = ../.gitconfig\n");
+        pack_refused(&dir, &linked, "includes another file that is not in the repository");
     }
 
     /// A main working tree that holds this machine's temporary folder, and so
