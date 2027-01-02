@@ -150,10 +150,10 @@ function movedTo(at: number, was: Listed, now: Listed, ways: readonly Way[]): nu
 
 /**
  * The same by what each says alone: null unless only one place fits. `loose`: the others, where a change stands in them,
- * may have said anything.
+ * may have said anything, but each is still of its own kind.
  */
 function bySaying(at: number, long: Listed, short: Listed, fewer: boolean, loose = false): number | null {
-  const other = (i: number, j: number) => loose && (fewer ? i : j) !== at && (long.changed(i) || short.changed(j));
+  const other = (i: number, j: number) => loose && (fewer ? i : j) !== at && long.kind?.(i) === short.kind?.(j) && (long.changed(i) || short.changed(j));
   const same = (i: number, j: number) => long.says(i) !== null && (long.says(i) === short.says(j) || other(i, j));
   // How many of the longer list the first `j` of the shorter need, and where its last ones from `j` on may start at the latest.
   const head = [0];

@@ -118,6 +118,13 @@ describe("an open box goes with its paragraph, or its cell", () => {
       assert.deepEqual(bothWays(body, reject, above ? 2 : 1, 0), [null, null]);
     });
 
+  // A paragraph that changed may have said anything, but it was never the table between the two that say the same.
+  for (const [name, lead] of [["words put in", () => ins("New")], ["words put in then struck", () => `<w:ins ${by()}>${del("x")}</w:ins>`]])
+    test(`two put in above it, rejected, a table and then its own words again below: it goes with its own paragraph, ${name}`, () => {
+      const body = marked("ins", lead()) + marked("ins", `<w:ins ${by()}>${del("x")}</w:ins>`) + para(said("Fee")) + plain + para(said("Fee")) + para(said("After"));
+      assert.deepEqual(bothWays(body, reject, 2, 0), [{ block: 0 }, { block: 2 }]);
+    });
+
   // Two changes come as one: a paragraph deleted outright above the box, and the mark of the one below it settled.
   for (const [its, other] of [["del", "ins"], ["ins", "del"]])
     test(`one deleted outright above (${its}) and the mark below settled (${other}), in one step: never on the paragraph below its own`, () => {
