@@ -3778,27 +3778,33 @@ async fn usage_dashboard(record: &Record, way: &crate::way_in::WayIn, sight: &Si
 const BREAKDOWN_MOST: usize = 20;
 /// The fewest rows a breakdown is cut to for the dashboard's size: the
 /// first, then, where every one is cut to it and that is not enough, the
-/// second.
-const BREAKDOWN_LEAST: [usize; 2] = [5, 3];
+/// next. Over a year of weeks is what takes some of them past three.
+const BREAKDOWN_LEAST: [usize; 3] = [5, 3, 1];
 /// The breakdowns cut for the dashboard's size, the longest first; of those
-/// as long, the last here.
-const CUT_FOR_SIZE: [&str; 5] = ["model", "project", "role", "thread", "outcome"];
+/// as long, the last here. Each split there is, so the lines of any of them
+/// are cut with its rows.
+const CUT_FOR_SIZE: [&str; 7] = ["harness", "provider", "model", "project", "role", "thread", "outcome"];
+/// The most days a thread's dashboard is told by; a longer window of days is
+/// told by weeks ([`days_to_weeks`]).
+const DAYS_MOST: usize = 31;
 /// The size a thread's dashboard is cut to: under the 10,000 bytes past
 /// which a harness keeps a tool's answer in a file, with room around it.
 const DASHBOARD_BYTES: usize = 9_500;
 
 /// A thread's dashboard held short: without the plans there are to pick
-/// from (`usage_settings` tells them), and of each breakdown the
-/// [`BREAKDOWN_MOST`] rows with the most value. One cut, or still over
+/// from (`usage_settings` tells them), a long window of days told by weeks
+/// ([`days_to_weeks`]), and of each breakdown the [`BREAKDOWN_MOST`] rows
+/// with the most value. One cut, or still over
 /// [`DASHBOARD_BYTES`], tells of models and projects only those its rows
 /// name ([`keep_rows_shown`]); then, while it is over, [`CUT_FOR_SIZE`] are
 /// cut a row at a time to [`BREAKDOWN_LEAST`], what it is grouped by last.
-/// What was cut is told and summed ([`cut_breakdown`]). The days of a long
-/// range (90) can hold it over on their own: they are not cut.
+/// What was cut is told and summed ([`cut_breakdown`]). `unpriced` is never
+/// cut: `usage.settings` reads it from here.
 fn cap_breakdowns(view: &mut Value) {
     if let Some(view) = view.as_object_mut() {
         view.remove("planCatalog");
     }
+    days_to_weeks(view);
     let kinds: Vec<String> = view["breakdown"].as_object().into_iter().flatten().map(|(kind, _)| kind.clone()).collect();
     let mut cut = false;
     for kind in &kinds {
@@ -3822,6 +3828,52 @@ fn cap_breakdowns(view: &mut Value) {
     }
 }
 
+/// Tells a window of more than [`DAYS_MOST`] days by the week, Monday first,
+/// as a longer one is: each line of the series summed by week, and `range`'s
+/// `grain`, `first`, `buckets` and `starts` those of the weeks. The window
+/// stays the days asked for, so its first week begins on its first day and
+/// its last ends with its last. Any other window is left as it is.
+fn days_to_weeks(view: &mut Value) {
+    use crate::usage::zone::week_of;
+    let range = &view["range"];
+    let (Some(first), Some(days)) = (range["first"].as_i64(), range["starts"].as_array().map(Vec::len)) else { return };
+    if range["grain"] != "day" || days <= DAYS_MOST {
+        return;
+    }
+    let first_week = week_of(first as i32);
+    let week_at = |day: usize| (week_of(first as i32 + day as i32) - first_week) as usize;
+    let weeks = week_at(days - 1) + 1;
+    for measure in ["usd", "tokens"] {
+        for line in view["series"][measure].as_object_mut().into_iter().flat_map(|lines| lines.values_mut()) {
+            let Some(by_day) = line.as_array() else { continue };
+            let mut by_week = vec![json!(0); weeks];
+            for (day, spent) in by_day.iter().enumerate().take(days) {
+                add_usage(&mut by_week[week_at(day)], spent);
+            }
+            *line = Value::Array(by_week);
+        }
+    }
+    let range = &mut view["range"];
+    if let Some(starts) = range["starts"].as_array_mut() {
+        let mut day = 0;
+        starts.retain(|_| {
+            day += 1;
+            day == 1 || week_at(day - 1) != week_at(day - 2)
+        });
+    }
+    range["grain"] = json!("week");
+    range["first"] = json!(first_week);
+    range["buckets"] = json!(weeks);
+}
+
+/// Adds to a sum of usage: counts are whole; value is in cents.
+fn add_usage(sum: &mut Value, more: &Value) {
+    *sum = match (sum.as_u64(), more.as_u64()) {
+        (Some(a), Some(b)) => json!(a + b),
+        _ => json!(crate::usage::price::cents(sum.as_f64().unwrap_or(0.0) + more.as_f64().unwrap_or(0.0))),
+    };
+}
+
 /// Cuts the breakdown of `kind` to its first `most` rows (`usage::read`
 /// ranks them by value, then tokens, then id), true when any was cut. Each
 /// one cut is counted in `breakdownTruncated`'s `remaining` and added to its
@@ -3833,18 +3885,11 @@ fn cut_breakdown(view: &mut Value, kind: &str, most: usize) -> bool {
     // Got, not indexed: indexed, a split the view does not hold is made null.
     let Some(rows) = view["breakdown"].get_mut(kind).and_then(Value::as_array_mut).filter(|rows| rows.len() > most) else { return false };
     let cut = rows.split_off(most);
-    // Counts are whole; value is in cents.
-    let add = |sum: &mut Value, more: &Value| {
-        *sum = match (sum.as_u64(), more.as_u64()) {
-            (Some(a), Some(b)) => json!(a + b),
-            _ => json!(crate::usage::price::cents(sum.as_f64().unwrap_or(0.0) + more.as_f64().unwrap_or(0.0))),
-        };
-    };
     let add_all = |sums: &mut Value, more: &Value| {
         for (sum, more) in sums.as_array_mut().into_iter().flatten().zip(more.as_array().into_iter().flatten()) {
             // A row's dim, none in `other`.
             if !sum.is_null() {
-                add(sum, more);
+                add_usage(sum, more);
             }
         }
     };
@@ -3853,7 +3898,7 @@ fn cut_breakdown(view: &mut Value, kind: &str, most: usize) -> bool {
     if told.is_null() {
         *told = json!({ "remaining": 0, "other": [null, 0, 0, 0, 0, 0, 0.0, 0] });
     }
-    add(&mut told["remaining"], &json!(cut.len()));
+    add_usage(&mut told["remaining"], &json!(cut.len()));
     for row in &cut {
         add_all(&mut told["other"], row);
     }
@@ -11203,10 +11248,12 @@ mod usage_sight {
     }
 
     /// Wave 27A: a workspace as wide as a busy one (25 models and projects,
-    /// 100 roles, 125 threads, thirteen weeks of days), split each way there
-    /// is: a thread's dashboard is under 10,000 bytes, holds no split the
-    /// member's does not, tells of models and projects only those its rows
-    /// name, and what was cut sums with what was kept to what there was.
+    /// 100 roles, 125 threads, over a year of days), split each way there
+    /// is, over each length of window told by days: a thread's dashboard is
+    /// under 10,000 bytes, holds no split the member's does not, tells of
+    /// models and projects only those its rows name, and what was cut sums
+    /// with what was kept to what there was, in each bucket of the series.
+    /// More than a month of days is told by weeks, to a thread alone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_threads_dashboard_of_a_wide_workspace_is_held_short_however_it_is_split() {
         use pill_proto::usage::Tokens;
@@ -11214,12 +11261,16 @@ mod usage_sight {
         const PROJECTS: usize = 25;
         const ROLES: usize = 100;
         const MODELS: usize = 25;
+        // The longest window told by days is 400 of them: begun within a day,
+        // it touches one more.
+        const DAYS: usize = 401;
+        const DAY: i64 = 86_400_000;
         let made = Spending::of("usage-wide", PROJECTS, THREADS).await;
         // Every fourth model of the book: some of each provider.
         let models: Vec<crate::usage::price::ModelInfo> = crate::usage::price::bundled().models.into_iter().step_by(4).take(MODELS).collect();
         assert_eq!(models.len(), MODELS);
         let mut events = Vec::new();
-        for day in 0..85 {
+        for day in 0..DAYS {
             for (n, thread) in made.threads.iter().enumerate().filter(|(n, _)| (n + day) % 3 == 0) {
                 let model = &models[(n * 7 + day) % MODELS];
                 events.push(pill_proto::usage::ImportedUsage {
@@ -11239,8 +11290,9 @@ mod usage_sight {
 
         let (me, worker) = (&made.me, made.worker());
         for group_by in ["model", "provider", "harness", "role", "project", "thread", "outcome"] {
-            for range in ["7d", "30d"] {
-                let at = format!("{group_by} {range}");
+            let longest = json!({ "custom": { "from": AT - 400 * DAY, "to": AT } });
+            for (range, days) in [(json!("7d"), 7), (json!("30d"), 30), (json!("90d"), 90), (longest, DAYS)] {
+                let at = format!("{group_by} {days}d");
                 let asked = json!({ "range": range, "tz": "UTC", "group_by": group_by });
                 let whole = made.dashboard(me, asked.clone()).await;
                 assert!(whole.get("truncated").is_none() && whole["planCatalog"].is_array(), "{at}: the member's is whole");
@@ -11249,6 +11301,31 @@ mod usage_sight {
                 let size = crate::projection::json_bytes(&held);
                 assert!(size < 10_000, "{at}: {size} B: {held}");
                 assert_eq!((&held["truncated"], &held["totals"]), (&json!(true), &whole["totals"]), "{at}");
+                assert_eq!(held["unpriced"], whole["unpriced"], "{at}");
+
+                // The member's by days; a thread's too, or by weeks.
+                let starts_of = |view: &Value| view["range"]["starts"].as_array().unwrap().iter().map(|at| at.as_i64().unwrap()).collect::<Vec<_>>();
+                let (starts, all_starts) = (starts_of(&held), starts_of(&whole));
+                assert_eq!((&whole["range"]["grain"], all_starts.len()), (&json!("day"), days), "{at}");
+                if days > DAYS_MOST {
+                    assert_eq!(held["range"]["grain"], "week", "{at}");
+                    assert_eq!(starts[0], all_starts[0], "{at}: from the day asked for");
+                    // The epoch was a Thursday.
+                    let mondays: Vec<i64> = all_starts[1..].iter().copied().filter(|at| (at / DAY + 3) % 7 == 0).collect();
+                    assert_eq!(starts[1..], mondays[..], "{at}: then each Monday");
+                    assert_eq!(held["range"]["first"], json!((starts[0] / DAY + 3).div_euclid(7)), "{at}");
+                    assert_eq!(held["range"]["buckets"], starts.len(), "{at}");
+                    let but_weeks = |view: &Value| {
+                        let mut range = view["range"].clone();
+                        for told in ["grain", "first", "buckets", "starts"] {
+                            range.as_object_mut().unwrap().remove(told).unwrap();
+                        }
+                        range
+                    };
+                    assert_eq!(but_weeks(&held), but_weeks(&whole), "{at}: the same window");
+                } else {
+                    assert_eq!(held["range"], whole["range"], "{at}");
+                }
                 assert!(held.get("planCatalog").is_none(), "{at}");
 
                 // The same splits, none made up and none null.
@@ -11262,7 +11339,10 @@ mod usage_sight {
                     let told = held["breakdownTruncated"].get(kind);
                     assert_eq!(told.is_some(), rows.len() < all.len(), "{at}: {kind}");
                     let Some(told) = told else { continue };
-                    assert!(rows.len() >= BREAKDOWN_LEAST[1], "{at}: {kind}");
+                    // Over a year of weeks alone takes any past three, and not
+                    // what it is split by.
+                    let least = if days == DAYS && kind != group_by { BREAKDOWN_LEAST[2] } else { BREAKDOWN_LEAST[1] };
+                    assert!(rows.len() >= least, "{at}: {kind}: {}", rows.len());
                     assert_eq!(told["remaining"], all.len() - rows.len(), "{at}: {kind}");
                     for column in 1..8 {
                         let sum = |of: &[Value]| of.iter().map(|row| row[column].as_f64().unwrap()).sum::<f64>();
@@ -11284,12 +11364,58 @@ mod usage_sight {
                 for measure in ["usd", "tokens"] {
                     let (lines, before) = (held["series"][measure].as_object().unwrap(), whole["series"][measure].as_object().unwrap());
                     assert!(lines.keys().all(|key| key == "other" || named.contains(&key.parse().unwrap())), "{at}: {measure}");
-                    let sum = |of: &serde_json::Map<String, Value>| of.values().flat_map(|line| line.as_array().unwrap()).map(|n| n.as_f64().unwrap()).sum::<f64>();
-                    assert!((sum(lines) - sum(before)).abs() < 0.005, "{at}: {measure}");
+                    // What each held bucket's days come to, whoever spent it.
+                    let sums = |of: &serde_json::Map<String, Value>, begins: &[i64]| {
+                        let mut sums = vec![0.0; starts.len()];
+                        for line in of.values().map(|line| line.as_array().unwrap()) {
+                            assert_eq!(line.len(), begins.len(), "{at}: {measure}");
+                            for (begin, spent) in begins.iter().zip(line) {
+                                sums[starts.partition_point(|start| start <= begin) - 1] += spent.as_f64().unwrap();
+                            }
+                        }
+                        sums
+                    };
+                    let (told, spent) = (sums(lines, &starts), sums(before, &all_starts));
+                    // The longest's first day is cut where it begins, and a
+                    // split by thread or outcome is read from the events,
+                    // which are kept for ninety days: before, it has none.
+                    let kept = if ["thread", "outcome"].contains(&group_by) { AT - crate::usage::Keep::default().ms } else { starts[0] + 1 };
+                    assert!(starts.iter().zip(&spent).filter(|(start, _)| **start >= kept).all(|(_, sum)| *sum > 0.0), "{at}: {measure}: the premise: {spent:?}");
+                    assert!(told.iter().zip(&spent).all(|(a, b)| (a - b).abs() < 0.005), "{at}: {measure}: {told:?} {spent:?}");
                 }
             }
         }
         made.stop().await;
+    }
+
+    /// More days than a month's are told by the week, Monday first, the
+    /// first and last weeks only their days in the window; a month's days,
+    /// and weeks and hours however many, are left as they are.
+    #[test]
+    fn only_a_long_window_of_days_is_told_by_weeks() {
+        let view = |grain: &str, first: i64, buckets: usize| {
+            json!({
+                "range": { "grain": grain, "first": first, "buckets": buckets, "starts": (0..buckets as i64).map(|n| first + n).collect::<Vec<_>>(), "name": "custom" },
+                "series": { "usd": { "1": vec![0.1; buckets], "other": vec![0.0; buckets] }, "tokens": { "1": vec![2; buckets] } },
+            })
+        };
+        for (grain, buckets) in [("day", DAYS_MOST), ("week", 60), ("hour", 72)] {
+            let mut held = view(grain, 20_000, buckets);
+            days_to_weeks(&mut held);
+            assert_eq!(held, view(grain, 20_000, buckets), "{grain}");
+        }
+        // Day 4 was Monday, 5 January 1970: week 1. From the Saturday before
+        // it, 32 days: two, four weeks, then two.
+        let mut held = view("day", 2, DAYS_MOST + 1);
+        days_to_weeks(&mut held);
+        assert_eq!(held["range"], json!({ "grain": "week", "first": 0, "buckets": 6, "starts": [2, 4, 11, 18, 25, 32], "name": "custom" }));
+        assert_eq!(held["series"]["tokens"]["1"], json!([4, 14, 14, 14, 14, 4]));
+        assert_eq!(held["series"]["usd"]["1"], json!([0.2, 0.7, 0.7, 0.7, 0.7, 0.2]));
+        assert_eq!(held["series"]["usd"]["other"].as_array().unwrap().len(), 6);
+        // Nothing to fold is nothing made up.
+        let mut bare = json!({ "groupBy": "model" });
+        days_to_weeks(&mut bare);
+        assert_eq!(bare, json!({ "groupBy": "model" }));
     }
 
     /// A dashboard over its size with no split by thread or outcome (one
@@ -11306,8 +11432,8 @@ mod usage_sight {
             "filler": "x".repeat(2 * DASHBOARD_BYTES),
         });
         cap_breakdowns(&mut held);
-        assert_eq!(held["breakdown"], json!({ "model": rows(2), "role": rows(3) }));
-        assert_eq!(held["breakdownTruncated"].as_object().unwrap().keys().collect::<Vec<_>>(), ["role"]);
+        assert_eq!(held["breakdown"], json!({ "model": rows(1), "role": rows(1) }));
+        assert_eq!(held["breakdownTruncated"].as_object().unwrap().keys().map(String::as_str).collect::<BTreeSet<_>>(), BTreeSet::from(["model", "role"]));
         assert!(held.get("planCatalog").is_none());
     }
 
@@ -11328,7 +11454,7 @@ mod usage_sight {
             })
         };
         let lens = |view: &Value| (view["breakdown"]["thread"].as_array().unwrap().len(), view["breakdown"]["outcome"].as_array().unwrap().len());
-        for (group_by, extra, want) in [("thread", 0, (20, 20)), ("thread", 20_000, (3, 3)), ("outcome", 20_000, (3, 3))] {
+        for (group_by, extra, want) in [("thread", 0, (20, 20)), ("thread", 20_000, (1, 1)), ("outcome", 20_000, (1, 1))] {
             let mut held = view(group_by, extra);
             cap_breakdowns(&mut held);
             assert_eq!(lens(&held), want, "{group_by} {extra}");
@@ -11349,6 +11475,18 @@ mod usage_sight {
             cap_breakdowns(&mut held);
             let (threads, outcomes) = lens(&held);
             assert_eq!((threads == 20, outcomes == 20), (thread_whole, !thread_whole), "{group_by}: {threads} {outcomes}");
+            assert!(crate::projection::json_bytes(&held) <= DASHBOARD_BYTES);
+        }
+        // Three rows of each a little too many: only the other goes under.
+        let mut held = view("thread", 20_000);
+        cap_breakdowns(&mut held);
+        let room = DASHBOARD_BYTES - (crate::projection::json_bytes(&held) - 20_000) - 200;
+        for (group_by, thread_most) in [("thread", true), ("outcome", false)] {
+            let mut held = view(group_by, room);
+            cap_breakdowns(&mut held);
+            let (threads, outcomes) = lens(&held);
+            let (own, other) = if thread_most { (threads, outcomes) } else { (outcomes, threads) };
+            assert!(own == BREAKDOWN_LEAST[1] && (1..BREAKDOWN_LEAST[1]).contains(&other), "{group_by}: {threads} {outcomes}");
             assert!(crate::projection::json_bytes(&held) <= DASHBOARD_BYTES);
         }
     }
