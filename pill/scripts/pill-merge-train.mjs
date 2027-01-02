@@ -2406,6 +2406,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/client/app/public/oauth/callback.html", ["pill/crates/hub", "pill/crates/proto"]],
   // The desktop's hidden drawing view holds its words for a failure to the client's own.
   ["pill/client/app/src/platform/native.ts", ["pill/desktop"]],
+  // Its test on the real WebKit starts a view with the page's own first drawing.
+  ["pill/client/app/src/deliverables/library/nativeStage.ts", ["pill/desktop"]],
   ["pill/mobile/test-vectors/", ["pill/crates/hub"]],
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],
