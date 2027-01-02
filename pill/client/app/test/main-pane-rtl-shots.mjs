@@ -4,11 +4,11 @@
 //   - Home: every thread row's title starts on one edge, whether the row has a time and a mark or not (and its last
 //     line under it, when it has one: the demo's have none), and its time ends on the row's end edge; New thread stands
 //     at the head's end;
-//   - a project's column: Show N more's token reads "8 unread" (the 8 threads made here) in that order, the column's and
-//     its rows' end insets are the same in both directions, and no row ends under the sidebar's drag edge;
+//   - a project's column: Show N more's token reads "8 unread" (the unread ones it folds away) in that order, the
+//     column's and its rows' end insets are the same in both directions, and no row ends under the sidebar's drag edge;
 //   - an outcome's pane (`.main`): its insets the same in both directions.
-// What each measured goes to notes.json; it exits 1 when a reading is wrong, or missing where its view has it (a phone's
-// Home and column are screens of their own, so those readings are the desktop's and the iPad's).
+// What each measured goes to notes.json; it exits 1 when a reading is wrong, or missing where its view has it (a
+// phone's Home is not measured, and its column has no drag edge).
 //
 //   PLAYWRIGHT_DIR=… node test/main-pane-rtl-shots.mjs <folder>
 // (PLAYWRIGHT_DIR: a folder where `npm i playwright && npx playwright install --with-deps chromium webkit` ran.)
@@ -33,8 +33,10 @@ const VIEWS = [
   { view: "ipad", width: 834, height: 1194, touch: true },
   { view: "phone", width: 390, height: 844, touch: true },
 ];
-/** Threads made in the project, unread: what Show N more counts. */
+/** Threads made in the project, newest first in its column, so they push the demo's own under Show N more. */
 const CHECKS = 8;
+/** What Show N more then reads: the unread among the threads it folds away, most of them the demo's own. */
+const UNREAD = "8 unread";
 const TITLES = ["Plan the offsite", "Renew the domain before the end of the month", "Gym schedule", "Tax documents"];
 
 /** Home's thread rows, each box measured from its row's own start and end edge, in the page's direction. */
@@ -143,14 +145,14 @@ try {
               }
               await shot("home");
               await page.evaluate(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
-              // The first page's threads are still coming in: the count is read once it is whole, or as it stands after 15s.
-              if (v.view !== "phone") await page.waitForFunction(`document.querySelector('.app > .col .sb-unread bdi')?.textContent === ${J(`${CHECKS} unread`)}`, null, { timeout: 15_000 }).catch(() => {});
+              // The first page's threads are still coming in: read once the count is whole, or as it stands after 15s.
+              await page.waitForFunction(`document.querySelector('.app > .col .sb-unread bdi')?.textContent === ${J(UNREAD)}`, null, { timeout: 15_000 }).catch(() => {});
               await wait(1200);
               got.column = await page.evaluate(COLUMN);
+              const { unread, rowUnderSplit } = got.column ?? {};
+              if (!unread) bad(`no unread token on Show more: ${J(got.column)}`);
+              else if (unread.words !== UNREAD || !unread.numberFirst) bad(`the token does not read "${UNREAD}": ${J(unread)}`);
               if (v.view !== "phone") {
-                const { unread, rowUnderSplit } = got.column ?? {};
-                if (!unread) bad(`no unread token on Show more: ${J(got.column)}`);
-                else if (unread.words !== `${CHECKS} unread` || !unread.numberFirst) bad(`the token does not read "${CHECKS} unread": ${J(unread)}`);
                 // 0.5: a fraction of a pixel, as rounded.
                 if (rowUnderSplit == null) bad(`no row, or no drag edge, to measure: ${J(got.column)}`);
                 else if (rowUnderSplit > 0.5) bad(`a row ends ${rowUnderSplit}px under the sidebar's drag edge`);
@@ -175,10 +177,10 @@ try {
             if (l == null || r == null) notes.wrong.push(`${engine}-${v.view}-${mode}: ${what} not read: ${l} left to right, ${r} right to left`);
             else if (!near(l, r)) notes.wrong.push(`${engine}-${v.view}-${mode}: ${what} ${l} left to right, ${r} right to left`);
           };
+          pair("the column's end inset", L.column?.padEnd, R.column?.padEnd);
+          pair("a row's end from the column's", L.column?.rowToEdge, R.column?.rowToEdge);
           if (v.view !== "phone") {
             pair("Home's rows start", L.home?.rows[0]?.name, R.home?.rows[0]?.name);
-            pair("the column's end inset", L.column?.padEnd, R.column?.padEnd);
-            pair("a row's end from the column's", L.column?.rowToEdge, R.column?.rowToEdge);
             pair("a row's end from the drag edge", L.column?.rowUnderSplit, R.column?.rowUnderSplit);
           }
           pair("the pane's start inset", L.main?.start, R.main?.start);
