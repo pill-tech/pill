@@ -487,7 +487,7 @@ test("the toolbar: Docs' order, every tool through the same path as its key, ali
   const early = rf.indexOf("if (origin.from === origin.to && !wordAt(editNow?.block === origin.block ? draftNow : (blockAt(origin.block)?.text ?? \"\"), origin.from)) return null;");
   assert.ok(early > 0 && early < rf.indexOf("await behindWords();"), "no word at the caret: nothing is committed, the box stays");
   assert.match(src, /if \(box && box\.from === box\.to\) \{\s*if \(!editNow\) startEdit\(box\.block, box\.from, true\);\s*\} else if \(r && typeof r === "object" && r\.to > r\.from\) reselect\(r, since\);/);
-  assert.match(src, /const since = presses;\s*const r = await run\(\);\s*captured = null;\s*if \(presses !== since\) return;/, "a press made while the tool ran keeps its box");
+  assert.match(src, /const since = presses;\s*const ran = run\(\);\s*toolRun = ran;\s*const r = await ran;\s*captured = null;\s*if \(presses !== since\) return;/, "a press made while the tool ran keeps its box");
   // R2-P2-3: the words formatted are selected again each time the engine draws the paragraph anew, for a while.
   assert.match(src, /export const RESELECT_MS = 2000;/);
   assert.match(src, /createEffect\(\s*\(\) => \(\{ page: blocks\(\), drawn: engineBlocks\(\) \}\),\s*\(\) => \{\s*const held = pendingSel;[\s\S]{0,260}requestAnimationFrame\(\(\) => \{\s*if \(pendingSel === held\) applySel\(held\.r\);/);
@@ -874,6 +874,7 @@ test("1E in the view: every tool through the session as one step; the table tool
   assert.match(src, /onClick=\{\(\) => void pressCell\(b\.block_index, r, c\)\}/);
   assert.match(src, /const text = \(\) => editableCellText\(liveTable\(block\), row, col\);/);
   assert.match(src, /await behind\.catch\(\(\) => undefined\);\s*\}\s*if \(cellPressed === press && !cellNow && !editNow\) startCellEdit\(block, row, col, text\(\)\);/);
+  assert.match(src, /if \(!waits\) return;\s*await toolRun\.catch\(\(\) => undefined\);\s*for \(let behind/, "a tool being written is waited for too");
   // A press in the cell already open keeps its box and what is typed there, never opens it again on its own words.
   assert.match(src, /async function pressCell\(block: number, row: number, col: number\): Promise<void> \{\s*if \(cellNow && cellNow\.block === block && cellNow\.row === row && cellNow\.col === col\) return;/);
   assert.match(src, /if \(on\(\) && !\(e\.target as Element\)\.closest\("\.dlv-office-cell-edit"\)\) e\.preventDefault\(\);/);

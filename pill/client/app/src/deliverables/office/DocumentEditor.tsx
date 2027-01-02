@@ -624,6 +624,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   let editor: HTMLTextAreaElement | undefined;
   /** The inline edit being committed (a tool waits for it, then reads the paragraph as it now is). */
   let pendingCommit: Promise<unknown> = Promise.resolve();
+  /** The tool last run (`keep`), which a cell pressed while it is being written waits for. */
+  let toolRun: Promise<unknown> = Promise.resolve();
   /** A closed box's commit still being staged: the draft flag stays up until it lands (`#48240` m-a). */
   const commits = commitChain(() => syncDraft());
   /** The edit box's selection, taken as a tool is pressed (before the box loses focus and commits). */
@@ -1315,8 +1317,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   }
   /**
    * A cell pressed on the page. The press has just closed the box typed in before it, whose words may still be on their
-   * way: the cell is marked at once and opens as soon as they have landed (as `moveCell` waits), on what it holds then,
-   * unless another place was pressed or opened meanwhile. A press in the cell's own open box only moves its caret.
+   * way, or a tool is still being written: the cell is marked at once and opens as soon as they have landed (as
+   * `moveCell` waits), on what it holds then, unless another place was pressed or opened meanwhile. A press in the
+   * cell's own open box only moves its caret.
    */
   let cellPressed: object | null = null;
   async function pressCell(block: number, row: number, col: number): Promise<void> {
@@ -1328,6 +1331,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const waits = untrack(props.api.busy);
     startCellEdit(block, row, col, text());
     if (!waits) return;
+    await toolRun.catch(() => undefined);
     for (let behind: Promise<unknown> | null = null; behind !== pendingCommit; ) {
       behind = pendingCommit;
       await behind.catch(() => undefined);
@@ -2177,7 +2181,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const box = editNow && editor ? { block: editNow.block, from: editor.selectionStart, to: editor.selectionEnd } : captured;
     if (box) captured = box;
     const since = presses;
-    const r = await run();
+    const ran = run();
+    toolRun = ran;
+    const r = await ran;
     captured = null;
     if (presses !== since) return;
     // A caret in the box: typing goes on where it was, whatever the tool did (the format shows once the box closes).

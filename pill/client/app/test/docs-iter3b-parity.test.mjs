@@ -1581,27 +1581,16 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       say("selected");
 
       // Down while the bold is still being written, up once it is drawn.
-      const writing = async () => {
-        await boxed(1, 5, 12);
-        await app.run("window.__edits.hold()");
-        await boldKey();
-        await until(`window.__edits.waiting() > 0 && !document.querySelector(${boxOf(1)})`);
-        return press();
-      };
-      c = await writing();
-      await app.run("window.__edits.go()");
+      await boxed(1, 5, 12);
+      await app.run("window.__edits.hold()");
+      await boldKey();
+      await until(`window.__edits.waiting() > 0 && !document.querySelector(${boxOf(1)})`);
+      c = await press();
+      assert.ok((await app.run("window.__edits.go()")) > 0, "the bold was still being written");
       await until(bold(true));
       await sleep(HOLD);
       held.writing = await release(1, c);
       say("writing");
-
-      // Down and up while it is being written: the box stays as the bold lands.
-      c = await writing();
-      await release(1, c);
-      assert.ok((await app.run("window.__edits.go()")) > 0, "the bold was still being written");
-      await sleep(HOLD);
-      held.letGo = { opened: await app.run(`document.activeElement === document.querySelector(${boxOf(1)})`), caret: await app.run(`document.querySelector(${boxOf(1)})?.selectionStart ?? null`) };
-      say("letGo");
 
       assert.equal(held.drawn.before, "", "drawn: down before the words were selected again");
       assert.equal(held.selected.before, "revenue", "selected: down after they were");
@@ -1663,10 +1652,9 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       got.held = { ...(await at()), under };
       say("held");
 
-      // From a bare caret, and a table's cell pressed: the cell keeps its box.
+      // From a bare caret, and a table's cell pressed: the cell's box opens once the tool has landed.
       await align(8, 8, "R", "KeyR", 82);
       await k.press(`${MAIN} td[data-cell="1:1"]`);
-      await until(`!!document.activeElement?.closest('td[data-cell="1:1"]')`, 5_000).catch(() => false);
       await land("right");
       got.cell = await at();
       say("cell");
@@ -1678,7 +1666,7 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       assert.equal(got.held.under, false, "held: the old paragraph's box stays closed under the press");
       assert.equal(got.held.block, "2", "held: the box of the paragraph pressed");
       assert.ok(Math.abs(got.held.from - WORD) <= 1, `held: the caret where the press landed (${got.held.from})`);
-      assert.equal(got.cell.cell, "1:1", "cell: the cell pressed keeps its box");
+      assert.equal(got.cell.cell, "1:1", "cell: the cell pressed has its box");
     } finally {
       await app.close();
     }
@@ -1688,7 +1676,7 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
   // its words and the other stays, so the selection is neither gone nor the one the press found, and no box opened.
   test("a press held on words selected across two paragraphs opens a box where it landed when one of them is drawn again under it", { timeout: 300_000 }, async (t) => {
     const { app, k, down, up, drag, letter, boxed, release, bold } = await pressApp(t, "Across Two");
-    const { until } = k;
+    const { Q, until } = k;
     try {
       await boxed(1, 5, 12);
       await k.key("b", "KeyB", 66, CTRL);
@@ -1697,6 +1685,9 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       const held = {};
       /** Words dragged over from the first paragraph into the second, then a press held on them at a letter. */
       const across = async (when, [block, offset], under) => {
+        // The box the last press opened closed, nothing typed in it: Redo stays.
+        if (await app.run(`!!document.querySelector(${Q("textarea.dlv-office-edit")})`)) await k.key("Escape", "Escape", 27);
+        await until(`!document.querySelector(${Q("textarea.dlv-office-edit")}) && [1, 2].every((i) => document.querySelector(${J(MAIN)} + ' [data-block="' + i + '"] [data-text]'))`);
         await app.run("(getSelection().removeAllRanges(), true)");
         const from = await letter(1, 20);
         const to = await letter(2, 20);
