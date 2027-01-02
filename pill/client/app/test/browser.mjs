@@ -157,6 +157,9 @@ export const scaleOf = (scale) => (Number.isFinite(scale) && scale > 0 ? scale :
 export const dsfFlags = (scale = DSF) => [`--force-device-scale-factor=${scaleOf(scale)}`];
 export const DSF_FLAGS = dsfFlags();
 
+/** Two of `Input.dispatchKeyEvent`'s `modifiers` bits. */
+const CTRL = 2, META = 4;
+
 /**
  * A CDP call's params as sent: a `setDeviceMetricsOverride` leaves the scale unset (0, the launch's), whatever it
  * asked for, so the `deviceScaleFactor` most tests still write brings no zoom back to a sandboxed frame. The pixels
@@ -164,8 +167,16 @@ export const DSF_FLAGS = dsfFlags();
  * another (`screenWidth` / `screenHeight`): headless Chrome otherwise keeps its launch window over its scale as the
  * screen (720×450 for a 1440×900 window at 2x), moved only by a `mobile` one, and the app reads a phone from a finger
  * on a screen with a phone's short side (`phone()`, route.ts), as a real device reports it.
+ *
+ * And a key pressed with Ctrl or Meta goes without its `nativeVirtualKeyCode`, so it always reaches the page. With one,
+ * a full Chrome takes its own shortcuts first (Ctrl+N and Ctrl+T open a page, and the app never hears the key), while
+ * chrome-headless-shell, which has none, hands every key to the page. The page reads the same event either way.
  */
 export function asSent(method, params) {
+  if (method === "Input.dispatchKeyEvent" && params?.nativeVirtualKeyCode !== undefined && params.modifiers & (CTRL | META)) {
+    const { nativeVirtualKeyCode: _, ...page } = params;
+    return page;
+  }
   if (method !== "Emulation.setDeviceMetricsOverride" || !params) return params;
   const screen = params.width > 0 && params.height > 0 && params.screenWidth === undefined && params.screenHeight === undefined;
   if (!params.deviceScaleFactor && !screen) return params;

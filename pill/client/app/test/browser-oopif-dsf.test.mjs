@@ -65,6 +65,25 @@ test("a launch scale that is not a positive number is the default; every CDP sca
   assert.equal(asSent("Page.captureScreenshot", other), other, "other calls as sent");
 });
 
+test("a key pressed with Ctrl or Meta is left to the page, never to the browser's own shortcut; any other key goes as sent", () => {
+  const press = (modifiers, type = "rawKeyDown") => ({ type, key: "n", code: "KeyN", windowsVirtualKeyCode: 78, nativeVirtualKeyCode: 78, modifiers });
+  // Ctrl, Meta, and each with Alt or Shift.
+  for (const held of [2, 4, 6, 3, 5, 10, 12]) {
+    for (const type of ["rawKeyDown", "keyDown", "keyUp"]) {
+      const asked = press(held, type);
+      assert.deepEqual(asSent("Input.dispatchKeyEvent", asked), { type, key: "n", code: "KeyN", windowsVirtualKeyCode: 78, modifiers: held }, `${type}, modifiers ${held}`);
+      assert.equal(asked.nativeVirtualKeyCode, 78, "the caller's own params are left alone");
+    }
+  }
+  // None, Alt, Shift, both, and a key that says nothing of any.
+  for (const held of [0, 1, 8, 9, undefined]) {
+    const asked = press(held);
+    assert.equal(asSent("Input.dispatchKeyEvent", asked), asked, `modifiers ${held}`);
+  }
+  const plain = { type: "keyDown", key: "n", modifiers: 2 };
+  assert.equal(asSent("Input.dispatchKeyEvent", plain), plain, "no native code to leave out");
+});
+
 test("a CDP scale that is neither 0 nor the launch's is a mismatch; PILL_DSF_STRICT=1 alone makes it strict", () => {
   const set = (d) => ({ width: 9, height: 9, deviceScaleFactor: d, mobile: false });
   for (const [asked, scale] of [[0, 2], [0, 1], [2, 2], [1, 1], [undefined, 2]]) {
