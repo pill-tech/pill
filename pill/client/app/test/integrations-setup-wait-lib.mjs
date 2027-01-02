@@ -299,10 +299,43 @@ export async function pressThenNext(app, re, next, there, ms = 10_000) {
 }
 
 /**
- * Enter in the sheet's first field and then, as soon as `next` stands in the foot, `next` itself (`there`), or Enter again
- * wherever the focus is by then. `on` and `made` as `pressThenNext` says them.
+ * Presses outside the sheet and then, as soon as `next` stands in the foot, the same spot again. `on` as `pressTwice` says
+ * it; `made`, ms from the start of the first to the end of the second by the events' own times. Or, no `next`, once.
  */
-export async function enterThenNext(app, next, there, ms = 10_000) {
+export async function pressOutside(app, next, ms = 10_000) {
+  const at = await app.run(`(() => {
+    const at = { x: Math.round(innerWidth / 2), y: 12 };
+    const el = document.elementFromPoint(at.x, at.y);
+    globalThis.__thenOff?.abort();
+    const off = (globalThis.__thenOff = new AbortController());
+    const said = (globalThis.__then = []);
+    const note = (e) => {
+      const el = e.target.closest?.('button, .u-sheet-in');
+      said.push({ type: e.type, made: e.timeStamp, on: !el ? 'outside' : el.matches('button') ? el.textContent.trim() : '' });
+    };
+    for (const type of ['pointerdown', 'click']) addEventListener(type, note, { capture: true, signal: off.signal });
+    return el && !el.closest('.u-sheet-in') ? at : null;
+  })()`);
+  if (!at) throw new Error(`nowhere outside the sheet to press: ${await words(app)}`);
+  await click(app, at);
+  if (!next) return null;
+  let to = null;
+  for (const until = Date.now() + ms; Date.now() < until && !(to = await button(app, next)); ) await sleep(10);
+  if (!to) throw new Error(`no ${next} after a press outside: ${await words(app)}`);
+  await click(app, at, 2);
+  const all = await app.run(`(__thenOff.abort(), __then)`);
+  const downs = all.filter((e) => e.type === "pointerdown");
+  if (downs.length !== 2) throw new Error(`two presses: ${J(all)}`);
+  return { on: downs[1].on, made: Math.round(all.at(-1).made - downs[0].made) };
+}
+
+/**
+ * Enter in the sheet's first field and then, as soon as `next` stands in the foot, `next` itself (`there`), or Enter again
+ * wherever the focus is by then. `on` and `made` as `pressThenNext` says them. `named`: Enter again only once the last
+ * step has put the focus in its name's field, as it does but on a phone. Sooner, it lands on the sheet, where it does
+ * nothing whatever the sheet makes of a double press.
+ */
+export async function enterThenNext(app, next, there, { named = false, ms = 10_000 } = {}) {
   const begun = await app.run(`(() => {
     const el = [...(${SHEET}?.querySelectorAll('input.u-input') ?? [])].find((el) => el.getClientRects().length && !el.disabled && !el.readOnly);
     el?.focus();
@@ -327,6 +360,7 @@ export async function enterThenNext(app, next, there, ms = 10_000) {
   let to = null;
   for (const until = Date.now() + ms; Date.now() < until && !(to = await button(app, next)); ) await sleep(10);
   if (!to) throw new Error(`no ${next} after Enter: ${await words(app)}`);
+  if (named) await app.until(`(() => { const el = document.activeElement; return !!el?.matches('input[maxlength="40"]') && !!${SHEET}?.contains(el); })()`, ms);
   await (there ? click(app, to) : enter());
   const all = await app.run(`(__thenOff.abort(), __then)`);
   const second = there ? all.find((e) => e.type === "click") : all.filter((e) => e.type === "keydown")[1];

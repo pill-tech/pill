@@ -5048,30 +5048,39 @@ test("every Enter and button in a kind's body that begins or moves on a step tel
   assert.match(source("settings/CaptureStatus.tsx"), /props\.onFinish\(ev\)/);
 });
 
+/**
+ * A sign-in waited on, its help open over it: the foot and the way back of `RemoteKind`, whose press swaps the button it is
+ * on. `outside` presses outside the sheet, as the kit's sheet hands one on (Sheet.tsx `changed`); `escape`, × or Escape.
+ */
+async function helpedSheet(fn) {
+  let setHelping;
+  const kind = ({ x }) => {
+    const [helping, set] = SOLID.createSignal(true, { ownedWrite: true });
+    setHelping = set;
+    const waits = () => x.stage() === "working";
+    const back = () => void set(false);
+    x.use({
+      act: () => (!waits() ? { label: "Connect", on: () => {} } : helping() ? { label: "Finish", on: () => {} } : null),
+      alt: () => (!waits() ? null : helping() ? { label: "Keep waiting", on: back } : { label: "Stop waiting", on: () => x.to("idle") }),
+      replacesCancel: waits,
+      over: () => (waits() && helping() ? { title: "Help", back } : null),
+    });
+  };
+  await begunSheet(kind, STOPPABLE.DeviceKind, async (s) => {
+    const shell = s.r.seen.find((x) => x.p.canPressOut && x.p.onClose)?.p;
+    assert.ok(shell, "the sheet's own shell, drawn");
+    s.r.sheet.to("working");
+    assert.deepEqual(s.words(), ["Keep waiting", "Finish"]);
+    const escape = () => (shell.onClose(), SOLID.flush());
+    await fn({ ...s, escape, outside: (e) => void (shell.canPressOut(e) && escape()) }, () => (setHelping(true), SOLID.flush()));
+  });
+}
+
 test("the second half of a double press on Keep waiting never presses the Stop waiting that takes its place, nor Stop waiting's the Cancel in its", async (t) => {
   let clock = 10_000;
   t.mock.method(performance, "now", () => clock);
   const hear = (at) => (clock = at);
-  /** A sign-in waited on, its help open over it: the foot of `RemoteKind`, whose press swaps the button it is on. */
-  const helped = async (fn) => {
-    clock += 60_000;
-    let setHelping;
-    const kind = ({ x }) => {
-      const [helping, set] = SOLID.createSignal(true, { ownedWrite: true });
-      setHelping = set;
-      const waits = () => x.stage() === "working";
-      x.use({
-        act: () => (!waits() ? { label: "Connect", on: () => {} } : helping() ? { label: "Finish", on: () => {} } : null),
-        alt: () => (!waits() ? null : helping() ? { label: "Keep waiting", on: () => void set(false) } : { label: "Stop waiting", on: () => x.to("idle") }),
-        replacesCancel: waits,
-      });
-    };
-    await begunSheet(kind, STOPPABLE.DeviceKind, async (s) => {
-      s.r.sheet.to("working");
-      assert.deepEqual(s.words(), ["Keep waiting", "Finish"]);
-      await fn(s, () => (setHelping(true), SOLID.flush()));
-    });
-  };
+  const helped = (fn) => ((clock += 60_000), helpedSheet(fn));
   const going = (s) => () => s.stage() === "working";
   for (const late of [false, true])
     await helped(async (s) => {
@@ -5096,6 +5105,38 @@ test("the second half of a double press on Keep waiting never presses the Stop w
     clock += 500;
     s.press("Stop waiting", madeAt(clock));
     assert.equal(s.stage(), "idle");
+  });
+});
+
+test("the second half of a double press outside, whose first turned the help back, never closes the sheet, nor presses Stop waiting", async (t) => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const hear = (at) => (clock = at);
+  const helped = (fn) => ((clock += 60_000), helpedSheet(fn));
+  const going = (s) => () => s.open() && s.stage() === "working";
+  for (const late of [false, true])
+    for (const [what, second] of [
+      ["outside", (s) => s.outside],
+      ["Stop waiting", (s) => (e) => s.press("Stop waiting", e)],
+    ])
+      await helped(async (s) => {
+        const first = clock;
+        s.outside(madeAt(first));
+        assert.deepEqual([s.open(), s.stage(), s.words()], [true, "working", ["Stop waiting"]], "the help alone is turned back");
+        onlyItsOwn(first, late, hear, second(s), going(s), what);
+      });
+  // Escape and × are never held back: the first turns the help back, the next closes.
+  await helped(async (s) => {
+    s.outside(madeAt(clock));
+    s.escape();
+    assert.equal(s.open(), false);
+  });
+  // With no help to turn back a press outside closes at once, as ever.
+  await helped(async (s) => {
+    s.press("Keep waiting", madeAt(clock));
+    clock += 500;
+    s.outside(madeAt(clock));
+    assert.equal(s.open(), false);
   });
 });
 

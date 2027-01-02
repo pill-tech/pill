@@ -1,6 +1,7 @@
 // "Keep waiting" turns a sign-in's help back to its wait, and "Stop waiting" comes in the foot in its stead: how far the
-// two stand on each other, by screen, and that a double press on the first never ends the sign-in by the second. On a real
-// hub, the device's own bridge stood in for (oauth-capture-device.mjs), with an iPad's and an iPhone's user agent too.
+// two stand on each other, by screen, and that a double press on the first never ends the sign-in by the second, nor one
+// outside the sheet, whose first half turns the help back too, by closing it. On a real hub, the device's own bridge stood
+// in for (oauth-capture-device.mjs), with an iPad's and an iPhone's user agent too.
 //
 //   CHROME=… node --test test/integrations-keep-waiting-e2e.test.mjs   (release pill-hub, pill-node, stand-in node)
 
@@ -8,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { missing, withHubEnv } from "./integrations-live-node.mjs";
-import { button, pressThenNext, sleep, words } from "./integrations-setup-wait-lib.mjs";
+import { button, pressOutside, pressThenNext, sleep, words } from "./integrations-setup-wait-lib.mjs";
 import { DEVICE } from "./oauth-capture-device.mjs";
 
 const why = missing();
@@ -73,18 +74,29 @@ async function help(app) {
   await sleep(700);
 }
 
-for (const [view, width, height, ua] of VIEWS)
-  test(`a double press on Keep waiting leaves the sign-in going: ${view}, ${width}x${height}`, { skip: why || false, timeout: 180_000 }, async (t) => {
-    const app = await withHubEnv({ PILL_HUB_FEATURES: "oauth_loopback_capture" }, () => openApp({ width, height, hover: !ua, plugins: true, signal: t.signal }));
-    try {
-      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: DEVICE });
-      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: !!ua });
-      if (ua) {
-        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-        await app.send("Emulation.setUserAgentOverride", { userAgent: ua });
-      }
-      await waiting(app);
+/** The app on a screen of `VIEWS`, PagerDuty's sign-in waited on. */
+async function opened(t, [, width, height, ua]) {
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "oauth_loopback_capture" }, () => openApp({ width, height, hover: !ua, plugins: true, signal: t.signal }));
+  try {
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: DEVICE });
+    await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: !!ua });
+    if (ua) {
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await app.send("Emulation.setUserAgentOverride", { userAgent: ua });
+    }
+    await waiting(app);
+    return app;
+  } catch (e) {
+    await app.close();
+    throw e;
+  }
+}
 
+for (const at of VIEWS) {
+  const [view, width, height] = at;
+  test(`a double press on Keep waiting leaves the sign-in going: ${view}, ${width}x${height}`, { skip: why || false, timeout: 180_000 }, async (t) => {
+    const app = await opened(t, at);
+    try {
       // The same spot again, whatever stands there by then; then "Stop waiting" itself, wherever it stands.
       for (const there of [false, true]) {
         let done = false;
@@ -122,3 +134,33 @@ for (const [view, width, height, ua] of VIEWS)
       await app.close();
     }
   });
+
+  test(`a double press outside turns the help back and leaves the sign-in going: ${view}, ${width}x${height}`, { skip: why || false, timeout: 180_000 }, async (t) => {
+    const app = await opened(t, at);
+    try {
+      let done = false;
+      for (let n = 0; n < 6 && !done; n++) {
+        await help(app);
+        const { on, made } = await pressOutside(app, STOP);
+        t.diagnostic(`${view}: the second press on "${on}", ${made}ms after the first`);
+        await sleep(600);
+        // As over: a busy machine's slower try says nothing, and is made again.
+        if (made >= 500) {
+          if (!(await app.run(LISTENS))) await waiting(app);
+          continue;
+        }
+        done = true;
+        assert.equal(on, "outside", "the same spot, outside still");
+        assert.equal(await app.run(LISTENS), 1, `the sign-in is still listened for: ${await words(app)}`);
+        assert.ok(await button(app, STOP), `and the sheet still waits: ${await words(app)}`);
+      }
+      assert.ok(done, "this machine never pressed twice within 500ms");
+
+      // A press of its own there closes the sheet, and the sign-in with it.
+      await pressOutside(app);
+      await app.until(`!document.querySelector('.u-sheet') && __oac.open().length === 0`, 5000);
+    } finally {
+      await app.close();
+    }
+  });
+}

@@ -308,7 +308,9 @@ test("Enter in a field begins the sign-in as the primary does: a second press wi
             unseed(app.hub, k.id);
             await openKind(app, k, studio.id);
             await app.run(`(globalThis.__wbHold = { "integration.install": 0, "integration.profile_secret_set": 0, "integration.profile_test": 0 }, true)`);
-            const { on, made } = await enterThenNext(app, next, there);
+            // At a desktop the last step takes the focus to its name's field, whose Enter is "Done" too.
+            const named = !there && width > 1000;
+            const { on, made } = await enterThenNext(app, next, there, { named });
             t.diagnostic(`${width}x${height}: the second press on "${on}", ${made}ms after Enter`);
             // As over: a busy machine's slower try says nothing, and is made again.
             if (made >= 500) {
@@ -316,6 +318,7 @@ test("Enter in a field begins the sign-in as the primary does: a second press wi
               continue;
             }
             if (there) assert.match(on, next, "pressed itself");
+            if (named) assert.equal(on, "a field", "pressed in the name's field");
             await sleep(600);
             assert.ok(await button(app, next), `still open, the second press on "${on}": ${await words(app)}`);
             await press(app, next);

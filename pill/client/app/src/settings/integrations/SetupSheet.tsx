@@ -2796,7 +2796,12 @@ function Frame(props: FrameProps): JSX.Element {
         <Live text={said()} />
       </div>
   );
-  const canPressOut = (e?: Event) => !twice(e);
+  /** A press outside that turns the help back (`over`) is a press too: its second half would close the sheet under it. */
+  const canPressOut = (e?: Event) => {
+    if (twice(e)) return false;
+    if (over()) pressed(e);
+    return true;
+  };
   // Inside Your Browser's sheet: its title, foot and close are the sheet's, which stays open as the bodies swap.
   if (props.embed) {
     props.embed({ title: sheetTitle, foot, close, canPressOut, browser: picking });
