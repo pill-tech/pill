@@ -6320,6 +6320,58 @@ fn a_removed_threads_worktree_goes_without_git_once_no_vm_writes_in_it() {
     assert_eq!(std::fs::read_to_string(unasked_tree.join("page.ts")).unwrap(), "not committed\n", "{unasked}: no member removed it");
 }
 
+/// The copy a removed thread went on from that could not be taken out of its
+/// worktree (something else is at its name) keeps the node's line in the
+/// repository while the worktree waits for a VM. Once the sweep took that with no
+/// git run, its record still there, the copy is not taken for one on a disk that
+/// is away: the line goes with the next copy taken away in the repository, or as
+/// the node is uninstalled.
+#[test]
+fn a_removed_threads_worktree_the_sweep_took_keeps_no_line_in_its_repository() {
+    use crate::sessions::tests::{goes_on_in, gone_on_in};
+    if !has_git() {
+        return;
+    }
+    for uninstalled in [false, true] {
+        let fake = Fake::new(&format!("worktrees-removed-line-{uninstalled}"));
+        let mut ids = IdGen::new();
+        let repo = repository(&fake, "app");
+        let (removed, tree) = fake.worktree_thread(&mut ids, &repo, "", None);
+        std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+        // A repository of its own in it too: git takes no such worktree.
+        write(&tree.join("vendored/.git/HEAD"), 10);
+        let has_line = || std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default().lines().any(|line| line == ".pill/");
+        let (sessions, done) = gone_on_in(&fake.data, &tree);
+        sessions.place_again("thr_open").unwrap();
+        assert!(done.placed.is_file() && has_line(), "the premise");
+        std::fs::remove_file(&done.placed).unwrap();
+        std::fs::write(&done.placed, "not the node's\n").unwrap();
+
+        // As a thread is removed while a VM may write in its worktree.
+        fake.keep_in_vm(&removed);
+        assert!(!sessions.unplace("thr_open", true).unwrap(), "left there");
+        fake.store.defer_worktree_removal(&removed).unwrap();
+        let now = later(5 * AN_HOUR);
+        assert_eq!(sweep(&fake, &config(), now).worktrees, 0);
+        goes_on_in(&sessions, &fake.data, "thr_beside", &repo);
+        assert!(sessions.unplace("thr_beside", true).unwrap());
+        assert!(done.placed.is_file() && has_line(), "it may be there still: its line stays");
+
+        fake.let_out(&removed);
+        let swept = sweep(&fake, &config(), now);
+        assert_eq!((swept.worktrees, swept.errors), (1, 0), "{swept:?}");
+        assert!(tree.symlink_metadata().is_err());
+        assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains(removed.as_str()), "git ran in its repository");
+        if uninstalled {
+            assert_eq!(crate::sessions::unplace_all(&fake.data).unwrap(), 0);
+        } else {
+            goes_on_in(&sessions, &fake.data, "thr_beside", &repo);
+            assert!(sessions.unplace("thr_beside", true).unwrap());
+        }
+        assert!(!has_line(), "uninstalled: {uninstalled}");
+    }
+}
+
 /// The worktree of a removed thread that git can take is git's, its branch with
 /// it, and a dry run counts it once. One gone already waits no more; one whose
 /// thread is here again is that thread's.
