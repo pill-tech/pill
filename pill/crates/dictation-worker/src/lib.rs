@@ -360,7 +360,9 @@ pub struct Words {
 }
 
 impl Words {
-    /// A recording's words as they were first heard, and why they are kept.
+    /// A recording's words as they were first heard. `notes` says why
+    /// where some of it was to be read again and was not, and is empty for an
+    /// ordinary answer.
     fn kept(text: String, notes: Vec<String>) -> Self {
         Words { text, dropped: 0, notes }
     }
@@ -1590,6 +1592,7 @@ mod tests {
             ("halves, the first too slow", long, vec![some, one.clone()], vec![100, 2_500], 2_000, "Kept.", 0, Some(its), 1),
             ("halves, with no words before, in time", long, vec![none(), one.clone(), two.clone()], vec![100, 0, 0], 60_000, "One. Two.", 0, None, 1),
             ("halves, with no words before, the first too slow", long, vec![none(), one], vec![100, 2_500], 2_000, "One.", 0, Some(the_others), 1),
+            ("halves, with no words before or in the first, no time left from the start", long, vec![none(), none(), two.clone()], vec![500, 0, 0], 0, "Two.", 0, None, 1),
             ("halves, with no words before or in the first, too slow", long, vec![none(), none(), two.clone()], vec![100, 2_500, 0], 2_000, "Two.", 0, None, 1),
             ("halves, with no words before, unsure of the first, too slow", long, vec![none(), wow, two], vec![100, 2_500, 0], 2_000, "Two.", 1, None, 1),
             ("a short one, in time", short, vec![doubted.clone(), none()], vec![100, 0], 60_000, "", 0, None, 1),

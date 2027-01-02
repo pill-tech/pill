@@ -4179,14 +4179,26 @@ async fn what_a_worker_reads_again_is_given_its_own_time() {
     .await;
 }
 
-/// A note of why a recording's words were kept comes with them, and costs them
-/// nothing; the worker ending over a later recording is said without it, as it
-/// has nothing to do with that. An answer with no note, as an older worker's,
-/// is taken as well.
+/// A note of why a recording's words were kept is a line of the hub's log, once
+/// and without the words; the worker ending over a later recording is said
+/// without it, as it has nothing to do with that. An answer with no note, as an
+/// older worker's, is taken as well, and logs nothing. This test run again
+/// stands for the hub, its standard error being the log.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_note_of_why_words_were_kept_is_never_said_of_a_later_failure() {
+async fn a_note_of_why_words_were_kept_is_logged_and_never_said_of_a_later_failure() {
     use std::os::unix::fs::PermissionsExt as _;
+    const HUB: &str = "PILL_TEST_DICTATION_NOTES_HUB";
+    if std::env::var_os(HUB).is_none() {
+        let this = "dictation::a_note_of_why_words_were_kept_is_logged_and_never_said_of_a_later_failure";
+        let hub = tokio::process::Command::new(std::env::current_exe().unwrap()).args([this, "--exact", "--nocapture"]).env(HUB, "1").output().await.unwrap();
+        let log = String::from_utf8_lossy(&hub.stderr);
+        assert!(hub.status.success(), "{}: {log}", hub.status);
+        let lines: Vec<&str> = log.lines().filter(|line| line.contains("pill-hub: dictation: ")).collect();
+        assert_eq!(lines, ["pill-hub: dictation: a short recording could not be read again, so its words are kept: it broke"], "{log}");
+        assert!(!log.contains("Kept.") && !log.contains("Next."), "never the words: {log}");
+        return;
+    }
     let scratch = Scratch::new("dictation-resident-notes");
     let model = parakeet_model_dir(&scratch.dir.join("model"));
     // It answers two recordings of 800 samples, the first with a note, and
