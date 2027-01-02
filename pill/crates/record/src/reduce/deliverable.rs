@@ -1734,7 +1734,19 @@ fn subject_of(ctx: &Ctx, who: &Who, notice: Option<&NoticeId>, ask: Option<&AskI
 }
 
 /// The project a notice's pins are of: its own (as posted with none named,
-/// its poster's: `ask::notice_post`), or its thread's; never the caller's.
+/// its poster's: `ask::notice_post`), or that of the thread it is about;
+/// never the caller's.
+///
+/// Not the project the notice is listed in, on purpose. Inbox and
+/// `record.rows` file one that names no project by its poster first, and by
+/// the thread it is about only where no thread posted it. This one says
+/// which files may be pinned on it ([`resolve_pins`]) and who is shown them,
+/// so it goes with who sees the notice, which for one in no project is
+/// decided by the thread it is about. The two differ only for a row with no
+/// project: a thread outside projects posting about a project's thread is
+/// listed outside projects, and its pins are of that project. The hub asks
+/// the same before it makes a file's first revision
+/// (`initial_revisions_wanted`): change both or neither.
 pub(crate) fn notice_project(ctx: &Ctx, project: Option<&ProjectId>, thread: Option<&ThreadId>) -> R<Option<ProjectId>> {
     Ok(match (project, thread) {
         (Some(project), _) => Some(project.clone()),

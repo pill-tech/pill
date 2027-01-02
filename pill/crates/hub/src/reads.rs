@@ -18439,6 +18439,9 @@ mod tp2_record_rows_walls {
             for notice in [&from_home, &across, &named, &from_member] {
                 assert!(told.contains(notice), "the premise: {who} is told {notice}");
             }
+            // One whose poster is gone is kept from threads, so only the
+            // member's lists show that it is filed in no project.
+            assert_eq!(told.contains(&from_old), reader == w.me, "the premise: {who} and {from_old}, its poster gone");
             for (project, filed) in [(&launch, vec![&across, &named, &from_member]), (&tour, vec![])] {
                 let page = w.rows(&reader, json!({ "collection": "notices", "project": project, "limit": 1000 })).await;
                 let listed: Vec<&str> = page["rows"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str()).collect();

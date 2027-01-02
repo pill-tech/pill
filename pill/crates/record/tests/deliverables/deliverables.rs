@@ -1294,6 +1294,36 @@ fn a_notice_naming_no_project_brings_its_posters_projects_deliverables() {
     assert_eq!(w.store.all::<Notice>().unwrap().len(), notices, "nothing was posted");
 }
 
+/// A notice in no project, posted by a thread outside projects about a
+/// project's thread, pins that project's deliverables and no others: its
+/// pins go by the thread it is about, though lists file it by its poster.
+#[test]
+fn a_notice_in_no_project_pins_the_deliverables_of_the_thread_it_is_about() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let legal = w.project("Legal");
+    let about = w.thread(Some(&p), "Forecast agent");
+    let poster = World::agent(&w.thread(None, "Errands"));
+    let human = w.member();
+    let d = register(&mut w, Some(&p), "Q3 forecast.xlsx");
+    let theirs = register(&mut w, Some(&legal), "Contract.docx");
+    let loose = register(&mut w, None, "Scratch.md");
+    for (n, file) in [&d, &theirs, &loose].into_iter().enumerate() {
+        commit(&mut w, human.clone(), file, n as u8 + 1);
+    }
+
+    let notice: NoticeId = made(&w.ok(poster, posting("The forecast is done", None, Some(&about), Vec::new(), Vec::new())));
+    assert_eq!(w.store.find::<Notice>(notice.as_str()).unwrap().unwrap().project, None, "the premise: in no project");
+    let pin = |file: &DeliverableId| Command::DeliverablePinRefs(DeliverablePinRefs { notice: Some(notice.clone()), ask: None, deliverables: vec![block(file)] });
+    // One of no project, as its poster is, is refused as another project's is.
+    for file in [&theirs, &loose] {
+        let refused = w.refused(human.clone(), pin(file));
+        assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("deliverables of its own project alone")), "{refused:?}");
+    }
+    w.ok(human, pin(&d));
+    assert_eq!(pinned_on(&w, PinSubject::Notice { notice }).expect("its pin").project, Some(p));
+}
+
 /// A helper outside projects sees no project's deliverable, its parent's
 /// neither, so a notice of its bringing one is refused as not there. Its own
 /// file, of no project, it still delivers: that notice is in none. With no
