@@ -3849,9 +3849,16 @@ struct RpcRefusal {
     versions: Option<VersionsNamed>,
 }
 
+/// The most memory a refusal's JSON takes as it is read for its code
+/// ([`crate::mcp_held`]): one of [`RESPONSE_MOST`] that is words alone fits;
+/// one of tiny objects, some hundred times its length as read, does not.
+const REFUSAL_HELD_MOST: usize = 1024 * 1024;
+
 impl RpcRefusal {
+    /// The refusal `body` is: none where it is anything else, or holds more
+    /// than [`REFUSAL_HELD_MOST`].
     fn read(body: &[u8]) -> Option<RpcRefusal> {
-        let said: Value = serde_json::from_slice(body).ok()?;
+        let said = Held::counted(REFUSAL_HELD_MOST).read(body).ok()?;
         let error = said.get("error")?;
         let code = i32::try_from(error.get("code")?.as_i64()?).ok()?;
         let versions = (i64::from(code) == UNSUPPORTED_VERSION).then(|| match error.pointer("/data/supported").and_then(Value::as_array) {
@@ -4395,6 +4402,12 @@ pub mod failure {
     /// measure.
     pub fn too_dense(at: &str) -> String {
         format!("{at}{TOO_LONG}pill can hold of one answer")
+    }
+
+    /// A list with pages left unread, as many of its tools read as ever are:
+    /// too long, as a whole.
+    pub fn list_too_long(at: &str) -> String {
+        format!("{at}{TOO_LONG}pill reads of one list")
     }
 
     /// Why a body read to `most` bytes ([`http_body_util::Limited`]) was not:
@@ -6721,6 +6734,7 @@ mod tests {
             (failure::unresolved(host), PostFailure::Connect),
             (failure::too_long(at, 1024), PostFailure::Body),
             (failure::too_dense(at), PostFailure::Body),
+            (failure::list_too_long(at), PostFailure::Body),
             (failure::not_json(at), PostFailure::Body),
             (failure::broke_off(at), PostFailure::Transport),
         ];
@@ -6875,6 +6889,24 @@ mod tests {
         let sending = server.0.lock().unwrap().take().unwrap();
         let sent = tokio::time::timeout(Duration::from_secs(5), sending).await.expect("its connection closed").unwrap();
         assert!((DELETED_MOST..=DELETED_MOST + 2048).contains(&sent), "{sent}");
+    }
+
+    /// A refusal is held to little memory as it is read for its code: one of
+    /// nothing but words is read at any length it may have, and one of tiny
+    /// objects, which would take a hundred times its own, is said by its
+    /// status alone.
+    #[test]
+    fn a_refusal_of_tiny_objects_is_said_by_its_status_alone() {
+        const AT: &str = "https://mcp.example.com/mcp";
+        let refusal = |data: &str| format!(r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32022,"message":"no","data":{{"supported":["2026-07-28"],"more":{data}}}}}}}"#);
+        let wordy = refusal(&format!("\"{}\"", "x".repeat(RESPONSE_MOST - 200)));
+        let dense = refusal(&format!("[{}]", vec![r#"{"":0}"#; 37_000].join(",")));
+        for (body, why) in [(wordy, failure::refused(AT, 400, -32022, Some(VersionsNamed::Stateless))), (dense, failure::answered(AT, 400))] {
+            assert!((RESPONSE_MOST - 8 * 1024..=RESPONSE_MOST).contains(&body.len()), "{} bytes", body.len());
+            let mock = Mock::default().on("POST", AT, 400, &[("content-type", "application/json")], &body);
+            let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+            assert_eq!(block(mcp_post(&mock, AT, None, &BTreeMap::new(), None, None, &ping, pill_proto::MCP_PROXY_REPLY_MOST)).unwrap_err(), why);
+        }
     }
 
     /// A refusal is read for its code no further than any short answer: one

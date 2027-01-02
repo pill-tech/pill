@@ -425,8 +425,9 @@ pub(crate) fn site_of(entry: &Entry, row: &IntegrationProfileRow, key: &RemoteMc
 
 /// A key checked at its service's own address, for a hosted server none of
 /// whose free tools reads it: one `GET`, the key in the check's header,
-/// over the hub's public HTTPS client, no redirect followed. Passed as
-/// [`http_probe_said`] reads it. A failure is in [`probe_session`]'s words,
+/// over the hub's public HTTPS client, no redirect followed, its answer
+/// read to [`HTTP_PROBE_BODY_MOST`] and its connection then let go. Passed
+/// as [`http_probe_said`] reads it. A failure is in [`probe_session`]'s words,
 /// so [`judge`] and [`forbidden`] read it as they read the server's own: a
 /// `401` refused the key, a `403` says nothing sure of it. A 2xx where one
 /// is billed is [`BILLED`]. Never the key, whatever the client's own error
@@ -439,11 +440,19 @@ pub(crate) async fn site_check<T: Transport + Sync>(transport: &T, site: &KeySit
     let Some(header) = site.header.as_ref().filter(|_| site.method.is_get()) else { return Err("a hosted server's key is checked by a GET with the key in a header".into()) };
     let value = if header.bearer { format!("Bearer {key}") } else { key.to_owned() };
     let request = HttpRequest { method: site.method.as_str(), url: site.url.clone(), headers: vec![("accept".into(), "application/json".into()), (header.name.to_ascii_lowercase(), value)], body: Vec::new() };
-    let answer = transport.send(request).await.map_err(|why| scrub_text(&why, &[key.to_owned()]))?;
+    let hidden = |why: String| scrub_text(&why, &[key.to_owned()]);
+    let (answer, mut chunks) = transport.open(request).await.map_err(hidden)?;
     if *billed_2xx && (200..=299).contains(&answer.status) {
         return Err(BILLED.into());
     }
-    let body = String::from_utf8_lossy(&answer.body[..answer.body.len().min(HTTP_PROBE_BODY_MOST)]);
+    let mut body = Vec::new();
+    while body.len() < HTTP_PROBE_BODY_MOST {
+        let Some(chunk) = chunks.recv().await else { break };
+        let chunk = chunk.map_err(hidden)?;
+        body.extend_from_slice(&chunk[..chunk.len().min(HTTP_PROBE_BODY_MOST - body.len())]);
+    }
+    drop(chunks);
+    let body = String::from_utf8_lossy(&body);
     if http_probe_said(site, answer.status, &body).is_ok() {
         return Ok(());
     }
@@ -495,8 +504,12 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
         Ok(Err(why)) if why.starts_with("its check tool") => Tested::Unreachable(format!("{name} no longer offers its check tool ({why}). The key is kept.")),
         Ok(Err(why)) if why.starts_with("its check (") => Tested::Unproven(scrub_text(&format!("{name} did not pass its check with this API key ({why}). The key is kept: if this goes on, check the key and the account, then test again."), &hidden)),
         Ok(Err(why)) if forbidden(&why) => Tested::Unproven(scrub_text(&format!("{name} answered 403 (forbidden) to this API key: a firewall, the account's plan or its billing may say so too. The key is kept: check the account, then test again."), &hidden)),
-        // It was reached, and what it said was too long or no JSON.
-        Ok(Err(why)) if PostFailure::of(&why) == PostFailure::Body => Tested::Unreachable(scrub_text(&format!("{name} answered, but the key could not be checked: {why}. The key is kept; try again."), &hidden)),
+        // It was reached, and what it said was too long, which it is again
+        // however often it is asked, or no JSON, which may pass.
+        Ok(Err(why)) if PostFailure::of(&why) == PostFailure::Body => {
+            let next = if why.contains(failure::TOO_LONG) { format!("The key is kept, but a new test will end the same until {name} answers with less") } else { "The key is kept; try again".to_owned() };
+            Tested::Unreachable(scrub_text(&format!("{name} answered, but the key could not be checked: {why}. {next}."), &hidden))
+        }
         Ok(Err(why)) => Tested::Unreachable(scrub_text(&format!("{name} could not be reached to check the key: {why}. The key is kept; try again."), &hidden)),
         Err(_) => Tested::Unreachable(format!("{name} did not answer within {} s. The key is kept; try again.", TEST_WITHIN.as_secs())),
     }
@@ -667,6 +680,7 @@ pub(crate) mod tests {
             // Reached, and never said not to be.
             (Err(failure::too_long(AT, 1024)), false, "RentCast answered, but the key could not be checked: https://api.rentcast.io/v1/avm/value answered with more than 1024 bytes. The key is kept", true),
             (Err(failure::too_dense(AT)), false, "RentCast answered, but the key could not be checked: https://api.rentcast.io/v1/avm/value answered with more than", true),
+            (Err(failure::list_too_long(AT)), false, "answered with more than pill reads of one list. The key is kept, but a new test will end the same until RentCast answers with less.", true),
             (Err(failure::not_json(AT)), false, "RentCast answered, but the key could not be checked: https://api.rentcast.io/v1/avm/value answered with neither JSON", true),
             (Ok((401, r#"{"status":401,"error":"auth/api-key-invalid"}"#)), false, "RentCast refused this API key", false),
         ] {
@@ -676,6 +690,11 @@ pub(crate) mod tests {
             assert!(passed == ok && told.contains(words), "{site:?}: {told}");
             assert!(!told.contains(KEY), "{site:?}: {told}");
             assert!(!(told.contains("could not be reached") && told.contains(failure::TOO_LONG)), "{site:?}: {told}");
+            // Asked again, a server out of reach may answer; one that said
+            // too much says it again.
+            if told.contains("could not be") {
+                assert_eq!(told.contains("The key is kept; try again."), !told.contains(failure::TOO_LONG), "{site:?}: {told}");
+            }
             assert_eq!(store(&hub.way).holds(&sign_in_key(&rentcast)), kept, "{site:?}");
         }
         for asked in service.asked.lock().unwrap().drain(..) {
@@ -772,6 +791,70 @@ pub(crate) mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A service's check reads no more of an answer than it looks at, and
+    /// lets its connection go: one that goes on for ever still says what its
+    /// status and its first bytes do. A billed 2xx is not read at all, and a
+    /// body broken off before that says nothing of the key.
+    #[tokio::test]
+    async fn a_services_check_reads_no_more_than_it_looks_at() {
+        use crate::remote_mcp::{BodyChunks, HttpResponse};
+        use pill_proto::integrations_exec::{HttpProbeAlsoOk, HttpProbeHeader};
+        use std::sync::Mutex;
+        use std::time::Duration;
+        const PIECE: usize = 1000;
+        /// Says `first`, then goes on for as long as it is read, or breaks
+        /// off; how much it sent is kept.
+        struct Streams {
+            status: u16,
+            first: String,
+            breaks: bool,
+            sent: Mutex<Option<tokio::task::JoinHandle<usize>>>,
+        }
+        impl Transport for Streams {
+            async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, String> {
+                panic!("never read whole")
+            }
+            async fn open(&self, request: HttpRequest) -> Result<(HttpResponse, BodyChunks), String> {
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                let (mut piece, breaks) = (self.first.clone().into_bytes(), self.breaks);
+                piece.resize(PIECE, b' ');
+                *self.sent.lock().unwrap() = Some(tokio::spawn(async move {
+                    let mut sent = 0;
+                    while tx.send(Ok(piece.clone())).await.is_ok() {
+                        sent += PIECE;
+                        piece = vec![b'x'; PIECE];
+                        if breaks {
+                            let _ = tx.send(Err(failure::broke_off(&shown(&request.url)))).await;
+                            break;
+                        }
+                    }
+                    sent
+                }));
+                Ok((HttpResponse { status: self.status, ..HttpResponse::default() }, rx))
+            }
+        }
+        const AT: &str = "https://api.example.com/v1/value";
+        let http = HttpProbe { url: AT.into(), password_env: "EXAMPLE_API_KEY".into(), header: Some(HttpProbeHeader { name: "x-api-key".into(), bearer: false }), also_ok: vec![HttpProbeAlsoOk { status: 400, body_contains: "address".into() }], ..HttpProbe::default() };
+        for (status, first, breaks, billed_2xx, said) in [
+            (200, "", false, false, Ok(())),
+            (400, "no address", false, false, Ok(())),
+            (400, "no", false, false, Err(failure::answered(AT, 400))),
+            (401, "", false, false, Err("it refused the key".to_owned())),
+            (200, "", false, true, Err(BILLED.to_owned())),
+            (200, "", true, false, Err(failure::broke_off(AT))),
+        ] {
+            let service = Streams { status, first: first.into(), breaks, sent: Mutex::default() };
+            let site = KeySite { http: http.clone(), billed_2xx };
+            let checked = tokio::time::timeout(Duration::from_secs(5), site_check(&service, &site, "rc_0123456789abcdef")).await.expect("let go");
+            assert_eq!(checked, said, "{status} {first:?}");
+            let sending = service.sent.lock().unwrap().take().unwrap();
+            let sent = tokio::time::timeout(Duration::from_secs(5), sending).await.expect("its connection closed").unwrap();
+            // What was on its way as the last was read, besides.
+            let most = if billed_2xx { 0 } else { HTTP_PROBE_BODY_MOST };
+            assert!(sent <= most + 3 * PIECE, "{status} {first:?}: {sent} bytes");
+        }
     }
 
     /// What the check itself says of a failure, whoever asked: never the

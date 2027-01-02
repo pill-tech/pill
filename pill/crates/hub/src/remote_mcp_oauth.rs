@@ -118,9 +118,10 @@ const PROBE_NOTICE_MOST: usize = 16 * 1024;
 /// The most memory one answer's JSON takes, beside a list's tools
 /// ([`crate::mcp_held`]).
 const PROBE_HELD_MOST: usize = 4 * 1024 * 1024;
-/// The most memory the tools of a whole list take as read: room for about
-/// 1 MiB of nothing but small objects, or for [`PROBE_MOST`] of wordier
-/// tools. [`PROBE_MOST`] of tiny objects would take over a gigabyte.
+/// The most memory the tools of a whole list take as read. How much text
+/// that is goes by its shape: [`PROBE_MOST`] of wordy tools, about 600 KiB
+/// of nothing but `{"type":"string"}`, or about 250 KiB of nothing but
+/// `{"":0}`. [`PROBE_MOST`] of those last would take over a gigabyte.
 const PROBE_TOOLS_HELD_MOST: usize = 32 * 1024 * 1024;
 /// The longest a finish may take, from the trade to the profile marked:
 /// past it the flow is let go, whatever its task is doing.
@@ -2264,13 +2265,16 @@ const BUNDLE_PROBE_ROUNDS: u32 = 3;
 /// place.
 pub async fn probe_bundle<T: Transport + Sync>(transport: &T, urls: &[String], headers: &BTreeMap<String, String>, bearer: &str, each: Duration) -> u64 {
     use futures_util::stream::StreamExt;
-    let until = tokio::time::Instant::now() + each * BUNDLE_PROBE_ROUNDS;
     let probes: Vec<_> = urls.iter().map(|url| async move { tokio::time::timeout(each, probe_tools(transport, url, headers, bearer)).await }).collect();
     let mut probed = futures_util::stream::iter(probes).buffer_unordered(BUNDLE_PROBES_AT_ONCE);
     let mut count = 0u64;
-    while let Ok(Some(one)) = tokio::time::timeout_at(until, probed.next()).await {
-        count = count.saturating_add(one.ok().and_then(Result::ok).unwrap_or(0));
-    }
+    let all = async {
+        while let Some(one) = probed.next().await {
+            count = count.saturating_add(one.ok().and_then(Result::ok).unwrap_or(0));
+        }
+    };
+    // Out of time: those that answered count all the same.
+    let _ = tokio::time::timeout(each.saturating_mul(BUNDLE_PROBE_ROUNDS), all).await;
     count
 }
 
@@ -2296,8 +2300,9 @@ pub async fn probe_tools_as<T: Transport + Sync>(transport: &T, url: &str, heade
 /// [`crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST`]) and within what they take
 /// in memory ([`PROBE_TOOLS_HELD_MOST`]): a longer list is read no
 /// further and is no failure; and, where `call` names one, that tool called once with
-/// its fixed arguments before the session ends: never off a list cut short
-/// in memory, whose unread end may list it again; only where `policy` lets it
+/// its fixed arguments before the session ends: never off a list read in
+/// part (cut short in memory, or with a page left unread), whose unread end
+/// may list it again; only where `policy` lets it
 /// through at the server's own list ([`crate::remote_mcp::authorize_tool_call`]),
 /// and passing only where its answer is neither a JSON-RPC error nor
 /// `isError`. A `401` anywhere is "it refused the key". No error repeats
@@ -2380,8 +2385,12 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
         }
     }
     if let (Ok(()), Some((tool, policy))) = (&listed, call) {
+        // Read in part, it says nothing of what is past the end: the same
+        // tool listed again, as something else.
         listed = if cut {
             Err(failure::too_dense(&crate::remote_mcp::shown(url)))
+        } else if cursor.is_some() {
+            Err(failure::list_too_long(&crate::remote_mcp::shown(url)))
         } else {
             probe_call(transport, url, auth, headers, (era, &client), session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await
         };
@@ -3382,10 +3391,10 @@ pub(crate) mod tests {
         assert!(refused.seen.lock().unwrap().is_empty(), "nothing sent");
     }
 
-    /// A bundle's other servers are probed at once, each within its own
-    /// bound: one that stalls past it (or refuses the token) counts none
-    /// and never holds the sign-in up, the healthy ones still counted
-    /// (Step 3 P2-1).
+    /// A bundle's other servers are probed [`BUNDLE_PROBES_AT_ONCE`] at a
+    /// time, each within its own bound: one that stalls past it (or refuses
+    /// the token) counts none and never holds the sign-in up, the healthy
+    /// ones still counted (Step 3 P2-1). No bound is too long to be added up.
     #[tokio::test]
     async fn a_stalled_bundle_server_never_holds_the_sign_in_up() {
         let urls: Vec<String> = ["https://mail.example.com/mcp", "https://stall.example.com/mcp", "https://drive.example.com/mcp", "https://stall2.example.com/mcp", "https://refuse.example.com/mcp"].map(str::to_owned).to_vec();
@@ -3394,6 +3403,7 @@ pub(crate) mod tests {
         assert_eq!(counted, 4, "the two healthy servers' tools");
         assert!(started.elapsed() < Duration::from_secs(2), "the stalled ones waited on together, not one after another: {:?}", started.elapsed());
         assert_eq!(probe_bundle(&BundleServers, &[], &BTreeMap::new(), "at-1", Duration::from_millis(300)).await, 0);
+        assert_eq!(probe_bundle(&BundleServers, &urls[..1], &BTreeMap::new(), "at-1", Duration::MAX).await, 2, "however long it is given");
         assert!(BUNDLE_PROBE_WITHIN.saturating_mul(BUNDLE_PROBE_ROUNDS).saturating_mul(2) < FINISH_WITHIN);
     }
 
@@ -3611,18 +3621,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// A server whose list of tools never ends: every page `each` tools
-    /// (`t0`, `t1`, … across them), each described in `wordy` bytes, and a
-    /// `nextCursor`. What it was asked is kept.
+    /// A server whose list of tools never ends, or ends after `pages`: every
+    /// page `each` tools (`t0`, `t1`, … across them), each described in
+    /// `wordy` bytes, and a `nextCursor`. What it was asked is kept.
     struct Endless {
         each: usize,
         wordy: usize,
+        pages: usize,
         seen: Mutex<Vec<String>>,
     }
 
     impl Endless {
         fn new(each: usize, wordy: usize) -> Endless {
-            Endless { each, wordy, seen: Mutex::default() }
+            Endless { each, wordy, pages: usize::MAX, seen: Mutex::default() }
         }
 
         fn asked(&self, method: &str) -> usize {
@@ -3640,7 +3651,7 @@ pub(crate) mod tests {
                 "tools/list" => {
                     let page: usize = message["params"]["cursor"].as_str().map_or(0, |cursor| cursor.parse().unwrap());
                     let tools: Vec<Value> = (page * self.each..(page + 1) * self.each).map(|n| json!({ "name": format!("t{n}"), "description": "x".repeat(self.wordy) })).collect();
-                    json!({ "tools": tools, "nextCursor": (page + 1).to_string() })
+                    json!({ "tools": tools, "nextCursor": (page + 1 < self.pages).then(|| (page + 1).to_string()) })
                 }
                 "tools/call" => json!({ "content": [] }),
                 _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
@@ -3725,14 +3736,36 @@ pub(crate) mod tests {
             assert_eq!((server.asked("tools/list"), server.asked("DELETE")), (3, 1), "asked no further, its session ended");
         }
         const { assert!(PROBE_PAGES_MOST > 3) };
-        // Its check tool is called where it was kept; one past that is not
-        // offered, as a proxied call reads it.
+    }
+
+    /// A check's tool is never called off a list with a page left unread,
+    /// which may list it again as something else, whichever bound stopped
+    /// the reading. One read to its end is called where it was kept, though
+    /// the list was full; one past that is not offered.
+    #[tokio::test]
+    async fn a_check_calls_no_tool_off_a_list_with_a_page_unread() {
+        use crate::remote_mcp::failure;
+        let url = "https://mcp.example.com/mcp";
+        let unread = || Err(failure::list_too_long(url));
         let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&["t0".to_owned(), "t23".to_owned()]));
-        for (name, called) in [("t0", 1), ("t23", 0)] {
-            let server = Endless::new(8, WORDY);
+        const WORDY: usize = 400 * 1024;
+        for (name, each, wordy, pages, listed, said) in [
+            // Full within the third page, by its bytes; by its number.
+            ("t0", 8, WORDY, usize::MAX, 3, unread()),
+            ("t0", 8, WORDY, 4, 3, unread()),
+            ("t0", 2_000, 0, usize::MAX, 3, unread()),
+            // As many pages as are read, and one more.
+            ("t0", 1, 0, PROBE_PAGES_MOST + 1, PROBE_PAGES_MOST, unread()),
+            // The same, read to their end.
+            ("t0", 1, 0, PROBE_PAGES_MOST, PROBE_PAGES_MOST, Ok(PROBE_PAGES_MOST)),
+            ("t0", 8, WORDY, 3, 3, Ok(20)),
+            ("t23", 8, WORDY, 3, 3, Err("its check tool t23 is not one this server lists for reading".to_owned())),
+        ] {
+            let server = Endless { pages, ..Endless::new(each, wordy) };
             let check = pill_plugin::integration::McpTestTool { name: name.into(), arguments: serde_json::Map::new() };
-            let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await;
-            assert_eq!((said.is_ok(), server.asked("tools/call")), (called == 1, called), "{name}: {:?}", said.err());
+            let probed = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.map(|tools| tools.len());
+            assert_eq!(probed, said, "{name}: {each} a page, {pages} pages");
+            assert_eq!((server.asked("tools/list"), server.asked("tools/call"), server.asked("DELETE")), (listed, usize::from(said.is_ok()), 1), "{name}: {each} a page, {pages} pages");
         }
     }
 
