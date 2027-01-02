@@ -1125,12 +1125,59 @@ fn putting_a_profile_back_may_itself_be_cut_short() {
     no_copies(&runner);
 }
 
+/// This thread without the two capabilities that let root into what a file's
+/// mode shuts it out of, until dropped: another test may run on it next.
+#[cfg(target_os = "linux")]
+struct HeldToModes([u32; 6]);
+
+#[cfg(target_os = "linux")]
+impl HeldToModes {
+    /// `_LINUX_CAPABILITY_VERSION_3` (linux/capability.h), and the caller.
+    const HEAD: [u32; 2] = [0x2008_0522, 0];
+    /// `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH`.
+    const PAST_MODES: u32 = 1 << 1 | 1 << 2;
+
+    fn new() -> Self {
+        // Effective, permitted and inheritable, in two halves.
+        let (mut head, mut had) = (Self::HEAD, [0u32; 6]);
+        // SAFETY: capget(2) of this thread alone, filling in the sets.
+        assert_eq!(unsafe { libc::syscall(libc::SYS_capget, head.as_mut_ptr(), had.as_mut_ptr()) }, 0, "{}", std::io::Error::last_os_error());
+        let mut held = had;
+        // Out of the effective set alone: what is still permitted may be taken up again.
+        held[0] &= !Self::PAST_MODES;
+        Self::set(&held).unwrap();
+        Self(had)
+    }
+
+    fn set(sets: &[u32; 6]) -> std::io::Result<()> {
+        // SAFETY: capset(2) of this thread alone, reading the two.
+        match unsafe { libc::syscall(libc::SYS_capset, Self::HEAD.as_ptr(), sets.as_ptr()) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for HeldToModes {
+    fn drop(&mut self) {
+        let back = Self::set(&self.0);
+        // Never a second panic, which would hide the first.
+        if !std::thread::panicking() {
+            back.unwrap();
+        }
+    }
+}
+
 /// A folder a run shut its owner out of (`chmod 000`) goes with what an
 /// adoption keeps, as it is cleared and as the profile is put back, and what a
-/// link in it leads to stays. As root nothing is shut, and this would tell
-/// nothing: it fails there, so run it as another user.
+/// link in it leads to stays. Root is held to a folder's mode as anyone is, on
+/// Linux ([`HeldToModes`]); elsewhere nothing is shut to root and this fails, so
+/// run it as another user.
 #[test]
 fn what_an_adoption_keeps_goes_with_a_folder_a_run_made_unreadable() {
+    #[cfg(target_os = "linux")]
+    let _held = HeldToModes::new();
     let set_mode = |folder: &Path, mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
     let outside = scratch("adoption-shut-outside");
     put(&outside, "keep", "x");
@@ -1141,7 +1188,7 @@ fn what_an_adoption_keeps_goes_with_a_folder_a_run_made_unreadable() {
         symlink(&outside, shut.join("link")).unwrap();
         set_mode(&shut, 0o000);
         let listed = std::fs::read_dir(&shut).map(drop).map_err(|err| err.kind());
-        assert_eq!(listed, Err(std::io::ErrorKind::PermissionDenied), "the premise: chmod 000 shuts this user out. It never does root: run this as another user");
+        assert_eq!(listed, Err(std::io::ErrorKind::PermissionDenied), "the premise: chmod 000 shuts this user out. Root it does on Linux alone: elsewhere, run this as another user");
     };
 
     // Done but for the cleaning: what was before goes.
