@@ -1409,6 +1409,13 @@ fn never_a_call(tool: &str) -> bool {
     matches!(normalized_name(untitled(tool), &served).as_str(), "exec" | "integration_request_access")
 }
 
+/// Whether `tool` is one that calls whatever it is given (`integration_exec`,
+/// `tool_run`), by any spelling of it (`mcp__pill__integration_exec`): its
+/// name alone never says which integration, or profile, it called.
+fn dispatches(tool: &str) -> bool {
+    matches!(pill_proto::tool_run::served_name(tool).as_deref(), Some(crate::integrations::EXEC_TOOL | pill_proto::tool_run::TOOL_RUN))
+}
+
 /// One redaction ([`Transcripts::redact_retention`]): what it matches,
 /// over which actions, and the purge it is the first stage of, kept with
 /// what it found in its transaction.
@@ -1862,10 +1869,11 @@ impl Seen {
         self.windows.iter().any(|(first, last)| ended.saturating_add(SEEN_SKEW_MS) >= *first && began <= last.saturating_add(SEEN_SKEW_MS))
     }
 
-    /// Takes in what `later` was told since: a name told before stays as it
-    /// was, and each window reaches as far as either says.
+    /// Takes in what `later` was told since: it was called since the earlier
+    /// of the two, a name told before stays as it was, and each window
+    /// reaches as far as either says.
     fn take_in(&mut self, later: Seen) {
-        self.since = self.since.or(later.since);
+        self.since = earliest_of(self.since, later.since);
         for (name, told) in later.names {
             self.names.entry(name).or_insert(told);
         }
@@ -1954,14 +1962,16 @@ impl SaidAction<'_> {
         script_tool(self.tool_id) || (self.tool_id.trim() == "exec" && !(self.inner_tools.is_empty() && self.inner_calls.is_empty() && self.inner_past == 0))
     }
 
-    /// Whether its script may have called a tool its entry says nothing of:
-    /// it names as many as it may ([`CODE_MODE_TOOLS_KEPT`]), and took steps
-    /// past those kept. Neither its tools nor its integration, which is said
-    /// from the steps kept, tell it made no call.
+    /// Whether its script may have made a call its entry says nothing of: it
+    /// took steps past those kept, and either names as many tools as it may
+    /// ([`CODE_MODE_TOOLS_KEPT`]), so one of those steps' may be missing, or
+    /// names one that calls whatever it is given ([`dispatches`]), which one
+    /// of those steps may have been by. Neither its tools nor its
+    /// integration, which is said from the steps kept, tell it made no call.
     ///
     /// [`CODE_MODE_TOOLS_KEPT`]: pill_proto::transcript::CODE_MODE_TOOLS_KEPT
-    fn tools_cut(&self) -> bool {
-        self.ran_script() && self.inner_past > 0 && self.inner_tools.len() >= pill_proto::transcript::CODE_MODE_TOOLS_KEPT
+    fn may_call_unsaid(&self) -> bool {
+        self.ran_script() && self.inner_past > 0 && (self.inner_tools.len() >= pill_proto::transcript::CODE_MODE_TOOLS_KEPT || self.inner_tools.iter().any(|tool| dispatches(tool)))
     }
 }
 
@@ -5470,8 +5480,10 @@ impl Transcripts {
     /// seen to call it by (a harness that names tools bare; its server's,
     /// whatever its profile is now); for the whole integration, a `codemode`
     /// run in such a thread since it did (for one profile, only one whose
-    /// script or steps say so); or a subagent any step of which is one of
-    /// those. One the order's job redacted while it was under way
+    /// script or steps say so); a `codemode` run that may have made a call
+    /// its entry says nothing of ([`SaidAction::may_call_unsaid`]), where its
+    /// thread called it while it ran; or a subagent any step of which is one
+    /// of those. One the order's job redacted while it was under way
     /// ([`RetentionJob::in_flight`]) goes whole. In every thread it reaches
     /// the agent's own words and what it gave its other tools, within the
     /// window it reached it, are scrubbed too ([`Writer::scrub_pieces`]).
@@ -7954,6 +7966,12 @@ impl Writer {
             let cleared: Vec<Taint> = retention.history.get(&taint.source).into_iter().flatten().filter(|t| within(t.first_at)).map(bounded).collect();
             (held, cleared, retention.swept.clone())
         };
+        // When the source called each, to the copy's end: written as the
+        // copy's own only below, by what it is found to hold.
+        let mut windows: HashMap<String, Vec<(Millis, Millis)>> = HashMap::new();
+        for kept in source_held.iter().chain(&source_cleared) {
+            windows.entry(kept.integration.clone()).or_default().push((kept.first_at, kept.called().max(kept.first_at)));
+        }
         // Each integration's earliest call the copy holds unredacted, found
         // once.
         let mut calls: HashMap<String, Option<Millis>> = HashMap::new();
@@ -7964,7 +7982,7 @@ impl Writer {
                 // Its whole window swept: history, unless the copy still
                 // holds a call or words since it began unredacted.
                 Some(mark) if kept.last_at <= mark => {
-                    let call = self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &mut calls)?;
+                    let call = self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &windows, &mut calls)?;
                     let words = self.fork_unredacted_said(t, kept.first_at, None)?;
                     match earliest_of(call, words) {
                         Some(at) => split_at(&mut held, &mut cleared, kept, at),
@@ -7973,7 +7991,7 @@ impl Writer {
                 }
                 // Reaching past the mark: split only at a call the copy
                 // holds unredacted (or words before it), else held whole.
-                Some(mark) if kept.first_at <= mark => match self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &mut calls)? {
+                Some(mark) if kept.first_at <= mark => match self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &windows, &mut calls)? {
                     Some(call) => {
                         let words = self.fork_unredacted_said(t, kept.first_at, None)?;
                         split_at(&mut held, &mut cleared, kept, earliest_of(Some(call), words).unwrap_or(call));
@@ -7987,7 +8005,7 @@ impl Writer {
         for kept in source_cleared {
             // A call or words within its window: never one of a session
             // after it was cleared.
-            let call = self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &mut calls)?.filter(|at| *at <= kept.last_at.saturating_add(SEEN_SKEW_MS));
+            let call = self.fork_unredacted_call_cached(t, &kept.integration, &taint.matchers, &windows, &mut calls)?.filter(|at| *at <= kept.last_at.saturating_add(SEEN_SKEW_MS));
             let words = self.fork_unredacted_said(t, kept.first_at, Some(kept.last_at))?;
             if let Some(at) = earliest_of(call, words) {
                 let from = at.max(kept.first_at);
@@ -8065,27 +8083,29 @@ impl Writer {
     }
 
     /// [`Self::fork_unredacted_call`], found once per integration (`found`).
-    fn fork_unredacted_call_cached(&self, t: i64, integration: &str, matchers: &ForkMatchers, found: &mut HashMap<String, Option<Millis>>) -> rusqlite::Result<Option<Millis>> {
+    fn fork_unredacted_call_cached(&self, t: i64, integration: &str, matchers: &ForkMatchers, windows: &HashMap<String, Vec<(Millis, Millis)>>, found: &mut HashMap<String, Option<Millis>>) -> rusqlite::Result<Option<Millis>> {
         if let Some(at) = found.get(integration) {
             return Ok(*at);
         }
-        let at = self.fork_unredacted_call(t, integration, matchers)?;
+        let at = self.fork_unredacted_call(t, integration, matchers, windows.get(integration).map(Vec::as_slice).unwrap_or_default())?;
         found.insert(integration.to_owned(), at);
         Ok(at)
     }
 
     /// The earliest call of `integration` a fork's copy (thread `t`) holds
     /// unredacted, as its redaction would match it
-    /// ([`RetentionReads::retention_matched`]): by its matcher in `matchers`, and by
-    /// the names the copy carries from its source. Any time: one a sweep
-    /// missed (a node that sent past its margin) counts as one past its
-    /// mark does. None with no matcher for it, or no such call. The time is
-    /// its piece's, as a sweep reads it: what is written from it goes when
-    /// it does.
-    fn fork_unredacted_call(&self, t: i64, integration: &str, matchers: &ForkMatchers) -> rusqlite::Result<Option<Millis>> {
+    /// ([`RetentionReads::retention_matched`]): by its matcher in `matchers`, by
+    /// the names the copy carries from its source, and by when its source
+    /// called it (`windows`), which the copy carries only once this has told
+    /// what it holds. Any time: one a sweep missed (a node that sent past its
+    /// margin) counts as one past its mark does. None with no matcher for
+    /// it, or no such call. The time is its piece's, as a sweep reads it:
+    /// what is written from it goes when it does.
+    fn fork_unredacted_call(&self, t: i64, integration: &str, matchers: &ForkMatchers, windows: &[(Millis, Millis)]) -> rusqlite::Result<Option<Millis>> {
         let Some(matcher) = matchers.0.get(integration) else { return Ok(None) };
         let scope = RetentionScope { integration_id: integration.to_owned(), profile_id: None, include_bare: true };
-        let observed = self.reads().seen_by(&scope, Some(t))?;
+        let mut observed = self.reads().seen_by(&scope, Some(t))?;
+        observed.entry(t).or_default().take_in(Seen { windows: windows.to_vec(), ..Seen::default() });
         let candidates: Vec<(i64, i64, i64, i64, String)> = {
             let mut stmt = self.conn.prepare_cached(&format!("SELECT t, seq, block, at, body FROM piece WHERE t = ?1 AND {ACTION_WHERE}"))?;
             let rows = stmt.query_map([t], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?;
@@ -9530,12 +9550,12 @@ impl RetentionReads<'_> {
         // siblings were seen called by in the same thread, which sibling,
         // since when.
         let mut siblings: Vec<(i64, String, String, String, Millis)> = Vec::new();
+        let binds: Vec<&dyn rusqlite::ToSql> = std::iter::once(&scope.integration_id as &dyn rusqlite::ToSql).chain(only.as_ref().map(|t| t as &dyn rusqlite::ToSql)).collect();
         {
             let mut stmt = self.conn.prepare_cached(match only {
                 None => "SELECT t.id, r.thread, r.profile_id, r.tool_name, r.at FROM thread_retention_tool r JOIN thread t ON t.thread = r.thread WHERE r.integration_id = ?1",
                 Some(_) => "SELECT t.id, r.thread, r.profile_id, r.tool_name, r.at FROM thread_retention_tool r JOIN thread t ON t.thread = r.thread WHERE r.integration_id = ?1 AND t.id = ?2",
             })?;
-            let binds: Vec<&dyn rusqlite::ToSql> = std::iter::once(&scope.integration_id as &dyn rusqlite::ToSql).chain(only.as_ref().map(|t| t as &dyn rusqlite::ToSql)).collect();
             let rows = stmt.query_map(binds.as_slice(), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)))?;
             for row in rows {
                 let (t, thread, profile, tool, at) = row?;
@@ -9577,13 +9597,21 @@ impl RetentionReads<'_> {
         }
         // When each called it, by whatever name or none, its cleared
         // sessions' calls too. A sibling's are its own.
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT t.id, r.profile_id, r.first_at, r.called FROM (\
-                 SELECT thread, profile_id, first_at, COALESCE(called_at, last_at) AS called FROM thread_retention WHERE integration_id = ?1 \
-                 UNION ALL SELECT thread, profile_id, first_at, COALESCE(called_at, cleared_at) FROM thread_retention_history WHERE integration_id = ?1\
-             ) r JOIN thread t ON t.thread = r.thread WHERE ?2 IS NULL OR t.id = ?2",
-        )?;
-        let rows = stmt.query_map(params![scope.integration_id, only], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Millis>(2)?, row.get::<_, Millis>(3)?)))?;
+        let mut stmt = self.conn.prepare_cached(match only {
+            None => {
+                "SELECT t.id, r.profile_id, r.first_at, r.called FROM (\
+                     SELECT thread, profile_id, first_at, COALESCE(called_at, last_at) AS called FROM thread_retention WHERE integration_id = ?1 \
+                     UNION ALL SELECT thread, profile_id, first_at, COALESCE(called_at, cleared_at) FROM thread_retention_history WHERE integration_id = ?1\
+                 ) r JOIN thread t ON t.thread = r.thread"
+            }
+            Some(_) => {
+                "SELECT t.id, r.profile_id, r.first_at, r.called FROM (\
+                     SELECT thread, profile_id, first_at, COALESCE(called_at, last_at) AS called FROM thread_retention WHERE integration_id = ?1 \
+                     UNION ALL SELECT thread, profile_id, first_at, COALESCE(called_at, cleared_at) FROM thread_retention_history WHERE integration_id = ?1\
+                 ) r JOIN thread t ON t.thread = r.thread WHERE t.id = ?2"
+            }
+        })?;
+        let rows = stmt.query_map(binds.as_slice(), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Millis>(2)?, row.get::<_, Millis>(3)?)))?;
         for row in rows {
             let (t, profile, first, last) = row?;
             if scope.takes_profile(&profile) {
@@ -9669,8 +9697,8 @@ impl RetentionReads<'_> {
     /// ([`RetentionScope::takes_unread`]): a Code Mode run's, said from its
     /// steps, only where not every one of them was kept whole to tell for
     /// itself, and where some are not said at all, whatever its script says.
-    /// One that may have called a tool its entry could not name
-    /// ([`SaidAction::tools_cut`]) is told by when its thread did call it,
+    /// One that may have made a call its entry says nothing of
+    /// ([`SaidAction::may_call_unsaid`]) is told by when its thread did call it,
     /// one profile's too. `shells`: this purge's, kept by [`Self::ran_shell`].
     fn retention_hit(&self, order: Matching<'_>, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64), shells: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
         let SaidAction { tool_id, integration, subagent, inner_tools, inner_calls, inner_past } = *said;
@@ -9708,27 +9736,26 @@ impl RetentionReads<'_> {
                 return Ok(true);
             }
         }
-        // One that called more tools than its entry names may have called it
-        // unsaid, and nothing it was given need name it: taken where its
-        // thread called it while it ran, as the hub saw (for one profile,
-        // called that profile). A sibling's call then may have been the
-        // run's instead, but what is purged is never left on a doubt the
+        // One that called more tools than its entry names, or took a step
+        // past those kept by one that calls whatever it is given, may have
+        // called it unsaid, and nothing it was given need name it: taken
+        // where its thread called it while it ran, as the hub saw (for one
+        // profile, called that profile). A sibling's call then may have been
+        // the run's instead, but what is purged is never left on a doubt the
         // entry cannot settle. In a thread that never called it, or not
         // then, the run made no call of it.
-        let tools_cut = said.tools_cut();
-        if tools_cut {
-            if let Some(seen) = seen.filter(|seen| !seen.windows.is_empty()) {
+        let unsaid_call = said.may_call_unsaid();
+        if unsaid_call {
+            if let Some(seen) = seen {
                 if seen.called_within(self.action_began(t, block, at)?, self.action_ended(t, block, at)?) {
                     return Ok(true);
                 }
             }
         }
-        // `integration_exec` and `tool_run` by any spelling of them
-        // (`mcp__pill__integration_exec`), as the matcher reads them. An
+        // `integration_exec` and `tool_run`, as the matcher reads them. An
         // `exec` too: a shell command or a script, as only what it was given
         // says where its entry says no step of it.
-        let runs = || matches!(pill_proto::tool_run::served_name(tool_id).as_deref(), Some(crate::integrations::EXEC_TOOL | pill_proto::tool_run::TOOL_RUN));
-        let given = subagent || tool_id == "agent" || script || runs() || (tool_id.trim() == "exec" && !self.ran_shell(t, block, shells)?);
+        let given = subagent || tool_id == "agent" || script || dispatches(tool_id) || (tool_id.trim() == "exec" && !self.ran_shell(t, block, shells)?);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
         }
@@ -9759,7 +9786,7 @@ impl RetentionReads<'_> {
             // could name them).
             let said_short = |tool: &String| inner_calls.iter().any(|step| step.tool_id == *tool);
             let unsaid = inner_past > 0 || (whole_steps.is_empty() && inner_calls.is_empty()) || !inner_tools.iter().all(|tool| kept_whole(tool) || said_short(tool));
-            let may_call = tools_cut || inner_tools.is_empty() || !inner_tools.iter().all(|tool| never_a_call(tool));
+            let may_call = unsaid_call || inner_tools.is_empty() || !inner_tools.iter().all(|tool| never_a_call(tool));
             // As a script, never as the shell command an `exec` may be.
             !every_step && ((unsaid && may_call && order.scope.takes_said(integration)) || order.scope.takes_unread("codemode", input, integration))
         } else {
@@ -21954,6 +21981,143 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// A Code Mode run whose step past those kept went through a tool
+        /// that calls whatever it is given (`integration_exec`, `tool_run`)
+        /// names that tool and never what it called, however few tools it
+        /// names: one profile's purge, and the whole integration's, take it
+        /// where its thread called that while it ran. Where its thread never
+        /// did, or not then, it stays; so does one whose steps past those
+        /// kept were by no such tool, or whose every step was kept.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_purge_takes_a_code_mode_run_whose_step_past_those_kept_calls_whatever_it_is_given() {
+            let dir = scratch("retention-dispatched-past");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let (work, home): (IntegrationProfileId, IntegrationProfileId) = (ids.id(1), ids.id(1));
+            #[derive(Clone, Copy, Debug, PartialEq)]
+            enum By {
+                Work,
+                Whole,
+                Nobody,
+            }
+            let runs: (Millis, Millis) = (1_000_000, 1_400_000);
+            let (during, before, after): (Millis, Millis, Millis) = (1_200_000, 500_000, 2_000_000);
+            let (w, h) = (Some(&work), Some(&home));
+            // (what, the tool past those kept, steps past, the calls seen,
+            // all by no name, taken by)
+            type Case<'a> = (&'a str, &'a str, u32, Vec<(Option<&'a IntegrationProfileId>, Millis)>, By);
+            let mut cases: Vec<Case<'_>> = vec![("by no such tool", "write", 1, vec![(w, during)], By::Nobody)];
+            for tool in ["integration_exec", "tool_run", "mcp__pill__integration_exec", "pill_call_tool"] {
+                cases.extend([
+                    ("the profile's", tool, 1, vec![(w, during)], By::Work),
+                    ("before and since", tool, 8, vec![(w, before), (w, after)], By::Work),
+                    ("either's", tool, 1, vec![(h, during), (w, during)], By::Work),
+                    ("a sibling's", tool, 1, vec![(h, during)], By::Whole),
+                    ("no profile's", tool, 1, vec![(None, during)], By::Whole),
+                    ("never called", tool, 1, vec![], By::Nobody),
+                    ("called before", tool, 1, vec![(w, before)], By::Nobody),
+                    ("called after", tool, 1, vec![(w, after)], By::Nobody),
+                    ("every step kept", tool, 0, vec![(w, during)], By::Nobody),
+                ]);
+            }
+            let threads: Vec<ThreadId> = cases.iter().map(|_| ids.id(1)).collect();
+            for (thread, (_, tool, past, calls, _)) in threads.iter().zip(&cases) {
+                for (profile, at) in calls {
+                    store.taint(thread, "gws", *profile, None, *at);
+                }
+                // Past those kept: its entry names it, and no step does.
+                // Else it is one of those kept whole.
+                let mut tools = vec!["read".to_owned(), "mcp:github:search".to_owned()];
+                if *past == 0 {
+                    tools.push((*tool).to_owned());
+                }
+                let mut frames = scripted(thread, 1, runs, &tools, *past, Some("github"));
+                if let Some(EntryBody::Action { inner_tools, inner_calls, .. }) = frames[1].entry.as_mut().filter(|_| *past > 0) {
+                    inner_tools.push((*tool).to_owned());
+                    assert!(inner_tools.len() == 3 && inner_calls.len() == pill_proto::transcript::CODE_MODE_STEPS_KEPT && inner_calls.iter().all(|step| step.tool_id != *tool));
+                }
+                hand(&store, &node, frames).await;
+            }
+            store.flush().await;
+            let left = |purged: &str, gone: &[By]| {
+                for (thread, (what, tool, past, _, by)) in threads.iter().zip(&cases) {
+                    assert_eq!(store.action_detail(thread, 2).unwrap().is_none(), gone.contains(by), "{purged}: {what}, {past} past, by {tool} ({by:?})");
+                }
+            };
+            store.redact_retention(whole("aws")).await.unwrap();
+            left("another's", &[]);
+            store.redact_retention(of_profile(&work)).await.unwrap();
+            left("the profile's", &[By::Work]);
+            store.redact_retention(whole("gws")).await.unwrap();
+            left("the whole integration's", &[By::Work, By::Whole]);
+            assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A fork holds its source's taint from a run its copy holds that
+        /// may have called it unsaid, told by when its source did call it
+        /// (by no name, as an `integration_exec` run is): one a node whose
+        /// clock is a little apart says ran just before its source's first
+        /// call, or just after its last. In a session cleared since, or a
+        /// window a sweep took before the run was sent; past that skew it
+        /// is history alone.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_holds_a_taint_from_a_run_that_may_have_called_it_unsaid() {
+            use pill_proto::transcript::CODE_MODE_TOOLS_KEPT;
+            let dir = scratch("retention-fork-unsaid");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let many: &[String] = &(0..CODE_MODE_TOOLS_KEPT).map(|n| format!("mcp:tracker:tool_{n}")).collect::<Vec<_>>();
+            let few: &[String] = &["read".to_owned(), "integration_exec".to_owned()];
+            let skew = SEEN_SKEW_MS;
+            let (call, end): (Millis, Millis) = (1_000_000, 1_050_000);
+            // (what, its session cleared at `end` or else swept to it, the
+            // tools its run names, when that ran, its copy held from and to)
+            type Case<'a> = (&'a str, bool, &'a [String], (Millis, Millis), Option<(Millis, Millis)>);
+            let cases: Vec<Case<'_>> = vec![
+                ("cleared, just before", true, many, (call - skew - 50_000, call - skew), Some((call, end))),
+                ("cleared, just before, by few tools", true, few, (call - skew - 50_000, call - skew), Some((call, end))),
+                ("cleared, just after", true, many, (end + skew - 10, end + skew), Some((end + skew, end + skew))),
+                ("cleared, before", true, many, (call - skew - 50_000, call - skew - 1), None),
+                ("cleared, after", true, many, (end + skew + 1, end + skew + 10), None),
+                ("swept, just before", false, many, (call - skew - 50_000, call - skew), Some((call - skew, call))),
+                ("swept, before", false, many, (call - skew - 50_000, call - skew - 1), None),
+            ];
+            let threads: Vec<(ThreadId, ThreadId)> = cases.iter().map(|_| (ids.id(1), ids.id(1))).collect();
+            for ((source, _), (_, cleared, ..)) in threads.iter().zip(&cases) {
+                store.taint(source, "gws", None, None, call);
+                if *cleared {
+                    store.session_cleared(source, end, false);
+                }
+            }
+            store.flush().await;
+            store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(end) })).await.unwrap();
+            store.keep_swept_to("gws", end).await;
+            // Sent once the sweep was done.
+            for ((source, _), (_, _, tools, ran, _)) in threads.iter().zip(&cases) {
+                hand(&store, &node, scripted(source, 1, *ran, tools, 1, None)).await;
+            }
+            store.flush().await;
+            for (source, fork) in &threads {
+                let matchers = ForkMatchers(HashMap::from([("gws".to_owned(), gws())]));
+                store.fork_copy_matching(source, fork, &[], 1, None, matchers).await.unwrap();
+            }
+            store.flush().await;
+            let held = |store: &Transcripts, when: &str| {
+                let retention = store.inner.shared.retention();
+                for ((_, fork), (what, .., held)) in threads.iter().zip(&cases) {
+                    assert_eq!(retention.taints.get(fork).map(|t| (t[0].first_at, t[0].last_at)), *held, "{when}: {what}");
+                }
+            };
+            held(&store, "in memory");
+            drop(store);
+            let (store, _out, _marks) = super::store(&dir, &node);
+            held(&store, "on disk");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// Such a run goes from a fork's copy as from its source, though the
         /// purge was written while the copy was made and its source's session
         /// was cleared since; and where its thread called the profile and it
@@ -22010,8 +22174,8 @@ mod tests {
         }
 
         /// What a purge was told of a thread since it began adds to what it
-        /// was told then: a name keeps its first telling, a window reaches
-        /// as far as either says.
+        /// was told then: it was called since the earlier of the two, a name
+        /// keeps its first telling, a window reaches as far as either says.
         #[test]
         fn what_a_thread_was_seen_calling_is_added_to() {
             let name = |first: Millis| SeenName { first, after: None, until: None };
@@ -22021,6 +22185,8 @@ mod tests {
             seen.take_in(told(Some(50), &[("search", 50), ("read", 50)], &[(10_000_000, 22_000_000)]));
             assert_eq!((seen.since, seen.names["search"].first, seen.names["read"].first), (Some(30), 30, 50));
             assert_eq!(seen.windows, [(10_000_000, 25_000_000), (40_000_000, 40_000_000)]);
+            seen.take_in(told(Some(20), &[("search", 20)], &[]));
+            assert_eq!((seen.since, seen.names["search"].first), (Some(20), 30), "since the earlier, by a name as first told");
             let skew = SEEN_SKEW_MS;
             for (began, ended, within) in [
                 (0, 10_000_000 - skew, true),
