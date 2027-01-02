@@ -772,32 +772,18 @@ fn link_one(from: &std::path::Path, parent: &std::path::Path, version: &str) -> 
 /// upgrade installs into `root` beside it, never into the image. The
 /// versions linked, as `<harness>/<version>`.
 pub fn link_system_harnesses(system: &std::path::Path, root: &std::path::Path) -> Vec<String> {
-    use crate::harness_install::{pins, write_wrapper, INSTALL_MARKER};
+    use crate::harness_install::{pins, write_wrapper};
     let mut linked = Vec::new();
     // First the Node.js its installs run on, where the image had none.
     if let Err(err) = link_system_node(system, root) {
         tracing::warn!(error = %err, "the image's Node.js could not be linked into the node's harnesses folder");
     }
     for pin in pins() {
-        let Some(digest) = pin.digest() else { continue };
-        let from = system.join(&pin.harness).join(&pin.version);
-        let Ok(marker) = std::fs::read_to_string(from.join(INSTALL_MARKER)) else { continue };
-        if marker.trim() != digest {
-            tracing::warn!(harness = %pin.harness, dir = %from.display(), "a system harness whose digest is not this build's pin is not used");
-            continue;
-        }
-        match others_may_write(&from) {
-            Ok(false) => {}
-            Ok(true) => {
-                tracing::warn!(dir = %from.display(), "a system harness others may write is not used");
-                continue;
-            }
-            Err(_) => continue,
-        }
+        let Some((from, digest)) = system_install(system, pin) else { continue };
         let parent = root.join(&pin.harness);
         let to = parent.join(&pin.version);
         if std::fs::symlink_metadata(&to).is_err() {
-            match link_harness(&from, &parent, &pin.version, &marker) {
+            match link_harness(&from, &parent, &pin.version, &format!("{digest}\n")) {
                 Ok(()) => linked.push(format!("{}/{}", pin.harness, pin.version)),
                 Err(err) => {
                     tracing::warn!(harness = %pin.harness, error = %err, "a system harness could not be linked into the node's harnesses folder");
@@ -810,37 +796,69 @@ pub fn link_system_harnesses(system: &std::path::Path, root: &std::path::Path) -
         {
             tracing::warn!(harness = %pin.harness, error = %err, "a linked harness's command could not be written");
         }
-        if let Err(err) = share_command(system, root, pin) {
+        // A link, or a command that is no longer text, is left as it is.
+        let ours = root.join("bin").join(pin.command());
+        let shared = match std::fs::symlink_metadata(&ours) {
+            Ok(meta) if meta.is_file() => std::fs::read_to_string(&ours).and_then(|text| share_command(system, root, pin, &text)),
+            Ok(_) => Ok(false),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = shared {
             tracing::warn!(harness = %pin.harness, error = %err, "a linked harness's command could not be made the image's own");
         }
     }
     linked
 }
 
-/// `{root}/bin/<bin>` made a link to the image's own `{system}/bin/<bin>`,
-/// where the two say the same but for the folder they are in. An image has
+/// The install of `pin` in `system` and its digest, where a node may use it:
+/// its marker holds the digest this build pins, in a folder others may not
+/// write.
+fn system_install(system: &std::path::Path, pin: &crate::harness_install::Pin) -> Option<(std::path::PathBuf, String)> {
+    let digest = pin.digest()?;
+    let from = system.join(&pin.harness).join(&pin.version);
+    let marker = std::fs::read_to_string(from.join(crate::harness_install::INSTALL_MARKER)).ok()?;
+    if marker.trim() != digest {
+        tracing::warn!(harness = %pin.harness, dir = %from.display(), "a system harness whose digest is not this build's pin is not used");
+        return None;
+    }
+    if others_may_write(&from).ok()? {
+        tracing::warn!(dir = %from.display(), "a system harness others may write is not used");
+        return None;
+    }
+    Some((from, digest))
+}
+
+/// `{root}/bin/<bin>`, which is to say `text`, made a link to the image's own
+/// `{system}/bin/<bin>` where the two say the same but for the folder they
+/// are in (false where they do not, and nothing is changed). An image has
 /// its commands on `PATH`, and the engine, finding two files of one name,
 /// runs each with `--version` for the newest before it is up: a second or
 /// more of a sandbox's start, to choose between an install and itself. As
 /// one file it asks neither. A command that says anything else (an upgrade's,
-/// another build's) stays as it is, as does one whose image others may
-/// write, and an upgrade's rename replaces the link, never the image's file.
-fn share_command(system: &std::path::Path, root: &std::path::Path, pin: &crate::harness_install::Pin) -> std::io::Result<()> {
+/// another build's) is not shared, nor is one whose image others may write,
+/// or whose install there a node may not use ([`system_install`]); and an
+/// upgrade's rename replaces the link, never the image's file.
+pub(crate) fn share_command(system: &std::path::Path, root: &std::path::Path, pin: &crate::harness_install::Pin, text: &str) -> std::io::Result<bool> {
     let (bin, command) = (root.join("bin"), pin.command());
     let (ours, theirs) = (bin.join(&command), system.join("bin").join(&command));
-    if cfg!(windows) || !std::fs::symlink_metadata(&ours)?.is_file() || !crate::setup::runnable(&theirs) {
-        return Ok(());
+    if cfg!(windows) || !crate::setup::runnable(&theirs) || system_install(system, pin).is_none() {
+        return Ok(false);
     }
-    let (Some(from), Some(to)) = (root.to_str(), system.to_str()) else { return Ok(()) };
-    if std::fs::read_to_string(&ours)?.replace(from, to) != std::fs::read_to_string(&theirs)? || others_may_write(&system.join("bin"))? || others_may_write(&theirs)? {
-        return Ok(());
+    let (Some(from), Some(to)) = (root.to_str(), system.to_str()) else { return Ok(false) };
+    if text.replace(from, to) != std::fs::read_to_string(&theirs)? || others_may_write(&system.join("bin"))? || others_may_write(&theirs)? {
+        return Ok(false);
     }
+    if std::fs::read_link(&ours).is_ok_and(|at| at == theirs) {
+        return Ok(true);
+    }
+    std::fs::create_dir_all(&bin)?;
     let aside = bin.join(format!(".link-{command}-{}", std::process::id()));
     let _ = std::fs::remove_file(&aside);
     symlink(&theirs, &aside)?;
     std::fs::rename(&aside, &ours).inspect_err(|_| {
         let _ = std::fs::remove_file(&aside);
-    })
+    })?;
+    Ok(true)
 }
 
 /// The managed Node.js of the image's harnesses ([`crate::node_runtime`]),
@@ -1279,6 +1297,48 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(300), hub.read(&mut byte)).await.is_err(), "held, neither answered nor closed");
         drop(give);
         assert_eq!(status(&mut hub).await, "503");
+        task.abort();
+    }
+
+    /// A hub that goes away while it is held takes its wait with it: nothing
+    /// of it is left waiting for the node, and the next hub is held as it was.
+    #[tokio::test]
+    async fn a_held_hub_that_goes_away_leaves_no_wait_behind() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        const SECRET: &str = "0123456789abcdef0123";
+        let server = Server::bind(Options { listen: addr("127.0.0.1:0"), secret: Secret::new(SECRET).unwrap(), ready_file: None, early: None }).await.unwrap();
+        let at = server.local_addr().unwrap();
+        let Serving { task, give } = server.start();
+        let held = || async {
+            let mut hub = tokio::net::TcpStream::connect(at).await.unwrap();
+            let asked = format!("GET /ws HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {SECRET}\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            hub.write_all(asked.as_bytes()).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(100), hub.read(&mut [0; 1])).await.is_err(), "held, neither answered nor closed");
+            hub
+        };
+        // Each connection, and each wait on it, holds a receiver of the node.
+        let waiting = async |most: usize| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while give.receiver_count() > most {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{} still wait, not {most}", give.receiver_count()));
+        };
+        let idle = give.receiver_count();
+        let (first, second, mut kept) = (held().await, held().await, held().await);
+        let all = give.receiver_count() - idle;
+        assert!(all >= 3 && all % 3 == 0, "{all}");
+        drop((first, second));
+        waiting(idle + all / 3).await;
+        assert!(!task.is_finished());
+        assert!(tokio::time::timeout(Duration::from_millis(100), kept.read(&mut [0; 1])).await.is_err(), "the one still there is held on");
+        drop(kept);
+        waiting(idle).await;
+        drop(held().await);
+        waiting(idle).await;
         task.abort();
     }
 
@@ -1858,6 +1918,66 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), image);
         assert_eq!(picked(), Some(ours.clone()));
         assert!(ran.exists(), "two builds are still compared");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An install of a harness the image has already keeps its command the
+    /// image's own file: the engine would otherwise run the two until the
+    /// sandbox's next start. One the image says otherwise of, or others may
+    /// write, is the node's own file, and the image's is never written.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_of_what_the_image_has_keeps_its_command_the_images_own() {
+        use crate::harness_install::{install, pin, write_wrapper, INSTALL_MARKER};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = scratch("install-shared");
+        let (system, root) = (dir.join("opt/managed"), dir.join("data/engine/harnesses"));
+        let pi = pin("pi").unwrap();
+        let digest = pi.digest().unwrap();
+        let mode = |path: &std::path::Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let at = system.join("pi").join(&pi.version);
+        let entry = at.join(pi.entry());
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        crate::test_files::write_executable(&entry, format!("#!/bin/sh\necho {}\n", pi.version));
+        put(&at.join(INSTALL_MARKER), &digest);
+        mode(&at, 0o755);
+        let theirs = write_wrapper(&system, pi, &pi.version, &digest).unwrap();
+        mode(&system.join("bin"), 0o755);
+        let image = std::fs::read_to_string(&theirs).unwrap();
+        let ours = root.join("bin/pi");
+        let is_link = || std::fs::symlink_metadata(&ours).unwrap().is_symlink();
+        let again = || {
+            let done = install("pi", &root, None, Some(&system)).unwrap();
+            assert!(!done.fetched && done.wrapper.canonicalize().unwrap() == ours.canonicalize().unwrap());
+        };
+
+        link_system_harnesses(&system, &root);
+        assert!(is_link());
+        let link = std::fs::symlink_metadata(&ours).unwrap().ino();
+        again();
+        assert!(is_link() && ours.canonicalize().unwrap() == theirs.canonicalize().unwrap());
+        assert_eq!(std::fs::symlink_metadata(&ours).unwrap().ino(), link, "the same link, never replaced");
+
+        // A second file, as an install of a build before this left it.
+        std::fs::remove_file(&ours).unwrap();
+        write_wrapper(&root, pi, &pi.version, &digest).unwrap();
+        assert!(!is_link());
+        again();
+        assert!(is_link());
+
+        // Others may write the image's: the link to it goes.
+        mode(&theirs, 0o777);
+        again();
+        assert!(!is_link() && std::fs::read_to_string(&ours).unwrap().contains(root.canonicalize().unwrap().to_str().unwrap()));
+        // So it does where the image's says something else.
+        mode(&theirs, 0o755);
+        again();
+        assert!(is_link());
+        let other = format!("{image}# another build's\n");
+        std::fs::write(&theirs, &other).unwrap();
+        again();
+        assert!(!is_link());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), other, "never written through the link");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

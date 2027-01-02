@@ -673,7 +673,8 @@ pub fn install(harness: &str, dir: &Path, version: Option<&str>, system: Option<
     // Never Windows' `\\?\` form: npm and a batch file take no such path.
     let dir = zeron_harness::plain_path(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
     sweep_stale_tmps(&dir);
-    if let Some(system) = system.filter(|system| std::fs::canonicalize(system).map_or(true, |at| at != dir)) {
+    let system = system.filter(|system| std::fs::canonicalize(system).map_or(true, |at| at != dir));
+    if let Some(system) = system {
         let linked = crate::sandbox_server::link_system_harnesses(system, &dir);
         if !linked.is_empty() {
             println!("linked from {}: {}", system.display(), linked.join(", "));
@@ -684,7 +685,7 @@ pub fn install(harness: &str, dir: &Path, version: Option<&str>, system: Option<
         let digest = std::fs::read_to_string(folder.join(INSTALL_MARKER))?.trim().to_owned();
         // The Node.js it was installed with may be gone since.
         node_ready(&dir, pin, &folder)?;
-        let wrapper = write_wrapper(&dir, pin, &wanted, &digest)?;
+        let wrapper = put_command(&dir, pin, &wanted, &digest, system)?;
         keep_known(&dir, pin, &wanted, &folder, &wrapper);
         return Ok(Installed { harness: id, version: wanted, digest, folder, wrapper, fetched: false });
     }
@@ -716,7 +717,7 @@ pub fn install(harness: &str, dir: &Path, version: Option<&str>, system: Option<
         let digest = std::fs::read_to_string(folder.join(INSTALL_MARKER))?.trim().to_owned();
         // The Node.js it was installed with may be gone since.
         node_ready(&dir, pin, &folder)?;
-        let wrapper = write_wrapper(&dir, pin, &wanted, &digest)?;
+        let wrapper = put_command(&dir, pin, &wanted, &digest, system)?;
         keep_known(&dir, pin, &wanted, &folder, &wrapper);
         return Ok(Installed { harness: id, version: wanted, digest, folder, wrapper, fetched: false });
     }
@@ -938,6 +939,22 @@ pub fn write_wrapper(dir: &Path, pin: &Pin, version: &str, digest: &str) -> anyh
     }
     put_executable(&to, &text)?;
     Ok(to)
+}
+
+/// [`write_wrapper`] for an install that was here already: where the image's
+/// own command (`system`) says the same but for its folder, `<dir>/bin/<bin>`
+/// is, or stays, a link to that one ([`crate::sandbox_server::share_command`]),
+/// with no moment as a second file the engine would run beside it.
+fn put_command(dir: &Path, pin: &Pin, version: &str, digest: &str, system: Option<&Path>) -> anyhow::Result<PathBuf> {
+    if let Some(system) = system {
+        let text = wrapper_for(dir, pin, version, digest)?;
+        match crate::sandbox_server::share_command(system, dir, pin, &text) {
+            Ok(true) => return Ok(dir.join("bin").join(pin.command())),
+            Ok(false) => {}
+            Err(err) => eprintln!("{}: its command could not be made the image's own, and is written beside it: {err}", pin.harness),
+        }
+    }
+    write_wrapper(dir, pin, version, digest)
 }
 
 /// How long a new install's `--version` may take before it is taken for
