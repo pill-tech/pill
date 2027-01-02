@@ -21,7 +21,7 @@
 
 use crate::common;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,7 +37,7 @@ use pill_proto::{IdGen, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
@@ -403,21 +403,10 @@ impl Conn {
     /// [`Conn::serve_until_closed`], as `served` says: what was asked.
     async fn serve_all(&mut self, repo: &Path, scratch: &Path, mut served: Served) -> Served {
         loop {
-            let due = served.late.iter().map(|(at, _)| *at).min();
-            let frame = tokio::select! {
-                frame = self.next() => Some(frame),
-                () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => None,
-            };
-            match frame {
-                Some(Ok(frame)) => self.answer(frame, repo, scratch, &mut served).await,
-                Some(Err(why)) if why.starts_with("closed") => return served,
-                Some(Err(why)) => panic!("the link was not closed: {why}"),
-                None => {
-                    let now = tokio::time::Instant::now();
-                    for (_, answer) in served.late.extract_if(.., |(at, _)| *at <= now).collect::<Vec<_>>() {
-                        self.send(&answer).await;
-                    }
-                }
+            match self.next().await {
+                Ok(frame) => self.answer(frame, repo, scratch, &mut served).await,
+                Err(why) if why.starts_with("closed") => return served,
+                Err(why) => panic!("the link was not closed: {why}"),
             }
         }
     }
@@ -445,13 +434,13 @@ impl Conn {
         if matches!(frame, HubFrame::GitCheckpointBranches(_) | HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_)) {
             served.asked.push(std::time::Instant::now());
         }
-        // As a node does, beside the others: each order runs `git status`.
+        // Each of these runs `git status` on a node.
         let looks = match &frame {
             HubFrame::GitCheckpointBranches(o) => Some(&o.folder),
             HubFrame::GitBundleExport(o) if !o.skip_dirty => Some(&o.folder),
             _ => None,
         };
-        let late = served.slow_folder.as_ref().filter(|(slow, _)| looks.is_some_and(|folder| folder.as_ref() == Some(slow))).map(|(_, takes)| tokio::time::Instant::now() + *takes);
+        let is_slow = served.slow_folder.as_ref().is_some_and(|slow| looks.is_some_and(|folder| folder.as_ref() == Some(&slow.folder)));
         let answer = match frame {
             HubFrame::GitCheckpointBranches(o) => {
                 served.lists += 1;
@@ -488,9 +477,16 @@ impl Conn {
                 None => return,
             },
         };
-        match late {
-            Some(at) => served.late.push((at, answer)),
-            None => self.send(&answer).await,
+        if !is_slow {
+            return self.send(&answer).await;
+        }
+        let (Some(slow), Some(clock)) = (&mut served.slow_folder, &mut served.clock) else { panic!("a slow folder is served by a clock held") };
+        served.late.push((clock.now + slow.takes, answer));
+        clock.advance(slow.waits.pop_front().expect("an order of the slow folder its test did not expect")).await;
+        // As a node does, one the hub gave up is answered too, once done.
+        let now = clock.now;
+        for (_, answer) in served.late.extract_if(.., |(at, _)| *at <= now).collect::<Vec<_>>() {
+            self.send(&answer).await;
         }
     }
 }
@@ -512,16 +508,69 @@ struct Served {
     hang_folder: Option<String>,
     /// How long each bundle takes.
     export_takes: Duration,
-    /// How long `git status` takes in this folder: its list, and a bundle
-    /// not told to leave it be, are answered so much later
-    /// ([`Conn::serve_all`]).
-    slow_folder: Option<(String, Duration)>,
-    /// Answers under way, and when each is sent.
-    late: Vec<(tokio::time::Instant, NodeFrame)>,
+    /// A folder slow to look at. The sleep then waits by a clock held
+    /// ([`sleep_listed`]).
+    slow_folder: Option<SlowFolder>,
+    clock: Option<HeldClock>,
+    /// Answers under way, and when by that clock each is sent.
+    late: Vec<(Duration, NodeFrame)>,
     /// When the sleep began ([`sleep_listed`]), and when each order of a
     /// checkpoint came.
     began: Option<std::time::Instant>,
     asked: Vec<std::time::Instant>,
+}
+
+/// A folder in which `git status` takes long: its list, and a bundle not
+/// told to leave it be, are answered so much later.
+struct SlowFolder {
+    folder: String,
+    takes: Duration,
+    /// How far the clock is moved on at each such order, in turn: past when
+    /// the hub gives it up, or to its answer.
+    waits: VecDeque<Duration>,
+}
+
+/// The clock a sweep waits by, moved on by its test alone: what Git, the
+/// disk and a busy machine take is none of its time.
+struct HeldClock {
+    moves: mpsc::UnboundedSender<(Duration, oneshot::Sender<()>)>,
+    /// How far it was moved on.
+    now: Duration,
+}
+
+impl HeldClock {
+    /// Runs `sweep` by such a clock, on a runtime of its own (tokio pauses a
+    /// runtime's whole clock, and only one of a single thread): the hub and
+    /// its stand-ins keep theirs. Once this is dropped it runs on by itself.
+    fn over(sweep: impl std::future::Future<Output = usize> + Send + 'static) -> (HeldClock, tokio::task::JoinHandle<usize>) {
+        let (moves, mut asked) = mpsc::unbounded_channel::<(Duration, oneshot::Sender<()>)>();
+        let swept = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            runtime.block_on(async move {
+                // A paused clock leaps to its next timer whenever its runtime
+                // has nothing to run, unless blocking work is under way.
+                let (held, until_dropped) = std::sync::mpsc::channel::<()>();
+                tokio::task::spawn_blocking(move || until_dropped.recv());
+                let sweep = tokio::spawn(sweep);
+                while let Some((by, moved)) = asked.recv().await {
+                    tokio::time::advance(by).await;
+                    let _ = moved.send(());
+                }
+                tokio::time::resume();
+                let slept = sweep.await.unwrap();
+                drop(held);
+                slept
+            })
+        });
+        (HeldClock { moves, now: Duration::ZERO }, swept)
+    }
+
+    async fn advance(&mut self, by: Duration) {
+        let (moved, done) = oneshot::channel();
+        self.moves.send((by, moved)).expect("the sweep's runtime");
+        done.await.expect("the sweep's runtime");
+        self.now += by;
+    }
 }
 
 impl Served {
@@ -1259,13 +1308,22 @@ fn noted(s: &Setup, thread: &ThreadId) -> Vec<(String, String)> {
 /// [`sleep_served`], for a sandbox that lists its branches: what its sleep
 /// asked. Its list is read before it: the many Git runs of one can outlast,
 /// on a busy machine, what a sleep waits for it, which then rightly bundles
-/// the branch checked out instead.
+/// the branch checked out instead. With a slow folder it waits by a clock
+/// held ([`HeldClock`]), until its link is closed.
 async fn sleep_listed(s: &Setup, conn: &mut Conn, served: Served) -> Served {
-    let served = Served { listed: Some(candidates(&s.repo)), began: Some(std::time::Instant::now()), ..served };
+    let mut served = Served { listed: Some(candidates(&s.repo)), began: Some(std::time::Instant::now()), ..served };
     s.clock.advance(120_000);
     let links = s.hub.sandbox_links.clone();
-    let reaped = tokio::spawn(async move { links.reap_now().await });
-    let served = conn.serve_all(&s.repo, &s.node_dir, served).await;
+    let sweep = async move { links.reap_now().await };
+    let reaped = if served.slow_folder.is_some() {
+        let (clock, reaped) = HeldClock::over(sweep);
+        served.clock = Some(clock);
+        reaped
+    } else {
+        tokio::spawn(sweep)
+    };
+    let mut served = conn.serve_all(&s.repo, &s.node_dir, served).await;
+    drop(served.clock.take());
     assert_eq!(reaped.await.unwrap(), 1, "it slept");
     served
 }
@@ -1596,21 +1654,22 @@ async fn a_slow_repository_is_kept_with_the_time_the_quick_ones_leave() {
     let aside = commit(&s.repo, "aside.txt", "aside\n", "Aside");
     sh(&s.repo, &["checkout", "-q", "-b", "feat/out", "main"]);
     let out = commit(&s.repo, "out.txt", "out\n", "Out");
-    // Longer than its first list is waited for, and than what its share
-    // leaves after that for the branch checked out alone.
+    // Its share is a third of the budget: half of that for its first list,
+    // the rest for the branch checked out alone. Each is given up before its
+    // answer: were either waited for any longer, nothing more would be asked
+    // and the link never closed. Its second list is waited for past both,
+    // with what the quick ones left: they take none of the clock's time.
     let takes = Duration::from_millis(3_200);
     let budget = pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET;
-    assert!(takes > budget / 6 && takes < budget / 3);
-    let began = std::time::Instant::now();
-    let served = sleep_listed(&s, &mut conn, Served { slow_folder: Some(("large".into(), takes)), ..Served::default() }).await;
-    let took = began.elapsed();
+    let given_up = budget / 6 + Duration::from_millis(1);
+    assert!(takes > given_up && takes < budget / 3);
+    let slow = SlowFolder { folder: "large".into(), takes, waits: [given_up, given_up, takes].into() };
+    let served = sleep_listed(&s, &mut conn, Served { slow_folder: Some(slow), ..Served::default() }).await;
     assert_eq!(served.lists, 4, "the slow one's twice");
     let mut kept: Vec<_> = s.hub.sandbox_links.checkpoints_of(&thread).into_iter().map(|cp| (cp.folder, cp.branch, cp.commit)).collect();
     kept.sort();
     let wanted: Vec<_> = ["large", "quick", "quicker"].iter().flat_map(|folder| [("feat/aside", &aside), ("feat/out", &out)].map(|(branch, commit)| ((*folder).to_owned(), branch.to_owned(), commit.clone()))).collect();
     assert_eq!(kept, wanted);
-    assert!(served.asked_for() < budget * 4 / 5, "{:?}", served.asked_for());
-    assert!(took < budget + Duration::from_secs(10), "the whole sleep: {took:?}");
 }
 
 /// The one bundle a sleep has to wait for may take longer than a step does
