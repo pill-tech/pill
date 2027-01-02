@@ -2923,7 +2923,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
         ["async function onParagraph(", "// On opening, the tools act on"],
         ["async function insertBlock(", "const insertTable = "],
         ["const asDrawn = ", "/** What a table tool stages for the cell"],
-        ["async function tableTool(", "/** Puts the selection back on the formatted words"],
+        ["async function tableTool(", "/**\n   * Puts the selection back on the formatted words"],
         ["async function deleteParagraph(", "// ----"],
         ["function replaceInTurn(", "/** Replace: the current match"],
         ["async function replaceCurrentNow(", "/**\n   * Replace all"],
