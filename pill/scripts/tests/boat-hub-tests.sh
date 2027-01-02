@@ -9,14 +9,16 @@
 # runs and deleted after (the bin itself kept), that a failing or unbuildable
 # batch fails the run without stopping the next, that the end of the output
 # names what failed in every batch and why (the panics, timeouts and aborts of
-# a JUnit as nextest writes it) within what an incident quotes, that each
-# batch's JUnit is kept, --keep, the args after `--`, that no cargo can eat the plan from
+# a JUnit as nextest writes it; the test's own panic before another thread's,
+# the first line of each one's why, no character cut in two) within what an
+# incident quotes, that each batch's JUnit is kept, --keep, the args after `--`, that no cargo can eat the plan from
 # stdin, --help (exit 0, also called by a relative path) and usage errors
 # (exit 2), the memory warning, and that its sampler holds no output open.
-# Runs its script under sh, dash and bash. The merge train runs it when
+# Runs its script under sh, dash and bash, or the shells given, with the
+# system's awk, or the one PILL_TEST_AWK names; runs of it can go side by side. The merge train runs it when
 # pill/scripts/boat-hub-tests.sh changes (its name is the script's).
 #
-#   bash pill/scripts/tests/boat-hub-tests.sh
+#   bash pill/scripts/tests/boat-hub-tests.sh [SHELL...]
 set -uo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 # Each step fails closed before the trap is set: bash 3.2's `cd ""` succeeds
@@ -122,6 +124,10 @@ echo "fake cargo: $*" >&2
 exit 3
 EOF
 chmod +x "$tmp/bin/cargo"
+if [ -n "${PILL_TEST_AWK:-}" ]; then
+  awk_path="$(command -v "$PILL_TEST_AWK")" || { echo "no such awk: $PILL_TEST_AWK" >&2; exit 1; }
+  ln -s "$awk_path" "$tmp/bin/awk"
+fi
 
 # Testcases as cargo-nextest 0.9.152 writes them (job_01MBBEJ3NWW56CP58HZ1DQBXBG),
 # and two it was not seen to: a panic with its backtrace (RUST_BACKTRACE=1),
@@ -202,6 +208,137 @@ stack backtrace:
    0: std::panicking::begin_panic</failure>
         </testcase>
 EOF
+# What nextest's own pick, the last panic of any thread, hides: the test's own
+# panic, the error it returned, that it did not panic as it should have or not
+# with what it should have, and where a test that hung was. The last one failed
+# by no more than what nextest says.
+cat > "$tmp/hidden.xml" <<'EOF'
+        <testcase name="t::own" classname="pill-hub::hidden" time="0.1">
+            <failure message="x" type="test failure with exit code 101">thread &apos;tokio-runtime-worker&apos; (12) panicked at src/worker.rs:5:5:
+channel closed</failure>
+            <system-out>
+running 1 test
+</system-out>
+            <system-err>
+thread &apos;t::own&apos; (11) panicked at src/caught.rs:1:1:
+caught before
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread &apos;t::own&apos; (11) panicked at src/lib.rs:20:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+
+thread &apos;tokio-runtime-worker&apos; (12) panicked at src/worker.rs:5:5:
+channel closed
+</system-err>
+        </testcase>
+        <testcase name="t::returned" classname="pill-hub::hidden" time="0.1">
+            <failure message="x" type="test failure with exit code 101">thread &apos;&lt;unnamed&gt;&apos; (22) panicked at src/worker.rs:6:6:
+gone</failure>
+            <system-err>Error: &quot;no such vault&quot;
+
+thread &apos;&lt;unnamed&gt;&apos; (22) panicked at src/worker.rs:6:6:
+gone
+</system-err>
+        </testcase>
+        <testcase name="t::should_msg" classname="pill-hub::hidden" time="0.006">
+            <failure message="x" type="test failure with exit code 101">thread &apos;t::should_msg&apos; (10882) panicked at src/lib.rs:9:65:
+xyz
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test t::should_msg - should panic ... FAILED
+
+failures:
+
+---- t::should_msg stdout ----
+note: panic did not contain expected string
+      panic message: &quot;xyz&quot;
+ expected substring: &quot;abc&quot;
+
+failures:
+    t::should_msg
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;t::should_msg&apos; (10882) panicked at src/lib.rs:9:65:
+xyz
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="t::should" classname="pill-hub::hidden" time="0.005">
+            <failure message="x" type="test failure with exit code 101">thread &apos;&lt;unnamed&gt;&apos; (32) panicked at src/worker.rs:7:7:
+worker died</failure>
+            <system-out>
+running 1 test
+test t::should - should panic ... FAILED
+
+failures:
+
+---- t::should stdout ----
+note: test did not panic as expected at src/lib.rs:8:32
+
+failures:
+    t::should
+
+</system-out>
+            <system-err>
+thread &apos;&lt;unnamed&gt;&apos; (32) panicked at src/worker.rs:7:7:
+worker died
+</system-err>
+        </testcase>
+        <testcase name="t::hung" classname="pill-hub::hidden" time="600.1">
+            <failure message="x" type="test timeout">thread &apos;t::hung&apos; (41) panicked at src/caught.rs:2:2:
+caught before it hung
+node 1 up
+node 2 up
+node 3 up
+waiting for node 4</failure>
+            <system-out>
+running 1 test
+test t::hung has been running for over 60 seconds
+polling again
+</system-out>
+            <system-err>
+thread &apos;t::hung&apos; (41) panicked at src/caught.rs:2:2:
+caught before it hung
+node 1 up
+node 2 up
+node 3 up
+waiting for node 4
+</system-err>
+        </testcase>
+        <testcase name="t::other" classname="pill-hub::hidden" time="0.1">
+            <failure message="x" type="test failure with exit code 1">thread &apos;&lt;unnamed&gt;&apos; (52) panicked at src/worker.rs:8:8:
+took the process down</failure>
+            <system-err>
+thread &apos;&lt;unnamed&gt;&apos; (52) panicked at src/worker.rs:8:8:
+took the process down
+</system-err>
+        </testcase>
+EOF
+# <count> <width>: failures whose why is two lines of about that width, but a
+# short one for each third.
+wide() {
+  local i w
+  for i in $(seq "$1"); do
+    w=$2; [ $((i % 3)) != 0 ] || w=1
+    echo "<testcase name=\"group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_$i\" classname=\"pill-hub::w\" time=\"1.0\"><failure type=\"test failure with exit code 101\">Error: first line of $i $(printf "%0${w}d" 0)"
+    printf "second line of $i %0${w}d\n</failure></testcase>\n" 0
+  done
+}
+# Lines too long to quote, of characters of 2, 3 and 4 bytes, each starting at
+# every offset a cut could fall on.
+i=0
+for c in é 語 🦀; do
+  for pad in '' x xx xxx; do
+    i=$((i + 1))
+    echo "<testcase name=\"utf8_$i\" classname=\"pill-hub::utf8\" time=\"1.0\"><failure type=\"test failure with exit code 101\">Error: $pad$(printf "%0900d" 0 | sed "s/0/$c/g")</failure></testcase>"
+  done
+done > "$tmp/utf8.xml"
 # 30 failures, each with a why of 40 long lines: more than any share holds.
 for i in $(seq 30); do
   echo "<testcase name=\"group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_$i\" classname=\"pill-hub::long\" time=\"1.0\"><failure type=\"test failure with exit code 101\">thread &apos;tokio-runtime-worker&apos; (7) panicked at crates/hub/tests/long.rs:$i:9:"
@@ -229,8 +366,13 @@ run() { # <shell> <case> [env...] -- [args...]
 quoted() { tail -n 60 "$tmp/$1.out" | tail -c 6000 > "$tmp/$1.quoted"; }
 deps() { ls "$tmp/target/debug/deps" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }
 
-shells=(sh bash)
-command -v dash >/dev/null 2>&1 && shells+=(dash)
+# An interval of this run's own, so that none beside it has a sleep like it.
+nap="37.$$"
+shells=("$@")
+if [ $# = 0 ]; then
+  shells=(sh bash)
+  command -v dash >/dev/null 2>&1 && shells+=(dash)
+fi
 for sh in "${shells[@]}"; do
   # The plan.
   run "$sh" list -- --list --batch 2
@@ -317,7 +459,9 @@ boat-hub-tests: failed batches: 2"
     stderr: three
     stderr: waiting for the <node>
   pill-hub::real t::hang_after_panic
-    test timeout after 2.009 s: thread '<unnamed>' (10868) panicked at src/lib.rs:11:67: in a thread
+    test timeout after 2.009 s
+    stderr: thread '<unnamed>' (10868) panicked at src/lib.rs:11:67:
+    stderr: in a thread
   pill-hub::real t::abort
     test abort after 0.480 s: process aborted with signal 6 (SIGABRT)
     stderr: bye
@@ -332,6 +476,55 @@ boat-hub-tests: failed batches: 2"
   pill-hub::real t::backtrace
     panicked at src/lib.rs:16:28: always
 boat-hub-tests: failed batches: 2"
+
+  # What nextest's pick of a panic hides comes first, the pick after it; a
+  # timeout is said as one, with the last of the output before the panic.
+  run "$sh" hidden FAKE_FAIL=alpha FAKE_JUNIT="$tmp/hidden.xml" -- --batch 2
+  same "$sh: another thread's or an earlier panic hides no failure" "$(sed -n '/^batch 2 FAILED (exit 100):$/,$p' "$tmp/hidden.out")" \
+    "batch 2 FAILED (exit 100):
+  pill-hub::hidden t::own
+    panicked at src/lib.rs:20:9: assertion \`left == right\` failed
+      left: 1
+     right: 2
+    also: thread 'tokio-runtime-worker' (12) panicked at src/worker.rs:5:5: channel closed
+  pill-hub::hidden t::returned
+    Error: \"no such vault\"
+    also: thread '<unnamed>' (22) panicked at src/worker.rs:6:6: gone
+  pill-hub::hidden t::should_msg
+    panicked at src/lib.rs:9:65: xyz
+    should have panicked with: \"abc\"
+  pill-hub::hidden t::should
+    note: test did not panic as expected at src/lib.rs:8:32
+    also: thread '<unnamed>' (32) panicked at src/worker.rs:7:7: worker died
+  pill-hub::hidden t::hung
+    test timeout after 600.1 s
+    stderr: node 2 up
+    stderr: node 3 up
+    stderr: waiting for node 4
+    stdout: polling again
+    earlier: panicked at src/caught.rs:2:2: caught before it hung
+  pill-hub::hidden t::other
+    thread '<unnamed>' (52) panicked at src/worker.rs:8:8: took the process down
+boat-hub-tests: failed batches: 2"
+
+  # Many failures with long first lines, in one batch and in two: each one
+  # named has its own first line, and only then has any a second.
+  for many in "24 120 alpha" "24 200 alpha" "24 900 alpha" "11 120 alpha gamma" "11 200 alpha gamma"; do
+    # shellcheck disable=SC2086
+    set -- $many
+    wide "$1" "$2" > "$tmp/wide.xml"
+    run "$sh" wide FAKE_FAIL="${*:3}" FAKE_JUNIT="$tmp/wide.xml" -- --batch 2
+    quoted wide
+    want=$(($1 * ($# - 2)))
+    same "$sh: $1 long whys in $(($# - 2)) batches: every test is named" "$(grep -c '^  pill-hub::w ' "$tmp/wide.quoted")" "$want"
+    same "$sh: $1 long whys of $2 in $(($# - 2)) batches: each with its first line" \
+      "$(grep -A 1 '^  pill-hub::w ' "$tmp/wide.quoted" | grep -c '^    Error: first line of [0-9]* 0')" "$want"
+  done
+
+  # A cut line ends at a whole character.
+  run "$sh" utf8 FAKE_FAIL=alpha FAKE_JUNIT="$tmp/utf8.xml" -- --batch 2
+  same "$sh: every long line of wide characters is quoted" "$(LC_ALL=C grep -c '^    Error: ' "$tmp/utf8.out")" 12
+  if iconv -f UTF-8 -t UTF-8 "$tmp/utf8.out" > /dev/null 2>&1; then ok "$sh: no character is cut in two"; else bad "$sh: a character is cut in two"; fi
 
   # Every batch red, each with more and longer whys than fit: an incident
   # still quotes each batch, and why its first test failed.
@@ -443,15 +636,15 @@ boat-hub-tests: failed batches: 2"
     t0=$SECONDS
     if [ "$how" = pipe ]; then
       env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/exit.log" \
-        PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY=37 "$sh" "$pill/scripts/boat-hub-tests.sh" --tests 2>&1 | cat > "$tmp/exit.out"
+        PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY="$nap" "$sh" "$pill/scripts/boat-hub-tests.sh" --tests 2>&1 | cat > "$tmp/exit.out"
     else
       env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CARGO_TARGET_DIR="$tmp/target" FAKE_LOG="$tmp/exit.log" \
-        PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY=37 "$sh" "$pill/scripts/boat-hub-tests.sh" --tests > "$tmp/exit.out" 2>&1
+        PILL_BOAT_MEMINFO=/nonexistent PILL_HUB_TEST_DF_EVERY="$nap" "$sh" "$pill/scripts/boat-hub-tests.sh" --tests > "$tmp/exit.out" 2>&1
     fi
     took=$((SECONDS - t0))
     if [ "$took" -lt 10 ]; then ok "$sh: output read through a $how ends with the script (${took} s)"; else bad "$sh: output read through a $how ended ${took} s in"; fi
     says "$sh: the $how run finished" "$tmp/exit.out" "batch 1: passed"
-    same "$sh: no sampler sleep left behind ($how)" "$(ps -eo args= | grep -c '^sleep 37$')" 0
+    same "$sh: no sampler sleep left behind ($how)" "$(ps -eo args= | grep -cxF "sleep $nap")" 0
   done
 
   # Called from anywhere, it runs from pill/.
