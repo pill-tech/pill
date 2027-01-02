@@ -226,6 +226,12 @@ test("the app loaded at a file's own address, then beside its thread: closed, th
       if (second) {
         assert.ok(await app.run(`(${ROW}.focus(), document.activeElement === ${ROW})`), `${why}: the sidebar has it`);
         await file("since.txt");
+      } else {
+        // Drawn beside the file, the box may have taken the focus on its own and said so: a key makes it the member's, so
+        // what it says below is said as the file goes.
+        assert.ok(await focus("#msg"), `${why}: the message box has it`);
+        await touch();
+        assert.equal(await untouched(), false, `${why}: the member's`);
       }
       await pressX();
       if (second) assert.ok(await app.run(`document.activeElement === ${ROW}`), `${why}: ${J(await seen())}`);
