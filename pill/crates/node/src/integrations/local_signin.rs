@@ -1754,8 +1754,12 @@ fn put_right(runner: &Runner, at: &Path) -> Result<Swept, String> {
         Some(record) => restore(runner, at, record)?,
         // Stopped before its record, or after it went: nothing of a
         // profile's is ever in one without, and in doubt it is kept.
-        None if super::private_dir_there(&at.join(BEFORE))? => return set_aside(runner, at),
-        None => {}
+        // So is what is no folder where one would be: no start makes one of it.
+        None => match std::fs::symlink_metadata(at.join(BEFORE)) {
+            Ok(_) => return set_aside(runner, at),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        },
     }
     clear(runner, at, record.as_ref()).map(|()| Swept::Righted)
 }
@@ -1778,18 +1782,18 @@ fn failed_before(at: &Path, record: &[u8]) -> Result<bool, String> {
 
 /// Moves the adoption in `at`, with all it keeps, into [`SET_ASIDE`], where no
 /// run and no later start looks. Nothing of it is deleted: it may be the only
-/// copy of a profile.
+/// copy of a profile. Where its name is taken there, it gets one of its own.
 fn set_aside(runner: &Runner, at: &Path) -> Result<Swept, String> {
     let aside = runner.data.join(DIR).join(SET_ASIDE);
     super::private_dir(&aside)?;
     let name = at.file_name().ok_or("an adoption's folder has no name")?;
     let mut called = std::ffi::OsString::from(ADOPTING_ASIDE);
     called.push(name);
-    let to = aside.join(called);
     // A rename takes the place of an empty folder on Unix: never one there.
-    if std::fs::symlink_metadata(&to).is_ok() {
-        return Err("what an earlier start set aside is in its place".into());
+    if std::fs::symlink_metadata(aside.join(&called)).is_ok() {
+        called.push(format!("-{}", uuid::Uuid::new_v4().simple()));
     }
+    let to = aside.join(called);
     super::patiently(|| std::fs::rename(at, &to)).map_err(|err| err.to_string())?;
     flush(&aside);
     flush_beside(at);

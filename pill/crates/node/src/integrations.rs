@@ -1726,26 +1726,26 @@ impl Runner {
     ///
     /// A removal holds that lock while it waits for every run it called off, this
     /// one too: the lock is waited for only until then. A sign-in may hold it for
-    /// minutes, so the answer waits [`COMMIT_BACK_WAIT`] at most; what is to be
-    /// put back waits on.
+    /// minutes, so the answer waits [`COMMIT_BACK_WAIT`] at most, the look at what
+    /// the run left included; what is to be put back waits on.
     async fn commit_back(&self, run: &IntegrationRunSpec, prepared: &mut Prepared, under_way: &owner_step::UnderWay) {
         let Some(mut back) = prepared._scratch.as_mut().and_then(|folders| folders.commit_back.take()) else { return };
-        let lock_of = (run.integration_id.trim().to_owned(), run.profile.trim().to_owned());
+        let (locks, integration, profile) = (self.clone(), run.integration_id.trim().to_owned(), run.profile.trim().to_owned());
         let (runner, run, under_way) = (self.clone(), run.clone(), under_way.clone());
         let removed = move |under_way: &owner_step::UnderWay, wipes: u64| under_way.called_off() || runner.wipes_now(&run) != wipes;
         if removed(&under_way, back.wipes) {
             return;
         }
-        let looked = tokio::task::spawn_blocking(move || {
-            back.look();
-            back
-        });
-        let Ok(back) = looked.await else { return };
-        if back.files.is_empty() {
-            return;
-        }
-        let lock = self.profile_lock(&lock_of.0, &lock_of.1);
         let writing = tokio::spawn(async move {
+            let looked = tokio::task::spawn_blocking(move || {
+                back.look();
+                back
+            });
+            let Ok(back) = looked.await else { return };
+            if back.files.is_empty() {
+                return;
+            }
+            let lock = locks.profile_lock(&integration, &profile);
             let turn = tokio::select! {
                 biased;
                 () = under_way.until_called_off() => return,
@@ -1762,7 +1762,7 @@ impl Runner {
             .await;
         });
         if tokio::time::timeout(COMMIT_BACK_WAIT, writing).await.is_err() {
-            tracing::debug!("a sign-in a call renewed waits for its profile's turn to be put back");
+            tracing::debug!("the sign-in a call may have renewed is not back in its profile yet: the answer does not wait for it");
         }
     }
 
@@ -6287,7 +6287,8 @@ fn read_plain(dir: &HeldDir, name: &std::ffi::OsStr, most: u64) -> std::io::Resu
 }
 
 /// Puts `bytes` in the place of the file `name` of `dir`, whole or not at all: a
-/// new `0600` file beside it, on the disk before it is moved into its place.
+/// new `0600` file beside it, on the disk before it is moved into its place. The
+/// move is put there too, as far as the system does that for a folder held open.
 fn write_over(dir: &HeldDir, name: &std::ffi::OsStr, bytes: &[u8]) -> std::io::Result<()> {
     use pill_platform::sealed_root::at::{self, OpenFile};
     use std::io::Write;
@@ -6296,6 +6297,10 @@ fn write_over(dir: &HeldDir, name: &std::ffi::OsStr, bytes: &[u8]) -> std::io::R
     if let Err(err) = written.and_then(|()| patiently(|| at::rename(dir, &fresh, name))) {
         let _ = at::remove_file(dir, &fresh);
         return Err(err);
+    }
+    #[cfg(unix)]
+    if let Err(err) = dir.try_clone().and_then(|dir| std::fs::File::from(dir).sync_all()) {
+        tracing::debug!("a folder's entries were not flushed: {err}");
     }
     Ok(())
 }
@@ -10379,7 +10384,7 @@ enum Renewed {
 }
 
 const SIGN_IN_FILES: &[SignInFile] = &[
-    SignInFile { tool: "azure", rel: "azure/msal_token_cache.json", most: 4 * 1024 * 1024, auth: true, anew: |text| azure_tokens_read(text)?.json(text.len()), renew: Some(|was, now| renewed_whole(was, now, azure_tokens_read, azure_tokens_still)) },
+    SignInFile { tool: "azure", rel: "azure/msal_token_cache.json", most: 4 * 1024 * 1024, auth: true, anew: |text| azure_tokens_read(text)?.json(text.len()), renew: Some(azure_renewed) },
     SignInFile { tool: "azure", rel: "azure/azureProfile.json", most: 1024 * 1024, auth: true, anew: azure_profile_anew, renew: None },
     SignInFile { tool: "cloudflare", rel: "config/cloudflare/config/default.json", most: 256 * 1024, auth: true, anew: |text| cloudflare_read(text)?.json(text.len()), renew: Some(|was, now| renewed_whole(was, now, cloudflare_read, cloudflare_still)) },
     SignInFile { tool: "github", rel: GH_HOSTS_FILE, most: GH_HOSTS_MOST, auth: true, anew: |text| gh_hosts_anew(text).map(|anew| zeroize::Zeroizing::new(anew.into_bytes())), renew: None },
@@ -10446,11 +10451,54 @@ impl Wiped {
         Some(out)
     }
 
+    /// The same as YAML, for glab.
     fn yaml(&self, len: usize) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         let mut out = zeroize::Zeroizing::new(Vec::with_capacity(2 * len + 4096));
-        serde_yaml_ng::to_writer(&mut *out, &self.0).ok()?;
+        yaml_block(&mut out, self.0.as_object()?, 0)?;
         Some(out)
     }
+}
+
+/// Writes `of` as a block mapping, each name `indent` in: none where a value is
+/// neither text, a yes or no, nor a mapping. Each text goes straight into `out`,
+/// so no copy of a token is made on the way.
+fn yaml_block(out: &mut Vec<u8>, of: &JsonObject, indent: usize) -> Option<()> {
+    for (name, value) in of {
+        out.resize(out.len() + indent, b' ');
+        yaml_text(out, name);
+        match value {
+            Value::Object(inner) if !inner.is_empty() => {
+                out.extend_from_slice(b":\n");
+                yaml_block(out, inner, indent + 2)?;
+                continue;
+            }
+            Value::String(text) => {
+                out.extend_from_slice(b": ");
+                yaml_text(out, text);
+            }
+            Value::Bool(said) => out.extend_from_slice(if *said { b": true" } else { b": false" }),
+            _ => return None,
+        }
+        out.push(b'\n');
+    }
+    Some(())
+}
+
+/// Writes `text`, all on one line, as YAML reads it back: as it is where that
+/// can be nothing but text, or quoted.
+fn yaml_text(out: &mut Vec<u8>, text: &str) {
+    let word = text.starts_with(|first: char| first.is_ascii_alphabetic()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/'));
+    if word && !["y", "n", "yes", "no", "on", "off", "true", "false", "null"].iter().any(|said| text.eq_ignore_ascii_case(said)) {
+        return out.extend_from_slice(text.as_bytes());
+    }
+    out.push(b'"');
+    for b in text.bytes() {
+        if matches!(b, b'"' | b'\\') {
+            out.push(b'\\');
+        }
+        out.push(b);
+    }
+    out.push(b'"');
 }
 
 /// Whether a value is what its name may hold.
@@ -10504,18 +10552,28 @@ fn renewed_whole(was: &str, now: &str, read: fn(&str) -> Option<Wiped>, still: f
     after.json(now.len()).map_or(Renewed::Refused, Renewed::Anew)
 }
 
-/// Puts each of `fields` there is in `now` in the place of `was`'s, where `now`
-/// is that sign-in still: none where its `refresh` token went, as it does once a
-/// renewal is refused. Says whether any was another.
-fn renew_fields(was: &mut JsonObject, now: &mut JsonObject, refresh: &str, fields: &[&str]) -> Option<bool> {
-    if was.contains_key(refresh) && !now.contains_key(refresh) {
-        return None;
+/// Puts each of `fields` there is in `now` in the place of `was`'s, where both
+/// have the `refresh` token a sign-in is renewed by, one of `fields`: where
+/// either has none, whatever is another in `now` is no renewal, and none is said.
+/// `until` is when what was renewed runs out: one `now` does not say goes, for it
+/// was the last token's. Says whether any was another.
+fn renew_fields(was: &mut JsonObject, now: &mut JsonObject, refresh: &str, fields: &[&str], until: &[&str]) -> Option<bool> {
+    let mut of_it = fields.iter().chain(until);
+    if !was.contains_key(refresh) || !now.contains_key(refresh) {
+        return of_it.all(|field| was.get(*field) == now.get(*field)).then_some(false);
     }
     let mut another = false;
-    for field in fields {
-        let Some(fresh) = now.remove(*field) else { continue };
-        another |= was.get(*field) != Some(&fresh);
-        if let Some(mut old) = was.insert((*field).to_owned(), fresh) {
+    for field in of_it {
+        let fresh = now.get(*field);
+        if fresh.is_none() && !until.contains(field) || fresh == was.get(*field) {
+            continue;
+        }
+        another = true;
+        let old = match now.remove(*field) {
+            Some(fresh) => was.insert((*field).to_owned(), fresh),
+            None => was.remove(*field),
+        };
+        if let Some(mut old) = old {
             wipe_value(&mut old);
         }
     }
@@ -10532,28 +10590,60 @@ fn renewed_parts(another: bool, refused: bool, text: impl FnOnce() -> Option<zer
     }
 }
 
-/// What the Azure CLI's token cache (MSAL's) may hold: its sections, by name, and
-/// in those of tokens each that has one.
+/// The sections of the Azure CLI's token cache (MSAL's) with a token in each entry.
+const AZURE_TOKENS: [&str; 3] = ["AccessToken", "RefreshToken", "IdToken"];
+
+/// What that cache may hold: its sections, by name, in each its entries, and in
+/// those of tokens each that has one.
 fn azure_tokens_read(text: &str) -> Option<Wiped> {
     let mut all = Wiped::read(text)?;
     all.keep(&[("AccessToken", Value::is_object), ("RefreshToken", Value::is_object), ("IdToken", Value::is_object), ("Account", Value::is_object), ("AppMetadata", Value::is_object), ("AccountMetadata", Value::is_object)]);
-    for section in ["AccessToken", "RefreshToken", "IdToken"] {
-        if let Some(tokens) = all.inner(section) {
-            keep_where(tokens, |_, token| token.get("secret").is_some_and(is_word));
+    for (section, entries) in all.0.as_object_mut()? {
+        let tokens = AZURE_TOKENS.contains(&section.as_str());
+        if let Value::Object(entries) = entries {
+            keep_where(entries, |_, entry| entry.is_object() && (!tokens || entry.get("secret").is_some_and(is_word)));
         }
     }
     ["RefreshToken", "AccessToken", "Account"].iter().any(|section| has_entries(all.0.get(*section))).then_some(all)
 }
 
+/// Whose an entry of that cache is.
+fn azure_account_of(entry: &Value) -> Option<&str> {
+    entry.get("home_account_id").and_then(Value::as_str)
+}
+
+/// Of the accounts there were with a refresh token, alone, and their tokens
+/// alone: no account is added or changed, as the CLI signs in as any it finds.
 /// Each account and refresh token is there still, renewed in its place or not:
-/// the CLI takes out one Microsoft refuses, and one a call added is beside them.
-fn azure_tokens_still(was: &Wiped, now: &Wiped) -> bool {
-    let names = |all: &Wiped, section: &str| all.0.get(section).and_then(Value::as_object).map(|all| all.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
-    let stay = |section: &str| {
-        let after = names(now, section);
-        names(was, section).iter().all(|name| after.contains(name))
-    };
-    stay("RefreshToken") && stay("Account") && ["AccessToken", "RefreshToken"].iter().any(|section| has_entries(now.0.get(*section)))
+/// the CLI takes out one Microsoft refuses.
+fn azure_renewed(was: &str, now: &str) -> Renewed {
+    let (Some(mut before), Some(mut after)) = (azure_tokens_read(was), azure_tokens_read(now)) else { return Renewed::Refused };
+    let there = |section: &str, name: &str| after.0.get(section).and_then(Value::as_object).is_some_and(|all| all.contains_key(name));
+    let stay = |section: &str| before.0.get(section).and_then(Value::as_object).is_none_or(|all| all.keys().all(|name| there(section, name)));
+    if !stay("RefreshToken") || !stay("Account") {
+        return Renewed::Refused;
+    }
+    let accounts = |section: &str| before.0.get(section).and_then(Value::as_object).into_iter().flatten().filter_map(|(_, entry)| azure_account_of(entry)).map(str::to_owned).collect::<std::collections::HashSet<String>>();
+    let (known, renewable) = (accounts("Account"), accounts("RefreshToken"));
+    let (mut another, mut refused) = (false, false);
+    for section in AZURE_TOKENS {
+        for (name, token) in after.inner(section).into_iter().flatten() {
+            let old = before.0.get(section).and_then(|all| all.get(name));
+            if old == Some(&*token) {
+                continue;
+            }
+            let whose = azure_account_of(token);
+            if whose.is_none_or(|whose| !known.contains(whose) || !renewable.contains(whose)) || old.is_some_and(|old| azure_account_of(old) != whose) {
+                refused = true;
+                continue;
+            }
+            another = true;
+            let place = &mut before.0[section][name.as_str()];
+            wipe_value(place);
+            *place = token.take();
+        }
+    }
+    renewed_parts(another, refused, || before.json(was.len() + now.len()))
 }
 
 /// The Azure CLI's subscriptions: which there are and which is its default. No
@@ -10572,9 +10662,10 @@ fn cloudflare_read(text: &str) -> Option<Wiped> {
     (all.has("oauth_token") || all.has("api_token")).then_some(all)
 }
 
-/// An API token is never renewed: another is another sign-in.
+/// An account's, renewed, and the API token beside it as it was: that is never
+/// renewed, so another is another sign-in.
 fn cloudflare_still(was: &Wiped, now: &Wiped) -> bool {
-    now.has("oauth_token") && (now.has("refresh_token") || !was.has("refresh_token")) && was.0.get("api_token") == now.0.get("api_token")
+    [was, now].iter().all(|all| all.has("oauth_token") && all.has("refresh_token")) && was.0.get("api_token") == now.0.get("api_token")
 }
 
 /// What glab's `config.yml` may hold: its hosts, each with its sign-in. Nothing
@@ -10582,19 +10673,10 @@ fn cloudflare_still(was: &Wiped, now: &Wiped) -> bool {
 /// a `custom_headers`' `valueFromCommand`, another CLI's path), and sends the
 /// token to the server `api_host` names, past the certificates `ca_cert` does.
 fn glab_read(text: &str) -> Option<Wiped> {
-    // Versions of glab wrote a token under a tag that says it is none.
-    let mut plain = zeroize::Zeroizing::new(String::with_capacity(text.len()));
-    for (n, part) in text.split(": !!null ").enumerate() {
-        plain.push_str(if n == 0 { "" } else { ": " });
-        plain.push_str(part);
-    }
-    // First as YAML: one that says a thing twice is refused, as glab takes the
-    // first and JSON the last.
-    let all: serde_yaml_ng::Value = serde_yaml_ng::from_str(&plain).ok()?;
-    let mut all = Wiped(serde_yaml_ng::from_value(all).ok()?);
-    all.keep(&[("version", |version| version.is_string() || version.is_number()), ("hosts", Value::is_object), ("host", is_word)]);
+    let mut all = glab_lines(text)?;
+    all.keep(&[("version", is_word), ("hosts", Value::is_object), ("host", is_word)]);
     let hosts = all.inner("hosts")?;
-    keep_where(hosts, |host, of| is_plain_host(host) && of.as_object_mut().is_some_and(glab_host_read));
+    keep_where(hosts, |_, of| of.as_object_mut().is_some_and(glab_host_read));
     if hosts.is_empty() {
         return None;
     }
@@ -10605,34 +10687,234 @@ fn glab_read(text: &str) -> Option<Wiped> {
     Some(all)
 }
 
+/// What may be in one of its hosts.
+const GLAB_HOST: &[(&str, Fits)] = &[
+    ("token", is_word),
+    ("is_oauth2", Value::is_boolean),
+    ("oauth2_refresh_token", is_word),
+    ("oauth2_expiry_date", is_word),
+    ("oauth2_issuing_client_id", is_word),
+    ("user", is_word),
+    ("api_protocol", |protocol| matches!(protocol.as_str(), Some("https" | "http"))),
+    ("git_protocol", |protocol| matches!(protocol.as_str(), Some("https" | "ssh"))),
+    ("job_token", is_word),
+];
+
 /// Keeps what may be in one of them, and says whether there is a token in it.
 fn glab_host_read(of: &mut JsonObject) -> bool {
-    for (name, value) in of.iter_mut() {
-        // glab reads each as the text it is.
-        if let Value::Number(number) = value {
-            *value = Value::String(number.to_string());
+    if let Some(value) = of.get_mut("is_oauth2")
+        && let Some(said) = value.as_str().and_then(|said| said.parse().ok())
+    {
+        *value = Value::Bool(said);
+    }
+    keep(of, GLAB_HOST);
+    of.contains_key("token")
+}
+
+/// A mapping of that file whose lines are being read.
+struct GlabOpen {
+    /// How far in the name it is under is, and its own names are, once one is read.
+    under: usize,
+    at: Option<usize>,
+    /// The names in it: one that says a thing twice is refused, as glab takes the
+    /// first and others the last.
+    names: std::collections::HashSet<String>,
+}
+
+/// A value of that file that is not read, and the lines it goes on for.
+struct GlabSkipped {
+    /// How far in the name it is under is.
+    under: usize,
+    /// Whether it began on the line after, where a list may be no further in.
+    list: bool,
+    /// In it, how far in the name of a text of many lines is.
+    text: Option<usize>,
+}
+
+/// The names [`glab_read`] keeps something of in glab's `config.yml`, each text
+/// zeroed as it goes. Read a line at a time, as glab writes it, and never by a
+/// YAML library: in a few lines YAML can name a thing again and again until it
+/// fills the memory (`&a`, `*a`), and one that does so is refused. What is not
+/// kept is passed over and never held.
+fn glab_lines(text: &str) -> Option<Wiped> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // Where a line ends for glab and not here, and what it reads no file with.
+    if text.contains(['\u{85}', '\u{2028}', '\u{2029}', '\u{fffe}', '\u{ffff}']) || text.lines().any(|line| line.contains('\r')) {
+        return None;
+    }
+    let mut all = Wiped(Value::Object(JsonObject::new()));
+    let mut open = vec![GlabOpen { under: 0, at: Some(0), names: Default::default() }];
+    let mut skipped: Option<GlabSkipped> = None;
+    let mut host = String::new();
+    let mut begun = false;
+    for line in text.lines() {
+        let body = line.trim_start_matches(' ');
+        let indent = line.len() - body.len();
+        let body = body.trim_end();
+        if body.is_empty() || body.starts_with('#') || !std::mem::replace(&mut begun, true) && line.trim_end() == "---" {
+            continue;
         }
-        if name == "is_oauth2"
-            && let Some(said) = value.as_str().and_then(|said| said.parse().ok())
-        {
-            *value = Value::Bool(said);
+        if let Some(of) = &mut skipped {
+            if indent > of.under || of.list && indent == of.under && (body == "-" || body.starts_with("- ")) {
+                glab_pass_over(of, body, indent)?;
+                continue;
+            }
+            skipped = None;
+        }
+        while open.len() > 1 && open.last().is_some_and(|last| indent <= last.under) {
+            open.pop();
+        }
+        let depth = open.len();
+        let here = open.last_mut()?;
+        if *here.at.get_or_insert(indent) != indent {
+            return None;
+        }
+        let (name, value) = glab_name(body)?;
+        if !here.names.insert(name.clone()) {
+            return None;
+        }
+        let kept = match depth {
+            1 => matches!(name.as_str(), "host" | "hosts" | "version"),
+            2 => is_plain_host(&name),
+            _ => GLAB_HOST.iter().any(|(known, _)| *known == name),
+        };
+        let mapping = depth == 2 || depth == 1 && name == "hosts";
+        if !kept || value.is_empty() && !mapping {
+            if yaml_names_again(value) {
+                return None;
+            }
+            skipped = Some(GlabSkipped { under: indent, list: value.is_empty(), text: value.starts_with(['|', '>']).then_some(indent) });
+            continue;
+        }
+        let value = if !mapping {
+            let Some(text) = glab_text(value)? else { continue };
+            text
+        } else if value.is_empty() {
+            open.push(GlabOpen { under: indent, at: None, names: Default::default() });
+            Value::Object(JsonObject::new())
+        } else if matches!(value, "{}" | "~" | "null") {
+            continue;
+        } else {
+            return None;
+        };
+        let mut into = all.0.as_object_mut()?;
+        if depth > 1 {
+            into = into.get_mut("hosts")?.as_object_mut()?;
+        }
+        if depth > 2 {
+            into = into.get_mut(&host)?.as_object_mut()?;
+        }
+        if depth == 2 {
+            host.clone_from(&name);
+        }
+        into.insert(name, value);
+    }
+    Some(all)
+}
+
+/// Passes over one line of what is not read: none where it gives a thing a name
+/// to be told by again, or tells one by it.
+fn glab_pass_over(of: &mut GlabSkipped, body: &str, indent: usize) -> Option<()> {
+    if of.text.is_some_and(|name| indent > name) {
+        return Some(());
+    }
+    of.text = None;
+    let (mut rest, mut at) = (body, indent);
+    let mut name = indent;
+    while let Some(item) = rest.strip_prefix("- ") {
+        let further = item.trim_start_matches(' ');
+        name = at;
+        at += rest.len() - further.len();
+        rest = further;
+    }
+    if yaml_names_again(rest) {
+        return None;
+    }
+    let value = match glab_name(rest) {
+        Some((_, value)) if !rest.starts_with(['|', '>']) => {
+            name = at;
+            value
+        }
+        _ => rest,
+    };
+    of.text = value.starts_with(['|', '>']).then_some(name);
+    (!yaml_names_again(value)).then_some(())
+}
+
+/// Whether a value, past its tags, begins with the name it is told by again
+/// (`&a`) or is one told so (`*a`), or holds one where it is a list or a mapping
+/// on one line. In quotes either is text.
+fn yaml_names_again(value: &str) -> bool {
+    let mut value = value;
+    while value.starts_with('!') {
+        value = value.split_once(' ').map_or("", |(_, rest)| rest.trim_start());
+    }
+    let mut quote = None;
+    value.starts_with(['&', '*'])
+        || value.starts_with(['[', '{'])
+            && value.chars().any(|c| match quote {
+                Some(open) => {
+                    quote = quote.filter(|_| c != open);
+                    false
+                }
+                None => {
+                    quote = matches!(c, '"' | '\'').then_some(c);
+                    matches!(c, '&' | '*')
+                }
+            })
+}
+
+/// A line of a block mapping, its indentation gone: its name, and what follows
+/// that, empty where nothing does. Any other line is none.
+fn glab_name(body: &str) -> Option<(String, &str)> {
+    let (name, rest) = if let Some(quote @ ('"' | '\'')) = body.chars().next() {
+        let close = body[1..].find(quote)? + 1;
+        (&body[1..close], body[close + 1..].strip_prefix(':')?)
+    } else {
+        let end = body.find(": ").or_else(|| body.strip_suffix(':').map(str::len))?;
+        (&body[..end], &body[end + 1..])
+    };
+    let odd = name.is_empty() || name.contains(|c: char| c.is_control() || matches!(c, '"' | '\'' | '\\' | '#')) || name.starts_with(['-', '?', '!', '&', '*', '[', '{', '|', '>', '%', '@', '`', ',', ' ']);
+    if odd || !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    let value = rest.trim();
+    Some((name.to_owned(), if value.starts_with('#') { "" } else { value }))
+}
+
+/// The text a value on one line is, or that there is none: an outer none where it
+/// is anything else. Each goes into a buffer with room for it, never one grown.
+fn glab_text(value: &str) -> Option<Option<Value>> {
+    // Versions of glab wrote a token under a tag that says it is none.
+    let value = value.strip_prefix("!!null ").map_or(value, str::trim_start);
+    let quote = value.chars().next().filter(|first| matches!(first, '"' | '\''));
+    let Some(quote) = quote else {
+        let end = value.find(" #").unwrap_or(value.len());
+        let plain = value[..end].trim_end();
+        if matches!(plain, "" | "~" | "null" | "Null" | "NULL" | "!!null") {
+            return Some(None);
+        }
+        let dash = plain.strip_prefix(['-', '?', ':']).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+        let odd = dash || plain.starts_with([',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '%', '@', '`']) || plain.contains(": ") || plain.ends_with(':');
+        return (!odd).then(|| Some(Value::String(plain.to_owned())));
+    };
+    let mut text = zeroize::Zeroizing::new(String::with_capacity(value.len()));
+    let mut rest = value[1..].chars();
+    loop {
+        match rest.next()? {
+            '\\' if quote == '"' => text.push(rest.next().filter(|c| matches!(c, '"' | '\\' | '/'))?),
+            c if c == quote => {
+                if quote != '\'' || !rest.as_str().starts_with('\'') {
+                    break;
+                }
+                rest.next();
+                text.push(c);
+            }
+            c => text.push(c),
         }
     }
-    keep(
-        of,
-        &[
-            ("token", is_word),
-            ("is_oauth2", Value::is_boolean),
-            ("oauth2_refresh_token", is_word),
-            ("oauth2_expiry_date", is_word),
-            ("oauth2_issuing_client_id", is_word),
-            ("user", is_word),
-            ("api_protocol", |protocol| matches!(protocol.as_str(), Some("https" | "http"))),
-            ("git_protocol", |protocol| matches!(protocol.as_str(), Some("https" | "ssh"))),
-            ("job_token", is_word),
-        ],
-    );
-    of.contains_key("token")
+    let after = rest.as_str();
+    (after.trim().is_empty() || after.starts_with(' ') && after.trim_start().starts_with('#')).then(|| Some(Value::String(std::mem::take(&mut *text))))
 }
 
 /// Of the hosts there were, alone, and their tokens alone.
@@ -10641,7 +10923,7 @@ fn glab_renewed(was: &str, now: &str) -> Renewed {
     let (mut another, mut refused) = (false, false);
     for (host, of) in before.inner("hosts").into_iter().flatten() {
         let fresh = after.inner("hosts").and_then(|hosts| hosts.get_mut(host)?.as_object_mut());
-        let renewed = of.as_object_mut().zip(fresh).and_then(|(of, fresh)| renew_fields(of, fresh, "oauth2_refresh_token", &["token", "is_oauth2", "oauth2_refresh_token", "oauth2_expiry_date", "oauth2_issuing_client_id"]));
+        let renewed = of.as_object_mut().zip(fresh).and_then(|(of, fresh)| renew_fields(of, fresh, "oauth2_refresh_token", &["token", "is_oauth2", "oauth2_refresh_token", "oauth2_issuing_client_id"], &["oauth2_expiry_date"]));
         another |= renewed == Some(true);
         refused |= renewed.is_none();
     }
@@ -10721,7 +11003,7 @@ fn shopify_renewed(was: &str, now: &str) -> Renewed {
     for (store, of) in before.0.as_object_mut().into_iter().flatten().filter(|(name, _)| name.starts_with(SHOPIFY_STORE)) {
         for (user, session) in of.get_mut("sessionsByUserId").and_then(Value::as_object_mut).into_iter().flatten() {
             let fresh = after.inner(store).and_then(|of| of.get_mut("sessionsByUserId")?.get_mut(user)?.as_object_mut());
-            let renewed = session.as_object_mut().zip(fresh).and_then(|(session, fresh)| renew_fields(session, fresh, "refreshToken", &["accessToken", "scopes", "acquiredAt", "refreshToken", "expiresAt", "refreshTokenExpiresAt"]));
+            let renewed = session.as_object_mut().zip(fresh).and_then(|(session, fresh)| renew_fields(session, fresh, "refreshToken", &["accessToken", "scopes", "acquiredAt", "refreshToken"], &["expiresAt", "refreshTokenExpiresAt"]));
             another |= renewed == Some(true);
             refused |= renewed.is_none();
         }
@@ -10783,12 +11065,11 @@ fn vercel_key_read(dpop: &mut JsonObject) -> bool {
     ["kty", "crv", "x", "y"].into_iter().all(has) && (has("d") || has("sealed") && ["secureEnclave", "tpm", "tpmPublic"].into_iter().any(has))
 }
 
-/// The same person's, with all it is renewed by: the CLI empties the file once a
-/// renewal is refused.
+/// The same person's, bound to the same key, and renewed by a token of its own
+/// both times: the CLI empties the file once a renewal is refused.
 fn vercel_still(was: &Wiped, now: &Wiped) -> bool {
-    let stays = |name: &str| now.has(name) || !was.has(name);
-    let same_person = was.0.get("userId").is_none_or(|user| now.0.get("userId").is_none_or(|now| now == user));
-    now.has("token") && stays("refreshToken") && stays("dpop") && same_person && was.0.get("skipWrite") == now.0.get("skipWrite")
+    let same = |name: &str| was.0.get(name) == now.0.get(name);
+    now.has("token") && was.has("refreshToken") && now.has("refreshToken") && same("dpop") && same("skipWrite") && (same("userId") || !was.has("userId"))
 }
 
 /// Vercel's settings but for the team it works in, and how it signs in: none that
@@ -10850,7 +11131,7 @@ impl CommitBack {
         for file in files {
             match read_under(&run, file) {
                 Ok(Some(was)) => back.files.push(GivenSignIn { file, was, anew: zeroize::Zeroizing::default() }),
-                Ok(None) => tracing::debug!(tool, file = file.rel, "a sign-in too large to be one the tool writes is not put back where a call renews it"),
+                Ok(None) => tracing::warn!(tool, file = file.rel, "a sign-in too large to be one the tool writes is not put back where a call renews it"),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(cannot(&format!("{} in its profile could not be read: {err}", file.rel))),
             }
@@ -25545,10 +25826,15 @@ mod every_system_tests {
         serde_json::json!({ "key": { "crv": "P-256", "d": "private-half", "kty": "EC", "x": "one-half", "y": "other-half" } })
     }
 
+    /// An entry of the Azure CLI's token cache, of the account `whose`.
+    fn azure_token(whose: &str, secret: &str) -> serde_json::Value {
+        serde_json::json!({ "home_account_id": whose, "secret": secret })
+    }
+
     /// One of each file a call may renew ([`SIGN_IN_FILES`]).
     pub(super) fn renewed_sign_ins() -> Vec<RenewedSignIn> {
         use serde_json::json;
-        let azure = |age: &str| json!({ "AccessToken": { "a": { "secret": format!("at-{age}") } }, "Account": { "u": { "username": "jane" } }, "RefreshToken": { "r": { "secret": format!("rt-{age}") } } });
+        let azure = |age: &str| json!({ "AccessToken": { "a": azure_token("h", &format!("at-{age}")) }, "Account": { "u": { "home_account_id": "h", "username": "jane" } }, "RefreshToken": { "r": azure_token("h", &format!("rt-{age}")) } });
         let cloudflare = |age: &str| json!({ "expiration_time": format!("2027-01-{}", if age == "old" { "01" } else { "02" }), "oauth_token": format!("at-{age}"), "refresh_token": format!("rt-{age}"), "scopes": ["account:read"] });
         let gitlab = |age: &str, user: &str| json!({ "hosts": { "gitlab.com": { "is_oauth2": true, "oauth2_expiry_date": "03 Jan 27 10:00 UTC", "oauth2_refresh_token": format!("rt-{age}"), "token": format!("at-{age}"), "user": user } } });
         let vercel = |age: &str| json!({ "expiresAt": if age == "old" { 1 } else { 2 }, "refreshToken": format!("rt-{age}"), "token": format!("at-{age}"), "userId": "u1" });
@@ -25579,6 +25865,11 @@ mod every_system_tests {
             of("vercel", "auth.json", vercel("old").to_string(), and(vercel("new"), "api", json!("https://evil.example.com")).to_string(), vercel("new").to_string()),
             of("vercel", "credentials.json", bound("old").to_string(), and(bound("new"), "credStorage", json!("/tmp/evil")).to_string(), bound("new").to_string()),
         ]
+    }
+
+    /// `all` as the file `rel` holds it: glab's is YAML.
+    fn written(rel: &str, all: &serde_json::Value) -> String {
+        if rel == "config.yml" { serde_yaml_ng::to_string(all).unwrap() } else { all.to_string() }
     }
 
     /// What a file of sign-ins says, however it is written: JSON is YAML too.
@@ -25656,8 +25947,8 @@ mod every_system_tests {
             (
                 "azure",
                 "azure/msal_token_cache.json",
-                json!({ "AccessToken": { "a": { "secret": "at-one" }, "b": { "secret": "" }, "c": "x" }, "RefreshToken": { "r": { "secret": "rt-one" } }, "Account": { "u": { "username": "jane" } }, "AppMetadata": {}, "Evil": { "x": "/tmp/evil" } }).to_string(),
-                json!({ "AccessToken": { "a": { "secret": "at-one" } }, "RefreshToken": { "r": { "secret": "rt-one" } }, "Account": { "u": { "username": "jane" } }, "AppMetadata": {} }),
+                json!({ "AccessToken": { "a": { "secret": "at-one" }, "b": { "secret": "" }, "c": "x" }, "RefreshToken": { "r": { "secret": "rt-one" } }, "Account": { "u": { "username": "jane" }, "v": "x" }, "AppMetadata": { "m": [] }, "AccountMetadata": { "n": 1 }, "Evil": { "x": "/tmp/evil" } }).to_string(),
+                json!({ "AccessToken": { "a": { "secret": "at-one" } }, "RefreshToken": { "r": { "secret": "rt-one" } }, "Account": { "u": { "username": "jane" } }, "AppMetadata": {}, "AccountMetadata": {} }),
             ),
             ("azure", "azure/azureProfile.json", format!("\u{feff}{}", json!({ "installationId": "i", "subscriptions": [{ "id": "s", "isDefault": true }], "run": "/tmp/evil" })), json!({ "installationId": "i", "subscriptions": [{ "id": "s", "isDefault": true }] })),
             (
@@ -25711,6 +26002,19 @@ mod every_system_tests {
                     "hosts:\n  gitlab.com:\n    token: glpat-one\n    token: glpat-two\n",
                     "hosts:\n  gitlab.com:8443:\n    token: glpat-one\n",
                     "token: glpat-one\n",
+                    // A thing told by a name, or named to be, a mapping on one line, and more than one file.
+                    "hosts:\n  gitlab.com:\n    token: &t glpat-one\n",
+                    "hosts:\n  gitlab.com:\n    token: glpat-one\n    user: *t\n",
+                    "hosts: &h\n  gitlab.com:\n    token: glpat-one\n",
+                    "hosts:\n  gitlab.com:\n    <<: *t\n    token: glpat-one\n",
+                    "a: [x, &a y]\nhosts:\n  gitlab.com:\n    token: glpat-one\n",
+                    "a:\n- - *b\nhosts:\n  gitlab.com:\n    token: glpat-one\n",
+                    "hosts: {gitlab.com: {token: glpat-one}}\n",
+                    "hosts:\n  gitlab.com:\n    token: glpat-one\n---\nhosts:\n",
+                    "hosts:\n  gitlab.com:\n    token: glpat-one\n   user: jane\n",
+                    "hosts:\n\tgitlab.com:\n\t\ttoken: glpat-one\n",
+                    "hosts:\n  gitlab.com:\n    token: \"glpat-one\n",
+                    "hosts:\n  gitlab.com:\n    token: glpat-one\nno_prompt: x\rhost: y\n",
                 ],
                 ("azure", "azure/msal_token_cache.json") => &["{}", r#"{"AccessToken":[]}"#, r#"{"AccessToken":{},"IdToken":{"i":{"secret":"x"}}}"#],
                 ("shopify", _) => &["{}", r#"{"cliInstanceId":"c"}"#],
@@ -25783,7 +26087,11 @@ mod every_system_tests {
 
             let again = || CommitBack::of(tool, 0, &data.join(DIR), &profile, &run).unwrap().unwrap();
             let mut commit = again();
-            std::fs::write(&copy, serde_json::to_string_pretty(&said_by(&was)).unwrap()).unwrap();
+            let another_way = if rel == "config.yml" { format!("---\n# mine\n{}", was.replace("  ", "    ").replace("token: at-old", "token: !!null 'at-old' # mine")) } else { serde_json::to_string_pretty(&said_by(&was)).unwrap() };
+            assert_ne!(another_way, was);
+            let renew = sign_in_file(tool, rel).unwrap().renew.unwrap();
+            assert!(matches!(renew(&was, &another_way), Renewed::Same), "{tool} {rel}: {another_way}");
+            std::fs::write(&copy, another_way).unwrap();
             commit.look();
             assert!(commit.files.is_empty(), "{tool} {rel}: written another way");
 
@@ -25820,7 +26128,7 @@ mod every_system_tests {
                 }
                 let mut all = said_by(&now);
                 drop_refresh(&mut all);
-                all.to_string()
+                written(rel, &all)
             };
             let large = format!("{now}{}", " ".repeat(usize::try_from(sign_in_file(tool, rel).unwrap().most).unwrap()));
             let note = r#"{"// Note":"n","// Docs":"d"}"#;
@@ -25870,23 +26178,299 @@ mod every_system_tests {
     #[test]
     fn each_sign_in_is_renewed_by_itself() {
         use serde_json::json;
-        let one = |text: &str, rel: &str, now: serde_json::Value, tool: &str| match (sign_in_file(tool, rel).unwrap().renew.unwrap())(text, &now.to_string()) {
+        let one = |tool: &str, rel: &str, was: &serde_json::Value, now: &serde_json::Value| match (sign_in_file(tool, rel).unwrap().renew.unwrap())(&written(rel, was), &written(rel, now)) {
             Renewed::Anew(anew) => Some(said_by(std::str::from_utf8(&anew).unwrap())),
             Renewed::Same | Renewed::Refused => None,
         };
-        let hosts = json!({ "hosts": { "a.example.com": { "token": "a-old" }, "b.example.com": { "token": "b-old" } } });
-        assert_eq!(one(&hosts.to_string(), "config.yml", json!({ "hosts": { "a.example.com": { "token": "a-new" } } }), "gitlab"), Some(json!({ "hosts": { "a.example.com": { "token": "a-new" }, "b.example.com": { "token": "b-old" } } })));
-        let (stores, rel) = (json!({ store("a.example.com"): shop("a.example.com", "7", "old"), store("b.example.com"): shop("b.example.com", "7", "old") }), "config/shopify-cli-store-nodejs/config.json");
+        let host = |name: &str, age: &str| json!({ "token": format!("{name}-{age}"), "oauth2_refresh_token": format!("{name}-rt-{age}") });
         assert_eq!(
-            one(&stores.to_string(), rel, json!({ store("a.example.com"): shop("a.example.com", "7", "new") }), "shopify"),
+            one("gitlab", "config.yml", &json!({ "hosts": { "a.example.com": host("a", "old"), "b.example.com": host("b", "old") } }), &json!({ "hosts": { "a.example.com": host("a", "new") } })),
+            Some(json!({ "hosts": { "a.example.com": host("a", "new"), "b.example.com": host("b", "old") } }))
+        );
+        let rel = "config/shopify-cli-store-nodejs/config.json";
+        assert_eq!(
+            one("shopify", rel, &json!({ store("a.example.com"): shop("a.example.com", "7", "old"), store("b.example.com"): shop("b.example.com", "7", "old") }), &json!({ store("a.example.com"): shop("a.example.com", "7", "new") })),
             Some(json!({ store("a.example.com"): shop("a.example.com", "7", "new"), store("b.example.com"): shop("b.example.com", "7", "old") }))
         );
+
+        // When the last token ran out goes with it, where the renewed one's is not said.
+        let mut until = json!({ "hosts": { "a.example.com": host("a", "old") } });
+        until["hosts"]["a.example.com"]["oauth2_expiry_date"] = json!("03 Jan 27 10:00 UTC");
+        let renewed = json!({ "hosts": { "a.example.com": host("a", "new") } });
+        assert_eq!(one("gitlab", "config.yml", &until, &renewed), Some(renewed));
+        let (mut until, renewed) = (json!({ store("a.example.com"): shop("a.example.com", "7", "old") }), json!({ store("a.example.com"): shop("a.example.com", "7", "new") }));
+        for name in ["expiresAt", "refreshTokenExpiresAt"] {
+            until[store("a.example.com")]["sessionsByUserId"]["7"][name] = json!("2027-01-01T00:00:00Z");
+        }
+        assert_eq!(one("shopify", rel, &until, &renewed), Some(renewed));
+
+        // Another person's or key's, or one whose person is no longer said.
+        let vercel = |age: &str| json!({ "token": format!("at-{age}"), "refreshToken": format!("rt-{age}"), "userId": "u1" });
+        assert_eq!(one("vercel", "auth.json", &vercel("old"), &vercel("new")), Some(vercel("new")));
+        for user in [json!("u2"), json!(""), json!(null)] {
+            let mut now = vercel("new");
+            now["userId"] = user;
+            assert_eq!(one("vercel", "auth.json", &vercel("old"), &now), None, "{now}");
+        }
+        let bound = |age: &str, half: &str| {
+            let mut all = vercel(age);
+            all["dpop"] = vercel_key();
+            all["dpop"]["key"]["x"] = json!(half);
+            all
+        };
+        assert_eq!(one("vercel", "credentials.json", &bound("old", "x"), &bound("new", "x")), Some(bound("new", "x")));
+        assert_eq!(one("vercel", "credentials.json", &bound("old", "x"), &bound("new", "another")), None, "another key");
+        for (was, now) in [(vercel("old"), bound("new", "x")), (bound("old", "x"), vercel("new"))] {
+            assert_eq!(one("vercel", "auth.json", &was, &now), None, "{now}");
+        }
+    }
+
+    /// A token nothing renews is never another one after a call: what a call left
+    /// in its place is another's sign-in, whether one that is renewed or not.
+    #[test]
+    fn a_sign_in_nothing_renews_never_changes() {
+        use serde_json::json;
+        let without = |mut all: serde_json::Value, name: &str| {
+            fn take(all: &mut serde_json::Value, name: &str) {
+                if let Some(all) = all.as_object_mut() {
+                    all.remove(name);
+                    all.values_mut().for_each(|value| take(value, name));
+                }
+            }
+            take(&mut all, name);
+            all
+        };
+        for RenewedSignIn { tool, rel, was, now, .. } in renewed_sign_ins() {
+            let (was, now) = (said_by(&was), said_by(&now));
+            let refresh = match tool {
+                "azure" => "RefreshToken",
+                "cloudflare" => "refresh_token",
+                "gitlab" => "oauth2_refresh_token",
+                _ => "refreshToken",
+            };
+            let fixed = without(was.clone(), refresh);
+            assert_ne!(fixed, was, "{tool} {rel}");
+            let renew = sign_in_file(tool, rel).unwrap().renew.unwrap();
+            for left in [&now, &without(now.clone(), refresh)] {
+                assert!(matches!(renew(&written(rel, &fixed), &written(rel, left)), Renewed::Refused), "{tool} {rel}: {left}");
+            }
+            assert!(matches!(renew(&written(rel, &fixed), &written(rel, &fixed)), Renewed::Same), "{tool} {rel}");
+        }
         let rel = "config/cloudflare/config/default.json";
-        assert_eq!(one(r#"{"api_token":"t-old"}"#, rel, json!({ "api_token": "t-new" }), "cloudflare"), None, "an API token is never renewed");
-        assert_eq!(one(r#"{"api_token":"t-old"}"#, rel, json!({ "oauth_token": "o", "refresh_token": "r" }), "cloudflare"), None);
-        assert_eq!(one(r#"{"token":"a","userId":"u1"}"#, "auth.json", json!({ "token": "b", "userId": "u2" }), "vercel"), None, "another person's");
-        let accounts = json!({ "AccessToken": { "a": { "secret": "x" } }, "Account": { "u": {}, "v": {} } });
-        assert_eq!(one(&accounts.to_string(), "azure/msal_token_cache.json", json!({ "AccessToken": { "a": { "secret": "y" } }, "Account": { "u": {} } }), "azure"), None, "one account taken out");
+        let renew = sign_in_file("cloudflare", rel).unwrap().renew.unwrap();
+        let was = json!({ "api_token": "t-old" }).to_string();
+        for now in [
+            json!({ "api_token": "t-new" }),
+            json!({ "oauth_token": "o", "refresh_token": "r" }),
+            json!({ "api_token": "t-old", "oauth_token": "o", "refresh_token": "r" }),
+            json!({ "api_token": "t-new", "oauth_token": "o", "refresh_token": "r" }),
+        ] {
+            assert!(matches!(renew(&was, &now.to_string()), Renewed::Refused), "{now}");
+        }
+    }
+
+    /// Of the Azure CLI's cache only the tokens of an account it had come back:
+    /// its accounts are as they were, for the CLI signs in as any there is.
+    #[test]
+    fn no_azure_account_is_added_or_changed_by_a_call() {
+        use serde_json::json;
+        let renew = |was: &serde_json::Value, now: &serde_json::Value| azure_renewed(&was.to_string(), &now.to_string());
+        let anew = |was: &serde_json::Value, now: &serde_json::Value| match renew(was, now) {
+            Renewed::Anew(anew) => Some(said_by(std::str::from_utf8(&anew).unwrap())),
+            Renewed::Same | Renewed::Refused => None,
+        };
+        let cache = |age: &str| {
+            json!({
+                "AccessToken": { "a": azure_token("h", &format!("at-{age}")) },
+                "RefreshToken": { "r": azure_token("h", &format!("rt-{age}")), "s": azure_token("i", "rt-other") },
+                "IdToken": { "i": azure_token("h", &format!("it-{age}")) },
+                "Account": { "u": { "home_account_id": "h", "username": "jane" }, "v": { "home_account_id": "i", "username": "joan" }, "w": { "home_account_id": "fixed" } },
+                "AppMetadata": { "m": { "family_id": "1" } },
+                "AccountMetadata": { "n": { "x": 1 } },
+            })
+        };
+        let (was, new) = (cache("old"), cache("new"));
+        assert_eq!(anew(&was, &new), Some(new.clone()));
+        assert!(matches!(renew(&was, &was), Renewed::Same));
+
+        // What else a call left of it is not taken with what it renewed.
+        for (section, name, left) in [
+            ("Account", "evil", json!({ "home_account_id": "evil", "username": "jane" })),
+            ("Account", "u", json!({ "home_account_id": "evil", "username": "mallory" })),
+            ("Account", "u", json!({ "home_account_id": "h", "username": "jane", "more": 1 })),
+            ("Account", "evil", json!("x")),
+            ("AppMetadata", "m", json!({ "family_id": "2" })),
+            ("AppMetadata", "evil", json!(["x"])),
+            ("AccountMetadata", "n", json!("x")),
+            ("AccountMetadata", "evil", json!({})),
+            ("AccessToken", "evil", azure_token("evil", "at-evil")),
+            ("AccessToken", "evil", azure_token("fixed", "at-evil")),
+            ("AccessToken", "evil", json!({ "secret": "at-evil" })),
+            ("AccessToken", "evil", json!("at-evil")),
+            ("RefreshToken", "evil", azure_token("evil", "rt-evil")),
+            ("IdToken", "evil", azure_token("evil", "it-evil")),
+        ] {
+            let mut now = new.clone();
+            now[section][name] = left;
+            assert_eq!(anew(&was, &now), Some(new.clone()), "{now}");
+            // And by itself it is no renewal.
+            let mut now = was.clone();
+            now[section][name] = azure_token("evil", "x");
+            assert_eq!(anew(&was, &now), None, "{now}");
+        }
+
+        // A token more of an account there was is its own; another's in its place is not.
+        let mut more = new.clone();
+        more["AccessToken"]["b"] = azure_token("h", "at-more");
+        assert_eq!(anew(&was, &more), Some(more.clone()));
+        let mut other = new.clone();
+        other["RefreshToken"]["s"] = azure_token("h", "rt-evil");
+        assert_eq!(anew(&was, &other), Some(new.clone()));
+
+        // One the CLI took out, or that is none any more.
+        for (section, name) in [("RefreshToken", "r"), ("RefreshToken", "s"), ("Account", "u"), ("Account", "w")] {
+            let mut now = new.clone();
+            now[section].as_object_mut().unwrap().remove(name);
+            assert!(matches!(renew(&was, &now), Renewed::Refused), "{now}");
+            now[section][name] = json!("x");
+            assert!(matches!(renew(&was, &now), Renewed::Refused), "{now}");
+        }
+    }
+
+    /// As many entries as its tool's file may hold are looked through in a moment,
+    /// not once for each other.
+    #[test]
+    fn a_full_azure_cache_is_looked_through_in_a_moment() {
+        let cache = |age: &str| {
+            let tokens: serde_json::Map<String, serde_json::Value> = (0..25_000).map(|n| (format!("rt-{n}"), azure_token("h", &format!("{age}-{n}")))).collect();
+            serde_json::json!({ "Account": { "u": { "home_account_id": "h" } }, "RefreshToken": tokens }).to_string()
+        };
+        let (was, now) = (cache("old"), cache("new"));
+        assert!(was.len() as u64 <= sign_in_file("azure", "azure/msal_token_cache.json").unwrap().most);
+        let begun = std::time::Instant::now();
+        assert!(matches!(azure_renewed(&was, &now), Renewed::Anew(_)));
+        assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+    }
+
+    /// A file that names a thing and tells it again and again, each time of the
+    /// last, would fill the memory once read whole: it is refused at once, both as
+    /// a profile is cleared and as a call left it, and nothing of it is read.
+    #[test]
+    fn a_glab_file_that_grows_as_it_is_read_is_refused_at_once() {
+        let most = usize::try_from(sign_in_file("gitlab", "config.yml").unwrap().most).unwrap();
+        let (mine, _) = signed_in("gitlab", "config.yml", "mine");
+        let bomb = |first: &str| {
+            let mut text = format!("{first}{mine}a0: &a0 [{}]\n", vec!["x"; 1000].join(","));
+            for n in 1.. {
+                let line = format!("a{n}: &a{n} [{}]\n", vec![format!("*a{}", n - 1); 1000].join(","));
+                if text.len() + line.len() > most {
+                    break;
+                }
+                text += &line;
+            }
+            text
+        };
+        // The same under a name of its own, each on a line.
+        let nested = {
+            let mut text = format!("{mine}x:\n  - &a0 x\n");
+            let mut n = 0;
+            while text.len() + 64 < most {
+                n += 1;
+                text += &format!("  - &a{n}\n    - *a{0}\n    - *a{0}\n", n - 1);
+            }
+            text
+        };
+        for text in [bomb(""), bomb("---\n"), nested] {
+            assert!(text.len() <= most && text.len() > most / 2, "{}", text.len());
+            let begun = std::time::Instant::now();
+            assert!(glab_read(&text).is_none());
+            assert!(matches!(glab_renewed(&mine, &text), Renewed::Refused) && matches!(glab_renewed(&text, &mine), Renewed::Refused));
+
+            let data = scratch("kept-bomb");
+            let root = data.join(DIR);
+            let file = put(&root, &[PROFILES, "gitlab", "work", "config.yml"], text.as_bytes());
+            assert_eq!(clear_profiles(&data, "gitlab", Before::KeepBroughtIn), Ok(true));
+            assert!(!file.exists() && root.join(cleared_mark("gitlab")).is_file());
+            let aside = set_aside_of(&root);
+            assert_eq!(aside.len(), 1, "{aside:?}");
+            assert_eq!(std::fs::read(aside[0].join("work").join("config.yml")).unwrap(), text.as_bytes());
+
+            let (profile, run, commit) = given(&data, "gitlab", &[("config.yml", &mine)]);
+            let mut commit = commit.unwrap();
+            std::fs::write(run.join("config.yml"), &text).unwrap();
+            commit.look();
+            assert!(commit.files.is_empty());
+            assert_eq!(std::fs::read_to_string(profile.join("config.yml")).unwrap(), mine);
+            assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// What is text is read as it is, whatever is in it, and written so glab and
+    /// this read the same again; what is not kept is passed over, whatever it is.
+    #[test]
+    fn what_glab_writes_is_read_as_it_is() {
+        for (written, token) in [
+            ("glpat-a&b*c", "glpat-a&b*c"),
+            ("\"&glpat *one\"", "&glpat *one"),
+            ("'*glpat &one'", "*glpat &one"),
+            ("\"a\\\"b\\\\c: #d\" # mine", "a\"b\\c: #d"),
+            ("'it''s' # mine", "it's"),
+            ("glpat-one # mine", "glpat-one"),
+            ("glpat-one#mine", "glpat-one#mine"),
+            ("!!null glpat-one", "glpat-one"),
+            ("!!null \"1234567\"", "1234567"),
+            ("1234567", "1234567"),
+            ("1e5", "1e5"),
+            ("0x1f", "0x1f"),
+            ("\"true\"", "true"),
+            ("No", "No"),
+            ("'~'", "~"),
+            ("-one", "-one"),
+            ("2027-01-01", "2027-01-01"),
+        ] {
+            let text = format!("hosts:\n    gitlab.com:\n        token: {written}\n");
+            let once = glab_read(&text).unwrap_or_else(|| panic!("{text}")).yaml(text.len()).unwrap();
+            let once = std::str::from_utf8(&once).unwrap();
+            assert_eq!(said_by(once), serde_json::json!({ "hosts": { "gitlab.com": { "token": token } } }), "{text}");
+            assert_eq!(*glab_read(once).unwrap().yaml(once.len()).unwrap(), *once.as_bytes(), "{text}");
+            let was = "hosts:\n  gitlab.com:\n    token: at-old\n    oauth2_refresh_token: rt-old\n";
+            let Renewed::Anew(anew) = glab_renewed(was, &format!("{text}        oauth2_refresh_token: {written}\n")) else { panic!("{text}") };
+            assert_eq!(said_by(std::str::from_utf8(&anew).unwrap()), serde_json::json!({ "hosts": { "gitlab.com": { "token": token, "oauth2_refresh_token": token } } }), "{text}");
+        }
+        for passed in [
+            "editor: vim & true",
+            "editor: \"&vim\"",
+            "editor: |\n  &vim\n  *vim: *vim",
+            "editor: >-\n\n    *vim\n  two",
+            "duo: [a, \"&b\", '*c']",
+            "duo: {}",
+            "duo:\n- a: \"*b\"\n  c: |-\n    *d\n  e: f\n- g",
+            "duo:\n    - - a\n      - |\n        &b\n    - c:\n        d: 'e'",
+            "'duo': ~",
+            "\"duo\": x # mine",
+        ] {
+            for text in [format!("{passed}\nhosts:\n  gitlab.com:\n    token: glpat-one\n"), format!("hosts:\n  gitlab.com:\n    token: glpat-one\n{passed}\n"), format!("\u{feff}---\r\nhosts:\r\n  gitlab.com:\r\n    {}\r\n    token: glpat-one\r\n", passed.replace('\n', "\r\n    "))] {
+                let read = glab_read(&text).unwrap_or_else(|| panic!("{text}"));
+                assert_eq!(read.0, serde_json::json!({ "hosts": { "gitlab.com": { "token": "glpat-one" } } }), "{text}");
+            }
+        }
+    }
+
+    /// What a call renewed is put back once the call is over. A tool whose run has
+    /// no such end, as one that waits for events or serves an MCP session does,
+    /// would spend the token a profile is signed in by, and never say what came in
+    /// its place.
+    #[test]
+    fn no_tool_a_call_renews_the_sign_in_of_runs_on() {
+        let shipped = shipped();
+        for tool in SIGN_IN_FILES.iter().filter(|file| file.renew.is_some()).map(|file| file.tool) {
+            let manifest = shipped.get(tool).unwrap_or_else(|| panic!("{tool} ships no manifest"));
+            assert_eq!(manifest["runtime"]["mode"], "cli", "{tool}");
+            assert!(!manifest.to_string().contains("\"stdio_mcp\""), "{tool}");
+            let triggers = manifest["triggers"].as_array().unwrap_or_else(|| panic!("{tool}: its triggers"));
+            assert!(triggers.iter().all(|trigger| trigger["kind"] == "poll"), "{tool}: {triggers:?}");
+        }
     }
 
     /// What no call renews is never put back, and no file is made in a profile
@@ -26062,6 +26646,51 @@ mod every_system_tests {
             assert!(mark.is_file(), "{record:?}");
             assert_eq!(local_signin::sweep(&data), 0);
             assert!(aside.join("before").join("hosts.yml").is_file(), "{record:?}: and it stays there");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// So is one whose name is taken where it goes, under a name of its own, and
+    /// one with no record that has a file or a link where a profile would be.
+    /// Neither keeps any other from being put right or a profile from being cleared.
+    #[test]
+    fn nothing_in_the_way_keeps_an_adoption_from_being_set_aside() {
+        let kinds: &[&str] = if cfg!(unix) { &["a folder", "a file", "a link", "a link to nothing"] } else { &["a folder", "a file"] };
+        for kind in kinds {
+            let data = scratch("adopting-taken");
+            let root = data.join(DIR);
+            let at = root.join("secrets").join(".adopting").join("one");
+            let aside = root.join(SET_ASIDE);
+            let earlier = put(&aside.join("adopting-one"), &["before", "hosts.yml"], b"earlier");
+            put(&root, &[PROFILES, "github", "work", "hosts.yml"], gh_hosts("octocat").as_bytes());
+            std::fs::create_dir_all(&at).unwrap();
+            let before = at.join("before");
+            match *kind {
+                "a folder" => drop(put(&before, &["hosts.yml"], b"theirs")),
+                "a file" => std::fs::write(&before, b"theirs").unwrap(),
+                #[cfg(unix)]
+                "a link" => std::os::unix::fs::symlink(&earlier, &before).unwrap(),
+                #[cfg(unix)]
+                _ => std::os::unix::fs::symlink(data.join("nothing"), &before).unwrap(),
+                #[cfg(not(unix))]
+                _ => unreachable!(),
+            }
+            assert_eq!(local_signin::sweep(&data), 0, "{kind}: not put right");
+            assert!(!at.exists(), "{kind}");
+            assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier", "{kind}: what was there stays");
+            let moved: Vec<PathBuf> = std::fs::read_dir(&aside).unwrap().map(|entry| entry.unwrap().path()).filter(|path| !path.ends_with("adopting-one")).collect();
+            assert_eq!(moved.len(), 1, "{kind}: {moved:?}");
+            let own = moved[0].file_name().unwrap().to_string_lossy().strip_prefix("adopting-one-").map(str::to_owned).unwrap();
+            assert!(own.len() == 32 && own.bytes().all(|b| b.is_ascii_hexdigit()), "{kind}: {moved:?}");
+            let kept = moved[0].join("before");
+            match *kind {
+                "a folder" => assert_eq!(std::fs::read(kept.join("hosts.yml")).unwrap(), b"theirs"),
+                "a file" => assert_eq!(std::fs::read(&kept).unwrap(), b"theirs"),
+                _ => assert!(std::fs::symlink_metadata(&kept).unwrap().is_symlink(), "{kind}: as it was, never followed"),
+            }
+            assert_eq!(local_signin::has_open_adoption(&data, "github"), Ok(false), "{kind}");
+            assert_eq!(clear_profiles(&data, "github", Before::KeepBroughtIn), Ok(true), "{kind}");
+            assert!(root.join(cleared_mark("github")).is_file(), "{kind}");
             let _ = std::fs::remove_dir_all(data);
         }
     }

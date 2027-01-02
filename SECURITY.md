@@ -1148,15 +1148,19 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   of these ever copied back; and Azure, Cloudflare, GitLab, Shopify and Vercel the files they are
   signed in by, which their calls do renew. Of those five, what a call renewed is put back once it
   is over, whatever it ended with, and nothing else it wrote: the node takes from its copy the
-  tokens of a sign-in the profile already has, never another GitLab host or store, and never an
-  emptied one, as a CLI leaves once a renewal is refused. It does so under the profile's lock, only
-  while the profile's file is still byte for byte what the call was given, and never in a profile
-  removed since. Azure's subscriptions and Vercel's settings are never put back. Of calls renewing
-  at the same moment the first put back stays, so one of the others may fail and have to be run
-  again (and Cloudflare may end a sign-in renewed twice with one token: its AUDIT.md). So what a
-  call from elsewhere keeps in one (an answer saved by `gh api --cache`) ends with it. Each is a
-  plain file of the profile's own: a link on the way or in its place, a hard link, or a folder where
-  a file belongs refuses the call. What earlier calls could have left in such a folder is moved out
+  tokens of a sign-in the profile already has with a refresh token, never one that does not renew (a
+  GitLab personal access token, a Cloudflare API token, a Vercel access token), never another GitLab
+  host, store or Azure account, and never an emptied one, as a CLI leaves once a renewal is refused.
+  So a call that has a renewable sign-in can still leave tokens of its own in its place: they are
+  checked for their form and whose they say they are, not asked about. It does so under the
+  profile's lock, only while the profile's file is still byte for byte what the call was given, and
+  never in a profile removed since. Azure's subscriptions and Vercel's settings are never put back.
+  Of calls renewing at the same moment the first put back stays, so one of the others may fail and
+  have to be run again (and Cloudflare may end a sign-in renewed twice with one token: its
+  AUDIT.md). So what a call from elsewhere keeps in one (an answer saved by `gh api --cache`) ends
+  with it. Each is a plain file of the profile's own: a link on the way or in its place, a hard
+  link, or a folder where a file belongs refuses the call. What earlier calls could have left in
+  such a folder is moved out
   of every run's way once, as the node first starts with the tool on this list (and again once an
   update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in the
   node's data, where no run looks. Of GitHub's, Heroku's, Netlify's and those five's the files they
@@ -1175,8 +1179,9 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   denied by then, all of that profile is moved. All of it is tried again at the next start too while
   a sign-in found on this machine, cut short, may still put a profile back as it was. One nobody can
   put back, as nothing says whose profile it kept (its record gone, or the same unreadable one at
-  two starts), is moved whole to `integrations/set-aside/adopting-<id>`, named in the node's log and
-  never deleted. So this machine's own runs of it start once from an empty profile too: add Helm's
+  two starts), is moved whole to `integrations/set-aside/adopting-<id>` (with one more id after it
+  where that is taken), named in the node's log and never deleted. So this machine's own
+  runs of it start once from an empty profile too: add Helm's
   repositories and Docker's contexts again, sign in to Cosign's registries again, let Hugging Face
   download its models again and, but on macOS, where they are not in the profile, install
   Playwright's browsers and add NotesMD's vaults again. Only one with no file in it, nothing but the
