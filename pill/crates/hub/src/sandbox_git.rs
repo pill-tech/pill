@@ -9658,6 +9658,22 @@ PATH="$CUT_PATH" exec rm "$@"
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Has `sh` start with the signals its script traps not ignored: a shell
+    /// never traps one ignored as it started, as INT is in the background and
+    /// HUP under `nohup`, and these tests may themselves be run so.
+    #[cfg(unix)]
+    fn heeds_signals(sh: &mut std::process::Command) {
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(sh, || {
+                for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+    }
+
     /// A signal that waits as the shell comes to a `$(...)` ends a checkout,
     /// and an update, as any other does: its own exit code, nothing said, what
     /// it was sent removed. Bash 5.2, as `sh` too, lost it where the trap was
@@ -9693,17 +9709,7 @@ PATH="$CUT_PATH" exec rm "$@"
                     let script = script.replace(LAST, &format!("{LAST}: \"$(kill -{signal} $$; sleep 0.3)$(echo x)\"\necho 'went on'\nexit 0\n"));
                     let mut sh = std::process::Command::new(shell);
                     sh.args(["-c", &script, "pill"]).args(args).env("HOME", &home).env_remove("PILL_SANDBOX_HOME");
-                    // A shell never traps a signal ignored as it started, as
-                    // INT is in the background and HUP under `nohup`.
-                    // SAFETY: `signal` is async-signal-safe.
-                    unsafe {
-                        std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
-                            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-                                libc::signal(signal, libc::SIG_DFL);
-                            }
-                            Ok(())
-                        });
-                    }
+                    heeds_signals(&mut sh);
                     let out = sh.output().unwrap();
                     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                     assert_eq!((out.status.code(), said.as_str()), (Some(code), ""), "{shell}: {what}: {signal}");
@@ -10426,6 +10432,7 @@ PATH="${PATH#*:}" exec git "$@"
                 let _ = std::fs::remove_file(w.join(dir));
                 command.args([dir, "base", "head", "main", "", "", "0"]);
             }
+            heeds_signals(&mut command);
             let mut all = command.env("HOME", &home).env_remove("PILL_SANDBOX_HOME").stdout(std::process::Stdio::null()).spawn().unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(20);
             while ["a", "b", "c"].iter().any(|dir| ids(dir).len() != 2) {
