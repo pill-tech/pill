@@ -2748,12 +2748,12 @@ async fn answer_wiki_asset_read(record: &Record, with: &crate::registry::ReadWit
 /// `outward.list`, for [`read_here`].
 async fn answer_outward_list(record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
     let asked: pill_proto::OutwardListArgs = crate::tool_args::from_args(if args.is_null() { serde_json::json!({}) } else { args }).map_err(|err| format!("the arguments of `outward.list`: {err}"))?;
-    let who = actor.clone();
+    let (who, limit) = (actor.clone(), asked.limit);
     let (rev, answer) = record.read(move |store| Ok((store.revision(), store.outward_list(&who, &asked)))).await.map_err(|err| err.to_string())?;
     let mut answer = answer.map_err(|err| err.to_string())?;
     answer["rev"] = serde_json::json!(rev);
     if matches!(actor, Actor::Thread { .. }) {
-        outward_for_a_thread(&mut answer);
+        outward_for_a_thread(&mut answer, limit);
     }
     Ok(answer)
 }
@@ -2763,9 +2763,13 @@ async fn answer_outward_list(record: &Record, actor: &Actor, args: Value) -> Res
 /// at least one kept (Hill-Climb Wave 22B). Each is whole, as no other read
 /// gives one by its id. Only a list cut here says so (`truncated`, `note`);
 /// `total` counts all it may see, as before.
-fn outward_for_a_thread(answer: &mut Value) {
+///
+/// A `limit` the caller gave is given whole, past the cap or not, as
+/// `page.read`'s `max_lines` is: with no cursor, it is how a thread reads
+/// the older ones.
+fn outward_for_a_thread(answer: &mut Value, limit: Option<u32>) {
     use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
-    if projection::json_bytes(answer) <= AGENT_READ_BYTE_CAP {
+    if limit.is_some() || projection::json_bytes(answer) <= AGENT_READ_BYTE_CAP {
         return;
     }
     let Some(Value::Array(actions)) = answer.get_mut("actions").map(Value::take) else { return };
@@ -2775,7 +2779,7 @@ fn outward_for_a_thread(answer: &mut Value) {
     answer["actions"] = json!(kept);
     if dropped > 0 {
         answer["truncated"] = json!(true);
-        answer["note"] = json!(format!("{dropped} more left off to keep this under {AGENT_READ_BYTE_CAP} B: narrow it with `query` or `status`, or ask a smaller `limit`"));
+        answer["note"] = json!(format!("{dropped} more left off to keep this under {AGENT_READ_BYTE_CAP} B: narrow it with `project`, `query` or `status`, or pass a `limit` to get that many whole"));
     }
 }
 
@@ -3801,24 +3805,30 @@ mod tests {
         let row = |n: usize| json!({ "id": format!("oac_{n}"), "summary": "s".repeat(400), "references": ["INV-1", "4242"] });
         let answer = |count: usize| json!({ "rev": 1, "total": 90, "actions": (0..count).map(row).collect::<Vec<_>>() });
         let mut few = answer(5);
-        outward_for_a_thread(&mut few);
+        outward_for_a_thread(&mut few, None);
         assert_eq!(few.to_string(), answer(5).to_string());
         let mut cut = answer(50);
-        outward_for_a_thread(&mut cut);
+        outward_for_a_thread(&mut cut, None);
         assert!(cut.to_string().len() <= cap, "{} B", cut.to_string().len());
         let kept = cut["actions"].as_array().unwrap().clone();
         assert!(kept.len() > 1);
         assert_eq!(kept, (0..kept.len()).map(row).collect::<Vec<_>>());
         assert_eq!((&cut["total"], &cut["truncated"], cut.get("next_cursor")), (&json!(90), &json!(true), None));
         let note = cut["note"].as_str().unwrap();
-        assert!(note.starts_with(&format!("{} more left off", 50 - kept.len())) && ["`query`", "`status`", "`limit`"].iter().all(|word| note.contains(word)), "{note}");
+        assert!(note.starts_with(&format!("{} more left off", 50 - kept.len())) && ["`project`", "`query`", "`status`", "`limit`"].iter().all(|word| note.contains(word)) && !note.contains("smaller"), "{note}");
+        assert!(crate::projection::json_bytes(&cut["note"]) <= crate::projection::NOTE_RESERVE, "{note}");
+        // A `limit` asked for: every row it gave, past the cap, nothing said.
+        let mut asked = answer(50);
+        outward_for_a_thread(&mut asked, Some(50));
+        assert!(asked.to_string().len() > cap);
+        assert_eq!(asked.to_string(), answer(50).to_string());
         let large = json!({ "id": "oac_0", "summary": "s".repeat(2 * cap) });
         let mut one = json!({ "rev": 1, "total": 1, "actions": [large] });
         let sent = one.clone();
-        outward_for_a_thread(&mut one);
+        outward_for_a_thread(&mut one, None);
         assert_eq!(one, sent);
         let mut first = json!({ "rev": 1, "total": 2, "actions": [large, row(1)] });
-        outward_for_a_thread(&mut first);
+        outward_for_a_thread(&mut first, None);
         assert_eq!((&first["actions"], &first["truncated"]), (&json!([large]), &json!(true)));
     }
 

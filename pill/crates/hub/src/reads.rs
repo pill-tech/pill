@@ -1530,16 +1530,17 @@ const PAGE_CONTENT_LEAST: usize = 1_024;
 /// says `truncated`, `total_lines` and `total_bytes`; one with more to read,
 /// `next_line` too. A line too long by itself is cut on a character's
 /// boundary (`line_clipped`) and `next_line` is the one after it, so reading
-/// on always ends: `max_lines: 1` from that line gives it whole.
+/// on always ends: `max_lines: 1` from that line gives it whole, and `note`
+/// says so.
 fn page_for_a_thread(mut answer: Value, asked: &PageReadArgs) -> Value {
     use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
     let Some(Value::String(content)) = answer.get_mut("content").map(Value::take) else { return answer };
     // Text's bytes in the answer: escaped, without its quotes.
     let said = |text: &str| json_bytes(&json!(text)) - 2;
-    let room = |answer: &Value| AGENT_READ_BYTE_CAP.saturating_sub(json_bytes(answer)).max(PAGE_CONTENT_LEAST);
+    let left = |answer: &Value| AGENT_READ_BYTE_CAP.saturating_sub(json_bytes(answer)).max(PAGE_CONTENT_LEAST);
     answer["content"] = json!("");
     if asked.from_line.is_none() && asked.max_lines.is_none() {
-        let room = room(&answer);
+        let room = left(&answer);
         if content.len() <= room && said(&content) <= room {
             answer["content"] = json!(content);
             return answer;
@@ -1554,7 +1555,7 @@ fn page_for_a_thread(mut answer: Value, asked: &PageReadArgs) -> Value {
     answer["truncated"] = json!(false);
     answer["next_line"] = json!(total + 1);
     answer["line_clipped"] = json!(true);
-    let room = room(&answer);
+    let room = left(&answer);
     let start: usize = content.split_inclusive('\n').take(from - 1).map(str::len).sum();
     let (mut end, mut taken, mut used, mut clipped) = (start, 0usize, 0usize, false);
     for line in content[start..].split_inclusive('\n') {
@@ -1567,6 +1568,8 @@ fn page_for_a_thread(mut answer: Value, asked: &PageReadArgs) -> Value {
                 let size = if line.len() > room { usize::MAX } else { said(line) };
                 if size > room - used {
                     if taken == 0 {
+                        answer["note"] = json!(format!("line {from} is cut: `from_line: {from}, max_lines: 1` gives it whole"));
+                        let room = left(&answer);
                         for (at, letter) in line.char_indices() {
                             used += said(letter.encode_utf8(&mut [0; 4]));
                             if used > room {
@@ -11912,7 +11915,7 @@ mod tests {
                 let part = page_for_a_thread(page_answer(&content), &window(from, None));
                 assert!(json_bytes(&part) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&part));
                 assert_eq!((&part["total_lines"], &part["total_bytes"], &part["version"]), (&json!(lines), &json!(content.len()), &json!(3)));
-                assert!(part.get("line_clipped").is_none(), "{part}");
+                assert!(part.get("line_clipped").is_none() && part.get("note").is_none(), "{part}");
                 let text = part["content"].as_str().unwrap();
                 read.push_str(text);
                 calls += 1;
@@ -11966,12 +11969,16 @@ mod tests {
             let cut = read(Some(2), None);
             assert!((AGENT_READ_BYTE_CAP - 40..=AGENT_READ_BYTE_CAP).contains(&json_bytes(&cut)), "{letter:?}: {} B", json_bytes(&cut));
             assert_eq!((&cut["line_clipped"], &cut["truncated"], &cut["next_line"]), (&json!(true), &json!(true), &json!(3)));
+            // How to read the whole of it is said, and holds.
+            assert_eq!(cut["note"], "line 2 is cut: `from_line: 2, max_lines: 1` gives it whole");
+            assert!([&first, &read(Some(3), None), &read(Some(2), Some(1))].iter().all(|uncut| uncut.get("note").is_none()));
             assert!(long.starts_with(cut["content"].as_str().unwrap()));
             assert_eq!(read(Some(3), None)["content"], "last");
             assert_eq!(read(Some(2), Some(1))["content"], format!("{long}\n"));
             // The page's last line: cut, then nothing after it.
             let only = page_for_a_thread(page_answer(&long), &window(None, None));
             assert_eq!((&only["line_clipped"], &only["truncated"], &only["next_line"]), (&json!(true), &json!(true), &json!(2)));
+            assert_eq!(only["note"], "line 1 is cut: `from_line: 1, max_lines: 1` gives it whole");
             let after = page_for_a_thread(page_answer(&long), &window(Some(2), None));
             assert_eq!((&after["content"], &after["truncated"]), (&json!(""), &json!(false)));
         }

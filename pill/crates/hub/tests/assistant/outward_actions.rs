@@ -319,7 +319,8 @@ async fn memory_finds_no_outward_action_across_a_wall_or_held_from_work() {
 
 /// Hill-Climb Wave 22B, golden: the member's `outward.list` is byte for
 /// byte what the record gives, however long; a thread's is held under the
-/// cap, its rows whole and `total` as the member's.
+/// cap, its rows whole and `total` as the member's, unless it gives a
+/// `limit`: then it is every row that asks for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_outward_list_is_whole_and_a_threads_is_held_under_the_cap() {
     let t0 = 1_900_000_000_000;
@@ -355,10 +356,15 @@ async fn a_members_outward_list_is_whole_and_a_threads_is_held_under_the_cap() {
         assert_eq!(whole.to_string(), was.to_string(), "{args}");
         let all = whole["actions"].as_array().unwrap();
         let cut = read(&as_worker, args.clone()).await;
+        if args.get("limit").is_some() {
+            assert_eq!((&cut["actions"], &cut["total"]), (&whole["actions"], &json!(40)), "{args}");
+            assert!(all.len() == 40 && cut.to_string().len() > pill_hub::projection::AGENT_READ_BYTE_CAP && cut.get("truncated").is_none() && cut.get("note").is_none(), "{args}");
+            continue;
+        }
         assert!(whole.to_string().len() > pill_hub::projection::AGENT_READ_BYTE_CAP && cut.to_string().len() <= pill_hub::projection::AGENT_READ_BYTE_CAP, "{args}: {} B", cut.to_string().len());
         let kept = cut["actions"].as_array().unwrap();
         assert!(!kept.is_empty() && kept.len() < all.len() && kept[..] == all[..kept.len()], "{args}: {cut}");
         assert_eq!((&cut["total"], &cut["truncated"]), (&json!(40), &json!(true)), "{args}");
-        assert!(cut["note"].is_string() && whole.get("truncated").is_none() && whole.get("note").is_none(), "{args}");
+        assert!(cut["note"].as_str().is_some_and(|note| note.contains("`project`") && !note.contains("smaller")) && whole.get("truncated").is_none() && whole.get("note").is_none(), "{args}");
     }
 }
