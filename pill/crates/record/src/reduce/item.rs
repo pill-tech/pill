@@ -640,7 +640,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         let path = pill_proto::normal_path(path).unwrap_or_else(|| path.trim().to_owned());
         return invalid(format!("an item never names a thread's own folder: `{path}`; leave `paths` out and share the files another way (a page, a board post, the repo), or name a path outside `~/.pill` you already hold; to hand a worker your own folder, start it with `thread_create` `paths` and `claim_item`"));
     }
-    let paths = pill_proto::task_paths_ok(&a.paths).or_else(|why| invalid(format!("paths: {why}")))?;
+    let paths = item_paths_ok(&a.paths).or_else(|why| invalid(format!("paths: {why}")))?;
     paths_the_caller_holds(ctx, &paths)?;
     // The wall the new item is on: its owing thread's and its project's
     // work, taken together, as `item_wall` reads it once it is filed.
@@ -1166,6 +1166,20 @@ fn holder_exists(ctx: &Ctx, holder: &Holder, project: Option<&ProjectId>) -> R<(
         _ => {}
     }
     Ok(())
+}
+
+/// The paths an item names, as [`pill_proto::task_paths_ok`] puts them
+/// right. Where one given is relative, the refusal also names `touches`,
+/// which takes the repo's files the task edits.
+fn item_paths_ok(given: &[String]) -> Result<Vec<String>, String> {
+    pill_proto::task_paths_ok(given).map_err(|why| {
+        let relative = given.iter().filter_map(|path| pill_proto::normal_path(path)).any(|path| !(path.starts_with('/') || path == "~" || path.starts_with("~/")));
+        if relative {
+            format!("{why}; for repo-relative files the task edits, use `touches` instead")
+        } else {
+            why
+        }
+    })
 }
 
 /// The paths a command names for a task (`thread.create`, `item.file`)
@@ -4946,7 +4960,7 @@ mod tests {
 
     use pill_proto::*;
 
-    use super::{check_placing, claim_holder_named, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME, PLACING_REFUSAL};
+    use super::{check_placing, claim_holder_named, item_paths_ok, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME, PLACING_REFUSAL};
     use crate::ctx::{Stop, R};
     use crate::SqliteStore;
 
@@ -5026,6 +5040,49 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// Hill-Climb Wave 27B: an item given a repo-relative file in `paths`
+    /// is pointed to `touches`; any other path refused is told what
+    /// [`task_paths_ok`] says, word for word.
+    #[test]
+    fn a_relative_item_path_is_pointed_to_touches() {
+        use crate::RecordStore;
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut send = |name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 1_000)
+        };
+        let project = match send("project.create", serde_json::json!({ "name": "Film" })).unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let mut refused = |paths: &[&str]| match send("item.file", serde_json::json!({ "project": project, "title": "Grade", "paths": paths })) {
+            Err(Rejected::Invalid { reason }) => reason,
+            other => panic!("{paths:?}: {other:?}"),
+        };
+        assert_eq!(
+            refused(&["crates/hub/src/wiki.rs"]),
+            "paths: a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `crates/hub/src/wiki.rs` is not; for repo-relative files the task edits, use `touches` instead"
+        );
+        for paths in [&["./src/lib.rs"][..], &[" src/lib.rs "], &["/srv/footage", "src/lib.rs"]] {
+            assert!(refused(paths).ends_with("; for repo-relative files the task edits, use `touches` instead"), "{paths:?}");
+        }
+
+        // One character past the most a path may have.
+        let long = format!("/{}", "x".repeat(1_024));
+        let many: Vec<String> = (0..=TASK_PATHS_MOST).map(|n| format!("/srv/{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        for paths in [&["/"][..], &["~"], &["~/"], &["/a/../b"], &[""], &["  "], &["/srv/a\nb"], &["~/.ssh"], &[long.as_str()], &many] {
+            let given: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            let reason = refused(paths);
+            assert_eq!(reason, format!("paths: {}", task_paths_ok(&given).unwrap_err()), "{paths:?}");
+            assert!(!reason.contains("touches"), "{paths:?}: {reason}");
+        }
+        assert_eq!(item_paths_ok(&["/srv/footage/".into(), "~/notes".into()]).unwrap(), ["/srv/footage", "~/notes"]);
     }
 
     /// The thread placing an item is named to a caller that sees it, and

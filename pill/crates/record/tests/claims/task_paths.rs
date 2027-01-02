@@ -231,9 +231,10 @@ fn a_sandbox_job_sends_a_volume_or_login_folder_unasked_only_when_given() {
     assert_eq!(sends(&mut w, &worker, "~/.codex"), "ran");
 }
 
-/// Hill-Climb Wave 24C: a relative path an item names is refused by the
-/// name of its argument, with the path as given, and never made absolute;
-/// so is any other the rules refuse. Nothing is filed.
+/// Hill-Climb Waves 24C and 27B: a relative path an item names is refused
+/// by the name of its argument, with the path as given and `touches` named
+/// for the repo's files, and never made absolute; so is any other the
+/// rules refuse, `touches` unsaid. Nothing is filed.
 #[test]
 fn a_refused_item_path_names_its_argument() {
     let mut w = World::new();
@@ -243,12 +244,13 @@ fn a_refused_item_path_names_its_argument() {
         for by in [World::agent(&hive), w.member()] {
             let refused = w.refused(by, filed(&p, "Grade", &["/srv/footage", given]));
             let Rejected::Invalid { reason } = &refused else { panic!("{given}: {refused:?}") };
-            assert_eq!(*reason, format!("paths: a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+            assert_eq!(*reason, format!("paths: a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not; for repo-relative files the task edits, use `touches` instead"));
         }
     }
     for given in ["/", "~/.ssh", "/srv/../etc"] {
         let refused = w.refused(World::agent(&hive), filed(&p, "Grade", &[given])).to_string();
         assert!(refused.contains("paths: a task ") || refused.contains("paths: a task's path "), "{given}: {refused}");
+        assert!(!refused.contains("touches"), "{given}: {refused}");
     }
     assert!(w.store.all::<Item>().unwrap().is_empty(), "a refused item was filed");
 }
