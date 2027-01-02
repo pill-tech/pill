@@ -1,7 +1,8 @@
 // A web page's view in full screen while its host's own note box is open (#49944, itm_01MAEZ0KWG): the bar's Note is
 // held (PageReview `busy`), so it is drawn held, in a real browser on the ask's own screen: faded to the kit's dim, no
-// pointer, no hover's lift, the same pill and the same tone as Note free, no ring. The bar's pills stand apart from each
-// other at every width, a phone's two lines too. The rule's own words are pinned by page-kind-render.test.mjs. Needs `target/release/pill-hub` and a Chrome. Pictures (desktop, iPad and phone, Dark and
+// pointer, no hover's lift, the same pill, no ring, its tone and its ink each let through as much as the dim says, read off
+// the screen beside Note free. The bar's pills stand apart from each other at every width, its two lines too (a phone's,
+// and an iPad's Split View under a finger). The rule's own words are pinned by page-kind-render.test.mjs. Needs `target/release/pill-hub` and a Chrome. Pictures (desktop, iPad and phone, Dark and
 // Light) go to `NOTE_HELD_SHOTS` (default: a scratch folder), for the visual audit.
 
 import { test } from "node:test";
@@ -10,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { contrast, pixels } from "./forced-colors-pixels.mjs";
 import { ENDS, ROUND } from "./pill-ends.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -83,10 +85,27 @@ const ERRORS = (app) => app.said.filter((s) => (s.level === "error" && !/favicon
 /** Full screen's Note, as it is drawn: whether it is held, and its paint. */
 const NOTE_AT = `(() => {
   const b = document.querySelector('.vhv.vfull .vh .vta .lk'), s = getComputedStyle(b), r = b.getBoundingClientRect();
-  return { disabled: b.disabled, word: b.textContent.trim(), opacity: s.opacity, cursor: s.cursor, color: s.color, tone: s.backgroundColor, ring: s.boxShadow, border: s.borderTopColor, ends: ${ENDS}(b), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  return { disabled: b.disabled, word: b.textContent.trim(), opacity: s.opacity, cursor: s.cursor, color: s.color, ring: s.boxShadow, border: s.borderTopColor, ends: ${ENDS}(b), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 })()`;
 
-/** The least room between any two of the bar's pills as they are painted (their faces, less the room a target keeps). */
+/** The kit's dim (`--u-dim`), and how far off it a share read from 8-bit pixels may be: the tones are a few levels apart. */
+const DIM = 0.45;
+const OFF = 0.12;
+/** Note as the screen has it: the bar just before it, its pill (in the room before its glyph), and its word's ink. */
+const paintOf = async (app) => {
+  const note = "document.querySelector('.vhv.vfull .vh .vta .lk')";
+  const beside = (dx) => `(() => { const r = ${note}.getBoundingClientRect(); return [r.left + ${dx}, r.top + r.height / 2]; })()`;
+  const { at, words } = await pixels(app, { at: { bar: beside(-3), pill: beside(6) }, words: { note } });
+  return { bar: at.bar, pill: at.pill, ink: words.note.ink };
+};
+/** How much of what `free` paints over the bar `held` still does, 0 to 1: what the eye is given, whatever style gives it. */
+const share = (held, free, part) => {
+  const over = (p) => p[part].reduce((sum, v, i) => sum + Math.abs(v - p.bar[i]), 0);
+  return over(held) / over(free);
+};
+
+/** The least room between any two of the bar's pills as they are painted (their faces, less the room a target keeps),
+ * and how far `down` from Done the tools start: over 0 only where they have a line of their own. */
 const ROOM = `(() => {
   const pad = (e) => { const s = getComputedStyle(e); return [parseFloat(s.borderTopWidth), parseFloat(s.borderBottomWidth)]; };
   const face = (e) => {
@@ -100,7 +119,8 @@ const ROOM = `(() => {
     const room = Math.max(Math.max(a.l, b.l) - Math.min(a.r, b.r), Math.max(a.t, b.t) - Math.min(a.b, b.b));
     if (room < least.room) least = { room, between: [a.what, b.what] };
   }));
-  return { pills: f.length, ...least };
+  const done = f.find((a) => a.what === 'Done');
+  return { pills: f.length, ...least, down: done && Math.min(...f.filter((a) => a !== done).map((a) => a.t)) - done.b };
 })()`;
 
 test("full screen's Note, held while the page's own note box is open, is drawn held", { skip: !existsSync(HUB) && "needs target/release/pill-hub", timeout: 300_000 }, async (t) => {
@@ -150,11 +170,12 @@ test("full screen's Note, held while the page's own note box is open, is drawn h
       await app.run(`${board}.querySelector('.vph-b').click()`);
       await app.until(`!!${board}.querySelector('.pgr-cb textarea') && ${note}.getAttribute('aria-pressed') === 'false' && ${note}.disabled === true`, 10_000);
     };
-    const apart = async (name) => {
+    const apart = async (name, width) => {
       const room = await app.run(ROOM);
       console.log(`${name} room ${J(room)}`);
       assert.equal(room.pills, 4, `${name}: two tracks, Note and Done: ${J(room)}`);
       assert.ok(room.room >= 5.5, `${name}: the bar's pills stand apart, no two touch: ${J(room)}`);
+      if (width <= 700) assert.ok(room.down >= 5.5, `${name}: the tools have a line of their own, clear of Done's: ${J(room)}`);
     };
     const hover = async (at) => {
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
@@ -181,12 +202,14 @@ test("full screen's Note, held while the page's own note box is open, is drawn h
       ["phone-dark", "ink", 390, 844, true, true],
       ["phone-light", "paper", 390, 844, true, true],
       ["narrow window, a mouse", "ink", 640, 900, false, false],
+      ["split-view-dark", "ink", 678, 1024, true, true],
+      ["split-view-light", "paper", 678, 1024, true, true],
     ]) {
       step(`${name}: full screen's Note free, its bar on two lines, no two pills touching`);
       await touchOn(app, finger);
       await open(mode, w, h);
       await enterFull();
-      await apart(`${name} free`);
+      await apart(`${name} free`, w);
       if (picture) await snap(app, sessions, join(shots, `${name}-full-note-free.png`));
       await leaveFull();
     }
@@ -198,25 +221,34 @@ test("full screen's Note, held while the page's own note box is open, is drawn h
       ["ipad-light", "paper", 834, 1194, true],
       ["phone-dark", "ink", 390, 844, true],
       ["phone-light", "paper", 390, 844, true],
+      ["split-view-dark", "ink", 678, 1024, true],
+      ["split-view-light", "paper", 678, 1024, true],
     ]) {
       step(`${name}: the page's box open, then full screen: Note held, drawn held`);
       await touchOn(app, finger);
       await open(mode, w, h);
       assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches`), finger, `${name}: ${finger ? "a finger" : "a mouse"}`);
+      await enterFull();
+      const freePaint = await paintOf(app);
+      await leaveFull();
       await openWholeNote();
       await enterFull();
       const held = await app.run(NOTE_AT);
+      const heldPaint = await paintOf(app);
+      const shown = { pill: share(heldPaint, freePaint, "pill"), ink: share(heldPaint, freePaint, "ink") };
       console.log(`${name} held ${J(held)}`);
-      await apart(`${name} held`);
+      console.log(`${name} painted ${J({ free: freePaint, held: heldPaint, shown })}`);
+      await apart(`${name} held`, w);
       assert.equal(held.disabled, true, `${name}: Note held while the page's box waits under full screen: ${J(held)}`);
       assert.equal(held.word, "Note", `${name}: it keeps its word`);
-      assert.equal(Number(held.opacity), 0.45, `${name}: faded to the kit's dim: ${J(held)}`);
+      assert.equal(Number(held.opacity), DIM, `${name}: faded to the kit's dim: ${J(held)}`);
+      for (const part of ["pill", "ink"]) assert.ok(Math.abs(shown[part] - DIM) <= OFF, `${name}: its ${part} is painted at the dim's share of Note free's: ${J({ shown, freePaint, heldPaint })}`);
+      assert.ok(contrast(heldPaint.ink, heldPaint.pill) < contrast(freePaint.ink, freePaint.pill), `${name}: its word stands out less than Note free's: ${J({ freePaint, heldPaint })}`);
       assert.equal(held.cursor, "default", `${name}: no pointer over a press that does nothing: ${J(held)}`);
       assert.ok(held.ends.off <= ROUND, `${name}: still a pill: ${J(held)}`);
       assert.equal(held.ring, "none", `${name}: no ring, no shadow: ${J(held)}`);
       assert.ok(/^rgba\(.*,\s*0\)$|transparent/.test(held.border), `${name}: no edge drawn round it: ${J(held)}`);
       if (!finger) {
-        if (name === "desktop-dark") assert.equal(held.tone, free.tone, `${name}: the same tone as Note free, only dimmed: ${J([free, held])}`);
         await hover(held);
         const heldHover = await app.run(NOTE_AT);
         assert.equal(heldHover.color, held.color, `${name}: held, Note never lifts under the pointer: ${J([held, heldHover])}`);
