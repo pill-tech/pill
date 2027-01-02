@@ -841,6 +841,35 @@ fn a_refused_move_names_to_a_thread_only_the_running_threads_it_sees() {
     assert!(!told.contains("SECRET") && !told.contains(unseen.as_str()), "{told}");
 }
 
+/// The same refusal says a contact's conversation running there by no address
+/// it is kept under, but to the member.
+#[test]
+fn a_refused_move_names_a_contacts_conversation_by_no_address() {
+    const ALI: &str = "+15550113";
+    let dir = std::env::temp_dir().join(format!("pill-refused-move-address-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let shop = w.project("Shop");
+    let other = w.project("Other");
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let home = w.thread(None, "Errands");
+    let parent = thread_reading(&mut w, Some(&shop), "Parent");
+    let alis = running_on(&mut w, &shop, "Dinner", Some(&parent), &id, &[]);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    for (thread, title, name, tier) in [(&home, "Errands", "The owner", "owner"), (&alis, ALI, ALI, "trusted")] {
+        let tag = serde_json::json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD00000000000000000000ZZ", "contact_name": name, "contact_tier": tier, "line": "iMessage" }).to_string();
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?1), '$.title', ?2) WHERE id = ?3", [tag.as_str(), title, thread.as_str()]).unwrap(), 1);
+    }
+    drop(raw);
+    let told = w.refused(World::agent(&home), move_to(&parent, Some(&other))).to_string();
+    assert!(told.contains(&format!("the thread someone ({alis}) through its Agent-Managed server")) && !told.contains(ALI), "{told}");
+    let whole = w.refused(w.member(), move_to(&parent, Some(&other))).to_string();
+    assert!(whole.contains(&format!("the thread {ALI} ({alis}) through its Agent-Managed server")), "{whole}");
+}
+
 /// A helper is held to where the threads above it are: its parent moved to
 /// another project, one at rest on the first project's server (a helper's
 /// helper, and one archived, too) lets go of it and is told; one running

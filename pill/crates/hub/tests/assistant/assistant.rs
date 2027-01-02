@@ -801,6 +801,25 @@ mod sealed_lists {
             let list = read(&assistant, "assistant.contacts.list", json!({ "query": query })).await.unwrap();
             assert_eq!((list["contacts"].as_array().unwrap().len(), &list["contacts"][0]["name"]), (1, &json!("Dana O'Neil")), "{query}");
         }
+        // Removed, and what is left of it not reading as a contact: its
+        // changes are told as of someone, and every other answer stands.
+        let bea = ContactAdd { id: None, name: "Bea".into(), addresses: vec![Address { channel: "imessage".into(), address: "+15550207".into(), kind: Some("phone".into()) }], place: None, projects: Vec::new() };
+        let bea: ContactId = made(&apply(&hub, "bea", me.clone(), Command::ContactAdd(bea)).await);
+        apply(&hub, "gone", me.clone(), Command::ContactRemove(OnContact { contact: approved.clone() })).await;
+        {
+            let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            let sql = "UPDATE r_contact SET body = json_object('name', '+15550206') WHERE id = ?1 AND gone = 1";
+            assert_eq!(raw.execute(sql, [approved.as_str()]).unwrap(), 1);
+        }
+        let list = read(&assistant, "assistant.audit.list", json!({})).await.unwrap();
+        change(&list, "Changed someone");
+        change(&list, "Blocked ");
+        assert!(!list.to_string().contains("+15550206"), "{list}");
+        let card = read(&assistant, "assistant.contact.get", json!({ "contact": bea })).await.unwrap();
+        assert_eq!(card["contact"]["name"], "Bea", "{card}");
+        let why = read(&assistant, "assistant.contact.get", json!({ "contact": approved })).await.unwrap_err();
+        assert!(why.contains("no contact is") && !why.contains("+15550206"), "{why}");
         hub.stop().await;
     }
 

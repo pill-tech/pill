@@ -9006,6 +9006,30 @@ mod tests {
         assert!(!trigger.contains("reset@5") && !trigger.contains("Routine cursor") && !trigger.contains("or the cursor below"), "{trigger}");
     }
 
+    /// What a routine's runs said of a contact's conversation by an address
+    /// it is kept under is handed on without it.
+    #[test]
+    fn a_rotation_hands_on_its_runs_without_a_contacts_address() {
+        const ALI: &str = "+15550113";
+        let mut w = seen();
+        let (routine, thread) = kept_thread_routine(&mut w, json!({ "ends": { "kind": "never" } }));
+        let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD00000000000000000000ZZ", "contact_name": ALI, "contact_tier": "trusted", "line": "iMessage" });
+        let member = w.member.clone();
+        let told = w.store.with_ctx(member, LATER, |ctx| {
+            let mut talk: Thread = ctx.need(thread.as_str())?;
+            (talk.title, talk.assistant) = (ALI.to_owned(), Some(serde_json::from_value(tag)?));
+            ctx.put(&mut talk)?;
+            for mut run in ctx.list::<Run>("json_extract(body, '$.routine') = ?", &[Sql::Text(routine.to_string())])? {
+                (run.ended, run.summary) = (Some(LATER), format!("Sent to {ALI}"));
+                ctx.put(&mut run)?;
+            }
+            let row: Routine = ctx.need(routine.as_str())?;
+            rotation_handoff(ctx, &row, 50_000, 50_000)
+        });
+        let told = told.unwrap_or_else(|_| panic!("the handoff is written"));
+        assert!(told.contains("Sent to someone") && !told.contains(ALI), "{told}");
+    }
+
     /// Under its ceiling, a `same_thread` routine's run goes to its thread as
     /// ever: no thread is made and none archived.
     #[test]

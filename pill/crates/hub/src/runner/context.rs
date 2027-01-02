@@ -1420,7 +1420,12 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
             Some(name) if name != handle => GroupWho::SelfChosen(name.to_owned()),
             _ => GroupWho::Handle,
         };
-        let name = delivered.unwrap_or(pill_proto::GROUP_FALLBACK_NAME).to_owned();
+        // What it was delivered as may be its key, or another address.
+        let name = delivered
+            .filter(|name| !pill_proto::named_by(name, [key]))
+            .map(pill_proto::outside_name_told)
+            .filter(|name| !name.is_empty() && name != pill_proto::SOMEONE)
+            .unwrap_or_else(|| pill_proto::GROUP_FALLBACK_NAME.to_owned());
         return Ok(Some(GroupNote { group: name, handle, who }));
     };
     let sender = pill_proto::resolve_group_sender(group, &contacts, line.as_ref(), via, from, provider_name);
@@ -1437,8 +1442,7 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
             None => GroupWho::Handle,
         },
     };
-    let name = group.name_told().or_else(|| delivered.map(str::to_owned)).unwrap_or_else(|| pill_proto::GROUP_FALLBACK_NAME.to_owned());
-    Ok(Some(GroupNote { group: name, handle, who }))
+    Ok(Some(GroupNote { group: group.name_or_kind(), handle, who }))
 }
 
 /// Who wrote a turn's message or a steer, as the node keeps it on its

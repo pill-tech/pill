@@ -822,12 +822,15 @@ pub fn handle_kind_for(kind: &str, name: &str) -> HandleKind {
     }
 }
 
+/// The most digits a phone number has, its country's among them.
+const PHONE_DIGITS_MOST: usize = 15;
+
 /// A phone number in E.164 (`+` and 8 to 15 digits), spaces, dashes and
 /// brackets taken out.
 pub fn normal_phone(text: &str) -> Option<String> {
     let digits: String = text.chars().filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.')).collect();
     let rest = digits.strip_prefix('+')?;
-    (rest.len() >= 8 && rest.len() <= 15 && rest.chars().all(|c| c.is_ascii_digit())).then(|| format!("+{rest}"))
+    (rest.len() >= 8 && rest.len() <= PHONE_DIGITS_MOST && rest.chars().all(|c| c.is_ascii_digit())).then(|| format!("+{rest}"))
 }
 
 /// An email address, lowercased, if it looks like one.
@@ -2043,13 +2046,13 @@ pub fn reads_as_address(name: &str) -> bool {
 
 /// Whether `name` is an address: one of `addresses`, however it is spelled,
 /// or anything that reads as one ([`reads_as_address`]).
-pub(crate) fn named_by<'a>(name: &str, addresses: impl IntoIterator<Item = &'a str>) -> bool {
+pub fn named_by<'a>(name: &str, addresses: impl IntoIterator<Item = &'a str>) -> bool {
     let whole = untrusted(name, usize::MAX);
     reads_as_address(&whole)
         || addresses.into_iter().any(|at| {
-            // A long address is kept as a name cut (`SENDER_ADDRESS_MOST`).
-            let (clean, cut) = (untrusted(at, usize::MAX), untrusted(at, SENDER_ADDRESS_MOST));
-            same_handle_text(name, at) || [clean, cut].iter().any(|at| !at.is_empty() && same_handle_text(&whole, at))
+            // A long address is kept as a name cut, as an address or a name is.
+            let kept = [usize::MAX, SENDER_ADDRESS_MOST, SENDER_NAME_MOST].map(|most| untrusted(at, most));
+            same_handle_text(name, at) || kept.iter().any(|at| !at.is_empty() && same_handle_text(&whole, at))
         })
 }
 
@@ -2137,9 +2140,10 @@ impl ContactWords {
 
     fn hiding<'a>(name: String, spoken: String, addresses: impl Iterator<Item = &'a str>) -> ContactWords {
         let spoken = spoken.to_ascii_lowercase();
-        // A title is cut, so an address longer than one is looked for so too.
+        // A name and a title are cut, so an address longer than one is looked
+        // for so too.
         let mut hidden: Vec<String> = addresses
-            .flat_map(|at| [usize::MAX, SENDER_ADDRESS_MOST, crate::registry::MAX_REG_TITLE_CHARS].map(|most| untrusted(at, most).trim_end().to_ascii_lowercase()))
+            .flat_map(|at| [usize::MAX, SENDER_ADDRESS_MOST, SENDER_NAME_MOST, crate::registry::MAX_REG_TITLE_CHARS].map(|most| untrusted(at, most).trim_end().to_ascii_lowercase()))
             // What their name says itself is told with it.
             .filter(|at| !at.is_empty() && said_at(&spoken, at, 0).is_none())
             .collect();
@@ -2231,20 +2235,39 @@ fn address_at(text: &str, from: usize) -> Option<(usize, usize)> {
         if normal_email(bare).is_some() || username {
             return Some((first, first + bare.len()));
         }
-        // A number may be spelled with spaces and brackets: `+1 (555) 0112`.
-        if word.starts_with('+') {
-            let spelled = &text[start..];
-            let spelled = &spelled[..spelled.find(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')' | '.'))).unwrap_or(spelled.len())];
-            let number = [word, spelled].into_iter().map(|words| start + words.trim_end_matches(|c: char| !c.is_ascii_digit()).len()).find(|end| {
-                !text[*end..].chars().next().is_some_and(char::is_alphanumeric) && normal_phone(&text[start..*end]).is_some()
-            });
-            if let Some(end) = number {
-                return Some((start, end));
+        // A number may have marks before it: `--+15550112`. Past other words
+        // it is one only where its digits follow (`C++ 2026-01-02` is none).
+        for plus in word.match_indices('+').map(|(plus, _)| start + plus) {
+            let begins = plus == first || text[plus + 1..].starts_with(|c: char| c.is_ascii_digit());
+            if !begins || text[start..plus].ends_with(char::is_alphanumeric) {
+                continue;
+            }
+            if let Some(len) = phone_at(&text[plus..]) {
+                return Some((plus, plus + len));
             }
         }
         at = end;
     }
     None
+}
+
+/// How much of `text`, from its leading `+`, is a phone number, which may be
+/// spelled with spaces and brackets (`+1 (555) 0112`): the most of it that is
+/// one and ends where a word does. Another `+` starts another number.
+fn phone_at(text: &str) -> Option<usize> {
+    let (mut digits, mut number) = (0, None);
+    for (at, c) in text.char_indices().skip(1) {
+        match c {
+            '0'..='9' if digits < PHONE_DIGITS_MOST => digits += 1,
+            ' ' | '-' | '(' | ')' | '.' => continue,
+            _ => break,
+        }
+        let end = at + 1;
+        if !text[end..].starts_with(char::is_alphanumeric) && normal_phone(&text[..end]).is_some() {
+            number = Some(end);
+        }
+    }
+    number
 }
 
 /// Where `text` first says `words` as words of their own, from `from` on.
@@ -4385,6 +4408,13 @@ mod tests {
             ("Ask <old@example.com>; @old_dana knows", "Ask <someone>; someone knows"),
             ("Bumps @pill/core to 1.2.3 on 2026-01-02, 3 + 4 of 10", "Bumps @pill/core to 1.2.3 on 2026-01-02, 3 + 4 of 10"),
             ("PR #1234 a.b_c 20-30", "PR #1234 a.b_c 20-30"),
+            // Marks before a number, and another number or digits after it.
+            ("Ask --+12025550199 or .+12025550188 or a_+12025550177", "Ask --someone or .someone or a_someone"),
+            ("Was +1 202 555 0199 - +1 202 555 0188", "Was someone - someone"),
+            ("Was +1 202 555 0199 +1 202 555 0188.", "Was someone someone."),
+            ("Was +12025550199+12025550188", "Was someonesomeone"),
+            ("Call +1 202 555 0199 (12345)", "Call someone (12345)"),
+            ("C++ 2026-01-02, 1e+10000000", "C++ 2026-01-02, 1e+10000000"),
         ] {
             assert_eq!(dana.text(kept, most), told);
         }
@@ -4394,6 +4424,15 @@ mod tests {
         assert_eq!(says.text("Desk +12025550199 and +12025550188", most), "Desk +12025550199 and someone");
         assert_eq!(dana.text("With grp-old", most), "With grp-old");
         assert_eq!(dana.clone().and_hiding(["grp-old"]).text("With GRP-old", most), "With Dana");
+        // The most of a number is taken: what a phone number has no more room
+        // for is left, and none of the number with it.
+        assert_eq!(dana.text("Was +1 202 555 0199 - 2026-01-02", most), "Was someone-01-02");
+        // One longer than a name or a title is known where it was cut as one.
+        let opaque = format!("grp-{}", "q".repeat(200));
+        for cut in [opaque.len(), SENDER_NAME_MOST, crate::registry::MAX_REG_TITLE_CHARS] {
+            assert_eq!(dana.clone().and_hiding([opaque.as_str()]).text(&format!("With {} today", &opaque[..cut]), most), "With Dana today", "{cut}");
+        }
+        assert!(named_by(&opaque[..SENDER_NAME_MOST], [opaque.as_str()]) && !named_by("Crew", [opaque.as_str()]));
         assert_eq!(dana.clone().and_once(["77102938", "Dee"]).text("Dee was 77102938", most), "Dee was Dana");
         // A notice quotes the title as it was kept.
         assert_eq!(dana.lines("\"Dana\n[x]\" stopped\nAsk +12025550199", "Dana\n[x]"), "'Dana (x)' stopped\nAsk someone");

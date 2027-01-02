@@ -1214,6 +1214,18 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
             return Ok(Name::NotFound);
         }
     }
+    // A contact, and a conversation with one, is never told a thread by an
+    // address they are kept under, nor by a name as they wrote it.
+    if sight.is_some() || !matches!(ctx.actor, Actor::Member { .. }) {
+        let told = match kind {
+            RowKind::Contact => Some(serde_json::from_value::<Contact>(row.clone())?.name_or_kind()),
+            RowKind::Thread => Some(super::assistant::title_for(ctx.conn, &Actor::Hub, &serde_json::from_value(row.clone())?)?.trim().to_owned()),
+            _ => None,
+        };
+        if let Some(told) = told {
+            return Ok(if told.is_empty() { Name::NotFound } else { Name::Is(told) });
+        }
+    }
     if let (Some(login), Some(host)) = (row["login"].as_str(), row["host"].as_str()) {
         return Ok(Name::Is(format!("{login}@{host}")));
     }
@@ -3339,6 +3351,41 @@ mod tests {
             assert!(line(&[quoted]).starts_with('\''), "{quoted} is quoted");
         }
         assert_eq!(line(&["it's", "{cursor}'s"]), "'it'\\''s' '{cursor}'\\''s'");
+    }
+
+    /// A contact, and a conversation with one, kept under an address is named
+    /// so to the member alone.
+    #[test]
+    fn a_contact_kept_under_an_address_is_named_by_it_to_the_member_alone() {
+        use crate::RecordStore;
+        const ALI: &str = "+15550113";
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut made = |name: &str, args: Value| -> String {
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(name, member.clone(), command), 1_000).unwrap().output {
+                Output::Created { row } => row.id,
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let contact = made("contact.add", serde_json::json!({ "name": ALI, "addresses": [], "projects": [] }));
+        let thread = made("thread.create", serde_json::json!({ "title": "Work" }));
+        let tag = serde_json::json!({ "session_context": "message_assistant", "contact_id": contact, "contact_name": ALI, "contact_tier": "trusted", "line": "iMessage" });
+        let told = store.in_test_ctx(Actor::Hub, |ctx| {
+            let mut row: Thread = ctx.need(&thread)?;
+            (row.title, row.assistant) = (ALI.to_owned(), Some(serde_json::from_value(tag)?));
+            ctx.put(&mut row)?;
+            let mut told = vec![name_seen(ctx, &contact, None)?.known(), name_seen(ctx, &thread, None)?.known()];
+            ctx.actor = Actor::Thread { thread: row.id.clone() };
+            let sight = sight_of(ctx)?;
+            assert!(sight.is_some(), "the premise");
+            told.push(name_seen(ctx, &thread, sight.as_ref())?.known());
+            ctx.actor = member.clone();
+            told.extend([name_seen(ctx, &contact, None)?.known(), name_seen(ctx, &thread, None)?.known()]);
+            Ok(told)
+        });
+        let told = told.unwrap_or_else(|_| panic!("the names are read"));
+        assert_eq!(told.iter().map(|name| name.as_deref().unwrap_or("none")).collect::<Vec<_>>(), [SOMEONE, SOMEONE, SOMEONE, ALI, ALI]);
     }
 
     /// A sandbox provider is named to a thread only where it covers the

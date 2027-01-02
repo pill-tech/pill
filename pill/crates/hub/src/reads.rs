@@ -11943,6 +11943,22 @@ mod tests {
         }
     }
 
+    /// Whoever wrote what waits in a contact's queue is told by no address of
+    /// theirs, of no known shape and longer than a name is told included.
+    #[test]
+    fn a_queued_sender_is_told_by_no_opaque_address() {
+        for handle in ["k7x2q9".to_owned(), format!("guid-{}", "k7x2".repeat(49))] {
+            let contact: pill_proto::Contact = serde_json::from_value(json!({
+                "id": "ctc_01JD00000000000000000000ZZ", "name": handle, "addresses": [{ "channel": "iMessage", "address": handle, "kind": "username" }], "rev": 0, "created_rev": 0,
+            }))
+            .unwrap();
+            let mut row = json!({ "title": handle, "queued": [{ "by": { "kind": "outside", "name": handle }, "via_from_name": handle }] });
+            tell_contact_words(&mut row, Some(&pill_proto::ContactWords::of(&contact)));
+            assert_eq!((&row["queued"][0]["by"]["name"], &row["queued"][0]["via_from_name"]), (&json!(pill_proto::SOMEONE), &json!(pill_proto::SOMEONE)), "{row}");
+            assert!(!row.to_string().contains("k7x2"), "{row}");
+        }
+    }
+
     /// `thread.member_messages`' page of `texts`, numbered 10, 20, ...
     fn messages_page(texts: &[String]) -> Value {
         let messages: Vec<Value> = texts.iter().enumerate().map(|(n, text)| json!({ "seq": (n + 1) * 10, "at": 1_000, "text": text })).collect();

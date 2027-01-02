@@ -1185,6 +1185,74 @@ fn a_change_kept_under_an_address_is_told_a_thread_without_it() {
     assert!(!refused.contains(WAS) && !refused.contains(SINCE), "{refused}");
 }
 
+/// An address of no known shape, longer than a name is told, is no more said
+/// by its start than whole.
+#[test]
+fn a_change_kept_under_a_long_opaque_address_is_told_without_its_start() {
+    let handle = format!("guid-{}", "k7x2".repeat(49));
+    assert!((SENDER_NAME_MOST + 1..=254).contains(&handle.chars().count()), "the premise");
+    let (mut s, path) = setup_on_disk("legacy-long-opaque");
+    let dana = contact(&mut s, "Dana", "+15550112", Tier::Trusted);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let sql = "UPDATE r_contact SET body = json_set(body, '$.name', ?2, '$.addresses[#]', json_object('channel', 'imessage', 'address', ?2, 'kind', 'username')) WHERE id = ?1";
+    assert_eq!(conn.execute(sql, [dana.as_str(), &handle]).unwrap(), 1);
+    drop(conn);
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: dana, access: AccessChoice::preset(Tier::ReadOnly) }));
+    let moved = latest_audit(&s.w, |e| e.summary.contains(" moved to ")).expect("audited");
+    assert_eq!(moved.subject.name, handle, "the premise: kept by the address");
+    let told = s.w.store.audit_told(&moved).unwrap();
+    assert_eq!(told.subject.name, SOMEONE);
+    assert!(told.summary.starts_with("someone moved to ") && !told.summary.contains("k7x2"), "{}", told.summary);
+}
+
+/// A removed row that no longer reads as its kind leaves what its people were
+/// reached at unknown: each change that names it is told as of someone, and
+/// no more, and every other is told as ever.
+#[test]
+fn a_change_of_a_removed_row_that_does_not_read_is_told_as_of_someone() {
+    const WAS: &str = "+15550112";
+    const BO: &str = "+15550116";
+    const KIM: &str = "+15550117";
+    let (mut s, path) = setup_on_disk("legacy-unread-tombstone");
+    let assistant = World::agent(&owners_assistant(&mut s));
+    let (dana, ana) = (contact(&mut s, "Dana", WAS, Tier::Trusted), contact(&mut s, "Ana", "+15550118", Tier::Trusted));
+    rename(&mut s, &dana, WAS);
+    for contact in [&dana, &ana] {
+        s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: contact.clone(), access: AccessChoice::preset(Tier::ReadOnly) }));
+    }
+    let moved = latest_audit(&s.w, |e| e.subject.id == dana.as_str() && e.summary.contains(" moved to ")).expect("audited");
+    let routine = routine_of(&mut s, Some(dana.clone()), "Morning plan", false);
+    let pre: PreapprovalId = made(&s.w.ok(s.w.member(), preapprove("imessage", Some(KIM), Some("Kim"), &s.place.clone())));
+    s.w.ok(Actor::Hub, received("imessage", at("phone", BO), "hi"));
+    let request = requests(&s.w).into_iter().find(|r| r.from.address == BO).unwrap().id;
+    s.w.ok(s.w.member(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(request.clone()) }));
+    s.w.ok(s.w.member(), Command::ContactRemove(OnContact { contact: dana.clone() }));
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for (sql, params) in [
+        ("UPDATE r_contact SET body = json_object('name', ?2) WHERE id = ?1 AND gone = 1", [dana.as_str(), WAS]),
+        ("UPDATE r_preapproval SET gone = 1, body = json_object('handle', ?2) WHERE id = ?1", [pre.as_str(), KIM]),
+        ("UPDATE r_assistant_request SET body = json_set(body, '$.not_them', json_array(?2)) WHERE id = ?1", [request.as_str(), pre.as_str()]),
+    ] {
+        assert_eq!(conn.execute(sql, params).unwrap(), 1, "{sql}");
+    }
+    drop(conn);
+
+    let all = s.w.store.all::<AuditEntry>().unwrap();
+    for id in [dana.as_str(), routine.as_str(), pre.as_str(), request.as_str()] {
+        let about: Vec<&AuditEntry> = all.iter().filter(|e| e.subject.id == id).collect();
+        assert!(!about.is_empty(), "{id} has a change");
+        for entry in about {
+            let told = s.w.store.audit_told(entry).unwrap();
+            assert_eq!((told.subject.name.as_str(), told.summary.as_str()), (SOMEONE, "Changed someone"), "{}", entry.summary);
+        }
+    }
+    let anas = latest_audit(&s.w, |e| e.subject.id == ana.as_str()).expect("audited");
+    assert!(s.w.store.audit_told(&anas).unwrap().summary.starts_with("Ana moved to "), "another's is told as ever");
+    let refused = s.w.refused(assistant, Command::AssistantAuditUndo(AuditUndo { entry: moved.id })).to_string();
+    assert!(!refused.contains(WAS), "{refused}");
+}
+
 /// A conversation still titled and registered under an address its contact
 /// gave up, and is no longer called by, is told without it.
 #[test]

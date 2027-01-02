@@ -1820,9 +1820,26 @@ struct ChangeOf {
     group: bool,
     names: Vec<String>,
     addresses: Vec<String>,
+    /// A row of it does not read as its kind: what it was reached at is not
+    /// known, so nothing it says can be told ([`audit_told`]).
+    unread: bool,
 }
 
 impl ChangeOf {
+    /// A row it kept, none where it does not read as its kind.
+    fn read<T: serde::de::DeserializeOwned>(&mut self, row: serde_json::Result<T>) -> Option<T> {
+        self.unread |= row.is_err();
+        row.ok()
+    }
+
+    /// A row as the record keeps it, removed or not.
+    fn ever<T: serde::de::DeserializeOwned>(&mut self, conn: &rusqlite::Connection, kind: RowKind, id: &str) -> R<Option<T>> {
+        use rusqlite::OptionalExtension;
+        let sql = format!("SELECT body FROM {} WHERE id = ?", crate::schema::table(kind));
+        let body: Option<String> = conn.prepare_cached(&sql)?.query_row([id], |row| row.get(0)).optional()?;
+        Ok(body.and_then(|body| self.read(serde_json::from_str(&body))))
+    }
+
     fn contact(&mut self, contact: &Contact) {
         self.group |= contact.is_group();
         self.names.push(contact.name.clone());
@@ -1846,7 +1863,7 @@ impl ChangeOf {
         }
         // Who they were said not to be is named with them.
         for id in row.not_them.iter().chain(&row.maybe) {
-            if let Some(pre) = ever::<Preapproval>(conn, RowKind::Preapproval, id.as_str())? {
+            if let Some(pre) = self.ever::<Preapproval>(conn, RowKind::Preapproval, id.as_str())? {
                 self.preapproval(&pre);
             }
         }
@@ -1855,7 +1872,7 @@ impl ChangeOf {
 
     fn routine(&mut self, conn: &rusqlite::Connection, row: &Routine) -> R<()> {
         if let Some(id) = row.assistant.as_ref().and_then(|owner| owner.contact.as_ref()) {
-            if let Some(contact) = ever::<Contact>(conn, RowKind::Contact, id.as_str())? {
+            if let Some(contact) = self.ever::<Contact>(conn, RowKind::Contact, id.as_str())? {
                 self.contact(&contact);
             }
         }
@@ -1863,41 +1880,43 @@ impl ChangeOf {
     }
 }
 
-/// A row as the record keeps it, removed or not.
-fn ever<T: serde::de::DeserializeOwned>(conn: &rusqlite::Connection, kind: RowKind, id: &str) -> R<Option<T>> {
-    use rusqlite::OptionalExtension;
-    let sql = format!("SELECT body FROM {} WHERE id = ?", crate::schema::table(kind));
-    let body: Option<String> = conn.prepare_cached(&sql)?.query_row([id], |row| row.get(0)).optional()?;
-    Ok(body.map(|body| serde_json::from_str(&body)).transpose()?)
-}
-
 /// An audited change as a thread is told it, its words and whom it is about:
 /// they name people as they were kept then, a stranger as they named
 /// themselves or by their address, which may be on a line the thread does not
-/// reach. A change that is of no one (a line's, the policy's) only has its
-/// words made safe.
+/// reach. One with a row that does not read as its kind is told as of someone,
+/// and no more (it fails closed). A change that is of no one (a line's, the
+/// policy's) only has its words made safe.
 pub(crate) fn audit_told(conn: &rusqlite::Connection, entry: &AuditEntry) -> R<AuditEntry> {
     let mut told = entry.clone();
     let (name, kind, id) = (&entry.subject.name, entry.subject.kind.as_str(), entry.subject.id.as_str());
-    let safe = pill_proto::untrusted(name, SENDER_NAME_MOST);
-    // A long name is cut where it stands, so what was done is still said.
-    let summary = if name.chars().count() > SENDER_NAME_MOST { entry.summary.replace(name.as_str(), &safe) } else { entry.summary.clone() };
+    // A long name is said as it is told where it stands, so what was done is
+    // still said.
+    let summary = |name_told: &str| if name.chars().count() > SENDER_NAME_MOST { entry.summary.replace(name.as_str(), name_told) } else { entry.summary.clone() };
     let mut of = ChangeOf::default();
     match kind {
-        "contact" => ever::<Contact>(conn, RowKind::Contact, id)?.iter().for_each(|row| of.contact(row)),
-        "preapproval" => ever::<Preapproval>(conn, RowKind::Preapproval, id)?.iter().for_each(|row| of.preapproval(row)),
+        "contact" => {
+            if let Some(row) = of.ever::<Contact>(conn, RowKind::Contact, id)? {
+                of.contact(&row);
+            }
+        }
+        "preapproval" => {
+            if let Some(row) = of.ever::<Preapproval>(conn, RowKind::Preapproval, id)? {
+                of.preapproval(&row);
+            }
+        }
         "request" => {
-            if let Some(row) = ever::<AssistantRequest>(conn, RowKind::AssistantRequest, id)? {
+            if let Some(row) = of.ever::<AssistantRequest>(conn, RowKind::AssistantRequest, id)? {
                 of.request(conn, &row)?;
             }
         }
         "routine" => {
-            if let Some(row) = ever::<Routine>(conn, RowKind::Routine, id)? {
+            if let Some(row) = of.ever::<Routine>(conn, RowKind::Routine, id)? {
                 of.routine(conn, &row)?;
             }
         }
         _ => {
-            (told.subject.name, told.summary) = (safe, pill_proto::untrusted(&summary, AUDIT_SUMMARY_MOST));
+            told.subject.name = pill_proto::untrusted(name, SENDER_NAME_MOST);
+            told.summary = pill_proto::untrusted(&summary(&told.subject.name), AUDIT_SUMMARY_MOST);
             return Ok(told);
         }
     }
@@ -1906,18 +1925,39 @@ pub(crate) fn audit_told(conn: &rusqlite::Connection, entry: &AuditEntry) -> R<A
     }
     for row in entry.undo.iter().flat_map(|undo| &undo.rows) {
         for was in [&row.before, &row.after].into_iter().flatten() {
+            let was = was.clone();
             match row.row.kind {
-                RowKind::Contact => of.contact(&serde_json::from_value(was.clone())?),
-                RowKind::Preapproval => of.preapproval(&serde_json::from_value(was.clone())?),
-                RowKind::AssistantRequest => of.request(conn, &serde_json::from_value(was.clone())?)?,
-                RowKind::Routine => of.routine(conn, &serde_json::from_value(was.clone())?)?,
+                RowKind::Contact => {
+                    if let Some(row) = of.read(serde_json::from_value(was)) {
+                        of.contact(&row);
+                    }
+                }
+                RowKind::Preapproval => {
+                    if let Some(row) = of.read(serde_json::from_value(was)) {
+                        of.preapproval(&row);
+                    }
+                }
+                RowKind::AssistantRequest => {
+                    if let Some(row) = of.read(serde_json::from_value(was)) {
+                        of.request(conn, &row)?;
+                    }
+                }
+                RowKind::Routine => {
+                    if let Some(row) = of.read(serde_json::from_value(was)) {
+                        of.routine(conn, &row)?;
+                    }
+                }
                 _ => {}
             }
         }
     }
+    if of.unread {
+        (told.subject.name, told.summary) = (SOMEONE.to_owned(), format!("Changed {SOMEONE}"));
+        return Ok(told);
+    }
     let words = ContactWords::of_change(of.group, &of.names, &of.addresses);
     told.subject.name = Some(words.text(name, SENDER_NAME_MOST)).filter(|name| !name.is_empty()).unwrap_or_else(|| words.name().to_owned());
-    told.summary = words.text(&summary, AUDIT_SUMMARY_MOST);
+    told.summary = words.text(&summary(&told.subject.name), AUDIT_SUMMARY_MOST);
     Ok(told)
 }
 

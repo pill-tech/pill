@@ -1171,6 +1171,9 @@ async fn rows_notices_and_runs_kept_under_an_address_are_told_without_it() {
         db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
         let sql = "UPDATE r_run SET body = json_set(body, '$.summary', ?2) WHERE json_extract(body, '$.routine') = ?1";
         assert_eq!(db.execute(sql, [routine.as_str(), &format!("Sent to {MAYA_PHONE}")]).unwrap(), 1);
+        // One for the member stays in the Inbox's past.
+        let sql = "UPDATE r_notice SET body = json_set(body, '$.for_member', json('true')) WHERE id = ?1";
+        assert_eq!(db.execute(sql, [notice.as_str()]).unwrap(), 1);
     }
     let read = |actor: Actor, name: &'static str, args: Value| {
         let record = &w.hub.record;
@@ -1190,6 +1193,12 @@ async fn rows_notices_and_runs_kept_under_an_address_are_told_without_it() {
             let said = row[field].as_str().unwrap();
             assert!(said.contains(want) && (reader == &me || !said.contains(MAYA_PHONE)), "{args} to {reader:?}: {said:?}");
         }
+    }
+    for (reader, want, raw) in [(&assistant, SOMEONE, false), (&me, MAYA_PHONE, true)] {
+        let past = read(reader.clone(), "inbox.history", json!({ "kind": "notices" })).await;
+        assert!(past["entries"].as_array().unwrap().iter().any(|entry| entry["id"] == notice.as_str()), "{past}");
+        let said = past.to_string();
+        assert!(said.contains(want) && said.contains(MAYA_PHONE) == raw, "inbox.history to {reader:?}: {said}");
     }
     let resolved = read(assistant, "entities.resolve", json!({ "ids": [notice] })).await.to_string();
     assert!(resolved.contains(SOMEONE) && !resolved.contains(MAYA_PHONE), "{resolved}");
