@@ -3,6 +3,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush
 import type { JSX } from "@solidjs/web";
 import { contactWiki, projectWiki } from "./wiki/scope";
 import { SentPasteHost } from "./thread/PasteModal";
+import { startedHere } from "./thread/pendingCreate";
 import { Project } from "./project/Project";
 import { searching, setSearching } from "./search/state";
 import { closeGoTo, goToOpen, isGoToShortcut, openGoTo } from "./files/goToState";
@@ -254,7 +255,8 @@ function useShown() {
   const frame = createMemo<ShownFrame>((was) => {
     const v = live();
     const s = v.place.screen;
-    if (!was || s.kind !== "thread" || untrack(phone) || released() === v || untrack(() => !!the().thread(s.id))) return v;
+    // (One just started from New thread has its row and its first message already: nothing to wait for.)
+    if (!was || s.kind !== "thread" || untrack(phone) || released() === v || startedHere(s.id) || untrack(() => !!the().thread(s.id))) return v;
     return was;
   });
   const view = createMemo<{ project: string | null; screen: Screen; under: boolean }>((was) => {
@@ -296,17 +298,36 @@ function NewThread(props: { project: string | null }): JSX.Element {
   const assistant = () => str(m.workspace()?.assistant_name) || ASSISTANT_NAME;
   /** Nothing to read stands here yet: the title and the composer are the whole screen (`new-start.css`). */
   const calm = () => brief()?.project !== props.project && !holdsOnce();
+  const title = () => (props.project ? t("common.newDiscussion") : t("common.newThread"));
   return (
     <section class="th pane fresh" ref={(el: HTMLElement) => seedPane(el)} data-calm={calm() ? "" : undefined} aria-labelledby="nt-t">
-      <header class="thh">
-        <ScreenTrail />
-        {/* Where it starts, switched in place beside the title (Cmd+J): the draft goes along. */}
-        <div class="who nt-who">
-          <h1 id="nt-t">{props.project ? t("common.newDiscussion") : t("common.newThread")}</h1>
-          <NewTargetPicker project={props.project} />
-        </div>
-        <SyncChromeStatus />
-      </header>
+      {/* On a phone, the head its thread will have, at its height: the trail, the title, and where it starts on the line that
+          will say how the thread stands. So nothing under it moves as the first message is sent. */}
+      <Show
+        when={phone()}
+        fallback={
+          <header class="thh">
+            <ScreenTrail />
+            {/* Where it starts, switched in place beside the title (Cmd+J): the draft goes along. */}
+            <div class="who nt-who">
+              <h1 id="nt-t">{title()}</h1>
+              <NewTargetPicker project={props.project} />
+            </div>
+            <SyncChromeStatus />
+          </header>
+        }
+      >
+        <header class="thh u-trail-h">
+          <ScreenTrail shape="stacked" />
+          <div class="who u-trail-who">
+            <h1 id="nt-t">{title()}</h1>
+            <div class="sub th-q">
+              <NewTargetPicker project={props.project} quiet />
+            </div>
+          </div>
+          <SyncChromeStatus />
+        </header>
+      </Show>
       <SyncOfflineBar />
       <div class="msgs">
         <ShownOnce />

@@ -22,6 +22,8 @@ import "./high-contrast-later.css";
 import "./asks-fixes.css";
 import "./asks-pages.css";
 import "./asks-blocks.css";
+// A thread's work and times, but for the time itself, which Home's rows have too (first-thread-tools.css).
+import "./thread-tools.css";
 import "./roles.css";
 import "./roles-ux.css";
 import "./stepper.css";

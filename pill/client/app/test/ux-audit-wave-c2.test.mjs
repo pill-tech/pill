@@ -23,11 +23,13 @@ const LEFT = H - KEYS;
 const RTE = `document.querySelector('.app.r27>.th form.comp .rte')`;
 const CMP = `document.querySelector('.app.r27>.th>.cmp')`;
 const prop = (n) => `document.documentElement.style.getPropertyValue(${J(n)})`;
+/** The frame the slide starts in, and the task after it that writes the heights. */
+const WRITTEN = `new Promise((r) => requestAnimationFrame(() => setTimeout(() => setTimeout(r))))`;
 const twoFrames = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`;
-/** The keyboard's slide (`pill-kb`) on `el`: where it starts from and its length; then every slide of ours finished. */
+/** The keyboard's slide (`pill-kb`) on `el`: where it starts from, where it goes and its length; then every slide of ours finished. */
 const slideOn = (el) => `(() => {
   const a = document.getAnimations().find((x) => x.id === 'pill-kb' && x.effect.target === ${el});
-  const out = a ? { from: String(a.effect.getKeyframes()[0].translate), duration: a.effect.getTiming().duration, easing: a.effect.getTiming().easing } : null;
+  const out = a ? { from: String(a.effect.getKeyframes()[0].translate), to: String(a.effect.getKeyframes().at(-1).translate), duration: a.effect.getTiming().duration, easing: a.effect.getTiming().easing } : null;
   for (const x of document.getAnimations()) if (x.id === 'pill-kb') x.finish();
   return out;
 })()`;
@@ -70,8 +72,10 @@ test("Wave C2: the Android app's keys over its full-height web view lift the com
     // Where the composer stands at rest, the stand-in room under it: what the keys going slides it back to.
     const restTop = await app.run(`Math.round(${CMP}.getBoundingClientRect().top)`);
     // onStart: the keys' end and their length, the visual viewport untouched (SystemBars hands the WebView no IME insets).
-    const up = await app.run(`(() => { window.__pillKeyboardInset(${KEYS}, { duration: 220 }); return { appH: ${prop("--app-h")}, kb: ${prop("--kb")}, top: ${prop("--vv-top")}, flag: document.documentElement.hasAttribute('data-u-kb'), slide: ${slideOn(CMP)} }; })()`);
-    assert.equal(up.appH, `${LEFT}px`, "written with no frame's wait");
+    // The composer on its way with no frame's wait; the heights a frame after it, under the same slide (viewport.ts `Lead`).
+    const up = await app.run(`(window.__pillKeyboardInset(${KEYS}, { duration: 220 }), { slide: ${slideOn(CMP)} })`);
+    Object.assign(up, await app.run(`${WRITTEN}.then(() => ({ appH: ${prop("--app-h")}, kb: ${prop("--kb")}, top: ${prop("--vv-top")}, flag: document.documentElement.hasAttribute('data-u-kb') }))`));
+    assert.equal(up.appH, `${LEFT}px`, "written a frame after it");
     assert.equal(up.kb, `${KEYS}px`);
     assert.equal(up.top, "", "no pan");
     assert.ok(up.flag, "data-u-kb");
@@ -87,12 +91,14 @@ test("Wave C2: the Android app's keys over its full-height web view lift the com
     assert.equal(at.dock, "0px", "the dock away");
     assert.equal(at.appH, `${LEFT}px`, "held after the WebView's own layout passes");
     // Back: the keys go, for their own length; whole at once.
-    const gone = await app.run(`(() => { window.__pillKeyboardInset(0, { duration: 200 }); return { appH: ${prop("--app-h")}, kb: ${prop("--kb")}, flag: document.documentElement.hasAttribute('data-u-kb'), slide: ${slideOn(CMP)} }; })()`);
+    // Its slide read as it starts: a slow machine may take longer than its 200 ms to the frame after.
+    const gone = await app.run(`(window.__pillKeyboardInset(0, { duration: 200 }), { slide: ${slideOn(CMP)} })`);
+    Object.assign(gone, await app.run(`${WRITTEN}.then(() => ({ appH: ${prop("--app-h")}, kb: ${prop("--kb")}, flag: document.documentElement.hasAttribute('data-u-kb') }))`));
     assert.ok(gone.appH === "" && gone.kb === "" && !gone.flag, `whole at once: ${J(gone)}`);
     assert.equal(gone.slide?.duration, 200, `slid down for the keys' length: ${J(gone)}`);
     // From where it stood on the keys back to its rest: the keys' height less the room it gets back under it at rest.
-    const dy = Number(/^0px (-?[\d.]+)px$/.exec(gone.slide.from)?.[1]);
-    assert.ok(Math.abs(dy + (restTop - at.top)) <= 1, `slid from the keys to its rest (${restTop - at.top}px): ${J(gone)}`);
+    const dy = Number(/^0px (-?[\d.]+)px$/.exec(gone.slide.to)?.[1]);
+    assert.ok(Math.abs(dy - (restTop - at.top)) <= 1, `slid from the keys to its rest (${restTop - at.top}px): ${J(gone)}`);
     assert.ok(restTop - at.top < KEYS, `the 34px room never lifted with the keys as well: ${J({ restTop, at })}`);
     await app.run(twoFrames);
     await sleep(700);

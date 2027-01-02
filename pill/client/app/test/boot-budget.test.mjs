@@ -186,8 +186,9 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
     return (flat.replace(/\[[^\]]*\]/g, "").match(/\.[A-Za-z_][\w-]*/g) ?? []).every((c) => known(c.slice(1)));
   };
   // Said there, and drawn by a later screen alone: the page's own tokens for what a late sheet draws; an area's heading;
-  // and names the first screen only looks for (what its motion leaves alone, a word of the assistant's).
-  const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]/;
+  // names the first screen only looks for (what its motion leaves alone, a word of the assistant's); and a run's words in
+  // a thread, whose names start as the key of one in a chat does (`run-${id}`).
+  const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]|^\.th .*\.run-say/;
   // One said of its `@scope`'s own element asks for what the scope does.
   const saidOf = (r) => {
     const scope = r.parent.type === "atrule" && r.parent.name === "media" ? r.parent.parent : r.parent;

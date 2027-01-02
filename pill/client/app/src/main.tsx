@@ -42,7 +42,7 @@ import "./design/settle-touch.css";
 import "./design/swipe-row.css";
 import "./design/mobile-composer-fixes.css";
 import "./design/queued-reorder.css";
-import "./design/thread-tools.css";
+import "./design/first-thread-tools.css";
 import "./design/picker-fixes.css";
 import "./design/slot-wait.css";
 import "./design/copy-id.css";

@@ -1845,8 +1845,13 @@ for (const { v, name, modes } of apart(VIEWS))
             await to(scene);
             if (act) (await act(app), await app.run(`(document.activeElement?.blur(), true)`), await still(app));
             await app.until(`!!document.querySelector('.ntp-pill')`, 10_000);
-            await is(what, ".ntp-pill", button());
-            if (forced) assert.deepEqual(await app.run(`[...document.querySelectorAll('.ntp-pill > :is(.ntp-lead, .ntp-pn, .ntp-chev)')].map((e) => [getComputedStyle(e).color, e.matches('.ntp-lead') ? getComputedStyle(e).backgroundColor : null])`), [[sys.ButtonText, sys.ButtonFace], [sys.ButtonText, null], [sys.ButtonText, null]], `${tag}: all in ${what}`);
+            // On a phone New thread's is the head's state line: its box is its words', its face and ring on the capsule round them.
+            const quiet = phone && what === "Start in";
+            await is(what, ".ntp-pill", quiet ? { bg: CLEAR, ink: sys.ButtonText } : button());
+            if (quiet && forced)
+              for (const open of [false, true])
+                assert.deepEqual(await app.run(`(() => { const e = document.querySelector('.ntp-pill.ntp-quiet'); e.classList.toggle('open', ${open}); const b = getComputedStyle(e, '::before'), r = [b.backgroundColor, b.boxShadow, b.top, b.left]; e.classList.remove('open'); return r; })()`), [sys.ButtonFace, HAIR(sys.ButtonBorder), "-2px", "-8px"], `${tag}: ${what}'s capsule${open ? ", open" : ""}`);
+            if (forced) assert.deepEqual(await app.run(`[...document.querySelectorAll('.ntp-pill > :is(.ntp-lead, .ntp-pn, .ntp-chev)')].map((e) => [getComputedStyle(e).color, e.matches('.ntp-lead') ? getComputedStyle(e).backgroundColor : null])`), [[sys.ButtonText, quiet ? CLEAR : sys.ButtonFace], [sys.ButtonText, null], [sys.ButtonText, null]], `${tag}: all in ${what}`);
           }
 
           // The older dropdowns, buttons, stepper and icon buttons.

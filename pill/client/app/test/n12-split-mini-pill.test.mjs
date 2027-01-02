@@ -177,7 +177,7 @@ test("wiring: the frame keeps its one pane a direct child; the second pane's tit
   assert.match(thread, /void Promise\.resolve\(leaveBeside\(h\.thread\)\)\.then\(\(ok\) => void \(!ok && besideOf\(props\.id\) && closeBeside\(props\.id\)\)\);/, "the other file's close steps first, never a raw close of a live surface");
   assert.match(thread, /if \(was === undefined \|\| was === null\) return void leaveBeside\(props\.id\);/, "a mounting pane yields its own kept file");
   assert.doesNotMatch(thread, /closeBeside\(other\)/);
-  const head = thread.slice(thread.indexOf('<header class="thh u-trail-h">'), thread.indexOf("<Menu", thread.indexOf('<header class="thh u-trail-h">')));
+  const head = thread.slice(thread.indexOf('<header class="thh u-trail-h"'), thread.indexOf("<Menu", thread.indexOf('<header class="thh u-trail-h"')));
   assert.equal((head.match(/<button/g) ?? []).length, 1, "the head draws the title's rename: nothing else before More");
   assert.match(read("thread/CuaPreview.tsx"), /onClick=\{\(\) => detachMiniPill\(props\.thread\)\}/);
   const main = read("main.tsx");

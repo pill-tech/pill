@@ -982,7 +982,7 @@ test("Tray: the pane says the wait once, by the group, and a thread with no comp
   assert.match(thread, /peer: peerHolding\(\),/);
   // While it waits on the group, no live strip ("Thinking") either: only what a message just sent waits on, no turn running.
   assert.match(thread, /const sentSays = \(\) => \(live\(\) \? null : sentStage\(\)\.says\);/);
-  assert.match(thread, /fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\) \|\| sentSays\(\)\}><Live turn=\{liveAg\(\)\}/);
+  assert.match(thread, /fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\) \|\| sentSays\(\) \|\| senderAhead\(\)\}><Live turn=\{liveAg\(\)\}/);
   assert.doesNotMatch(thread, /said\(\)\.kind === "rest"/, "the at-rest line in the flow is gone");
   assert.match(thread, /<Tray thread=\{props\.id\} items=\{trayItems\(\)\} waiting=\{trayWaits\(\)\} stop=\{!messageable\(\) && live\(\) && trayWaits\(\)\}/);
   // The started threads no helper block names: those that hold the turn too, as blocking, in the group's order

@@ -47,6 +47,9 @@ article.me[data-bub]>.me-tl{margin:0 -7px -8px 0}
 @media (any-hover:none){.msgs>article.me[data-bub]+:is(.me,.ag,.frm){margin-top:0}}
 .msgs>article.me[data-bub][data-vsw][data-vsw]+:is(.me,.ag,.frm){margin-top:0}
 .me-tl>.ib+.ib{margin-left:-2px}
+/* Not in the thread yet: the actions its copy will have, there to be seen and not to be pressed. */
+.me-tl>.ib.soon{opacity:.45;pointer-events:none}
+@media (forced-colors:active){.me-tl>.ib.soon{opacity:1;color:GrayText}}
 
 /* A finger's floor: 44px each way, on a touch screen and in the phone's layout. Two 44px targets may share no more than
    4px (layout-lint), so their boxes are 40px apart; the icons are drawn closer than that, each placed in its box toward

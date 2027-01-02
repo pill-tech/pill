@@ -63,7 +63,8 @@ function Lead(props: { p: StartPlace }): JSX.Element {
  */
 const toPill = pillFocus(".th.fresh .ntp-pill", ".ntp, .u-sheet");
 
-export function NewTargetPicker(props: { project: string | null }): JSX.Element {
+/** `quiet`: on a phone, the words of the head's state line, `Start in` and the place, with no fill until pressed (`design/in-app.css`). */
+export function NewTargetPicker(props: { project: string | null; quiet?: boolean }): JSX.Element {
   const m = useModel();
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   // Whether the shortcut opened it: a keyboard is at hand then, whatever the screen's pointer. Until it closes.
@@ -219,6 +220,9 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
 
   const pill = () => (
     <>
+      <Show when={props.quiet}>
+        <span class="ntp-in">{t("shell.pick.startIn")}</span>
+      </Show>
       <Lead p={here()} />
       <span class="ntp-pn" dir="auto">
         {here().name}
@@ -232,7 +236,7 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
       when={!phone()}
       fallback={
         <>
-          <button type="button" class={{ "ntp-pill": true, open: open() }} aria-haspopup="dialog" aria-expanded={open() ? "true" : "false"} aria-label={t("shell.pick.startInNamed", { place: here().name })} onClick={() => setOpen(true)}>
+          <button type="button" class={{ "ntp-pill": true, "ntp-quiet": props.quiet === true, open: open() }} aria-haspopup="dialog" aria-expanded={open() ? "true" : "false"} aria-label={t("shell.pick.startInNamed", { place: here().name })} onClick={() => setOpen(true)}>
             {pill()}
           </button>
           <Sheet open={open()} title={t("shell.pick.startIn")} onClose={() => setOpen(false)} class="ntp-sheet" initialFocus={toField() ? FIELD : "content"}>

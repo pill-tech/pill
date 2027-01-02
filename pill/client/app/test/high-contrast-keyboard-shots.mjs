@@ -97,8 +97,10 @@ export const STOP = `(() => {
   const H = sys('Highlight'), HT = sys('HighlightText'), CT = sys('CanvasText');
   const ringOf = (e, p) => { const s = getComputedStyle(e, p); return s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2 ? { w: parseFloat(s.outlineWidth), off: parseFloat(s.outlineOffset), c: s.outlineColor === HT && HT !== CT ? 'HT' : s.outlineColor === CT ? 'CT' : s.outlineColor } : null; };
   const near = [a, a.nextElementSibling, ...a.children, a.parentElement, a.parentElement?.parentElement, a.closest('tr, label, .us-row')].filter(Boolean);
-  const ours = (x) => ['HT', 'CT'].includes(ringOf(x)?.c);
-  const over = ringOf(a, '::after'), e = over ? a : near.find(ours);
+  const told = (r) => ['HT', 'CT'].includes(r?.c), ours = (x) => told(ringOf(x));
+  // On a layer of its own: over it, or behind it where that is its face (New thread's place on a phone).
+  const layer = ringOf(a, '::after') ? '::after' : !near.some(ours) && told(ringOf(a, '::before')) ? '::before' : null;
+  const over = layer && ringOf(a, layer), e = over ? a : near.find(ours);
   // A message box's is an outline of the selection's colour, inside.
   const box = a.closest('.comp, .iac-field'), typed = !!box && a.matches('textarea, input, .rte') && ringOf(box)?.c === H;
   const line = typed || near.concat(a.closest('.u-search, .fld, .srch, .us-step, .lnnum, .um-secret-box, .nst') ?? []).some((x) => [undefined, '::after'].some((p) => getComputedStyle(x, p).boxShadow.startsWith(H + ' 0px 0px 0px 2px inset')));
@@ -109,7 +111,7 @@ export const STOP = `(() => {
   if (!e) return a.matches('textarea, [contenteditable], [role=textbox], input:not([type=checkbox], [type=radio], [type=range])') ? { by: 'caret', what, fault: 'no line' } : a.matches('button, a[href], select, summary, input, [role=button], [role=link], [role=tab], [role=radio], [role=checkbox], [role=switch], [role=slider], [role=separator], [role=treeitem], [role=option], [role^=menuitem]') ? { by: 'none', what, fault: 'no mark' } : { by: 'holder', what };
   const ring = over ?? ringOf(e), whole = e.getBoundingClientRect(), px = (v) => parseFloat(v) || 0, es = getComputedStyle(e);
   // On a layer of its own (a finger's button, a tab whose fill is less than its box): that layer's box, from its insets.
-  const as = over && getComputedStyle(a, '::after');
+  const as = over && getComputedStyle(a, layer);
   const b = over ? { left: whole.left + px(es.borderLeftWidth) + px(as.left), top: whole.top + px(es.borderTopWidth) + px(as.top), right: whole.right - px(es.borderRightWidth) - px(as.right), bottom: whole.bottom - px(es.borderBottomWidth) - px(as.bottom) } : whole;
   const g = ring.off + ring.w, r = { l: b.left - g, t: b.top - g, r: b.right + g, b: b.bottom + g };
   const cut = [];

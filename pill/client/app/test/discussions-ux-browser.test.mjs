@@ -454,7 +454,7 @@ test("a quoted passage and a second opinion's answer: three of their own lines o
     assert.equal((await app.run(`__pill.the().send("thread.send", { thread: ${J(D)}, text: ${J(text)} }).answer`)).ok, true);
     await app.until(`document.querySelectorAll('.th article.me .cte blockquote p').length === 16`, 20_000);
     // Its answer first: the turn it starts may not have begun as the message is drawn.
-    await app.until(`document.querySelectorAll('.th article.ag').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(D)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
+    await app.until(`document.querySelectorAll('.th article.ag:not([data-ahead])').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(D)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
     // A message sent is drawn anew once the hub has it, its passages as short as they are cut until each has measured
     // itself, and measured again as words are drawn anew or a pane resizes. Neither is the reader scrolling up: taken for
     // it, the thread let go of its end and what came in next was out of sight.
@@ -553,7 +553,7 @@ test("a long discussion: one card of helpers, the question docked, one width, it
   try {
     const { D, project, held } = await tour(app, 3);
     await go(app, D, project);
-    await app.until(`document.querySelectorAll('.th article.ag').length >= 2`, 20_000);
+    await app.until(`document.querySelectorAll('.th article.ag:not([data-ahead])').length >= 2`, 20_000);
     await sleep(800);
 
     step("a second opinion and a question between threads are as wide as the messages' column, with no sentence of facts");
@@ -831,7 +831,7 @@ test("on a phone: the docked question never stops a swipe, and the head is as ta
     const { id: long } = await ownThread(app, "Payout checks, read on a phone");
     const asked = "How did the March replay go?";
     await app.run(`__pill.the().send("thread.send", { thread: ${J(long)}, text: ${J(asked)} }).answer`);
-    await app.until(`document.querySelectorAll('.th article.ag').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(long)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
+    await app.until(`document.querySelectorAll('.th article.ag:not([data-ahead])').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(long)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
     await say(app, long, LONG("The replay"));
     await app.until(drawn("Line 40 of The replay"), 15_000);
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });

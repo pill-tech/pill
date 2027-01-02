@@ -22,6 +22,7 @@ import { recordDelightAction } from "./platform/reviewPrompt";
 import { watchHarden } from "./shell/deviceAuth";
 import { HUB_KEY, authIn, holdHub, isMark, keepHub, noteDevice, unsealed } from "./shell/link";
 import { createStatus } from "./statusSignal";
+import { drawnRow, onPendingGone } from "./thread/pendingCreate";
 import { t } from "./i18n/t";
 
 let pill: Pill | null = null;
@@ -753,11 +754,14 @@ export function usePage(kind: PageKind, query: () => PageQuery | null | undefine
 function rowNow(kind: string, key: string | null): Row | null | undefined {
   if (!key || !pill) return undefined;
   try {
-    return pill.row(kind, key);
+    return drawnOf(kind, key, pill.row(kind, key));
   } catch {
     return undefined;
   }
 }
+
+/** A row as the page draws it: a thread just started here by the row it was sent as, until its own is in (`drawnRow`). */
+const drawnOf = (kind: string, key: string, row: Row | null | undefined): Row | null | undefined => (kind === "thread" ? drawnRow(key, row) : row);
 
 /**
  * A row, kept current. `undefined` until the worker has answered, `null` when there is none.
@@ -784,11 +788,15 @@ export function useRow(kind: string, key: () => string | null | undefined): Acce
         return;
       }
       const p = the();
-      const now = p.row(kind, k);
+      const now = drawnOf(kind, k, p.row(kind, k));
       // What else watched the row may have let go of it since it was drawn, in the same change (a thread that leaves
       // one list as it comes into another): it stays as drawn until the worker answers, never blank in between.
       if (now !== undefined || !kept) setValue(() => now);
-      return p.watchRow(kind, k, (row) => setValue(() => row));
+      const stop = p.watchRow(kind, k, (row) => setValue(() => drawnOf(kind, k, row)));
+      if (kind !== "thread") return stop;
+      // Refused: the row it was sent as goes, and with it whatever still draws it.
+      const off = onPendingGone(k, () => setValue(() => drawnOf(kind, k, p.row(kind, k))));
+      return () => (off(), stop());
     },
   );
   // A task or a thread the working set does not hold (another project's, one closed long ago): asked for by id once the

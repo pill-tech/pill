@@ -4,14 +4,19 @@
 // the words as a message, which the hub hands to that turn when it starts.
 // Queued messages are a strip joined to its top, as T3 draws them.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, onSettled } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
+import { newThreadRow } from "@pill/sync";
 import type { Json, Row } from "@pill/sync";
 import { lineReady, send, status, the, useHealth, usePage, usePicksLoaded, useRow, useRowsLoaded } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { needsPinOnReply, noteJoined } from "./messageable";
 import { effectiveThreadRole, inheritedTarget, placeWaitsOnRole, projectHiveRole } from "./execLocation";
 import { forgetPendingCreate, notePendingCreate, pendingCreate } from "./pendingCreate";
+import { firstTitle } from "./firstTitle";
+import type { FirstMessage } from "./firstTitle";
+import { titleNow } from "../attach/entities";
+import { composerLeft, composerTravels } from "./composerTravel";
 import { STILL_SENDING, UNREACHED, watchSlowSend } from "./slowSend";
 import type { SlowSend } from "./slowSend";
 import { MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
@@ -121,6 +126,7 @@ import {
   sentCarrying,
   sentForUpload,
   sentHere,
+  sentFirst,
   sentNow,
   steerAttached,
   steerFallsBack,
@@ -1177,6 +1183,8 @@ export function Composer(props: {
       setWriting(false);
     }, REST_AFTER_MS);
   };
+  // Just started from New thread: from where that composer stood to the thread's foot (an iPad, a desktop).
+  onSettled(() => (untrack(() => props.thread && !parked()) ? composerTravels(box?.closest<HTMLElement>(".cmp"), untrack(() => props.thread)!, phone()) : undefined));
   const boxAnchor = { getBoundingClientRect: () => box?.getBoundingClientRect() ?? new DOMRect() };
   // Files pasted anywhere on the page outside a field come here, while chips may be added.
   const taker: PasteTaker = {
@@ -1263,7 +1271,8 @@ export function Composer(props: {
   // The hub's row is in, or this thread's composer goes: what it was sent with is no longer read (the oldest go past a few).
   createEffect(
     () => (props.thread && Number(props.row?.rev) > 0 ? props.thread : null),
-    (id) => forgetPendingCreate(id),
+    // (Its name stays drawn until the hub gives the thread one: `pendingCreate.ts` `drawnRow`.)
+    (id) => void (id && pendingCreate(id, untrack(() => props.row))),
   );
   onCleanup(() => forgetPendingCreate(untrack(() => props.thread)));
   // Until a model is picked, a new thread outside a project shows what it will run on: the workspace's default, else the
@@ -2471,6 +2480,16 @@ export function Composer(props: {
     sent.answer.then((a) => (a.ok ? gone(release) : refused()), refused);
   };
   /**
+   * A new thread's row as it is sent (`pendingCreate.ts`): what `thread.create` draws of `args`, on the model, harness,
+   * effort and speed this composer shows (a default is not said to the hub, but the thread runs on it), called what the
+   * hub will call it by its first message. The thread's pane draws with it from its first frame.
+   */
+  const rowSent = (args: Record<string, unknown>, c: Choice, first: FirstMessage): Row => {
+    const made = newThreadRow(args as Row, { member: str(status()?.member), now: Date.now(), discussionTarget: discussionTarget(), bumpedRev: 0 });
+    const runs = args.project ? {} : { model: c.model ?? null, harness: c.harness ?? null, ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
+    return { ...made, ...runs, title: str(made.title) || firstTitle(first, titleNow) };
+  };
+  /**
    * Send while a file uploads (`uploadSend.ts`): the field's words and chips, its uploads and what goes with them are
    * taken as they are now, the composer empties as for any send, and the message is sent once its files are kept. What
    * sends it reads nothing of the screen later (the member may be elsewhere by then): only what is taken here.
@@ -2565,10 +2584,11 @@ export function Composer(props: {
         const opens = !lane.landed();
         const id = lane.id;
         if (makes) {
-          notePendingCreate(id, { project });
+          const args = createArgs(id);
+          notePendingCreate(id, { project, row: rowSent(args, c, { text: body, refs: x.refs, notes: x.notes.length }) });
           let a: Awaited<ReturnType<typeof p.send>["answer"]> | null;
           try {
-            a = await p.send("thread.create", createArgs(id)).answer;
+            a = await p.send("thread.create", args).answer;
           } catch {
             a = null;
           }
@@ -2839,10 +2859,8 @@ export function Composer(props: {
       // The project it was written in, as at Send: `props.project` follows the screen, which may be another's by the
       // time the hub answers.
       const project = props.project ?? null;
-      // Started here: the thread's own composer knows it until the hub's row comes (where it was sent to run, the
-      // discussion target included, is on its drawn row: predict.ts).
-      notePendingCreate(id, { project: props.project ?? null });
-      const created = p.send("thread.create", {
+      const body = b ? withBrief(words, b) : words;
+      const createArgs = {
         id,
         project,
         title: b ? b.title : "",
@@ -2851,10 +2869,13 @@ export function Composer(props: {
         // Picked "Default" in a project whose discussions run elsewhere: where its tasks run instead.
         ...(c.place ? { place: c.place } : {}),
         ...(c.target ? { target: c.target } : picked() && !c.place && discussionTarget() ? { anywhere: true } : {}),
-      });
+      };
+      // Started here: its pane draws with the row it was sent as until its own comes (where it was sent to run, the
+      // discussion target included, is on that row and on the device's drawn one: predict.ts).
+      notePendingCreate(id, { project, row: rowSent(createArgs, c, { text: body, refs: x.refs, notes: x.notes.length }) });
+      const created = p.send("thread.create", createArgs);
       // Refused, the thread is never made: nothing waits on its row.
       void created.answer.then((a) => void (!a.ok && forgetPendingCreate(id)), () => {});
-      const body = b ? withBrief(words, b) : words;
       // The tags as they are now, at Send: a late answer sends these, whatever the field holds by then.
       const tagged = mentions();
       const picks = tagPicks();
@@ -2967,7 +2988,7 @@ export function Composer(props: {
         if (!withAttached) {
           // Drawn as sent at once, not as queued while the hub hands it to the new thread's first turn. Queued in the
           // device's copy under this command's id until the hub's row holds it under its own (pending.ts).
-          const shown = sentNow(id, body, tagged as unknown as Row[]);
+          const shown = sentFirst(id, body, tagged as unknown as Row[]);
           const sent = p.send("thread.send", { ...(tagged.length ? { thread: id, text: body, mentions: tagged as unknown as Json } : { thread: id, text: body }), ...sentIn });
           predictedHere(sent.id);
           const refused = (why: string) => {
@@ -2989,6 +3010,8 @@ export function Composer(props: {
         if (b && brief() === b) setBrief(null);
       };
       const go_ = () => {
+        // Where this composer stands, for the thread's own to start from (`composerTravel.ts`).
+        if (!phone()) composerLeft(box?.closest(".cmp"), id);
         deliver();
         clear();
         setSetup(null);

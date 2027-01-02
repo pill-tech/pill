@@ -6,8 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load, loadMany, SYNC_FRAMES } from "./ts.mjs";
 
-const { takesNow, projectArchivedOf, sentNow, steeredNow, steerResent, unsent, droppedHere, predictedHere, drawnAsSent, aheadOfQueue, pendingFor, forget, turnTakes, turnSince, turnUnsaid, turnFailedAt, waitCancelledAt, sentWait, hubHolds, behindQueued, isInlineQueued, carriedKey, heldFailed, wakeDue, FEEDBACK_MS, SETTLE_MS, AHEAD_MS, RESTS_MS } = await load("thread/pending");
-const { headWord } = await load("thread/blocks", SYNC_FRAMES);
+const { takesNow, projectArchivedOf, sentNow, sentFirst, steeredNow, steerResent, unsent, droppedHere, predictedHere, drawnAsSent, aheadOfQueue, pendingFor, forget, turnTakes, turnSince, turnUnsaid, turnFailedAt, waitCancelledAt, sentWait, hubHolds, behindQueued, isInlineQueued, replyEarly, sentTurn, carriedKey, heldFailed, wakeDue, FEEDBACK_MS, SETTLE_MS, AHEAD_MS, RESTS_MS } = await load("thread/pending");
+const { headWord, read } = await load("thread/blocks", SYNC_FRAMES);
 const J = JSON.stringify;
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const me = (text, at = Date.now()) => ({ kind: "me", key: `m${at}${text}`, text, at, from: null, mentions: [] });
@@ -2986,6 +2986,37 @@ test("the device's own copy at the head while a turn starts or takes it is drawn
   forget(t);
 });
 
+test("a new thread's first message in its transcript already as that is first read: its copy, never drawn twice", async () => {
+  for (const queue of [false, true]) {
+    const t = `t-first-whole-${queue}`;
+    const now = Date.now();
+    sentFirst(t, "Test", []);
+    await settle();
+    const q1 = byMe("h1", "Test", now);
+    assert.deepEqual(pendingFor(t, [], queue ? [q1] : [], "asleep", true, now, false).map((x) => x.text), ["Test"], "nothing read yet");
+    // The row a beat behind its transcript (`queue`) or not.
+    const d = pendingFor(t, [at(2, "Test"), ag(3)], queue ? [q1] : [], queue ? "asleep" : "running", queue, now + 300);
+    assert.deepEqual(d, [], `queue behind ${queue}`);
+    assert.equal(aheadOfQueue(t, [at(2, "Test"), ag(3)], queue ? [q1] : [], now + 300), queue ? "h1" : null, "nor listed as queued");
+    await settle();
+    assert.deepEqual(pendingFor(t, [at(2, "Test"), ag(3)], [], "running", false, now + 400), []);
+    forget(t);
+  }
+  // Sent with what it carries: as one.
+  const p = await load("thread/pending");
+  p.sentCarrying("t-first-whole-att", WORDS, WORDS, [], "cmd_first_whole");
+  await settle();
+  assert.deepEqual(p.pendingFor("t-first-whole-att", [at(2, HUB_WORDS), ag(3)], [], "running", false, Date.now()), []);
+  p.forget("t-first-whole-att");
+  // Into a thread there before it: an older message of the same words, first read after Send, is not its copy.
+  const t = "t-first-older";
+  sentNow(t, "Test", []);
+  await settle();
+  assert.deepEqual(pendingFor(t, [at(2, "Test"), ag(3)], [], "running", false, Date.now()).map((x) => x.text), ["Test"]);
+  await settle();
+  forget(t);
+});
+
 test("a new thread's first message with what it carries keeps its bubble through the device's own copy, then takes the hub's words", async () => {
   const p = await load("thread/pending");
   const t = "t-att-first-local";
@@ -3566,4 +3597,56 @@ test("the hub holds the message a turn failed on only while it stands in the que
   const row = (...ids) => ({ queued: ids.map((id) => ({ id, text: "Plan the launch" })) });
   assert.ok(heldFailed(row("failed-01K2")) && heldFailed(row("01K1", "failed-01K2")));
   for (const not of [null, undefined, {}, { queued: null }, row(), row("01K1"), row("folded-01K2")]) assert.equal(heldFailed(not), false, JSON.stringify(not));
+});
+
+test("a reply whose turn began before its message is here is left out until the message is", () => {
+  const started = (seq) => ({ seq, first: seq, at: seq, turn: { mark: "started", harness: "claude-code", model: "m" } });
+  const ended = (seq) => ({ seq, first: seq, at: seq, turn: { mark: "ended", outcome: "completed" } });
+  const said = (seq, text) => ({ seq, first: seq, at: seq, block: seq, entry: { kind: "message", text, from: { kind: "member", member: "mem_1" } } });
+  const words = (seq, text) => ({ seq, first: seq, at: seq, block: seq, entry: { kind: "text", text } });
+  const early = (pieces, drawn, due) => replyEarly(read(pieces, "t"), drawn, due);
+  const sent = [{ id: "pnd1", thread: "t", text: "Test", mentions: [], at: 1, since: -1, taken: true }];
+  assert.equal(early([started(1)], sent), "t1", "the first turn's start, its message not here");
+  assert.equal(early([started(1), said(2, "Test")], []), null, "its message here");
+  assert.equal(early([started(1), said(2, "Test")], sent), null, "its message here, another drawn as sent");
+  const before = [started(1), said(2, "Hi"), words(3, "Hello"), ended(4)];
+  assert.equal(early([...before, started(5)], sent), "t5", "the next turn's start");
+  assert.equal(early(before, sent), null, "a turn that is over is never left out");
+  assert.equal(early([...before, started(5), words(6, "On it")], sent), null, "nor one that has said something");
+  assert.equal(early([started(1)], []), null, "a turn no message of the member's began");
+  assert.equal(early([started(1)], [{ ...sent[0], steer: true }]), null, "a steer goes into the turn, never before it");
+  assert.equal(early([started(1)], [{ ...sent[0], taken: false }]), null, "nor one no turn has taken");
+  assert.equal(early([], sent), null);
+  // The thread's row, which says a turn took it, a beat behind the transcript: on its way to that turn all the same.
+  const due = [{ ...sent[0], taken: false }];
+  assert.equal(early([started(1)], due, true), "t1", "the row not here either");
+  assert.equal(early([...before, started(5)], due, true), "t5");
+  assert.equal(early([started(1), said(2, "Test")], due, true), null, "its message here");
+  assert.equal(early(before, due, true), null, "the turn before it, over");
+  assert.equal(early([...before, started(5), words(6, "On it")], due, true), null, "one that has said something");
+  assert.equal(early([started(1)], [{ ...due[0], steer: true }], true), null, "a steer");
+  assert.equal(early([started(1)], [], true), null, "nothing drawn as sent");
+});
+
+test("the turn of a message just sent runs from where the transcript has it, the thread's row a beat behind", () => {
+  const at = { thread: "t", rests: true, ended: "trn_1", due: false, open: false, newest: "m2" };
+  const run = (...steps) => steps.reduce((was, s) => sentTurn(was, { ...at, ...s }), null);
+  const sent = { due: true };
+  const begun = { open: true, newest: "m6" };
+  assert.equal(run({}), null, "nothing sent");
+  assert.equal(run(begun), null, "a turn open in a thread at rest that nothing was sent to: its end is late, or was lost");
+  assert.equal(run(sent).begun, false, "on its way");
+  assert.equal(run(sent, { due: true, open: true }).begun, false, "its turn's start here, its message not: still drawn as sent");
+  assert.equal(run(sent, begun).begun, true, "both here");
+  assert.equal(run({ ...sent, newest: "", ended: "" }, { ...begun, ended: "" }).begun, true, "a new thread's first");
+  assert.equal(run({ ...sent, open: true }, { open: true }).begun, false, "a turn open since before it was sent is not its own");
+  assert.equal(run(sent, {}, begun).begun, true, "a beat with neither between");
+  assert.equal(run(sent, begun, { ...begun, due: true }).begun, true, "another sent meanwhile");
+  assert.equal(run(sent, begun, { newest: "m6" }).begun, false, "its end here");
+  assert.equal(run(sent, begun, { ...begun, rests: false }), null, "the row says it runs");
+  assert.equal(run(sent, begun, { ...begun, rests: false }, begun), null, "and rests again, the end late");
+  assert.equal(run(sent, begun, { ...begun, ended: "trn_2" }), null, "the row says it is over, never having said it ran");
+  assert.equal(run(sent, { ...begun, thread: "u" }), null, "another thread in the pane");
+  const held = run(sent);
+  assert.equal(sentTurn(held, { ...at, ...sent }), held, "the same one while nothing changes");
 });

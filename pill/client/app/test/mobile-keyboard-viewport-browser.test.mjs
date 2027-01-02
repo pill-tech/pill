@@ -283,7 +283,7 @@ test("#22178: an empty thread: Hive's intro (the Desk) and the composer slide as
       await app.run(`(${keyboardUp()}, window.__pillKeyboardInset(336, { duration: 250 }), ${twoFrames})`);
       assert.equal(await app.run(prop("--app-h")), `${VV}px`);
       await app.run(`(document.getAnimations().forEach((a) => a.id === 'pill-kb' && a.finish()), true)`);
-      const gone = await app.run(`(() => { window.__pillKeyboardInset(0, { duration: ${duration} }); const a = document.getAnimations().find((x) => x.id === 'pill-kb' && x.effect.target === ${CMP}); return { appH: ${prop("--app-h")}, kb: document.documentElement.hasAttribute('data-u-kb'), vv: visualViewport.height, slid: a ? a.effect.getTiming().duration : null }; })()`);
+      const gone = await app.run(`(() => { window.__pillKeyboardInset(0, { duration: ${duration} }); return new Promise((r) => requestAnimationFrame(() => setTimeout(() => setTimeout(r)))); })().then(() => { const a = document.getAnimations().find((x) => x.id === 'pill-kb' && x.effect.target === ${CMP}); return { appH: ${prop("--app-h")}, kb: document.documentElement.hasAttribute('data-u-kb'), vv: visualViewport.height, slid: a ? a.effect.getTiming().duration : null }; })`);
       assert.equal(gone.vv, VV, "WebKit's viewport still short as the bridge speaks");
       assert.ok(gone.appH === "" && !gone.kb, `${duration}ms: whole at once: ${J(gone)}`);
       assert.equal(gone.slid, slid, `${duration}ms: slid for as long as the keyboard says: ${J(gone)}`);

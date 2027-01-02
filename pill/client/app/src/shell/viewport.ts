@@ -142,6 +142,11 @@ const SLIDE_MS = 250;
 const SLIDE_EASE = "cubic-bezier(0.38, 0.7, 0.125, 1)";
 const SLIDE_ID = "pill-kb";
 /**
+ * The way of New thread's composer to its thread's foot (thread/composerTravel.ts), named here so the first load needs
+ * none of it. On `transform`, so the slide's `translate` adds to it: never a motion the keys leave alone (`moving`).
+ */
+export const TRAVEL_ID = "cmp-travel";
+/**
  * What stands at the foot, slid through a jump. Not the model picker's sheet: it is slid by its host (`PICKER`). Not an
  * ask's answer bar: on the phone it ends the ask in the pane's flow (asks-focus.css `.phn .akv .akb`), and the bars in a
  * thread's ask cards scroll with the transcript.
@@ -692,9 +697,83 @@ export function afterSlide(fn: () => void): () => void {
   return () => cancelAnimationFrame(frame);
 }
 
+/** The slide the shell is marked for now: a later one's mark is its own to take off. */
+let slideOn = 0;
+/**
+ * The shell marked as its foot slides (`data-kb-slide`): it is already as short as the keys will leave it while the
+ * composer is still on its way up from under that, so for the slide neither it nor the thread clips (app.css; the body
+ * still does, at the window). Written with the batch, before the layout it changes is read. Returns what is told of the
+ * slides once they run: the mark goes with the last of them, and at once with none.
+ */
+function markSlide(): (slides: readonly Animation[]) => void {
+  const shell = document.querySelector<HTMLElement>(".app.r27");
+  if (typeof shell?.setAttribute !== "function") return () => {};
+  const on = ++slideOn;
+  shell.setAttribute("data-kb-slide", "");
+  const off = () => void (on === slideOn && shell.removeAttribute("data-kb-slide"));
+  return (slides) => (slides.length ? void Promise.allSettled(slides.map((a) => a.finished)).then(off) : off());
+}
+
 /** Any slide of ours still running on `el`, stopped where it is (its box then reads where it is laid out). */
 function stopSlide(el: Element): void {
   for (const a of el.getAnimations()) if (a.id === SLIDE_ID) a.cancel();
+}
+
+/** The parts of a thread that move with its composer alone, and are all that moves as the keys come and go under it. */
+const THREAD_FOOT = ".app.r27 > .th:not([data-parked]) > :is(.desk, .th-foot, .cmp)";
+/**
+ * The slide begun before the heights are written (`lead`). A write to the root has the whole page's style matched again
+ * (a custom property or an attribute there is every element's: 85 ms of a slowed phone's for New thread, 200 ms for a long
+ * thread, twice), and nothing moves until it is done: the keys were well up before the composer followed. So on the
+ * native keyboard's word the composer is sent on its way first, which costs the page next to nothing, and the heights are
+ * written the frame after, the slide running on under them (the compositor's); they then take it over where it is, on the
+ * same curve and clock (`write`), so nothing is seen of it.
+ */
+interface Lead {
+  /** What is to be written: said again meanwhile, it is on its way already. */
+  key: string;
+  appH: string | null;
+  ms: number;
+  anims: Animation[];
+  /** The mark on the shell for these slides (`markSlide`), let go of with nothing to follow. */
+  unmark: () => void;
+  frame: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+let lead: Lead | null = null;
+/** The room under the composer that the keys folded (`--u-safe-b`), given back as they go. */
+let folded = 0;
+
+/** The slide begun early called off, or taken over: its write never comes from it now. */
+function endLead(): void {
+  if (!lead) return;
+  const { anims, unmark, frame: f, timer } = lead;
+  lead = null;
+  cancelAnimationFrame(f);
+  clearTimeout(timer);
+  for (const a of anims) a.cancel();
+  unmark();
+}
+
+/** `feet` sent `dy` from where they stand, and the heights (`then`) written once that has been drawn. */
+function startLead({ key, appH, ms }: Pick<Lead, "key" | "appH" | "ms">, feet: readonly Element[], dy: number, then: () => void): void {
+  const mark = markSlide();
+  // On the keys' own clock, from their word: left to begin once a frame has drawn it, the heights' long task would come
+  // between, and the slide begin again from nothing after it.
+  const from = now();
+  const anims = feet.map((el) => {
+    const anim = el.animate([{ translate: "0 0" }, { translate: `0 ${Math.round(dy)}px` }], { duration: ms, easing: SLIDE_EASE, fill: "both" });
+    anim.id = SLIDE_ID;
+    anim.startTime = from;
+    return anim;
+  });
+  sliding = [...sliding.filter(onItsWay), ...anims];
+  const own: Lead = { key, appH, ms, anims, unmark: () => mark([]), frame: 0, timer: undefined };
+  lead = own;
+  // A task after the frame that starts it: written within the frame, the page would hold that frame back too.
+  own.frame = requestAnimationFrame(() => {
+    own.timer = setTimeout(() => lead === own && then());
+  });
 }
 
 /** The transcript's distance from its end, as it was before the window shrank under it (a resized window shrinks first). */
@@ -715,12 +794,17 @@ function noteMsgs(m: HTMLElement | null): void {
  * written; the transcript kept at its end; the field brought into sight against the settled layout (pinned bars where
  * they come to rest); then each foot slid from where it stood.
  */
-function write(h: Heights | null, field: Element | null): void {
+function write(h: Heights | null, field: Element | null, due = false): void {
+  const key = h?.key ?? `down|${clamped?.seen ?? ""}`;
+  // On its way already (`startLead`): written the frame after it starts, not before.
+  if (!due && lead?.key === key) return;
+  const appH = h ? `${h.appH}px` : clamped ? `${clamped.seen}px` : null;
+  // Its write, or one sooner that leaves the shell as tall (a pan as the field takes the focus): the slide goes on.
+  const led = lead && lead.appH === appH ? lead : null;
   // The native keyboard's length, for this change only.
-  const ms = nativeDuration ?? SLIDE_MS;
+  const ms = led?.ms ?? nativeDuration ?? SLIDE_MS;
   nativeDuration = undefined;
   lastVv = h?.key ?? "";
-  const appH = h ? `${h.appH}px` : clamped ? `${clamped.seen}px` : null;
   const kb = h ? `${h.kb}px` : null;
   const top = h?.top ? `${h.top}px` : null;
   const s = root.style;
@@ -736,7 +820,7 @@ function write(h: Heights | null, field: Element | null): void {
     (fullKb ? (nativeKbUp ? "native" : "") : undefined) === root.dataset.uKb &&
     (bar ? (nativeBarUp ? "native" : "") : undefined) === root.dataset.uKbBar
   )
-    return;
+    return endLead();
   // The native app's keys or bar, before this write or after it: its hosts are the shell's to move, whatever the library
   // marks on them (`ours`).
   const native = nativeShown() || nativeKbUp || nativeBarUp;
@@ -748,6 +832,22 @@ function write(h: Heights | null, field: Element | null): void {
   const slide = (!!h || kbShown()) && step >= JUMP_PX && ms > 0 && !inFrames && !reduced();
   // 1. Where each part stands on screen now (one layout read, a running slide of ours included).
   const feet = slide ? foot(native) : [];
+  // The native keyboard under a thread's composer: it starts at once, the heights after it (`Lead`).
+  if (!lead && nativeJump && was.top === (top ?? "") && feet.length > 0 && feet.every(({ el }) => el.matches(THREAD_FOOT) && !el.getAnimations().length)) {
+    const at = feet.find(({ el }) => el.matches(AT_FOOT))?.el;
+    if (at) {
+      const up = fullKb && !kbShown();
+      if (up) folded = parseFloat(getComputedStyle(at).getPropertyValue("--u-safe-b")) || 0;
+      const dy = (h?.appH ?? clamped?.seen ?? fullH) - (was.appH ? parseFloat(was.appH) : fullH) + (up ? folded : !h && kbShown() ? -folded : 0);
+      const m = document.querySelector<HTMLElement>(MSGS);
+      const words = up && !h?.top && m && msgsGap(m) <= AT_END_PX ? [m] : [];
+      startLead({ key, appH, ms }, [...feet.filter(({ el }) => !unseenLine(el)).map(({ el }) => el), ...words], dy, () => write(h, field, true));
+      return;
+    }
+  }
+  // How far along its way a slide begun early is, and its clock: the slides below go on from there.
+  const ahead = led?.anims[0];
+  const way = ahead ? { done: Number(ahead.effect?.getComputedTiming().progress ?? 0), start: ahead.startTime, now: ahead.currentTime } : null;
   const msgs = step > 0 || was.appH !== (appH ?? "") ? document.querySelector<HTMLElement>(MSGS) : null;
   const gap = msgs ? msgsGap(msgs) : Infinity;
   const atEnd = !!msgs && gap <= AT_END_PX;
@@ -760,7 +860,16 @@ function write(h: Heights | null, field: Element | null): void {
     }
     if (msgs) stopSlide(msgs);
   }
+  endLead();
+  const goOn = (el: Element, dy: number): Animation => {
+    if (!way) return slideFrom(el, dy, ms);
+    const anim = slideFrom(el, dy / Math.max(0.02, 1 - way.done), ms);
+    if (way.start !== null) anim.startTime = way.start;
+    else anim.currentTime = way.now;
+    return anim;
+  };
   // 3. The batch, the pointer driver's own spring for what it does to a sheet in a host of ours held to it.
+  const slid = feet.length ? markSlide() : null;
   if (was.appH !== (appH ?? "") || was.kb !== (kb ?? "")) holdSprings(native);
   put("--app-h", appH);
   put("--kb", kb);
@@ -787,11 +896,12 @@ function write(h: Heights | null, field: Element | null): void {
       const by = on && on.el.getBoundingClientRect().height > 0 ? on : { el: at, top };
       return { el, dy: by.top - by.el.getBoundingClientRect().top };
     });
-  const begun = slides.filter(({ dy }) => Math.abs(dy) >= 2).map(({ el, dy }) => slideFrom(el, dy, ms));
+  const begun = slides.filter(({ dy }) => Math.abs(dy) >= 2).map(({ el, dy }) => goOn(el, dy));
+  slid?.([...begun]);
   if (msgs && msgsFrom !== null && !h?.top) {
     const dy = msgsFrom - msgs.getBoundingClientRect().bottom;
     if (dy >= 2) {
-      begun.push(slideFrom(msgs, dy, ms));
+      begun.push(goOn(msgs, dy));
       // A finger on the transcript takes it from the slide at once.
       msgsHold?.abort();
       msgsHold = new AbortController();
@@ -812,9 +922,12 @@ function write(h: Heights | null, field: Element | null): void {
 const WAY_IN = "u-up";
 /** `el`'s rise from the foot still running. */
 const rising = (el: Element) => el.getAnimations().some((a) => (a as Partial<CSSAnimation>).animationName === WAY_IN && a.playState === "running");
-/** A motion not ours running on `el` (its own way out, a fade, a finger's drag, the library's slide); never its rise. */
+/**
+ * A motion not ours running on `el` (its own way out, a fade, a finger's drag, the library's slide); never its rise, nor
+ * a composer's way to the foot (`TRAVEL_ID`).
+ */
 const moving = (el: Element) =>
-  el.getAnimations().some((a) => a.id !== SLIDE_ID && a.playState === "running" && (a as Partial<CSSAnimation>).animationName !== WAY_IN);
+  el.getAnimations().some((a) => a.id !== SLIDE_ID && a.id !== TRAVEL_ID && a.playState === "running" && (a as Partial<CSSAnimation>).animationName !== WAY_IN);
 
 /**
  * A part that stands at the foot: `el` slid, `at` measured, `top` where `at` stood on screen. The host of a picker
@@ -1314,6 +1427,7 @@ export function startViewport(): () => void {
     endNativeClose();
     cancelFieldScroll();
     msgsHold?.abort();
+    endLead();
     if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
     if (blurFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(blurFrame);
     frame = blurFrame = 0;

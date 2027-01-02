@@ -77,6 +77,32 @@ html[data-u-at="phone"] .bd .app.r27 > .th > .thh.u-trail-h[data-trail="stacked"
   flex: 1 0 calc(100% - 10px);
   margin-inline-end: 10px;
 }
+/* New thread's and New discussion's, on a phone: the head their thread will have, part for part (App.tsx `NewThread`), so it
+   is as tall from the first tap to the reply: the trail's 44px, the title 4px under it on one line, the 20px state line
+   (here, where it starts), the head's foot. The title is no button here, so nothing of a press is taken back. */
+html[data-u-at="phone"] .bd .app.r27.phn > .th.fresh > .thh.u-trail-h {
+  /* Over the pane under it: the state line's finger area (in-app.css `ntp-quiet`) reaches a pixel past the head's foot. */
+  z-index: 2;
+  align-items: flex-start;
+}
+html[data-u-at="phone"] .bd .app.r27.phn > .th.fresh > .thh.u-trail-h > .u-trail-who > h1 {
+  padding-block-start: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phn > .th.fresh > .thh.u-trail-h > .sy-st {
+  align-self: flex-start;
+  line-height: var(--u-tap, 44px);
+}
+/* A thread just started here (`data-one-line`, while its pane stays on screen): its name on one line, cut, so the one the
+   hub gives it a moment later never makes the head taller over the message just sent. */
+.bd .app .thh[data-one-line] :is(#th-title, #th-title-split) > .th-title-btn > .th-title-tx {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A phone on its side with the keys up has 190px or so: the row over the title gives its room to the conversation, and is
    back as the keys go. */
 @media (max-height: 500px) and (min-width: 600px) {

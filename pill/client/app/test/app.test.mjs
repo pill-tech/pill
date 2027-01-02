@@ -1281,7 +1281,10 @@ test("Files: every machine's files from the rail, one folder at a time, a file b
       await pick("Start thread");
       await app.until(`location.hash === '#/new' && !document.querySelector('section.dlv[data-context=files]')`, 15_000);
       // The shared surface's park (always inert, out of sight) and a toast on its way out are no screen left behind.
-      assert.deepEqual(await app.run(`[...document.querySelectorAll('[inert]')].filter((e) => !e.matches('.dlv-park, .u-toast-item')).map((e) => e.tagName + '.' + e.className)`), [], "nothing left inert");
+      // (The toasts' own stack is let go of a frame or so after the sheet that covered it.)
+      const inert = `[...document.querySelectorAll('[inert]')].filter((e) => !e.matches('.dlv-park, .u-toast-item')).map((e) => e.tagName + '.' + e.className)`;
+      await app.until(`!${inert}.length`, 5_000).catch(() => {});
+      assert.deepEqual(await app.run(inert), [], "nothing left inert");
       await app.until(`document.querySelector('.brc .brk')?.textContent === 'File' && document.querySelector('.brc h2')?.textContent === 'Shot list.txt' && document.querySelector('.brc .brn')?.textContent === 'Not sent'`, 15_000);
       const fileBrief = await app.run(`__pill.briefs.get()`);
       assert.equal(fileBrief.instruction, 'Read "Shot list.txt" on Studio server, then do what I ask.', JSON.stringify(fileBrief));

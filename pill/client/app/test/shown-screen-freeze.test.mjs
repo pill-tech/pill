@@ -47,7 +47,8 @@ test("useShown publishes the shown frame with the screen, and keeps its contract
   assert.match(fn, /const live = createMemo\(now, \{ equals: sameShownFrame \}\);/);
   // Worked out as the address moves (a memo, never a step after it): only a move to a thread not held yet, whose wait
   // is not over, keeps what was shown; on a phone none does, the pane sliding in as its window comes (RC2).
-  assert.match(fn, /const frame = createMemo<ShownFrame>\(\(was\) => \{\s*const v = live\(\);\s*const s = v\.place\.screen;\s*if \(!was \|\| s\.kind !== "thread" \|\| untrack\(phone\) \|\| released\(\) === v \|\| untrack\(\(\) => !!the\(\)\.thread\(s\.id\)\)\) return v;\s*return was;\s*\}\);/);
+  // One started here a moment ago has its row and its first message already, so it is never waited for.
+  assert.match(fn, /const frame = createMemo<ShownFrame>\(\(was\) => \{\s*const v = live\(\);\s*const s = v\.place\.screen;\s*(?:\/\/[^\n]*\s*)*if \(!was \|\| s\.kind !== "thread" \|\| untrack\(phone\) \|\| released\(\) === v \|\| startedHere\(s\.id\) \|\| untrack\(\(\) => !!the\(\)\.thread\(s\.id\)\)\) return v;\s*return was;\s*\}\);/);
   // The main pane's screen and the frame its screens read are one value, and whether the Inbox's list is behind it
   // (`under`, `shell/inboxSplit`) is read from that frame's own entry behind, never the live one. The Terminal's address
   // on a hub that does not offer it is Home's screen, worked out here with the rest.

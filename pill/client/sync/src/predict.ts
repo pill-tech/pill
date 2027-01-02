@@ -13,6 +13,8 @@
 // its queue held when first drawn, and the hub's message it took for its copy.
 
 import type { Json, Row } from "./frames.js";
+import { canonicalSpeed, newThreadRow, takesDiscussionTarget } from "./newThread.js";
+import { titleOfPlain } from "./title.js";
 import { activePartIds } from "./when.js";
 import { applyMemberUiPrefsPatch, heldMemberUiPrefs } from "./uiPrefs.js";
 
@@ -207,16 +209,6 @@ export function drawnValue(value: Json | undefined, part: Row): Json {
   const named = typeof spec.name === "string" && spec.name ? spec.name : null;
   const kept = spec.kind === "secret" ? (saved ?? (v.secret ? named : null)) : null;
   return kept ? { kind: "given", kept } : { kind: "given" };
-}
-
-/**
- * A speed (service tier) by its canonical name, as the record keeps one (`catalog::normalize_speed`): `default` is
- * `standard`, `priority` is `fast`. None for a word of no known speed (the hub refuses it).
- */
-function canonicalSpeed(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const s = raw.trim().toLowerCase();
-  return s === "default" || s === "standard" ? "standard" : s === "priority" || s === "fast" ? "fast" : s === "ultrafast" || s === "flex" ? s : null;
 }
 
 /**
@@ -775,10 +767,8 @@ function projectSettings(ctx: Context, project: string | undefined, change: (set
 }
 
 /** The project's discussion target a new thread takes from the hub when it names none (`reduce/run.rs` `named`). */
-function discussionTarget(a: Row, ctx: Context): Json {
-  const project = str(a.project);
-  if (!project || a.target || a.anywhere === true || a.role || a.parent || a.origin) return null;
-  return str(ctx.get("project", project)?.discussion_target) || null;
+function discussionTarget(a: Row, ctx: Context): string | null {
+  return takesDiscussionTarget(a) ? str(ctx.get("project", str(a.project)!)?.discussion_target) || null : null;
 }
 
 
@@ -1275,7 +1265,9 @@ function queuedHere(args: Json, ctx: Context, carries = false): Edit[] {
   // Sent with what it carries: the hub's copy is in other words (`carries`, read by the page's `pending.ts`).
   if (carries) message.carries = true;
   queued.push(message);
-  return [{ kind: "thread", key: thread, row: { ...bumped(row, ctx), queued } }];
+  // A thread with no title yet is named from its first message (`title_from`), as the hub names it in the same write.
+  const title = str(row.title)?.trim() || (row.named_by ?? "auto") !== "auto" ? "" : titleOfPlain(str(text) ?? "");
+  return [{ kind: "thread", key: thread, row: { ...bumped(row, ctx), ...(title ? { title } : {}), queued } }];
 }
 
 export const PREDICT: Record<string, Predict> = {
@@ -1283,40 +1275,7 @@ export const PREDICT: Record<string, Predict> = {
     const a = obj(args);
     const id = str(a.id);
     if (!id) return []; // the hub makes the id: nothing to draw until it answers
-    const row: Row = {
-      id,
-      project: a.project ?? null,
-      title: a.title ?? "",
-      role: a.role ?? null,
-      model: a.model ?? null,
-      harness: a.harness ?? null,
-      chosen: Boolean(a.model || a.harness),
-      // Its speed as the member picked it, canonical (the hub refuses one the model is not offered at).
-      ...(a.model && canonicalSpeed(a.speed) ? { speed: canonicalSpeed(a.speed) } : {}),
-      place: a.place ?? null,
-      // Where it was sent to run, as the hub keeps it (`reduce/run.rs` `named`): never dropped, or the page would draw
-      // the project's (a wrong "Cloud sandbox") until the hub's row comes. A member's discussion with Hive that names
-      // none, and is not asked for its tasks' place (`anywhere`), takes the project's discussion target; if the hub
-      // finds it cannot take this thread there, its row says so.
-      target: a.target ?? discussionTarget(a, ctx),
-      node: null,
-      state: "asleep",
-      account: null,
-      origin: a.origin ?? { kind: "member", member: ctx.member },
-      parent: a.parent ?? null,
-      outcomes: a.outcomes ?? [],
-      queued: [],
-      context: null,
-      pinned: false,
-      bumped_rev: nextBumpRev(ctx),
-      snoozed_until: null,
-      last_seq: 0,
-      last_line: "",
-      last_at: ctx.now,
-      pinned_place: null,
-      rev: 0,
-      created_rev: 0,
-    };
+    const row = newThreadRow(a, { member: ctx.member, now: ctx.now, discussionTarget: discussionTarget(a, ctx), bumpedRev: nextBumpRev(ctx) });
     return [{ kind: "thread", key: id, row }];
   },
 

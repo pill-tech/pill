@@ -90,6 +90,8 @@ import type { Folds } from "./SubagentCard";
 import { copyEntityId } from "../clipboard";
 import { ExecWhere } from "./ExecBadge";
 import { canMessageThread, joinedHere, movedIn } from "./messageable";
+import { effectiveThreadRole } from "./execLocation";
+import { startedHere } from "./pendingCreate";
 import { forgetThread } from "../chat/cardsData";
 import { PANEL_WIDTH, controlName, runNode, runState } from "./lineage";
 import { pair } from "./pair";
@@ -246,7 +248,7 @@ import { lastMark } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
-import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, heldFailed, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, saidBy, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, heldFailed, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, replyEarly, saidBy, sentTurn, sentWait, type SentTurn, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
 import type { InlineTurn, PendingFeedback } from "./pending";
 import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
@@ -2040,12 +2042,15 @@ function Live(props: {
   leaseWait?: LeaseWaitInfo | null;
   /** No turn runs yet: what the message just sent waits on (pending.ts). */
   sent?: PendingFeedback | null;
+  /** A reply is on its way and nothing is said of it yet: the line keeps its room, blank. */
+  hold?: boolean;
   stop?: boolean;
   stopping: boolean;
   onStop: () => void;
 }): JSX.Element {
   // In the turn's own line, so nothing moves as it starts: the words alone change.
   const sent = () => (props.running ? null : (props.sent ?? null));
+  const blank = () => !props.running && !sent();
   // The turn that runs: none while a message only waits for one, whatever the last one ended on.
   const turn = () => (props.running ? props.turn : undefined);
   // What the turn does now is its last block that says so (`lastActive`): a quiet line laid after it is passed over.
@@ -2087,7 +2092,7 @@ function Live(props: {
   // Thinking, gone the moment the turn streams or the hub says the sandbox is ready. A lease wait comes first.
   const readying = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() && !leaseHeld() ? sandboxStatusLine(props.sandbox) : "");
   return (
-    <Show when={props.running || !!sent()}>
+    <Show when={props.running || !!sent() || !!props.hold}>
       <Show when={!leaseHeld()} fallback={<LeaseWait thread={props.thread} wait={leaseHeld()} stop={props.stop} stopping={props.stopping} onStop={props.onStop} />}>
         <div class="live in">
           {/* Stopped from the composer while a subagent works: "Stopping" over it, so the press shows here too. */}
@@ -2097,7 +2102,7 @@ function Live(props: {
                 <Ic i={sandboxStatusIcon(props.sandbox)} class="ic s tk-i" />
               </Show>
               <span class="pls" role={readying() || sent() ? "status" : undefined}>
-                <Show when={sent()} fallback={props.stopping ? t("thread.pane.stopping") : readying() || t("thread.pane.thinking")}>
+                <Show when={sent()} fallback={blank() ? "" : props.stopping ? t("thread.pane.stopping") : readying() || t("thread.pane.thinking")}>
                   {(s) => (
                     <>
                       <Show when={s().line}>
@@ -2108,7 +2113,7 @@ function Live(props: {
                   )}
                 </Show>
               </span>
-              <Show when={props.stop && !action() && !sent()}>
+              <Show when={props.stop && !action() && !sent() && !blank()}>
                 <button type="button" class="btn" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
                   {t("thread.pane.stop")}
                 </button>
@@ -2903,6 +2908,13 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     ([id, away]) => void (id && !away && forgetThread(id)),
   );
   const role = useRow("role", () => str(row()?.role) || null);
+  // The role it runs as from its first frame: a discussion just started here names none yet, and runs as its project's
+  // Hive (`effectiveThreadRole`); one the hub named, before its row is watched. Read from the list every pane shares.
+  const roleRows = useSharedRows("role").rows;
+  const runsAs = createMemo(() => {
+    const own = role();
+    return own && str(own.id) === str(row()?.role) ? own : effectiveThreadRole(row(), str(row()?.project) || null, roleRows());
+  });
   // Read from the device's copy at once when it holds them: the watched rows come an effect later, and a composer that
   // came in after the turns were laid out would move them (and the view frames in them) under the reader.
   // The watched role row lags a role change by an effect: until it is this thread's, the device's copy is read.
@@ -2910,7 +2922,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     const r = row() ?? the().row("thread", props.id);
     const id = str(r?.role);
     const watched = role();
-    return canMessageThread(r, watched && str(watched.id) === id ? watched : id ? the().row("role", id) : undefined);
+    return canMessageThread(r, watched && str(watched.id) === id ? watched : id ? (the().row("role", id) ?? roleRows().find((x) => str(x.id) === id)) : undefined);
   });
   // Before the thread is opened: what the hub has to say of its account to verify comes with its pieces.
   createEffect(link, () => listenForVerifications(the()));
@@ -3218,7 +3230,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     const f = turns().find((t) => t.kind !== "ag" && !isSeam(t));
     return f?.kind === "me" && mayCarryBrief(f) ? f.key : null;
   });
-  const name = () => cap(str(role()?.name)) || (row()?.project ? "Hive" : str(m.workspace()?.assistant_name) || ASSISTANT_NAME);
+  const name = () => cap(str(runsAs()?.name)) || (row()?.project ? "Hive" : str(m.workspace()?.assistant_name) || ASSISTANT_NAME);
   // The workspace's assistant's own thread: at Home, of no role. Only there is the assistant's picture worn. Read off
   // the thread's own row, so a Home role thread never wears it for a beat while its role row is still on its way.
   const assistantThread = () => !!row() && !row()!.project && !str(row()!.role);
@@ -3337,8 +3349,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const turnId = () => str(row()?.turn) || null;
   const stopping = () => isStopping(props.id, running(), turnId(), activeOpenSeq());
   const stop = () => void requestStop(props.id, turnId(), send, undefined, ranAhead() ? openSeq() : null);
-  // A turn that streams now and can be stopped: the record's, one run ahead of the queue, or one stopped and not ended.
-  const live = () => running() || ranAhead() || stopping();
+  // A turn that streams now and can be stopped: the record's, one run ahead of the queue, or one stopped and not ended;
+  // and one just sent for that has begun, the record's word of it a beat behind (`sentBegun`).
+  const live = () => running() || ranAhead() || stopping() || sentBegun();
   // Not before the row is read: a pane opened again starts with no row, which is not a turn that ended.
   createEffect(
     () => (row() === undefined ? null : ([props.id, running(), turnId(), settledOpenSeq()] as const)),
@@ -3393,7 +3406,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   }));
   // A new thread: nothing said yet, and it is loaded, so it is truly empty. One that takes no messages (a task thread
   // made with no first message) is new all the same: its owner and role show, not a bare page (deskState.ts).
-  const fresh = () => emptyThread({ row: !!row(), running: running(), queued: queued(), turns: turns().length + inlineQueued().length, ask: !!attachedAsk(), window: window() });
+  const fresh = () => emptyThread({ row: !!row(), running: running(), queued: queued(), turns: turns().length + inlineQueued().length + sentAhead().length, ask: !!attachedAsk(), window: window() });
   const desk = () => deskState(deskClip(), fresh(), queued());
   // The line beside the owner: the thought it is on, the action it runs, why it waits, Done, or what stopped it.
   const deskLine = () => deskStatus(desk(), lastAg(), row(), queued() ? slotWait().reason : "", (item) => (actionsTranslated() ? saidLabel(item) : item.text));
@@ -3836,6 +3849,33 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     items.push(...renderTrayItems(renders.list()));
     return trayOrder(items);
   });
+  // A message sent that no turn has taken yet, while the thread's row still says it rests: what it waits on, for the head's
+  // word and, where the turn will say what it does, for the thread's live end (`<Live>`). One reading of both, so the head
+  // and the line under the message always say the same (pending.ts `sentWait`).
+  const hubLine = useSync();
+  const sentStage = createMemo(
+    () => {
+      const queued = (row()?.queued as Row[] | undefined) ?? [];
+      return sentWait(queued, sentAhead(), aheadNow(queued), str(row()?.state), takesTurn(), hubLine());
+    },
+    // By its words too: they are the app's, so a language switch says them again.
+    { equals: (a, b) => a.waits === b.waits && a.says?.kind === b.says?.kind && a.says?.line === b.says?.line && a.says?.text === b.says?.text },
+  );
+  const sentDue = () => sentStage().waits === "sending" || sentStage().waits === "starting";
+  // A reply whose turn began before the message it answers is here: not drawn until it is (`replyEarly`).
+  const earlyReply = createMemo(() => replyEarly(turns(), sentAhead(), sentDue()));
+  // The turn of the message sent from here has begun in the transcript, and the thread's row does not say so yet.
+  const sentTurnNow = createMemo<SentTurn | null>((was) =>
+    sentTurn(was ?? null, {
+      thread: props.id,
+      rests: !!row() && !running() && !queued(),
+      ended: str((row()?.last_turn as Row | null | undefined)?.turn),
+      due: sentDue(),
+      open: openSeq() !== null && liveAg()?.live === true,
+      newest: turns().filter((t) => t.kind === "me").pop()?.key ?? "",
+    }),
+  );
+  const sentBegun = () => sentTurnNow()?.begun === true;
   // The live end's one sentence (`liveEndSays`), for the kinds this pane draws as a line of their own: a question for
   // the member that holds the turn, Stuck, and a question to another thread. A turn held by a row of the background
   // group, and a thread at rest that waits on it, are said by the group's own line alone ("Waiting on N in the
@@ -3877,18 +3917,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // started and opened: `startedLoaded` covers both lists, `openedRows`' among them): before that its count and its
   // wait are the pane opening, never said (`Tray`'s `ready`).
   const trayReady = () => trayReadyOf({ window: window() as Window | undefined, row: row(), jobs: jobsLoaded(), threads: startedLoaded() });
-  // A message sent that no turn has taken yet, while the thread's row still says it rests: what it waits on, for the head's
-  // word and, where the turn will say what it does, for the thread's live end (`<Live>`). One reading of both, so the head
-  // and the line under the message always say the same (pending.ts `sentWait`).
-  const hubLine = useSync();
-  const sentStage = createMemo(
-    () => {
-      const queued = (row()?.queued as Row[] | undefined) ?? [];
-      return sentWait(queued, sentAhead(), aheadNow(queued), str(row()?.state), takesTurn(), hubLine());
-    },
-    // By its words too: they are the app's, so a language switch says them again.
-    { equals: (a, b) => a.waits === b.waits && a.says?.kind === b.says?.kind && a.says?.line === b.says?.line && a.says?.text === b.says?.text },
-  );
   const sentSays = () => (live() ? null : sentStage().says);
   // The head's one word (ruling 33).
   const word = () =>
@@ -3897,7 +3925,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       askHolds: askHoldsNow(),
       stuck: !!(row()?.quiet as Row | null | undefined)?.stuck_at,
       queued: queued(),
-      running: running(),
+      running: running() || sentBegun(),
       waits: setupHeld() ? "model" : sentStage().waits,
       lastHow: str((row()?.last_turn as Row | null | undefined)?.how) || null,
       settled: settled(),
@@ -4016,6 +4044,45 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const starts = useStartModel(m, () => (cacheOffered() || setupUnbegun(row())) && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
   // A new project's setup with nothing to run on yet (`setupWaits.ts`): said in its row and in the head.
   const setupHeld = createMemo(() => setupWaits(row(), role(), { model: starts.model(), bare: starts.bare() }));
+  // The reply's sender, drawn from the frame the message is: a message sent to a thread at rest and on its way to its turn
+  // (sending, starting, then running with nothing said yet) has its reply's head and live line under it at once, in the
+  // reply's own place, so nothing under the message moves until the reply does. Never where no reply is coming yet: a
+  // message queued, one waiting for the hub or for a model. Kept by the thread it is for (a pane may be given another).
+  // Its copy may land before the thread's row says its turn runs, or after: it stays through either, until a turn ends.
+  // The hub lost under it (`unsent`): it goes, its room with it, as the Offline bar comes in over the thread by about as
+  // much, so the line under it stays near where it was; back with the hub. Refused: it goes with its message, whatever
+  // the thread ends on (a fork may end on a message of the member's: `meBefore`, the last one before this send).
+  let endedBefore = "";
+  let meBefore = "";
+  const senderAhead = createMemo<string | null>((was) => {
+    const ts = turns();
+    const last = ts[ts.length - 1];
+    if (setupHeld()) return null;
+    const { waits } = sentStage();
+    const ended = str((row()?.last_turn as Row | null | undefined)?.turn);
+    if (!live()) {
+      const lastMe = last?.kind === "me" ? last.key : "";
+      if (waits === "sending" || waits === "starting") {
+        // As the send begins, once: its own copy may land while it still starts.
+        if (was !== props.id || ended !== endedBefore) meBefore = lastMe;
+        endedBefore = ended;
+        return props.id;
+      }
+      if (waits !== null || was !== props.id || queued() || settled() || ended !== endedBefore) return null;
+      return (lastMe && lastMe !== meBefore) || sentAhead().some((p) => p.taken && !p.steer) ? props.id : null;
+    }
+    // Its turn runs: until the first of the reply is here under the message, which brings its own.
+    if (earlyReply() !== null) return props.id;
+    if (was !== props.id || liveAg()?.live === true) return null;
+    return sentAhead().length === 0 && last?.kind === "ag" ? null : props.id;
+  });
+  // What the reply is to run on, as its head says it; not said where the message tags a model of its own.
+  const senderModel = () => {
+    const last = turns()[turns().length - 1];
+    const sent = sentAhead()[0] ?? (last?.kind === "me" ? last : undefined);
+    if (((sent?.mentions as Row[] | undefined) ?? []).some((x) => x?.kind === "model")) return "";
+    return modelWords(str(row()?.model) || str(runsAs()?.model) || null, m.models());
+  };
   const caches = createMemo(() => cacheOffered() && !!row() && runsOnHarness(pickerData.index(), pickOf(row()), pickOf(role()), starts.model()) === CACHE_HARNESS);
   // ── The lineage (T6, T7, T9), a run opened as a thread (T8), and computer use (C3 to C8) ──────────────────────────
   // The address inside this thread: a run it started (`…/in/<run>`), and the lineage open for this visit (`…/lineage`).
@@ -4543,7 +4610,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   });
   const shown = createMemo(() => {
     const { start, end } = list.span();
-    return turns().slice(start, end);
+    const early = earlyReply();
+    const ts = turns().slice(start, end);
+    return early === null ? ts : ts.filter((t) => t.key !== early);
   });
   // ── Prompt-to-Top (promptAnchor.ts) ──────────────────────────────────────────────────────────────────────────────
   // A message sent from this composer is put at the top of the screen with room below it for its reply, which unfolds
@@ -5000,7 +5069,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // Everything drawn at the end of the thread grows it: the turns, what was sent and queued, the Desk's perch on an
     // ask, the live line and how it ends, the running row, what waits for a machine or a hand on the screen, the asks
     // for access and requests. Kept at the end through each of them while it follows.
-    () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), sentSays(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), uploading()],
+    () => [turns(), sentAhead(), inlineQueued(), looseAsks(), perchOn(), desk(), placed(), live(), liveEndKind(), ownLine(), sentSays(), inlineCurrent(), inlineNext(), cuaActive(), waiting(), access(), requests(), senderAhead(), uploading()],
     () => {
       // Drawn just now: marked before a message just sent, or the end, is measured.
       lastDrawn.mark();
@@ -6096,6 +6165,14 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const deskOverFoot = createMemo(deskOverAt);
   /** How the file beside the thread stands in its pane (`data-dl`), if one is there. */
   const sideFile = () => (beside() ? (beside()!.view && !phone() ? "expanded" : fileMode(layout.host(), phone())) : undefined);
+  // Drawn as the screen left New thread for it: its name keeps to one line while it stays on screen, so a longer one the
+  // hub gives it never grows the head over the message just sent. It wraps as any other the next time it is opened.
+  const madeHere = untrack(() => (startedHere(props.id) ? props.id : null));
+  const [fresher, setFresher] = createSignal(madeHere !== null, { ownedWrite: true });
+  createEffect(parked, (away) => void (away && setFresher(false)));
+  const oneLine = () => fresher() && madeHere === props.id;
+  // The hub has not made it yet, as far as the page knows.
+  const startedNow = () => !!row() && Number(row()!.rev) === 0;
   /** Where the pane stands as it is made: which marks it starts with (`seedPane`). Read here, never in its `ref`. */
   const born = untrack(() => ({ split: props.split?.role, dl: sideFile(), lin: linBeside() ? "beside" : null }));
   return (
@@ -6138,7 +6215,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       </Show>
       {/* Two panes side by side: this pane's bar (its focus cue and its tools) above its head. */}
       <Show when={props.split}>{(sp) => sp().bar() as JSX.Element}</Show>
-      <header class="thh u-trail-h">
+      <header class="thh u-trail-h" data-one-line={oneLine() ? "" : undefined}>
         {/* The screens above it, over its title. The second of two panes says the threads above its own, which open in it. */}
         <Show when={!secondPane()} fallback={<SecondPaneTrail id={props.id} project={routeProject()} />}>
           <ScreenTrail shape="stacked" frame={() => ({ split: !!props.split })} />
@@ -6168,9 +6245,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           </Show>
           <Show when={nameWhy()}>{(why) => <p class="sub th-mvw">{why()}</p>}</Show>
           <Show when={forkParent()}>{(parent) => <ForkedFrom parent={parent()} />}</Show>
-          {/* The quiet line: the thread's one state word (ruling 33), then the place it runs in where that says something. */}
-          <Show when={row()}>
-            <p class="sub th-q">
+          {/* The quiet line: the thread's one state word (ruling 33), then the place it runs in where that says something.
+              Its room is kept with no words to say, so the head is as tall before the thread's row is read as after. */}
+          <p class="sub th-q">
+            <Show when={row()}>
               <span class="th-word" data-bad={word() === "Failed" || word() === "Stuck" ? "" : undefined}>
                 {headSaid(word())}
               </span>
@@ -6184,8 +6262,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
               <ExecWhere thread={row()} project={m.projects().find((p) => p.id === row()?.project)}>
                 {(badge) => <span class="exw">{badge}</span>}
               </ExecWhere>
-            </p>
-          </Show>
+            </Show>
+          </p>
         </div>
         {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Snooze and Settle or
             Restore are in More on both frames. */}
@@ -6478,7 +6556,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           )}
         </Show>
         {/* A thread the device does not hold yet: what is known of it, until its window comes. */}
-        <Show when={turns().length === 0 && !attachedAsk() && (window()?.loading || window()?.failed)}>
+        {/* (Never one just started here, nor one with a message of the reader's drawn in it: what is known of it is that.) */}
+        <Show when={turns().length === 0 && !attachedAsk() && !startedNow() && sentAhead().length === 0 && uploading() === 0 && (window()?.loading || window()?.failed)}>
           <div class="th-wait" aria-busy={window()?.loading ? "true" : undefined}>
             <Show when={window()?.failed} fallback={<p class="th-wait-line">{str(row()?.last_line) || t("thread.pane.loading")}</p>}>
               <p class="nil">{t("thread.pane.threadNotOpened")}</p>
@@ -6675,6 +6754,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             // The discussion's first message (`pendingBriefId`): its brief drawn as its copy's will be (`BriefedWords`).
             const briefed = () => p().id === pendingBriefId() && pBriefable();
             const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());
+            // Whether its copy may be edited (`EditableMessage`'s `editable`): the member's own words, carrying nothing. Sent
+            // with what it carries (`attached`), its copy ends with the hub's block, though these words have none yet.
+            const editsLater = () => (!p().by || ownMessage(p().by, status()?.member)) && !p().via && !settled() && !p().attached && raw().trim().length > 0 && !(pAttachable() && readAttached(raw()));
             // Drawn as the reader sends it (not already waiting as the thread opened) and held at the top: its words come in
             // there (`me-in`). Any other just sent, at the end, grows out of the composer's corner (`arriveSent`): one
             // entrance each, on what the message holds and never on its own box, whose place on screen the hold reads.
@@ -6722,14 +6804,19 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
                   {/* Its dictated mark as its copy will carry it, so the bubble does not grow when the copy lands. */}
                   <MeDictated when={sentDictated()} />
                 </div>
-                {/* The row its copy will carry (its time, and room for its edit), so the message does not grow when the copy
-                    takes its place. */}
-                <span class="me-tl">
+                {/* The row its copy will carry (its time and its actions), so the message does not grow when the copy takes its
+                    place. */}
+                <span class="me-tl" data-three={editsLater() && canFork() ? "" : undefined}>
                   <Stamp at={p().at} class="me-ts" />
-                  {/* Copy is on every message with words, settled or not: its room is kept either way. */}
-                  <span class="ib me-copy" aria-hidden="true" style={{ visibility: "hidden" }}>
-                    <Ic i="i-copy" class="ic s" />
-                  </span>
+                  {/* The same actions its copy will have, dimmed and not pressable yet (`soon`, message-actions.css): its time
+                      stands where it will stay. */}
+                  <For each={["i-copy", ...(editsLater() ? ["i-edit"] : []), ...(canFork() ? ["i-fork"] : [])]}>
+                    {(i) => (
+                      <span class={i === "i-copy" ? "ib me-copy soon" : "ib soon"} aria-hidden="true">
+                        <Ic i={i} class="ic s" />
+                      </span>
+                    )}
+                  </For>
                 </span>
               </article>
             );
@@ -6737,6 +6824,18 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         </For>
         {/* Sent while its files upload (`uploadSend.ts`): the bubble it will be, until they are kept and it goes. */}
         <UploadBubbles thread={props.id} messageable={messageable()} />
+        {/* The reply's sender, before its reply (`senderAhead`): the real turn's own markup and place, which takes over in the
+            frame it comes, with no entrance. Unsaid to a reader: the live line under it says what goes on. */}
+        <Show when={senderAhead()}>
+          <article class="ag" data-ahead="" aria-hidden="true">
+            <h3 class="hd">
+              <Show when={assistantThread()} fallback={<Pg harness={str(row()?.harness) || str(runsAs()?.harness) || null} />}>
+                <AssistantAvatar size={28} fallback={<Pg harness={str(row()?.harness) || null} />} />
+              </Show>
+              {name()} <Show when={senderModel()}>{(words) => <span class="role">{words()}</span>}</Show>
+            </h3>
+          </article>
+        </Show>
         <For each={inlineCurrent()} keyed={(t) => t.key}>
           {(t) => inlineRow(t)}
         </For>
@@ -6842,7 +6941,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           </div>
         </Show>
         <Show when={liveEndKind() === "waiting"} fallback={
-          <Show when={ownLine()} fallback={<Show when={!trayWaits() || runsBeside() || sentSays()}><Live turn={liveAg()} running={live()} thread={props.id} sent={sentSays()} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
+          <Show when={ownLine()} fallback={<Show when={!trayWaits() || runsBeside() || sentSays() || senderAhead()}><Live turn={liveAg()} running={live()} thread={props.id} sent={sentSays()} hold={!!senderAhead()} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
             {(said) => (
               // The live end names exactly one thing (7.2): a question for the member, Stuck, or a question to another
               // thread. What holds the turn in the background group, and the group at rest, are the group's line.

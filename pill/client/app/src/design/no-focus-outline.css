@@ -110,6 +110,9 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
     :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.pob *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*))::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
     /* A model's and a place's chip cut what reaches past them (kit/model-picker.css): theirs is on the pill's own edge. */
     .u-btn:is(.u-mp-chip,.u-mp-place):focus-visible::after{inset:0}
+    /* New thread's place on a phone's state line: its box is its words', so the ring is on the capsule round them. */
+    html[data-u-at="phone"] .ntp-pill.ntp-quiet:focus-visible{outline:none !important}
+    html[data-u-at="phone"] .ntp-pill.ntp-quiet:focus-visible::before{outline:2px solid CanvasText !important;outline-offset:-2px}
     /* The Board's bar, at the window's very top, the same (app.css): inside each button's 44, so the window never cuts it.
        A choice of its pill has it on the fill, which is 32 in that 44. */
     .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib,.ab-btn,[data-slot="segmented-control-item"]):focus-visible{position:relative;outline:none !important}

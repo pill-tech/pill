@@ -192,7 +192,10 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "ledger", sheets: ["design/outcome-ledger.css"] },
   // Settings' snooze times and the Assistant's own screens.
   { name: "assistant", sheets: ["design/r5a-settings.css", "design/r5a-assistant.css"] },
-  { name: "core", sheets: { from: ["design/r5a-core.css", "design/slot-wait.css"] } },
+  { name: "core", sheets: { from: ["design/r5a-core.css", "design/picker-fixes.css"] } },
+  // A thread's work, live and after, and its times.
+  { name: "tools", sheets: ["design/thread-tools.css"] },
+  { name: "pickers", sheets: { from: ["design/picker-fixes.css", "design/slot-wait.css"] } },
   // High Contrast's, for what only a later screen draws: where forms.css has the app's own.
   { name: "contrast", sheets: ["design/high-contrast-later.css"] },
   { name: "questions", sheets: ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"] },

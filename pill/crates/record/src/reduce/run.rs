@@ -14220,6 +14220,24 @@ mod kept_from_sender_tests {
 }
 
 #[cfg(test)]
+mod first_message_titles {
+    use super::title_from;
+
+    /// A thread's name from its first message, on the cases the app draws
+    /// its own by at Send (`client/sync/src/title.ts`).
+    #[test]
+    fn a_title_is_the_first_line_cut_at_a_word() {
+        let held: serde_json::Value = serde_json::from_str(include_str!("../../../proto/fixtures/thread_titles.json")).unwrap();
+        let cases = held["cases"].as_array().unwrap();
+        assert!(cases.len() > 10);
+        for case in cases {
+            let (text, title) = (case["text"].as_str().unwrap(), case["title"].as_str().unwrap());
+            assert_eq!(title_from(text), title, "{text:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod fork_titles {
     use super::fork_title;
 

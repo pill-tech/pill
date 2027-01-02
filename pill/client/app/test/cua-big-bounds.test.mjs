@@ -576,7 +576,7 @@ for (const [name, form] of [
       const { id } = await ownThread(app, "Checking the payout screens");
       const asked = "Walk through the payout screens and say what is off.";
       assert.equal((await app.run(`__pill.the().send("thread.send", { thread: ${J(id)}, text: ${J(asked)} }).answer`)).ok, true);
-      await app.until(`document.querySelectorAll('.th article.ag').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(id)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
+      await app.until(`document.querySelectorAll('.th article.ag:not([data-ahead])').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(id)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
       const long = Array.from({ length: 40 }, (_, n) => `Screen ${n + 1}: the totals line up with the ledger.`).join("\n\n");
       const told = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread: id, entries: [{ kind: "text", text: long }] }) }).then((r) => r.json());
       assert.equal(told.ok, true, J(told));

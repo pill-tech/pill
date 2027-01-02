@@ -11,7 +11,8 @@ export const MSGS = `document.querySelector('.th .msgs')`;
 export const JUMP = ".th .desk-dn";
 export const SENT = `document.querySelector('.th .msgs > .live > .tk[data-sent]')`;
 
-/** Where the thread stands, the message holding `mark` on its screen (`reply`: one is drawn under it), and how much of the
+/** Where the thread stands, the message holding `mark` on its screen (`reply`: one is drawn under it, not only the sender
+ * drawn before it, `data-ahead`), and how much of the
  * screen is a spacer alone. */
 export const STATE = (mark) => `(() => {
   const s = ${MSGS}, b = s.getBoundingClientRect();
@@ -21,7 +22,7 @@ export const STATE = (mark) => `(() => {
   return { t: Math.round(performance.now()), top: Math.round(s.scrollTop), gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), view: s.clientHeight, blank: Math.round(blank),
     me: r ? Math.round(r.top - b.top) : null, inset: Math.round(parseFloat(getComputedStyle(s).paddingTop)), anchor: s.dataset.anchor ?? null, jump: !!document.querySelector(${J(JUMP)}),
     says: tk?.textContent.trim() ?? null, kind: tk?.dataset.sent ?? null, head: document.querySelector('.th .th-word')?.textContent.trim() ?? null, bar: /Try again/.test(document.querySelector('.app')?.textContent ?? ''), tkUnder: q && r ? Math.round((q.top - r.bottom) * 10) / 10 : null, tkH: q ? q.height : null,
-    reply: !!me && [...s.querySelectorAll(':scope > article.ag')].some((a) => me.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) };
+    reply: !!me && [...s.querySelectorAll(':scope > article.ag:not([data-ahead])')].some((a) => me.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) };
 })()`;
 /** The thread's header: how tall, on how many lines its title is, and how many times `word` can be read on screen. */
 export const HEAD = (word) => `(() => {
@@ -114,9 +115,11 @@ export const ALL_TOLD = `(async () => {
 })()`;
 
 const UP = (mode) => `typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .app') && !!__pill.the().status?.member`;
-const features = (finger, still) => [
+const features = (finger, still, contrast = "") => [
   ...(finger ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]] : []).map(([name, value]) => ({ name, value })),
   { name: "prefers-reduced-motion", value: still ? "reduce" : "no-preference" },
+  // Windows' High Contrast, its dark or its light one.
+  ...(contrast ? [["forced-colors", "active"], ["prefers-color-scheme", contrast]] : [["forced-colors", "none"]]).map(([name, value]) => ({ name, value })),
 ];
 
 /** The app in Chrome (`openApp`), as a page the cases drive. */
@@ -125,11 +128,11 @@ export function chromePage(app) {
   const page = {
     run: (e) => app.run(e),
     until: (e, ms = 10_000) => app.until(e, ms),
-    size: async ({ width, height, finger = false }, mode = "ink", still = false) => {
+    size: async ({ width, height, finger = false }, mode = "ink", still = false, contrast = "") => {
       if (touched && !finger) await app.renew();
       await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-      await app.send("Emulation.setEmulatedMedia", { features: features(finger, still) });
+      await app.send("Emulation.setEmulatedMedia", { features: features(finger, still, contrast) });
       touched = finger;
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
       await app.until(UP(mode), 60_000);

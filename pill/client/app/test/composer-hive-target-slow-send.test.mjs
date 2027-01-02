@@ -202,8 +202,10 @@ test("Composer and ExecWhere read the same role: Hive for a just-sent discussion
   assert.doesNotMatch(composer, /threadRole/);
   assert.match(composer, /if \(props\.row\) return effectiveThreadRole\(props\.row, projectId\(\), roles\(\)\);/);
   assert.match(composer, /return sent \? projectHiveRole\(roles\(\), sent\.project\) : null;/);
-  // Noted before thread.create goes (its project only: Review 1 M4); forgotten on refusal, rollback, the hub's row, or leaving.
-  assert.ok(composer.indexOf("notePendingCreate(id, { project: props.project ?? null });") < composer.indexOf('const created = p.send("thread.create"'));
+  // Noted before thread.create goes, with the row it was sent as; forgotten on refusal, rollback, or leaving, and read no
+  // more once the hub's row is in (pending-create.test.mjs).
+  const noted = composer.indexOf("notePendingCreate(id, { project, row: rowSent(createArgs, c,");
+  assert.ok(noted > 0 && noted < composer.indexOf('const created = p.send("thread.create", createArgs);'));
   assert.doesNotMatch(composer, /pendingHome|place: c\.place \?\? null,/);
   assert.match(composer, /void created\.answer\.then\(\(a\) => void \(!a\.ok && forgetPendingCreate\(id\)\), \(\) => \{\}\);/);
   assert.match(composer, /rolledBack = true;\n\s+forgetPendingCreate\(id\);/);

@@ -18,6 +18,7 @@ const AHEAD_OF = [
   ["design/r5a-core.css", ["design/outcome-ledger.css", "design/r5a-settings.css", "design/r5a-assistant.css"]],
   ["design/first-over-settings.css", ["design/r5b-ops.css"]],
   ["design/r5c-polish.css", ["design/r5b-accounts-usage.css"]],
+  ["design/picker-fixes.css", ["design/thread-tools.css"]],
   ["design/slot-wait.css", ["design/high-contrast-later.css", "design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"]],
   ["design/copy-id.css", ["design/roles.css", "design/roles-ux.css", "design/stepper.css"]],
   ["design/structured-content.css", ["design/sender-name.css"]],

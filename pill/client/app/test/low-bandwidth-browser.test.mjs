@@ -347,8 +347,9 @@ test("a load stopped before its one answer came leaves no address behind: a file
 });
 
 test("drawn before the first line opened, an ask's pictures and attachments, a deliverable's card and its tile are held once the hub has said so", async () => {
-  // No line before it is raised: the thread is on screen, and its card would read what the ask attaches, which then stays drawn.
-  await app.run(`(__lb.clear(), (__lb.down = true))`);
+  // No line before it is raised, and nothing known of the hub: the thread is on screen, and its card would read what the ask
+  // attaches, which then stays drawn, or decide by the hub's own fast line that nothing is held.
+  await app.run(`(__lb.clear(), (__lb.down = true), __pill.showLowBandwidth({ connecting: true }), true)`);
   cmd(app.hub, "ask.raise", {
     thread: made.thread,
     title: "Put the new hero live?",

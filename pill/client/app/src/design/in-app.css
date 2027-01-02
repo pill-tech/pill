@@ -1408,6 +1408,15 @@ html[data-u-kb] .phn .iac-foot {
     color: ButtonText !important;
     box-shadow: inset 0 0 0 1px ButtonBorder;
   }
+  /* The quiet form's box is its words' own line: its face and ring stand on the capsule round them, pressed or not. */
+  html[data-u-at="phone"] .ntp-pill.ntp-quiet {
+    background-color: transparent !important;
+    box-shadow: none;
+  }
+  html[data-u-at="phone"] .ntp-pill.ntp-quiet::before {
+    background: ButtonFace !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .ntp-pill {
@@ -1647,6 +1656,59 @@ html[data-u-at="phone"] .ntp-pill > .ntp-lead {
   width: 20px;
   height: 20px;
 }
+/* Its quiet form, where a thread's head says how it stands (New thread on a phone): that line's own type, tone and height
+   (at any text size), `Start in`, the place's mark, its name in full ink and the chevron, with no fill at rest. Pressed or open it stands on a capsule of its own
+   (`::before`, drawn behind and moving nothing); a finger has 44px of it (`::after`). */
+html[data-u-at="phone"] .ntp-pill.ntp-quiet {
+  position: relative;
+  isolation: isolate;
+  gap: 6px;
+  height: var(--u-ls-20, 20px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-u-at="phone"] .ntp-pill.ntp-quiet::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -2px -8px;
+  border-radius: var(--u-r-pill);
+  background: transparent;
+  pointer-events: none;
+}
+html[data-u-at="phone"] .ntp-pill.ntp-quiet:is(:active, .open)::before {
+  background: var(--u-control-g);
+}
+html[data-u-at="phone"] .ntp-pill.ntp-quiet::after {
+  content: "";
+  position: absolute;
+  inset: calc((var(--u-ls-20, 20px) - 44px) / 2) -8px;
+}
+html[data-u-at="phone"] .ntp-quiet > .ntp-in {
+  flex: none;
+}
+html[data-u-at="phone"] .ntp-quiet > .ntp-pn {
+  color: var(--u-text);
+}
+html[data-u-at="phone"] .ntp-pill.ntp-quiet > .ntp-lead {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  color: inherit;
+}
+/* A glyph stands bare, as the state line's marks do; a project's picture or capsule is a shape of its own. */
+html[data-u-at="phone"] .ntp-pill.ntp-quiet > .ntp-lead:has(> .ic) {
+  background: none;
+}
+html[data-u-at="phone"] .ntp-pill.ntp-quiet > .ntp-lead > .ic.ic {
+  width: 16px;
+  height: 16px;
+}
+
 /* The phone's sheet: the marks on the sheet's own 16px edge, under its title and the field's start; the row in force
    reaches 10px past them. The field stays put and the list alone scrolls, in whatever the keys leave, to the sheet's
    foot: its last row clears the home indicator, the others pass under it. */

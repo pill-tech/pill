@@ -145,11 +145,13 @@ test("a project's capsule is drawn whole, bare and in line in every list that sh
         };
         const mixed = ["capsule", "picture", "letter", "glyph"];
         const pill = { desktop: 18, tablet: 22, phone: 20 }[view];
+        // New thread's, on a phone, is words of the head's 20px state line: its mark is the size that line's marks are.
+        const start = view === "phone" ? 16 : pill;
         const tile = { desktop: 20, tablet: 24, phone: 28 }[view];
 
         await scene("new", async () => {
           await goTo({ project: harbor, screen: { kind: "new" } }, `!!document.querySelector('.th.fresh .ntp-pill .pic.cap')`);
-          await look("new-pill", ".th.fresh .ntp-pill .ntp-pic", [".ntp-pill", ".ntp-pn"], { size: pill });
+          await look("new-pill", ".th.fresh .ntp-pill .ntp-pic", [".ntp-pill", ".ntp-pn"], { size: start });
           await press(`document.querySelector('.th.fresh .ntp-pill')`);
           await app.until(`!!document.querySelector('.ntp .ntp-o')`, 10_000);
           await wait(500);

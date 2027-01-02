@@ -858,7 +858,7 @@ describe("brief-context isolation (#39137)", () => {
     assert.match(pending, /<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s+text=\{pBriefable\(\) \? stripBriefContext\(raw\(\)\)\.shown : raw\(\)\}/);
     assert.match(pending, /<BriefedWords\s+brief=\{b\(\)\}\s+target=\{briefDeliverable\(raw\(\)\)\}[^>]*onOpen=\{openBriefDeliverable\}\s*\/>/);
     // Its dictated mark in its bubble, as its copy's (Versions.tsx MeDictated); its row under the bubble, a typed one's.
-    assert.match(pending, /const sentDictated = \(\) => dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\);[\s\S]*?<div class="me-b" data-dict=\{sentDictated\(\) \? "" : undefined\} lang=\{bodyLang\(raw\(\)\)\}[\s\S]*?<MeDictated when=\{sentDictated\(\)\} \/>\s*<\/div>[\s\S]*?<span class="me-tl">/);
+    assert.match(pending, /const sentDictated = \(\) => dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\);[\s\S]*?<div class="me-b" data-dict=\{sentDictated\(\) \? "" : undefined\} lang=\{bodyLang\(raw\(\)\)\}[\s\S]*?<MeDictated when=\{sentDictated\(\)\} \/>\s*<\/div>[\s\S]*?<span class="me-tl"[^>]*>/);
     assert.doesNotMatch(t, /MeFoot|me-foot/, "no foot of its own: the mark is in the bubble");
     assert.doesNotMatch(pending, /dictatedMessage\([^)]*, true\)/, "never read past a brief it may not carry");
     assert.equal(t.match(/<BriefedWords\b/g)?.length, 2, "the settled and the pending bubble, one renderer");

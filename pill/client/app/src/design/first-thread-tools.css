@@ -1,0 +1,5 @@
+/* What the first screen has of a thread's work and its times (thread-tools.css, which comes with the first screen that
+   draws a thread: late.ts), just under that sheet, as it stood in it. */
+
+/* A time (ui.tsx: Stamp, Span), on Home's rows as in a thread. */
+:is(.th,.s10k) .ts{display:inline-flex;align-items:baseline;gap:6px;font:var(--t-time);font-variant-numeric:tabular-nums;color:var(--text-2);white-space:nowrap;-webkit-user-select:none;user-select:none;transition:opacity .12s}

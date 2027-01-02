@@ -31,8 +31,9 @@ export interface Pending {
   mentions: Row[];
   at: number;
   /**
-   * Where the transcript stood when it was first drawn (-1 until then): its last seq. Its copy is a message of the same
-   * words after it, whatever the window holds or drops before it (P2-2).
+   * Where the transcript stood when it was first drawn (-1 until then; 0 for a new thread's first message, which nothing
+   * comes before): its last seq. Its copy is a message of the same words after it, whatever the window holds or drops
+   * before it (P2-2).
    */
   since: number;
   /** The turns with no seq it was drawn beside (made-up keys, as tests write them): none of them is its copy. */
@@ -588,13 +589,25 @@ export function sentNow(thread: string, text: string, mentions: Row[], attached 
 }
 
 /**
+ * The first message of a thread just opened for it, words alone: drawn as sent from now, as `sentNow`. Nothing is in the
+ * thread before it, so its copy is known from the start (`since: 0`): the transcript's first read may hold it already (a
+ * slow line, a quick hub), and marked only there it would be taken for an older one, the message drawn twice.
+ */
+export function sentFirst(thread: string, text: string, mentions: Row[]): string {
+  const id = `pnd${++n}`;
+  setAll((xs) => [...xs, { id, thread, text, mentions, at: Date.now(), since: 0, attached: false }]);
+  return id;
+}
+
+/**
  * The first message of a thread just opened for it, sent with what it carries (comments, references, files): drawn as
  * sent from now, `shown` (its words with what it carries, `previewAttached`) until the hub's copy comes. `cmd`: the id
- * of the `thread.send_attached` that sends it, by which its queued row is known (`pendingFor`'s `sentWith`).
+ * of the `thread.send_attached` that sends it, by which its queued row is known (`pendingFor`'s `sentWith`). `since: 0`:
+ * as `sentFirst`.
  */
 export function sentCarrying(thread: string, text: string, shown: string, mentions: Row[], cmd?: string): string {
   const id = `pnd${++n}`;
-  setAll((xs) => [...xs, { id, thread, text, mentions, at: Date.now(), since: -1, attached: true, first: true, shown, ...(cmd ? { cmd } : {}) }]);
+  setAll((xs) => [...xs, { id, thread, text, mentions, at: Date.now(), since: 0, attached: true, first: true, shown, ...(cmd ? { cmd } : {}) }]);
   return id;
 }
 
@@ -919,6 +932,51 @@ function takenCopy(thread: string, turns: Turn[], id: string, began: number, is:
 function answeredFor(thread: string, id: string, copy: Turn | undefined, seenAt: Map<string, number>, now: number): number {
   if (!copy || putBack(id) || waited.get(thread)?.has(id)) return 0;
   return Math.max(0, (seenAt.get(copy.key) ?? now) + GIVE_UP_MS - now);
+}
+
+/**
+ * The key of the reply whose turn began before the message it answers is here. The hub writes a turn's start and then the
+ * message the turn took, and the two may come in separate pushes: the reply, a head with nothing under it yet, would stand
+ * over the message still drawn as sent, and change places with it a frame later. It is left out until the copy comes (the
+ * sender drawn ahead stands for it). Null for a turn that has its message, or has said anything.
+ *
+ * `due`: the thread's next turn takes one drawn as sent (`sentWait` says `sending` or `starting`). Its row, which says a
+ * turn has taken it (`taken`), comes apart from the transcript and may be the later of the two.
+ */
+export function replyEarly(turns: readonly Turn[], drawn: readonly Pending[], due = false): string | null {
+  const reply = turns[turns.length - 1];
+  if (reply?.kind !== "ag" || !reply.live || reply.blocks.length > 0 || !drawn.some((x) => (x.taken || due) && !x.steer)) return null;
+  const before = turns[turns.length - 2];
+  const took = before && before.kind !== "ag" && "firstSeq" in before ? before.firstSeq : undefined;
+  return took !== undefined && reply.firstSeq !== undefined && took > reply.firstSeq ? null : reply.key;
+}
+
+/** A message sent from a thread's pane, until the thread's row says a turn runs: `ended`, `before` as it was sent. */
+export interface SentTurn {
+  thread: string;
+  /** The turn that had ended last, as the row said it. */
+  ended: string;
+  /** The newest message of a person's the transcript had. */
+  before: string;
+  /** The transcript has its turn, and that turn is open. */
+  begun: boolean;
+}
+
+/**
+ * Whether the turn of a message sent from here has begun, told by the transcript alone: the hub tells a thread's row
+ * apart from its transcript, and the row may be the later by most of a second. Until it comes the thread would read as
+ * at rest under a reply that has begun: no live line, its head "Idle". Null with nothing sent, and once the row says
+ * (`rests` false), as it does of the turn's end too (`ended` is another).
+ *
+ * `due`: as `replyEarly`'s. `open`: the newest turn of the transcript is open. Only a turn that came with a message newer
+ * than any there was at the send: one left open by a turn that was lost, or whose end is late, never counts.
+ */
+export function sentTurn(was: SentTurn | null, now: { thread: string; rests: boolean; ended: string; due: boolean; open: boolean; newest: string }): SentTurn | null {
+  if (!now.rests) return null;
+  const kept = was?.thread === now.thread && was.ended === now.ended ? was : null;
+  if (!kept) return now.due ? { thread: now.thread, ended: now.ended, before: now.newest, begun: false } : null;
+  const begun = now.open && now.newest !== "" && now.newest !== kept.before;
+  return begun === kept.begun ? kept : { ...kept, begun };
 }
 
 /**

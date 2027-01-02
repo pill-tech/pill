@@ -258,8 +258,8 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   // Else the live end's own line (a question for the member, Stuck, a question to another thread: `ownLine`); else Live,
   // unless the thread waits on its background group, which its group's line alone says (`trayWaits`);
   // a command of its own running beside a sub-agent keeps its live line even then (`runsBeside`), and a message just sent
-  // says what it waits on there, with no turn running (`sentSays`).
-  assert.match(thread, /<Show when=\{liveEndKind\(\) === "waiting"\} fallback=\{\s*<Show when=\{ownLine\(\)\} fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\) \|\| sentSays\(\)\}><Live turn=\{liveAg\(\)\} running=\{live\(\)\}/);
+  // says what it waits on there, with no turn running (`sentSays`), under the sender drawn for its reply (`senderAhead`).
+  assert.match(thread, /<Show when=\{liveEndKind\(\) === "waiting"\} fallback=\{\s*<Show when=\{ownLine\(\)\} fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\) \|\| sentSays\(\) \|\| senderAhead\(\)\}><Live turn=\{liveAg\(\)\} running=\{live\(\)\}/);
   // The live end's turn is the running version's: the opened one's turns when it is that version, else read anew.
   // Read as the transcript is: a channel's or a contact's thread keeps its old messages the member's (#41155).
   assert.match(thread, /const liveAg = createMemo\(\(\) => \{\s*const ts = picked\(\) === null \|\| picked\(\) === current\(\) \? turns\(\) : read\(currentPieces\(\), props\.id, \{ legacyChannel: legacyChannel\(\) \}\);/);
@@ -267,7 +267,7 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   assert.doesNotMatch(thread, /<Show when=\{queued\(\)\} fallback=\{<Live/, "never the wait for a queued thread whose turn streams");
   // Stop, from the live line or the composer, is `requestStop`, marked against the turn that streams.
   assert.match(thread, /const ranAhead = \(\) => liveEndKind\(\) === "ahead";/);
-  assert.match(thread, /const live = \(\) => running\(\) \|\| ranAhead\(\) \|\| stopping\(\);/);
+  assert.match(thread, /const live = \(\) => running\(\) \|\| ranAhead\(\) \|\| stopping\(\) \|\| sentBegun\(\);/);
   assert.match(thread, /const activeOpenSeq = \(\) => \(settled\(\) \? null : openSeq\(\)\);/);
   assert.match(thread, /return !w \|\| w\.loading \? undefined : openSeq\(\);/, "a window still loading ends no turn");
   assert.match(thread, /const stopping = \(\) => isStopping\(props\.id, running\(\), turnId\(\), activeOpenSeq\(\)\);/);

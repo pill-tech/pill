@@ -74,7 +74,9 @@ test("a calm fresh screen's measures: the pill from the title, the trail and the
   // Its trail is held to the pane's top line; what the probe finds missing is off.
   assert.match(probe(), /if \(calm && cr\) put\('trail', mid\(cr\)\);/);
   assert.deepEqual(offs(m({ missing: ["no trail"] }), s), ["no trail"]);
-  // One row (a phone, or a screen with something to read): the title is on the trail's line.
+  // A phone's stands on the state line its thread will have, right under the title.
+  assert.match(probe(), /phone \? put\('pill', mid\(p\), 'the state line', t\.bottom \+ 20 \/ 2\)/);
+  // One row (a screen with something to read): the title is on the trail's line.
   assert.deepEqual(offs(m({ calm: false, out: [{ what: "title", from: "the trail", delta: 326.5 }] }), s), ["title +326.5px from the trail"]);
   // A trail over the title: right over it, never on it.
   assert.deepEqual(offs({ ...m({ calm: false, out: [], over: -3 }), under: 0, kind: "thread" }, { kind: "thread" }), ["the title starts -3px under the trail's row"]);
@@ -82,7 +84,7 @@ test("a calm fresh screen's measures: the pill from the title, the trail and the
 
 const live = !!process.env.CHROME;
 
-test("live: the head's buttons, the place pill and the sync's words are on the trail's line under a finger, on the title's first with a mouse (a calm fresh screen's two)", { skip: !live && "CHROME is not set", timeout: 1_500_000 }, async (t) => {
+test("live: the head's buttons, the place pill and the sync's words are on the trail's line under a finger, on the title's first with a mouse (a calm fresh screen's two, a phone's pill on the state line)", { skip: !live && "CHROME is not set", timeout: 1_500_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { newThread } = await import("./deliverables-inline-seed.mjs");
   const { HOVERS, MODES, SHORT_TITLE, TAP, TRACKPAD, TRACKPAD_FLAGS, VIEWS, hoverGround, leave, offs, open, probe, reload, renaming, screens, seed, setView, shownIn, syncWords } = await import("./thread-header-back-align.mjs");

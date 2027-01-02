@@ -1,0 +1,23 @@
+{
+  "about": "What a thread is named from its first message (record/src/reduce/run.rs `title_from`), held by the hub's test and the app's (client/sync/src/title.ts): one rule, so the name drawn at Send is the hub's. `text` as the hub has it, each inline chip written in as its link.",
+  "cases": [
+    {"text": "Test", "title": "Test"},
+    {"text": "", "title": ""},
+    {"text": "   \n\t\n", "title": ""},
+    {"text": "\n\n  Ship the release notes  \nThen tell the team", "title": "Ship the release notes"},
+    {"text": "Windows line\r\nnext", "title": "Windows line"},
+    {"text": "123456789 123456789 123456789 123456789 123456789 1234567890", "title": "123456789 123456789 123456789 123456789 123456789 1234567890"},
+    {"text": "123456789 123456789 123456789 123456789 123456789 12345678901", "title": "123456789 123456789 123456789 123456789 123456789…"},
+    {"text": "Plan the launch of the new billing page and tell everyone who has to know about it", "title": "Plan the launch of the new billing page and tell everyone…"},
+    {"text": "Two  spaces   between the words of a line that is long enough to be cut somewhere", "title": "Two spaces between the words of a line that is long enough…"},
+    {"text": "Short  but   spaced", "title": "Short  but   spaced"},
+    {"text": "https://example.com/a/very/long/address/with/no/space/in/it/at/all/to/cut/it/at", "title": "https://example.com/a/very/long/address/with/no/space/in/it…"},
+    {"text": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀", "title": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀…"},
+    {"text": "把新的计费页面的发布计划写出来然后告诉所有需要知道的人", "title": "把新的计费页面的发布计划写出来然后告诉所有需要知道的人"},
+    {"text": "Look at [thread: \"Audit\" (thr_01JD0000000000000000000001)](pill-ref://thread/thr_01JD0000000000000000000001) please", "title": "Look at Audit please"},
+    {"text": "![shot.png (att_01JD0000000000000000000001)](pill-att://att_01JD0000000000000000000001) is wrong", "title": "shot.png is wrong"},
+    {"text": "Renew the plan with [vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD)", "title": "Renew the plan with Travel card"},
+    {"text": "Pay now![vault: Travel card (TRAVEL_CARD)](pill-vault://TRAVEL_CARD)", "title": "Pay now!Travel card"},
+    {"text": "<!-- pill:paste:sp_a1 -->\nerror: it broke\nat line 2\n<!-- /pill:paste:sp_a1 -->\n\nWhy?", "title": "error: it broke"}
+  ]
+}

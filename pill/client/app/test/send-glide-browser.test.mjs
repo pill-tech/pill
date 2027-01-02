@@ -270,7 +270,7 @@ function cases(page, sizes) {
       const sending = await page().until(`(() => { const s = ${STATE(ASK)}; return s.anchor === 'anchored' && s.kind === 'sending' && s; })()`, 10_000);
       assert.deepEqual([sending.says, sending.head, sending.tkH, await page().run(listed)], ["Sending", "Sending", 32, 0]);
       // The line gone, each retry failing: said as the rest of the app says it, reconnecting, then offline once down 20 s.
-      const same = (s, head, says) => assert.deepEqual([s.says, s.head, s.tkH, s.tkUnder, s.me], [says, head, 32, sending.tkUnder, sending.me], J(s));
+      const same = (s, head, says, under = sending.tkUnder) => assert.deepEqual([s.says, s.head, s.tkH, s.tkUnder, s.me], [says, head, 32, under, sending.me], J(s));
       await page().run(LINE_SAYS("dialling"));
       const down = Date.now();
       same(await page().until(`(() => { const s = ${STATE(ASK)}; return s.says?.startsWith('Reconnecting') && s; })()`, 5_000), "Sending", "Reconnecting · Sending");
@@ -280,9 +280,11 @@ function cases(page, sizes) {
         same(await page().run(STATE(ASK)), "Sending", "Reconnecting · Sending");
       }
       assert.equal(await page().run(listed), 0, "past 15 s: not listed as queued");
-      same(await page().until(`(() => { const s = ${STATE(ASK)}; return s.kind === 'unsent' && s; })()`, 15_000), "Waiting to send", "Waiting to send");
+      // No reply is on its way then: its sender goes, its room with it, and the line stands right under the message.
+      same(await page().until(`(() => { const s = ${STATE(ASK)}; return s.kind === 'unsent' && s; })()`, 15_000), "Waiting to send", "Waiting to send", 12);
+      assert.equal(await page().run(`document.querySelectorAll('.th > .msgs > [data-ahead]').length`), 0, "no sender under it");
       assert.equal(await page().run(listed), 0);
-      // The line back, the app's own bar gone from over the thread: read in the frames drawn (the page asked between two of
+      // The line back, its sender with it, the app's own bar gone from over the thread: read in the frames drawn (the page asked between two of
       // them can be laid out for the taller screen, and not yet put back in place).
       await page().run(FRAMES_ON(ASK));
       await page().run(LINE_BACK);

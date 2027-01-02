@@ -252,22 +252,24 @@ test("Composer: the project is read once, at Send; nothing answered later reads 
   // The synchronous attached create (the last snapshot): the send-while-uploading path above it takes its own.
   const send = composer.slice(composer.lastIndexOf("const from = place();"), composer.indexOf("const was = editing();"));
   assert.match(send, /^const from = place\(\);\n(\s+\/\/.*\n)+\s+const project = props\.project \?\? null;/);
-  // After the snapshot, only Wave B's pinned note at Send reads the prop (synchronously, the same value).
+  // After the snapshot nothing reads the prop: the row noted at Send (`pendingCreate.ts`) takes the snapshot's too.
   const after = send.slice(send.indexOf("const project = props.project ?? null;") + 40);
-  assert.deepEqual(after.match(/props\.project/g), ["props.project"], "only notePendingCreate's, at Send");
-  assert.match(after, /notePendingCreate\(id, \{ project: props\.project \?\? null \}\);/);
+  assert.equal(after.match(/props\.project/g), null, "read once, at Send");
+  assert.match(after, /notePendingCreate\(id, \{ project, row: rowSent\(createArgs, c, /);
   for (const use of ["go({ project, screen: { kind: \"thread\", id } }", "previewAttached(body, x.notes, x.refs, !!project)", "(now.project ?? null) === project", "&& b && !brief()) setBrief(b);"])
     assert.ok(after.includes(use), use);
   assert.equal(after.match(/inProject: !!project, isAssistant, receiver: id/g)?.length, 2, "both refusals, optimistic and waited for");
   // Send while uploading takes its own snapshot: its dispatch creates the thread and never reads the prop.
   const uploadDispatch = composer.slice(composer.indexOf("dispatch = async (text, inline, gone) => {"), composer.indexOf("const { value, handles, caret } = field.detachForSend();"));
-  assert.ok(uploadDispatch.includes('p.send("thread.create", createArgs(id))'), "send-while-uploading dispatch creates the thread");
+  assert.equal(uploadDispatch.match(/createArgs\(id\)/g)?.length, 1, "what the thread is made of, taken once");
+  assert.match(uploadDispatch, /const args = createArgs\(id\);\n\s+notePendingCreate\(id, \{ project, row: rowSent\(args, c, /, "drawn as it is sent");
+  assert.ok(uploadDispatch.includes('p.send("thread.create", args)'), "send-while-uploading dispatch creates the thread");
   assert.doesNotMatch(uploadDispatch, /props\.project/, "send-while-uploading dispatch never reads props.project");
 });
 
 test("Composer: the wait for a Home thread keeps its watch; the plain path is untouched", () => {
   assert.equal(composer.match(/const slow = watchSend\(\);/g)?.length, 2);
-  assert.match(composer, /const shown = sentNow\(id, body, tagged as unknown as Row\[\]\);/);
+  assert.match(composer, /const shown = sentFirst\(id, body, tagged as unknown as Row\[\]\);/);
   assert.match(composer, /import \{ attachReason, choicesOf, isAssistantThread, mayCarryAttached, placeShown, plainReason, previewAttached, readAttached, sendArgs \} from "\.\.\/attach\/format";/);
 });
 

@@ -7,8 +7,10 @@
 // of Home's New thread, of the head's own buttons at its end (Find, Lineage, More) and of the sync's calm words, put up
 // by hand (`SYNCING`). A thread's and a run's trail is a row over the title: with a mouse a row of its own, the buttons
 // on the title's first line; under a finger the buttons are on the trail's row and the title has the next one whole.
-// New discussion's trail is on its title's own row. With them, how far under the trail's row the title starts and under
-// the title's words the line below it, and a finger's 44px on the title.
+// New discussion's trail is on its title's own row; on a phone its head is the one its thread will have (App.tsx
+// `NewThread`): the trail over the title, the place pill on the 20px state line right under the title's words. With them,
+// how far under the trail's row the title starts and under the title's words the line below it, and a finger's 44px on
+// the title.
 //
 // Off the phone a calm New discussion or New thread (`data-calm`, design/new-start.css) is one composition in the middle
 // of the pane, two lines instead of one: the title and its place pill on theirs, over the composer; the trail and the
@@ -27,6 +29,8 @@ export const TOLERANCE = 1.0;
 export const TAP = 44;
 /** How far under the pane's top edge a calm screen's top line starts, a button high (design/new-start.css). */
 export const CORNER = 12;
+/** How tall a head's state line is: a phone's New discussion says where it starts on it. */
+export const STATE_LINE = 20;
 /** The sync's words put up by hand: "Syncing 64%". */
 export const SYNCING = { phase: "history", initial: false, rows: 6512, totalRows: 10175 };
 
@@ -140,7 +144,8 @@ export async function syncWords(app, on) {
 /**
  * The head's measures: each thing's middle (y) and its delta from the line it stands on: the trail's under a finger and
  * on a title's own row, else the title's first line. `calm`: a fresh screen composed in the middle of its pane, off the
- * phone; there the place pill is measured from the title, all else from the pane's top line (`CORNER`).
+ * phone; there the place pill is measured from the title, all else from the pane's top line (`CORNER`). A phone's fresh
+ * screen has a thread's head: its place pill is measured from the state line's middle, `STATE_LINE` under the title's words.
  * `second`: the second pane's head. `{ kind, phone, coarse, calm, dir, head, trail, from, title, over, under, press, link,
  * out: [{ what, from, mid, delta }], missing: [] }`; `over` is how far under the trail's row the title's words start (a
  * trail over the title alone), `under` how far below them the next line's box does.
@@ -177,7 +182,7 @@ export const probe = (second = false) => `(() => {
   // On the title's own row the title is on the trail's line; over it, a row below.
   if (from === 'the trail' && !stacked) put('title', t.mid);
   if (calm && cr) put('trail', mid(cr));
-  if (kind === 'fresh') { const p = head.querySelector('.ntp-pill'); shown(p) ? (calm ? put('pill', mid(p), 'the title', t.mid) : put('pill', mid(p))) : missing.push('no place pill'); }
+  if (kind === 'fresh') { const p = head.querySelector('.ntp-pill'); shown(p) ? (calm ? put('pill', mid(p), 'the title', t.mid) : phone ? put('pill', mid(p), 'the state line', t.bottom + ${STATE_LINE} / 2) : put('pill', mid(p))) : missing.push('no place pill'); }
   if (kind === 'home') { const b = head.querySelector(':scope>.btn'); shown(b) ? put('new-thread', mid(b)) : missing.push('no New thread'); }
   for (const b of head.querySelectorAll(':scope>.ib, :scope>* >.ib, :scope>.te-ab, :scope>.tf-open, :scope>[aria-label=More]')) if (shown(b)) put('button:' + (b.getAttribute('aria-label') || b.className), mid(b));
   if (coarse && (kind === 'thread' || kind === 'run') && !out.some((o) => o.what.startsWith('button:Find'))) missing.push('no Find');

@@ -129,8 +129,8 @@
 .th .al.sa .alh>.as.num{color:var(--text-2)}
 
 /* Times (ui.tsx: Stamp, Span). The short local time in the time token, quiet in text-2, a duration a gap after it,
-   never a dot between. Each is revealed by opacity alone where it is hidden, so nothing moves when it shows. */
-:is(.th,.s10k) .ts{display:inline-flex;align-items:baseline;gap:6px;font:var(--t-time);font-variant-numeric:tabular-nums;color:var(--text-2);white-space:nowrap;-webkit-user-select:none;user-select:none;transition:opacity .12s}
+   never a dot between. Each is revealed by opacity alone where it is hidden, so nothing moves when it shows. What every
+   one of them is drawn as is first-thread-tools.css's: Home's rows have a time too. */
 
 /* A member's, a contact's or a peer's message: its time on the row under it, with the edit and versions. */
 .th .me-ts{padding-inline:6px;opacity:0}

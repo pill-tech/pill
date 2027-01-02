@@ -100,6 +100,11 @@ html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"]{color-scheme:li
 .bd .app.r27>.main{grid-area:main;grid-row:1/-1}
 /* the thread takes the main pane's place; its turns scroll, its header and composer stay */
 .app.r27>.th{grid-area:main;grid-row:1/-1;min-height:0;overflow:hidden}
+/* While the foot slides with the keyboard (shell/viewport.ts `markSlide`) the shell is already as short as the keys will
+   leave it and the composer still under that, on its way: neither clips it then. The body does, at the window. */
+.app.r27[data-kb-slide],.app.r27[data-kb-slide]>.th:not([data-parked]){overflow:visible}
+/* The words slide up with the composer before the shell is short: under the head, and under the status bar over it. */
+.app.r27[data-kb-slide]>.th:not([data-parked])>.thh{z-index:2;background:var(--ground);box-shadow:0 calc(-1*var(--u-safe-t,0px)) 0 var(--ground)}
 /* Its height is the frame's, never its content's (size containment), so the composer's words are measured against the
    room the thread really has, under the status bar, the header and the Desk. It is no query container, on any surface:
    WebKit restyles a query container's whole subtree each time it resizes (every frame of a drag of the sidebar's edge,
