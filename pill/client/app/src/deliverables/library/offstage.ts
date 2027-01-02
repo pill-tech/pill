@@ -44,11 +44,22 @@ export const DRAW_PATH = FRAME_PATH.replace("frame.html", "draw.html");
 /** How long a file may take, read and drawn, before it is stopped; and how long a frame may take to start. */
 export const FILE_MOST_MS = 5_000;
 const START_MOST_MS = 8_000;
+/**
+ * How long the shell's own view may take to, told from here. The shell is given `START_MOST_MS` and keeps that time itself,
+ * off its main thread; once that thread has been busy for as long, it says the view was not to be had (`Gone`), which is not
+ * counted against it. So its word is waited for past its time: one that says nothing by then is counted as one that did not start.
+ */
+const SHELL_START_MOST_MS = START_MOST_MS + 4_000;
 /** How long a frame may take to show whose thread it runs on: past the longest the app is ever busy as it opens. */
 const SHOWN_MOST_MS = 5_000;
 /** How long after its address has loaded the host page may take to say it is there: one that does not is another page. */
 const READY_MOST_MS = 1_500;
-/** How long a frame is kept past its last file. */
+/**
+ * How long a frame is kept past its last file. The shell ends a view of its own by itself 10 s after its last question
+ * (`REST` in `pill/desktop/src/offstage.rs`), so that none is left where this page is asleep, and its timers with it. The
+ * page is not told: the next file is asked of a view that has gone, which the shell says (`Gone`, an `Unread`), and the view
+ * is let go of here. That file is read again 4 s later (`AGAIN_MS` in `sittings.ts`), in a view started for it.
+ */
 const IDLE_MS = 8_000;
 /**
  * How long a frame keeps its thread busy to show whose it is, each time it is asked. Where frames are known to run apart
@@ -264,7 +275,7 @@ async function byShell(signal: AbortSignal, code: string): Promise<Frame | null>
   let away = document.hidden;
   const made = nativeFrame(shell, code, START_MOST_MS, FILE_MOST_MS);
   try {
-    await bounded(signal, START_MOST_MS, "The drawing view did not start", made.up(), made.close);
+    await bounded(signal, SHELL_START_MOST_MS, "The drawing view did not start", made.up(), made.close);
     unstarted = 0;
     shown = true;
     return made;

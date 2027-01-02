@@ -135,13 +135,13 @@ test("a view that does not start is asked for with the next file, and after two 
   const shell = shellOf({ open: never });
   const { offstage, Unread } = await page(t, shell);
   const first = assert.rejects(offstage(live(), async () => 1), (e) => e instanceof Unread && /did not start/.test(e.message));
-  await pass(t, 7_500);
-  assert.deepEqual(shell.of("close"), [], "it has eight seconds");
-  await pass(t, 750);
+  await pass(t, 11_750);
+  assert.deepEqual(shell.of("close"), [], "the shell has eight seconds, and four more to say so");
+  await pass(t, 500);
   await first;
   assert.deepEqual(shell.of("close"), [{ kill: true }]);
   const second = assert.rejects(offstage(live(), async () => 1), /asked for an iframe/);
-  await pass(t, 8_250);
+  await pass(t, 12_250);
   await second;
   await assert.rejects(offstage(live(), async () => 1), /asked for an iframe/);
   assert.equal(shell.of("open").length, 2);
@@ -149,7 +149,7 @@ test("a view that does not start is asked for with the next file, and after two 
 
 test("a view that opens and does not paint is one that does not start: no file is slow for it", async (t) => {
   const ways = {
-    "says nothing": [never, 8_250],
+    "says nothing": [never, 12_250],
     "does not draw": [() => Promise.reject("failed"), 0],
     "is stopped at it": [() => Promise.reject("timeout"), 0],
     "dies of it": [() => Promise.reject("died"), 0],
@@ -179,6 +179,36 @@ test("a view that is not to be had for a moment as it starts settles nothing", a
   const { offstage, Unread } = await page(t, shell);
   for (let i = 0; i < 5; i++) await assert.rejects(offstage(live(), async () => 1), Unread);
   assert.equal(await offstage(live(), async () => 1), 1);
+});
+
+/** The shell's word on a view it was asked to start, `ms` after: its own timer is at eight seconds, and what it says may be later still. */
+const after = (ms, word) => () => new Promise((_, no) => setTimeout(() => no(word), ms));
+
+test("the shell's word on a start that took all its time is waited for, and a thread that was busy is not the view's fault", async (t) => {
+  for (const ms of [8_000, 10_000, 11_500]) {
+    await t.test(`the view was not to be had, said after ${ms} ms`, async (t) => {
+      let busy = true;
+      const shell = shellOf({ open: (req) => (busy ? after(ms, "gone")() : { sessionId: "s1", drawn: true, title: req.text, blurb: "" }) });
+      const { offstage, Unread } = await page(t, shell);
+      for (let i = 0; i < 4; i++) {
+        const got = assert.rejects(offstage(live(), async () => 1), Unread);
+        await pass(t, ms + 250);
+        await got;
+      }
+      busy = false;
+      assert.equal(await offstage(live(), async () => "drawn"), "drawn", "however often, the view is still asked for");
+    });
+  }
+  await t.test("the view's own time is still counted", async (t) => {
+    const shell = shellOf({ open: after(8_000, "timeout") });
+    const { offstage, Unread } = await page(t, shell);
+    const first = assert.rejects(offstage(live(), async () => 1), Unread);
+    await pass(t, 8_250);
+    await first;
+    const second = assert.rejects(offstage(live(), async () => 1), /asked for an iframe/);
+    await pass(t, 8_250);
+    await second;
+  });
 });
 
 test("a file is for the view that was started, and where that has gone another is started before it is asked for again", async (t) => {
@@ -253,7 +283,7 @@ test("while another of Pill's windows has the view this one waits its turn, and 
   left = Infinity;
   for (let i = 0; i < 3; i++) {
     const wait = assert.rejects(offstage(live(), async () => 1), Unread);
-    await pass(t, 8_250);
+    await pass(t, 12_250);
     await wait;
   }
 });
@@ -362,6 +392,39 @@ test("eight seconds after its last file the view goes, with nothing to stop in i
   assert.deepEqual(shell.of("close"), [], "counted from the last");
   await pass(t, 500);
   assert.deepEqual(shell.of("close"), [{ sessionId: "s1", kill: false }]);
+});
+
+test("where the page slept past its own eight seconds the shell has ended the view, and the file is drawn as it is read again", async (t) => {
+  // The shell's: a view no command was given to for ten seconds goes, and says so only to the next.
+  const REST = 10_000;
+  let [view, views, last] = [null, 0, 0];
+  const at = (id) => (view !== null && id === view && Date.now() - last < REST ? void (last = Date.now()) : ((view = null), Promise.reject("gone")));
+  const shell = shellOf({
+    open: async ({ sessionId, text }) => {
+      if (sessionId !== undefined) await at(sessionId);
+      else [view, last] = [`v${++views}`, Date.now()];
+      return { sessionId: view, drawn: true, title: text, blurb: "" };
+    },
+    paint: async ({ sessionId, across, down }) => (await at(sessionId), pngOf(across, down).buffer),
+  });
+  const { offstage, Unread, Slow } = await page(t, shell);
+  const open = (text) => offstage(live(), (s) => s.open("site", text));
+  await open("One");
+  // Asleep: the clock goes on, and none of the page's timers is called.
+  await settle();
+  const { now } = Date;
+  const slept = 60_000;
+  Date.now = () => now.call(Date) + slept;
+  t.after(() => (Date.now = now));
+  assert.deepEqual(shell.of("close"), [], "the page has not let go of it");
+  await assert.rejects(open("Two"), (e) => e instanceof Unread && !(e instanceof Slow), "it is to be read again, and is not slow");
+  assert.deepEqual(shell.of("close"), [{ sessionId: "v1", kill: true }]);
+  // When `askSpecimen` reads it again (`deliverables-library-sittings.test.mjs`).
+  await pass(t, 4_000);
+  assert.equal((await open("Two")).title, "Two");
+  assert.deepEqual(shell.of("open").map((q) => [isProbe(q), q.sessionId]), [[true, undefined], [false, "v1"], [false, "v1"], [true, undefined], [false, "v2"]]);
+  await pass(t, 8_250);
+  assert.deepEqual(shell.of("close"), [{ sessionId: "v1", kill: true }, { sessionId: "v2", kill: false }], "and that one goes in its time");
 });
 
 test("no more points are asked for than a canvas may have, and none taken that are not as many", async (t) => {
