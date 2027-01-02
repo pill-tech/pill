@@ -1059,6 +1059,7 @@ pub fn servers_given_by_run(harness: &str) -> bool {
 fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths, record: &mut Record, creating: bool) -> Result<(), String> {
     let servers = if servers_given_by_run(harness) { Map::new() } else { shaped_for(harness, file, &targets(settings)) };
     let path = paths.write_target(harness, &file.path)?;
+    crate::settings::never_its_sign_in(harness, &file.path, &path, paths)?;
     let place = path.display().to_string();
     let key = format!("mcp:{place}");
     let owned = record.written.get(&key).cloned().unwrap_or_default();
@@ -1100,8 +1101,9 @@ fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths
 /// Only that: a file not there, empty, or not readable as its format is
 /// never made or changed; its servers and every key already in it stay as
 /// they are; `harness-tools.json` is never touched. Whether it was changed.
-/// A path out of the harness's home, or a file there that cannot be read,
-/// is an error. Written as [`apply`] writes, one writer at a time in this
+/// A path out of the harness's home, one in its sign-in's place or beneath it
+/// ([`crate::settings::never_its_sign_in`]), or a file there that cannot be
+/// read, is an error. Written as [`apply`] writes, one writer at a time in this
 /// node; `pill-node sign-in`, a process of its own, may still race a run
 /// the node starts meanwhile, which then writes the file whole again.
 pub fn heal_mcp_defaults(table: &HarnessSettings, paths: &Paths) -> Result<bool, String> {
@@ -1110,6 +1112,7 @@ pub fn heal_mcp_defaults(table: &HarnessSettings, paths: &Paths) -> Result<bool,
         return Ok(false);
     }
     let path = paths.write_target(&table.harness, &file.path)?;
+    crate::settings::never_its_sign_in(&table.harness, &file.path, &path, paths)?;
     let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -6454,6 +6457,67 @@ pub(crate) mod tests {
         assert!(path.is_dir());
         assert!(!paths.data.join("harness-tools.json").exists(), "never written");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A table whose MCP file (`tools.mcp`) is Codex's or Muse's sign-in or its
+    /// lock, or beneath one, in the shared home or a mode's and in any letters,
+    /// is refused, before a run and before a sign-in: what is there stays as it
+    /// was and nothing is made. Any other place is written as ever.
+    #[test]
+    fn an_mcp_file_in_the_sign_ins_place_is_never_written() {
+        let settings = Settings {
+            mcp_servers: vec![pill_proto::McpServer { name: "docs".into(), target: "docs-mcp --stdio".into(), on: true, projects: Vec::new() }],
+            ..Default::default()
+        };
+        for (harness, folder, lock) in [("codex", "", "auth.lock"), ("codex-security", "", "auth.lock"), ("muse", "xdg/config/muse/", ".auth.json.lock")] {
+            let dir = scratch(&format!("{harness}-mcp-sign-in"));
+            let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+            let home = paths.harness_home(harness).unwrap();
+            let file = |rel: &str| McpFile { path: format!("{{home}}/{rel}"), ..muse_file() };
+            let heal = |file: McpFile| {
+                let tools = pill_proto::wire::HarnessTools { skills: None, project_skills: None, mcp: Some(file) };
+                heal_mcp_defaults(&HarnessSettings { harness: harness.into(), tools: Some(tools), ..HarnessSettings::default() }, &paths)
+            };
+            let mut record = Record::default();
+            let mut refused = |rel: &str| {
+                let put = put_servers(&settings, harness, &file(rel), &paths, &mut record, true).unwrap_err();
+                for why in [put, heal(file(rel)).unwrap_err()] {
+                    assert!(why.contains(rel) && why.contains("never written as its sign-in"), "{harness} {rel}: {why}");
+                }
+                assert!(record.written.is_empty(), "{harness} {rel}");
+            };
+            let places: Vec<String> = ["", ".modes/account/", ".modes/api/"].iter().flat_map(|root| ["auth.json", lock].map(|name| format!("{root}{folder}{name}"))).collect();
+
+            // Nobody signed in: nothing made, not even the home.
+            for place in &places {
+                for rel in [place.clone(), place.to_uppercase(), format!("{place}/mcp.json"), format!("{place}/nested/mcp.json")] {
+                    refused(&rel);
+                    assert!(!home.exists(), "{harness} {rel}: nothing made");
+                }
+            }
+            // Signed in, by a file the servers and defaults could be merged in.
+            for place in &places {
+                let at = home.join(place);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, r#"{"token": "mine"}"#).unwrap();
+                refused(place);
+                refused(&format!("{place}/mcp.json"));
+                assert_eq!(std::fs::read_to_string(&at).unwrap(), r#"{"token": "mine"}"#, "{harness} {place}");
+            }
+            // Any other, by the sign-in's name in another folder too.
+            for rel in [format!("{folder}mcp.json"), format!("{folder}nested/auth.json")] {
+                let at = home.join(&rel);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, "{}").unwrap();
+                assert_eq!(heal(file(&rel)), Ok(true), "{harness} {rel}");
+                put_servers(&settings, harness, &file(&rel), &paths, &mut Record::default(), true).unwrap();
+                let doc: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+                assert_eq!(doc["schema_version"], json!(1), "{harness} {rel}");
+                // Muse is given its servers with each run, never in a file.
+                assert_eq!(doc["mcpServers"].get("docs").is_some(), harness != "muse", "{harness} {rel}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Muse is given the node's servers with each run: none is written in a
