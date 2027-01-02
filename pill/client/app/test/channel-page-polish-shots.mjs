@@ -5,6 +5,7 @@
 //   - the chevron and the arrow of a link on (Plugin, Provider) end where the rows do, its fill and ring unclipped, and so do
 //     the chevrons of Access's rows;
 //   - New senders says its whole choice;
+//   - a plugin's page and Shared links say their names once too, in the bar where the page stands on its own;
 //   - a name short enough stands on one row with the model and Pre-approve; a long one is never under half the bar.
 // What it reads is in notes.json, and anything wrong fails it. `--record` reads and never fails: the page before.
 // `--dist <folder>`: that build, not dist/.
@@ -115,6 +116,13 @@ try {
     for (const m of MODES) {
       const where = `${d.name}-${m.name}`;
       const wrong = (what) => notes.push(`${where}, ${what}`);
+      // A page with no state in its head says its name once: in the bar where it stands on its own, else in its heading.
+      const named = async (what, name) => {
+        const got = await app.run(`(() => { const h = document.querySelector('.asx .adp .adh.lnh h2'); return { bar: document.querySelector('.asx .amh .amt').textContent.trim(), heading: h.textContent.trim(), seen: h.getBoundingClientRect().width > 2 }; })()`);
+        console.log(`NAMED ${where} ${what} ${J(got)}`);
+        const own = d.name !== "desktop";
+        if (got.heading !== name || got.seen === own || got.bar !== (own ? name : "Assistant")) wrong(`${what}: its name (${J(got)})`);
+      };
       try {
         await app.send("Page.navigate", { url: "about:blank" });
         await wait(200);
@@ -174,9 +182,16 @@ try {
           await app.run(`(${LINK(0)}.click(), true)`);
           await app.until(`document.querySelectorAll('.asx .adp .lnr .lnlink').length !== 2 && !!document.querySelector('.asx .adp .adh.lnh h2')`, 15_000);
           await settle();
-          if ((await app.run(`document.querySelector('.asx .adp .adh.lnh h2').getBoundingClientRect().width > 2`)) === own) say("the plugin's page: its name");
+          await named("the plugin's page", "iMessage (Sendblue)");
           await shot(`plugin-${where}`);
         }
+        // Shared links, there with cards on: the same head, with no state to show.
+        await app.run(`(__pill.inApp.cards({ cards: [] }), __pill.go({ project: null, screen: { kind: 'assistant', tab: 'lines', sel: 'sharing' } }), true)`);
+        await app.until(`!!document.querySelector('.asx .adp .shl') && !!document.querySelector('.asx .adp .adh.lnh h2')`, 15_000);
+        await settle();
+        await named("Shared links", "Shared links");
+        await shot(`sharing-${where}`);
+        await app.run(`(__pill.inApp.cards(null), true)`);
       } catch (e) {
         wrong(String(e?.stack ?? e).slice(0, 1200));
         await shot(`error-${where}`).catch(() => {});

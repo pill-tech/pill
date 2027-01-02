@@ -34,6 +34,8 @@ import { PreapproveDialog, openPreapprove } from "./Preapprove";
 import { AssistantModelPicker } from "../settings/Settings";
 import { useSettings } from "../settings/state";
 import { addChannel } from "../settings/Channels";
+import { cardsOnHub } from "../chat/cardsData";
+import { SHARING_SEL } from "../chat/SharedLinks";
 import { linesTarget } from "../settings/channelPlugins";
 import { shownName } from "../settings/shownText";
 import { useRows } from "../sync";
@@ -139,6 +141,8 @@ export function Assistant(): JSX.Element {
     // A contact or a group by name; the owner's own lines are "You".
     if (tab() === "approved") return /^you-\d+$/.test(sel) ? t("assistant.w.you") : contactShown(d.contacts().find((x) => str(x.id) === sel));
     if (tab() !== "lines") return "";
+    // Shared links, drawn only with cards on (`LinesDetail`): its address would read as a routine's.
+    if (sel === SHARING_SEL && cardsOnHub()) return t("assistant.lines.sharedLinks");
     const it = linesTarget(screen().sel);
     if (it.kind === "channel") return lineLabelAmong(it.name, channelNames());
     if (it.kind === "plugin") return shownName(str(plugins().find((p) => str(p.id) === it.id)?.name)) || t("assistant.plugin");

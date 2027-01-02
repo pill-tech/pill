@@ -2932,6 +2932,26 @@ const madeSince = (hub, had) => hubRows(hub, "thread").filter((t) => !had.has(t.
 const idsOf = (hub) => new Set(hubRows(hub, "thread").map((t) => t.id));
 const madeJ = (hub, had) => J(madeSince(hub, had).map((t) => [t.title, t.origin ?? null]));
 
+test("Shared links on its own, on a tablet and a phone: the bar names it, and its heading stays for a screen reader", async (t) => {
+  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
+  try {
+    for (const [width, height] of [[834, 1194], [390, 844]]) {
+      await fresh(app, { width, height, tab: "lines" });
+      await app.run(`__pill.inApp.cards({ cards: [] })`);
+      await app.until(`!!document.querySelector('.asx .ait[data-id="sharing"]')`, 15_000);
+      await app.run(`document.querySelector('.asx .ait[data-id="sharing"]').click()`);
+      await app.until(`location.hash.endsWith('/assistant/lines/sharing') && !!document.querySelector('.asx.astk.adet .adp .shl')`, 15_000);
+      const got = await app.run(`(() => { const h = document.querySelector('.asx .adp .adh.lnh h2'), b = document.querySelector('#as-h'), s = getComputedStyle(h); return { bar: b.textContent.trim(), barSeen: b.getBoundingClientRect().width > 40, heading: h.textContent.trim(), read: s.display !== 'none' && s.visibility === 'visible' && !h.closest('[aria-hidden=true]'), seen: h.getBoundingClientRect().width > 2 }; })()`);
+      assert.deepEqual(got, { bar: "Shared links", barSeen: true, heading: "Shared links", read: true, seen: false }, `${width}: one visible name`);
+      // Cards gone, the page with them: the bar names it no more.
+      await app.run(`__pill.inApp.cards(null)`);
+      await app.until(`document.querySelector('#as-h')?.textContent.trim() === 'Assistant' && !document.querySelector('.asx .shl')`, 15_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("the Assistant's Channels: channels, a channel added in a wizard drawn from its plugin's fields, the plugins, no contacts, and a custom plugin with agent as an unsent brief", async (t) => {
   const app = await openApp({ signal: t.signal });
   try {

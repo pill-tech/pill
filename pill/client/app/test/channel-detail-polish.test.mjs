@@ -65,6 +65,14 @@ test("1. the head holds the state: no row under it names the channel again", () 
   assert.match(rule(sheet, ".lnfault"), /background:var\(--step\)/);
 });
 
+test("1b. every page with that head is named by the bar, which alone says it on a phone and a tablet: Shared links too", () => {
+  const shown = code("assistant/Assistant.tsx").split("const shown = createMemo(")[1].split("\n  });")[0];
+  const sharing = shown.indexOf('if (sel === SHARING_SEL && cardsOnHub()) return ');
+  assert.ok(sharing > 0, "Shared links has its own name");
+  assert.ok(sharing < shown.indexOf("linesTarget("), "before its address is read as a routine's");
+  for (const kind of ["channel", "plugin", "attach", "create", "routine"]) assert.ok(shown.includes(`it.kind === "${kind}"`), kind);
+});
+
 test("2. a kit control on the list's and the page's panel steps off the panel, and off the ground on a phone", () => {
   const sheet = css();
   const panel = sheet.slice(sheet.indexOf(".alp,.adp{"), sheet.indexOf("}", sheet.indexOf(".alp,.adp{")));
