@@ -279,13 +279,14 @@ pub fn truncate_json_bytes(s: &str, most: usize) -> (String, bool) {
     (s.to_owned(), false)
 }
 
-/// An entry's text at `key` held to [`ENTRY_TEXT_BYTES`].
-pub fn bound_text(entry: &mut Value, key: &str) {
-    if let Some(Value::String(text)) = entry.get_mut(key) {
-        if let (cut, true) = truncate_json_bytes(text, ENTRY_TEXT_BYTES) {
-            *text = cut;
-        }
+/// An entry's text at `key` held to [`ENTRY_TEXT_BYTES`]; whether it was cut.
+pub fn bound_text(entry: &mut Value, key: &str) -> bool {
+    let Some(Value::String(text)) = entry.get_mut(key) else { return false };
+    let (cut, truncated) = truncate_json_bytes(text, ENTRY_TEXT_BYTES);
+    if truncated {
+        *text = cut;
     }
+    truncated
 }
 
 /// An entry's list at `key` held to [`ENTRY_TEXT_BYTES`]: its first ones,
@@ -970,7 +971,9 @@ const OUTLINE_PREVIEW_BYTES: usize = 2 * 1024;
 /// watched paths and what a version says it changed are of any length. Its
 /// provenance goes first, then its last headings, counted in
 /// `headings_more`; those listed stay whole, so `section` can name them,
-/// but for one past [`ENTRY_TEXT_BYTES`].
+/// but for one past [`ENTRY_TEXT_BYTES`]. Words cut from an answer with no
+/// note yet (a body previewed whole) are given one: `view=\"full\"`, and
+/// of an earlier version which.
 pub fn brief_wiki_page_for_a_thread(answer: &mut Value) {
     let long = answer["page"].get("body").and_then(Value::as_str).filter(|body| escaped_over(body)).map(str::len);
     brief_wiki_page(answer);
@@ -982,9 +985,11 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value) {
         return;
     }
     let key = if answer.get("page").is_some() { "page" } else { "revision" };
+    let unsaid = answer.get("note").is_none();
     let Some(page) = answer.get_mut(key).filter(|page| page["headings"].is_array()) else { return };
+    let mut cut_words = false;
     for text in ["stale_reason", "change_summary", "superseded"] {
-        bound_text(page, text);
+        cut_words |= bound_text(page, text);
     }
     for key in ["watch_paths", "review_paths", "retention_sources"] {
         bound_names(page, key);
@@ -1001,17 +1006,28 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value) {
     }
     if let (cut, true) = truncate_json_bytes(page["preview"].as_str().unwrap_or_default(), OUTLINE_PREVIEW_BYTES) {
         page["preview"] = json!(cut);
+        page["preview_truncated"] = json!(true);
+        cut_words = true;
     }
     let Value::Array(mut headings) = page["headings"].take() else { return };
     for heading in &mut headings {
         if let (cut, true) = truncate_json_bytes(heading.as_str().unwrap_or_default(), ENTRY_TEXT_BYTES) {
             *heading = json!(cut);
+            cut_words = true;
         }
     }
     // Measured with a count of them all, which is never shorter.
     let more = page["headings_more"].as_u64().unwrap_or(0) as usize;
     page["headings"] = json!([]);
     page["headings_more"] = json!(more + headings.len());
+    // Measured with its note too, taken back if nothing was cut.
+    if unsaid {
+        let version = page.get("version").and_then(Value::as_u64);
+        answer["note"] = match (key, version) {
+            ("revision", Some(version)) => json!(format!("cut to fit: pass version={version} with view=\"full\" for all of it")),
+            _ => json!("cut to fit: pass view=\"full\" for all of it"),
+        };
+    }
     let overhead = json_bytes(answer);
     let (kept, dropped) = cap_json_array(headings, AGENT_READ_ESCAPED, overhead);
     let page = &mut answer[key];
@@ -1020,6 +1036,11 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value) {
     if more + dropped == 0 {
         if let Value::Object(page) = page {
             page.remove("headings_more");
+        }
+    }
+    if unsaid && !cut_words && dropped == 0 {
+        if let Value::Object(answer) = answer {
+            answer.remove("note");
         }
     }
 }
@@ -1635,6 +1656,54 @@ mod tests {
         let mut none = json!({ "rows": "z".repeat(AGENT_READ_ESCAPED) });
         brief_wiki_page_for_a_thread(&mut none);
         assert!(none.get("page").is_none() && none.get("revision").is_none());
+    }
+
+    /// Wave 23C follow-up: a short body is previewed whole, so its preview
+    /// gives no note: words cut from beside it do, naming the version they
+    /// are of; one with nothing cut, or only lists that count what they
+    /// left out, says nothing.
+    #[test]
+    fn a_short_pages_cut_words_say_how_to_read_them_whole() {
+        let long = "why it was so ".repeat(5_000);
+        let outline = |key: &str, body: &str, extra: Value| {
+            let mut one = json!({ "slug": "short", "version": 3, "body": body });
+            one.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let mut answer = json!({ "rev": 1 });
+            answer[key] = one;
+            brief_wiki_page_for_a_thread(&mut answer);
+            assert!(json_bytes(&answer) <= AGENT_READ_ESCAPED, "{} B", json_bytes(&answer));
+            answer
+        };
+        let said = |key: &str| match key {
+            "revision" => json!("cut to fit: pass version=3 with view=\"full\" for all of it"),
+            _ => json!("cut to fit: pass view=\"full\" for all of it"),
+        };
+        let short = "# Guide\nShort.";
+        for (key, text) in [("page", "stale_reason"), ("revision", "change_summary"), ("revision", "superseded")] {
+            let answer = outline(key, short, json!({ text: long }));
+            let one = &answer[key];
+            assert!(one[text].as_str().unwrap().ends_with('…'), "{text}: {answer}");
+            assert_eq!((&answer["note"], &one["preview"], one.get("preview_truncated")), (&said(key), &json!(short), None), "{text}");
+        }
+        for key in ["page", "revision"] {
+            // Six hundred characters, more bytes than a preview or a heading
+            // keeps: each is cut, and says so.
+            let paths = json!({ "watch_paths": (0..32).map(|n| format!("{n}/{}", "deep/".repeat(60))).collect::<Vec<_>>() });
+            let wide = outline(key, &"\u{1}".repeat(WIKI_PREVIEW_CHARS), paths.clone());
+            assert_eq!((&wide["note"], &wide[key]["preview_truncated"]), (&said(key), &json!(true)), "{key}");
+            let heading = outline(key, &format!("# {}", "h".repeat(WIKI_PREVIEW_CHARS - 2)), paths.clone());
+            assert!(heading[key]["headings"][0].as_str().unwrap().ends_with('…') && heading[key].get("preview_truncated").is_none(), "{heading}");
+            assert_eq!(heading["note"], said(key), "{key}");
+            // A list left short counts what it left out.
+            let listed = outline(key, short, paths);
+            assert!(listed[key]["watch_paths_omitted"].as_u64() > Some(0) && listed.get("note").is_none(), "{listed}");
+            // Nothing cut.
+            let fits = outline(key, short, json!({ "stale_reason": "old", "change_summary": "y".repeat(2 * ENTRY_TEXT_BYTES) }));
+            assert!(fits.get("note").is_none() && fits[key]["change_summary"] == json!("y".repeat(2 * ENTRY_TEXT_BYTES)), "{fits}");
+            // A cut preview's own note stays the one.
+            let more = outline(key, &"w ".repeat(WIKI_PREVIEW_CHARS), json!({ "change_summary": long }));
+            assert!(more["note"].as_str().unwrap().starts_with("a preview"), "{more}");
+        }
     }
 
     /// Wave 23B: a list that fits, to the last byte, is left as it is; one

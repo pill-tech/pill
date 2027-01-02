@@ -674,6 +674,44 @@ mod tests {
         }
     }
 
+    /// Wave 23C follow-up: a short page flagged at length, and a version that
+    /// says at length what it changed, are cut in a thread's brief read with
+    /// the way to read them whole; read so, every word is there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_short_pages_long_words_are_cut_with_a_note_and_whole_when_full() {
+        use crate::job_output::AGENT_READ_ESCAPED;
+        use crate::projection::json_bytes;
+        let (record, me, project, now, _transcripts) = a_wiki("short-cut", "# Guide\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        let long = "why it was so ".repeat(2_000).trim_end().to_owned();
+        for (id, body, expected) in [("s1", "# Short\nOne.", None), ("s2", "# Short\nTwo.", Some(1))] {
+            let mut args = json!({ "project": project, "slug": "short", "body": body, "change_summary": long });
+            match expected {
+                None => args.as_object_mut().unwrap().extend(json!({ "title": "Short", "summary": "A stub" }).as_object().unwrap().clone()),
+                Some(version) => args["expected_version"] = json!(version),
+            }
+            done(&record, id.into(), &me, "wiki.write", args).await;
+        }
+        done(&record, "flag".into(), &me, "wiki.flag_stale", json!({ "project": project, "slug": "short", "reason": long })).await;
+        for (version, key, text, note) in [
+            (json!(null), "page", "stale_reason", "cut to fit: pass view=\"full\" for all of it"),
+            (json!(1), "revision", "change_summary", "cut to fit: pass version=1 with view=\"full\" for all of it"),
+        ] {
+            let read_it = |view: &'static str| {
+                let args = json!({ "slug": "short", "version": version, "view": view });
+                let (record, agent) = (&record, &agent);
+                async move { read(record, agent, "wiki.read", args, now).await.unwrap() }
+            };
+            let brief = read_it("brief").await;
+            assert!(json_bytes(&brief) <= AGENT_READ_ESCAPED && brief[key][text].as_str().unwrap().ends_with('…'), "{text}: {brief}");
+            assert_eq!((&brief["note"], brief[key].get("preview_truncated")), (&json!(note), None), "{text}");
+            let full = read_it("full").await;
+            assert_eq!(full[key][text], json!(long), "{text}");
+            assert!(full[key]["body"].is_string() && full.get("note").is_none() && full.get("view").is_none(), "{text}");
+        }
+        drop(record);
+    }
+
     /// Wave 24B: a member's `wiki.read` of a long page of many headings is
     /// byte for byte the record's own answer, and its `brief` as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
