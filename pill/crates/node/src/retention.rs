@@ -3397,16 +3397,18 @@ fn take_removed_worktree(host: &impl Host, mode: SweepMode, thread: &ThreadId, d
     }
     let lock = worktree_lock(thread);
     let _worktree = lock.blocking_lock();
-    // As it is now, under the lock.
+    // As it is now, under the lock. The VMs first, as where the thread is removed: looking at
+    // them may wait a while, and what comes meanwhile is seen by the rest. (Never under the
+    // gate, which that takes.)
+    if walled() {
+        return stays();
+    }
     let here = {
         let _gate = gate();
         !matches!(host.store().thread(thread), Ok(None))
     };
     if here || others_work_in(host.store(), host.data(), thread).unwrap_or(true) || real_dir(host.data(), &format!("{THREADS_DIR}/{thread}")).is_none() {
         return;
-    }
-    if walled() {
-        return stays();
     }
     match crate::git::remove_path(&tree) {
         Ok(()) => {

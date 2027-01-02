@@ -1997,8 +1997,16 @@ impl Shared {
     }
 
     /// Whether `thread` itself runs in an Isolated VM: kept in one, with or
-    /// without a VM now, or with one here.
+    /// without a VM now, or with one here. So does one let out of a VM that was
+    /// stopped and in which something may run still
+    /// ([`crate::vm::VmManager::owes_vm_of`]): that writes where it works.
     pub(crate) fn is_vm_isolated(&self, thread: &pill_proto::ThreadId) -> bool {
+        self.runs_in_own_vm(thread) || self.vm.owes_vm_of(thread.as_str())
+    }
+
+    /// Whether what `thread` runs, it runs in a VM of its own, never on this
+    /// machine: [`Shared::is_vm_isolated`], but for one that was let out.
+    fn runs_in_own_vm(&self, thread: &pill_proto::ThreadId) -> bool {
         self.vm.is_kept_in(thread.as_str()) || self.vm.id_for(thread.as_str()).is_some()
     }
 
@@ -2120,7 +2128,8 @@ impl Shared {
             Ok(true) => return Some("the thread that asked runs in an Isolated VM, or under one that does: it does nothing in another thread on this machine".to_owned()),
             Err(why) => return Some(why.clone()),
         }
-        let target = target.filter(|target| !self.is_vm_isolated(target))?;
+        // (One let out runs on this machine, whatever is left in the VM it had.)
+        let target = target.filter(|target| !self.runs_in_own_vm(target))?;
         match self.isolated_ancestor(target) {
             Ok(None) => None,
             Ok(Some(_)) => Some("a thread above it runs in an Isolated VM, and it has none of its own: it does not run on this machine".to_owned()),
@@ -5005,6 +5014,33 @@ mod tests {
             drop(unread);
             assert!(shared.isolated_among(&lines).is_ok());
         }
+    }
+
+    /// A thread let out of a VM that was stopped and may run still counts as one in a VM, and
+    /// its bare helpers as under one: that VM writes where they work. What starts it starts it
+    /// on this machine all the same, so never under another.
+    #[test]
+    fn a_thread_let_out_of_a_vm_that_may_run_still_counts_as_in_one() {
+        let place = test_node::Place::new("owes-vm");
+        let shared = place.shared();
+        let above = place.thread(&shared.store, "above", None);
+        let had_vm = place.thread(&shared.store, "had-vm", Some(&above));
+        let helper = place.thread(&shared.store, "helper", Some(&had_vm));
+        let beside = place.thread(&shared.store, "beside", None);
+        let all = [&above, &had_vm, &helper, &beside];
+        let isolated = || all.map(|row| shared.isolated_or_under_isolated(&row.thread));
+        assert_eq!(isolated(), [Ok(false), Ok(false), Ok(false), Ok(false)]);
+
+        shared.vm.owe_for_check("vm-1", had_vm.thread.as_str());
+        assert!(!shared.vm.is_kept_in(had_vm.thread.as_str()) && shared.vm.id_for(had_vm.thread.as_str()).is_none(), "the premise");
+        assert_eq!(isolated(), [Ok(false), Ok(true), Ok(true), Ok(false)]);
+        assert_eq!(all.map(|row| shared.isolated_or_under_isolated_cached(&row.thread)), [Some(false), Some(true), Some(true), Some(false)]);
+        assert_eq!(all.map(|row| shared.bare_refusal(&row.thread).is_some()), [false, false, true, false], "none is above it itself");
+        assert!(shared.start_refusal(&had_vm.thread, Some(&beside.thread)).is_some(), "it asks for no other");
+
+        assert_eq!(shared.start_refusal(&beside.thread, Some(&had_vm.thread)), None);
+        shared.vm.keep_in(above.thread.as_str()).unwrap();
+        assert!(shared.start_refusal(&beside.thread, Some(&had_vm.thread)).is_some(), "it has no VM of its own to run in");
     }
 
     /// No run starts where the thread asked for or the one that asks is kept

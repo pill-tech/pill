@@ -2189,10 +2189,14 @@ fn deferred_as(place: &Path) -> Option<String> {
     place.components().collect::<PathBuf>().to_str().map(str::to_owned)
 }
 
-/// Whether `thread` runs in an Isolated VM or under one that does, or that
-/// cannot be told: no git of this machine's runs for it.
+/// Whether `thread`, being removed, runs in an Isolated VM or under one that
+/// does, or a VM it had is here still ([`crate::vm::VmManager::left_keys`]), or
+/// any of that cannot be told: no git of this machine's runs for it. Its row
+/// may be gone by now, and then [`VmLooks`], which goes by the threads there
+/// are, says nothing of its own VM: this does. It reads the disk, off the
+/// runtime ([`aside`]).
 pub(crate) fn in_a_vm(node: &Node, thread: &ThreadId) -> bool {
-    node.shared.isolated_or_under_isolated(thread).unwrap_or(true)
+    aside(|| node.shared.isolated_or_under_isolated(thread).unwrap_or(true) || node.shared.vm.left_keys().is_none_or(|keys| keys.contains(thread.as_str())))
 }
 
 /// How long one look at the disk of [`VmLooks`] is waited on.

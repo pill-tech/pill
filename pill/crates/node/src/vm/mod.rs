@@ -884,8 +884,13 @@ pub const VM_DISK_AWAY: &str = "The disk this machine keeps its Isolated VMs on 
 pub const VM_KEPT_ELSEWHERE: &str = "Pill's own list of the threads that run in an Isolated VM was replaced on this machine, so Pill can't tell whether this thread is one. If it is, nothing of it runs until that list is put back. If it isn't, it goes on with your next message";
 
 /// Why a thread's turn does not start, in a new VM or on the machine, while something may still
-/// run in an earlier one that is, or may be, its own ([`VmManager::end_earlier_of`]).
-const EARLIER_VM_RUNS: &str = "Something that an earlier Isolated VM left running on this machine has not ended yet, or Pill can't tell whether it has, so this thread's turn doesn't start beside it. Send your message again in a minute. If this stays, restart this machine";
+/// run in an earlier one that is, or may be, its own ([`VmManager::end_earlier_of`]). Said after
+/// what the turn was to do, in the same sentence.
+const EARLIER_VM_RUNS: &str = "something that an earlier Isolated VM left running on this machine has not ended yet, or Pill can't tell whether it has, so this thread's turn doesn't start beside it. Send your message again in a minute. If this stays, restart this machine";
+
+/// As [`EARLIER_VM_RUNS`], of a thread that is to run on the machine again, where the disk that
+/// the VM it had is on is away.
+const EARLIER_VM_AWAY: &str = "the disk this machine keeps its Isolated VMs on is not connected, so Pill can't tell whether what this thread left running in its VM has ended. Connect that disk, then send your message again";
 
 #[async_trait::async_trait]
 impl MicroVmDriver for NoDriver {
@@ -1585,6 +1590,12 @@ impl VmManager {
     /// the check's own, never a thread's, so it runs where threads are given none.
     pub fn set_for_check(&self) {
         self.for_check.store(true, Ordering::SeqCst);
+    }
+
+    /// VM `id` of thread `key`'s, let out since, was stopped, and something may run in it still.
+    #[cfg(test)]
+    pub(crate) fn owe_for_check(&self, id: &str, key: &str) {
+        self.owed.owe_vm(id, key, false);
     }
 
     /// Why this node gives its threads no VM though this machine can run one:
@@ -3159,17 +3170,51 @@ impl VmManager {
         tokio::task::spawn_blocking(move || me.end_before_out(&key)).await.map_err(|err| err.to_string())?
     }
 
-    /// [`VmManager::end_earlier_of`], of a thread that is kept in, or of which a VM is here
-    /// still. Most threads never had one: what runs in a VM that nothing says whose it is holds
-    /// none of those back. Nor does it hold one back that nothing but a disk that is away, or
-    /// something else in the place of who is kept in, makes out to be: it goes on, as it is
+    /// [`VmManager::end_earlier_of`], but of a thread that surely has no VM here: most never had
+    /// one, and what runs in a VM that nothing says whose it is holds none of those back. That is
+    /// sure where the thread is not kept in, has no shell, and is not among those a VM here is of.
+    /// Where whose one is cannot be told ([`VmManager::left_keys`]) it is sure of none, and each
+    /// VM is asked about. Something else in the place of who is kept in says nothing of a thread:
+    /// its shell and the VMs do. While the disk is away, one that is owed none goes on, as it is
     /// told ([`VM_DISK_AWAY`]).
     fn end_before_out(&self, key: &str) -> Result<(), String> {
-        let kept_in = self.is_kept_in(key) && untold(&self.data.join("vm")).is_none();
-        if !kept_in && self.owed.vms_of(key).is_empty() && !self.left_keys().is_some_and(|keys| keys.contains(key)) {
-            return Ok(());
+        let (vm, owes) = (self.data.join("vm"), self.owes_vm_of(key));
+        if is_away(&vm) {
+            return if owes { Err(EARLIER_VM_AWAY.into()) } else { Ok(()) };
         }
-        self.end_earlier_of(key)
+        // (The VMs last: every record of one is read for it.)
+        let may_have_one = owes || (self.is_kept_in(key) && !kept_in_is_other(&vm)) || self.may_hold(key, &[SHIMS]) || self.left_keys().is_none_or(|keys| keys.contains(key));
+        if may_have_one { self.end_earlier_of(key) } else { Ok(()) }
+    }
+
+    /// Whether a VM of thread `key`'s was stopped in which something may run still, or whose
+    /// disk was away then, and is not gone yet: also once the thread was let out. Of one that
+    /// ended and whose folder alone would not go, no. No disk is asked.
+    pub(crate) fn owes_vm_of(&self, key: &str) -> bool {
+        self.owed.has_vm_of(key)
+    }
+
+    /// Thread `key` was let out to run on its machine, once what ran in the VMs it had was
+    /// known to have ended ([`VmManager::ended_before_out`]): those go now, not in a minute
+    /// ([`VmManager::remove_leftovers`]), for the thread counts as one in a VM until then
+    /// ([`VmManager::owes_vm_of`]). One that will not go yet is left for that.
+    pub(crate) async fn remove_owed_of(&self, key: &str) {
+        if !self.owes_vm_of(key) {
+            return;
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        let key = key.to_owned();
+        let removed = tokio::task::spawn_blocking(move || {
+            for id in me.owed.vms_of(&key) {
+                if me.by_id(&id).is_none() {
+                    me.unremoved.leave([id.clone()]);
+                    me.remove_leftover(&id);
+                }
+            }
+        });
+        if let Err(err) = removed.await {
+            tracing::warn!(error = %err, "the VMs a thread let out had could not be removed yet");
+        }
     }
 
     /// Whether VM `id`, whose folder or record was found, is one this node has: also where it
@@ -5418,7 +5463,7 @@ mod capability_tests {
     fn what_a_screen_is_told_names_no_program_path_or_command() {
         let data = std::env::temp_dir().join("pill-no-such-folder");
         let refused = refused_harness(&data, &[], "pi", &|_, _| Vec::new()).unwrap();
-        for said in [NO_GUEST_HARNESS, HARNESS_NOT_SET_UP, DOWNLOADING_AGENTS, AGENTS_NOT_DOWNLOADED, LEADS_ELSEWHERE, VM_GONE, VM_DISK_AWAY, VM_KEPT_ELSEWHERE, EARLIER_VM_RUNS, &refused] {
+        for said in [NO_GUEST_HARNESS, HARNESS_NOT_SET_UP, DOWNLOADING_AGENTS, AGENTS_NOT_DOWNLOADED, LEADS_ELSEWHERE, VM_GONE, VM_DISK_AWAY, VM_KEPT_ELSEWHERE, EARLIER_VM_RUNS, EARLIER_VM_AWAY, &refused] {
             for raw in ["/", "\\", "`", "krun", "pill-node", "pill-vm", "SHELL", "harness", "claude"] {
                 assert!(!said.contains(raw), "{said} names {raw}");
             }
@@ -7939,10 +7984,70 @@ mod share_tests {
         assert!(node.is_kept_in("thr_new"), "the premise");
         assert_eq!(node.end_before_out("thr_new"), Ok(()));
         node.owed.owe_vm("vm-a", "thr_a", false);
-        assert!(node.end_before_out("thr_a").is_err(), "what is owed says so");
+        assert_eq!(node.end_before_out("thr_a"), Err(EARLIER_VM_AWAY.to_owned()), "what is owed says so");
+        assert_eq!(node.end_before_out("thr_new"), Ok(()), "another's");
         std::fs::rename(&away, &disk).unwrap();
         drop((unread, nobodys));
         assert_eq!(["thr_a", "thr_in"].map(|key| node.end_before_out(key)), [Ok(()), Ok(())]);
+    }
+
+    /// Nor does it where whose another VM is does not read just now, by what is kept of that or
+    /// by a thread's shell: its own may run still. Where nothing runs in any that may be its, no
+    /// thread is held back by that.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_another_vm_is_not_reading_lets_no_thread_out_beside_its_own() {
+        for by_shell in [false, true] {
+            let w = World::new();
+            let node = manager(&w);
+            left(&w, "vm-a", "thr_a", 1);
+            let another = if by_shell {
+                forge(&w, "vm-b", "thr_b");
+                node.unremoved.leave(["vm-b".to_owned()]);
+                shell_of(&w, "thr_b", "vm-b");
+                w.data.join("vm").join(SHIMS).join("thr_b").join(SHIM)
+            } else {
+                left(&w, "vm-b", "thr_b", 1);
+                image::meta_path(&w.data, "vm-b")
+            };
+            for key in ["thr_a", "thr_b"] {
+                let _ = std::fs::remove_file(w.data.join("vm").join(KEPT_IN).join(key));
+            }
+            let pid = image::instances_dir(&w.data).join("vm-a").join(linux::VMM_PID);
+            std::fs::write(&pid, "7\n").unwrap();
+            let [Some(runs), Some(unread)] = [&pid, &another].map(|at| linux::tests::unreadable(at)) else { return };
+            assert!(node.left_keys().is_none() && !node.is_kept_in("thr_a"), "the premise, {by_shell}");
+            assert_eq!(node.end_before_out("thr_a"), Err(EARLIER_VM_RUNS.to_owned()), "{by_shell}");
+            assert_eq!(node.end_before_out("thr_never"), Ok(()), "{by_shell}");
+            drop(runs);
+            assert_eq!(node.end_before_out("thr_a"), Ok(()), "{by_shell}: all in its own has ended");
+            assert!(node.left_keys().is_none(), "{by_shell}");
+            drop(unread);
+        }
+    }
+
+    /// Nor does one whose shell alone says that it had a VM, while one that is nobody's may be
+    /// that: also where something else is in the place of who is kept in, which says it of every
+    /// thread. One with no shell goes on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_threads_shell_says_that_it_may_have_a_vm_still() {
+        for other in [false, true] {
+            let w = World::new();
+            let node = manager(&w);
+            forge(&w, "vm-a", "thr_b");
+            node.write_shim("thr_a", "vm-a").unwrap();
+            let kept = w.data.join("vm").join(KEPT_IN);
+            if other { std::fs::write(&kept, "") } else { std::fs::create_dir_all(&kept) }.unwrap();
+            let pid = image::instances_dir(&w.data).join("vm-a").join(linux::VMM_PID);
+            std::fs::write(&pid, "7\n").unwrap();
+            let Some(runs) = linux::tests::unreadable(&pid) else { return };
+            assert_eq!((kept_in_is_other(&w.data.join("vm")), node.left_keys()), (other, Some(HashSet::new())), "the premise");
+            assert_eq!(node.end_before_out("thr_a"), Err(EARLIER_VM_RUNS.to_owned()), "{other}");
+            assert_eq!(node.end_before_out("thr_never"), Ok(()), "{other}");
+            drop(runs);
+            assert_eq!(node.end_before_out("thr_a"), Ok(()), "{other}");
+        }
     }
 
     /// Nor is any given one where which VMs are there already cannot be told.

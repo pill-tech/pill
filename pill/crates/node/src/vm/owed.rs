@@ -324,6 +324,11 @@ impl Owed {
         self.ids(|vm| vm.key == key)
     }
 
+    /// Whether any is thread `key`'s.
+    pub fn has_vm_of(&self, key: &str) -> bool {
+        self.now().kept.vms.values().any(|vm| vm.key == key)
+    }
+
     /// The folder of VM `id` is gone, or it is a VM again.
     pub fn settle_vm(&self, id: &str) -> std::io::Result<()> {
         self.settle(|kept| {

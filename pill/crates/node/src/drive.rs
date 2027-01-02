@@ -3982,6 +3982,8 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             // work: kept in until that has ended, so the next turn asks again.
             node.shared.vm.ended_before_out(key).await.map_err(|why| anyhow::anyhow!("the turn is to run on this machine, and {why}"))?;
             node.shared.vm.let_out(key).map_err(|err| anyhow::anyhow!("that the thread runs on its machine could not be kept: {err}"))?;
+            // Else this turn would have no checkpoints, nor the desktop.
+            node.shared.vm.remove_owed_of(key).await;
         }
     }
     // A thread that goes on from a past session: its copy where the harness
@@ -6018,7 +6020,8 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
 /// and only the thread's own (never another branch it was on). Whether its
 /// worktree is gone.
 ///
-/// No git runs for a thread in an Isolated VM or under one, nor where a VM
+/// No git runs for a thread in an Isolated VM or under one, nor while one it had
+/// is here still, though its row be gone ([`crate::checkpoints::in_a_vm`]), nor where a VM
 /// writes the worktree or a repository it is of, by its files or as noted
 /// ([`crate::checkpoints::a_vm_writes`]), nor where which that is cannot be
 /// read: its branch stays, and the worktree goes without git where nothing
@@ -9191,6 +9194,7 @@ mod tests {
 
         start(&node, machine_turn(&row), None).await.unwrap();
         assert!(!vm.is_kept_in(key), "it was not let out");
+        assert!(!node.shared.is_vm_isolated(&row.thread) && !dir.exists(), "that turn has its checkpoints: nothing is left of the VM it had");
         node.engine.shutdown().await;
     }
 
@@ -11370,6 +11374,90 @@ mod tests {
         assert_eq!(sweep().await, 1);
         assert!(tree.symlink_metadata().is_err() && !dir.exists());
         assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// So does one whose row went already, where the node ended as it was removed: nothing but
+    /// its VM, stopped or never loaded, says then that no git is to run there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_with_no_row_leaves_its_worktree_to_a_vm_that_may_run_still() {
+        let Some(python) = crate::vm::linux::tests::python().filter(|_| git_in(&std::env::temp_dir(), &["--version"]).0) else {
+            eprintln!("SKIPPED: git or python3 is not here");
+            return;
+        };
+        for loaded in [true, false] {
+            let place = crate::node::test_node::Place::new(&format!("no-row-runs-still-{loaded}"));
+            let mut at = Reopening::on(place.work(), place.data());
+            let repo = at.repo.clone();
+            let (row, tree) = at.thread(&repo, "").await;
+            std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+            if loaded {
+                place.vm_left_for(&row.thread, "vm-1");
+            }
+            let node = place.node().await;
+            let (vm, key) = (&node.shared.vm, row.thread.as_str());
+            if !loaded {
+                place.vm_left_for(&row.thread, "vm-1");
+            }
+            let dir = crate::vm::image::instances_dir(&place.data()).join("vm-1");
+            let mut vmm = crate::vm::linux::tests::one_that_is_ending(&python, &dir);
+            std::fs::write(dir.join(crate::vm::linux::VMM_PID), format!("{}\n", vmm.id())).unwrap();
+            let stopped = vm.stop_for_good(key).await.unwrap();
+            vm.let_out(key).unwrap();
+            let says = (stopped, vm.owes_vm_of(key), vm.is_kept_in(key), vm.id_for(key));
+            node.store().forget_thread(&row.thread).unwrap();
+
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: true }).await.unwrap();
+            let stayed = tree.join("page.ts").is_file();
+            let deferred = node.store().deferred_worktree_removals().unwrap();
+            let runs = vmm.try_wait().unwrap().is_none();
+            let _ = vmm.kill();
+            let _ = vmm.wait();
+            assert!(runs, "the premise");
+            assert_eq!(says, (loaded, loaded, false, None), "the premise");
+            assert!(stayed, "{loaded}: it went while a process of its VM may write in it");
+            assert_eq!(deferred, std::slice::from_ref(&row.thread), "{loaded}");
+            assert!(git(&tree, &["worktree", "list", "--porcelain"]).contains(key), "{loaded}: git ran in its repository");
+
+            // (As the node does each minute.)
+            vm.remove_leftovers();
+            let host = crate::retention::NodeHost(node.clone());
+            let swept = tokio::task::spawn_blocking(move || crate::retention::sweep(&host, &crate::retention::Config::default(), std::time::SystemTime::now()).worktrees).await.unwrap();
+            assert_eq!(swept, 1, "{loaded}");
+            assert!(tree.symlink_metadata().is_err() && !dir.exists(), "{loaded}");
+            node.engine.shutdown().await;
+        }
+    }
+
+    /// Nor is the branch of a removed thread taken from its repository, its worktree gone
+    /// already, while a VM of its is here, though this node never loaded it. Another thread's goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_threads_branch_stays_while_a_vm_of_its_is_here() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            eprintln!("SKIPPED: git is not here");
+            return;
+        }
+        let place = crate::node::test_node::Place::new("branch-beside-vm");
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            let (row, tree) = at.thread(&repo, "").await;
+            at.reap(&row, &tree);
+            rows.push(row);
+        }
+        let node = place.node().await;
+        let branch_there = |row: &ThreadRow| git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", worktree_branch(&row.thread))]).0;
+        assert!(rows.iter().all(branch_there), "the premise");
+        // (After the node opened: it never loaded this one.)
+        place.vm_left_for(&rows[0].thread, "vm-1");
+        node.shared.vm.let_out(rows[0].thread.as_str()).unwrap();
+        assert!(!node.shared.is_vm_isolated(&rows[0].thread), "the premise");
+        for row in &rows {
+            assert!(remove_own_worktree(&node, &row.thread).await);
+        }
+        assert_eq!([branch_there(&rows[0]), branch_there(&rows[1])], [true, false]);
         node.engine.shutdown().await;
     }
 
