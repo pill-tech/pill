@@ -849,6 +849,9 @@ function build(asked: FixtureOptions): Fixture {
         rows.channel = rows.channel!.filter((x) => x.name !== a.channel);
         return yes;
       }
+      // Plugins are the demo hub's own rows, never the stand-in's: its page and the list are the same after.
+      case "plugin.remove":
+        return yes;
       case "channel.style_set": {
         const ch = find("channel", String(a.channel), "name");
         if (!ch) return no("No such channel.");

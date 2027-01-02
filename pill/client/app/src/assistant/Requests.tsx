@@ -190,9 +190,14 @@ export function RequestsDetail(props: { sel: string }): JSX.Element {
   const ctx = useAs();
   const r = createMemo(() => ctx.d.requests().find((x) => str(x.id) === props.sel));
   const p = createMemo(() => ctx.d.preapprovals().find((x) => str(x.id) === props.sel));
+  /** The request its page reads, kept as it last was once it has left Waiting: an answer still to come (Reply once) reads
+   * its name then, and a row gone would throw. */
+  const shown = createMemo<Row | undefined>((was) => r() ?? was);
   return (
     <Switch fallback={<Senders />}>
-      <Match when={r()}>{(row) => <Request r={row()} />}</Match>
+      <Match when={r()}>
+        <Request r={shown()!} />
+      </Match>
       <Match when={p()}>{(row) => <Preapproved p={row()} />}</Match>
     </Switch>
   );
@@ -275,10 +280,9 @@ function Request(props: { r: Row }): JSX.Element {
   const setCap = (k: CapKey, v: CapValue) => void setDraft((d) => ({ ...d, caps: { ...d.caps, [k]: v } }));
   /**
    * The request leaves Waiting: what was done is said with Undo, which takes the focus. Whom it names is read before the
-   * hub is asked: once answered the request is gone from the list, and `props.r` with it (one at a time, reading it
-   * throws and nothing closes) or already the next one's (beside the list). `here`: it is still what is open
-   * (`ctx.stay`); with another opened meanwhile, what was done is said and nothing moves. Back on the list, the row that
-   * had the focus goes with the request: only then, the focus on nothing, does the list take it.
+   * hub is asked, as it was when pressed. `here`: it is still what is open (`ctx.stay`); if not, what was done is said
+   * and nothing closes. The focus then moves only if it is on nothing, as when the row it was on went with the request:
+   * to the list's first row where the list is shown on its own, else to the heading of the page that is open.
    */
   const leave = (here: boolean, text: string, entry: string | undefined) => {
     if (!here) return say(text, entry), refocus(null, true);

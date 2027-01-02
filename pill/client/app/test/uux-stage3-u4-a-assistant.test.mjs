@@ -209,6 +209,15 @@ test("R3 a request: every shipped control, in order, with one filled button", ()
   assert.ok(REQUESTS.includes("confirm_preapproval: true"), "Yes, it's still confirms the pre-approval");
 });
 
+test("a request's page reads the row it last had: one gone while an answer is still to come is never a stale read", () => {
+  const detail = fn(REQUESTS, "export function RequestsDetail(");
+  assert.match(detail, /const shown = createMemo<Row \| undefined>\(\(was\) => r\(\) \?\? was\);/);
+  assert.match(detail, /<Match when=\{r\(\)\}>\s*<Request r=\{shown\(\)!\} \/>\s*<\/Match>/, "never through the <Match>'s accessor, which throws once it is false");
+  // "Sent once to ..." names them after the hub has answered: through that kept row.
+  const send = REQUESTS.slice(REQUESTS.indexOf('act("assistant.request.reply_once"'));
+  assert.match(send.slice(0, send.indexOf("\n  };")), /say\([^\n]*nameIn\(\)/);
+});
+
 test("R3 held attachments: the tooltip goes, the warning is a line, the file's name is under it", () => {
   const held = fn(REQUESTS, "function Held(");
   assert.doesNotMatch(REQUESTS, /Tooltip/);

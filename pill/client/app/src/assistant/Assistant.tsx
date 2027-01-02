@@ -61,6 +61,7 @@ export interface Ctx {
   /**
    * Taken as a command is sent: whether what was open then is still open, asked once the hub has answered. An answer
    * closes only what it was for: whoever has opened something else meanwhile is left there, and their focus with them.
+   * A bare tab shows its first one beside the list: that one's own row pressed names it in the address, still open.
    */
   stay: () => () => boolean;
   line: (name: string) => Row | undefined;
@@ -183,7 +184,11 @@ export function Assistant(): JSX.Element {
     },
     stay: () => {
       const was = openNow();
-      return () => openNow() === was;
+      const named = untrack(() => (was === `${tab()}::` && sel() ? `${was}${sel()}` : was));
+      return () => {
+        const now = openNow();
+        return now === was || now === named;
+      };
     },
     line: (name) => d.channels().find((c) => str(c.name) === name),
     label: (line) => lineLabelAmong(line, channelNames()),
@@ -443,18 +448,24 @@ function Welcome(): JSX.Element {
 }
 
 let refocusGen = 0;
+/** What the newest call still waits its frames for; none once it has run. */
+let refocusDue: { row?: string | null; ifLost: boolean } | null = null;
 /**
  * After a pick, Back, or an approve, block or revoke changes what is open: focus goes to what is shown, never to the
  * page. One at a time (`stack`) with the list shown, to its row `row` (the one Back came from) or its first; otherwise
  * to the open one's heading, or the list's first row when nothing is open. `ifLost`: only while focus is on nothing once
- * the frames have passed.
+ * the frames have passed. One that names no row (a late answer's) never replaces where a call still waiting was to put
+ * it, as Back's own row: it waits again, for that.
  */
 export function refocus(row?: string | null, ifLost = false): void {
   // Only the newest call moves focus: an older one's frames, landing after it, never take focus back.
   const gen = ++refocusGen;
+  if (ifLost && !row && refocusDue) ({ row, ifLost } = refocusDue);
+  refocusDue = { row, ifLost };
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       if (gen !== refocusGen) return;
+      refocusDue = null;
       const at = document.activeElement;
       if (ifLost && at && at !== document.body) return;
       const rows = () => [...document.querySelectorAll<HTMLElement>(".asx .alp :is(.ait, .chrow)")];
