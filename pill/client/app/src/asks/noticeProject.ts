@@ -1,18 +1,19 @@
 // A notice's project, as every list of notices files it: the one it names, else that of its thread (who posted it, else
 // the one it is about). One rule for the Inbox (its marks, a project's own Inbox, `NeedsYou.tsx`) and an overview's
 // Notices (`glance/Glance.tsx`), and the one Notice Focus opens it by (`originProject`, `NoticeView.tsx`). The hub's page
-// of notices (`Mirror::notice_project`, crates/sync), Inbox History and a chip's card (`entity_detail.rs`, crates/hub), what
-// a message says of a notice it names (`reduce/attach.rs`, crates/record) and where its chip opens (`attach/entities.ts`,
-// `EntityHover.tsx`) file by it too: change them together.
+// of notices (`Mirror::notice_project`, crates/sync), Inbox History, a chip's card (`entity_detail.rs`, crates/hub) and
+// `record.rows` read for a project (`About::project_of`, reads.rs, crates/hub), what a message says of a notice it names
+// (`reduce/attach.rs`, crates/record) and where its chip opens (`attach/entities.ts`, `EntityHover.tsx`) file by it too:
+// change them together. So one a Home thread posts about a project's thread is Home's in all of them.
 //
 // They part, on purpose, where a notice names no project and its thread is gone. The lists here, the hub's page and Notice
 // Focus read live threads alone, so there it is Home's. The hub keeps the row, and some of its readers still go by it:
 // - One the member removed: Inbox History alone reads its project (`filed_in`, inbox_history.rs, crates/hub), so what a
 //   project was told stays in that project's History.
 // - A hidden check-in the hub has swept: Inbox History, a chip's card, what a message says of the notice and `record.rows`
-//   read for a project (`About::project_of`, reads.rs, crates/hub) all read its project, for a reader who may see what it
-//   left (`swept_project_of`, crates/hub; `of_swept`, `reduce/attach.rs`). Where a chip opens goes by it too, once the hub
-//   has resolved the notice (`openEntity`, `attach/entities.ts`).
+//   read for a project all read its project, for a reader who may see what it left (`swept_project_of`, crates/hub;
+//   `of_swept`, `reduce/attach.rs`). Where a chip opens goes by it too, once the hub has resolved the notice (`openEntity`,
+//   `attach/entities.ts`).
 
 import { createEffect, createMemo } from "solid-js";
 import type { Accessor } from "solid-js";

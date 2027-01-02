@@ -4312,6 +4312,13 @@ fn project_of_row(row: &Value, threads: &HashMap<String, Option<String>>, items:
         .or_else(|| text(&row["item"]).and_then(|i| items.get(&i).and_then(|about| about.project.clone())))
 }
 
+/// The thread a row that names no project is filed by: a notice's poster,
+/// where a thread posted it, else the thread the row names. Only a notice
+/// has a poster's.
+fn filing_thread(row: &Value) -> Option<&str> {
+    row["from"]["thread"].as_str().or_else(|| row["thread"].as_str())
+}
+
 /// Whether a row of `collection` that a hidden check-in left is its
 /// project's still once the hub has swept that check-in (an ask, a page, a
 /// notice, a decision). Every other row naming a thread that is gone (a
@@ -5014,20 +5021,29 @@ impl About {
         Ok(())
     }
 
-    /// The project a row is about, as [`project_of_row`] tells it: its own,
-    /// else its thread's, a row that outlives its thread
-    /// ([`outlives_its_thread`]) its swept hidden check-in's still.
+    /// The project a row is filed in, as `record.rows` of one project lists
+    /// it: its own, else its thread's ([`project_of_row`]), a row that
+    /// outlives its thread ([`outlives_its_thread`]) its swept hidden
+    /// check-in's still.
+    ///
+    /// A notice that names none is filed as the Inbox files it (the app's
+    /// `noticeProject.ts`): by who posted it, and by the thread it is about
+    /// only where no thread did. One a Home thread posted about a project's
+    /// thread is Home's, not that project's. Who may see it is not asked
+    /// here, and goes by what it is about ([`Seer::about_seen`]).
     fn project_of(&self, collection: RowCollection, row: &Value) -> Option<String> {
         let names_one = row["project"].as_str().is_some_and(|project| !project.is_empty());
         let swept = if outlives_its_thread(collection) && !names_one { self.swept_project_of(row) } else { None };
+        if collection == RowCollection::Notices && !names_one {
+            return swept.or_else(|| self.threads.get(filing_thread(row)?).cloned().flatten());
+        }
         swept.or_else(|| project_of_row(row, &self.threads, &self.items))
     }
 
-    /// The project of the swept hidden check-in a row is of: a notice's
-    /// poster first, as the Inbox files one that names no project
-    /// (`inbox_history`), else the thread the row names.
+    /// The project of the swept hidden check-in a row is filed by
+    /// ([`filing_thread`]), if one is.
     fn swept_project_of(&self, row: &Value) -> Option<String> {
-        [&row["from"]["thread"], &row["thread"]].into_iter().filter_map(Value::as_str).find_map(|thread| self.swept_hidden_threads.get(thread)).cloned()
+        self.swept_hidden_threads.get(filing_thread(row)?).cloned()
     }
 
     /// Reads one thread's project, by its key, as [`AboutNeeds::threads`]
@@ -14831,6 +14847,9 @@ mod sight_among_parity {
         let delivered = readers.map(|(_, thread)| delivers(&r, thread));
         assert_eq!((delivered[0].as_deref(), delivered[3].as_deref()), (Some("Seating plan.pdf"), Some("Seating plan.pdf")), "the premise");
 
+        // One a Home thread posted about the check-in is Home's.
+        let from_home = made_of(r.apply(Actor::Thread { thread: ThreadId::parse(&home).unwrap() }, "notice.post", json!({ "text": "The check-in found this", "thread": worker })).output);
+
         for worker in [&worker, &walled] {
             r.member("thread.archive", json!({ "thread": worker }));
         }
@@ -14861,6 +14880,11 @@ mod sight_among_parity {
             for id in [&left.notice, &left.about] {
                 let row = rows.iter().find(|row| &row["id"] == id).unwrap();
                 assert_eq!(about.project_of(RowCollection::Notices, row).as_deref(), Some(launch.as_str()), "{who}");
+            }
+            let row = rows.iter().find(|row| row["id"] == from_home.as_str()).unwrap();
+            assert_eq!(about.project_of(RowCollection::Notices, row), None, "{who}: filed by its poster, not the swept check-in it is about");
+            if thread.is_none() {
+                assert!(at_home.iter().any(|entry| entry.id == from_home), "{who}: as Inbox History files it");
             }
             // Nothing of the sealed project's to a thread outside it.
             if thread.is_some() {
@@ -18371,6 +18395,53 @@ mod tp2_record_rows_walls {
             }
             w.finish();
         }
+    }
+
+    /// A notice that names no project is listed in the project `record.rows`
+    /// is asked for as the Inbox files it: by the thread that posted it,
+    /// and by the one it is about only where no thread did. It is told all
+    /// the same where no project is asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn record_rows_of_a_project_files_a_notice_by_its_poster() {
+        let mut w = World::start("rows-notice-poster");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let tour = w.member("project.create", json!({ "name": "Autumn tour" })).await;
+        let home = w.member("thread.create", json!({ "title": "Errands" })).await;
+        let planning = w.member("thread.create", json!({ "project": launch, "title": "Planning" })).await;
+        let touring = w.member("thread.create", json!({ "project": tour, "title": "Dates" })).await;
+        let old = w.member("thread.create", json!({ "project": launch, "title": "Old notes" })).await;
+
+        let from_home = w.as_actor(thread_actor(&home), "notice.post", json!({ "text": "Planning is done", "thread": planning })).await;
+        let across = w.as_actor(thread_actor(&planning), "notice.post", json!({ "text": "The dates clash", "thread": touring })).await;
+        let named = w.as_actor(thread_actor(&planning), "notice.post", json!({ "text": "The dates are set", "thread": touring })).await;
+        let from_member = w.member("notice.post", json!({ "text": "Read this one", "thread": planning })).await;
+        let from_old = w.as_actor(thread_actor(&old), "notice.post", json!({ "text": "Left behind", "thread": touring })).await;
+        // From before a notice took its poster's project.
+        {
+            let raw = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            for notice in [&across, &from_old] {
+                assert_eq!(raw.execute("UPDATE r_notice SET body = json_remove(body, '$.project') WHERE id = ?1", [notice]).unwrap(), 1);
+            }
+        }
+        w.member("thread.remove", json!({ "thread": old })).await;
+
+        let all = [&from_home, &across, &named, &from_member, &from_old];
+        for (who, reader) in [("the member", w.me.clone()), ("a thread of the launch", thread_actor(&planning)), ("a thread of the tour", thread_actor(&touring))] {
+            let told = w.ids(&reader, "notices").await;
+            for notice in [&from_home, &across, &named, &from_member] {
+                assert!(told.contains(notice), "the premise: {who} is told {notice}");
+            }
+            for (project, filed) in [(&launch, vec![&across, &named, &from_member]), (&tour, vec![])] {
+                let page = w.rows(&reader, json!({ "collection": "notices", "project": project, "limit": 1000 })).await;
+                let listed: Vec<&str> = page["rows"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str()).collect();
+                for notice in all {
+                    assert_eq!(listed.contains(&notice.as_str()), filed.contains(&notice), "{who}: {notice} in {project}: {page}");
+                }
+                assert_eq!(page["total"], filed.len(), "{who}: {page}");
+            }
+        }
+        w.finish();
     }
 
     /// A small page of threads or jobs reads whole only the rows on it: a
