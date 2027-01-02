@@ -1085,8 +1085,10 @@ fn without_names(said: &str) -> String {
 /// Each reason a sandbox start failed, lowercase and with no name in it
 /// ([`without_names`]): those of every provider tried, where none of
 /// several could make it, each without its provider's name before it
-/// ([`without_provider_before`]), else the one it said.
-fn sandbox_start_reasons(why: &str) -> Vec<String> {
+/// ([`without_provider_before`]), else the one it said. Also for a caller
+/// with words of its own to look for
+/// ([`crate::sandbox_links::transfer_wake_passes`]).
+pub(crate) fn sandbox_start_reasons(why: &str) -> Vec<String> {
     let why = why.trim();
     // Each byte where it is in `why`, so each reason is found there as said.
     let words = why.to_ascii_lowercase();
@@ -1100,9 +1102,9 @@ fn sandbox_start_reasons(why: &str) -> Vec<String> {
     as_said.enumerate().map(|(n, said)| without_provider_before(said, n == 0)).filter(|said| !said.is_empty()).map(|said| without_names(&said.to_lowercase())).collect()
 }
 
-/// Why a sandbox's start or wake failed (`why`, as it is said), lowercase and
-/// with no name in it, for a caller with words of its own to look for
-/// ([`crate::sandbox_links::transfer_wake_passes`]).
+/// Why a sandbox's start or wake failed, as [`sandbox_start_reasons`] reads
+/// it, in one text.
+#[cfg(test)]
 pub(crate) fn sandbox_words(why: &str) -> String {
     sandbox_start_reasons(why).join("; ")
 }
@@ -1120,15 +1122,20 @@ fn without_provider_before(said: &str, first: bool) -> &str {
 /// Whether what stands before a reason's first `": "` (`name`, as it was
 /// said) says a failure, so names no provider: a plugin's code, several words
 /// of a failure (`connection timed out`), a word of one after others (`TLS
-/// handshake timeout`), or a status with its `HTTP` (`HTTP 503`). All but the
-/// last only in lowercase, as a failure says them: a provider may be named
-/// `Busy`, `Rate limit` or `503`.
+/// handshake timeout`), or a status with its `HTTP` (`HTTP 503`, `HTTP/1.1
+/// 503`). All but the last only in lowercase, as a failure says them: a
+/// provider may be named `Busy`, `Rate limit` or `503`.
 fn begins_a_failure(name: &str) -> bool {
     let codes = [crate::sandboxes::NO_FAILOVER_CODES, crate::sandboxes::VM_CAPACITY_CODES, crate::sandboxes::BUSY_CODES, crate::sandboxes::UNRESPONSIVE_CODES, crate::sandboxes::PERMANENT_CODES];
     let of_a_failure = || SANDBOX_START_PERMANENT.iter().chain(SANDBOX_START_TRANSIENT);
     let lower = name.to_ascii_lowercase();
     let statuses = || SANDBOX_START_PERMANENT_STATUS.iter().chain(SANDBOX_START_TRANSIENT_STATUS);
-    let status = || lower.split("http ").skip(1).any(|said| statuses().any(|code| said.split(|c: char| !c.is_alphanumeric()).next() == Some(*code)));
+    let status = || {
+        lower.split("http").skip(1).any(|said| {
+            let said = said.strip_prefix('/').map_or(said, |version| version.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'));
+            said.strip_prefix(' ').is_some_and(|said| statuses().any(|code| said.split(|c: char| !c.is_alphanumeric()).next() == Some(*code)))
+        })
+    };
     codes.iter().any(|codes| codes.contains(&name))
         || of_a_failure().any(|words| words.contains(' ') && name.contains(words))
         || name.split_whitespace().skip(1).any(|word| of_a_failure().any(|said| *said == word))
@@ -1266,7 +1273,7 @@ pub(crate) fn says_transient(said: &str) -> bool {
 }
 
 /// [`says_transient`] of a reason whose names are left out already
-/// ([`sandbox_start_reasons`], [`sandbox_words`]).
+/// ([`sandbox_start_reasons`]).
 pub(crate) fn words_say_transient(said: &str) -> bool {
     SANDBOX_START_TRANSIENT.iter().any(|word| said.contains(word)) || SANDBOX_START_TRANSIENT_STATUS.iter().any(|code| has_status(said, code))
 }
@@ -4604,6 +4611,8 @@ mod tests {
     fn a_status_or_several_words_of_a_failure_begin_no_providers_name() {
         says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; HTTP 503: try later"));
         says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; http 429: try later"));
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; HTTP/1.1 503: gave up"));
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; HTTP/2 503: gave up"));
         says_for_good(&format!("{NO_PROVIDER_COULD}Home: create: unauthorized; HTTP 401: bad key"));
         says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; TLS handshake timeout: retry"));
         for name in TELLING_NAMES.into_iter().chain(["Busy", "Service Unavailable", "Payment Required", "HTTP 5030", "Home Timeout"]) {

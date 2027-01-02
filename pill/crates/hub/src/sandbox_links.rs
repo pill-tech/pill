@@ -1524,8 +1524,7 @@ pub(crate) const NO_PROVIDER_COULD: &str = "no sandbox provider could make this 
 
 /// Words of a transfer's wake refused for good, lowercase, read before any
 /// that pass ([`transfer_wake_passes`]): a key, a permission, what was
-/// asked, a sandbox not found, a base its provider has not (whose reason
-/// says that provider's name). "forbidden: account paused for billing"
+/// asked, a sandbox not found. "forbidden: account paused for billing"
 /// never waits two hours for an unpause.
 const TRANSFER_WAKE_PERMANENT: &[&str] = &[
     "unauthorized",
@@ -1539,9 +1538,12 @@ const TRANSFER_WAKE_PERMANENT: &[&str] = &[
     "invalid_argument",
     "invalid_input",
     "not_found",
-    WRONG_BASE,
-    crate::sandboxes::SIZE_REFUSED,
 ];
+
+/// Words of one provider that has not the base or size asked of it,
+/// lowercase: for good there, but the next one is tried, so they say
+/// nothing of what another said ([`transfer_wake_passes`]).
+const TRANSFER_WAKE_NOT_THERE: &[&str] = &[WRONG_BASE, crate::sandboxes::SIZE_REFUSED];
 
 /// Words of a transfer's wake that failed for now, lowercase, beside the
 /// hub's own for a sandbox start or wake
@@ -1570,8 +1572,11 @@ const TRANSFER_WAKE_PASSING: &[&str] = &[
 /// first) and something said for now: its provider out of room or busy
 /// ([`WAKES_LATER`]), [`TRANSFER_WAKE_PASSING`], or the hub's own words for
 /// a start or wake that failed for now. Any other (a provider refusing its
-/// credentials, its config) is not known to pass. Names and addresses in it
-/// say nothing ([`crate::runner::sandbox_words`]).
+/// credentials, its config) is not known to pass. Of several providers
+/// tried, one without the base or size asked ([`TRANSFER_WAKE_NOT_THERE`])
+/// is left out: the others say whether it passes, and with none left it
+/// does not. Names and addresses in it say nothing
+/// ([`crate::runner::sandbox_start_reasons`]).
 pub fn transfer_wake_passes(why: &str) -> bool {
     if transfer_wake_is_final(why) {
         return false;
@@ -1579,7 +1584,9 @@ pub fn transfer_wake_passes(why: &str) -> bool {
     if why == TRANSFER_UNREACHED {
         return true;
     }
-    let words = crate::runner::sandbox_words(why);
+    let mut reasons = crate::runner::sandbox_start_reasons(why);
+    reasons.retain(|said| !TRANSFER_WAKE_NOT_THERE.iter().any(|w| said.contains(w)));
+    let words = reasons.join("; ");
     if TRANSFER_WAKE_PERMANENT.iter().any(|w| words.contains(w)) {
         return false;
     }
@@ -10024,6 +10031,39 @@ pub(crate) mod tests {
             let size = crate::sandboxes::PluginError { code: Some(crate::sandboxes::SIZE_REFUSED.into()), message: format!("{name}: {}", pill_proto::places::size_not_a_base("large")), transport: false, leaked: false };
             for why in [format!("{name} has no `dev` {WRONG_BASE} `base` instead"), format!("Home has no `{name}` {WRONG_BASE} `{name}` instead"), size.said()] {
                 assert!(!transfer_wake_passes(&why), "{why}");
+            }
+        }
+    }
+
+    /// A provider without the base or size asked says nothing of the others
+    /// tried: one that failed for now is waited for, one that refused for
+    /// good is not, and nor is any where none has it.
+    #[test]
+    fn a_provider_without_a_base_leaves_the_others_to_say_whether_it_passes() {
+        for name in ["Home", "Busy", "Timeout", "503", "Unavailable"] {
+            let size = |message: String| crate::sandboxes::PluginError { code: Some(crate::sandboxes::SIZE_REFUSED.into()), message, transport: false, leaked: false }.said();
+            let refusals = [
+                format!("{name} has no `dev` {WRONG_BASE} `{name}` instead"),
+                size(format!("{name}: {}", pill_proto::places::size_not_a_base("large"))),
+                size("create: no template t3".into()),
+            ];
+            let joined = |one: &str, other: &str| [format!("{NO_PROVIDER_COULD}{name}: {one}; Cloud: {other}"), format!("{NO_PROVIDER_COULD}Cloud: {other}; {name}: {one}")];
+            for refused in &refusals {
+                for passes in ["unavailable: no room", "create: HTTP 503", "create: connection refused", "at capacity: 4 of 4 are awake, and none is idle", "provider_paused: create: paused by its operator"] {
+                    for why in joined(refused, passes) {
+                        assert!(transfer_wake_passes(&why), "{why}");
+                    }
+                }
+                for never in ["create: unauthorized", "forbidden: account paused for billing", "create: no"] {
+                    for why in joined(refused, never) {
+                        assert!(!transfer_wake_passes(&why), "{why}");
+                    }
+                }
+                for other in &refusals {
+                    for why in joined(refused, other) {
+                        assert!(!transfer_wake_passes(&why), "{why}");
+                    }
+                }
             }
         }
     }
