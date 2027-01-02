@@ -7,6 +7,7 @@ use base64::Engine;
 use pill_sandbox_sdk::testing::{Fault, MockApi, Out, Plugin, Reply, Seen};
 use pill_sandbox_sdk::util::{idempotency_key, sha256_hex};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -160,6 +161,24 @@ impl Lab {
     fn untouched(&self) -> bool {
         std::fs::read_dir(self.work()).map_or(true, |mut entries| entries.next().is_none())
     }
+}
+
+/// The values of a note, by their names.
+fn values(line: &str) -> HashMap<&str, &str> {
+    line.split(' ').filter_map(|word| word.split_once('=')).collect()
+}
+
+/// What an upload said of itself: the parts sent again, in the order they
+/// were, and the one line that sums it up, which is the last of them.
+fn notes(stderr: &str) -> (Vec<HashMap<&str, &str>>, HashMap<&str, &str>) {
+    let mut all: Vec<_> = stderr.lines().filter(|line| line.starts_with("upload_tar ")).map(values).collect();
+    let sum = all.pop().unwrap_or_else(|| panic!("nothing said: {stderr}"));
+    assert!(sum.contains_key("outcome") && all.iter().all(|note| note.contains_key("part")), "{stderr}");
+    (all, sum)
+}
+
+fn number(of: &HashMap<&str, &str>, name: &str) -> u64 {
+    of[name].parse().unwrap_or_else(|_| panic!("{name}: {of:?}"))
 }
 
 /// One entry of a tar archive.
@@ -507,7 +526,7 @@ fn parts_that_are_not_taken_leave_it_to_the_pieces() {
         lab.world.lock().unwrap().puts = puts;
         let out = lab.upload(&sent, &["--compression", "gzip"]);
         assert_eq!((out.code, out.error_code()), (3, Some("unsupported")), "{what}: {}", out.stdout);
-        assert!(out.stderr.starts_with("warning: sandbox sbx_1 takes no archive whole"), "{what}: {}", out.stderr);
+        assert!(out.stderr.lines().any(|line| line.starts_with("warning: sandbox sbx_1 takes no archive whole")), "{what}: {}", out.stderr);
         assert!(lab.untouched() && lab.clean(), "{what}");
         assert!(lab.world.lock().unwrap().puts.is_empty(), "{what}: asked as often as it may pass");
     }
@@ -548,6 +567,88 @@ fn what_passes_is_asked_again_and_what_exec_would_meet_is_said() {
         assert_eq!(lab.upload(&sent, &["--compression", "gzip"]).error_code(), Some(says));
         assert!(lab.world.lock().unwrap().puts.is_empty(), "{code}");
     }
+}
+
+/// An upload in parts that all landed at once is one line, and a small one's
+/// none.
+#[test]
+fn an_upload_in_parts_is_summed_up_in_one_line() {
+    let lab = Lab::new();
+    lab.world.lock().unwrap().lands = Some(Duration::from_millis(50));
+    let sent = archive(PARTS, |_| {});
+    let out = lab.upload(&sent, &[]);
+    assert_eq!((out.code, out.stderr.lines().count()), (0, 1), "{} {}", out.stdout, out.stderr);
+    let (again, sum) = notes(&out.stderr);
+    assert!(again.is_empty());
+    let bytes = sent.len().to_string();
+    for (name, value) in [("sandbox", "sbx_1"), ("outcome", "ok"), ("bytes", &bytes), ("parts", "3"), ("lanes", "3"), ("retries", "0"), ("retry_ms", "0")] {
+        assert_eq!(sum[name], value, "{name}: {}", out.stderr);
+    }
+    for name in ["retry_409", "retry_423", "retry_425", "retry_429", "retry_transient"] {
+        assert_eq!(sum[name], "0", "{name}: {}", out.stderr);
+    }
+    let ms = |name| number(&sum, name);
+    assert!(50 <= ms("part_p50_ms") && ms("part_p50_ms") <= ms("part_max_ms") && ms("part_max_ms") <= ms("put_ms"), "{}", out.stderr);
+    assert!(ms("put_ms") + ms("unpack_ms") <= ms("total_ms"), "{}", out.stderr);
+    let out = lab.upload(&archive(10, |_| {}), &[]);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+}
+
+/// Each part sent again is said as it is, with why and for how long, and
+/// counted by why; neither what boat.dev says besides nor anything sent is.
+#[test]
+fn a_part_sent_again_is_said_and_counted() {
+    let lab = Lab::new();
+    let chatty = |status, code: &str| Reply::error(status, code, "told-in-confidence");
+    let slow = Reply::fault(Fault::Stall(Duration::from_millis(300)));
+    lab.world.lock().unwrap().puts = vec![chatty(409, "sandbox_not_ready"), chatty(423, "locked"), chatty(425, "too early\nupload_tar outcome=ok"), chatty(429, "rate_limited"), slow];
+    // A single part, so that they come in this order.
+    let file = lab.file("archive", &archive(LARGE, |_| {}));
+    let out = lab.plugin.run(&["upload-tar", "--dest", "/home/user/work", "--file", &file, "--", "sbx_1"]);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let (again, sum) = notes(&out.stderr);
+    let why: Vec<_> = again.iter().map(|note| (note["part"], note["retry"], note["status"], note["code"], note["backoff_ms"])).collect();
+    let wanted = [("0", "1", "409", "sandbox_not_ready", "10"), ("0", "2", "423", "locked", "10"), ("0", "3", "425", "tooearlyupload_taroutcomeok", "10"), ("0", "4", "429", "rate_limited", "10"), ("0", "5", "-", "network", "10")];
+    assert_eq!(why, wanted, "{}", out.stderr);
+    assert!(number(&again[4], "tried_ms") >= 250, "{}", out.stderr);
+    for (name, value) in [("outcome", "ok"), ("parts", "1"), ("lanes", "1"), ("retries", "5"), ("retry_409", "1"), ("retry_423", "1"), ("retry_425", "1"), ("retry_429", "1"), ("retry_transient", "1")] {
+        assert_eq!(sum[name], value, "{name}: {}", out.stderr);
+    }
+    // What the retries took is in the part's own time.
+    assert!(number(&sum, "retry_ms") >= 300 && number(&sum, "part_max_ms") >= number(&sum, "retry_ms"), "{}", out.stderr);
+    assert!(!out.stderr.contains("told-in-confidence") && !out.stderr.contains(".pill-upload") && !out.stderr.contains(&file), "{}", out.stderr);
+}
+
+/// A sandbox that is long not ready has every retry counted, and only the
+/// first of them said; an upload that fails is summed up too.
+#[test]
+fn retries_without_end_are_counted_and_not_all_said() {
+    let lab = Lab::new();
+    lab.mock.always(Reply::error(409, "sandbox_not_ready", "Sandbox sbx_1 is not ready (state: starting)"));
+    let out = lab.upload(&archive(PARTS, |_| {}), &[]);
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let (again, sum) = notes(&out.stderr);
+    assert_eq!((again.len(), sum["outcome"]), (6, out.error_code().unwrap()), "{}", out.stderr);
+    assert!(number(&sum, "retries") > 6 && sum["retries"] == sum["retry_409"], "{}", out.stderr);
+    assert_eq!((sum["part_p50_ms"], sum["part_max_ms"], sum["unpack_ms"]), ("-", "-", "-"), "{}", out.stderr);
+}
+
+/// A daemon's requests share one stderr: each upload is a line of its own there.
+#[test]
+fn a_daemon_says_each_upload_by_itself() {
+    let lab = Lab::new();
+    lab.world.lock().unwrap().puts = vec![Reply::error(503, "service_unavailable", "later")];
+    let file = lab.file("archive", &archive(LARGE, |_| {}));
+    let mut daemon = lab.plugin.daemon();
+    for _ in 0..2 {
+        let said = daemon.ask("upload_tar", json!({ "sandbox_id": "sbx_1", "dest": "/home/user/work", "source_path": file }));
+        assert_eq!(said["ok"], true, "{said}");
+    }
+    let (_, _, stderr) = daemon.close();
+    let said: Vec<_> = stderr.lines().filter(|line| line.starts_with("upload_tar ")).map(values).collect();
+    assert_eq!(said.len(), 3, "{stderr}");
+    assert_eq!((said[0]["status"], said[0]["code"]), ("503", "service_unavailable"), "{stderr}");
+    assert_eq!((said[1]["outcome"], said[1]["retry_transient"], said[2]["retries"]), ("ok", "1", "0"), "{stderr}");
 }
 
 #[test]

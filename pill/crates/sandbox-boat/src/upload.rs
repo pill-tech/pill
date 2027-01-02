@@ -12,6 +12,9 @@
 //! refuses, so none is asked for. The key needs `file.write`, which `exec` does
 //! not. Where the parts are refused, the answer is `unsupported`, on which pill
 //! sends the same in pieces over `exec`: an upload never fails for want of it.
+//!
+//! How one sent in parts went is said on stderr, in one line ([`Tally`]), and so
+//! are the first of the parts that are sent again.
 
 use crate::api::{segment, Api, ApiError, Method};
 use crate::{command, exec_line, refused_for_good, truncated, Env, Ran};
@@ -23,11 +26,11 @@ use pill_sandbox_sdk::{codes, Deadline, Fail, Ticket};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// All an `upload-tar` may take when pill gives it no time.
@@ -54,6 +57,12 @@ const LOOK_UP: Duration = Duration::from_millis(50);
 /// wanted: boat.dev writes one it has in full though nobody waits for its
 /// answer, and one that lands after the others were removed would stay there.
 const LAND_WITHIN: Duration = Duration::from_secs(5);
+/// How many of an upload's retries are said as they come: the hub logs 20 lines
+/// a minute of a daemon's stderr, and the one that sums an upload up is to be
+/// among them. That one counts every retry.
+const RETRIES_SAID: u32 = 6;
+/// The most of one such line: what the hub logs of it.
+const NOTE_MOST: usize = 400;
 /// The most entries an archive sent whole may hold: what it is looked
 /// through with is kept in memory.
 const MAX_ENTRIES: u64 = 2_000_000;
@@ -238,13 +247,123 @@ fn looked<T>(api: &Api, deadline: &Deadline, seen: Result<T, Fail>) -> Result<T,
     seen
 }
 
+/// How an archive sent in parts went, for the one line that says so
+/// ([`Tally::line`]): numbers and codes alone, nothing of what was sent.
+#[derive(Default)]
+struct Tally {
+    /// How long each part that landed took, in ms: from its encoding to the
+    /// answer that it is there, with its failed tries and the waits after them.
+    parts: Vec<u64>,
+    /// How many parts were to be sent again, by why ([`Again`]).
+    retries: [u32; Again::ALL.len()],
+    /// What the failed tries and the waits after them took, in ms, of all the
+    /// parts together: of several at once, it may be more than `put`.
+    retry_ms: u64,
+    /// How long sending the parts took, all of them.
+    put: Option<Duration>,
+    /// When the unpacking was first asked for: it is the last thing done.
+    unpacks: Option<Instant>,
+}
+
+/// Why a part is sent again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    Conflict,
+    Locked,
+    TooEarly,
+    RateLimited,
+    /// No answer, or a gateway's (`502`-`504`).
+    Transient,
+}
+
+impl Again {
+    /// Each, in the order of its number, and as it is said.
+    const ALL: [(Again, &str); 5] = [(Again::Conflict, "409"), (Again::Locked, "423"), (Again::TooEarly, "425"), (Again::RateLimited, "429"), (Again::Transient, "transient")];
+
+    fn of(err: &ApiError) -> Again {
+        match err.status() {
+            Some(409) => Again::Conflict,
+            Some(423) => Again::Locked,
+            Some(425) => Again::TooEarly,
+            Some(429) => Again::RateLimited,
+            _ => Again::Transient,
+        }
+    }
+}
+
+impl Tally {
+    /// Counts a part sent again, its try having taken `tried`: whether it is
+    /// one of those said ([`RETRIES_SAID`]).
+    fn again(&mut self, why: Again, tried: Duration, wait: Duration) -> bool {
+        self.retries[why as usize] += 1;
+        self.retry_ms += ms(tried + wait);
+        self.retries.iter().sum::<u32>() <= RETRIES_SAID
+    }
+
+    /// The upload of `bytes` in one line, `total` after it began: `outcome` is
+    /// `ok` or its error's code, and `-` is what it did not come to. What is
+    /// neither `put_ms` nor `unpack_ms` is the rest of looking the archive
+    /// through. `unpack_ms` is all of the unpacking as it is waited for here,
+    /// where the answer's `extract_ms` is what `tar` took there.
+    fn line(&self, id: &str, outcome: &str, bytes: u64, total: Duration) -> String {
+        let or_none = |ms: Option<u64>| ms.map_or_else(|| "-".to_owned(), |ms| ms.to_string());
+        let mut parts = self.parts.clone();
+        parts.sort_unstable();
+        let median = parts.get(parts.len().saturating_sub(1) / 2).copied();
+        let each: String = Again::ALL.iter().map(|(why, name)| format!(" retry_{name}={}", self.retries[*why as usize])).collect();
+        format!(
+            "upload_tar sandbox={} outcome={} bytes={bytes} parts={} lanes={} retries={}{each} retry_ms={} part_p50_ms={} part_max_ms={} put_ms={} unpack_ms={} total_ms={}",
+            word(id),
+            word(outcome),
+            bytes.div_ceil(PART),
+            lanes(bytes),
+            self.retries.iter().sum::<u32>(),
+            self.retry_ms,
+            or_none(median),
+            or_none(parts.last().copied()),
+            or_none(self.put.map(ms)),
+            or_none(self.unpacks.map(|since| ms(since.elapsed()))),
+            ms(total),
+        )
+    }
+}
+
+fn ms(of: Duration) -> u64 {
+    u64::try_from(of.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// How many parts of an archive of `bytes` are on their way at once.
+fn lanes(bytes: u64) -> u64 {
+    bytes.div_ceil(PART).min(LANES)
+}
+
+/// An id or a code as one value of a note: what neither holds is left out.
+fn word(text: &str) -> String {
+    text.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).take(64).collect()
+}
+
+/// Says `what` on stderr in one line of its own, as [`Api::warn`] does, though
+/// it is no warning.
+fn note(api: &Api, what: &str) {
+    let _ = io::stderr().write_all(format!("{}\n", api.brief(what, NOTE_MOST)).as_bytes());
+}
+
+fn held(tally: &Mutex<Tally>) -> MutexGuard<'_, Tally> {
+    tally.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Unpacks an archive (`file`, else stdin) in the sandbox.
 pub fn upload_tar(api: &Api, env: &Env, id: &str, asked: &Asked, file: Option<&Path>) -> Result<Value, Fail> {
+    let (began, tally) = (Instant::now(), Mutex::new(Tally::default()));
     let archive = Archive::of(file)?;
     let deadline = Deadline::within(env.exec_budget.unwrap_or(UPLOAD_WAIT), "upload-tar");
     let staged = format!("{STAGE_DIR}/.{}", idempotency_key("pill-upload-"));
     let mut put = false;
-    let done = send(api, env, id, asked, &archive, &deadline, &staged, &mut put);
+    let done = send(api, env, id, asked, &archive, &deadline, &staged, &mut put, &tally);
+    if archive.bytes > INLINE_MOST {
+        let outcome = done.as_ref().map_or_else(|why| why.code.as_str(), |_| "ok");
+        note(api, &held(&tally).line(id, outcome, archive.bytes, began.elapsed()));
+    }
     if done.is_err() && put {
         drop_staged(api, id, &staged, &deadline);
     }
@@ -252,9 +371,9 @@ pub fn upload_tar(api: &Api, env: &Env, id: &str, asked: &Asked, file: Option<&P
 }
 
 /// [`upload_tar`], the archive's parts staged at `staged` on their way: `put`
-/// says whether any may be there.
+/// says whether any may be there, and `tally` how it went.
 #[allow(clippy::too_many_arguments)]
-fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadline: &Deadline, staged: &str, put: &mut bool) -> Result<UploadTarAnswer, Fail> {
+fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadline: &Deadline, staged: &str, put: &mut bool, tally: &Mutex<Tally>) -> Result<UploadTarAnswer, Fail> {
     let (ticket, stop) = (api.ticket(), AtomicBool::new(false));
     let goes_on = || !stop.load(Ordering::SeqCst) && !ticket.is_cancelled() && !deadline.left().is_zero();
     let (seen, hash, parts, inline) = if archive.bytes <= INLINE_MOST {
@@ -276,7 +395,9 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
                 seen
             });
             *put = true;
-            let sent = put_archive(api, env, id, archive, deadline, staged, &|| !refused.load(Ordering::SeqCst));
+            let since = Instant::now();
+            let sent = put_archive(api, env, id, archive, deadline, staged, &|| !refused.load(Ordering::SeqCst), tally);
+            held(tally).put = Some(since.elapsed());
             // Not sent: nobody waits for what it holds.
             stop.store(sent.is_err(), Ordering::SeqCst);
             (looks.join().unwrap_or_else(|_| Err(Fail::new(1, codes::INTERNAL, "the archive could not be looked through"))), sent)
@@ -298,6 +419,7 @@ fn send(api: &Api, env: &Env, id: &str, asked: &Asked, archive: &Archive, deadli
         return Err(Fail::invalid_input("the archive is not the one `--sha256` is of"));
     }
     *put = true;
+    held(tally).unpacks = Some(Instant::now());
     let extract_ms = match unpack(api, env, id, asked, archive, deadline, staged, &parts, inline.as_deref(), false)? {
         Unpacked::In(ms) => ms,
         Unpacked::HasLinks => {
@@ -340,7 +462,8 @@ impl From<Fail> for Stopped {
 /// fails or `go_on` says no, no other is begun or sent again, and those on their
 /// way have [`LAND_WITHIN`] to land; a request that is cancelled, or out of its
 /// time, waits for none.
-fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Deadline, staged: &str, go_on: &dyn Fn() -> bool) -> Result<(String, Vec<String>), Fail> {
+#[allow(clippy::too_many_arguments)]
+fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Deadline, staged: &str, go_on: &dyn Fn() -> bool, tally: &Mutex<Tally>) -> Result<(String, Vec<String>), Fail> {
     let reading = Mutex::new(Reading { file: archive.open()?, left: archive.bytes, hash: Sha256::new(), names: Vec::new() });
     // The parts' own tickets: `halt` lets go of those on their way, `over` of
     // those not sent yet, or waiting to be sent again.
@@ -348,10 +471,10 @@ fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Dea
     let (tell, told) = channel();
     let (mut stopped, mut since) = (None, None);
     std::thread::scope(|scope| {
-        for _ in 0..archive.bytes.div_ceil(PART).min(LANES) {
+        for _ in 0..lanes(archive.bytes) {
             let (api, tell, reading, over) = (api.with_ticket(halt.clone()), tell.clone(), &reading, &over);
             scope.spawn(move || {
-                if let Err(why) = put_parts(&api, env, id, reading, deadline, staged, over) {
+                if let Err(why) = put_parts(&api, env, id, reading, deadline, staged, over, tally) {
                     let _ = tell.send(why);
                 }
             });
@@ -397,7 +520,8 @@ fn put_archive(api: &Api, env: &Env, id: &str, archive: &Archive, deadline: &Dea
 
 /// Puts one part after the other, until the archive is read to its end or it
 /// is `over`.
-fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline: &Deadline, staged: &str, over: &Ticket) -> Result<(), Stopped> {
+#[allow(clippy::too_many_arguments)]
+fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline: &Deadline, staged: &str, over: &Ticket, tally: &Mutex<Tally>) -> Result<(), Stopped> {
     let lock = || reading.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         // Read in turn, so that the hash is of the bytes that are sent.
@@ -413,7 +537,7 @@ fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline:
             now.names.push(String::new());
             (now.names.len() - 1, data)
         };
-        match put_part(api, env, id, deadline, staged, n, data, over)? {
+        match put_part(api, env, id, deadline, staged, n, data, over, tally)? {
             Some(name) => lock().names[n] = name,
             None => return Ok(()),
         }
@@ -424,7 +548,7 @@ fn put_parts(api: &Api, env: &Env, id: &str, reading: &Mutex<Reading>, deadline:
 /// it is not sent, or not again. Each try has a name of its own, so that one
 /// that lands late never changes what is being read.
 #[allow(clippy::too_many_arguments)]
-fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n: usize, data: Vec<u8>, over: &Ticket) -> Result<Option<String>, Stopped> {
+fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n: usize, data: Vec<u8>, over: &Ticket, tally: &Mutex<Tally>) -> Result<Option<String>, Stopped> {
     let began = Instant::now();
     let path = format!("/sandboxes/{}/files", segment(id));
     let mut body = json!({ "path": "", "content": base64::engine::general_purpose::STANDARD.encode(&data), "encoding": "base64" });
@@ -440,15 +564,19 @@ fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n
         deadline.request()?;
         let asked = Instant::now();
         let err = match api.call(Method::PUT, &path, Some(&body), &[], deadline.left().min(left)) {
-            Ok(_) => return Ok(Some(name)),
+            Ok(_) => {
+                held(tally).parts.push(ms(began.elapsed()));
+                return Ok(Some(name));
+            }
             Err(err) => err,
         };
+        let tried = asked.elapsed();
         let again = match err.status() {
             // Still being made, woken or updated, as for a command.
             Some(409 | 423 | 425) => !refused_for_good(&err) && err.code() != codes::INBOUND_CLOSED && began.elapsed() < env.exec_wait,
             _ => {
                 fails += 1;
-                left = left.saturating_sub(asked.elapsed());
+                left = left.saturating_sub(tried);
                 (err.is_transient() || err.status() == Some(429)) && fails < PART_TRIES && !left.is_zero()
             }
         };
@@ -460,6 +588,11 @@ fn put_part(api: &Api, env: &Env, id: &str, deadline: &Deadline, staged: &str, n
             return Err(Fail::timeout(format!("no time was left to send a part of the archive again: {}", api.brief(&err.to_string(), 500))).into());
         }
         asks += 1;
+        if held(tally).again(Again::of(&err), tried, wait) {
+            // Its code alone: what boat.dev says besides is not ours to vouch for.
+            let status = err.status().map_or_else(|| "-".to_owned(), |status| status.to_string());
+            note(api, &format!("upload_tar sandbox={} part={n} retry={asks} status={status} code={} tried_ms={} backoff_ms={}", word(id), word(err.code()), ms(tried), ms(wait)));
+        }
         over.sleep(wait);
     }
 }
@@ -606,6 +739,30 @@ mod tests {
         let wrong = || look_through(&b"no archive"[..], false, &|| true);
         assert_eq!(looked(&client, &over, wrong()).unwrap_err().code, "timeout");
         assert_eq!(looked(&client, &soon, wrong()).unwrap_err().code, "unsafe_archive");
+    }
+
+    #[test]
+    fn an_upload_is_summed_up_in_one_line_the_hub_logs_whole() {
+        let none = Tally::default().line("sbx_1", "timeout", PART + 1, Duration::from_millis(7));
+        assert_eq!(none, "upload_tar sandbox=sbx_1 outcome=timeout bytes=4194305 parts=2 lanes=2 retries=0 retry_409=0 retry_423=0 retry_425=0 retry_429=0 retry_transient=0 retry_ms=0 part_p50_ms=- part_max_ms=- put_ms=- unpack_ms=- total_ms=7");
+        let mut tally = Tally { parts: vec![900, 20, 10, 30], put: Some(Duration::from_millis(950)), ..Tally::default() };
+        for (at, (why, _)) in Again::ALL.iter().enumerate() {
+            assert_eq!(*why as usize, at);
+            for _ in 0..=at {
+                tally.again(*why, Duration::from_millis(3), Duration::from_millis(2));
+            }
+        }
+        let line = tally.line("sbx_1", "ok", 16 * PART, Duration::from_secs(1));
+        assert!(line.contains(" parts=16 lanes=4 retries=15 retry_409=1 retry_423=2 retry_425=3 retry_429=4 retry_transient=5 retry_ms=75 part_p50_ms=20 part_max_ms=900 put_ms=950 "), "{line}");
+        // The first few are said, and no more.
+        let mut tally = Tally::default();
+        let said = (0..20).filter(|_| tally.again(Again::Locked, Duration::ZERO, Duration::ZERO)).count();
+        assert_eq!((said, tally.retries), (RETRIES_SAID as usize, [0, 20, 0, 0, 0]));
+        // At its longest: an id and a code cut, a GiB, each time an hour.
+        let hour = Duration::from_secs(3600);
+        let most = Tally { parts: vec![3_600_000; 256], retries: [999; 5], retry_ms: 4 * 3_600_000, put: Some(hour), unpacks: Instant::now().checked_sub(hour) };
+        let line = most.line(&"s".repeat(200), &"c ".repeat(200), 1 << 30, hour);
+        assert!(line.len() <= NOTE_MOST && line.ends_with(" total_ms=3600000"), "{} {line}", line.len());
     }
 
     #[test]
