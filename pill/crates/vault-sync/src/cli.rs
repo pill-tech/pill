@@ -21,7 +21,8 @@
 //!   `PATHEXT` names (`bw.exe`, npm's `bw.cmd`), never as the bare `bw` npm
 //!   puts beside them, a POSIX `sh` script.
 //! - **Never from the working folder**: not by `which` (a bare name, looked
-//!   for in absolute folders alone, or an absolute path), nor on Windows by
+//!   for in absolute folders alone, or an absolute path, on Windows one on
+//!   this machine's own drives with no `..` in it), nor on Windows by
 //!   the `cmd.exe` an npm `.cmd` runs under ([`NO_CWD_SEARCH_ENV`]). Nor does
 //!   a CLI start in this process's own working folder, but in one nobody else
 //!   plants a program in.
@@ -305,6 +306,23 @@ fn windows_drive_relative(bin: &str) -> bool {
     matches!(bin, [drive, b':', ..] if drive.is_ascii_alphabetic()) && !matches!(bin.get(2), Some(b'/' | b'\\'))
 }
 
+/// Whether `bin` is a Windows path that leads off this machine or back out of
+/// the folders it names. Looking at a file on a share (`\\server\share`)
+/// signs in to whatever server that is, as this user; `\\.\` and `\\?\`
+/// name devices, and shares too, save a whole path on a drive
+/// (`\\?\C:\…`). A `..`, however dots and spaces spell it, makes what runs
+/// another program than the one a path seems to name.
+fn windows_elsewhere(bin: &str) -> bool {
+    let bin = bin.replace('/', "\\");
+    let on_drive = match bin.strip_prefix(r"\\?\") {
+        Some(rest) if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => rest,
+        _ if bin.starts_with(r"\\") => return true,
+        _ => &bin,
+    };
+    // Windows drops the dots and spaces a name ends in.
+    on_drive.split('\\').any(|name| name.starts_with("..") && name.bytes().all(|b| matches!(b, b'.' | b' ')))
+}
+
 /// The files `bin` (a name or a path) may be on this machine.
 fn program_names(bin: &str) -> Vec<String> {
     if cfg!(windows) {
@@ -435,7 +453,7 @@ impl CommandRunner for SystemCommandRunner {
 
     fn which(&self, bin: &str) -> Option<PathBuf> {
         let bin = bin.trim();
-        if bin.is_empty() || (cfg!(windows) && windows_drive_relative(bin)) {
+        if bin.is_empty() || (cfg!(windows) && (windows_drive_relative(bin) || windows_elsewhere(bin))) {
             return None;
         }
         if bin.contains('/') || bin.contains(std::path::MAIN_SEPARATOR) {
@@ -608,6 +626,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_path_off_this_machine_or_back_out_of_its_folders_is_told_from_a_whole_one() {
+        for bin in [
+            r"\\server\share\bw.exe", "//server/share/bw.exe", r"\/server\share\bw.exe", r"/\server\share\bw.exe", r"\\?\UNC\server\share\bw.exe", "//?/UNC/server/share/bw.exe", r"\\.\UNC\server\share\bw.exe", r"\\.\C:\bw.exe", r"\\.\pipe\bw",
+            r"\\?\GLOBALROOT\Device\Mup\server\share\bw.exe", r"\\?\C:bw.exe", r"\\", r"C:\tools\..\bw.exe", "C:/tools/../bw.exe", r"C:\..", r"C:\tools\.. \bw.exe", r"C:\tools\...\bw.exe", r"\\?\C:\tools\..\bw.exe", r"..\bw.exe", "..",
+        ] {
+            assert!(windows_elsewhere(bin), "{bin}");
+        }
+        for bin in ["bw", "bw.exe", r"C:\tools\bw.exe", "C:/tools/bw.exe", r"C:\.tools\bw..cmd", r"C:\..tools\bw.exe", r"C:\tools\.\bw.exe", r"C:\tools\\bw.exe", r"\\?\C:\tools\bw.exe", "//?/C:/tools/bw.exe", "", "."] {
+            assert!(!windows_elsewhere(bin), "{bin}");
+        }
+    }
+
     /// `D:foo.exe` names no folder on `PATH`, and is never looked for in its
     /// drive's working folder, where this one is; nor is a path with no drive,
     /// from the working folder (`tools\foo.exe`) or its drive's root
@@ -646,7 +677,17 @@ mod tests {
         }
         assert_eq!(runner.which("pill-drive"), Some(dir.join("pill-drive.exe")), "by its name it is");
         let whole = dir.join("tools").join("pill-drive.exe");
-        assert_eq!(runner.which(whole.to_str().unwrap()), Some(whole), "by its whole path too");
+        assert_eq!(runner.which(whole.to_str().unwrap()), Some(whole.clone()), "by its whole path too");
+        let verbatim = format!(r"\\?\{}", whole.display());
+        assert_eq!(runner.which(&verbatim), Some(PathBuf::from(&verbatim)));
+        // A file there, by a path that goes back out of a folder it names, or
+        // by a share's name or a device's.
+        let back = format!(r"{}\tools\..\tools\pill-drive.exe", dir.display());
+        assert!(Path::new(&back).is_file(), "{back}");
+        let share = format!(r"\\localhost\{}$\{}", &drive[..1], &whole.to_str().unwrap()[3..]);
+        for bin in [back.replace('\\', "/"), back, share, format!(r"\\.\{}", whole.display())] {
+            assert_eq!(runner.which(&bin), None, "{bin}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
