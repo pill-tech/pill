@@ -133,9 +133,14 @@ pub mod methods {
     pub const MOVE_QUEUED_MESSAGE: &str = "MoveQueuedMessage";
     pub const REMOVE_QUEUED_MESSAGE: &str = "RemoveQueuedMessage";
     /// Interrupt whatever is running and send this one. `{ chatId, id }` → `{ sent }`.
+    /// `sent` is true only where a run took it. False, nothing was sent and the
+    /// row is out of the queue: another device took it, or a Stop had cancelled
+    /// it, and it is in the transcript unrun. A row that could not be sent is an
+    /// error, and still queued.
     pub const SEND_QUEUED_MESSAGE_NOW: &str = "SendQueuedMessageNow";
     /// Steer this row into the live turn without interrupting it.
-    /// `{ chatId, id }` → `{ sent }`.
+    /// `{ chatId, id }` → `{ sent }`, as for [`SEND_QUEUED_MESSAGE_NOW`]; true
+    /// too where the agent takes none mid-turn and the row goes as the turn ends.
     pub const STEER_QUEUED_MESSAGE_NOW: &str = "SteerQueuedMessageNow";
     /// Nudge every open room client to verify liveness NOW (window focus,
     /// app foregrounded). No params; IPC-only. Each room ignores the hint
