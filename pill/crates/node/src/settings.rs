@@ -1851,14 +1851,8 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
 /// Muse's mode home `root` linked to its shared `home`
 /// ([`prepare_mode_home`]).
 fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, home: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
-    // Before anything is made: the mode's own files, by their names in Muse's
-    // folder. One anywhere else is refused rather than written where the other
-    // mode or no run at all would read it ([`muse_mode_file`]).
-    let mut own = std::collections::BTreeSet::from([MUSE_SETTINGS.to_owned()]);
-    for path in mode_file_paths(harness) {
-        let name = muse_mode_file(&path, cfg!(windows)).ok_or_else(|| format!("{}'s settings: {}: a file of one mode's is written only straight in {{home}}/{MUSE_CONFIG_DIR}, by a name in ASCII letters, and never as its sign-in", harness.harness, path.trim()))?;
-        own.insert(name.to_owned());
-    }
+    // Before anything is made, so a refused table leaves nothing behind.
+    let own = muse_own_names(harness, cfg!(windows))?;
     // Folders of the mode's own, never links: what is written in them is its
     // alone.
     let (config, muse) = (root.join(XDG_CONFIG), root.join(MUSE_CONFIG_DIR));
@@ -1962,6 +1956,25 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
     link_all(&muse, &wanted, &std::path::Path::new("../../../../..").join(MUSE_CONFIG_DIR))
 }
 
+/// The names in Muse's folder ([`MUSE_CONFIG_DIR`]) of the files of one
+/// mode's, its settings among them: an error for one anywhere else, rather
+/// than written where the other mode or no run at all would read it
+/// ([`muse_mode_file`]).
+///
+/// One with dots or spaces at its end is there by both its names where they
+/// are dropped (`ends_dropped`: on Windows): `theme.json.` is `theme.json` on
+/// the disk, and would else be taken for something Muse made and moved into
+/// the shared home; in a path long enough to be given verbatim
+/// (`pill_platform`'s `long_path`) it keeps its dots.
+fn muse_own_names(harness: &HarnessSettings, ends_dropped: bool) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut own = std::collections::BTreeSet::from([MUSE_SETTINGS.to_owned()]);
+    for path in mode_file_paths(harness) {
+        let name = muse_mode_file(&path, ends_dropped).ok_or_else(|| format!("{}'s settings: {}: a file of one mode's is written only straight in {{home}}/{MUSE_CONFIG_DIR}, by a name in ASCII letters, and never as its sign-in", harness.harness, path.trim()))?;
+        own.extend([name, name_opened(name, ends_dropped)].map(str::to_owned));
+    }
+    Ok(own)
+}
+
 /// The name in Muse's folder ([`MUSE_CONFIG_DIR`]) of a file of one mode's
 /// (`path`, as the settings name it): none where it is not straight in it, is
 /// Muse's sign-in or its lock, or has letters past ASCII.
@@ -1974,6 +1987,10 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
 /// others (a Mac's `ſ` for `s`), so a name with any could be its settings' or
 /// its sign-in's without being known for it. Windows may drop dots and spaces
 /// from a name's end (`ends_dropped`), so `auth.json.` is its sign-in's there.
+///
+/// A sign-in named by its short (8.3) name on Windows (`AUTH~1.JSO`) is not
+/// known for it, as with [`muse_settings_files`]: which short name a file has,
+/// if any, only the disk knows. Only a table an operator wrote so has one.
 fn muse_mode_file(path: &str, ends_dropped: bool) -> Option<&str> {
     let name = path.trim().strip_prefix("{home}/")?.strip_prefix(MUSE_CONFIG_DIR)?.strip_prefix('/')?;
     let straight = std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
@@ -7264,6 +7281,15 @@ mod tests {
         // Any other name is given as it is written.
         assert_eq!(muse_mode_file("{home}/xdg/config/muse/settings.json.", true), Some("settings.json."));
         assert_eq!(muse_mode_file(" {home}/xdg/config/muse/theme.json\n", cfg!(windows)), Some("theme.json"));
+
+        // The mode's own by the name Windows gives it on the disk too.
+        let mut dotted = shipped().into_iter().find(|table| table.harness == "muse").unwrap();
+        for name in ["theme.json.", "Keys.json. ."] {
+            dotted.account.as_mut().unwrap().files.push(SettingsFile { path: format!("{{home}}/xdg/config/muse/{name}"), body: "{}".into() });
+        }
+        for (ends_dropped, names) in [(false, vec!["Keys.json. .", "settings.json", "theme.json."]), (true, vec!["Keys.json", "Keys.json. .", "settings.json", "theme.json", "theme.json."])] {
+            assert_eq!(muse_own_names(&dotted, ends_dropped).unwrap().into_iter().collect::<Vec<_>>(), names, "ends_dropped {ends_dropped}");
+        }
 
         let dir = scratch("muse-mode-file-place");
         let (paths, settings, shipped) = muse_settings(&dir);

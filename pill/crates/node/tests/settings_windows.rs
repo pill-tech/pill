@@ -18,7 +18,7 @@ use pill_node::harness_tools::Paths;
 use pill_node::settings::{prepare_home, prepare_mode_home};
 use pill_platform::sealed_root::FileIdentity;
 use pill_platform::storage::{OsStorage, PrivateStorage};
-use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, HarnessSettings, Settings, TurnAuth};
+use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant, HarnessSettings, Settings, SettingsFile, TurnAuth};
 
 const CODEX: &str = include_str!("../../../harnesses/codex.json");
 const SECURITY: &str = include_str!("../../../harnesses/codex-security.json");
@@ -236,6 +236,41 @@ fn a_muse_home_of_each_mode_shares_its_folders_with_no_privilege() {
     assert!(std::fs::symlink_metadata(api.join("auth.json")).is_err() && std::fs::symlink_metadata(api.join(".auth.json.lock")).is_err());
     assert_eq!(std::fs::read_to_string(world.shared()).unwrap(), token("own"));
     assert!(lock.is_file());
+}
+
+/// Windows drops the dots and spaces at a name's end: a file of one mode's
+/// that would open as Muse's sign-in or its lock is refused in either mode,
+/// with nothing made.
+#[test]
+fn a_muse_file_that_opens_as_its_sign_in_is_refused() {
+    let world = world(MUSE, MUSE_AUTH);
+    for name in ["auth.json.", ".auth.json.lock.", "AUTH.json. .", ".Auth.json.LOCK .."] {
+        let mut table = world.table.clone();
+        table.account.as_mut().unwrap().files.push(SettingsFile { path: format!("{{home}}/xdg/config/muse/{name}"), body: "{}".into() });
+        for mode in [RunAuth::Account, RunAuth::Api] {
+            let why = prepare_mode_home(&world.settings, &table, mode, &world.paths).unwrap_err();
+            assert!(why.contains(name) && why.contains("never as its sign-in"), "{mode:?} {name:?}: {why}");
+            assert!(!world.home().join(".modes").join(mode.as_str()).join("xdg").exists(), "{mode:?} {name:?}");
+        }
+        assert!(!world.shared().exists(), "{name:?}");
+    }
+}
+
+/// One mode's own file named with a dot at its end is on the disk without
+/// it, and still the mode's own on the next run: never moved into the shared
+/// home, where the other mode would read it.
+#[test]
+fn a_muse_file_of_one_mode_with_a_dot_at_its_end_stays_its_own() {
+    let world = unguarded_world(MUSE, MUSE_AUTH);
+    let mut table = world.table.clone();
+    table.account.as_mut().unwrap().files.push(SettingsFile { path: "{home}/xdg/config/muse/theme.json.".into(), body: "one mode's\n".into() });
+    // By the folder's own list: a name asked for may be another on the disk.
+    let themes = |muse: &Path| std::fs::read_dir(muse).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("theme.json")).count();
+    for _ in 0..3 {
+        let [account, api] = [RunAuth::Account, RunAuth::Api].map(|mode| prepare_mode_home(&world.settings, &table, mode, &world.paths).unwrap_or_else(|why| panic!("{mode:?}: {why}")).join("xdg").join("config").join("muse"));
+        assert_eq!(std::fs::read_to_string(account.join("theme.json.")).unwrap(), "one mode's\n");
+        assert_eq!((themes(&account), themes(&api), themes(world.shared().parent().unwrap())), (1, 0, 0));
+    }
 }
 
 /// A sign-in renewed by the harness, by the hub, and taken back: what a
