@@ -6367,9 +6367,11 @@ mod tests {
     /// that listens.
     #[tokio::test]
     async fn a_refusing_address_gives_way_to_a_listening_one() {
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Bound and never listening: it refuses, and no other test's server is
+        // given the port while it is kept.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
         let refusing = closed.local_addr().unwrap();
-        drop(closed);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let listening = listener.local_addr().unwrap();
         let at = std::time::Instant::now();

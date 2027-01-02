@@ -673,9 +673,12 @@ mod tests {
             assert!(err.is_transient(), "{err}");
             boxd.may_have_taken()
         };
-        // Nothing listens on a port just let go of.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        assert!(!asked(&format!("http://{free}")), "no connection");
+        // Bound and never listening: it refuses, and no other test's server is
+        // given the port while it is kept.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let nobody = closed.local_addr().unwrap();
+        assert!(!asked(&format!("http://{nobody}")), "no connection");
         for (reply, want) in [(Reply::raw(404, "<html>"), false), (Reply::raw(500, "<html>"), true), (Reply::raw(502, "<html>"), true), (Reply::fault(Fault::Close), true)] {
             let mock = MockApi::start(move |_| reply.clone());
             assert_eq!(asked(&mock.url), want, "{:?}", mock.seen());
