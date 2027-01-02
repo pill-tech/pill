@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { createServer } from "node:http";
 import { connect, createServer as createTcp } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { createServer as createTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { findChrome, launchChrome } from "../../../e2e/lib/chrome.mjs";
@@ -319,7 +319,7 @@ test("on another origin, through the relay: its key alone signs it in, and a hub
   const host = createServer((req, res) => {
     const path = new URL(req.url, "http://x").pathname;
     const file = join(DIST, path);
-    const there = file.startsWith(DIST) && existsSync(file) && statSync(file).isFile();
+    const there = file.startsWith(DIST + sep) && existsSync(file) && statSync(file).isFile();
     if (!there && extname(path)) return res.writeHead(404).end();
     const at = there ? file : join(DIST, "index.html");
     res.writeHead(200, { "content-type": TYPES[extname(at)] ?? "application/octet-stream" }).end(readFileSync(at));

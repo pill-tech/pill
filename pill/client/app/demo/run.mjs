@@ -61,7 +61,7 @@ import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, re
 import { StringDecoder } from "node:string_decoder";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { hubEvents } from "./hubEvents.mjs";
@@ -1277,7 +1277,7 @@ function pagesHeaders() {
 function prettyUrl(path) {
   if (!PAGES || !path.endsWith(".html")) return null;
   const file = resolve(DIST, "." + path);
-  if (!file.startsWith(DIST) || !existsSync(file)) return null;
+  if (!file.startsWith(DIST + sep) || !existsSync(file)) return null;
   return path.endsWith("/index.html") ? path.slice(0, -"index.html".length) : path.slice(0, -".html".length);
 }
 /** The stand-in live view (`/__demo/live-browser`): a shop's page on a 1280x800 stage, fitted whole with `fit=1`, the
@@ -1427,7 +1427,12 @@ requestAnimationFrame(() => { de.dataset.streaming = "true"; to({ type: "ios-sim
 const headersFor = PAGES ? pagesHeaders() : () => ({});
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".webmanifest": "application/manifest+json", ".map": "application/json" };
 const server = createServer(async (req, res) => {
-  const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+  let path;
+  try {
+    path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+  } catch {
+    return res.writeHead(400).end(); // a malformed escape (`/%zz`)
+  }
   // A file's bytes by its ticket (`/files/stream/<ticket>`, the hub's `file_stream.rs`): passed to the hub as it is,
   // method, headers (`Range`) and all, as a proxy in front of a hub (`tailscale serve`) passes every path. This page's
   // address is the screen's way to the hub (`directHttpOrigin`), so the app reads its files from here. Pages passes
@@ -1641,7 +1646,7 @@ const server = createServer(async (req, res) => {
     return res.writeHead(308, { location: pretty + query, ...headersFor(path) }).end();
   }
   let file = resolve(DIST, "." + path);
-  if (!file.startsWith(DIST)) return res.writeHead(403).end();
+  if (file !== DIST && !file.startsWith(DIST + sep)) return res.writeHead(403).end();
   // Pages serves `/a` from `a.html` (the address `/a.html` redirects to).
   if (PAGES && path !== "/" && !extname(path) && existsSync(`${file}.html`)) file = `${file}.html`;
   else if (path === "/" || !extname(path)) file = join(DIST, "index.html");

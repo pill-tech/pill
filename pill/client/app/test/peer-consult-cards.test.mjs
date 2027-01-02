@@ -589,7 +589,12 @@ async function buildPage(dir, out) {
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".json": "application/json" };
 function serve(root) {
   const server = createServer(async (req, res) => {
-    const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    let path;
+    try {
+      path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    } catch {
+      return res.writeHead(400).end(); // a malformed escape (`/%zz`)
+    }
     const file = join(root, path === "/" ? "index.html" : path);
     if (!file.startsWith(root + sep)) return res.writeHead(403).end();
     try {

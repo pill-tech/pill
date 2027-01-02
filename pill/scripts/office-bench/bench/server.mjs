@@ -4,7 +4,7 @@
 // byte count and sends NO COOP/COEP headers unless `coi` is set, which is what tells us whether an engine needs them.
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync, readdirSync, createReadStream } from "node:fs";
-import { join, extname, normalize } from "node:path";
+import { join, extname, normalize, sep } from "node:path";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".cjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm", ".css": "text/css", ".xlsx": "application/octet-stream", ".docx": "application/octet-stream", ".pptx": "application/octet-stream", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf", ".map": "application/json", ".postcard": "application/octet-stream", ".zst": "application/octet-stream", ".bin": "application/octet-stream" };
 
@@ -68,10 +68,17 @@ export function startServer({ root, port = 0, coi = false }) {
   const importMap = JSON.stringify(buildImportMap(root));
   const log = [];
   const server = createServer((req, res) => {
-    const url = new URL(req.url, "http://x");
-    let rel = decodeURIComponent(url.pathname);
     const headers = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
     if (coi) Object.assign(headers, { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin" });
+    let rel;
+    try {
+      rel = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    } catch {
+      res.writeHead(400, headers); // a malformed escape (`/%zz`)
+      res.end("bad request");
+      log.push({ path: req.url, bytes: 0, status: 400, at: Date.now() });
+      return;
+    }
     if (rel === "/importmap.json") {
       res.writeHead(200, { ...headers, "Content-Type": "application/json" });
       res.end(importMap);
@@ -79,7 +86,7 @@ export function startServer({ root, port = 0, coi = false }) {
       return;
     }
     const file = normalize(join(root, rel));
-    if (!file.startsWith(root) || !existsSync(file) || statSync(file).isDirectory()) {
+    if (!file.startsWith(root + sep) || !existsSync(file) || statSync(file).isDirectory()) {
       res.writeHead(404, headers);
       res.end("not found");
       log.push({ path: rel, bytes: 0, status: 404, at: Date.now() });

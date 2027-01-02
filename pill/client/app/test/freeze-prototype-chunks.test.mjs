@@ -21,7 +21,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchBrowser } from "./playwright-launch.mjs";
 import { load } from "./ts.mjs";
@@ -59,10 +59,15 @@ const own = new Map();
 before(async () => {
   assert.ok(existsSync(join(DIST, "index.html")), "a built dist/ (npm run build)");
   server = createServer((req, res) => {
-    const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    let path;
+    try {
+      path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    } catch {
+      return res.writeHead(400).end(); // a malformed escape (`/%zz`)
+    }
     if (own.has(path)) return res.writeHead(200, { "content-type": "text/javascript" }).end(own.get(path));
     const at = resolve(join(DIST, path));
-    const file = at.startsWith(DIST) && extname(at) && existsSync(at) ? at : join(DIST, "index.html");
+    const file = at.startsWith(DIST + sep) && extname(at) && existsSync(at) ? at : join(DIST, "index.html");
     res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-store" }).end(readFileSync(file));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
