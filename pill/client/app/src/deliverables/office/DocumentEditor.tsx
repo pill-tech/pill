@@ -634,6 +634,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   let pendingSel: { r: Range16; until: number } | null = null;
   /** Presses on the page so far: a tool whose edit lands after a new one leaves the selection to that press. */
   let presses = 0;
+  /** The press being held: where it went down, and the page as it was drawn then. */
+  let pressAt: { x: number; y: number; page: unknown; drawn: unknown } | null = null;
   /**
    * The edit in progress as plain values: Solid batches signal writes, so the logic reads these, never a signal it has
    * just set. The signals only draw.
@@ -1576,6 +1578,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     if (ev.button === 0) {
       presses++;
       pendingSel = null;
+      pressAt = { x: ev.clientX, y: ev.clientY, page: untrack(blocks), drawn: untrack(engineBlocks) };
     }
     if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey) return;
     const s = window.getSelection();
@@ -1604,9 +1607,20 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const r = d.caretRangeFromPoint?.(x, y);
     return r ? { node: r.startContainer, offset: r.startOffset } : null;
   };
+  /**
+   * Whether the page was drawn again under a press held still: its words may be new ones then, and the caret the
+   * press put in the old ones gone with them.
+   */
+  const drawnUnder = (ev: MouseEvent): boolean => {
+    const at = pressAt;
+    pressAt = null;
+    if (!at || ev.button !== 0 || Math.abs(ev.clientX - at.x) > 3 || Math.abs(ev.clientY - at.y) > 3) return false;
+    return at.page !== untrack(blocks) || at.drawn !== untrack(engineBlocks);
+  };
   const onDocMouseUp = (ev: MouseEvent) => {
     captured = null;
     pendingSel = null;
+    const redrawn = drawnUnder(ev);
     const target = pressedElement(ev);
     // A cell the page moved from under the press gets no click of its own: this is it.
     const cell = target !== ev.target ? target?.closest<HTMLElement>("td[data-cell]") : null;
@@ -1663,7 +1677,14 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     // A plain click puts the caret where it landed.
     const text = el.querySelector("[data-text]");
     let caret = blockAt(index)?.text.length ?? 0;
-    if (text && s && s.rangeCount > 0 && text.contains(s.getRangeAt(0).startContainer)) caret = offsetIn(text, s.getRangeAt(0).startContainer, s.getRangeAt(0).startOffset);
+    const put = text && s && s.rangeCount > 0 && text.contains(s.getRangeAt(0).startContainer) ? s.getRangeAt(0) : null;
+    if (text && put) caret = offsetIn(text, put.startContainer, put.startOffset);
+    // Its words drawn anew under the press took the caret with them (it falls to where they began): it goes where the
+    // press is. One still in its words stays, as the page may have moved under the press.
+    if (text && redrawn && !(put && put.startContainer.nodeType === Node.TEXT_NODE && put.startOffset > 0)) {
+      const point = caretFromPoint(ev.clientX, ev.clientY);
+      if (point && text.contains(point.node)) caret = offsetIn(text, point.node, point.offset);
+    }
     startEdit(index, caret);
   };
 

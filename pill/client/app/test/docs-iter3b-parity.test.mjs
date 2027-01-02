@@ -1401,14 +1401,19 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       const letter = (offset) =>
         app.run(`(() => { const w = document.createTreeWalker(document.querySelector(${Q('[data-block="0"] [data-text]')}), NodeFilter.SHOW_TEXT); let at = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { if (${offset} < at + n.data.length) { const r = document.createRange(); r.setStart(n, ${offset} - at); r.setEnd(n, ${offset} - at + 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; } at += n.data.length; } return null; })()`);
       // What each press went down on, and what its release found selected.
-      await app.run(`(window.__press = {}, window.addEventListener("mousedown", () => { window.__press = { panel: !!document.querySelector(${Q(".dlv-doclink")}) }; }, true), window.addEventListener("mouseup", () => { window.__press.selected = getSelection().toString(); }, true), true)`);
+      await app.run(`(window.__press = {}, window.addEventListener("mousedown", () => { const s = getSelection(); window.__press = { panel: !!document.querySelector(${Q(".dlv-doclink")}), before: s.isCollapsed ? "" : s.toString() }; }, true), window.addEventListener("mouseup", () => { window.__press.selected = getSelection().toString(); }, true), true)`);
+      // The page's frames held and let go: the words are selected again in one, so a press can go down just before it.
+      await app.run(`(() => { const raf = window.requestAnimationFrame.bind(window); let kept = null; window.requestAnimationFrame = (fn) => (kept ? (kept.push(fn), 0) : raf(fn)); window.__frames = { hold: () => ((kept = []), true), go: () => { const was = kept ?? []; kept = null; for (const fn of was) raf(fn); return was.length; } }; return true; })()`);
       const release = async (c) => {
         await button("mouseReleased", c);
         const opened = await until(`!!document.querySelector(${box})`, 5_000).catch(() => false);
         return { opened, caret: await app.run(`document.querySelector(${box})?.selectionStart ?? null`), ...(await app.run("window.__press")) };
       };
-      /** ⌘K on "site" in the box now open, an address typed, Apply not pressed yet. */
+      /** ⌘K on "site" (its box opened first), an address typed, Apply not pressed yet. */
       const address = async (url) => {
+        await sleep(2500); // the last link's words are selected again no more
+        if (!(await app.run(`!!document.querySelector(${box})`))) await k.press(`${MAIN} [data-block="0"] [data-text]`);
+        await until(`!!document.querySelector(${box})`);
         await app.run(`(() => { const t = document.querySelector(${box}); t.focus(); t.setSelectionRange(9, 13); t.dispatchEvent(new Event("select")); return true; })()`);
         await k.key("k", "KeyK", 75, CTRL);
         await until(`document.activeElement === document.querySelector(${field})`);
@@ -1417,40 +1422,50 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
         await until(`document.querySelector(${Q(".dlv-doclink-apply")})?.disabled === false`);
       };
       const held = {};
+      const say = (when) => console.log(`# held press, ${when}:`, J(held[when]));
 
       // Nothing being drawn: the same press, held as long, opens the box.
       let c = await letter(WORD);
       await button("mousePressed", c);
       await sleep(HOLD);
       held.quiet = await release(c);
-      console.log("# held press, nothing drawn:", J(held.quiet));
-      assert.equal(held.quiet.opened, true, "a held press on a quiet page opens the box");
+      say("quiet");
 
-      // Down as soon as the link is drawn, up after the drawings that follow.
+      // Down with the link drawn and its words not selected again yet; they would be while it is held.
       await address("https://pill.dev");
+      await app.run("window.__frames.hold()");
       await k.key("Enter", "Enter", 13);
       await until(linked("https://pill.dev"));
       c = await letter(WORD);
       await button("mousePressed", c);
+      assert.ok((await app.run("window.__frames.go()")) > 0, "a frame was waiting");
       await sleep(HOLD);
-      held.after = await release(c);
-      console.log("# held press, down just after the link is drawn:", J(held.after));
+      held.drawn = await release(c);
+      say("drawn");
+
+      // Down with the words selected again already.
+      await address("https://pill.dev/a");
+      await k.key("Enter", "Enter", 13);
+      await until(`${linked("https://pill.dev/a")} && getSelection().toString() === "site"`);
+      c = await letter(WORD);
+      await button("mousePressed", c);
+      await sleep(HOLD);
+      held.selected = await release(c);
+      say("selected");
 
       // Down while the new address is still being written, up once it is drawn.
-      await sleep(2500);
-      if (!held.after.opened) await k.press(`${MAIN} [data-block="0"] [data-text]`);
-      await until(`!!document.querySelector(${box})`);
-      await address("https://pill.dev/docs");
+      await address("https://pill.dev/b");
       c = await letter(WORD);
       await Promise.all([k.key("Enter", "Enter", 13), button("mousePressed", c)]);
-      await until(linked("https://pill.dev/docs"));
+      await until(linked("https://pill.dev/b"));
       await sleep(HOLD);
-      held.during = await release(c);
-      console.log("# held press, down while the link is written:", J(held.during));
-      assert.equal(held.during.panel, true, "the press went down before the link was written");
+      held.writing = await release(c);
+      say("writing");
 
+      assert.equal(held.drawn.before, "", "drawn: down before the words were selected again");
+      assert.equal(held.selected.before, "site", "selected: down after they were");
+      assert.equal(held.writing.panel, true, "writing: down before the link was written");
       for (const [when, got] of Object.entries(held)) {
-        assert.equal(got.selected, "", `${when}: nothing selected again under the press`);
         assert.equal(got.opened, true, `${when}: the box opened`);
         assert.ok(Math.abs(got.caret - WORD) <= 1, `${when}: the caret where the press landed (${got.caret})`);
       }

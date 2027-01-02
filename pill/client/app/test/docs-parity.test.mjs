@@ -491,7 +491,7 @@ test("the toolbar: Docs' order, every tool through the same path as its key, ali
   assert.match(src, /export const RESELECT_MS = 2000;/);
   assert.match(src, /createEffect\(\s*\(\) => \(\{ page: blocks\(\), drawn: engineBlocks\(\) \}\),\s*\(\) => \{\s*const held = pendingSel;[\s\S]{0,260}requestAnimationFrame\(\(\) => \{\s*if \(pendingSel === held\) applySel\(held\.r\);/);
   assert.match(src, /const onDocMouseUp = \(ev: MouseEvent\) => \{\s*captured = null;\s*pendingSel = null;/, "a new selection of the person's own ends it");
-  assert.match(src, /if \(ev\.button === 0\) \{\s*presses\+\+;\s*pendingSel = null;\s*\}/, "from its button going down, never only its release");
+  assert.match(src, /if \(ev\.button === 0\) \{\s*presses\+\+;\s*pendingSel = null;\s*pressAt = [^\n]*\n\s*\}/, "from its button going down, never only its release");
   assert.match(src, /function reselect\(r: Range16, since: number\): void \{\s*if \(presses !== since\) return;/, "a press made while the edit was written keeps its selection");
   // M-c: Delete paragraph never acts on the opening default, only on a paragraph the person picked.
   assert.match(src, /destructive disabled=\{!chosen\(\) \|\| !toolParagraph\(\)/);
