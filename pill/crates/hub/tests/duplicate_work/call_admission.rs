@@ -19,6 +19,10 @@ use pill_proto::{NodeId, ThreadId};
 use pill_record::RecordStore;
 use serde_json::{json, Value};
 
+/// The machine every hub here has, and the key it says hello with.
+const NODE: &str = "nod_01JD0000000000000000000061";
+const NODE_KEY: &str = "the-key-of-the-busy-node";
+
 struct World {
     scratch: Scratch,
     clock: std::sync::Arc<ManualClock>,
@@ -46,11 +50,25 @@ async fn start_with(name: &str, tune: impl FnOnce(&mut Config)) -> World {
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     member.harness("a-harness");
-    let node_id = NodeId::parse("nod_01JD0000000000000000000061").unwrap();
-    let key = "the-key-of-the-busy-node";
-    member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(key) }));
+    let node_id = NodeId::parse(NODE).unwrap();
+    member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(NODE_KEY) }));
     let (project, _) = member.project_with("Work", json!({ "harness": "a-harness" }));
-    let node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), node_id.as_str(), key, &["a-harness"]).await;
+    let node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), NODE, NODE_KEY, &["a-harness"]).await;
+    World { scratch, clock, hub, member, node, project }
+}
+
+/// The hub stopped and started again on the same record, its member and its
+/// node back: no answer it kept in memory is left, only what the record has.
+async fn restarted(w: World) -> World {
+    let World { scratch, clock, hub, member, node, project } = w;
+    let owner = hub.record.read(|store| Ok(store.all::<pill_proto::Member>()?.remove(0).id)).await.unwrap();
+    node.close().await;
+    drop(member);
+    let config = (*hub.config).clone();
+    hub.stop().await;
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), NODE, NODE_KEY, &["a-harness"]).await;
     World { scratch, clock, hub, member, node, project }
 }
 
@@ -1570,8 +1588,9 @@ async fn start_for_a_line(name: &str) -> World {
 /// (`crates/plugin/tests/fixtures/webhook-channel`), copied, its manifest
 /// declaring reactions, edits, deletes and location requests 1:1 too, each
 /// thing it is asked to do written down in `sent.jsonl` in its data folder
-/// (what is no send as a part of its own kind: [`asked_of_the_line`]). It
-/// needs `node`, as the plugin crate's tests do.
+/// (what is no send as a part of its own kind: [`asked_of_the_line`]), and
+/// refused while [`the_line_refuses`]. It needs `node`, as the plugin
+/// crate's tests do.
 fn a_line(w: &mut World) {
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");
     let dir = w.scratch.dir.join("example-channel");
@@ -1579,18 +1598,23 @@ fn a_line(w: &mut World) {
     std::fs::copy(from.join("icon.svg"), dir.join("icon.svg")).unwrap();
     let mut main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
     let handlers = concat!(
-        "const wrote = (to, parts) => appendFileSync(`${config.data_dir}/sent.jsonl`, JSON.stringify({ to, parts }) + \"\\n\");\n",
+        "const wrote = (to, parts) => {\n",
+        "  appendFileSync(`${config.data_dir}/sent.jsonl`, JSON.stringify({ to, parts }) + \"\\n\");\n",
+        "  if (existsSync(`${config.data_dir}/refuses`)) throw new Failure(1004, \"the provider refused it\");\n",
+        "};\n",
         "const handlers = {\n",
         "  async edit({ to, id, text }) { wrote(to, [{ kind: \"edit\", id, text }]); return {}; },\n",
         "  async delete({ to, id }) { wrote(to, [{ kind: \"delete\", id }]); return {}; },\n",
         "  async request_location({ to }) { wrote(to, [{ kind: \"location_request\" }]); return { requested: true, id: \"loc-1\" }; },\n",
     );
-    let target = "    const target = conversation?.kind === \"group\" ? conversation.key : to.address;";
+    // Before the fixture knows a message it sent by its key: one the hub asks
+    // for again is written down too.
+    let known = "    if (idempotency_key && sent[idempotency_key]) return";
     let unknown = "      } else {\n        throw new Failure(-32601, `this channel does not send ${part.kind}`);";
     for (found, patched) in [
-        ("import { createWriteStream,", "import { appendFileSync, createWriteStream,".to_owned()),
+        ("import { createWriteStream,", "import { appendFileSync, createWriteStream, existsSync,".to_owned()),
         ("const handlers = {\n", handlers.to_owned()),
-        (target, format!("    wrote(to, parts);\n{target}")),
+        (known, format!("    wrote(to, parts);\n{known}")),
         (unknown, format!("      }} else if (part.kind === \"reaction\") {{\n        // Written down above.\n{unknown}")),
     ] {
         assert!(main.contains(found), "the fixture has: {found}");
@@ -1622,6 +1646,12 @@ fn a_line(w: &mut World) {
             "secrets": [{ "name": "token", "secret_ref": "example/token" }, { "name": "webhook", "secret_ref": "example/webhook" }]
         }),
     );
+    the_line_runs(w);
+}
+
+/// Waits until [`a_line`] runs: the hub's webhook address turns away a post
+/// without its secret.
+fn the_line_runs(w: &World) {
     wait("the line, running", SOON, || posted(w, "not-it", &json!({})).filter(|code| *code == 401).map(|_| ()));
 }
 
@@ -1654,6 +1684,18 @@ fn asked_of_the_line(w: &World) -> Vec<(String, Value)> {
         }
     }
     out
+}
+
+/// Has [`a_line`], asked for something once already, refuse all it is asked
+/// from now on, as its provider's no, or take it again.
+fn the_line_refuses(w: &World, refuses: bool) {
+    let mut folders = std::fs::read_dir(w.hub.config.data.join("channels")).unwrap().flatten().map(|folder| folder.path());
+    let folder = folders.find(|folder| folder.join("sent.jsonl").exists()).expect("the line's data folder");
+    if refuses {
+        std::fs::write(folder.join("refuses"), "").unwrap();
+    } else {
+        std::fs::remove_file(folder.join("refuses")).unwrap();
+    }
 }
 
 /// The words that went out on [`a_line`], in order, and to whom.
@@ -1787,6 +1829,83 @@ async fn a_change_on_a_line_given_up_in_the_writers_queue_is_never_made() {
     let left: Vec<(&str, usize)> = left_before.iter().map(|(kind, before)| (*kind, before + match *kind { "channel.delivered" => changes.len(), "channel.send_failed" => 0, _ => 1 })).collect();
     assert_eq!(left_by_a_change(&mut w), left, "each in the record once, and that it went out");
     assert_eq!((replied(&mut w), kept_ids(&w)), (1, kept_before));
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// An edit, a message taken back and the assistant's one reply to a waiting
+/// sender, each told again after the hub restarted, with no answer kept in
+/// memory: answered by what the record says became of it, and the line asked
+/// for none a second time. One that went out has its first answer; one the
+/// provider refused is said not to have gone, though the line would take it
+/// now, and never that the record took it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_on_a_line_told_again_after_a_restart_is_answered_as_it_went_and_not_made_again() {
+    let mut w = start_for_a_line("restart-replay-line").await;
+    a_line(&mut w);
+    let (thread, request) = the_assistant_and_a_waiting_sender(&mut w).await;
+    let sent = call_ok(&mut w, "s1", &thread, "channel_send", json!({ "to": "member", "messages": ["See you at six"] })).await;
+    let message = sent["output"]["message_ids"][0].as_str().unwrap_or_else(|| panic!("its id, given back: {sent}")).to_owned();
+    // Each with its answer's kind, and what the line is asked and of whom.
+    let changes = [
+        ("channel_edit", json!({ "message_id": message, "text": "See you at seven" }), "channel_edited", "@owner", json!({ "kind": "edit", "id": message, "text": "See you at seven" })),
+        ("channel_unsend", json!({ "message_id": message }), "channel_unsent", "@owner", json!({ "kind": "delete", "id": message })),
+        ("assistant_request_reply_once", json!({ "request": request, "text": "We open at nine" }), "channel_sent", "@stranger", json!({ "kind": "text", "text": "We open at nine" })),
+    ];
+    let (mut asked, left_before) = (asked_of_the_line(&w), left_by_a_change(&mut w));
+    assert_eq!(asked.len(), 1, "the message alone: {asked:?}");
+
+    // Each refused by the provider, then each done: the line is asked twice.
+    the_line_refuses(&w, true);
+    for (tool, arguments, _, to, part) in &changes {
+        let why = call(&mut w, &format!("refused-{tool}"), &thread, tool, arguments.clone()).await.expect_err(tool);
+        assert!(why.contains("the provider refused it"), "{tool}: {why}");
+        asked.push(((*to).to_owned(), part.clone()));
+        assert_eq!(asked_of_the_line(&w), asked, "{tool}: once");
+    }
+    the_line_refuses(&w, false);
+    let mut first = Vec::new();
+    for (tool, arguments, kind, to, part) in &changes {
+        let done = call_ok(&mut w, &format!("done-{tool}"), &thread, tool, arguments.clone()).await;
+        assert_eq!(done["output"]["kind"], *kind, "{tool}: {done}");
+        asked.push(((*to).to_owned(), part.clone()));
+        assert_eq!(asked_of_the_line(&w), asked, "{tool}: once");
+        first.push(done["output"].clone());
+    }
+    // The record takes the reply before it has an id: the id it went out as
+    // is in the answer told again only when read from its delivery.
+    assert!(first[2]["message_ids"][0].as_str().is_some_and(|id| !id.is_empty()), "the reply's id: {}", first[2]);
+    let left = left_by_a_change(&mut w);
+    let of_each: Vec<(&str, usize)> = left_before
+        .iter()
+        .map(|(kind, before)| {
+            let more = match *kind {
+                "channel.edited" | "channel.unsent" | "assistant.replied_once" => 2,
+                "channel.delivered" | "channel.send_failed" => changes.len(),
+                _ => 0,
+            };
+            (*kind, before + more)
+        })
+        .collect();
+    assert_eq!(left, of_each, "each in the record twice, and what became of it");
+
+    let mut w = restarted(w).await;
+    the_line_runs(&w);
+    for ((tool, arguments, ..), first) in changes.iter().zip(&first) {
+        let again = call_ok(&mut w, &format!("done-{tool}"), &thread, tool, arguments.clone()).await;
+        assert_eq!(again["replayed"], true, "{tool}: by the record, not an answer kept in memory: {again}");
+        assert_eq!(again["output"], *first, "{tool}: answered as the first time");
+        let why = call(&mut w, &format!("refused-{tool}"), &thread, tool, arguments.clone()).await.expect_err(tool);
+        assert!(why.contains(&format!("nothing went out on {LINE}: ")) && why.contains("the provider refused it"), "{tool}: it did not go, and is not said to have: {why}");
+        assert_eq!(asked_of_the_line(&w), asked, "{tool}: the line is not asked again");
+    }
+    assert_eq!(left_by_a_change(&mut w), left, "told again, and the record has no more of any");
+
+    // The line does go out after the restart: the next thing it is asked is
+    // new, so none of those told again is on its way.
+    call_ok(&mut w, "s2", &thread, "channel_send", json!({ "to": "member", "messages": ["On my way"] })).await;
+    asked.push(("@owner".to_owned(), json!({ "kind": "text", "text": "On my way" })));
+    assert_eq!(asked_of_the_line(&w), asked, "the new message alone");
     w.node.close().await;
     w.hub.stop().await;
 }
