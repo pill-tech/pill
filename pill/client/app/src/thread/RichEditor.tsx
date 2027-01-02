@@ -1191,7 +1191,9 @@ export function RichEditor(props: {
       // Words put in are the member's to undo from (a message brought back, a draft given back): an undo steps back
       // through them, and still never past the last send.
       if (t) atFloor = false;
-      putBack(t);
+      // The sent words are back only while they are what was put in last: a past message looked at (Up) or a queued one
+      // opened to edit, then let go, is still sent, and no undo brings it back.
+      sentBack = !!t && t === sentText;
       markSoon();
     },
     serialized: () => serialize(value()),

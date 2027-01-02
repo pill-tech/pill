@@ -130,6 +130,12 @@ const undo = async (app) => {
   for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
   await new Promise((r) => setTimeout(r, 100));
 };
+const CODES = { Escape: 27, ArrowUp: 38, ArrowDown: 40, Backspace: 8 };
+const press = async (app, key) => {
+  for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: CODES[key], nativeVirtualKeyCode: CODES[key] });
+  // The editor reads its caret a task later.
+  await new Promise((r) => setTimeout(r, 120));
+};
 /** All of the field selected and deleted, by its keys. */
 const wipe = async (app) => {
   await app.run(`(${MSG}.__api.focus(), getSelection().selectAllChildren(${MSG}), true)`);
@@ -241,7 +247,8 @@ test("refused in a thread: an undo gives back the refused words, never those sen
   const app = await openApp({ signal: t.signal });
   try {
     await app.until("__pill.the().status.caughtUp === true", 30_000);
-    await ownThread(app, "Refused here");
+    const away = (await ownThread(app, "Gone to")).id;
+    const here = (await ownThread(app, "Refused here")).id;
     await app.run(standIn(true));
     const sendNow = async (words) => {
       await app.run(type(words));
@@ -273,6 +280,20 @@ test("refused in a thread: an undo gives back the refused words, never those sen
       await undo(app);
       assert.equal(await app.run(value), "", "nothing sent before comes back");
     }
+
+    step("deleted again, then another thread opened and back: its empty draft opened over the empty field, an undo still gives them back");
+    await app.run(`(window.__sends[${await sendNow("The next, refused")}].no(), true)`);
+    await app.until(`${value} === 'The next, refused'`, 5_000);
+    await wipe(app);
+    await app.run(`window.__field = ${MSG}, true`);
+    for (const id of [away, here]) {
+      await app.run(`(__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+      await app.until(`location.hash.includes(${J(id)}) && !!${MSG} && (${MSG} === window.__field) === ${id === here}`, 20_000);
+    }
+    assert.equal(await app.run(value), "");
+    await app.run(`(${MSG}.__api.focus(), true)`);
+    await undo(app);
+    assert.equal(await app.run(value), "The next, refused");
 
     step("the same words sent again and taken: no undo brings them back");
     await app.run(`(window.__sends[${await sendNow("The next, refused")}].yes(), true)`);
@@ -307,6 +328,20 @@ test("refused in a thread: an undo gives back the refused words, never those sen
     await app.run(`(window.__ups[0].go(), true)`);
     await app.until(`${pendingChips} === 0 && /^The third, refused\\s+\\[\\[pill:att:att_[0-9A-Z]{26}:here\\.png\\]\\]\\s*$/.test(${value})`, 15_000);
 
+    step("that file taken off, then all the words deleted: an undo gives the words back");
+    await app.run(`(${MSG}.__api.focus(), true)`);
+    // The caret's place is the editor's: at the end of it all, past the chip.
+    await app.run(`(getSelection().selectAllChildren(${MSG}), getSelection().collapseToEnd(), true)`);
+    await new Promise((r) => setTimeout(r, 50));
+    // The space after the chip, the chip (picked first, perhaps) and the blank line before it, never the words.
+    for (let i = 0; i < 6 && (await app.run(value)) !== "The third, refused"; i++) await press(app, "Backspace");
+    assert.equal(await app.run(value), "The third, refused");
+    // Deletes within half a second of each other are one step to the editor's undo: the next is a step of its own.
+    await new Promise((r) => setTimeout(r, 700));
+    await wipe(app);
+    await undo(app);
+    assert.equal(await app.run(value), "The third, refused");
+
     step("a new thread kept, written in since: its refused first words go to its own field, before the file uploading there");
     await app.run(type(""));
     const project = app.world.projects[0];
@@ -324,6 +359,72 @@ test("refused in a thread: an undo gives back the refused words, never those sen
     assert.equal(await app.run(pendingChips), 1, "still uploading");
     await app.run(`(window.__ups[0].go(), true)`);
     await app.until(`${pendingChips} === 0 && /^First in a new thread\\s+\\[\\[pill:att:att_[0-9A-Z]{26}:kept\\.png\\]\\]\\s*$/.test(${value})`, 15_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("sent, then only looked at: a message delivered or still queued, brought up and let go, is not undone into the field", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    await app.until("__pill.the().status.caughtUp === true", 30_000);
+    // A model its turns run on at once, so the first message is delivered and not queued.
+    const set = await app.run(`__pill.the().send("workspace.set_default_model", { model: "Sonnet 5.5", harness: "claude-code", effort: "Medium" }).answer`);
+    assert.equal(set.ok, true, J(set));
+    const hubSays = async (what, holds) => {
+      for (const end = Date.now() + 60_000; !holds(); await new Promise((r) => setTimeout(r, 200))) assert.ok(Date.now() < end, what);
+    };
+    await hubSays("the default model", () => rows(app.hub, "workspace")[0]?.default_model?.model === "Sonnet 5.5");
+    const { id } = await ownThread(app, "Looked at here");
+    const row = () => rows(app.hub, "thread").find((x) => x.id === id);
+    const queued = () => (row()?.queued ?? []).map((q) => String(q.text));
+    const sendNow = async (words) => {
+      await app.run(type(words));
+      await app.run(`(${SEND}, true)`);
+      await app.until(`${value} === ''`, 5_000);
+    };
+    const shows = (want, what) =>
+      app.until(`${value} === ${J(want)}`, 10_000).catch(async (e) => assert.fail(`${what}: ${e.message}: ${J(await app.run(value))}`));
+    /** Undo pressed in the emptied field, more than once: it stays empty. */
+    const staysEmpty = async (what) => {
+      await shows("", what);
+      await app.run(`(${MSG}.__api.focus(), true)`);
+      assert.equal(await app.run(`${MSG}.contains(document.activeElement)`), true, `${what}: the field has the focus`);
+      for (let i = 0; i < 3; i++) {
+        await undo(app);
+        assert.equal(await app.run(value), "", `${what}: it stays sent`);
+      }
+    };
+
+    step("delivered, then Up and Escape, or Up and Down: no undo brings it back");
+    await sendNow("Delivered already");
+    await app.until(`[...document.querySelectorAll('.th article.me[data-k]')].some((m) => m.textContent.includes('Delivered already'))`, 20_000);
+    await hubSays("its turn over", () => !["running", "queued"].includes(row()?.state) && !queued().length);
+    for (const letGo of ["Escape", "ArrowDown"]) {
+      await app.run(`(${MSG}.__api.focus(), true)`);
+      await press(app, "ArrowUp");
+      await shows("Delivered already", `Up, before ${letGo}`);
+      await press(app, letGo);
+      await staysEmpty(`Up, then ${letGo}`);
+    }
+
+    step("still queued, then Edit and Escape: no undo brings it back, and it is still queued");
+    // An ask that blocks: what is sent meanwhile waits in the queue, however long this takes.
+    cmd(app.hub, "ask.raise", { thread: id, title: "Add queue-hold-token", context: "The release needs it.", parts: [{ id: "s", kind: "secret", name: "queue-hold-token", what: "A token to push the release with", service: "GitHub" }], blocking: true });
+    await hubSays("the ask", () => rows(app.hub, "ask").some((a) => a.thread === id && a.state === "open"));
+    await sendNow("Waits in the queue");
+    await hubSays("in the queue", () => queued().includes("Waits in the queue"));
+    const edit = `document.querySelector('.qs .qr [aria-label="Edit in the composer"]')`;
+    await app.until(`!!${edit} || !!document.querySelector('.qs .qh')`, 15_000);
+    if (!(await app.run(`!!${edit}`))) await app.run(`(document.querySelector('.qs .qh').click(), true)`);
+    await app.until(`!!${edit}`, 5_000);
+    await app.run(`(${edit}.click(), true)`);
+    await app.until(`!!document.querySelector('.cmp-ed')`, 5_000);
+    await shows("Waits in the queue", "Edit");
+    await press(app, "Escape");
+    await app.until(`!document.querySelector('.cmp-ed')`, 5_000);
+    await staysEmpty("Edit, then Escape");
+    assert.deepEqual(queued(), ["Waits in the queue"]);
   } finally {
     await app.close();
   }
