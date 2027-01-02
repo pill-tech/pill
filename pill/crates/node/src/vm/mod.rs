@@ -7924,6 +7924,7 @@ mod share_tests {
         let w = World::new();
         let node = manager(&w);
         left(&w, "vm-a", "thr_a", 1);
+        std::fs::remove_file(w.data.join("vm").join(KEPT_IN).join("thr_a")).unwrap();
         forge(&w, "vm-b", "thr_b");
         let pids = ["vm-a", "vm-b"].map(|id| image::instances_dir(&w.data).join(id).join(linux::VMM_PID));
         pids.iter().for_each(|at| std::fs::write(at, "7\n").unwrap());
