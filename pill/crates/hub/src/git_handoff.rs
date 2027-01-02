@@ -6387,7 +6387,8 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     // handoff's very commit is no refusal: nothing is left to push, as when
     // its own push landed but was cut off before origin said so. Still not
     // kept as its push, which would make a person's branch at that commit
-    // its own to move, replace or delete. A wip/<slug> keeps its rules
+    // its own to move, replace or delete; so a refusal says none is on
+    // record, never that none made it. A wip/<slug> keeps its rules
     // (`wip-push.sh` makes them outside Pill too).
     let fresh_only = lease.is_none() && flow.policy == PushPolicy::WipOnly && target.wip.is_none() && live.is_none();
     let (worker, capped) = (flow.policy == PushPolicy::WipOnly, flow.capped);
@@ -6411,7 +6412,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             }
             if let (true, Some(there)) = (fresh_only, there.as_ref().filter(|there| **there != h.commit)) {
                 return Err(format!(
-                    "`{branch}` is on origin already (at {}) and no push of your line of work through Pill made it: {}; push to a branch of your own (a new name, or a wip/<slug>)",
+                    "`{branch}` is on origin already (at {}) and no push of it by your line of work is on record: {}; push to a branch of your own (a new name, or a wip/<slug>)",
                     &there[..12],
                     hive_alone(capped, "moves it")
                 ));

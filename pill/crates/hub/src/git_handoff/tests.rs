@@ -2409,7 +2409,7 @@ async fn a_capped_hive_is_told_it_is_capped_in_every_refusal_past_the_gate() {
     says_capped("owned_live", &not_pushed(&format!("{capped}, so only an uncapped Hive replaces or deletes it")));
 
     // fresh_only: a fast-forward of fix/ext, already on origin.
-    let on_origin_already = |tail: &str| format!("`fix/ext` is on origin already (at {}) and no push of your line of work through Pill made it: {tail}; push to a branch of your own (a new name, or a wip/<slug>)", &e1[..12]);
+    let on_origin_already = |tail: &str| format!("`fix/ext` is on origin already (at {}) and no push of it by your line of work is on record: {tail}; push to a branch of your own (a new name, or a wip/<slug>)", &e1[..12]);
     let why = push_with(&c(4), &push("fix/ext"), "ghp_n".into()).await.unwrap_err();
     assert_eq!(why, on_origin_already(&format!("{capped}, so only an uncapped Hive moves it")));
     says_capped("fresh_only", &why);
@@ -2536,7 +2536,7 @@ async fn a_bare_branch_is_pushed_as_named_never_as_a_wip_slug() {
     assert_eq!(
         why,
         format!(
-            "`native-v1` is on origin already (at {}) and no push of your line of work through Pill made it: this Hive thread is capped as a worker is (routine provenance), so only an uncapped Hive moves it; push to a branch of your own (a new name, or a wip/<slug>)",
+            "`native-v1` is on origin already (at {}) and no push of it by your line of work is on record: this Hive thread is capped as a worker is (routine provenance), so only an uncapped Hive moves it; push to a branch of your own (a new name, or a wip/<slug>)",
             &b0[..12]
         )
     );
@@ -5642,7 +5642,8 @@ async fn a_worker_pushing_what_origin_is_already_at_is_told_so_and_gains_no_righ
     let c2 = commit(&a, "y.txt", "y\n", "C2");
     publish_with(&w(3), &json!({}), "gho_2".into()).await.unwrap();
     let why = push_with(&w(4), &json!({ "handoff": "gho_2", "remote_branch": "feat/cut" }), "ghp_n".into()).await.unwrap_err();
-    assert!(why.contains("on origin already") && why.contains(&c1[..12]), "{why}");
+    // Nor told that no push of its own made it: one did, unrecorded.
+    assert_eq!(why, format!("`feat/cut` is on origin already (at {}) and no push of it by your line of work is on record: only the Hive moves it; push to a branch of your own (a new name, or a wip/<slug>)", &c1[..12]));
     push_with(&w(5), &json!({ "handoff": "gho_2", "remote_branch": "feat/cut", "force_with_lease": c1 }), "ghp_n".into()).await.unwrap_err();
     delete_with(&w(6), &json!({ "remote_branch": "feat/cut" }), "ghd_n".into()).await.unwrap_err();
     assert_eq!(on_origin(&bare, "feat/cut").as_deref(), Some(c1.as_str()));

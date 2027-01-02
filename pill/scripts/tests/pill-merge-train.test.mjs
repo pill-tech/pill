@@ -8060,7 +8060,7 @@ test("CliBoard's branch tools over mcp: their names, arguments and timeout, and 
   }
   // Whose branch it is (hive_alone, and the two refusals beside it), as it reads to a worker and to a capped Hive's seat.
   for (const [words, why] of [
-    ['"only the Hive {does}"', "`native-v1` is on origin already, and no push of your line of work through Pill made it: only the Hive moves it"],
+    ['"only the Hive {does}"', "`native-v1` is on origin already (at 0123456789ab) and no push of it by your line of work is on record: only the Hive moves it; push to a branch of your own (a new name, or a wip/<slug>)"],
     ["it was moved or made again outside it, so only the Hive replaces or deletes it", "fix/a is not built on your line of work's last push of it: it was moved or made again outside it, so only the Hive replaces or deletes it"],
     ['"this Hive thread is capped as a worker is ({cap}), so only an uncapped Hive {does}"', "this Hive thread is capped as a worker is (routine provenance), so only an uncapped Hive moves it"],
     ["another line of work: this Hive thread is capped as a worker is ({cap})", "fix/a was pushed by thr_2, another line of work: this Hive thread is capped as a worker is (routine provenance)"],
