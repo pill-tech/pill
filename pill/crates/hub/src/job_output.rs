@@ -283,6 +283,12 @@ pub struct Snapshot {
 pub struct Loaded {
     pub version: u64,
     pub total_end: u64,
+    /// Where the oldest byte kept here starts: `total_end` when none is.
+    pub first_at: u64,
+    /// The highest number a chunk kept here has; None when none is kept.
+    pub newest: Option<u64>,
+    /// The chunks kept here, oldest first: all of them, or as many as a read
+    /// tells of ([`JobOutputStore::load_for`]).
     pub chunks: Vec<StoredChunk>,
     pub git: Option<PackGit>,
 }
@@ -1011,7 +1017,7 @@ impl TailReach {
     fn back_over(&mut self, stream: JobStream, text: &str) {
         let within = text.len().min(self.most.saturating_sub(self.back));
         let before = &text.as_bytes()[..text.len() - within];
-        let (shown, lead) = &mut self.streams[usize::from(stream == JobStream::Stderr)];
+        let (shown, lead) = &mut self.streams[nth(stream)];
         *shown |= within > 0;
         *lead = if before.contains(&b'\n') { usize::MAX } else { lead.saturating_add(before.len()) };
         self.back += text.len();
@@ -1019,7 +1025,27 @@ impl TailReach {
 
     /// Nothing older would change the tail.
     fn is_whole(&self) -> bool {
-        self.back >= self.most && self.streams.iter().all(|(shown, lead)| !shown || *lead >= TAIL_LEAD_BYTES)
+        self.back >= self.most && !self.lacks(JobStream::Stdout) && !self.lacks(JobStream::Stderr)
+    }
+
+    /// Whether the tail holds a byte of `stream` and not enough was read of
+    /// what it printed before.
+    fn lacks(&self, stream: JobStream) -> bool {
+        let (shown, lead) = self.streams[nth(stream)];
+        shown && lead < TAIL_LEAD_BYTES
+    }
+
+    /// The one stream that alone is still to be read back on, once all the
+    /// tail holds was: the other's older chunks would change nothing.
+    fn behind(&self) -> Option<JobStream> {
+        if self.back < self.most {
+            return None;
+        }
+        match (self.lacks(JobStream::Stdout), self.lacks(JobStream::Stderr)) {
+            (true, false) => Some(JobStream::Stdout),
+            (false, true) => Some(JobStream::Stderr),
+            _ => None,
+        }
     }
 }
 
@@ -1030,6 +1056,53 @@ struct Oldest {
     at: i64,
     /// What is kept of it, where its front was cut.
     cut: Option<String>,
+}
+
+/// Where a stream stands in a pair kept for stdout, then stderr.
+pub(crate) fn nth(stream: JobStream) -> usize {
+    usize::from(stream == JobStream::Stderr)
+}
+
+/// The widest a character is, in bytes.
+const CHAR_MOST: u64 = 4;
+
+/// One stream's chunks before a number, newest first.
+const STREAM_BACK: &str = "SELECT seq, at, stream, text FROM job_output_chunks WHERE job_id = ?1 AND seq < ?2 AND stream = ?3 ORDER BY seq DESC";
+/// One stream's chunks from a number on, oldest first.
+const STREAM_ON: &str = "SELECT seq, at, stream, text FROM job_output_chunks WHERE job_id = ?1 AND seq >= ?2 AND stream = ?3 ORDER BY seq";
+
+/// A row of `seq, at, stream, text`.
+fn chunk_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChunk> {
+    let stream: String = row.get(2)?;
+    let chunk = StoredChunk { seq: row.get::<_, i64>(0)? as u64, at: row.get::<_, i64>(1)? as u64, stream: stream_of(&stream), text: row.get(3)? };
+    #[cfg(test)]
+    rows_read::note(&chunk.text);
+    Ok(chunk)
+}
+
+/// Tests alone: how many chunks a thread read from a store, and how many
+/// bytes of output they held.
+#[cfg(test)]
+pub(crate) mod rows_read {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READ: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(super) fn note(text: &str) {
+        READ.with(|read| {
+            let (rows, bytes) = read.get();
+            read.set((rows + 1, bytes + text.len()));
+        });
+    }
+
+    /// What `reads` gives, and the chunks and bytes it read on this thread.
+    pub(crate) fn by<T>(reads: impl FnOnce() -> T) -> (T, (usize, usize)) {
+        READ.with(|read| read.set((0, 0)));
+        let given = reads();
+        (given, READ.with(Cell::get))
+    }
 }
 
 fn stream_name(stream: JobStream) -> &'static str {
@@ -1103,7 +1176,7 @@ impl JobOutputStore {
         // Opened once the writer made the store and put it in WAL mode.
         let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(fail)?;
         reader.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;").map_err(fail)?;
-        reader.set_prepared_statement_cache_capacity(8);
+        reader.set_prepared_statement_cache_capacity(16);
         Ok(JobOutputStore { conn: Mutex::new(conn), reader: Mutex::new(reader), retention, digest_key, path: path.to_owned(), cut, rewriting: RewriteStop::default() })
     }
 
@@ -1170,7 +1243,10 @@ impl JobOutputStore {
     /// Writes a snapshot, in one transaction: its chunks not kept yet are
     /// added to those that are, and what is then past `disk_keep_bytes` is
     /// cut from the front. False, and nothing written, when the store holds
-    /// this version of the job or a newer one.
+    /// this version of the job or a newer one. Refused when its chunks do not
+    /// go on from those kept here (a hub that could not read what was kept of
+    /// the job numbers what it prints anew): passed over as kept already, they
+    /// would be lost without a word.
     pub fn write(&self, snap: &Snapshot) -> Result<bool, String> {
         let mut conn = self.conn();
         // Immediate: it reads first, and SQLite waits for no lock
@@ -1191,6 +1267,14 @@ impl JobOutputStore {
         // counted twice, and what was cut of it here stays cut.
         let new: Vec<&StoredChunk> = snap.chunks.iter().filter(|c| newest.is_none_or(|newest| c.seq > newest)).collect();
         let (_, prev_end, mut first_at, mut kept_bytes) = prev.unwrap_or_default();
+        // What is kept ends where the newest chunk here does: one numbered up
+        // to it was printed by then, and one numbered past it after.
+        if let Some(newest) = newest {
+            let astray = |c: &StoredChunk| if c.seq <= newest { c.at + c.text.len() as u64 > prev_end } else { c.at < prev_end };
+            if !snap.chunks.is_empty() && (snap.total_end < prev_end || snap.chunks.iter().any(astray)) {
+                return Err(format!("what it printed to byte {} does not go on from the {prev_end} bytes kept before", snap.total_end));
+            }
+        }
         // Where what it adds starts. Past where what is kept ends, memory let
         // go of what stood between before it was written: what is kept would
         // not join on to it, so it goes.
@@ -1240,7 +1324,7 @@ impl JobOutputStore {
             let mut rows = stmt.query([job])?;
             while let Some(row) = rows.next()? {
                 let (seq, at, text): (i64, i64, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
-                let cut = ceil_char(&text, over.saturating_sub(gone) as usize);
+                let cut = ceil_char(&text, usize::try_from(over.saturating_sub(gone)).unwrap_or(usize::MAX));
                 gone += cut as u64;
                 if cut < text.len() {
                     oldest = Some(Oldest { seq, at: at + cut as i64, cut: (cut > 0).then(|| text[cut..].to_owned()) });
@@ -1269,17 +1353,101 @@ impl JobOutputStore {
 
     fn chunks(conn: &Connection, job: &str) -> rusqlite::Result<Vec<StoredChunk>> {
         let mut stmt = conn.prepare_cached("SELECT seq, at, stream, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq")?;
-        let rows = stmt.query_map([job], |row| {
-            let stream: String = row.get(2)?;
-            Ok(StoredChunk { seq: row.get::<_, i64>(0)? as u64, at: row.get::<_, i64>(1)? as u64, stream: stream_of(&stream), text: row.get(3)? })
-        })?;
+        let rows = stmt.query_map([job], chunk_of)?;
         rows.collect()
+    }
+
+    /// The chunks a read of `most` bytes from byte `from` on tells of, oldest
+    /// first: those it gives bytes of, and, of each stream it may show, what
+    /// is before and after them on the same line, which tells a key they hold
+    /// a part of (no key stands on more than one). Each stream is asked after
+    /// alone, so one that last printed long ago never brings all the other
+    /// printed since.
+    fn chunks_around(conn: &Connection, job: &str, kept: &Loaded, from: u64, most: usize) -> rusqlite::Result<Vec<StoredChunk>> {
+        let Some(newest) = kept.newest else { return Ok(Vec::new()) };
+        let from = from.max(kept.first_at);
+        // And the character past the cap: one wider than the cap is given
+        // whole, and a read cut between two lines looks at the next.
+        let to = from.saturating_add(most as u64).saturating_add(CHAR_MOST);
+        let first = if from < kept.total_end { Self::seq_at(conn, job, from, newest)? } else { newest + 1 };
+        let mut chunks = Vec::new();
+        // For stdout, then stderr: whether the read may show any of it (what
+        // is not written here yet may be of either), and whether a line ended
+        // before what it shows, and after.
+        let (mut shown, mut begun, mut ended) = ([to > kept.total_end; 2], [false; 2], [false; 2]);
+        {
+            let mut stmt = conn.prepare_cached("SELECT seq, at, stream, text FROM job_output_chunks WHERE job_id = ?1 AND seq >= ?2 ORDER BY seq")?;
+            let mut rows = stmt.query(params![job, first as i64])?;
+            while let Some(row) = rows.next()? {
+                let chunk = chunk_of(row)?;
+                let text = chunk.text.as_bytes();
+                let upto = |byte: u64| byte.saturating_sub(chunk.at).min(text.len() as u64) as usize;
+                let of = nth(chunk.stream);
+                shown[of] = true;
+                begun[of] |= text[..upto(from)].contains(&b'\n');
+                ended[of] |= text[upto(to)..].contains(&b'\n');
+                let is_last = chunk.at + text.len() as u64 >= to;
+                chunks.push(chunk);
+                if is_last {
+                    break;
+                }
+            }
+        }
+        let next = chunks.last().map_or(first, |c| c.seq + 1);
+        for stream in [JobStream::Stdout, JobStream::Stderr] {
+            let of = nth(stream);
+            if shown[of] && !begun[of] {
+                Self::to_a_line_end(conn, STREAM_BACK, job, first, stream, &mut chunks)?;
+            }
+            if shown[of] && !ended[of] {
+                Self::to_a_line_end(conn, STREAM_ON, job, next, stream, &mut chunks)?;
+            }
+        }
+        chunks.sort_by_key(|c| c.seq);
+        Ok(chunks)
+    }
+
+    /// Adds a stream's chunks as `sql` gives them from number `seq`
+    /// ([`STREAM_BACK`], [`STREAM_ON`]), up to the first a line ends in.
+    fn to_a_line_end(conn: &Connection, sql: &str, job: &str, seq: u64, stream: JobStream, chunks: &mut Vec<StoredChunk>) -> rusqlite::Result<()> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(params![job, seq as i64, stream_name(stream)])?;
+        while let Some(row) = rows.next()? {
+            let chunk = chunk_of(row)?;
+            let is_last = chunk.text.contains('\n');
+            chunks.push(chunk);
+            if is_last {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The number of the chunk that holds byte `at`, one of those kept, the
+    /// highest of which is `newest`. Chunks are numbered in the order they
+    /// stand, so it is found by halves, and no text is read.
+    fn seq_at(conn: &Connection, job: &str, at: u64, newest: u64) -> rusqlite::Result<u64> {
+        let mut stmt = conn.prepare_cached("SELECT seq, at FROM job_output_chunks WHERE job_id = ?1 AND seq <= ?2 ORDER BY seq DESC LIMIT 1")?;
+        // The newest chunk numbered up to `seq`, and where it starts.
+        let mut upto = |seq: u64| stmt.query_row(params![job, seq as i64], |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)));
+        let mut low = conn.query_row("SELECT MIN(seq) FROM job_output_chunks WHERE job_id = ?1", [job], |row| row.get::<_, i64>(0))? as u64;
+        let mut high = newest;
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            let (seq, starts) = upto(middle)?;
+            if starts <= at {
+                low = middle;
+            } else {
+                high = seq - 1;
+            }
+        }
+        Ok(upto(low)?.0)
     }
 
     /// What a job printed, as `job.output` gives it for `query`; None for a
     /// job this store does not hold.
     pub fn read(&self, job: &str, query: &OutputQuery) -> Result<Option<Value>, String> {
-        let Some(loaded) = self.load(job)? else { return Ok(None) };
+        let Some(loaded) = self.load_for(job, query, None)? else { return Ok(None) };
         let mut out = read_chunks(loaded.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), loaded.total_end, query);
         attach_git(&mut out, loaded.git.as_ref());
         Ok(Some(out))
@@ -1296,39 +1464,93 @@ impl JobOutputStore {
         let tx = conn.unchecked_transaction().map_err(fail)?;
         let total_end: Option<i64> = tx.query_row("SELECT total_end FROM job_output_meta WHERE job_id = ?1", [job], |row| row.get(0)).optional().map_err(fail)?;
         let Some(total_end) = total_end else { return Ok(None) };
-        let mut read: Vec<(JobStream, String)> = Vec::new();
+        let mut read: Vec<StoredChunk> = Vec::new();
+        let mut reach = TailReach::of(most);
         {
-            let mut stmt = tx.prepare_cached("SELECT stream, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq DESC").map_err(fail)?;
+            let mut stmt = tx.prepare_cached("SELECT seq, at, stream, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq DESC").map_err(fail)?;
             let mut rows = stmt.query([job]).map_err(fail)?;
-            let mut reach = TailReach::of(most);
+            while !reach.is_whole() && reach.behind().is_none() {
+                let Some(row) = rows.next().map_err(fail)? else { break };
+                let chunk = chunk_of(row).map_err(fail)?;
+                reach.back_over(chunk.stream, &chunk.text);
+                read.push(chunk);
+            }
+        }
+        // A stream that printed little, its line begun long before: what the
+        // other printed between is never read.
+        if let (Some(stream), Some(oldest)) = (reach.behind(), read.last().map(|c| c.seq)) {
+            let mut stmt = tx.prepare_cached(STREAM_BACK).map_err(fail)?;
+            let mut rows = stmt.query(params![job, oldest as i64, stream_name(stream)]).map_err(fail)?;
             while !reach.is_whole() {
                 let Some(row) = rows.next().map_err(fail)? else { break };
-                let stream = stream_of(&row.get::<_, String>(0).map_err(fail)?);
-                let text: String = row.get(1).map_err(fail)?;
-                reach.back_over(stream, &text);
-                read.push((stream, text));
+                let chunk = chunk_of(row).map_err(fail)?;
+                reach.back_over(chunk.stream, &chunk.text);
+                read.push(chunk);
             }
         }
         drop(tx);
-        Ok(Some((total_end as u64, tail_chunks(read.iter().rev().map(|(stream, text)| (*stream, text.as_str())), most))))
+        Ok(Some((total_end as u64, tail_chunks(read.iter().rev().map(|c| (c.stream, c.text.as_str())), most))))
     }
 
     /// A job's output as kept, to be taken back into memory.
     pub fn load(&self, job: &str) -> Result<Option<Loaded>, String> {
+        self.load_with(job, |conn, _| Self::chunks(conn, job))
+    }
+
+    /// As [`Self::load`], with no more of its chunks than a read of `query`
+    /// tells of: [`read_chunks`] says of them what it says of all. One from
+    /// the head that matches no `grep` reads its page alone
+    /// ([`Self::chunks_around`]), however much the job printed; any other
+    /// reads all that is kept. `printed` is how many bytes the job printed
+    /// where more may be in memory than is written here: then what this store
+    /// would let go of, were it all written, is passed over.
+    pub(crate) fn load_for(&self, job: &str, query: &OutputQuery, printed: Option<u64>) -> Result<Option<Loaded>, String> {
+        if query.grep.is_some() || query.from != JobOutputFrom::Head {
+            return self.load(job);
+        }
+        self.load_with(job, |conn, kept| {
+            let let_go = printed.map_or(0, |printed| printed.max(kept.total_end).saturating_sub(self.retention.disk_keep_bytes));
+            Self::chunks_around(conn, job, kept, query.after.max(let_go), query.max_bytes)
+        })
+    }
+
+    /// As [`Self::load`], with none of its chunks: where what the job prints
+    /// goes on from, for one whose kept output could not be read.
+    pub(crate) fn load_end(&self, job: &str) -> Result<Option<Loaded>, String> {
+        self.load_with(job, |_, _| Ok(Vec::new()))
+    }
+
+    /// How a job's output stands here, with the chunks `chunks` reads of it.
+    fn load_with(&self, job: &str, chunks: impl FnOnce(&Connection, &Loaded) -> rusqlite::Result<Vec<StoredChunk>>) -> Result<Option<Loaded>, String> {
+        let fail = |e: rusqlite::Error| e.to_string();
         let conn = self.reader();
         // One read transaction: the meta row and the chunks as one write
         // left them.
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let meta: Option<(i64, i64, Option<PackGit>)> = tx
-            .query_row("SELECT version, total_end, git_head, git_tree, git_dirty, git_dirty_paths FROM job_output_meta WHERE job_id = ?1", [job], |row| {
-                Ok((row.get(0)?, row.get(1)?, git_from_cols(row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
-            })
+        let tx = conn.unchecked_transaction().map_err(fail)?;
+        let kept = tx
+            .query_row(
+                "SELECT version, total_end, git_head, git_tree, git_dirty, git_dirty_paths,
+                     (SELECT at FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq LIMIT 1), (SELECT MAX(seq) FROM job_output_chunks WHERE job_id = ?1)
+                 FROM job_output_meta WHERE job_id = ?1",
+                [job],
+                |row| {
+                    let total_end = row.get::<_, i64>(1)?;
+                    Ok(Loaded {
+                        version: row.get::<_, i64>(0)? as u64,
+                        total_end: total_end as u64,
+                        first_at: row.get::<_, Option<i64>>(6)?.unwrap_or(total_end) as u64,
+                        newest: row.get::<_, Option<i64>>(7)?.map(|seq| seq as u64),
+                        chunks: Vec::new(),
+                        git: git_from_cols(row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?),
+                    })
+                },
+            )
             .optional()
-            .map_err(|e| e.to_string())?;
-        let Some((version, total_end, git)) = meta else { return Ok(None) };
-        let chunks = Self::chunks(&tx, job).map_err(|e| e.to_string())?;
+            .map_err(fail)?;
+        let Some(mut kept) = kept else { return Ok(None) };
+        kept.chunks = chunks(&tx, &kept).map_err(fail)?;
         drop(tx);
-        Ok(Some(Loaded { version: version as u64, total_end: total_end as u64, chunks, git }))
+        Ok(Some(kept))
     }
 
     /// How a job stands here; None for one this store does not hold.
@@ -1460,7 +1682,7 @@ impl JobOutputStore {
                 let Some(row) = rows.next()? else { break };
                 let (seq, at, text): (i64, i64, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
                 // Of the one the tail starts in, its back, as much as fits.
-                let cut = ceil_char(&text, text.len().saturating_sub((tail - kept) as usize));
+                let cut = ceil_char(&text, text.len().saturating_sub(usize::try_from(tail - kept).unwrap_or(usize::MAX)));
                 if cut < text.len() {
                     kept += (text.len() - cut) as u64;
                     oldest = Some(Oldest { seq, at: at + cut as i64, cut: (cut > 0).then(|| text[cut..].to_owned()) });
@@ -1743,6 +1965,133 @@ mod tests {
         assert!(!reach.is_whole());
         reach.back_over(Stdout, "\n");
         assert!(reach.is_whole());
+    }
+
+    /// One stream's last line, its others long before or none: the tail is
+    /// read without what the other stream printed between.
+    #[test]
+    fn a_tail_reads_back_over_the_one_stream_it_still_needs() {
+        let dir = Dir::new("tail-sparse");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        let (passes, token) = ("test some::case ... ok\n".repeat(400), "Zq7w".repeat(20));
+        let last = format!("{token}\n");
+        use JobStream::{Stderr, Stdout};
+        let firsts: [&[(JobStream, &str)]; 4] = [&[], &[(Stderr, "early\n")], &[(Stderr, "early\n> Authorization: "), (Stderr, "Bearer ")], &[(Stdout, "no line ends here")]];
+        for (n, first) in firsts.iter().enumerate() {
+            let job = format!("job_{n}");
+            let mut chunks = first.to_vec();
+            chunks.extend(vec![(Stdout, passes.as_str()); 200]);
+            chunks.push((Stderr, last.as_str()));
+            store.write(&ended_chunks(&job, 1, &chunks)).unwrap();
+            let all: usize = chunks.iter().map(|(_, text)| text.len()).sum();
+            for most in [1, last.len() - 30, last.len(), 1_500] {
+                let (tail, (rows, bytes)) = rows_read::by(|| store.tail(&job, most).unwrap());
+                assert_eq!(tail, Some((all as u64, tail_chunks(chunks.iter().copied(), most))), "{n}, {most}");
+                assert_eq!(tail.unwrap().1.contains("Zq7"), most > 1 && n != 2, "{n}, {most}");
+                assert!(rows <= 5 && bytes <= 2 * passes.len() + 200, "{n}, {most}: {rows} chunks, {bytes} bytes");
+            }
+        }
+    }
+
+    /// A chunk numbered as one kept already that was printed past it, as by
+    /// a hub that could not read what was kept of the job: refused, never
+    /// passed over as written, and what is kept stays.
+    #[test]
+    fn chunks_that_do_not_go_on_from_what_is_kept_are_refused() {
+        let dir = Dir::new("astray");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        store.write(&of_chunks("job_s", 1, &[(0, 0, "abc"), (1, 3, "def")])).unwrap();
+        // Numbered anew: less than was kept, more in as many chunks, and more
+        // in more.
+        let astray: [&[(u64, u64, &str)]; 3] = [&[(0, 0, "x")], &[(0, 0, "uvwxyz"), (1, 6, "!")], &[(0, 0, "u"), (1, 1, "v"), (2, 2, "wxyz!")]];
+        for (n, chunks) in astray.iter().enumerate() {
+            assert!(store.write(&of_chunks("job_s", 2, chunks)).is_err(), "{n}");
+        }
+        assert_eq!(text_of(&store, "job_s").as_deref(), Some("abcdef"));
+        assert_eq!(store.stands("job_s").unwrap().unwrap().version, 1);
+        // Its end alone, and what goes on, are written as ever.
+        assert!(store.write(&of_chunks("job_s", 2, &[])).unwrap());
+        assert!(store.write(&of_chunks("job_s", 3, &[(1, 3, "def"), (2, 6, "ghi")])).unwrap());
+        assert_eq!(text_of(&store, "job_s").as_deref(), Some("abcdefghi"));
+    }
+
+    /// Each way a page is asked for from the head: the member's, a thread's,
+    /// and a thread's by its default cap.
+    fn pages(after: u64, max_bytes: usize) -> [OutputQuery; 3] {
+        [(false, false), (true, false), (true, true)].map(|(cursor, bounded)| OutputQuery { after, max_bytes, from: JobOutputFrom::Head, grep: None, cursor, bounded })
+    }
+
+    /// A page read alone from the disk is, byte for byte, what it is read
+    /// from all the disk keeps: from any byte, of any length, with keys
+    /// across chunks and pages, lines of both streams at once, and the front
+    /// cut.
+    #[test]
+    fn a_page_of_what_is_kept_reads_as_from_all_of_it() {
+        let token = "Zq7w".repeat(6);
+        let (front, back) = token.split_at(9);
+        let bearer = format!("x\n> Authorization: Bearer {front}");
+        let rest = format!("{back}\r\né\n");
+        use JobStream::{Stderr, Stdout};
+        let jobs: [&[(JobStream, &str)]; 4] = [
+            &[(Stderr, "early\n"), (Stdout, &bearer), (Stderr, "warn"), (Stdout, &rest), (Stderr, "ing: é\n"), (Stdout, "done")],
+            &[(Stderr, "> Authorization: "), (Stdout, "one\ntwo\n"), (Stderr, "Bearer "), (Stdout, "three\n"), (Stdout, "four\nfi"), (Stderr, &token), (Stdout, "ve\n"), (Stderr, " and on\nlast\n")],
+            &[(Stdout, "no line ends é"), (Stdout, "é in any"), (Stderr, "of it"), (Stdout, " at all")],
+            &[(Stdout, "é")],
+        ];
+        for keep in [u64::MAX, 70, 1] {
+            let dir = Dir::new(&format!("page-{keep}"));
+            let store = JobOutputStore::open_with(&dir.db(), Retention { disk_keep_bytes: keep, ..loose() }).unwrap();
+            for (n, chunks) in jobs.iter().enumerate() {
+                let job = format!("job_{n}");
+                // Numbers with some left out find their chunks as well.
+                let mut snap = ended_chunks(&job, 1, chunks);
+                snap.chunks.iter_mut().for_each(|c| c.seq = 2 + c.seq * c.seq);
+                store.write(&snap).unwrap();
+                let all = store.load(&job).unwrap().unwrap();
+                assert_eq!((all.first_at, snap.total_end - all.first_at), meta(&store, &job));
+                let said = store.read(&job, &OutputQuery::from_after(0)).unwrap().unwrap().to_string();
+                assert!(keep < u64::MAX || !said.contains("Zq7"), "the premise: {said}");
+                for after in 0..snap.total_end + 2 {
+                    for query in [1, 2, 5, 33, 1_000].into_iter().flat_map(|most| pages(after, most)) {
+                        let whole = read_chunks(all.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), all.total_end, &query);
+                        let page = store.read(&job, &query).unwrap().unwrap();
+                        assert_eq!(page.to_string(), whole.to_string(), "{keep}, {n}: {query:?}");
+                    }
+                }
+            }
+        }
+        // None of it kept, nor any printed.
+        let dir = Dir::new("page-none");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        store.write(&snap("job_none", 1, "", None)).unwrap();
+        assert_eq!(store.read("job_none", &OutputQuery::from_after(3)).unwrap().unwrap(), json!({ "chunks": [], "next": 3, "end": 0, "dropped": false }));
+    }
+
+    /// A page in the middle of a long job reads the chunks it stands in and
+    /// the line it starts in alone, one stream's far back without what the
+    /// other printed since.
+    #[test]
+    fn a_page_in_the_middle_of_a_long_job_reads_little_of_it() {
+        let dir = Dir::new("page-bounded");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        let passes = "test some::case ... ok\n".repeat(400);
+        let mut chunks = vec![(JobStream::Stderr, "early\nand ")];
+        chunks.extend(vec![(JobStream::Stdout, passes.as_str()); 40]);
+        let middle: u64 = chunks.iter().map(|(_, text)| text.len() as u64).sum();
+        chunks.push((JobStream::Stderr, "late"));
+        chunks.extend(vec![(JobStream::Stdout, passes.as_str()); 40]);
+        chunks.push((JobStream::Stderr, " at last\n"));
+        store.write(&ended_chunks("job_long", 1, &chunks)).unwrap();
+        let (all, (rows, bytes)) = rows_read::by(|| store.load("job_long").unwrap().unwrap());
+        assert_eq!((rows, bytes as u64), (83, all.total_end));
+        for after in [0, 20_000, middle - 1_000, middle + 2, all.total_end - 1_000, all.total_end] {
+            for query in pages(after, AGENT_READ_DEFAULT) {
+                let (page, (rows, bytes)) = rows_read::by(|| store.read("job_long", &query).unwrap().unwrap());
+                let whole = read_chunks(all.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), all.total_end, &query);
+                assert!(page.to_string() == whole.to_string(), "{query:?}");
+                assert!(rows <= 8 && bytes <= 4 * passes.len(), "{query:?}: {rows} chunks, {bytes} bytes");
+            }
+        }
     }
 
     /// [`tail_chunks`] of what stdout alone printed.
@@ -2235,7 +2584,7 @@ mod tests {
                 .filter(|c| c.at + c.text.len() as u64 > first)
                 .map(|c| chunk(c.seq, c.at.max(first), c.stream, &c.text[first.saturating_sub(c.at) as usize..]))
                 .collect();
-            assert_eq!(store.load("job_m").unwrap(), Some(Loaded { version: 1, total_end: whole.len() as u64, chunks: want, git: Some(git.clone()) }), "{tail}");
+            assert_eq!(store.load("job_m").unwrap(), Some(Loaded { version: 1, total_end: whole.len() as u64, first_at: first, newest: want.last().map(|c| c.seq), chunks: want, git: Some(git.clone()) }), "{tail}");
         }
     }
 
