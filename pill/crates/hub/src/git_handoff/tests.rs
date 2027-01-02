@@ -5491,6 +5491,54 @@ async fn a_worker_pushes_unprotected_branches_it_makes_or_owns_and_never_one_fro
     assert!(!why.is_empty() && on_origin(&bare, "feat/y").is_none(), "{why}");
 }
 
+/// A worker's new branch that landed though its push was told it may have
+/// (so the ledger has no push of it), pushed again: origin is at the
+/// handoff's commit, and that is said, never refused as someone else's. The
+/// branch is not made its own by it: a person's may be at that commit too.
+#[tokio::test]
+async fn a_worker_pushing_what_origin_is_already_at_is_told_so_and_gains_no_right_to_the_branch() {
+    let tmp = Tmp::new();
+    let (bare, _dev, a, _b0, _e1) = origin_world(&tmp);
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    let worker = thread_n(67);
+    let repos: HashMap<ThreadId, PathBuf> = [(worker.clone(), a.clone())].into_iter().collect();
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos, dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let w = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: worker.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    publish_with(&w(1), &json!({}), "gho_1".into()).await.unwrap();
+    let repo = store.list(project.as_str(), &Filter { limit: 1, ..Filter::default() }, 100).unwrap()[0].repo.clone();
+    let on_record = || store.last_push(project.as_str(), &repo, "refs/heads/feat/cut").unwrap().is_some();
+
+    // The push that landed unrecorded.
+    sh(&a, &["push", "-q", bare.to_str().unwrap(), &format!("{c1}:refs/heads/feat/cut")]);
+    let again = push_with(&w(2), &json!({ "handoff": "gho_1", "remote_branch": "feat/cut" }), "ghp_1".into()).await.unwrap();
+    assert_eq!((again["pushed"].as_bool(), again["old"].as_str(), again["new"].as_str()), (Some(false), Some(c1.as_str()), Some(c1.as_str())));
+    let said = again["warning"].as_str().unwrap();
+    assert!(said.contains("`feat/cut` is at this commit already") && said.contains("not yours to move on"), "{said}");
+    assert!(again["ledger_id"].is_null() && !on_record(), "{again}");
+
+    // So it is no more its to move on, replace or delete than before.
+    let c2 = commit(&a, "y.txt", "y\n", "C2");
+    publish_with(&w(3), &json!({}), "gho_2".into()).await.unwrap();
+    let why = push_with(&w(4), &json!({ "handoff": "gho_2", "remote_branch": "feat/cut" }), "ghp_n".into()).await.unwrap_err();
+    assert!(why.contains("on origin already") && why.contains(&c1[..12]), "{why}");
+    push_with(&w(5), &json!({ "handoff": "gho_2", "remote_branch": "feat/cut", "force_with_lease": c1 }), "ghp_n".into()).await.unwrap_err();
+    delete_with(&w(6), &json!({ "remote_branch": "feat/cut" }), "ghd_n".into()).await.unwrap_err();
+    assert_eq!(on_origin(&bare, "feat/cut").as_deref(), Some(c1.as_str()));
+    assert!(!on_record());
+
+    // A push that is made, and one of its own branch again, say nothing of it.
+    let made = push_with(&w(7), &json!({ "handoff": "gho_2", "remote_branch": "feat/own" }), "ghp_2".into()).await.unwrap();
+    assert!(made["pushed"] == json!(true) && made["warning"].is_null(), "{made}");
+    let own = push_with(&w(8), &json!({ "handoff": "gho_2", "remote_branch": "feat/own" }), "ghp_3".into()).await.unwrap();
+    assert!(own["pushed"] == json!(false) && own["warning"].is_null(), "{own}");
+    assert_eq!(on_origin(&bare, "feat/own").as_deref(), Some(c2.as_str()));
+}
+
 /// P2-2: a branch other than a `wip/<slug>` is one thread's or one item's
 /// work alone. What the Hive pushed (a person's branch it replaced) never
 /// passes to a thread it started, even one holding the item the Hive

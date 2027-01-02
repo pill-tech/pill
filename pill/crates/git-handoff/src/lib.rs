@@ -4652,27 +4652,37 @@ impl Git {
         });
         let (ran, tried) = pushed.map_err(|why| may_have_landed(why, PUSH_MAY_HAVE_LANDED))?;
         if !ran.ok {
-            // Why origin could not be read after an earlier try was cut off:
-            // whether that one landed is then not known, and never denied.
-            let mut unread = None;
-            if tried > 0 {
-                match self.remote_head(cache, remote, remote_branch) {
-                    Ok(head) if head.as_deref() == Some(commit) => return Ok(Pushed { old, new: commit.to_owned(), pushed: true }),
-                    Ok(_) => {}
-                    Err(why) => unread = Some(why),
+            // Where origin's branch is after an earlier try was cut off. Not
+            // at `commit`, or not to be read, whether that try landed is not
+            // known, and never denied: someone may have moved the branch on
+            // since.
+            let now_at = (tried > 0).then(|| self.remote_head(cache, remote, remote_branch));
+            if let Some(Ok(Some(head))) = &now_at {
+                if head == commit {
+                    return Ok(Pushed { old, new: commit.to_owned(), pushed: true });
                 }
             }
             let why = push_said(&ran);
-            let mut failed = match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
-                NotTaken::Moved if old.is_none() => match &unread {
-                    Some(unread) => format!("origin has `{remote_branch}` now (it was not there a moment ago), and could not be read to tell whether this push made it: {unread}"),
+            let not_taken = not_taken(&ran, &format!("refs/heads/{remote_branch}"));
+            // Origin's branch still where it was before the first try, and
+            // nothing said of it having moved: no try landed.
+            let unsure = match &now_at {
+                None => false,
+                Some(Err(_)) => true,
+                Some(Ok(head)) => matches!(not_taken, NotTaken::Moved) || *head != old,
+            };
+            let mut failed = match not_taken {
+                NotTaken::Moved if old.is_none() => match &now_at {
                     None => format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own"),
+                    Some(Err(unread)) => format!("origin has `{remote_branch}` now (it was not there a moment ago), and could not be read to tell whether this push made it: {unread}"),
+                    Some(Ok(Some(head))) => format!("origin has `{remote_branch}` now (it was not there a moment ago), at {} and not {}: an earlier try of this push was cut off, so either it made the branch and someone moved it since, or someone else made it", &head[..12], &commit[..12]),
+                    Some(Ok(None)) => format!("origin had `{remote_branch}` a moment ago (it was not there before) and has it no more: an earlier try of this push was cut off, so either it made the branch and someone deleted it since, or someone else made it"),
                 },
                 NotTaken::Moved => format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim()),
                 NotTaken::Refused => format!("origin refused the push to `{remote_branch}`: {}", why.trim()),
                 NotTaken::Failed => push_failed(&ran),
             };
-            if unread.is_some() && !failed.ends_with(PUSH_MAY_HAVE_LANDED) {
+            if unsure && !failed.ends_with(PUSH_MAY_HAVE_LANDED) {
                 failed.push_str(PUSH_MAY_HAVE_LANDED);
             }
             return Err(failed);

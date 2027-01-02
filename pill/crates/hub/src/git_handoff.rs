@@ -6295,8 +6295,12 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     let relayed = own_last_item(flow, live.as_ref());
     // A worker's fast-forward of a branch no push of its line of work
     // through Pill made: only one it makes now, never one already on
-    // origin from elsewhere (a person's PR branch). A wip/<slug> keeps its
-    // rules (`wip-push.sh` makes them outside Pill too).
+    // origin from elsewhere (a person's PR branch). One already at the
+    // handoff's very commit is no refusal: nothing is left to push, as when
+    // its own push landed but was cut off before origin said so. Still not
+    // kept as its push, which would make a person's branch at that commit
+    // its own to move, replace or delete. A wip/<slug> keeps its rules
+    // (`wip-push.sh` makes them outside Pill too).
     let fresh_only = lease.is_none() && flow.policy == PushPolicy::WipOnly && target.wip.is_none() && live.is_none();
     let (worker, capped) = (flow.policy == PushPolicy::WipOnly, flow.capped);
     let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
@@ -6317,7 +6321,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             if worker && is_protected_branch(&branch, default.as_deref()) {
                 return Err(refused_why(format!("`{branch}` is origin's default branch: {WIP_ONLY}"), None, capped));
             }
-            if let (true, Some(there)) = (fresh_only, &there) {
+            if let (true, Some(there)) = (fresh_only, there.as_ref().filter(|there| **there != h.commit)) {
                 return Err(format!(
                     "`{branch}` is on origin already (at {}) and no push of your line of work through Pill made it: {}; push to a branch of your own (a new name, or a wip/<slug>)",
                     &there[..12],
@@ -6429,6 +6433,13 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     out["pushed"] = json!(pushed.pushed);
     out["forced"] = json!(lease.is_some());
     out["ledger_id"] = json!(ledger_id);
+    if fresh_only && !pushed.pushed {
+        out["warning"] = json!(format!(
+            "origin's `{}` is at this commit already, so nothing was left to push (an earlier push of yours that was cut off may have landed). No push of it by your line of work is on record, so it is not yours to move on: {}; push later commits to a branch of your own (a new name, or a wip/<slug>)",
+            target.branch,
+            hive_alone(capped, "moves it")
+        ));
+    }
     say_stacked(PUSH, &handoff, &stacked, &seen, &mut out);
     Ok(out)
 }

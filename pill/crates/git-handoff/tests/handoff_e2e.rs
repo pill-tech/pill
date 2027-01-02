@@ -3889,11 +3889,80 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
     let why = git.push_fast_forward_seen(&cache, &remote, &c3, "wip/feat-c", None, PushOptions::default()).unwrap_err();
     assert_eq!(why.matches(hint).count(), 1, "{why}");
     looks(why);
-    // Origin read, and the branch another's: nothing was pushed.
+    // Refused on its one try, the branch another's: nothing was pushed.
     flaky.fail("ls-remote", 0, "", false);
-    flaky.fail("push", 1, BUSY, false);
+    flaky.fail("push", 0, "", false);
     let why = git.push_fast_forward_seen(&cache, &remote, &c3, "wip/feat-a", None, PushOptions::default()).unwrap_err();
     assert!(why.contains("was made meanwhile") && why.contains("nothing was pushed") && !why.contains("may still have landed"), "{why}");
+    assert_eq!(flaky.tries("push"), 1);
+}
+
+/// A new branch whose first try was cut off, and which is at another commit
+/// (or gone) by the try again: whether that first try landed cannot be told
+/// from where the branch is, so it is never told "nothing was pushed".
+#[cfg(unix)]
+#[test]
+fn a_new_branch_cut_off_then_moved_by_another_is_never_told_nothing_was_pushed() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = Dir::new("landed-moved");
+    let (bare, dev, b0) = origin(&tmp);
+    let cache = tmp.at("cache.git");
+    let flaky = FlakyGit::new();
+    let git = flaky.git();
+    let remote = local(&bare);
+    git.sync_cache(&cache, &remote).unwrap();
+    sh(&dev, &["checkout", "-q", "-b", "feat/a"]);
+    let c1 = commit_file(&dev, "a.txt", "a\n", "C1");
+    let bundle = tmp.at("c1.bundle");
+    sh(&dev, &["bundle", "create", "-q", bundle.to_str().unwrap(), &format!("{b0}..feat/a")]);
+    git.import_bundle(&cache, &bundle, "feat/a", "refs/pill/in/feat/a", &c1).unwrap();
+    // Another's commit built on it, on origin for its branch to be moved to.
+    let c2 = commit_file(&dev, "a.txt", "a\nb\n", "C2");
+    sh(&dev, &["push", "-q", "origin", "feat/a:another"]);
+
+    // What another does to a branch as soon as a push makes it.
+    let hooks = bare.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-receive");
+    let script = format!("#!/bin/sh\nwhile read -r old new ref; do\n  echo \"$new $ref\" >> landed\n  case \"$ref\" in\n    */moved) git update-ref \"$ref\" {c2} ;;\n  esac\ndone\n");
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let hint = " (it may still have landed: check origin with git_remote_refs before pushing again)";
+    let landed = "error: RPC failed; HTTP 504 curl 22 The requested URL returned error: 504\nfatal: the remote end hung up unexpectedly";
+    let unsure = |why: &str, name: &str| {
+        assert!(why.starts_with(&format!("origin has `{name}` now (it was not there a moment ago), at {} and not {}: ", &c2[..12], &c1[..12])), "{why}");
+        assert!(why.contains("an earlier try of this push was cut off") && !why.contains("nothing was pushed"), "{why}");
+        assert_eq!(why.matches(hint).count(), 1, "{why}");
+        assert!(why.ends_with(hint), "{why}");
+    };
+    // It landed, was cut off before origin could say so, and was moved on.
+    flaky.fail("push", 1, landed, true);
+    let why = git.push_fast_forward_seen(&cache, &remote, &c1, "wip/moved", None, PushOptions::default()).unwrap_err();
+    assert_eq!(flaky.tries("push"), 2);
+    assert_eq!(std::fs::read_to_string(bare.join("landed")).unwrap(), format!("{c1} refs/heads/wip/moved\n"), "the first try had landed, and it alone");
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/wip/moved"]), c2, "the other's move stands");
+    unsure(&why, "wip/moved");
+
+    // It did not land, and another made the branch: the same from here.
+    flaky.fail("push", 1, BUSY, false);
+    let why = git.push_fast_forward_seen(&cache, &remote, &c1, "another", None, PushOptions::default()).unwrap_err();
+    assert_eq!(flaky.tries("push"), 2);
+    unsure(&why, "another");
+
+    // Made, then deleted again before origin was read.
+    let gone = "error: failed to push some refs to 'x'\n!\tc1:refs/heads/wip/gone\t[rejected] (stale info)";
+    flaky.fail("push", 2, BUSY, false);
+    flaky.last_says("push", gone);
+    let why = git.push_fast_forward_seen(&cache, &remote, &c1, "wip/gone", None, PushOptions::default()).unwrap_err();
+    assert!(why.starts_with("origin had `wip/gone` a moment ago ") && why.ends_with(hint) && !why.contains("nothing was pushed"), "{why}");
+
+    // Refused by a rule of origin's after a try that was cut off, the branch
+    // still absent: none landed, and none is said to have.
+    flaky.fail("push", 2, BUSY, false);
+    flaky.last_says("push", "!\tc1:refs/heads/wip/ruled\t[remote rejected] (pre-receive hook declined)");
+    let why = git.push_fast_forward_seen(&cache, &remote, &c1, "wip/ruled", None, PushOptions::default()).unwrap_err();
+    assert!(why.starts_with("origin refused the push to `wip/ruled`: ") && !why.contains("may still have landed"), "{why}");
 }
 
 /// A deletion cut off before origin could say what came of it may have
