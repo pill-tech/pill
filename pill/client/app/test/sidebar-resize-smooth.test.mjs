@@ -388,8 +388,16 @@ const THREAD = {
   ),
   // Every rule in a thread's own sheets is the pane's, whatever its selector names.
   home: /^(?:thread\/|design\/thread-)/,
-  // The Work, Home and settings screens (`.s10*`) are drawn in no thread.
-  skip: /\.(?:s10h|s10e|s10g|s10m)(?![\w-])/,
+  // The Work, Home and settings screens (`.s10*`) are drawn in no thread. Nor is what is inside the Assistant's screen
+  // (`.asx`, its own `<main>`, held below): a channel's rows there are `.lns`, `.lnl` and `.lnr`, names the lineage has
+  // too, and read the Assistant's own containers. Only its children and descendants: a sibling of `.asx`, or an `.asx`
+  // in another's parentheses (`:not(.asx)>…`), exempts nothing.
+  skip: new RegExp(
+    String.raw`\.(?:s10h|s10e|s10g|s10m)(?![\w-])` +
+      String.raw`|^(?:[^()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*?\.asx(?![\w-])` + // in no parentheses or brackets
+      String.raw`(?:[^\s>+~()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*` + // the rest of its compound
+      String.raw`(?:\s*>\s*|\s+)[^\s+~>]`, // then a child or a descendant, no sibling
+  ),
   // An ask's and a deliverable's parts read their own containers (ask.css `.ask`, deliverables.css `.dlv`), not the
   // pane. (It also passes board9a's `.th .msgs>:is(.ask,.frm)`, which is dead: `.frm` is never drawn and `.ask` is a
   // limit of board9a's scope, Review 1 of #30331.)
@@ -535,6 +543,18 @@ test("a thread's breakpoint is a token: no container query on the pane's parts g
   assert.deepEqual([fb("CuaPreview.tsx").length, fb("LiveSessionPreview.tsx").length], [1, 1], "each fold's button");
   assert.match(fb("CuaPreview.tsx")[0], /\{pillEl\(\)\}/);
   assert.doesNotMatch(fb("LiveSessionPreview.tsx")[0], /pill|failedEl/i, "a live session's fold (`.lsp`) keeps its pill out of its button");
+  // What is inside `.asx` is skipped because that is the Assistant's `<main>` alone, which no thread draws and which
+  // draws no thread's pane or lineage.
+  const code = readdirSync(resolve(here, "../src"), { recursive: true }).map((f) => String(f).split("\\").join("/")).filter((f) => /(?<!\.test)\.tsx?$/.test(f)).map((name) => ({ name, text: src(name) }));
+  assert.deepEqual(
+    code.flatMap((f) => f.text.split("\n").filter((l) => /(?<![\w.-])asx(?![\w-])/.test(l)).map((l) => `${f.name} ${l.trim().match(/^<\w+/)?.[0] ?? l.trim()}`)),
+    ["assistant/Assistant.tsx <main"],
+    "`asx` is written once, on the Assistant's `<main>`",
+  );
+  for (const f of code) {
+    if (f.name.startsWith("thread/")) assert.doesNotMatch(f.text, /assistant\/Assistant"/, `${f.name} draws no Assistant screen`);
+    if (f.name.startsWith("assistant/")) assert.doesNotMatch(f.text, /thread\/(?:Thread|Lineage\w*)"/, `${f.name} draws no thread's pane or lineage`);
+  }
   // Each dead entry still names a rule there is (one gone is taken off the list), and what makes it dead still holds.
   const all = unnamedQueries({ ...THREAD, dead: [] }).found;
   for (const d of THREAD.dead) assert.ok(all.includes(d), `${d} is still there`);
@@ -613,6 +633,13 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
       ".cua-fold>.cua-fh",
       ".cua-fb:has(>.cua-pill)",
       ".cua-fb>.ic",
+      // Beside the Assistant's screen, or only naming it.
+      ".asx+.th",
+      ".asx ~ .th .lnr",
+      ":not(.asx)>.lnr",
+      ".bd:not(.asx .x) .lnr",
+      ".asx-other .lnr",
+      ".lnr",
     ].map((sel) => ["thread/zz/probe.css", `@container (max-width:520px){${sel}{padding:0}}`]),
   ])
     assert.equal(probe(name, css).length, 1, `${name}: ${css} is caught`);
@@ -624,6 +651,7 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
     "@container (max-width:500px){.pri-mv{gap:0}}",
     "@container (max-width:500px){.msgs:where(.s10e, .s10e *){gap:0}}",
     "@container (max-width:500px){.ask .msg{gap:0}}",
+    "@container (max-width:559px){.asx .lnr,.asx .lnr>.lnk,.bd .app.r27>.main.asx:not(.aphn) > .lns{gap:0}}",
     "@scope (.bd) to (.th){@container (max-width:500px){.msgs{gap:0}}}",
     "@container um-needs (max-width:500px){.msgs{gap:0}}",
     "@container um-needs not (max-width:500px){.msgs{gap:0}}",
