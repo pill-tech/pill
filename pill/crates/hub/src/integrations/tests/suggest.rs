@@ -24,18 +24,18 @@ fn the_suggestion_tool_defers_to_next_and_access_is_asked_only_of_a_connected_on
     }
 }
 
-/// A suggestion's entry offers what a direct call's card offers: the
-/// best one not connected alone; the ones the agent named, whatever was
-/// ranked; where every one is connected, those, said connected; and the
-/// agent's own words as its reason. Nothing to offer says nothing.
+/// A suggestion's entry offers what a direct call's card offers: the best
+/// fit alone where it is not connected, and nothing where it is; the ones
+/// the agent named, whatever was ranked; and the agent's own words as its
+/// reason. Nothing to offer says nothing. The client's `readSuggestion` is
+/// held to the same cases (`integrations-wave-b-thread.test.mjs`).
 #[test]
 fn a_suggestion_is_said_as_the_card_of_a_direct_call_offers_it() {
-    let ranked = vec![
-        json!({ "id": "github", "connected": true, "usable": [] }),
-        json!({ "id": "notion", "connected": false }),
-        json!({ "id": "asana", "connected": false }),
-        json!({ "id": "  ", "connected": false }),
-    ];
+    let found = |rows: &[Value]| Suggested { rows: rows.to_vec(), ..Default::default() };
+    let github = json!({ "id": "github", "connected": true, "usable": [] });
+    let notion = json!({ "id": "notion", "connected": false });
+    let asana = json!({ "id": "asana", "connected": false });
+    let ranked = found(&[github.clone(), notion.clone(), asana.clone(), json!({ "id": "  ", "connected": false })]);
     let open = |integrations: &[&str], connected: &[&str], reason: &str| pill_proto::transcript::EntryBody::IntegrationSuggest {
         integrations: integrations.iter().map(|id| (*id).to_owned()).collect(),
         connected: connected.iter().map(|id| (*id).to_owned()).collect(),
@@ -43,36 +43,118 @@ fn a_suggestion_is_said_as_the_card_of_a_direct_call_offers_it() {
         state: Some("open".into()),
     };
     let (all, none) = (|_: &str| true, |_: &str| false);
-    let unread = BTreeSet::new();
-    assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked, &unread, all), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
+    // The best fit is connected: none further down is offered for it.
+    assert_eq!(suggestion_entry(&json!({ "task": "track issues" }), &ranked, all), None, "the best fit is connected");
+    let messaged = found(&[json!({ "id": "telegram", "connected": true }), json!({ "id": "emails", "connected": true }), json!({ "id": "hospitable", "connected": false })]);
+    assert_eq!(suggestion_entry(&json!({ "task": "message @made_up_handle on Telegram" }), &messaged, all), None, "no Connect Hospitable?");
+    assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &found(&[github.clone(), json!({ "id": "slack", "connected": true })]), all), None, "every one connected");
+    // It is not: it alone, whatever follows.
+    let best = found(&[notion.clone(), github.clone(), asana.clone()]);
+    assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &best, all), Some(open(&["notion"], &[], "track issues")), "the best fit, alone");
+    assert_eq!(suggestion_entry(&json!({ "task": "t" }), &found(&[json!({ "id": "notion" }), github.clone()]), all), Some(open(&["notion"], &[], "t")), "not said connected is not connected");
+    assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &best, all).unwrap()).unwrap()["kind"], "integration_suggest");
+    assert_eq!(suggestion_entry(&json!({ "task": "x" }), &found(&[]), all), None);
+    assert_eq!(suggestion_entry(&json!({ "task": "x" }), &found(&[json!({ "name": "no id" }), notion.clone()]), all), None, "one with no id is not passed over either");
+    // Those the agent named.
     assert_eq!(
-        suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked, &unread, all),
+        suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked, all),
         Some(open(&["asana", "github"], &["github"], "t")),
         "the ones it named, once each, those connected said so"
     );
-    assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked, &unread, all), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
-    let all_in = vec![json!({ "id": "github", "connected": true }), json!({ "id": "slack", "connected": true })];
-    assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in, &unread, all), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
-    assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked, &unread, all).unwrap()).unwrap()["kind"], "integration_suggest");
-    assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[], &unread, all), None);
-    assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })], &unread, all), None);
+    assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked, all), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
     // One held back is never shown, though the agent named it; alone, no
     // card, and never another in its place.
-    assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["microsoft-sentinel", "notion", "dev.pill.quickbooks"] }), &ranked, &unread, all), Some(open(&["notion"], &[], "t")));
-    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "quickbooks" }), &ranked, &unread, all), None);
+    assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["microsoft-sentinel", "notion", "dev.pill.quickbooks"] }), &ranked, all), Some(open(&["notion"], &[], "t")));
+    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "quickbooks" }), &best, all), None);
     // A staged one is shown where the hub offers it, and nowhere else.
-    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "flyctl" }), &ranked, &unread, all), Some(open(&["flyctl"], &[], "t")));
-    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "dev.pill.flyctl" }), &ranked, &unread, none), None);
+    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "flyctl" }), &ranked, all), Some(open(&["flyctl"], &[], "t")));
+    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "dev.pill.flyctl" }), &ranked, none), None);
     // Each staged one by its own feature, whatever the other's says.
     let only = |one: &'static str| move |feature: &str| feature == one;
     let both = json!({ "task": "t", "integrations": ["flyctl", "vdirsyncer"] });
-    assert_eq!(suggestion_entry(&both, &ranked, &unread, only(VDIRSYNCER_SIGN_IN)), Some(open(&["vdirsyncer"], &[], "t")));
-    assert_eq!(suggestion_entry(&both, &ranked, &unread, only(DEV_CLIS_SIGN_IN)), Some(open(&["flyctl"], &[], "t")));
-    assert_eq!(suggestion_entry(&both, &ranked, &unread, none), None);
-    // Nor is one whose own rows do not read, by either of its ids.
-    let unread = BTreeSet::from(["asana".to_owned()]);
-    assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["dev.pill.Asana", "asana", "notion"] }), &ranked, &unread, all), Some(open(&["notion"], &[], "t")));
-    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "asana" }), &ranked, &unread, all), None);
+    assert_eq!(suggestion_entry(&both, &ranked, only(VDIRSYNCER_SIGN_IN)), Some(open(&["vdirsyncer"], &[], "t")));
+    assert_eq!(suggestion_entry(&both, &ranked, only(DEV_CLIS_SIGN_IN)), Some(open(&["flyctl"], &[], "t")));
+    assert_eq!(suggestion_entry(&both, &ranked, none), None);
+    // Nor is one whose own rows do not read, nor one a member said Not now
+    // to in this thread, by either of its ids.
+    let asana_id = BTreeSet::from(["asana".to_owned()]);
+    for left_out in [Suggested { unread: asana_id.clone(), ..best.clone() }, Suggested { dismissed: asana_id, ..best.clone() }] {
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["dev.pill.Asana", "asana", "notion"] }), &left_out, all), Some(open(&["notion"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "asana" }), &left_out, all), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "t" }), &left_out, all), Some(open(&["notion"], &[], "t")), "the best fit is another");
+    }
+    let dismissed = Suggested { dismissed: BTreeSet::from(["notion".to_owned()]), ..best };
+    assert_eq!(suggestion_entry(&json!({ "task": "t" }), &dismissed, all), None, "never another in its place");
+}
+
+/// A member's Not now on a Connect card (`integration.suggest_dismiss`)
+/// says nothing in the conversation and starts nothing; the thread is offered
+/// no card for that integration again, ranked or named, and its agent is told
+/// so, while another thread's is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn not_now_is_kept_silently_and_offers_it_no_more_in_that_thread() {
+    let w = UnreadHub::new("suggest-not-now", &["github"]).await;
+    let other = w.outsider().await;
+    let task = json!({ "task": "search Linear issues" });
+    let named = json!({ "task": "plan the sprint", "integrations": ["dev.pill.Linear"] });
+    let found = async |thread: &ThreadId, args: &Value| super::suggested_for(&w.hub.way, thread, args).await.unwrap();
+    let card = |args: &Value, found: &Suggested| suggestion_entry(args, found, |_| true);
+    for args in [&task, &named] {
+        let before = found(&w.thread, args).await;
+        assert!(before.dismissed.is_empty() && card(args, &before).is_some(), "the premise: {before:?}");
+    }
+    assert!(super::suggest(&w.hub.way, &w.thread, &task).await.unwrap().get("dismissed").is_none(), "the premise");
+    let row = async || {
+        let id = w.thread.clone();
+        w.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap().unwrap()
+    };
+    let said = || w.hub.way.transcripts.view(&w.thread).map(|view| (view.last_seq, view.last_line));
+    let (was, entries) = (serde_json::to_value(row().await).unwrap(), said());
+
+    w.owner("not-now", "integration.suggest_dismiss", json!({ "thread": w.thread, "integrations": ["dev.pill.linear"] })).await;
+
+    let is = row().await;
+    assert_eq!(is.suggestions_dismissed, ["linear"]);
+    let is = serde_json::to_value(is).unwrap();
+    let changed: Vec<&String> = is.as_object().unwrap().iter().filter(|(field, now)| was.get(*field) != Some(now)).map(|(field, _)| field).filter(|field| !matches!(field.as_str(), "rev" | "updated_at")).collect();
+    assert_eq!(changed, ["suggestions_dismissed"], "no message, no queue, no turn");
+    assert_eq!(said(), entries, "nothing in the conversation");
+
+    for args in [&task, &named] {
+        let after = found(&w.thread, args).await;
+        assert_eq!(after.dismissed, BTreeSet::from(["linear".to_owned()]));
+        assert_eq!(card(args, &after), None, "no card again");
+        assert!(after.rows.iter().filter(|one| one["id"] == "linear").all(|one| one["next"].as_str().unwrap().contains("Not now")), "{after:?}");
+        let elsewhere = found(&other, args).await;
+        assert!(elsewhere.dismissed.is_empty() && card(args, &elsewhere).is_some(), "another thread's: {elsewhere:?}");
+    }
+    let (text, why) = super::call(&w.hub.way, &w.thread, SUGGEST_TOOL, &task).await;
+    assert_eq!(why, None);
+    assert!(text.starts_with(r#"{"dismissed":["linear"],"suggestions":["#), "{text}");
+    // One of another integration is offered as before.
+    let notion = json!({ "task": "update the Notion wiki page" });
+    assert!(card(&notion, &found(&w.thread, &notion).await).is_some());
+    w.end().await;
+}
+
+/// A task that names an integration is fitted to no other by words that one
+/// has too: what a property manager or a mailbox says of messages is no
+/// second answer to messaging on Telegram. One with a word of its own stays,
+/// as does one that says it works with the one named.
+#[test]
+fn a_task_that_names_one_is_not_fitted_to_others_by_its_words() {
+    let ids = |task: &str| rank(catalog(), task).into_iter().map(|(_, e)| e.id.clone()).collect::<Vec<_>>();
+    for task in ["message @made_up_handle on Telegram", "send a message to the group on Telegram", "telegram message"] {
+        let ranked = ids(task);
+        assert_eq!(ranked.first().map(String::as_str), Some("telegram"), "{task:?}: {ranked:?}");
+        assert!(!ranked.iter().any(|id| id == "hospitable"), "{task:?}: {ranked:?}");
+    }
+    let both = ids("move the Telegram messages to Notion");
+    assert!(both.iter().any(|id| id == "telegram") && both.iter().any(|id| id == "notion"), "{both:?}");
+    let own = ids("send a Telegram message to guests about their vacation rentals booking");
+    assert!(own.iter().any(|id| id == "hospitable"), "with words of its own: {own:?}");
+    let unnamed = ids("message my guests about their reservations");
+    assert_eq!(unnamed.first().map(String::as_str), Some("hospitable"), "{unnamed:?}");
 }
 
 /// A task's places: the longest name said wins, a state within its

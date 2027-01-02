@@ -191,7 +191,13 @@ export const VIEW_SECTIONS = "view_sections";
  * goes on showing it, so none is confirmed unseen, unless the hub said this.
  */
 export const ROLE_PICK_WHOLE = "role_pick_whole";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, CUA_TAKEOVER, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS, ROLE_PICK_WHOLE];
+/**
+ * The feature a hub says when it keeps a "Not now" on a thread's Connect card (`integration.suggest_dismiss`): said by
+ * no message and with no turn, and offered there no more. A hub from before it does not know the command: the card is
+ * then put away on this device alone.
+ */
+export const INTEGRATION_SUGGEST_DISMISS = "integration_suggest_dismiss";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, CUA_TAKEOVER, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS, ROLE_PICK_WHOLE, INTEGRATION_SUGGEST_DISMISS];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,

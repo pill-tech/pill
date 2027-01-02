@@ -163,7 +163,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",
     "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources",
     "hold.set",
-    "integration.revoke_once", "integration.session_stop",
+    "integration.revoke_once", "integration.session_stop", "integration.suggest_dismiss",
     "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.update",
     "job.stop",
     "mcp_server.remove",

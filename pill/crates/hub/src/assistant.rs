@@ -1259,6 +1259,7 @@ mod tests {
             sent: Vec::new(),
             wrote_to: Vec::new(),
             integration_choices: Vec::new(),
+            suggestions_dismissed: Vec::new(),
             vm_network: None,
             rev: Revision(n),
             created_rev: Revision(n),

@@ -1061,6 +1061,7 @@ fn create_thread_minted(
         reply_sent: None,
         wrote_to: Vec::new(),
         integration_choices: Vec::new(),
+        suggestions_dismissed: Vec::new(),
         handle: String::new(),
         hue: 0,
         vm_network: None,
@@ -8709,6 +8710,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         reply_sent: None,
         wrote_to: Vec::new(),
         integration_choices: Vec::new(),
+        suggestions_dismissed: Vec::new(),
         handle: String::new(),
         hue: 0,
         vm_network,
@@ -13418,6 +13420,9 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         reply_sent: None,
         wrote_to: Vec::new(),
         integration_choices: Vec::new(),
+        // Its copied transcript shows the source's cards: those said Not
+        // now to stay so.
+        suggestions_dismissed: source.suggestions_dismissed.clone(),
         handle: String::new(),
         hue: 0,
         // Kept off the network as its source is: a fork never reaches more.

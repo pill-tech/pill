@@ -1691,7 +1691,7 @@ fn record_md() -> Vec<(&'static str, Vec<&'static str>)> {
         ("mcp_server", vec!["add", "update", "set_access", "remove", "test"]),
         (
             "integration",
-            vec!["connect", "update", "disconnect", "profile_add", "profile_update", "profile_remove", "set_access", "revoke_once", "install", "profile_secret_set", "profile_secret_clear", "plugin_add", "plugin_approve", "plugin_remove", "resolve_access_request", "session_stop"],
+            vec!["connect", "update", "disconnect", "profile_add", "profile_update", "profile_remove", "set_access", "revoke_once", "install", "profile_secret_set", "profile_secret_clear", "plugin_add", "plugin_approve", "plugin_remove", "resolve_access_request", "session_stop", "suggest_dismiss"],
         ),
         ("token", vec!["revoke"]),
         ("sandbox_provider", vec!["add", "update", "reorder", "remove"]),
@@ -1852,7 +1852,8 @@ fn the_list_holds_every_command_in_the_record_and_no_other() {
     // restarted into and held back from another device).
     // `tts.set_config`, `tts.local_model_download` and
     // `tts.local_model_remove` (+3, Hub-Served TTS Wave TTS-1).
-    assert_eq!(wanted.len(), 497);
+    // `integration.suggest_dismiss` (+1, a Connect card's Not now).
+    assert_eq!(wanted.len(), 498);
     let have: Vec<String> = registry()
         .iter()
         .filter(|spec| !spec.name.starts_with("hub."))

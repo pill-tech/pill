@@ -378,3 +378,41 @@ fn integration_session_heartbeats_are_sent_to_screens_already_open() {
     assert_eq!(row.last_activity_at, w.now);
     told_to_no_one(&mut w, beat(0, None));
 }
+
+/// Not now on a Connect card (`integration.suggest_dismiss`): the member's
+/// alone, kept on its thread by the catalog's ids, once each, and nothing
+/// else: no message, nothing queued, no turn.
+#[test]
+fn integration_suggest_dismiss_is_kept_on_its_thread_and_says_nothing() {
+    let mut w = World::new();
+    let thread = w.thread(None, "QA the app");
+    let other = w.thread(None, "Something else");
+    let not_now = |thread: &ThreadId, ids: &[&str]| Command::IntegrationSuggestDismiss(IntegrationSuggestDismiss { thread: thread.clone(), integrations: ids.iter().map(|id| (*id).to_owned()).collect() });
+    let row = |w: &World, thread: &ThreadId| w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    let was = serde_json::to_value(row(&w, &thread)).unwrap();
+    assert!(was.get("suggestions_dismissed").is_none(), "left out where there is none: {was}");
+
+    // An agent never says it for its member.
+    let refused = w.refused(World::agent(&thread), not_now(&thread, &["telegram"]));
+    assert!(matches!(refused, Rejected::MembersOnly { .. }), "{refused:?}");
+
+    let applied = w.ok(w.member(), not_now(&thread, &[" dev.pill.Telegram ", "telegram", "hospitable"]));
+    assert_eq!(applied.events.iter().map(|event| event.kind).collect::<Vec<_>>(), [EventKind::ThreadSuggestionsDismissed], "nothing said, nothing started");
+    assert_eq!(applied.events[0].detail["integrations"], serde_json::json!(["telegram", "hospitable"]));
+    assert_eq!(row(&w, &thread).suggestions_dismissed, ["telegram", "hospitable"]);
+    assert!(row(&w, &other).suggestions_dismissed.is_empty(), "its own thread alone");
+    let is = serde_json::to_value(row(&w, &thread)).unwrap();
+    let changed: Vec<&String> = is.as_object().unwrap().iter().filter(|(field, now)| was.get(*field) != Some(now)).map(|(field, _)| field).filter(|field| !matches!(field.as_str(), "rev" | "updated_at")).collect();
+    assert_eq!(changed, ["suggestions_dismissed"]);
+
+    // Said again, from another screen: once.
+    assert!(matches!(w.ok(w.member(), not_now(&thread, &["telegram"])).output, Output::Skipped { .. }));
+    // Of no integration, of no id, of no thread.
+    assert!(matches!(w.refused(w.member(), not_now(&thread, &[])), Rejected::Invalid { .. }));
+    assert!(matches!(w.refused(w.member(), not_now(&thread, &["not an id"])), Rejected::Invalid { .. }));
+    assert!(matches!(w.refused(w.member(), not_now(&"thr_01JD0000000000000000000000".parse().unwrap(), &["notion"])), Rejected::NotFound { .. }));
+    // The latest are kept, up to its bound.
+    let many: Vec<String> = (0..SUGGESTIONS_DISMISSED_MOST).map(|n| format!("made-up-{n}")).collect();
+    w.ok(w.member(), not_now(&thread, &many.iter().map(String::as_str).collect::<Vec<_>>()));
+    assert_eq!(row(&w, &thread).suggestions_dismissed, many);
+}

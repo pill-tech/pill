@@ -439,6 +439,8 @@ event_kinds! {
     ThreadPlacePinned => "thread.place_pinned",
     ThreadPinned => "thread.pinned",
     ThreadAutoSettleSet => "thread.auto_settle_set",
+    /// `{integrations}`: the member's Not now on a Connect card.
+    ThreadSuggestionsDismissed => "thread.suggestions_dismissed",
     /// `{prompt_cache_ttl}`: a thread's own prompt cache lifetime, `5m`,
     /// `1h` or null (its role's, else the CLI's).
     ThreadPromptCacheTtlSet => "thread.prompt_cache_ttl_set",

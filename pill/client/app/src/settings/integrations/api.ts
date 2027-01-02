@@ -24,7 +24,7 @@ import { createEffect, createMemo, createRoot, createSignal, runWithOwner, untra
 import { keptOffDevice } from "@pill/sync";
 import type { Row } from "@pill/sync";
 import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, status, the, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
-import { hasFeature } from "../../features";
+import { hasFeature, suggestDismissOffered } from "../../features";
 import type { ProductFeatureId } from "../../features";
 import { sentByHand } from "../../asks/byHand";
 import { hubMap } from "../../shell/hubMap";
@@ -2473,11 +2473,14 @@ export const routineFromTrigger = (a: Parameters<typeof routineArgs>[0]): Promis
 
 // ------------------------------------------------------------------ a suggestion declined (8.1)
 
-/** What "Not now" tells the agent, in the member's words: no, and not again. */
-export const notNowSays = (names: string): string => `Not now. Carry on without ${names}, and don't suggest it again.`;
-
-/** Tells a thread's agent the member declined a suggestion ("Not now", 8.1): a message of theirs in the thread. */
-export const declineSuggestion = (thread: string, names: string) => call("thread.send", { thread, text: notNowSays(names) });
+/**
+ * Keeps on a thread that the member said Not now to these integrations there (8.1), so every screen shows it and none is
+ * offered there again. Silent: no message of theirs, no turn of the agent's, and nothing said of how it went (the card is
+ * put away on this device already). A hub that does not keep it is sent nothing.
+ */
+export async function declineSuggestion(thread: string, integrations: readonly string[]): Promise<void> {
+  if (integrations.length && suggestDismissOffered()) await call("integration.suggest_dismiss", { thread, integrations: [...integrations] });
+}
 
 // ------------------------------------------------------------------ a pull request card (NI-W2)
 

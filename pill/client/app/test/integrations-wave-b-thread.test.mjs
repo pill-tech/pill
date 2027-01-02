@@ -113,15 +113,49 @@ test("the suggestion: read from the entry, or from the call's task and what it r
   };
   // The hub's ranked list: the best one not connected alone; the agent's own named ones are all offered (above).
   assert.deepEqual(S.readSuggestion(null, detail), { integrations: ["sentry"], connected: [], reason: "read the checkout errors", state: "open" });
-  // Every one connected already: the card says so.
-  const all = { input: { task: "x" }, output: { suggestions: [{ id: "github", connected: true }] } };
-  assert.deepEqual(S.readSuggestion(null, all), { integrations: ["github"], connected: ["github"], reason: "x", state: "open" });
+  // Every one connected already: nothing to offer, so no card.
+  assert.equal(S.readSuggestion(null, { input: { task: "x" }, output: { suggestions: [{ id: "github", connected: true }] } }), null);
   // Nothing returned, nothing drawn.
   assert.equal(S.readSuggestion(null, { input: { task: "x" }, output: "" }), null);
   assert.equal(S.readSuggestion(null, null), null);
   assert.equal(S.readSuggestion({ integrations: [] }, null), null);
   // Words with JSON in them.
   assert.deepEqual(S.answerOf('result: {"suggestions":[]}'), { suggestions: [] });
+});
+
+test("the suggestion: a best fit that is connected never gives way to a weaker one that is not (the hub's own rule)", () => {
+  // As the hub's `a_suggestion_is_said_as_the_card_of_a_direct_call_offers_it` has them (crates/hub, integrations/tests/suggest.rs).
+  const telegram = { id: "telegram", connected: true };
+  const emails = { id: "emails", connected: true };
+  const hospitable = { id: "hospitable", connected: false };
+  const read = (input, suggestions) => S.readSuggestion(null, { input: { task: "message @example on Telegram", ...input }, output: JSON.stringify({ suggestions }) });
+  const card = (integrations, connected = []) => ({ integrations, connected, reason: "message @example on Telegram", state: "open" });
+  assert.equal(read({}, [telegram, emails, hospitable]), null);
+  assert.equal(read({}, [telegram, hospitable]), null);
+  // The best fit not connected: it alone, whatever follows.
+  assert.deepEqual(read({}, [hospitable, telegram, { id: "linear", connected: false }]), card(["hospitable"]));
+  // One with no id, or none at all: nothing, never the next.
+  assert.equal(read({}, [{ connected: false }, hospitable]), null);
+  assert.equal(read({}, []), null);
+  // What the agent named is its own ask: offered as named, whatever the ranking says.
+  assert.deepEqual(read({ integrations: ["hospitable", "telegram"] }, [telegram, hospitable]), card(["hospitable", "telegram"], ["telegram"]));
+  assert.deepEqual(read({ integration: "hospitable" }, [telegram, emails]), card(["hospitable"]));
+});
+
+test("the suggestion: one the member said Not now to in this thread is never offered, nor another in its place", () => {
+  const suggestions = [{ id: "linear", connected: false }, { id: "notion", connected: false }];
+  const read = (input, output) => S.readSuggestion(null, { input: { task: "x", ...input }, output: JSON.stringify(output) });
+  assert.equal(read({}, { dismissed: ["linear"], suggestions }), null);
+  assert.equal(read({ integrations: ["dev.pill.Linear"] }, { dismissed: ["linear"], suggestions }), null, "named, by either id");
+  assert.deepEqual(read({ integrations: ["linear", "notion"] }, { dismissed: ["linear"], suggestions })?.integrations, ["notion"]);
+  assert.equal(read({ integrations: ["linear", "notion"] }, { unreadable: ["notion"], dismissed: ["linear"], suggestions }), null);
+  assert.deepEqual(read({}, { dismissed: ["notion"], suggestions })?.integrations, ["linear"], "another's Not now holds back none but it");
+  // The thread's own row puts an earlier card away on every device: once every one it still offers was declined.
+  const row = { suggestions_dismissed: ["linear", "sentry"] };
+  assert.equal(S.declinedIn(row, ["linear"]), true);
+  assert.equal(S.declinedIn(row, ["dev.pill.Linear", "sentry"]), true);
+  assert.equal(S.declinedIn(row, ["linear", "notion"]), false);
+  for (const none of [{}, null, undefined, { suggestions_dismissed: [] }]) assert.equal(S.declinedIn(none, ["linear"]), false);
 });
 
 test("the suggestion: one the hub could not read is never offered, nor another in its place", () => {
@@ -136,7 +170,7 @@ test("the suggestion: one the hub could not read is never offered, nor another i
   // Some of them: the rest, as named.
   assert.deepEqual(read({ integrations: ["sentry", "betterstack", "github"] }, { suggestions, unreadable: ["sentry"] }), card(["betterstack", "github"], ["github"]));
   // None named: never one that could not be read, were it listed.
-  assert.deepEqual(read({}, { suggestions, unreadable: ["notion"] }), card(["github"], ["github"]));
+  assert.equal(read({}, { suggestions, unreadable: ["notion"] }), null);
   assert.equal(read({}, { suggestions, unreadable: ["notion", "github"] }), null);
   // None unread, said or not (a hub from before says nothing): as ever.
   for (const output of [{ suggestions }, { suggestions, unreadable: [] }]) {
@@ -169,6 +203,10 @@ test("the suggestion: cut short by its harness, one the hub could not read is st
     assert.equal(read({}, null), null);
     assert.equal(read({}, ["sentry"]), null);
   }
+  // Not now, said after those unread or first: told of a cut answer too.
+  assert.deepEqual(S.answerOf('{"dismissed":["linear"],"suggestions":[{"id":"linear"…'), { dismissed: ["linear"] });
+  assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"dismissed":["linear"],"suggestions":[{"id":"linear"…'), { unreadable: ["sentry"], dismissed: ["linear"] });
+  assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"dismissed":["lin…'), { unreadable: ["sentry"] });
   // Only what the answer begins with counts, never words within a row; a list itself cut tells nothing and throws nothing.
   assert.deepEqual(S.answerOf('{"suggestions":[{"id":"a","note":"{\\"unreadable\\":[\\"sentry\\"]}"},{"id"…'), {});
   assert.deepEqual(S.answerOf('{"unreadable":["sen…'), {});
@@ -204,17 +242,56 @@ test("the setup card: Connect opens the sheet in place, for the thread's project
   assert.ok(src.includes('class="ue-kids um-int-made"') && src.includes('class="ue-kid"'));
   assert.ok(src.includes("Not now") && src.includes('"Connected"') && src.includes('"Suggested integration"'));
   assert.ok(src.includes('state: "dismissed", open: false'), "Not now folds the card and keeps it folded");
-  // Not now tells the agent no, as a message of the member's in the thread (8.1), through api.ts.
-  // An agent reads it, so it is written in English whatever the app's language, names included.
-  assert.match(src, /declineSuggestion\(props\.thread, inEnglish\(\(\) => either\(off\(\)\.map\(inEnglishName\)\)\)\)/);
-  const api = code("settings/integrations/api.ts");
-  assert.ok(api.includes('call("thread.send", { thread, text: notNowSays(names) })'));
-  assert.ok(api.includes("Not now. Carry on without ${names}, and don't suggest it again."));
+  // Not now is kept on the thread by the ids it was said to (8.1), through api.ts: put away here at once, and nothing said
+  // of how the keeping went.
+  assert.match(src, /const later = \(\) => \{\s*keep\(\{ \.\.\.kept\(\), state: "dismissed", open: false \}\);\s*toHead\(\);\s*void declineSuggestion\(props\.thread, off\(\)\.map\(\(x\) => x\.id\)\);\s*\};/);
+  assert.match(src, /said1\(\)\?\.state === "dismissed" \|\| declined\(\) \? "dismissed"/, "said on another device, it is put away here");
+  assert.match(src, /declinedIn\(props\.row, off\(\)\.map\(\(x\) => x\.id\)\)/);
+  assert.doesNotMatch(src, /toast|thread\.send/);
+  // Nothing to offer: no card at all, not its shell.
+  assert.match(src, /return \(\s*<Show when=\{all\(\)\.length > 0\}>\s*<details/);
+  assert.match(source("thread/Thread.tsx"), /<Match when=\{b\(\)\.kind === "integration_suggest"\}>\s*<ThreadSuggestCard [^\n]*\/>\s*<\/Match>/, "nothing is drawn around it");
   // A record (ruling 13), with one exception (Wave 2C, itm_01MACQPEW11Z32P18T5JZ460FE): a connection is said Connected
   // only once it is ready (Settings' own `readyHealth`); one made from this card stays the record's word.
   assert.match(src, /splitCard\(all\(\), connected\(\), new Set\(\(kept\(\)\.made \?\? \[\]\)\.map\(\(x\) => x\.id\)\)/);
   assert.equal((src.match(/health\(/g) ?? []).length, 1, "health is read once, for whether it is ready");
   assert.ok(!/localStorage[\s\S]{0,200}(secret|token|account)/i.test(src), "nothing secret is kept");
+});
+
+test("Not now sends no message: it is kept on the thread silently, and a hub that cannot keep it is sent nothing", async () => {
+  const sent = [];
+  let features = ["integration_suggest_dismiss"];
+  let answer = () => Promise.resolve({ ok: true });
+  globalThis.__notNow = { status: () => features && { features }, send: (name, args) => (sent.push([name, args]), { answer: answer() }) };
+  const A = await load("settings/integrations/api", {
+    "../../features": `const hasFeature = () => false, suggestDismissOffered = () => globalThis.__notNow.status()?.features?.includes("integration_suggest_dismiss") === true;`,
+    "../../sync": "const send = (name, args) => globalThis.__notNow.send(name, args); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
+    "@pill/sync": "const keptOffDevice = () => true;",
+    "../shared": "const shared = (f) => f;",
+    "./roster.gen": "const BUNDLED_MANIFESTS = [];",
+    "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
+    "./types": "const LEVELS = [];",
+  });
+  try {
+    await A.declineSuggestion("thr_1", ["linear", "notion"]);
+    assert.deepEqual(sent.splice(0), [["integration.suggest_dismiss", { thread: "thr_1", integrations: ["linear", "notion"] }]]);
+    // Refused, or the line lost: nothing thrown, nothing sent in its place.
+    for (const bad of [() => Promise.resolve({ ok: false, reason: "no such thread" }), () => Promise.reject(new Error("offline"))]) {
+      answer = bad;
+      assert.equal(await A.declineSuggestion("thr_1", ["linear"]), undefined);
+      assert.deepEqual(sent.splice(0).map(([name]) => name), ["integration.suggest_dismiss"]);
+    }
+    // A hub from before it, or none yet: no command it does not know, and no message.
+    for (const older of [["view_sections", "feat:integration_suggest_dismiss"], [], null]) {
+      features = older;
+      await A.declineSuggestion("thr_1", ["linear"]);
+    }
+    features = ["integration_suggest_dismiss"];
+    await A.declineSuggestion("thr_1", []);
+    assert.deepEqual(sent, []);
+  } finally {
+    delete globalThis.__notNow;
+  }
 });
 
 test("the access request's words, from the record", () => {

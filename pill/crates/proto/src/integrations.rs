@@ -1569,6 +1569,20 @@ pub struct IntegrationResolveAccessRequest {
     pub enable_proxy: bool,
 }
 
+/// The most integrations one `integration.suggest_dismiss` names, and the
+/// most a thread keeps as dismissed (`Thread::suggestions_dismissed`): past
+/// it the oldest go.
+pub const SUGGESTIONS_DISMISSED_MOST: usize = 64;
+
+/// `integration.suggest_dismiss`: the member's Not now on a Connect card.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IntegrationSuggestDismiss {
+    /// The thread the card is in.
+    pub thread: ThreadId,
+    /// What the card offers, by the catalog's ids (`github`): 1 to 64.
+    pub integrations: Vec<String>,
+}
+
 /// `hub.integration_request_access`: a thread asks for an integration, or
 /// one of its profiles, its place cannot use. The hub sends it from the
 /// thread's tool call, naming the thread; the place is the thread's own.

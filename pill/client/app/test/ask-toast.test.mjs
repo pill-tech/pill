@@ -356,7 +356,6 @@ test("M5/M6/M7: settle and snooze say so at once (OPT-1; a refusal turns the sam
 test("M8: the last failures say so as faults", () => {
   assert.match(read("settings/integrations/Profile.tsx"), /toast\(\{ text: plainWords\(a\.reason, "Not saved"\) \|\| "Not saved", tone: "fault" \}\)/);
   assert.match(read("settings/integrations/Detail.tsx"), /toast\(\{ text: plainWords\(why\.trim\(\), "Not tested"\) \|\| "Not tested", tone: "fault" \}\)/);
-  assert.match(read("settings/integrations/ThreadSuggestCard.tsx"), /toast\(\{ text: "Not sent to the agent", tone: "fault" \}\)/);
   assert.match(read("asks/AskPin.tsx"), /toast\(\{ text: err instanceof Error \? err\.message : String\(err\), tone: "fault" \}\)/);
 });
 

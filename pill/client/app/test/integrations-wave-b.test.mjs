@@ -585,7 +585,7 @@ test("api.ts is the one door: no screen of the area names a command or a row kin
     assert.doesNotMatch(s, /"integration\.[a-z_]+"/, `${f} names a command`);
   }
   const api = source("settings/integrations/api.ts");
-  for (const c of ["integration.catalog", "integration.install", "integration.profile_secret_set", "integration.profile_secret_clear", "integration.profile_secrets_status", "integration.profile_test", "integration.owner_step", "integration.extension_pair", "integration.connect", "integration.update", "integration.disconnect", "integration.profile_add", "integration.profile_update", "integration.profile_remove", "integration.set_access", "integration.revoke_once", "integration.resolve_access_request"])
+  for (const c of ["integration.catalog", "integration.install", "integration.profile_secret_set", "integration.profile_secret_clear", "integration.profile_secrets_status", "integration.profile_test", "integration.owner_step", "integration.extension_pair", "integration.connect", "integration.update", "integration.disconnect", "integration.profile_add", "integration.profile_update", "integration.profile_remove", "integration.set_access", "integration.revoke_once", "integration.resolve_access_request", "integration.suggest_dismiss"])
     assert.ok(api.includes(`"${c}"`), c);
   // A pairing link is never handed to a screen: it is copied and let go.
   assert.match(api, /export async function copyPairLink\(\): Promise<boolean>/);

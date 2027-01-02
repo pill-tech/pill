@@ -1495,7 +1495,6 @@ export const settingsInline: Translated<typeof en> = {
   "threadSuggestCard.for": "用於{project}",
   "threadSuggestCard.for2": "{word}，用於{project}",
   "threadSuggestCard.notNow": "稍後再說",
-  "threadSuggestCard.notSentAgent": "未傳送給代理",
   "triggerRoutineSheet.giveRoutineName": "請為自動化命名。",
   "triggerRoutineSheet.sayWhatAgentShouldDo": "請說明代理應該做什麼。",
   "triggerRoutineSheet.writeCheckTurnOff": "請撰寫檢查指令碼，或將其關閉。",

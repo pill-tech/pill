@@ -1495,7 +1495,6 @@ export const settingsInline: Translated<typeof en> = {
   "threadSuggestCard.for": "用于{project}",
   "threadSuggestCard.for2": "{word}，用于{project}",
   "threadSuggestCard.notNow": "以后再说",
-  "threadSuggestCard.notSentAgent": "未发送给智能体",
   "triggerRoutineSheet.giveRoutineName": "请为自动化命名。",
   "triggerRoutineSheet.sayWhatAgentShouldDo": "请说明智能体应该做什么。",
   "triggerRoutineSheet.writeCheckTurnOff": "请编写检查脚本，或将其关闭。",

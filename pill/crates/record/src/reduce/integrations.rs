@@ -1563,6 +1563,37 @@ fn access_answerer(ctx: &Ctx, request: &IntegrationRequestId) -> R<Option<Member
     }
 }
 
+/// The member's Not now on a Connect card (`integration.suggest_dismiss`):
+/// the integrations it offers are kept on its thread, each once and the
+/// latest last, so no card offers them there again. A note on the row alone:
+/// nothing is written in the conversation, and no turn starts.
+pub(crate) fn suggest_dismiss(ctx: &mut Ctx, a: &IntegrationSuggestDismiss) -> R<Output> {
+    ctx.member("integration.suggest_dismiss")?;
+    if a.integrations.is_empty() || a.integrations.len() > SUGGESTIONS_DISMISSED_MOST {
+        return invalid(format!("Not now names 1 to {SUGGESTIONS_DISMISSED_MOST} integrations"));
+    }
+    let mut named: Vec<String> = Vec::new();
+    for id in &a.integrations {
+        // A built-in by either of its ids, as the catalog keeps it.
+        let said = id.trim().to_ascii_lowercase();
+        let id = integration_ok(said.strip_prefix("dev.pill.").unwrap_or(&said))?;
+        if !named.contains(&id) {
+            named.push(id);
+        }
+    }
+    let mut row: Thread = ctx.need(a.thread.as_str())?;
+    named.retain(|id| !row.suggestions_dismissed.contains(id));
+    if named.is_empty() {
+        return skipped("said already in this thread");
+    }
+    row.suggestions_dismissed.extend(named.iter().cloned());
+    let past = row.suggestions_dismissed.len().saturating_sub(SUGGESTIONS_DISMISSED_MOST);
+    row.suggestions_dismissed.drain(..past);
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::ThreadSuggestionsDismissed, ctx::row_ref(&row), json!({ "integrations": named }));
+    Ok(Output::Done)
+}
+
 pub(crate) fn resolve_access_request(ctx: &mut Ctx, a: &IntegrationResolveAccessRequest) -> R<Output> {
     let by = access_answerer(ctx, &a.request)?;
     let mut request: IntegrationAccessRequestRow = ctx.need(a.request.as_str())?;

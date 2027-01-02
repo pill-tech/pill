@@ -1497,7 +1497,6 @@ export const settingsInline = english("settingsInline", {
   "threadSuggestCard.for": "For {project}",
   "threadSuggestCard.for2": "{word}, for {project}",
   "threadSuggestCard.notNow": "Not now",
-  "threadSuggestCard.notSentAgent": "Not sent to the agent",
   "triggerRoutineSheet.giveRoutineName": "Give the routine a name.",
   "triggerRoutineSheet.sayWhatAgentShouldDo": "Say what the agent should do.",
   "triggerRoutineSheet.writeCheckTurnOff": "Write the check, or turn it off.",

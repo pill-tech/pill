@@ -306,24 +306,24 @@ async fn a_suggestion_never_asks_for_or_connects_one_that_could_not_be_read() {
     let suggested = async |args: Value| super::suggested_for(&w.hub.way, &w.thread, &args).await.unwrap();
     let next = |rows: &[Value]| rows.iter().find(|row| row["id"] == "github").map(|row| row["next"].as_str().unwrap().to_owned());
     let task = json!({ "task": "open a github pull request" });
-    assert_eq!(next(&suggested(task.clone()).await.0).as_deref(), Some("use it: `integration_exec`"), "the premise");
-    let (rows, unread) = w.spoiled(Unread::POLICIES, "github", suggested(task.clone())).await;
+    assert_eq!(next(&suggested(task.clone()).await.rows).as_deref(), Some("use it: `integration_exec`"), "the premise");
+    let Suggested { rows, unread, .. } = w.spoiled(Unread::POLICIES, "github", suggested(task.clone())).await;
     let said = next(&rows).unwrap();
     assert!(said.contains("could not be read") && !said.contains(REQUEST_ACCESS_TOOL), "{said}");
     assert!(unread.is_empty(), "told of still: {unread:?}");
-    let (rows, _) = w.spoiled(Unread::POLICIES, "docker", suggested(task.clone())).await;
-    assert_eq!(next(&rows).as_deref(), Some("use it: `integration_exec`"), "another's");
+    let found = w.spoiled(Unread::POLICIES, "docker", suggested(task.clone())).await;
+    assert_eq!(next(&found.rows).as_deref(), Some("use it: `integration_exec`"), "another's");
 
     for args in [json!({ "task": "open a github pull request", "integration": "github" }), json!({ "task": "send a whatsapp message", "integrations": ["dev.pill.GitHub"] })] {
-        let card = |rows: &[Value], unread: &BTreeSet<String>| suggestion_entry(&args, rows, unread, |_| true);
-        let (rows, unread) = suggested(args.clone()).await;
-        assert!(unread.is_empty() && card(&rows, &unread).is_some(), "the premise");
+        let card = |found: &Suggested| suggestion_entry(&args, found, |_| true);
+        let found = suggested(args.clone()).await;
+        assert!(found.unread.is_empty() && card(&found).is_some(), "the premise");
         for table in [Unread::CONNECTIONS, Unread::PROFILES] {
-            let (rows, unread) = w.spoiled(table, "github", suggested(args.clone())).await;
-            assert_eq!((next(&rows), &unread), (None, &BTreeSet::from(["github".to_owned()])), "its own {table}");
-            assert_eq!(card(&rows, &unread), None, "its own {table}");
-            let (rows, unread) = w.spoiled(table, "docker", suggested(args.clone())).await;
-            assert!(unread.is_empty() && card(&rows, &unread).is_some(), "another's {table}");
+            let found = w.spoiled(table, "github", suggested(args.clone())).await;
+            assert_eq!((next(&found.rows), &found.unread), (None, &BTreeSet::from(["github".to_owned()])), "its own {table}");
+            assert_eq!(card(&found), None, "its own {table}");
+            let found = w.spoiled(table, "docker", suggested(args.clone())).await;
+            assert!(found.unread.is_empty() && card(&found).is_some(), "another's {table}");
         }
     }
     w.end().await;
@@ -375,9 +375,12 @@ async fn a_suggestions_text_names_those_that_could_not_be_read_before_what_a_har
     }
     // Were every built-in named and none read, the list is kept whole.
     let every: BTreeSet<&str> = catalog().iter().map(|entry| entry.id.as_str()).collect();
-    let text = super::unreadable_first(json!({ "suggestions": [{ "id": "x" }], "unreadable": every }));
+    let text = super::not_offered_first(json!({ "suggestions": [{ "id": "x" }], "unreadable": every }));
     assert!(text.find(']').unwrap() < KEPT, "{} B", text.find(']').unwrap());
-    assert_eq!(super::unreadable_first(json!({ "unreadable": ["x"] })), r#"{"unreadable":["x"]}"#);
+    assert_eq!(super::not_offered_first(json!({ "unreadable": ["x"] })), r#"{"unreadable":["x"]}"#);
+    // One the member said Not now to is said there too, after those.
+    assert_eq!(super::not_offered_first(json!({ "suggestions": [], "dismissed": ["y"] })), r#"{"dismissed":["y"],"suggestions":[]}"#);
+    assert_eq!(super::not_offered_first(json!({ "suggestions": [], "dismissed": ["y"], "unreadable": ["x"] })), r#"{"unreadable":["x"],"dismissed":["y"],"suggestions":[]}"#);
     w.end().await;
 }
 

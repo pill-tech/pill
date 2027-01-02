@@ -998,6 +998,10 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
         "integration.session_stop",
         "the member's Stop or Lock on a running cloud simulator, cloud browser or open vault: a thread stops what it started through the integration itself, and the hub reaps the rest",
     ),
+    (
+        "integration.suggest_dismiss",
+        "the member's Not now on a Connect card, kept on the thread without a message: a thread reads it in what `integration_suggest` answers",
+    ),
     // Places' Disconnect button: an agent detaches its project's own with
     // `agent_node.detach`, which anyone may send.
     ("node.detach_agent_managed", "the member's Disconnect in Places; a thread detaches its project's Agent-Managed node with `agent_node.detach`"),

@@ -659,6 +659,7 @@ pub(crate) mod tests {
             reply_sent: None,
             wrote_to: Vec::new(),
             integration_choices: Vec::new(),
+            suggestions_dismissed: Vec::new(),
             vm_network: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,

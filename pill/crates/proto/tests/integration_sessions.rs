@@ -53,6 +53,20 @@ fn integration_session_stop_is_the_members_and_no_threads_tool() {
     assert_eq!((end.state, end.reason), (IntegrationSessionState::Reaped, Some(IntegrationSessionStopReason::IdleTtl)));
 }
 
+/// Not now on a Connect card is the member's alone, as Stop is, and what it
+/// keeps is on its thread's row, left out where there is none.
+#[test]
+fn integration_suggest_dismiss_is_the_members_and_no_threads_tool() {
+    let spec = registry().into_iter().find(|spec| spec.name == "integration.suggest_dismiss").expect("integration.suggest_dismiss");
+    assert_eq!(spec.caller, Caller::Member);
+    assert!(human_only("integration.suggest_dismiss"));
+    assert!(!offered_to_threads("integration.suggest_dismiss", Caller::Member), "an agent never says Not now for its member");
+    let said: Command = serde_json::from_value(json!({ "name": "integration.suggest_dismiss", "args": { "thread": "thr_01JD0000000000000000000002", "integrations": ["telegram"] } })).unwrap();
+    let Command::IntegrationSuggestDismiss(said) = said else { panic!("{said:?}") };
+    assert_eq!((said.thread.as_str(), said.integrations), ("thr_01JD0000000000000000000002", vec!["telegram".to_owned()]));
+    assert_eq!(serde_json::to_value(EventKind::ThreadSuggestionsDismissed).unwrap(), json!("thread.suggestions_dismissed"));
+}
+
 #[test]
 fn integration_session_frames_are_read_and_pushed_as_the_client_reads_them() {
     let get: ClientFrame = serde_json::from_str(r#"{"t":"get","req":41,"what":"integration_session_frames","session_id":"ise_01JD0000000000000000000001","limit":12}"#).unwrap();

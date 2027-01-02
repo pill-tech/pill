@@ -1169,6 +1169,11 @@ pub struct Thread {
     /// answered: kept here so the choice moves with the record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub integration_choices: Vec<IntegrationChoice>,
+    /// The integrations the member said Not now to on a Connect card here
+    /// (`integration.suggest_dismiss`), by the catalog's ids, the latest
+    /// last: none is offered as a card in this thread again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions_dismissed: Vec<String>,
     /// Where it runs, as a member or its starter chose: a sandbox provider,
     /// a node's Isolated VM or a node. None: its role's, else its
     /// project's, else the workspace's.

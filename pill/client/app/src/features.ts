@@ -185,3 +185,10 @@ approvalRulesSaidBy(() => status()?.features?.includes(APPROVAL_POLICY_FEATURE) 
  */
 export const VIEW_SECTIONS_FEATURE = "view_sections";
 export const viewSectionsOffered = (): boolean => status()?.features?.includes(VIEW_SECTIONS_FEATURE) === true;
+
+/**
+ * The hub keeps a "Not now" on a thread's Connect card (`@pill/sync` `INTEGRATION_SUGGEST_DISMISS`): a feature of the
+ * frames, not a part of the app. A hub from before it has no such command, and is sent none.
+ */
+export const INTEGRATION_SUGGEST_DISMISS_FEATURE = "integration_suggest_dismiss";
+export const suggestDismissOffered = (): boolean => status()?.features?.includes(INTEGRATION_SUGGEST_DISMISS_FEATURE) === true;

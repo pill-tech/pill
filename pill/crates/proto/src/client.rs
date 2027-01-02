@@ -155,7 +155,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// [`crate::notifications::NOTIFICATION_CHANNELS_FEATURE`].
 ///
 /// `role_pick_whole`: see [`ROLE_PICK_WHOLE_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, crate::cua::CUA_TAKEOVER_CLIENT_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE, ROLE_PICK_WHOLE_FEATURE];
+///
+/// `integration_suggest_dismiss`: see [`INTEGRATION_SUGGEST_DISMISS_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, crate::cua::CUA_TAKEOVER_CLIENT_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE, ROLE_PICK_WHOLE_FEATURE, INTEGRATION_SUGGEST_DISMISS_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -201,6 +203,12 @@ pub const THREADS_PAGE_SCOPES_FEATURE: &str = "threads_page_scopes";
 /// say so knows neither, so a client draws the card read-only and sends
 /// them only to one that did.
 pub const INTEGRATION_PR_CARD_FEATURE: &str = "integration_pr_card";
+
+/// The feature that says a hub keeps a Connect card's Not now on its thread
+/// (`integration.suggest_dismiss`, `Thread::suggestions_dismissed`). A hub
+/// that did not say so knows no such command: there a client closes the
+/// card on its own screen alone and sends nothing.
+pub const INTEGRATION_SUGGEST_DISMISS_FEATURE: &str = "integration_suggest_dismiss";
 
 /// The feature that says a hub reads `query`, `kind`, `include_pages` and
 /// `cursor` of `deliverables.list`. A hub that did not say so passes over
@@ -4258,6 +4266,15 @@ mod tests {
     fn a_pull_request_cards_commands_are_a_feature_of_their_own() {
         assert_eq!(INTEGRATION_PR_CARD_FEATURE, "integration_pr_card");
         assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == INTEGRATION_PR_CARD_FEATURE).count(), 1);
+    }
+
+    /// A Connect card's Not now is kept by a hub that says so, and is no part
+    /// of the app with a stage of its own.
+    #[test]
+    fn a_hub_says_it_keeps_a_connect_cards_not_now() {
+        assert_eq!(INTEGRATION_SUGGEST_DISMISS_FEATURE, "integration_suggest_dismiss", "as the app's `frames.ts` says it");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == INTEGRATION_SUGGEST_DISMISS_FEATURE).count(), 1);
+        assert!(crate::features::PRODUCT_FEATURES.iter().all(|f| f.id != INTEGRATION_SUGGEST_DISMISS_FEATURE));
     }
 
     /// A hub says it reads a browser's checklist on a machine named outright.

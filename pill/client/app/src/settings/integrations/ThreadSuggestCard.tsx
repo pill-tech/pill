@@ -12,29 +12,28 @@
 // no connecting state of its own: the sheet is over it until the sign-in ends, and a sheet closed before it connected
 // leaves the card as it was, with the focus back on the button that opened it. Read from the suggestion's tool call
 // (what it was given and returned) or from an entry the hub wrote; what the member did on it (Not now, a connection
-// made, whether it is folded) is kept on this device by the card's key, with nothing secret in it. "Not now" also
-// tells the agent no, as a message of the member's in the thread ("Not now. Carry on without Sentry, and don't suggest
-// it again."), so the agent knows on every device and never offers it again.
+// made, whether it is folded) is kept on this device by the card's key, with nothing secret in it. "Not now" is also
+// kept on the thread (`suggestions_dismissed`), silently: no message in the member's name and no turn of the agent's. So
+// the card is put away on every device, and the hub offers that integration in the thread no more.
 
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { hasFeature } from "../../features";
 import type { Row } from "@pill/sync";
-import { Btn, toast } from "../../kit";
+import { Btn } from "../../kit";
 import { Ic } from "../../ui";
 import { hashOf, phone, settingsAt } from "../../route";
 import { the, useRow } from "../../sync";
 import { useModel } from "../../model";
 import type { Block } from "../../thread/blocks";
 import { connectionOf, declineSuggestion, integrationRows, profilesOf, useCatalog, useMachines } from "./api";
-import { AUTH_STATE_WORD, inEnglishName, accessOf, connectedAs, eligible, entryOf, health, levelWord, policyFor, profilesNow, readyHealth, said } from "./catalog";
+import { AUTH_STATE_WORD, accessOf, connectedAs, eligible, entryOf, health, levelWord, policyFor, profilesNow, readyHealth, said } from "./catalog";
 import { openIntegrations, openSetup } from "./launch";
 import { IntegrationIcon } from "./parts";
 import type { Entry, Place, ProfileRow } from "./types";
 import "../../design/integrations.css";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
-import { inEnglish } from "../../i18n/current";
 import { nameGap } from "../../i18n/join";
 import { nameComma } from "../commas";
 
@@ -70,8 +69,9 @@ const asKept = (id: string): string => id.trim().toLowerCase().replace(/^dev\.pi
 
 /**
  * A tool's answer as the node kept it: JSON, or words with JSON inside. One its harness cut short (its start alone is
- * kept: OpenCode, 4 KB) is no JSON: of it, only the integrations the hub could not read are told, which the hub says
- * before all else (`unreadable_first`). A cut answer that does not begin with them had none.
+ * kept: OpenCode, 4 KB) is no JSON: of it, only the integrations never to offer are told, those the hub could not read
+ * and those the member said Not now to, which the hub says before all else (`not_offered_first`). A cut answer that does
+ * not begin with them had none.
  */
 export function answerOf(output: unknown): Record<string, unknown> {
   if (output && typeof output === "object") return obj(output);
@@ -85,9 +85,10 @@ export function answerOf(output: unknown): Record<string, unknown> {
       // Not this one.
     }
   }
-  const unreadable = /^\{\s*"unreadable"\s*:\s*(\[[^\]]*\])/.exec(text.slice(text.indexOf("{")))?.[1];
+  const begins = /^\{\s*(?:"unreadable"\s*:\s*(\[[^\]]*\]))?\s*,?\s*(?:"dismissed"\s*:\s*(\[[^\]]*\]))?/.exec(text.slice(text.indexOf("{")));
   try {
-    return unreadable ? { unreadable: JSON.parse(unreadable) as unknown } : {};
+    const [unreadable, dismissed] = [begins?.[1], begins?.[2]].map((list) => (list ? (JSON.parse(list) as unknown) : null));
+    return { ...(unreadable ? { unreadable } : {}), ...(dismissed ? { dismissed } : {}) };
   } catch {
     return {};
   }
@@ -95,10 +96,11 @@ export function answerOf(output: unknown): Record<string, unknown> {
 
 /**
  * Reads a suggestion: from the entry the hub wrote (`integrations` or `integration`, `reason`, `state`, `connected`),
- * else from the tool call (`integration_suggest`): its `task` (or `reason`) is the agent's own words, and of what it
- * returned (`suggestions`, each with `connected`, best first) the card offers the best one not connected. Where every one is connected,
- * the card says so. One the hub could not read from its record (`unreadable`) may be connected already, and is never
- * offered. Null where there is nothing to offer.
+ * else from the tool call (`integration_suggest`): its `task` (or `reason`) is the agent's own words, and the card offers
+ * the integrations it named, else the best fit of what it returned (`suggestions`, each with `connected`, best first),
+ * where that one is not connected. One the hub could not read from its record (`unreadable`) may be connected already, and
+ * one in `dismissed` the member said Not now to in this thread: neither is ever offered. Null where there is nothing to
+ * offer. The hub writes an entry by the same rule (`suggestion_entry`, `suggest.rs`): the two must agree in every case.
  */
 export function readSuggestion(entry: Row | null | undefined, detail: Row | null | undefined): Suggestion | null {
   if (entry) {
@@ -115,24 +117,29 @@ export function readSuggestion(entry: Row | null | undefined, detail: Row | null
   const input = obj(detail.input);
   const out = answerOf(detail.output);
   const listed = arr(out.suggestions ?? out.integrations).map(obj);
-  const unreadable = new Set(ids(out.unreadable).map(asKept));
-  const reads = (id: string): boolean => !unreadable.has(asKept(id));
+  const leftOut = new Set([...ids(out.unreadable), ...ids(out.dismissed)].map(asKept));
+  const offers = (id: string): boolean => !!id && !leftOut.has(asKept(id));
   const asked = ids(input.integrations ?? input.integration);
-  const named = asked.filter(reads);
-  // Only ones that could not be read: no card, never another in their place.
-  if (asked.length && !named.length) return null;
   // The hub ranks what may do the job, best first. Unless the agent named its own (alternatives it means: "Sentry or
-  // Better Stack"), the card offers the best one alone: a ranked list is the catalog's guess, not the agent's ask.
-  const offered = listed.filter((s) => s.connected !== true).map(idOf).filter(Boolean).filter(reads).slice(0, 1);
-  const already = listed.filter((s) => s.connected === true).map(idOf).filter(Boolean).filter(reads);
-  const integrations = named.length ? named : offered.length ? offered : already;
+  // Better Stack"), the card offers the best one alone: a ranked list is the catalog's guess, not the agent's ask. Where
+  // that one is connected the task has what it needs, and a weaker one further down is never offered in its place.
+  const best = listed[0] && listed[0].connected !== true ? idOf(listed[0]) : "";
+  // Only ones left out: no card, never another in their place.
+  const integrations = (asked.length ? asked : [best]).filter(offers);
   if (!integrations.length) return null;
+  const already = listed.filter((s) => s.connected === true).map(idOf);
   return {
     integrations,
-    connected: offered.length || named.length ? already.filter((id) => integrations.includes(id)) : integrations,
+    connected: already.filter((id) => integrations.includes(id)),
     reason: str(input.reason ?? input.task ?? input.summary).trim(),
     state: "open",
   };
+}
+
+/** Whether a thread keeps a Not now for every one of `integrations` (its row's `suggestions_dismissed`). */
+export function declinedIn(thread: Row | null | undefined, integrations: readonly string[]): boolean {
+  const said = new Set(ids(thread?.suggestions_dismissed).map(asKept));
+  return integrations.every((id) => said.has(asKept(id)));
 }
 
 /** "Sentry", "Sentry or Better Stack", "Sentry, Better Stack or Datadog". Never a mid-dot. */
@@ -281,10 +288,12 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
   const on = () => split().on;
   const pending = () => split().pending;
   const off = () => split().off;
+  /** Not now, as the thread keeps it: said to every one still offered, on this device or another. */
+  const declined = () => off().length > 0 && declinedIn(props.row, off().map((x) => x.id));
   // `pending`: everything it offers is connected and none is ready. Nothing is left to connect, so it never asks to: it is
   // named, and what holds it is said on its row (folded: at the head's end).
   const state = createMemo((): "open" | "pending" | "connected" | "dismissed" =>
-    on().length ? "connected" : pending().length && !off().length ? "pending" : kept().state === "dismissed" || said1()?.state === "dismissed" ? "dismissed" : "open",
+    on().length ? "connected" : pending().length && !off().length ? "pending" : kept().state === "dismissed" || said1()?.state === "dismissed" || declined() ? "dismissed" : "open",
   );
   const title = () => (state() === "connected" ? said(on().map((x) => x.name), "integrations") : state() === "pending" ? said(pending().map((x) => x.name), "integrations") : askOf(off().length ? off() : all()));
   /** The head's own word. Open, a card that waits says it on its row alone; folded, one integration's word stands here. */
@@ -322,9 +331,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
   const later = () => {
     keep({ ...kept(), state: "dismissed", open: false });
     toHead();
-    void declineSuggestion(props.thread, inEnglish(() => either(off().map(inEnglishName)))).then((a) => {
-      if (!a.ok) toast({ text: t("settingsInline.threadSuggestCard.notSentAgent"), tone: "fault" });
-    });
+    void declineSuggestion(props.thread, off().map((x) => x.id));
   };
 
   /** A connection made from the card, as a row to its page in Settings: the account it signed in as, and its level. */

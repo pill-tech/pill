@@ -11703,6 +11703,7 @@ fn open_hub_thread(
         reply_sent: None,
         wrote_to: Vec::new(),
         integration_choices: Vec::new(),
+        suggestions_dismissed: Vec::new(),
         handle: String::new(),
         hue: 0,
         vm_network: None,

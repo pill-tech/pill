@@ -57,6 +57,23 @@ test("an agent is told of a View's sections only by the word a hub that has them
   assert.ok(!hubTable().some((f) => f.id === F.VIEW_SECTIONS_FEATURE));
 });
 
+test("a hub keeps a Not now on a Connect card only where its welcome says the word, the hello's and the hub's own", () => {
+  const said = (features) => ((globalThis.__features.status = features && { features }), F.suggestDismissOffered());
+  try {
+    assert.equal(said(null), false, "before the first welcome");
+    assert.equal(said([...WIRE, "view_sections"]), false, "a hub from before it");
+    assert.equal(said([...WIRE, "feat:integration_suggest_dismiss"]), false, "no part of the app, with a stage");
+    assert.equal(said([...WIRE, "integration_suggest_dismiss"]), true);
+  } finally {
+    globalThis.__features.status = null;
+  }
+  const frames = readFileSync(resolve(HERE, "../../sync/src/frames.ts"), "utf8");
+  assert.ok(frames.includes(`export const INTEGRATION_SUGGEST_DISMISS = "${F.INTEGRATION_SUGGEST_DISMISS_FEATURE}";`));
+  assert.match(frames, /export const FEATURES[^\n]*\bINTEGRATION_SUGGEST_DISMISS\b/, "said in the hello: a hub welcomes with what both sides say");
+  assert.ok(readFileSync(resolve(HERE, "../../../crates/proto/src/client.rs"), "utf8").includes(`INTEGRATION_SUGGEST_DISMISS_FEATURE: &str = "${F.INTEGRATION_SUGGEST_DISMISS_FEATURE}"`));
+  assert.ok(!hubTable().some((f) => f.id === F.INTEGRATION_SUGGEST_DISMISS_FEATURE));
+});
+
 test("the ids are the hub's own, one for one and in its order", () => {
   const ids = hubTable().map((f) => f.id);
   assert.ok(ids.length > 0);

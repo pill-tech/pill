@@ -982,8 +982,11 @@ pub fn matches_query(words: &Words, query: &str) -> bool {
 /// "printer" is only a form of OpenSCAD's "printing"), then the one whose
 /// rarest name or tag the task says fewer integrations claim ("subtitles" is
 /// FFmpeg's alone, "video" many tools'), then by id. The laws among them
-/// then take their places in their own order ([`seat_laws`]). The task is
-/// read once, and each entry's words are read once per catalog.
+/// then take their places in their own order ([`seat_laws`]). Where the task
+/// names one outright, those that fit it only by words that one has too are
+/// left out ([`adds_nothing`]: "message someone on Telegram" is no
+/// property manager's, for all its "guest messaging"). The task is read
+/// once, and each entry's words are read once per catalog.
 pub fn rank<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Entry)> {
     rank_among(catalog, task, |_| true)
 }
@@ -1017,6 +1020,12 @@ pub(super) fn rank_among<'a>(catalog: &'a Catalog, task: &str, offered: impl Fn(
         })
         .filter(|one| one.fit.named || one.fit.score - one.fit.shelf >= FIT_LEAST)
         .collect();
+    // One the task names counts though it cannot be offered: what only says
+    // the words beside its name is no stand-in for it.
+    let named: Vec<&Words> = catalog.all_words().values().filter(|words| fit_words(words, &asked).is_some_and(|fit| fit.named)).collect();
+    if !named.is_empty() {
+        ranked.retain(|one| one.fit.named || one.called || one.fit.phrased || !catalog.words(&one.entry.id).is_some_and(|words| adds_nothing(words, &named, &asked)));
+    }
     ranked.sort_by(|a, b| {
         let order = b.fit.score.cmp(&a.fit.score).then(b.called.cmp(&a.called)).then(b.fit.matched.cmp(&a.fit.matched)).then(b.fit.named.cmp(&a.fit.named)).then(b.placed.cmp(&a.placed));
         order.then(b.fit.tagged.cmp(&a.fit.tagged)).then(b.written.cmp(&a.written)).then(a.rarest.cmp(&b.rarest)).then_with(|| a.entry.id.cmp(&b.entry.id))
@@ -1024,6 +1033,19 @@ pub(super) fn rank_among<'a>(catalog: &'a Catalog, task: &str, offered: impl Fn(
     seat_laws(&asked, &mut ranked);
     ranked.truncate(SUGGEST_MOST);
     ranked.into_iter().map(|one| (one.fit.score, one.entry)).collect()
+}
+
+/// Whether an integration the task does not name fits it only by words that
+/// those it does name (`named`) have too, none of them their name: it then
+/// answers nothing the named ones do not ("message someone on Telegram":
+/// Hospitable has only "message"). One with a word of its own stays
+/// ("send a Telegram reminder from my calendar"), as does one that says it
+/// works with the named one's name ("check my emails": a mail provider's
+/// own integration).
+fn adds_nothing(words: &Words, named: &[&Words], asked: &Asked) -> bool {
+    let has = |words: &Words, w: &str| words.weight(w) > CATEGORY_WEIGHT;
+    let a_name = |w: &String| named.iter().any(|one| one.identity.iter().any(|known| says(&asked.raw, &known.words) && known.words.iter().any(|part| stem(part) == *w)));
+    asked.unique.iter().filter(|w| has(words, w)).all(|w| !a_name(w) && named.iter().any(|one| has(one, w)))
 }
 
 /// An integration that fits a task, with what [`rank`] sorts it by.
@@ -1139,21 +1161,42 @@ const ACCESS_UNREAD_NEXT: &str = "what you may use of it could not be read from 
 
 /// `integration_suggest`.
 pub(super) async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    let (suggested, unread) = suggested_for(way, thread, args).await?;
-    say_suggestion(way, thread, args, &suggested, &unread);
-    let mut said = json!({ "suggestions": suggested });
+    let found = suggested_for(way, thread, args).await?;
+    say_suggestion(way, thread, args, &found);
+    let Suggested { rows, unread, dismissed } = found;
+    let mut said = json!({ "suggestions": rows });
     // The card of a direct call reads this answer alone (`readSuggestion`):
     // it is told which not to offer, as [`suggestion_entry`] is, before
-    // anything a harness may cut ([`unreadable_first`]).
+    // anything a harness may cut ([`not_offered_first`]).
     if !unread.is_empty() {
         said["unreadable"] = json!(unread);
+    }
+    if !dismissed.is_empty() {
+        said["dismissed"] = json!(dismissed);
     }
     Ok(said)
 }
 
-/// What [`suggest`] answers with, and the ids of those that would be
-/// suggested, or that the agent named, left out as their own rows do not read.
-pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<(Vec<Value>, BTreeSet<String>), String> {
+/// What an agent is told to do next of one not connected that a member said
+/// Not now to in its thread (`integration.suggest_dismiss`).
+const DISMISSED_NEXT: &str = "the owner said Not now to connecting it in this thread: carry on without it and don't suggest it here again (if they ask for it later, it is connected in Settings, Integrations)";
+
+/// What [`suggest`] found for a task.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Suggested {
+    /// What it answers with, the best fit first.
+    pub rows: Vec<Value>,
+    /// The ids of those that would be suggested, or that the agent named,
+    /// left out as their own rows do not read.
+    pub unread: BTreeSet<String>,
+    /// The ids of those suggested, or that the agent named, a member said
+    /// Not now to in this thread ([`Thread::suggestions_dismissed`]): none is
+    /// offered there again.
+    pub dismissed: BTreeSet<String>,
+}
+
+/// What [`suggest`] answers with and offers.
+pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Suggested, String> {
     let task = text_arg(args, "task").ok_or("say the `task`")?.to_owned();
     // The built-ins and the owner's approved plugins: one in test, or held
     // back, is never suggested.
@@ -1169,6 +1212,7 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
     // Those the agent named that were not ranked: whether each reads is
     // looked at all the same, as its card would offer to connect it.
     let named: BTreeMap<String, Entry> = named_integrations(args).iter().filter_map(|id| known.get(&id_as_kept(id))).filter(|e| !ranked.iter().any(|(_, ranked)| ranked.id == e.id)).map(|e| (e.id.clone(), e.clone())).collect();
+    let asked_for: BTreeSet<String> = ranked.iter().map(|(_, e)| e.id.clone()).chain(named_integrations(args).iter().map(|id| id_as_kept(id))).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     way.record
@@ -1178,6 +1222,7 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
             let in_vm = crate::file_write::runs_in_vm(store, &row)?;
             let to = DescribedTo { store, row: Some(&row), runtime: runtime.as_ref(), tokens: Some(&tokens), now };
             let (mut uses, mut out, mut unread) = (None, Vec::new(), BTreeSet::new());
+            let dismissed: BTreeSet<String> = row.suggestions_dismissed.iter().filter(|id| asked_for.contains(*id)).cloned().collect();
             for entry in named.values() {
                 if listed_rows_of(store, entry, &id)?.is_none() {
                     unread.insert(entry.id.clone());
@@ -1193,6 +1238,8 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
                 let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
                 let next = if access_unread {
                     ACCESS_UNREAD_NEXT
+                } else if dismissed.contains(&entry.id) && !said_connected(&one) {
+                    DISMISSED_NEXT
                 } else {
                     suggest_next(entry, &one, on_host, in_vm)
                 };
@@ -1209,7 +1256,7 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
                 }
                 out.push(one);
             }
-            Ok(Some((out, unread)))
+            Ok(Some(Suggested { rows: out, unread, dismissed }))
         })
         .await
         .map_err(|err| err.to_string())?
@@ -1246,40 +1293,45 @@ fn named_integrations(args: &Value) -> Vec<String> {
     out
 }
 
+/// Whether a suggestion is said to be connected already.
+fn said_connected(one: &Value) -> bool {
+    one.get("connected") == Some(&Value::Bool(true))
+}
+
 /// The transcript entry of a suggestion (`integration_suggest`), offering
 /// what the card of a direct call offers (`readSuggestion` in the client's
-/// `ThreadSuggestCard.tsx`), so a call from inside a Code Mode script shows
-/// the same card: the integrations the agent named ([`named_integrations`]),
-/// else the best one suggested that is not connected, alone
-/// (a ranked list is the catalog's guess, not the agent's ask), else, where
-/// every one is connected, those, said connected. One held back
+/// `ThreadSuggestCard.tsx`, which this must agree with in every case), so a
+/// call from inside a Code Mode script shows the same card: the integrations
+/// the agent named ([`named_integrations`]), else the best fit alone, where it
+/// is not connected. A ranked list is the catalog's guess, not the agent's
+/// ask: where its best fit is connected the task has what it needs, and a
+/// weaker one further down is never offered in its place ("message someone on
+/// Telegram", Telegram connected, asks for no other). One held back
 /// ([`is_withheld_built_in`]; `offers` as there) is never shown, though the
-/// agent named it; nor is one of `unread`, whose own connection or profiles do
-/// not read: it may be connected, and is none to connect. Its reason is the
-/// agent's own words (`reason`, else `task`, else
-/// `summary`). None where there is nothing to offer.
-pub(super) fn suggestion_entry(args: &Value, suggested: &[Value], unread: &BTreeSet<String>, offers: impl Fn(&str) -> bool) -> Option<pill_proto::transcript::EntryBody> {
+/// agent named it; nor is one whose own connection or profiles do not read
+/// ([`Suggested::unread`]): it may be connected, and is none to connect; nor
+/// one a member said Not now to in this thread ([`Suggested::dismissed`]). Its
+/// reason is the agent's own words (`reason`, else `task`, else `summary`).
+/// None where there is nothing to offer.
+pub(super) fn suggestion_entry(args: &Value, found: &Suggested, offers: impl Fn(&str) -> bool) -> Option<pill_proto::transcript::EntryBody> {
+    let left_out = |id: &str| {
+        let id = id_as_kept(id);
+        found.unread.contains(&id) || found.dismissed.contains(&id)
+    };
     let mut named = named_integrations(args);
-    if !named.is_empty() {
-        named.retain(|id| !is_withheld_built_in(id, &offers) && !unread.contains(&id_as_kept(id)));
-        // Only ones held back or not read: no card, never another in their place.
+    let (integrations, connected) = if named.is_empty() {
+        let best = found.rows.first().filter(|one| !said_connected(one)).and_then(suggested_id).filter(|id| !left_out(id))?;
+        (vec![best], Vec::new())
+    } else {
+        named.retain(|id| !is_withheld_built_in(id, &offers) && !left_out(id));
+        // Only ones held back, not read or dismissed: no card, never another
+        // in their place.
         if named.is_empty() {
             return None;
         }
-    }
-    let connected = |one: &&Value| one.get("connected") == Some(&Value::Bool(true));
-    let offered: Vec<String> = suggested.iter().filter(|one| !connected(one)).filter_map(suggested_id).take(1).collect();
-    let already: Vec<String> = suggested.iter().filter(connected).filter_map(suggested_id).collect();
-    let (integrations, connected) = if !named.is_empty() || !offered.is_empty() {
-        let integrations = if named.is_empty() { offered } else { named };
-        let connected = already.into_iter().filter(|id| integrations.contains(id)).collect();
-        (integrations, connected)
-    } else {
-        (already.clone(), already)
+        let connected = found.rows.iter().filter(|one| said_connected(one)).filter_map(suggested_id).filter(|id| named.contains(id)).collect();
+        (named, connected)
     };
-    if integrations.is_empty() {
-        return None;
-    }
     let reason = ["reason", "task", "summary"].iter().find_map(|key| args.get(*key).and_then(Value::as_str)).unwrap_or_default().trim().to_owned();
     Some(pill_proto::transcript::EntryBody::IntegrationSuggest { integrations, connected, reason, state: Some("open".into()) })
 }
@@ -1293,8 +1345,8 @@ pub(super) fn suggestion_entry(args: &Value, suggested: &[Value], unread: &BTree
 /// hub's entries ([`crate::consult::send_thread_entry`]): an older node
 /// would not read the frame at all. Anywhere else the call's answer is all
 /// there is, as before.
-fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, suggested: &[Value], unread: &BTreeSet<String>) {
-    let Some(entry) = suggestion_entry(args, suggested, unread, |feature| way.offers_feature(feature)) else { return };
+fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, found: &Suggested) {
+    let Some(entry) = suggestion_entry(args, found, |feature| way.offers_feature(feature)) else { return };
     let Some(nodes) = way.places.nodes.get() else { return };
     let Some(runner) = way.transcripts.view(thread).and_then(|view| view.runner()) else { return };
     if !nodes.says(&runner, pill_proto::wire::INTEGRATION_SUGGEST_ENTRY_FEATURE) {

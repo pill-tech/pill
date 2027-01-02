@@ -1422,6 +1422,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         // NI-P4: the hub names its own session's id; the member's stop
         // names a live one.
         | Command::IntegrationSessionStop(_)
+        | Command::IntegrationSuggestDismiss(_)
         | Command::HubIntegrationSessionUpsert(_)
         | Command::HubIntegrationSessionHeartbeat(_)
         | Command::HubIntegrationSessionStop(_)

@@ -116,6 +116,21 @@ fn a_fork_keeps_its_sources_sandbox_template() {
     assert_eq!(row(&w, &fork_id).sandbox_image.as_deref(), Some("t3os"));
 }
 
+/// A fork shows its source's Connect cards, so what the member said Not now
+/// to there stays said; the source's later ones are its own.
+#[test]
+fn a_fork_keeps_what_its_source_was_told_not_to_offer() {
+    let sent = Sent::default();
+    let mut w = world(&sent);
+    let source = w.thread(None, "Plan the launch");
+    let not_now = |id: &str| command("integration.suggest_dismiss", json!({ "thread": source, "integrations": [id] }));
+    w.ok(w.member(), not_now("linear"));
+    let (fork_id, _) = forked(&mut w, fork(&source, Some(3), None));
+    w.ok(w.member(), not_now("notion"));
+    assert_eq!(row(&w, &fork_id).suggestions_dismissed, ["linear"]);
+    assert_eq!(row(&w, &source).suggestions_dismissed, ["linear", "notion"]);
+}
+
 /// A fork of a thread that works in its folder itself gets a worktree of its
 /// own there: the two never edit one folder.
 #[test]

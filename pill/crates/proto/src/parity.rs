@@ -165,6 +165,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Command, "channel.in_app_send", ClientTransport, "the member's own message to the assistant in the In-app chat: a thread sending it would speak as the member", &["channel_send"]),
     entry(Surface::Command, "channel.in_app_react", ClientTransport, "the member's own tapback in the In-app chat", &["channel_react"]),
     entry(Surface::Command, "integration.session_stop", CoveredAlias, "the member's Stop or Lock on a running metered session: a thread stops what it started through the integration itself, and the hub reaps the rest", &["integration_exec"]),
+    entry(Surface::Command, "integration.suggest_dismiss", ClientTransport, "the member's Not now on a Connect card, kept on the thread without a message: a thread saying it would hide a card the member never answered", &[]),
     // ------------------------------------------------ unrecorded commands
     // A hosted MCP server's sign-in is started, polled and called off with
     // the hub's setup tools (`integration_remote_mcp_oauth_*`, Home's and

@@ -1525,6 +1525,15 @@ use.
   8.
 - One the task does not name must reach 3: a tag, two words of its text,
   or a word of its text and its category (2 + 1).
+- Where the task names one, another is left out if every word it fits by
+  is one the named one has too: "message someone on Telegram" is no
+  property manager's, for its "guest messaging".
+
+Unless the agent names the integrations it means, the setup card offers the
+best fit alone, and only where it is not connected: one further down is never
+offered in its place. "Not now" on the card (`integration.suggest_dismiss`) is
+kept on the thread with no message and no turn, and the integration is offered
+in that thread no more.
 
 It returns it with the summary line, tags, examples and safety notes;
 `integration_catalog` lists it beside each entry and finds a program by

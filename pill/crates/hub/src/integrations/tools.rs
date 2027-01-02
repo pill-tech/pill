@@ -24,7 +24,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
-        Ok(value) if tool == SUGGEST_TOOL => (unreadable_first(value), None),
+        Ok(value) if tool == SUGGEST_TOOL => (not_offered_first(value), None),
         Ok(value) => (value.to_string(), None),
         // Where a locked vault is unlocked is left out where it is not.
         Err(why) if !way.offers_feature(vault_lease::FEATURE) => (String::new(), Some(vault_lease::without_unlock_said(&why))),
@@ -32,16 +32,21 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
     }
 }
 
-/// What [`suggest`] answers, as text: those it could not read said before
-/// everything else. A harness that keeps only the start of a long answer
-/// (OpenCode, 4 KB) then keeps them whole, and the card reads them there
-/// (`answerOf` in the client's `ThreadSuggestCard.tsx`): an answer cut short
-/// that does not begin with them had none.
-pub(super) fn unreadable_first(mut said: Value) -> String {
-    let Some(unread) = said.as_object_mut().and_then(|fields| fields.remove("unreadable")) else { return said.to_string() };
+/// What [`suggest`] answers, as text: those it could not read, then those a
+/// member said Not now to, said before everything else. A harness that keeps
+/// only the start of a long answer (OpenCode, 4 KB) then keeps them whole, and
+/// the card reads them there (`answerOf` in the client's
+/// `ThreadSuggestCard.tsx`): an answer cut short that does not begin with them
+/// had none.
+pub(super) fn not_offered_first(mut said: Value) -> String {
+    let Some(fields) = said.as_object_mut() else { return said.to_string() };
+    let first: Vec<String> = ["unreadable", "dismissed"].iter().filter_map(|key| fields.remove(*key).map(|ids| format!("\"{key}\":{ids}"))).collect();
     let rest = said.to_string();
+    if first.is_empty() {
+        return rest;
+    }
     let rest = rest.strip_prefix('{').filter(|rest| *rest != "}").map_or_else(|| "}".to_owned(), |rest| format!(",{rest}"));
-    format!("{{\"unreadable\":{unread}{rest}")
+    format!("{{{}{rest}", first.join(","))
 }
 
 pub(super) fn text_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
