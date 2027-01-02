@@ -938,7 +938,7 @@ async fn the_members_destroy_of_a_jobs_sandbox_destroys_it_at_its_provider() {
     assert!(!row.sandbox_destroyed && row.sandbox_destroying.is_none(), "kept still: {row:?}");
     std::fs::remove_file(w.here.join("destroy-fails")).unwrap();
     w.client.done("sandbox.stop", args);
-    assert_eq!(w.lines("destroyed"), [kept.clone()]);
+    assert_eq!(w.lines("destroyed"), std::slice::from_ref(&kept));
     assert!(!w.here.join("boxes").join(&kept).exists());
     let row = keeper(&w, &kept).await;
     assert!(row.sandbox_destroyed && row.sandbox_destroying.is_none(), "{row:?}");
