@@ -3093,8 +3093,11 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
 /// its target is changed. Nothing is done to unpin one that is not pinned;
 /// one that goes on where it was without its pin (`remote::stays_unpinned`)
 /// is there on the word it was before (`Thread::placed_by`), not on that of
-/// the one that unpinned it. One that does not go on there is weighed as going
-/// wherever the hub sends it, not to the place it was let in at.
+/// the one that unpinned it. Either way it is held to the walls of where it
+/// lands then (`remote::check_move`): wherever the hub sends it, or, for one
+/// that stays, the machine it stays on. So a thread kept on a machine turned
+/// off by more than its pin is not unpinned from elsewhere: it would wait there
+/// all the same, and is refused with what would let it run.
 pub(crate) fn thread_pin_place(ctx: &mut Ctx, a: &ThreadPinPlace) -> R<Output> {
     let mut row: Thread = ctx.need(a.thread.as_str())?;
     own_or_member(ctx, &row, "thread.pin_place")?;
@@ -3115,18 +3118,12 @@ pub(crate) fn thread_pin_place(ctx: &mut Ctx, a: &ThreadPinPlace) -> R<Output> {
         super::targets::follow_pin(ctx, &mut row, place)?;
     }
     row.pinned_place = a.place.clone();
-    let moves = a.place.is_some() || !super::remote::stays_unpinned(ctx, &was, &row)?;
-    if moves {
+    if a.place.is_some() || !super::remote::stays_unpinned(ctx, &was, &row)? {
         placed_by_caller(ctx, &mut row);
     }
-    // Onto another machine: held to the gate every such move meets. Unpinned
-    // from what alone kept it there, it is held by the place it was let in at
-    // no more: weighed without it, as `setting::exec_by_thread` asks about it.
-    if moves && a.place.is_none() {
-        super::remote::check_move(ctx, Some(&was), &Thread { place: None, ..row.clone() })?;
-    } else {
-        super::remote::check_move(ctx, Some(&was), &row)?;
-    }
+    // Onto another machine: held to the gate every such move meets, one that
+    // stays where it was without its pin too.
+    super::remote::check_move(ctx, Some(&was), &row)?;
     super::direct::moved(ctx, held, &mut row)?;
     ctx.put(&mut row)?;
     ctx.emit(

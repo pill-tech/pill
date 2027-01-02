@@ -418,7 +418,10 @@ enum Lands {
 
 /// Where `thread` lands ([`Lands`]), as the hub places it: by its target,
 /// its own or one it inherits, but one it inherits never moves it off the
-/// machine it lives on; else by the place it is pinned to.
+/// machine it lives on; else by the place it is pinned to, or the one it was
+/// let in at where the hub keeps it there. One it may leave while that place's
+/// machine is away (`fallback::may_leave`) names no machine: the hub runs the
+/// thread at another.
 fn lands(ctx: &Ctx, thread: &Thread) -> R<Lands> {
     use pill_proto::targets::ExecTarget;
     let on = |node: &NodeId| -> R<Lands> { Ok(if ctx.get::<Node>(node.as_str())?.is_some_and(|n| n.sandbox.is_some() || n.agent_managed.is_some()) { Lands::Away } else { Lands::Machine(node.clone()) }) };
@@ -438,7 +441,7 @@ fn lands(ctx: &Ctx, thread: &Thread) -> R<Lands> {
     }
     if let Some(place) = thread.pinned_place.as_ref().or(thread.place.as_ref()) {
         if let Some(place) = ctx.get::<Place>(place.as_str())?.filter(|p| p.kind.takes_threads()) {
-            if let Some(node) = &place.node {
+            if let Some(node) = place.node.as_ref().filter(|_| !crate::fallback::may_leave(thread, &place)) {
                 return on(node);
             }
         }
@@ -701,14 +704,20 @@ pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
 }
 
 /// Whether a thread unpinned (`before`, and `after` with no pin) goes on where
-/// it was: it had no pin, or the machine it lives on, or its target, says where
-/// it runs all the same ([`stays`]). Not one that only the place it was let in
-/// at is left to say it for: with that place's machine away, the hub runs an
-/// unpinned one at another (`fallback::fallbacks`). Nor one pinned to a place
-/// on no machine of the record's: its pin alone kept it there, though it lands
-/// on none that could be named before or after.
+/// it was: it had no pin, or the machine it lives on, its target, or the place
+/// it was let in at, where that is one the hub never leaves, says where it runs
+/// all the same ([`stays`]). Not one let in at the place made for a machine as
+/// it was paired: with that machine away, the hub runs an unpinned one at
+/// another ([`lands`]). Nor one pinned to a place on no machine of the
+/// record's: its pin alone kept it there, though it lands on none that could be
+/// named before or after.
+///
+/// One that stays is no move, so nothing of it is asked of the member
+/// (`setting::exec_by_thread`), and it is there on the word it was before. It
+/// is held to the walls of the machine it stays on all the same
+/// (`run::thread_pin_place`).
 pub(crate) fn stays_unpinned(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
-    Ok(before.pinned_place.is_none() || (lands(ctx, before)? != Lands::Pool && stays(ctx, before, &Thread { place: None, ..after.clone() })?))
+    Ok(before.pinned_place.is_none() || (lands(ctx, before)? != Lands::Pool && stays(ctx, before, after)?))
 }
 
 /// Holds a thread the calling thread moves into another project, where that

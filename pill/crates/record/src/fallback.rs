@@ -23,18 +23,21 @@ pub struct Fallbacks {
     pub full: Vec<(PlaceId, NodeId)>,
 }
 
-/// Where a thread may run instead of at its own place. Nowhere for a thread
-/// kept where it is: pinned, run for a contact other than the owner, sent to
-/// a target of its own, or at a place a member made.
+/// Whether `thread`, let in at `at`, may run at another place while that one's
+/// machine is away. Not one kept where it is: pinned, run for a contact other
+/// than the owner, sent to a target of its own, or at a place not made for a
+/// machine as it was paired (`Place::auto_node`): a member's, or the hub's own
+/// machine's.
+/// The walls read where it lands by this too (`reduce::remote::lands`).
+pub(crate) fn may_leave(thread: &Thread, at: &Place) -> bool {
+    at.auto_node && thread.pinned_place.is_none() && thread.runs_at.is_none() && thread.assistant.as_ref().is_none_or(|session| session.contact_tier == Tier::Owner)
+}
+
+/// Where a thread may run instead of at its own place: nowhere for one that
+/// may not leave it ([`may_leave`]).
 pub(crate) fn fallbacks(conn: &Connection, thread: &Thread) -> R<Fallbacks> {
-    if thread.pinned_place.is_some() || thread.runs_at.is_some() {
-        return Ok(Fallbacks::default());
-    }
-    if thread.assistant.as_ref().is_some_and(|session| session.contact_tier != Tier::Owner) {
-        return Ok(Fallbacks::default());
-    }
     let Some(at) = &thread.place else { return Ok(Fallbacks::default()) };
-    if !ctx::get::<Place>(conn, at.as_str())?.is_some_and(|p| p.auto_node) {
+    if !ctx::get::<Place>(conn, at.as_str())?.is_some_and(|p| may_leave(thread, &p)) {
         return Ok(Fallbacks::default());
     }
     let reaching = reaching_of(thread, &Look(conn))?;

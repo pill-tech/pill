@@ -853,9 +853,8 @@ fn a_thread_that_only_reads_unpins_none_another_machine_may_take() {
             let mut w = World::new();
             let (mac, studio) = (pair(&mut w, "MacBook Pro", 1), pair(&mut w, "Studio", 2));
             let (ours, theirs) = (place_of(&w, &mac), place_of(&w, &studio));
-            if alone {
-                reaches(&mut w, &theirs, ProjectReach::None, false);
-            }
+            // Started there while no other machine may take them.
+            reaches(&mut w, &theirs, ProjectReach::None, false);
             let reader = w.role("Reader", |r| r.reads_only = true);
             let mut reads = new_thread(None, "Reading");
             reads.role = Some(reader);
@@ -871,6 +870,9 @@ fn a_thread_that_only_reads_unpins_none_another_machine_may_take() {
             };
             w.ok(w.member(), pin(&notes, &ours));
             wanted(&mut w, &notes);
+            if !alone {
+                reaches(&mut w, &theirs, ProjectReach::None, true);
+            }
             let stood = row(&w, &notes);
             assert_eq!((&stood.node, &stood.target), (&None, &None), "{what}: no machine yet");
             assert_eq!((stood.place.as_ref(), stood.pinned_place.as_ref()), (Some(&ours), Some(&ours)), "{what}: let in by its pin");
@@ -887,6 +889,234 @@ fn a_thread_that_only_reads_unpins_none_another_machine_may_take() {
                 assert_eq!(row(&w, &notes), stood, "{what}: nothing moved");
             }
             assert_eq!(asks(&w), before, "{what}: nothing asked");
+        }
+    }
+}
+
+/// The place of `node` as the hub's own machine (`This machine`), another being
+/// paired: in the stead of the one made as it was paired, and, as one a member
+/// made, never left for another machine's.
+fn kept_place(w: &mut World, node: &NodeId) -> PlaceId {
+    w.hub(Command::HubLocalNode(HubLocalNode { node: node.clone() })).unwrap();
+    let places: Vec<Place> = w.store.all::<Place>().unwrap().into_iter().filter(|p| p.node.as_ref() == Some(node)).collect();
+    assert_eq!(places.iter().map(|p| p.auto_node).collect::<Vec<_>>(), [false], "the premise: {places:?}");
+    places[0].id.clone()
+}
+
+/// `title` handed off by `by`, set to run on `target`.
+fn handed_off(w: &mut World, by: &ThreadId, title: &str, target: ExecTarget) -> ThreadId {
+    let mut thread = new_thread(None, title);
+    thread.target = Some(target);
+    thread.parent = Some(ThreadParent { thread: by.clone(), parent_as: ParentAs::Handoff });
+    made(&w.ok(World::agent(by), Command::ThreadCreate(thread)))
+}
+
+/// Where the hub would run a thread let in at a machine's place once that
+/// machine is away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaves {
+    /// At another machine's: the place is the hub's own, and another reaches it.
+    ForAnother,
+    /// Nowhere: no other machine reaches it.
+    Alone,
+    /// Nowhere: the place is not one made for a paired machine, and the thread
+    /// is kept there.
+    Kept,
+}
+
+impl Leaves {
+    const ALL: [Leaves; 3] = [Leaves::ForAnother, Leaves::Alone, Leaves::Kept];
+
+    /// The first machine's place, so that a thread let in there `self`.
+    fn place(self, w: &mut World, mac: &NodeId, studio: &NodeId) -> PlaceId {
+        match self {
+            Leaves::ForAnother => {}
+            Leaves::Alone => {
+                let theirs = place_of(w, studio);
+                reaches(w, &theirs, ProjectReach::None, false);
+            }
+            Leaves::Kept => return kept_place(w, mac),
+        }
+        place_of(w, mac)
+    }
+
+    /// Lets `thread` in at that place: a target alone names none, so it is at
+    /// the first that reaches it, and the other machine's reaches it only after.
+    fn let_in(self, w: &mut World, thread: &ThreadId, studio: &NodeId) {
+        let theirs = place_of(w, studio);
+        reaches(w, &theirs, ProjectReach::None, false);
+        wanted(w, thread);
+        if self != Leaves::Alone {
+            reaches(w, &theirs, ProjectReach::None, true);
+        }
+    }
+}
+
+/// A thread that names no more than a place the hub made for a machine may run
+/// at another's (`pill_record::Fallbacks`): one that only reads, on that very
+/// machine, starts none so and clears no target that kept one there, whether its
+/// approvals ask nothing or everything. It does both where no other machine may
+/// take the thread, or the place is one the hub never leaves.
+#[test]
+fn a_thread_that_only_reads_leaves_none_to_a_place_the_hub_may_leave() {
+    for first in [AsksFirst::Nothing, AsksFirst::Everything] {
+        for leaves in Leaves::ALL {
+            let what = format!("{first:?}, {leaves:?}");
+            let mut w = World::new();
+            let (mac, studio) = (pair(&mut w, "MacBook Pro", 1), pair(&mut w, "Studio", 2));
+            let ours = leaves.place(&mut w, &mac, &studio);
+            let reader = w.role("Reader", |r| r.reads_only = true);
+            let mut reads = new_thread(None, "Reading");
+            reads.role = Some(reader);
+            reads.target = Some(on(&mac));
+            let starter = w.thread(None, "Starter");
+            let reading: ThreadId = made(&w.ok(World::agent(&starter), Command::ThreadCreate(reads)));
+            ran_on(&mut w, &reading, &mac, false, true);
+            let notes = handed_off(&mut w, &reading, "Notes", on(&mac));
+            leaves.let_in(&mut w, &notes, &studio);
+            let stood = row(&w, &notes);
+            assert_eq!((&stood.node, stood.place.as_ref(), &stood.pinned_place), (&None, Some(&ours), &None), "{what}: let in there, on no machine yet");
+            asks_first(&mut w, first);
+            let before = (threads(&w), asks(&w));
+            let mut there = new_thread(None, "At the Mac");
+            there.place = Some(ours.clone());
+            let ways = [("started at it", Command::ThreadCreate(there)), ("its target cleared", set_target(&notes, None))];
+            for (way, command) in ways {
+                if leaves == Leaves::ForAnother {
+                    let refused = w.refused(World::agent(&reading), command);
+                    assert!(refused.to_string().contains("only reads"), "{what}, {way}: {refused}");
+                } else {
+                    let done = w.ok(World::agent(&reading), command);
+                    assert!(matches!(done.output, Output::Done | Output::Created { .. }), "{what}, {way}: {:?}", done.output);
+                }
+            }
+            if leaves == Leaves::ForAnother {
+                assert_eq!((threads(&w), row(&w, &notes)), (before.0, stood), "{what}: nothing started nor moved");
+            } else {
+                assert_eq!((threads(&w), row(&w, &notes).target), (before.0 + 1, None), "{what}");
+            }
+            assert_eq!(asks(&w), before.1, "{what}: nothing asked");
+        }
+    }
+}
+
+/// A thread from elsewhere starts one at a place the hub made for a machine
+/// turned off, or clears the target that kept one there, where another machine
+/// takes it: on its word, which keeps it off the one turned off
+/// (`pill_hub::targets::exec_withheld`). Not where no other does, nor at a place
+/// the hub never leaves, where it would wait for that machine.
+#[test]
+fn a_thread_is_left_to_another_machine_than_one_turned_off() {
+    for first in [AsksFirst::Nothing, AsksFirst::Everything] {
+        for leaves in Leaves::ALL {
+            let what = format!("{first:?}, {leaves:?}");
+            let mut c = cloud(None);
+            let (mac, by) = (c.mac.clone(), World::agent(&c.cloud));
+            let studio = pair(&mut c.w, "Studio", 2);
+            let ours = leaves.place(&mut c.w, &mac, &studio);
+            let notes = handed_off(&mut c.w, &c.cloud, "Notes", on(&mac));
+            leaves.let_in(&mut c.w, &notes, &studio);
+            let let_in = row(&c.w, &notes);
+            assert_eq!((&let_in.node, let_in.place.as_ref(), &let_in.pinned_place), (&None, Some(&ours), &None), "{what}: let in there, on no machine yet");
+            turned(&mut c.w, &mac, false);
+            asks_first(&mut c.w, first);
+            let (stood, before) = (row(&c.w, &notes), (threads(&c.w), asks(&c.w)));
+            let mut there = new_thread(None, "At the Mac");
+            there.place = Some(ours.clone());
+            let ways = [(Command::ThreadCreate(there), "Start a thread on one of your machines"), (set_target(&notes, None), "Move Notes to one of your machines")];
+            for (command, title) in ways {
+                if leaves != Leaves::ForAnother {
+                    let refused = c.w.refused(by.clone(), command);
+                    assert!(off(&refused), "{what}, {title}: {refused:?}");
+                    continue;
+                }
+                let done = c.w.ok(by.clone(), command);
+                if first == AsksFirst::Everything {
+                    let ask = raised(&done);
+                    assert_eq!(ask.title, title, "{what}");
+                    c.w.ok(c.w.member(), answer(&ask, AnswerValue::Yes));
+                }
+            }
+            if leaves != Leaves::ForAnother {
+                assert_eq!((threads(&c.w), asks(&c.w), row(&c.w, &notes)), (before.0, before.1, stood), "{what}: nothing started, asked nor moved");
+                continue;
+            }
+            let moved = row(&c.w, &notes);
+            assert_eq!((moved.target, moved.placed_by), (None, Some(by)), "{what}");
+            let started = c.w.store.all::<Thread>().unwrap().into_iter().find(|t| t.title == "At the Mac").expect("the thread");
+            assert_eq!((started.place, started.origin), (Some(ours), ThreadOrigin::Thread { thread: c.cloud.clone() }), "{what}: on the word of the one that started it");
+        }
+    }
+}
+
+/// A thread its pin does not keep alone (it lives on the machine, is set to it,
+/// or was let in at a place the hub never leaves) stays there unpinned: that is
+/// no move, so the member is not asked, and it is there on the word it was
+/// before. It is held to that machine's walls all the same: from elsewhere, one
+/// that only reads unpins none, nor does any while the machine is turned off,
+/// where the thread would only go on waiting. A thread on that machine does.
+#[test]
+fn an_unpin_that_moves_no_thread_is_held_to_the_walls_where_it_stays() {
+    for held in ["lives there", "set to it", "let in where it is kept"] {
+        for first in [AsksFirst::Nothing, AsksFirst::Everything] {
+            let what = format!("{held}, {first:?}");
+            let mut c = cloud(None);
+            let (mac, by) = (c.mac.clone(), World::agent(&c.cloud));
+            pair(&mut c.w, "Studio", 2);
+            let ours = if held == "let in where it is kept" { kept_place(&mut c.w, &mac) } else { c.place.clone() };
+            // One that only reads, over the thread, and one on the machine over both.
+            let reader = c.w.role("Reader", |r| r.reads_only = true);
+            let here = c.w.thread(None, "On the Mac");
+            ran_on(&mut c.w, &here, &mac, false, true);
+            let mut reads = new_thread(None, "Reading");
+            reads.role = Some(reader);
+            reads.target = Some(ExecTarget::SandboxAuto);
+            let reading: ThreadId = made(&c.w.ok(World::agent(&here), Command::ThreadCreate(reads)));
+            let theirs = handed_off(&mut c.w, &reading, "Theirs", ExecTarget::SandboxAuto);
+            let notes: ThreadId = made(&c.w.ok(by.clone(), create("Notes", None)));
+            for thread in [&theirs, &notes] {
+                match held {
+                    "lives there" => {
+                        ran_on(&mut c.w, thread, &mac, false, true);
+                        c.w.ok(c.w.member(), set_target(thread, None));
+                    }
+                    "set to it" => {
+                        c.w.ok(c.w.member(), set_target(thread, Some(on(&mac))));
+                    }
+                    _ => {
+                        c.w.ok(c.w.member(), set_target(thread, None));
+                    }
+                }
+                c.w.ok(c.w.member(), pin(thread, &ours));
+                if held == "let in where it is kept" {
+                    wanted(&mut c.w, thread);
+                }
+                let stood = row(&c.w, thread);
+                assert_eq!((stood.node.is_some(), stood.target.is_some(), stood.pinned_place.as_ref()), (held == "lives there", held == "set to it", Some(&ours)), "{what}: the premise");
+                if held == "let in where it is kept" {
+                    assert_eq!(stood.place.as_ref(), Some(&ours), "{what}: the premise");
+                }
+            }
+            asks_first(&mut c.w, first);
+            let unpin = |thread: &ThreadId| Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: None });
+            let (stood, before) = ((row(&c.w, &theirs), row(&c.w, &notes)), asks(&c.w));
+            let refused = c.w.refused(World::agent(&reading), unpin(&theirs));
+            assert!(refused.to_string().contains("only reads"), "{what}: {refused}");
+            turned(&mut c.w, &mac, false);
+            let refused = c.w.refused(by.clone(), unpin(&notes));
+            assert!(off(&refused), "{what}: {refused:?}");
+            assert_eq!((row(&c.w, &theirs), row(&c.w, &notes)), stood, "{what}: nothing done");
+            // On the machine itself, off to others or not.
+            let done = c.w.ok(World::agent(&here), unpin(&theirs));
+            assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
+            turned(&mut c.w, &mac, true);
+            let done = c.w.ok(by, unpin(&notes));
+            assert!(matches!(done.output, Output::Done), "{what}: {:?}", done.output);
+            assert_eq!(asks(&c.w), before, "{what}: nothing asked");
+            for (thread, stood) in [(&theirs, stood.0), (&notes, stood.1)] {
+                let after = row(&c.w, thread);
+                assert_eq!((after.node, after.target, after.place, after.placed_by, after.pinned_place), (stood.node, stood.target, stood.place, stood.placed_by, None), "{what}: where it was, on the word it was there by");
+            }
         }
     }
 }
@@ -1132,7 +1362,9 @@ fn everything_is_asked_before_a_thread_is_put_on_the_machine() {
         let before = (threads(&c.w), jobs(&c.w));
         let (what, command) = c.ways().remove(n);
         let ask = raised(&c.w.ok(World::agent(&c.cloud), command.clone()));
-        assert!(ask.title.contains("MacBook Pro") && ask.gate.is_none() && ask.for_hive.is_none(), "{what}: {ask:?}");
+        // At its place alone, the hub may run it at another's.
+        let onto = if what == "thread.create, at its place" { "one of your machines" } else { "MacBook Pro" };
+        assert!(ask.title.contains(onto) && ask.gate.is_none() && ask.for_hive.is_none(), "{what}: {ask:?}");
         assert_eq!((threads(&c.w), jobs(&c.w)), before, "{what}: nothing before his yes");
         assert_eq!((row(&c.w, &c.child).pinned_place, row(&c.w, &c.child).target), (None, Some(ExecTarget::SandboxAuto)), "{what}");
         c.w.ok(c.w.member(), answer(&ask, AnswerValue::No));
