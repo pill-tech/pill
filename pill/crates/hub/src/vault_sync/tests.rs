@@ -969,32 +969,101 @@ async fn kept_keeper(h: &Hub) -> String {
     id
 }
 
+/// A pull of Keeper source `id` the owner asks for, `change` made to the source
+/// while its manager is asked, which then refuses with `refusal` (None: it
+/// answers): its status as the change left it, and once the run has ended.
+async fn changed_under_a_run(h: &Hub, id: &str, change: &Value, refusal: Option<vs::SyncError>) -> (VaultSourceStatus, VaultSourceStatus) {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+    let keeper = &adapters().keeper;
+    let manager = keeper.hold(id);
+    let running = sent(h, None, "vault.source_sync", json!({ "id": id, "mode": "pull" }));
+    tokio::time::timeout(WAIT, manager.asked()).await.expect("the premise: its manager is asked");
+    let mut update = change.clone();
+    update["id"] = json!(id);
+    h.owner("vault.source_update", update).await.unwrap();
+    let changed = status(h, id).await;
+    keeper.vault.lock().unwrap().fail_with = refusal;
+    manager.answer();
+    let ran = running.await.unwrap();
+    keeper.vault.lock().unwrap().fail_with = None;
+    keeper.let_go(id);
+    ran.unwrap();
+    (changed, status(h, id).await)
+}
+
 /// The owner's change of how a source reaches its manager, landing as a run
 /// that reached it the old way is refused, stands: it is not halted for what
 /// was. With no such change, or a rename alone, the same refusal halts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_changed_under_a_run_is_not_halted_by_what_the_run_found() {
-    const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
     let _one = ONE_AT_A_TIME.lock().await;
-    let keeper = &adapters().keeper;
     let h = Hub::start("changed-under-a-run").await;
     let id = kept_keeper(&h).await;
     for (change, halts) in [(json!({ "scope": { "vaults": ["Work"] } }), false), (json!({ "label": "Work" }), true)] {
-        let manager = keeper.hold(&id);
-        let running = sent(&h, None, "vault.source_sync", json!({ "id": id, "mode": "pull" }));
-        tokio::time::timeout(WAIT, manager.asked()).await.expect("the premise: its manager is asked");
-        let mut update = change.clone();
-        update["id"] = json!(id);
-        h.owner("vault.source_update", update).await.unwrap();
-        keeper.vault.lock().unwrap().fail_with = Some(pill_vault_sync::SyncError::BadCredential);
-        manager.answer();
-        let ran = running.await.unwrap();
-        keeper.vault.lock().unwrap().fail_with = None;
-        keeper.let_go(&id);
-        ran.unwrap();
-        let now = status(&h, &id).await;
+        let (_, now) = changed_under_a_run(&h, &id, &change, Some(vs::SyncError::BadCredential)).await;
         assert_eq!((now.halted, now.last_error_code.as_deref()), (halts, halts.then_some("bad_credential")), "{change}: {now:?}");
     }
+}
+
+/// Nor is it put off by a refusal that halts nothing: a source mended under
+/// the run keeps the error, count and next pull the change left it, and one
+/// only renamed backs off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_mended_under_a_run_is_not_put_off_by_what_the_run_found() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("mended-under-a-run").await;
+    let id = kept_keeper(&h).await;
+    h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "6h" } })).await.unwrap();
+    let (_, now) = changed_under_a_run(&h, &id, &json!({ "label": "Work" }), Some(vs::SyncError::Locked)).await;
+    assert_eq!((now.halted, now.consecutive_failures, now.last_error_code.as_deref()), (false, 1, Some("provider_locked")), "{now:?}");
+    assert!(backing_off(&now, h.hub.way.clock.now()), "{now:?}");
+    for (vault, refusal) in [("One", vs::SyncError::TimedOut), ("Two", vs::SyncError::NotFound)] {
+        let (changed, now) = changed_under_a_run(&h, &id, &json!({ "scope": { "vaults": [vault] } }), Some(refusal)).await;
+        assert_eq!((changed.consecutive_failures, changed.last_error_code.as_deref()), (0, Some("provider_locked")), "the premise: mended: {changed:?}");
+        assert!(pull_due(&changed, h.hub.way.clock.now()), "the premise: tried again at once: {changed:?}");
+        assert_eq!(now, changed, "{vault}");
+    }
+}
+
+/// When a source is next pulled goes by its schedule as the run ends: one made
+/// manual under it is never due by itself, whether the run went through or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_made_manual_under_a_run_is_not_due_by_itself() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("manual-under-a-run").await;
+    let way = &h.hub.way;
+    let id = kept_keeper(&h).await;
+    for (refusal, told) in [(None, None), (Some(vs::SyncError::Locked), Some("provider_locked"))] {
+        h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "6h" } })).await.unwrap();
+        let (_, now) = changed_under_a_run(&h, &id, &json!({ "schedule": { "every": "manual" } }), refusal).await;
+        assert_eq!((now.last_error_code.as_deref(), now.next_pull_at), (told, None), "{now:?}");
+    }
+    way.note_error(&VaultSource { schedule: v::SyncSchedule::Every6h, ..way.vault_source(&id).await.unwrap() }, "timed_out").await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.last_error_code.as_deref(), now.next_pull_at), (Some("timed_out"), None), "{now:?}");
+}
+
+/// A pull its machines were away for is owed by the source as it was read: not
+/// by one that reaches its manager another way since, and at no slot of a
+/// schedule it has no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machines_away_are_told_of_the_source_they_were_asked_for() {
+    adapters();
+    let h = Hub::start("away-since-changed").await;
+    let way = &h.hub.way;
+    let id = kept_keeper(&h).await;
+    let now = way.clock.now();
+    h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "6h" } })).await.unwrap();
+    let was = way.vault_source(&id).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "scope": { "vaults": ["Work"] } })).await.unwrap();
+    let changed = status(&h, &id).await;
+    way.note_behind(&was, now).await;
+    assert_eq!(status(&h, &id).await, changed, "reached another way since");
+    let was = way.vault_source(&id).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "manual" } })).await.unwrap();
+    way.note_behind(&was, now).await;
+    let told = status(&h, &id).await;
+    assert_eq!((told.due_when_online, told.last_error_code.as_deref(), told.next_pull_at), (true, Some("machine_away"), None), "{told:?}");
 }
 
 /// A new credential is such a change, though the record shows no other.

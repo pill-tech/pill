@@ -1869,8 +1869,8 @@ pub struct VaultSource {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_settings: BTreeMap<crate::ids::NodeId, BTreeMap<String, String>>,
     /// How many times the owner changed how it reaches its manager (its
-    /// credential, settings, scope, mode or where it syncs): what a halt is
-    /// judged on ([`VaultSourceStatusSet::if_reach`]).
+    /// credential, settings, scope, mode or where it syncs): what a failed run
+    /// is judged on ([`VaultSourceStatusSet::if_reach`]).
     #[serde(default, skip_serializing_if = "never_changed")]
     pub reach: u64,
     #[serde(default)]

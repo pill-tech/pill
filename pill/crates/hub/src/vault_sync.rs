@@ -117,8 +117,8 @@ fn misplaced(provider: v::VaultProvider, locality: SyncLocality) -> bool {
     hub_registry().get(provider).is_some_and(|adapter| !adapter.capabilities().runs_at(locality))
 }
 
-/// `status` of `source` once a run of it failed at `now` with `code`:
-/// halted where `halts`, or where the code alone says so.
+/// `status` of `source`, as it is kept now, once a run of it failed at `now`
+/// with `code`: halted where `halts`, or where the code alone says so.
 fn failed(status: &mut VaultSourceStatus, source: &VaultSource, code: &str, halts: bool, now: Millis) {
     let code = if v::error_code_ok(code) { code } else { "provider_error" };
     status.consecutive_failures = status.consecutive_failures.saturating_add(1);
@@ -3105,9 +3105,12 @@ impl WayIn {
                             // `unread` tells that beside it.
                             let unwritten = failed_writeback_code(&self.keys, &source.id);
                             let items = left_unread || items_unread(&self.keys, source);
-                            self.note_judged(&source.id, Some(source.reach), |_, status| {
+                            // What it took is kept whatever changed since: of
+                            // what it tells, a halt alone is for how the
+                            // source reached its manager then.
+                            self.note_judged(&source.id, missing_vault.then_some(source.reach), |kept, status| {
                                 status.last_pull_at = Some(now);
-                                status.next_pull_at = source.schedule.next_after(Some(now), now);
+                                status.next_pull_at = kept.schedule.next_after(Some(now), now);
                                 status.pull_behind_since = None;
                                 status.missed_pulls = 0;
                                 status.due_when_online = false;
@@ -3876,8 +3879,9 @@ impl WayIn {
     }
 
     /// [`Self::note_kept`], of a run that read the source when its
-    /// [`VaultSource::reach`] was `judged`: a halt it notes holds for the
-    /// source as that run knew it. None: as it is kept.
+    /// [`VaultSource::reach`] was `judged`: what it notes, an error that halts
+    /// nothing too, holds for the source as that run knew it. None: a halt
+    /// alone is judged, on the source as it is kept.
     async fn note_judged(&self, id: &str, judged: Option<u64>, change: impl FnOnce(&VaultSource, &mut VaultSourceStatus) -> bool) {
         let Ok(kept) = self.vault_source(id).await else { return };
         let mut status = kept.status.clone();
@@ -3907,10 +3911,11 @@ impl WayIn {
         // read, as his move is what lifts it.
         let halts_here = status.halted && status.last_error_code.as_deref() == Some(LOCALITY_MISMATCH);
         let if_locality = halts_here.then_some(kept.locality);
-        // And any halt, for how the source reached its manager as it was
-        // judged: what the owner changed of that since (a new credential, other
-        // settings) may have mended it, and is never halted for what was.
-        let if_reach = status.halted.then(|| judged.unwrap_or(kept.reach));
+        // And any halt, or whatever a run judged, for how the source reached
+        // its manager then: what the owner changed of that since (a new
+        // credential, other settings) may have mended it, and is never halted,
+        // or put off, for what was.
+        let if_reach = judged.or_else(|| status.halted.then_some(kept.reach));
         // Each write its own id: two in one millisecond are never taken for
         // one replayed.
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -3930,8 +3935,8 @@ impl WayIn {
 
     async fn note_error_halting(&self, source: &VaultSource, code: &str, halts: bool) {
         let now = self.clock.now();
-        self.note_judged(&source.id, Some(source.reach), |_, status| {
-            failed(status, source, code, halts, now);
+        self.note_judged(&source.id, Some(source.reach), |kept, status| {
+            failed(status, kept, code, halts, now);
             true
         })
         .await;
@@ -3964,7 +3969,7 @@ impl WayIn {
         let code = refused.status_code();
         let halts = refused.permanent() || v::error_halts(refused.0);
         self.note_judged(&source.id, Some(source.reach), |kept, status| {
-            failed(status, source, &code, halts, now);
+            failed(status, kept, &code, halts, now);
             status.lost_vaults = match &refused.1 {
                 Some(vs::SyncError::VaultsLost { named, open }) => lost_from_scope(&self.keys, kept, named, open),
                 _ => Vec::new(),
@@ -3977,7 +3982,7 @@ impl WayIn {
     /// A due pull no machine of the pool could run: owed the moment one
     /// comes back, each slot missed meanwhile counted.
     async fn note_behind(&self, source: &VaultSource, now: Millis) {
-        self.note_status(source, |status| {
+        self.note_judged(&source.id, Some(source.reach), |kept, status| {
             if !status.due_when_online {
                 status.due_when_online = true;
                 status.pull_behind_since = Some(status.next_pull_at.unwrap_or(now).min(now));
@@ -3990,7 +3995,8 @@ impl WayIn {
             status.last_error_code = Some("machine_away".into());
             status.last_error_source = Some(VaultErrorSource::Pull);
             status.last_error_at = Some(now);
-            status.next_pull_at = source.schedule.next_after(Some(now), now);
+            status.next_pull_at = kept.schedule.next_after(Some(now), now);
+            true
         })
         .await;
     }
@@ -4138,9 +4144,10 @@ impl WayIn {
                         if source.status.due_when_online {
                             // Still away: a slot that passed is one more missed.
                             if source.status.next_pull_at.is_some_and(|at| at <= now) {
-                                self.note_status(&source, |status| {
+                                self.note_judged(&source.id, Some(source.reach), |kept, status| {
                                     status.missed_pulls = status.missed_pulls.saturating_add(1);
-                                    status.next_pull_at = source.schedule.next_after(Some(now), now);
+                                    status.next_pull_at = kept.schedule.next_after(Some(now), now);
+                                    true
                                 })
                                 .await;
                             }
