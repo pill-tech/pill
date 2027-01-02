@@ -71,6 +71,7 @@
 //! not seen here.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -639,8 +640,9 @@ type Calls = HashMap<(ThreadId, String), Call>;
 /// it was held ([`HubOps::held`]), as consults and peer questions keep it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CallTurn {
-    /// Not read yet (or no record to read it from): any turn of its thread
-    /// ending gives it up, as one that may be that turn's.
+    /// Could not be read (or no record to read it from): any turn of its
+    /// thread ending gives it up, as one that may be that turn's. One still
+    /// being read is this too, until it is ([`Reading`]).
     Unknown,
     /// None ran (a background sub-agent's, a call between turns): only its
     /// thread parked or stopped, or its node gone, gives it up, never a turn
@@ -672,17 +674,71 @@ impl CallTurn {
             (Some(ended), CallTurn::In(made)) => made.as_str() == ended,
         }
     }
+
+    fn in_a_turn(&self) -> bool {
+        matches!(self, CallTurn::In(_))
+    }
+}
+
+/// What came for a call while the turn it was made in was being read
+/// ([`HubOps::held`]), looked at once it is: the runner says a turn's end
+/// some time after the record has it, so the end of the turn before may come
+/// to a call made since.
+#[derive(Default)]
+struct Reading {
+    /// The turns of its thread that ended.
+    ended: Vec<String>,
+    /// Its thread's node is gone ([`HubOps::node_gone`]).
+    node_gone: bool,
 }
 
 /// One call of `HubOps` kept while it is in flight.
 struct Call {
+    /// Never taken back once true.
     given_up: watch::Sender<bool>,
     turn: CallTurn,
+    /// Set while `turn` is being read.
+    reading: Option<Reading>,
 }
 
 impl Call {
     fn new() -> Call {
-        Call { given_up: watch::channel(false).0, turn: CallTurn::Unknown }
+        Call { given_up: watch::channel(false).0, turn: CallTurn::Unknown, reading: None }
+    }
+
+    fn give_up(&self) {
+        self.given_up.send_replace(true);
+    }
+
+    /// A turn of its thread ended ([`HubOps::turn_ended`]).
+    fn turn_ended(&mut self, turn: Option<&str>) {
+        match (&mut self.reading, turn) {
+            (Some(reading), Some(ended)) => reading.ended.push(ended.to_owned()),
+            _ if self.turn.ended_by(turn) => self.give_up(),
+            _ => {}
+        }
+    }
+
+    /// Its thread's node is gone ([`HubOps::node_gone`]).
+    fn node_gone(&mut self) {
+        match &mut self.reading {
+            Some(reading) => reading.node_gone = true,
+            None if !self.turn.in_a_turn() => self.give_up(),
+            None => {}
+        }
+    }
+
+    /// The turn it was made in is read: what came meanwhile is looked at
+    /// with it.
+    fn turn_read(&mut self, turn: CallTurn) {
+        self.turn = turn;
+        let Some(Reading { ended, node_gone }) = self.reading.take() else { return };
+        for ended in &ended {
+            self.turn_ended(Some(ended));
+        }
+        if node_gone {
+            self.node_gone();
+        }
     }
 }
 
@@ -817,18 +873,33 @@ impl HubOps {
     /// `thread`'s call `call` is held while it runs, with the turn it was
     /// made in (its thread's row read once, as consults read it): given up
     /// before (its node gave it up as it came in), it starts given up. Kept
-    /// before the read, so a turn's end while it reads gives it up still.
+    /// before the read, so the end of its turn while it reads gives it up
+    /// still, and that of a turn it was not made in does not ([`Reading`]).
     async fn held(&self, thread: &ThreadId, call: &str) -> Held<'_> {
-        let mut held = self.hold(thread, call);
-        let turn = self.turn_of(thread).await;
+        self.held_in(thread, call, self.turn_of(thread)).await
+    }
+
+    /// [`HubOps::held`], `turn` being the read of the turn it was made in:
+    /// begun once the call is kept.
+    async fn held_in(&self, thread: &ThreadId, call: &str, turn: impl Future<Output = CallTurn>) -> Held<'_> {
+        let key = (thread.clone(), call.to_owned());
+        let rx = {
+            // Kept and said to be reading at once: no end comes in between.
+            let mut calls = self.calls();
+            let kept = calls.entry(key.clone()).or_insert_with(Call::new);
+            kept.reading.get_or_insert_with(Reading::default);
+            kept.given_up.subscribe()
+        };
+        let mut held = Held { ops: self, key, rx, turn: CallTurn::Unknown };
+        held.turn = turn.await;
         if let Some(kept) = self.calls().get_mut(&held.key) {
-            kept.turn = turn.clone();
+            kept.turn_read(held.turn.clone());
         }
-        held.turn = turn;
         held
     }
 
-    /// `thread`'s call `call` held, its turn not read yet.
+    /// `thread`'s call `call` held, its turn not read. Tests alone.
+    #[cfg(test)]
     fn hold(&self, thread: &ThreadId, call: &str) -> Held<'_> {
         let key = (thread.clone(), call.to_owned());
         let rx = self.calls().entry(key.clone()).or_insert_with(Call::new).given_up.subscribe();
@@ -855,15 +926,16 @@ impl HubOps {
     /// is done ([`HubOps::call_done`]), so one given up before it is held
     /// starts given up.
     pub fn give_up(&self, thread: &ThreadId, call: &str) {
-        self.calls().entry((thread.clone(), call.to_owned())).or_insert_with(Call::new).given_up.send_replace(true);
+        self.calls().entry((thread.clone(), call.to_owned())).or_insert_with(Call::new).give_up();
     }
 
     /// A turn of `thread`'s ended, as its node will not take the answers of
     /// that turn's calls. `Some(turn)`: only the calls made in that turn
-    /// (or whose turn is not read yet) are given up; one made between
+    /// (or whose turn could not be read) are given up; one made between
     /// turns, or in a turn after it (a late end of the turn before), goes
-    /// on. `None` (the thread parked, or a member stopped it): every call
-    /// of the thread in flight here is given up.
+    /// on. One whose turn is still being read is given up or goes on once
+    /// it is ([`Reading`]). `None` (the thread parked, or a member stopped
+    /// it): every call of the thread in flight here is given up.
     ///
     /// An answer of theirs on its way that the node has said nothing of by
     /// now (its word comes before its turn's end; its line dropped, then) is
@@ -871,10 +943,8 @@ impl HubOps {
     /// back ([`Taken`]), so it is never told long after. So does what
     /// one made between turns took, whichever turn ended.
     pub fn turn_ended(&self, thread: &ThreadId, turn: Option<&str>) {
-        for ((of, _), call) in self.calls().iter() {
-            if of == thread && call.turn.ended_by(turn) {
-                call.given_up.send_replace(true);
-            }
+        for (_, call) in self.calls().iter_mut().filter(|((of, _), _)| of == thread) {
+            call.turn_ended(turn);
         }
         self.give_back(thread, |made| made.ended_by(turn), |made| *made == CallTurn::Between);
     }
@@ -885,28 +955,25 @@ impl HubOps {
     /// way took goes back ([`Taken`]). A call made in a turn is left to that
     /// turn's end, which the runner says itself; one whose turn could not be
     /// read ([`CallTurn::Unknown`]) is not: whatever turn it was, its node is
-    /// gone.
+    /// gone. One whose turn is still being read is either once it is
+    /// ([`Reading`]).
     ///
     /// Said once the node has been away as long as it may, once it is back
     /// with no word of the thread (started again), and as the thread leaves
     /// a sandbox let go or a server for good.
     pub fn node_gone(&self, thread: &ThreadId) {
-        let not_in_a_turn = |made: &CallTurn| !matches!(made, CallTurn::In(_));
-        for ((of, _), call) in self.calls().iter() {
-            if of == thread && not_in_a_turn(&call.turn) {
-                call.given_up.send_replace(true);
-            }
+        for (_, call) in self.calls().iter_mut().filter(|((of, _), _)| of == thread) {
+            call.node_gone();
         }
-        self.give_back(thread, |_| false, not_in_a_turn);
+        self.give_back(thread, |_| false, |made| !made.in_a_turn());
     }
 
     /// The threads with something [`HubOps::node_gone`] would let go of: a
     /// call in flight not known to be a turn's, or what one's answer took.
     pub fn resting(&self) -> HashSet<ThreadId> {
-        let in_a_turn = |made: &CallTurn| matches!(made, CallTurn::In(_));
         // Calls first: one that answers meanwhile is found by its answer.
-        let mut resting: HashSet<ThreadId> = self.calls().iter().filter(|(_, call)| !in_a_turn(&call.turn)).map(|((of, _), _)| of.clone()).collect();
-        resting.extend(self.answered().iter().filter(|(_, answered)| !in_a_turn(&answered.turn) && !answered.taken.is_empty()).map(|((of, _), _)| of.clone()));
+        let mut resting: HashSet<ThreadId> = self.calls().iter().filter(|(_, call)| !call.turn.in_a_turn()).map(|((of, _), _)| of.clone()).collect();
+        resting.extend(self.answered().iter().filter(|(_, answered)| !answered.turn.in_a_turn() && !answered.taken.is_empty()).map(|((of, _), _)| of.clone()));
         resting
     }
 
@@ -2994,7 +3061,7 @@ mod tests {
     }
 
     /// #25899 Minor 2: a turn's end gives up only the calls made in that
-    /// turn (and those whose turn is not read yet); one made between turns
+    /// turn (and those whose turn could not be read); one made between turns
     /// or in the turn after (a late end of the turn before) goes on, until
     /// its thread parks or is stopped (`None`). Another thread's never.
     #[tokio::test]
@@ -3016,7 +3083,7 @@ mod tests {
         let theirs = in_turn(&ops, &other, "c1", CallTurn::In(turn_1.clone()));
         assert_eq!((first.turn.named(), between.turn.named(), unread.turn.named()), (Some(Some(turn_1.clone())), Some(None), None), "the calling turn named only where it was read");
         ops.turn_ended(&thread, Some(turn_1.as_str()));
-        assert!(first.given_up() && unread.given_up(), "that turn's, and one not read yet");
+        assert!(first.given_up() && unread.given_up(), "that turn's, and one not read");
         assert!(!ran_ahead.given_up(), "a late end of the turn before never ends the next turn's call");
         assert!(!between.given_up(), "one made between turns outlives a turn it was not in");
         assert!(!theirs.given_up(), "another thread's never");
@@ -3038,5 +3105,112 @@ mod tests {
         assert!(!theirs.given_up());
         drop((first, ran_ahead, between, unread, theirs, in_next, left));
         assert_eq!(ops.calls_kept(), 0, "let go with the calls");
+    }
+
+    /// itm_01MBAKAV75GZ7WYHA01HKKRW3Z: the runner says a turn's end some time
+    /// after the record has it, so it may come while the turn of a call made
+    /// since is being read. It gives up the call only if that was its turn,
+    /// or its turn proves not to be readable; so does its node gone, of a
+    /// call of no turn. Neither is acted on before the turn is read.
+    #[tokio::test]
+    async fn what_comes_while_a_calls_turn_is_read_is_looked_at_with_that_turn() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let other = ThreadId::parse("thr_01JD0000000000000000000042").unwrap();
+        let (turn_1, turn_2) = (TurnId::parse("trn_01JD0000000000000000000001").unwrap(), TurnId::parse("trn_01JD0000000000000000000002").unwrap());
+        let (in_1, in_2) = (CallTurn::In(turn_1.clone()), CallTurn::In(turn_2.clone()));
+        let end_1 = || ops.turn_ended(&thread, Some(turn_1.as_str()));
+        let both_end = || {
+            end_1();
+            ops.turn_ended(&thread, Some(turn_2.as_str()));
+        };
+        let gone = || ops.node_gone(&thread);
+        let end_1_and_gone = || {
+            end_1();
+            gone();
+        };
+        let theirs = || {
+            ops.turn_ended(&other, None);
+            ops.node_gone(&other);
+        };
+        let cases: [(&str, &dyn Fn(), &CallTurn, bool); 16] = [
+            ("its turn ended", &end_1, &in_1, true),
+            ("the turn before ended late", &end_1, &in_2, false),
+            ("the turn before it, made between turns, ended late", &end_1, &CallTurn::Between, false),
+            ("a turn ended, its own not readable", &end_1, &CallTurn::Unknown, true),
+            ("the turn before ended, then its own", &both_end, &in_2, true),
+            ("its turn ended, then the next", &both_end, &in_1, true),
+            ("two turns it was not in ended", &both_end, &CallTurn::Between, false),
+            ("its node gone, a turn's", &gone, &in_1, false),
+            ("its node gone, made between turns", &gone, &CallTurn::Between, true),
+            ("its node gone, its turn not readable", &gone, &CallTurn::Unknown, true),
+            ("its turn ended and its node gone", &end_1_and_gone, &in_1, true),
+            ("the turn before ended and its node gone", &end_1_and_gone, &in_2, false),
+            ("made between turns, a turn ended and its node gone", &end_1_and_gone, &CallTurn::Between, true),
+            ("another thread's", &theirs, &in_1, false),
+            ("another thread's, made between turns", &theirs, &CallTurn::Between, false),
+            ("another thread's, its turn not readable", &theirs, &CallTurn::Unknown, false),
+        ];
+        let given_up = |call: &str| *ops.calls()[&(thread.clone(), call.to_owned())].given_up.borrow();
+        for (what, comes, turn, gives_up) in cases {
+            let held = ops
+                .held_in(&thread, "c1", async {
+                    assert_eq!(ops.resting(), HashSet::from([thread.clone()]), "{what}: not known to be a turn's yet");
+                    comes();
+                    tokio::task::yield_now().await;
+                    assert!(!given_up("c1"), "{what}: not before its turn is read");
+                    turn.clone()
+                })
+                .await;
+            assert_eq!((held.given_up(), &held.turn), (gives_up, turn), "{what}");
+            assert_eq!(ops.resting().is_empty(), turn.in_a_turn(), "{what}");
+            // Read, a turn's end is acted on as it comes again.
+            end_1();
+            assert_eq!(held.given_up(), gives_up || turn.ended_by(Some(turn_1.as_str())), "{what}, then turn 1's end");
+            drop(held);
+            assert_eq!(ops.calls_kept(), 0, "{what}: let go with the call");
+        }
+    }
+
+    /// Its node's own give-up, and its thread parked or stopped, give a call
+    /// up at once while its turn is read, whatever that turn proves to be;
+    /// so does a give-up that came before it was held.
+    #[tokio::test]
+    async fn a_call_given_up_while_its_turn_is_read_stays_given_up() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let turn = TurnId::parse("trn_01JD0000000000000000000001").unwrap();
+        let given_up = || *ops.calls()[&(thread.clone(), "c1".to_owned())].given_up.borrow();
+        for made in [CallTurn::In(turn), CallTurn::Between, CallTurn::Unknown] {
+            for how in ["given up", "parked", "given up before"] {
+                if how == "given up before" {
+                    ops.give_up(&thread, "c1");
+                }
+                let held = ops
+                    .held_in(&thread, "c1", async {
+                        match how {
+                            "given up" => ops.give_up(&thread, "c1"),
+                            "parked" => ops.turn_ended(&thread, None),
+                            _ => {}
+                        }
+                        assert!(given_up(), "{how}: at once");
+                        ops.turn_ended(&thread, Some("trn_01JD0000000000000000000009"));
+                        made.clone()
+                    })
+                    .await;
+                assert!(held.given_up(), "{how}, made {made:?}");
+            }
+        }
+        assert_eq!(ops.calls_kept(), 0, "let go with the calls");
+    }
+
+    /// A call stopped while its turn is read leaves nothing kept of it.
+    #[tokio::test]
+    async fn a_call_stopped_while_its_turn_is_read_is_let_go() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let reading = ops.held_in(&thread, "c1", std::future::pending());
+        assert!(tokio::time::timeout(Duration::from_millis(5), reading).await.is_err());
+        assert_eq!(ops.calls_kept(), 0);
     }
 }
