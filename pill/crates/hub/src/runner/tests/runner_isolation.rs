@@ -4142,6 +4142,8 @@ async fn a_stop_of_a_turn_no_node_came_for_keeps_what_its_node_holds_of_an_idle_
     let at = 1_900_000_000_000;
     node.goes(&hub, at).await;
     say(&hub, &owner, &thread, "stopped").await;
+    // The runner has it: stopped sooner, it would end as one still prepared.
+    hub.settle().await;
     within("prepared, and waiting", || async {
         let row = row_of(&hub, &thread).await;
         (row.state == ThreadState::Running && preps(&hub).await.1.is_empty()).then_some(())
@@ -4171,6 +4173,8 @@ async fn a_stop_behind_a_compaction_waits_for_its_nodes_return_to_be_taken_up() 
     let thread = node.ran_once(&hub, &owner, "Compacted, away").await;
     node.goes(&hub, 1_900_000_000_000).await;
     say(&hub, &owner, &thread, "stopped").await;
+    // The runner has it: stopped sooner, it would end as one still prepared.
+    hub.settle().await;
     within("prepared, and waiting", || async {
         let row = row_of(&hub, &thread).await;
         (row.state == ThreadState::Running && preps(&hub).await.1.is_empty()).then_some(())
