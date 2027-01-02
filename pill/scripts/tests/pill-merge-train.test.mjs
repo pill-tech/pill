@@ -55,8 +55,10 @@ import {
   OFFLINE_SHARDS_SURFACE,
   OFFLINE_SHARDS_TEST,
   CLIENT_LICENSES,
+  COMPANION_FONT,
   PDF_FONT_PINS,
   touchesClientLicenses,
+  touchesCompanionFont,
   BRAND_DRAWINGS,
   SCRIPT_TESTS_IMPORT,
   BRAND_ICONS,
@@ -861,6 +863,24 @@ test("planVerification: a change to pill-pdf-wasm or its prebuilt files checks i
   }
   assert.ok(!planVerification(["pill/client/app/src/main.tsx", "docs/x.md"], fs).some((s) => s.name === want.name));
   assert.ok(!planVerification([`${PDF_WASM_PREBUILT}SHA256SUMS`], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
+});
+
+test("planVerification: a change to the app's companion font or to what makes it builds it again", () => {
+  const want = { name: "client: the companion font is what its script builds", cwd: ".", cmd: "bash pill/scripts/ci/companion-font.sh", keys: ["client:companion-font"] };
+  const fs = fakeFs({ [COMPANION_FONT]: "" });
+  const fonts = "pill/client/app/public/fonts";
+  const tools = "pill/client/app/tools/fonts";
+  const made = [COMPANION_FONT, "pill/scripts/ci/setup-uv.sh", `${tools}/instrument-companion.py`, `${tools}/instrument-companion.requirements.txt`, `${fonts}/InstrumentSans-companion.woff2`, `${fonts}/InstrumentSans-latin.woff2`];
+  for (const file of made) {
+    assert.ok(existsSync(new URL(`../../../${file}`, import.meta.url)), `${file} is no longer there`);
+    assert.ok(touchesCompanionFont([file]), file);
+    for (const lane of [undefined, "A"]) assert.deepEqual(planVerification([file], fs, { lane }).filter((s) => s.name === want.name), [want], `${file} (lane ${lane})`);
+  }
+  assert.equal(planVerification(made, fs).filter((s) => s.name === want.name).length, 1, "once");
+  for (const file of [`${fonts}/Inter-latin.woff2`, `${tools}/instrument-view-signs.py`, `${tools}/newsreader-metrics.py`, "pill/client/app/test/instrument-companion-browser.test.mjs", "pill/scripts/ci/apt-install.sh"]) {
+    assert.ok(!touchesCompanionFont([file]), file);
+  }
+  assert.ok(!planVerification([`${tools}/instrument-companion.py`], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
 });
 
 test("planVerification: a change to the client's bundled licences or to what they are copies of checks one against the other", async () => {

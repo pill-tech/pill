@@ -365,7 +365,9 @@ describe("beside Instrument Sans's figures", () => {
   // Close, then: whole pixels leave ₦1 0.05px apart in Chrome on Linux (0.38px in WebKit), so 60 pixels are drawn to each.
   // A browser that rounds otherwise could close that with no change to the font, so each run says which browser it was and
   // what the closest are, and €1, Instrument Sans's own, is measured beside them. If a sign touches and €1's gap has moved
-  // too, it is the browser; if only the sign's has, give it more room after it (BEFORE_FIGURES in the font's script).
+  // too, it is the browser; if only the sign's has, give it more room after it. ₦ is in the font script's BEFORE_FIGURES
+  // already, which only gives a sign €'s room: more than that is a larger amount where `build` weighs those signs, and
+  // the same in `check`, which holds their room to €'s.
   test("11px at 700, the engine's own widths: no sign touches what it stands beside", async (t) => {
     const beside = (c) => ("€₹₩₺₽₴₪฿₫₱₦".includes(c) ? `${c}1` : c === "µ" ? "µm" : "¹²³⁰⁴⁵⁶⁷⁸⁹⁻".includes(c) ? `m${c}` : "±≠≤≥≈".includes(c) ? `x${c}1` : `1${c}`);
     const [size, weight, scale, batch] = [11, 700, 60, 2];

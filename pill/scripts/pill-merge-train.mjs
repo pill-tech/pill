@@ -95,7 +95,9 @@
 //      checks (each crate's client-wasm-sources.sh --check, no build, <1 s)
 //      when a file one is built from changed (touchesOfficeWasm,
 //      touchesPdfWasm; with the PDF one, its fonts' upstream pins,
-//      pack-assets.py --check), the client's bundled licences against their
+//      pack-assets.py --check), the app's companion font built again
+//      (ci/companion-font.sh) when it or what makes it changed
+//      (touchesCompanionFont), the client's bundled licences against their
 //      sources when either changed (touchesClientLicenses), and clippy + tests for only the Rust crates the
 //      batch touched (untouched crates keep their Step 4 receipts).
 //   7. Red: bisect the stack (smallest failing prefix), eject only the
@@ -311,6 +313,8 @@ export const PDF_WASM_SOURCES_TEST = "pill/scripts/tests/pdf-wasm-sources.sh";
 export const PDF_WASM_PREBUILT = "pill/client/app/src/deliverables/pdf/wasm/";
 /** Holds the PDF engine's fonts and their licences to their publishers' sha256s (`--check`: offline, no build). */
 export const PDF_FONT_PINS = "pill/crates/pdf-wasm/scripts/pack-assets.py";
+/** Builds the app's companion to Instrument Sans again and holds the shipped one to it, byte for byte (Linux; fetches uv, its tools and Inter). */
+export const COMPANION_FONT = "pill/scripts/ci/companion-font.sh";
 /** Holds the licence texts and notices the client ships to their sources (`--check`: offline, no build). */
 export const CLIENT_LICENSES = "pill/scripts/client-licenses.mjs";
 /** The brand icon gate every release runs, and the list of drawings that may stay outside the sprite, file by file. */
@@ -2183,6 +2187,10 @@ export function planVerification(files, fs, plan = {}) {
   if (touchesPdfWasm(files) && fs.exists(PDF_FONT_PINS)) {
     add({ name: "pdf: fonts are their publishers'", cwd: ".", cmd: `python3 -I ${sh(PDF_FONT_PINS)} --check`, keys: ["pdf:font-pins"] });
   }
+  // The app's companion font, against what its script builds: an edit of the script without a fresh font stops here.
+  if (touchesCompanionFont(files) && fs.exists(COMPANION_FONT)) {
+    add({ name: "client: the companion font is what its script builds", cwd: ".", cmd: `bash ${sh(COMPANION_FONT)}`, keys: ["client:companion-font"] });
+  }
   // The client's bundled licence texts and notices, against what they are copies of.
   if (touchesClientLicenses(files) && fs.exists(CLIENT_LICENSES)) {
     add({ name: "client: bundled licences match their sources", cwd: ".", cmd: `node ${sh(CLIENT_LICENSES)} --check`, keys: ["client:licenses"] });
@@ -3263,6 +3271,21 @@ export function touchesOfficeWasm(files) {
  */
 export function touchesPdfWasm(files) {
   return files.some((f) => (f.startsWith("pill/crates/pdf-wasm/") && !neverCompiledIn(f)) || f === "rust-toolchain.toml" || f.startsWith(PDF_WASM_PREBUILT));
+}
+
+/**
+ * Whether `files` touch the app's companion font, the script and pins that make
+ * it, the Instrument Sans it is measured against, or what companion-font.sh
+ * runs.
+ */
+export function touchesCompanionFont(files) {
+  return files.some(
+    (f) =>
+      f === COMPANION_FONT ||
+      f === "pill/scripts/ci/setup-uv.sh" ||
+      f.startsWith("pill/client/app/tools/fonts/instrument-companion.") ||
+      /^pill\/client\/app\/public\/fonts\/InstrumentSans-(?:companion|latin)\.woff2$/.test(f),
+  );
 }
 
 /**

@@ -4,7 +4,9 @@
 # again with the pinned fonttools and brotli, measured, and compared byte for
 # byte. An edit of the script without a fresh font fails here, as does a font
 # changed by hand. Inter comes from its own release, pinned by SHA-256.
-# Installs uv (setup-uv.sh); all else goes to a folder removed at the end.
+# Installs uv (setup-uv.sh). What it builds and downloads itself goes to a
+# folder removed at the end; uv's own cache stays in its default place in the
+# home folder (harmless on a runner that is thrown away).
 #
 #   bash pill/scripts/ci/companion-font.sh
 set -euo pipefail
