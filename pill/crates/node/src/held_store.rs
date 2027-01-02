@@ -5,10 +5,12 @@
 //! fire until the store is let go.
 
 use std::backtrace::Backtrace;
+use std::collections::HashMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use crate::node::Node;
@@ -112,6 +114,12 @@ fn own_function(line: &str) -> Option<String> {
 /// where it is in the source (`at`, the line after it). With line tables alone
 /// for debug info, a function anything was inlined into is named so, and its
 /// closures and async blocks as `{closure#0}`; the others by their symbols.
+///
+/// The path is the file's module and the items the line is in, so a method of
+/// an `impl` outside its type's own module is named by where the `impl` is:
+/// `vm::reaper::VmManager::x` of one in `vm/reaper.rs`, where its symbol would
+/// say `vm::VmManager::x`. A test that names such a look goes by the former
+/// for a bare frame.
 fn own_bare_function(line: &str, at: &str) -> Option<String> {
     let line = line.trim_start();
     // One that another was inlined into has no number of its own.
@@ -122,20 +130,101 @@ fn own_bare_function(line: &str, at: &str) -> Option<String> {
     let mut at = at.trim_start().strip_prefix("at ")?.rsplitn(3, ':');
     let (_column, number, file) = (at.next()?, at.next()?.parse().ok()?, at.next()?);
     // Told from the package's folder, where its tests run.
-    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let file = package.join(file);
     let module = file.strip_prefix(package).ok()?.strip_prefix("src").ok()?.with_extension("");
     let mut path: Vec<String> = module.iter().map(|part| part.to_string_lossy().into_owned()).collect();
     path.pop_if(|last| matches!(last.as_str(), "mod" | "lib"));
-    path.extend(items_around(&std::fs::read_to_string(&file).ok()?, number)?);
+    path.extend(items_around(&code_lines_of(&file)?, number)?);
     Some(path.join("::"))
 }
 
-/// The items line `number` of `source` is in, down to its function, told by
-/// how rustfmt lays them out: an item ends at a `}` as far in as it begins.
-fn items_around(source: &str, number: usize) -> Option<Vec<String>> {
+/// The [`code_lines`] of a source file, read once however many looks come
+/// through it.
+fn code_lines_of(file: &Path) -> Option<Arc<Vec<String>>> {
+    static READ: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<String>>>>> = OnceLock::new();
+    let mut read = READ.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lines) = read.get(file) {
+        return Some(lines.clone());
+    }
+    let lines = Arc::new(code_lines(&std::fs::read_to_string(file).ok()?));
+    read.insert(file.to_owned(), lines.clone());
+    Some(lines)
+}
+
+/// The lines of `source`, those that begin within a string or a comment left
+/// empty: a `}` or a `mod` there is no code.
+fn code_lines(source: &str) -> Vec<String> {
+    let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
+    let (mut at, mut line) = (0, 0);
+    while let Some(code) = source[at..].find(['"', '\'', '/', 'r']) {
+        line += source[at..at + code].matches('\n').count();
+        at += code;
+        let literal = &source[at..at + literal_len(&source[at..])];
+        for _ in literal.matches('\n') {
+            line += 1;
+            if let Some(within) = lines.get_mut(line) {
+                within.clear();
+            }
+        }
+        at += literal.len();
+    }
+    lines
+}
+
+/// How much of `rest` the string, character or comment it begins with takes,
+/// or 1 where it begins with none: a lifetime, a division, a name.
+fn literal_len(rest: &str) -> usize {
+    let closed_by = |quote: char| {
+        let mut escaped = false;
+        let mut within = rest.char_indices().skip(1);
+        let end = within.find(|(_, c)| {
+            let ends = !escaped && *c == quote;
+            escaped = !escaped && *c == '\\';
+            ends
+        });
+        end.map_or(rest.len(), |(at, _)| at + 1)
+    };
+    if rest.starts_with("//") {
+        return rest.find('\n').unwrap_or(rest.len());
+    }
+    if rest.starts_with("/*") {
+        // One may be within another.
+        let (mut at, mut depth) = (2, 1);
+        while depth > 0 {
+            let Some(next) = rest[at..].find(['/', '*']) else { return rest.len() };
+            at += next;
+            let step = match rest.get(at..at + 2) {
+                Some("/*") => 1,
+                Some("*/") => -1,
+                _ => 0,
+            };
+            depth += step;
+            at += if step == 0 { 1 } else { 2 };
+        }
+        return at;
+    }
+    if let Some(raw) = rest.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let Some(within) = raw[hashes..].strip_prefix('"') else { return 1 };
+        let end = format!("\"{}", "#".repeat(hashes));
+        return within.find(&end).map_or(rest.len(), |at| rest.len() - within.len() + at + end.len());
+    }
+    let mut chars = rest.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some('"'), ..) => closed_by('"'),
+        (Some('\''), Some('\\'), _) | (Some('\''), _, Some('\'')) => closed_by('\''),
+        _ => 1,
+    }
+}
+
+/// The items line `number` of a source's [`code_lines`] is in, down to its
+/// function, told by how rustfmt lays them out: an item ends at a `}` as far
+/// in as it begins. An `impl` adds its type's name alone, wherever the type is
+/// from ([`own_bare_function`]).
+fn items_around(lines: &[String], number: usize) -> Option<Vec<String>> {
     let mut around: Vec<(usize, Option<String>)> = Vec::new();
-    for (line, text) in (1..=number).zip(source.lines()) {
+    for (line, text) in (1..=number).zip(lines) {
         let item = text.trim_start();
         let indent = text.len() - item.len();
         if let Some(name) = item_named(item) {
@@ -237,8 +326,49 @@ mod tests {
 }
 "#;
     for (line, items) in [(2, "Start::drop"), (8, "Start::reopen::within"), (14, "Start::reopen"), (20, "Shared::one"), (26, "tests::two")] {
-        assert_eq!(items_around(source, line).unwrap().join("::"), items, "line {line}");
+        assert_eq!(items_around(&code_lines(source), line).unwrap().join("::"), items, "line {line}");
     }
+    // Below what `source` holds of items and their ends, it is in this still.
+    assert_eq!(own_bare_function("   3: a_look_through", &here(line!())).as_deref(), Some(of));
+}
+
+#[test]
+fn what_a_string_or_a_comment_holds_ends_no_item_and_begins_none() {
+    let source = r###"mod tests {
+    const SCRIPT: &str = "#!/bin/sh
+frame() {
+  echo \"$1\"
+}
+mod within {
+";
+    const RAW: &str = r#"
+say "}"
+}
+fn within() {
+"#;
+    /* One /* within another */
+}
+    */
+    // It's "one quote, and an apostrophe.
+    fn quotes<'a>(of: &'a str) -> [char; 3] {
+        ['"', '\'', '\\']
+    }
+
+    fn last() -> usize {
+        4 / 2
+    }
+}
+
+fn after() {
+    let _ = 1;
+}
+"###;
+    let lines = code_lines(source);
+    for (line, items) in [(8, "tests"), (16, "tests"), (18, "tests::quotes"), (22, "tests::last"), (27, "after")] {
+        assert_eq!(items_around(&lines, line).unwrap().join("::"), items, "line {line}");
+    }
+    let empty: Vec<usize> = (1..).zip(&lines).filter(|(_, line)| line.is_empty()).map(|(line, _)| line).collect();
+    assert_eq!(empty, [3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 20, 25]);
 }
 
 tokio::task_local! {
