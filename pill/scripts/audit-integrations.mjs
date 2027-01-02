@@ -6149,6 +6149,7 @@ async function selfTest() {
     ['a query on the mirror', `${bskMirror}?x=1`],
     ['a file of the mirror outside its releases', 'https://github.com/pill-tech/pill-browserskill/raw/main/bsk.zip'],
     ['the mirror over http', bskMirror.replace('https:', 'http:')],
+    ["the mirror's path on another host", bskMirror.replace('github.com', 'evil.example')],
   ]) ok(downloadProblem(bsk, url) !== null, `${what} is refused`);
   const bskReleases = 'https://github.com/pill-tech/pill-browserskill/releases/download/';
   const linkCli = { id: 'dev.pill.stripe-link', upstream_repo: 'https://github.com/stripe/link-cli' };
