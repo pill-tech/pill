@@ -134,16 +134,19 @@ internal class OffstageProcess private constructor(private val app: Context) : O
     }
 
     private inner class Raised(private val id: Long, private val page: String) : OffstageDesk.View, ServiceConnection {
-        /** On `thread` alone, both. */
+        /** On `thread` alone. */
         private var view: IBinder? = null
-        private var ended = false
+        /** Set on `thread`, and read wherever something is still said. */
+        @Volatile private var ended = false
 
         /** Where the view's process says things. */
         private val told = OffstageLine.End { code, data ->
             when (code) {
                 OffstageLine.SAID -> {
                     val pipe = OffstageLine.pipe(data)
-                    back.execute { OffstageLine.text(pipe, OffstageRules.SAID_MOST)?.let { said -> at { hear(id, said) } } }
+                    // Of a view that has ended nothing is read, nor is its pipe kept open behind what is.
+                    if (ended) drop(pipe)
+                    else back.execute { if (ended) drop(pipe) else OffstageLine.text(pipe, OffstageRules.SAID_MOST)?.let { said -> at { hear(id, said) } } }
                 }
                 OffstageLine.LOST -> {
                     val why = OffstageFault.of(data.readString()) ?: OffstageFault.DIED
@@ -179,6 +182,10 @@ internal class OffstageProcess private constructor(private val app: Context) : O
             endProcess()
         }
 
+        private fun drop(pipe: ParcelFileDescriptor) {
+            runCatching { pipe.close() }
+        }
+
         fun unbind() {
             runCatching { app.unbindService(this) }
         }
@@ -186,14 +193,14 @@ internal class OffstageProcess private constructor(private val app: Context) : O
 
     /**
      * Ends the view's process and waits until the system too has it as gone: a view asked for before that would be given to the one
-     * that is ending. A few milliseconds, and never on the app's own thread.
+     * that is ending. A few milliseconds, never more than `GONE_MOST_MS`, and never on the app's own thread.
      */
     private fun endProcess() {
         val name = "${app.packageName}:offstage"
-        val running = app.getSystemService(ActivityManager::class.java)
+        val running: ActivityManager? = app.getSystemService(ActivityManager::class.java)
         val until = SystemClock.uptimeMillis() + GONE_MOST_MS
         while (true) {
-            val its = running.runningAppProcesses.orEmpty().filter { it.processName == name && it.uid == Process.myUid() && it.pid != Process.myPid() }
+            val its = running?.runningAppProcesses.orEmpty().filter { it.processName == name && it.uid == Process.myUid() && it.pid != Process.myPid() }
             if (its.isEmpty() || SystemClock.uptimeMillis() > until) return
             its.forEach { Process.killProcess(it.pid) }
             SystemClock.sleep(GONE_POLL_MS)
@@ -201,6 +208,7 @@ internal class OffstageProcess private constructor(private val app: Context) : O
     }
 
     companion object {
+        /** Killed, a process is gone in milliseconds; one that is not is waited for no longer than this. */
         private const val GONE_MOST_MS = 1_000L
         private const val GONE_POLL_MS = 10L
         private var made: OffstageProcess? = null

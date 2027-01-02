@@ -19,6 +19,8 @@ export class OverTime extends Error {}
 export class Unavailable extends Unread {}
 /** The view is not there any more, or was not to be had just then: that says nothing of the file, nor of whether there is one. */
 export class Gone extends Unread {}
+/** The shell takes no file so long (`textMost`): it is not asked, and the file is drawn as if there were no such view. */
+export class TooLong extends TooLarge {}
 /** Nothing was asked for a while: the view goes, with nothing to stop in it. */
 export class Idle extends Error {}
 
@@ -117,6 +119,7 @@ export function nativeFrame(shell: NativeOffstageTransport, code: string, startM
     shutting = Promise.all([shutting, done]).then(() => undefined);
   };
   const open = async (as: "drawing" | "slide" | "site", text: string, side: number, timeoutMs: number): Promise<Extract<Told, { t: "opened" }>> => {
+    if (shell.textMost !== undefined && text.length > shell.textMost) throw new TooLong();
     // Once it has started, a file is for this view alone: one started anew would take its time from the file's.
     const got = await shell.open({ ...(sessionId === undefined ? {} : { sessionId }), code, as, text: wellFormed(text), side, timeoutMs });
     if (typeof got?.sessionId !== "string") throw new Unavailable("No drawing view");

@@ -131,13 +131,15 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// The app was put away (`didEnterBackground`) since it was last in front, so coming back is a return; false while it
     /// was only inactive (Notification Center, Control Center, a system sheet over it). Main thread only.
     private var didEnterBackground = false
-    /// The web view that draws files and is never shown (`PillOffstage.swift`): none until one is asked for.
-    private lazy var offstage = PillOffstage(pool: { [weak self] in self?.bridge?.webView?.configuration.processPool })
+    /// The web view that draws files and is never shown (`PillOffstage.swift`): none until one is asked for. Made in `load()`,
+    /// before the page can ask or leave, as it is asked on the bridge's thread and told of a page's leaving on the main one.
+    private var offstage: PillOffstage!
 
     /// How long `pushRegister` waits for APNs before giving up.
     private static let registrationWait: TimeInterval = 30
 
     override public func load() {
+        offstage = PillOffstage(pool: { [weak self] in self?.bridge?.webView?.configuration.processPool })
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(didRegisterForPush(_:)), name: .capacitorDidRegisterForRemoteNotifications, object: nil)
         center.addObserver(self, selector: #selector(didFailToRegisterForPush(_:)), name: .capacitorDidFailToRegisterForRemoteNotifications, object: nil)
@@ -208,6 +210,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     deinit {
+        // A view still up is held by its own web view until it is ended.
+        if let offstage { DispatchQueue.main.async { offstage.left() } }
         NotificationCenter.default.removeObserver(self)
         CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
     }

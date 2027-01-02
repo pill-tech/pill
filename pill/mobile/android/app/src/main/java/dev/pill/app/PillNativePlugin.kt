@@ -1856,7 +1856,7 @@ class PillNativePlugin : Plugin() {
         offstage.at { paint(req, offstageSays(call)) }
     }
 
-    /** Takes the view down; with `kill`, whatever it is doing. Its process has ended once this resolves. */
+    /** Takes the view down; with `kill`, whatever it is doing. Resolves once its process has ended, or has been waited for a second. */
     @PluginMethod
     fun offstageClose(call: PluginCall) {
         if (!offstageMade.isInitialized()) return call.resolve()

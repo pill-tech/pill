@@ -56,9 +56,13 @@ internal class OffstagePaint(val sessionId: String, val across: Double, val down
 
 /** What may be asked, the page the view runs, and what is made of its answers. */
 internal object OffstageRules {
-    /** The most bytes of the app's own script, and of a file's text. */
+    /** The most bytes of the app's own script. */
     const val CODE_MOST = 2 shl 20
-    const val TEXT_MOST = 32 shl 20
+    /**
+     * The most characters of a file's text, as the page counts them: it asks for none longer (`ANDROID_TEXT_MOST` in
+     * `client/app/src/platform/native.ts`). Each copy on its way is two bytes a character in this process's heap once one of them is not ASCII.
+     */
+    const val TEXT_MOST = 8 shl 20
     /** Every side of a picture is under this, and its points are no more than `CANVAS_MOST` (`bounds.ts`). */
     const val SIDE_MOST = 16_384
     const val CANVAS_MOST = 4_000_000
@@ -99,7 +103,7 @@ internal object OffstageRules {
     fun within(ms: Double?): Long = if (ms == null || ms.isNaN()) USUAL_MS else ms.coerceIn(SHORTEST_MS.toDouble(), LONGEST_MS.toDouble()).toLong()
 
     fun allows(req: OffstageOpen): Boolean =
-        req.code.isNotEmpty() && fits(req.code, CODE_MOST) && fits(req.text, TEXT_MOST) && req.kind in KINDS &&
+        req.code.isNotEmpty() && fits(req.code, CODE_MOST) && req.text.length <= TEXT_MOST && req.kind in KINDS &&
             req.side >= 0.0 && req.side < SIDE_MOST && staysAScript(req.code)
 
     fun allows(req: OffstagePaint): Boolean {
@@ -149,6 +153,8 @@ internal object OffstageRules {
         } catch (_: IllegalArgumentException) {
             return false
         }
+        // Padded, those 32 characters are fewer bytes than a PNG's head.
+        if (head.size < 24) return false
         val u32 = { at: Int -> (0..3).fold(0L) { n, i -> n shl 8 or (head[at + i].toLong() and 0xff) } }
         return PNG.indices.all { head[it] == PNG[it] } && u32(12) == 0x49484452L && u32(16) == across.toLong() && u32(20) == down.toLong()
     }
@@ -188,7 +194,7 @@ internal class OffstageDesk(private val stage: Stage, private val secret: () -> 
     interface View {
         /** Runs a script in its page. */
         fun run(js: String)
-        /** Ends its process, whatever that is doing: gone once this returns. */
+        /** Ends its process, whatever that is doing, and waits until it has gone, for a second at the most. */
         fun end()
     }
 

@@ -280,7 +280,10 @@ class OffstageDeskTest {
     @Test
     fun `a picture is a PNG of the size asked for, or none`() {
         val id = up()
-        for (bad in listOf("", "AAAA", png(8, 9), png(9, 8), "!".repeat(60), "AAAA" + png(8, 8), png(8, 8).take(40))) {
+        // The head of one of 8 by 8, cut at 22 bytes and at 23 and padded there, with as much after it as a whole one has.
+        val cut = listOf("iVBORw0KGgoAAAANSUhEUgAAAAgAAA==", "iVBORw0KGgoAAAANSUhEUgAAAAgAAAA=")
+        assertEquals(listOf(22, 23), cut.map { Base64.getDecoder().decode(it).size })
+        for (bad in listOf("", "AAAA", png(8, 9), png(9, 8), "!".repeat(60), "AAAA" + png(8, 8), png(8, 8).take(40)) + cut.map { it + "A".repeat(28) }) {
             desk.paint(paint(id)) { told += it }
             say("painted") { put("png", bad) }
             assertEquals(bad, refused(OffstageFault.FAILED), told.last())
@@ -288,14 +291,34 @@ class OffstageDeskTest {
         desk.paint(paint(id)) { told += it }
         say("opened")
         assertEquals(refused(OffstageFault.FAILED), told.last())
+        assertEquals("the view is as it was", 0, view.ended)
+    }
+
+    @Test
+    fun `a file's text is bounded by its characters, whatever they are`() {
+        val most = "•" + "x".repeat(OffstageRules.TEXT_MOST - 1)
+        assertEquals(8 shl 20, most.length)
+        val id = up()
+        desk.open(open(id, kind = "slide", text = most)) { told += it }
+        assertEquals(most, view.asked.getString("text"))
+        say("opened") { put("drawn", true) }
+        assertTrue((told.removeAt(0) as OffstageTold.Opened).drawn)
+        val ran = view.ran.size
+        desk.open(open(id, kind = "slide", text = most + "x")) { told += it }
+        assertEquals(listOf(refused(OffstageFault.REFUSED)), told)
+        assertEquals("it is not given to the view, which is as it was", listOf(ran, 0), listOf(view.ran.size, view.ended))
+        for (text in listOf("•".repeat(OffstageRules.TEXT_MOST), "x".repeat(OffstageRules.TEXT_MOST))) {
+            assertTrue(OffstageRules.allows(open(text = text)))
+            assertFalse(OffstageRules.allows(open(text = text + "•")))
+        }
     }
 
     @Test
     fun `what may be asked is bounded`() {
-        val fine = listOf(open(), open(kind = "slide"), open(kind = "site", side = 0.0), open(text = ""), open(code = "x".repeat(OffstageRules.CODE_MOST)), open(text = "é".repeat(OffstageRules.TEXT_MOST / 2)), open(code = "'<!--'"), open(code = "'<script'"))
+        val fine = listOf(open(), open(kind = "slide"), open(kind = "site", side = 0.0), open(text = ""), open(code = "x".repeat(OffstageRules.CODE_MOST)), open(code = "'<!--'"), open(code = "'<script'"))
         fine.forEachIndexed { i, req -> assertTrue("$i", OffstageRules.allows(req)) }
         val not = listOf(
-            open(code = ""), open(code = "x".repeat(OffstageRules.CODE_MOST + 1)), open(text = "é".repeat(OffstageRules.TEXT_MOST / 2) + "x"), open(text = "€".repeat(OffstageRules.TEXT_MOST / 3 + 1)),
+            open(code = ""), open(code = "x".repeat(OffstageRules.CODE_MOST + 1)), open(code = "é".repeat(OffstageRules.CODE_MOST / 2) + "x"), open(code = "€".repeat(OffstageRules.CODE_MOST / 3 + 1)),
             open(kind = "page"), open(kind = ""), open(side = -1.0), open(side = 16_384.0), open(side = Double.NaN), open(side = Double.POSITIVE_INFINITY),
             open(code = "'</SCRIPT'"), open(code = "'<!--<Script'"),
         )
@@ -345,7 +368,7 @@ class OffstageDeskTest {
         val from = PipedInputStream(1 shl 12)
         val to = PipedOutputStream(from)
         val writes = thread { OffstagePipe.write(to, text) }
-        assertEquals(text, OffstagePipe.read(from, OffstageRules.TEXT_MOST))
+        assertEquals(text, OffstagePipe.read(from, OffstageRules.TEXT_MOST * 6))
         writes.join()
 
         val whole = ByteArrayOutputStream().also { OffstagePipe.write(it, "words") }.toByteArray()

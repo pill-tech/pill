@@ -8,9 +8,11 @@ import Network
 import PillCore
 import WebKit
 
-/// Main thread only, but for `ask`'s looking over and the reading of answers, which are done on `queue`.
+/// Made on the main thread, and that thread's only, but for `ask` and `close`, which any may call, and the looking over and the reading of
+/// answers, which are done on `queue`. No web view is made before one is asked for.
 final class PillOffstage: OffstageStage {
-    private lazy var desk = OffstageDesk(stage: self)
+    /// There before anything is asked: set as this is made, and never again.
+    private var desk: OffstageDesk!
     /// Files and pictures of megabytes are read and written out here: in order, and never on the app's own thread.
     private let queue = DispatchQueue(label: "dev.pill.app.offstage", qos: .userInitiated)
 
@@ -20,13 +22,18 @@ final class PillOffstage: OffstageStage {
     /// The app page's own process pool, asked for as each view is made.
     private let pool: () -> WKProcessPool?
 
-    init(pool: @escaping () -> WKProcessPool?) { self.pool = pool }
+    init(pool: @escaping () -> WKProcessPool?) {
+        self.pool = pool
+        desk = OffstageDesk(stage: self)
+    }
 
     /// Gives the view a command: `make` looks it over, and nil is one past what may be asked. `tell` is called once.
+    /// Should the page leave (`left`) before the command's turn on the main thread, it is `gone`.
     func ask(_ make: @escaping () -> OffstageAsk?, _ tell: @escaping OffstageDesk.Tell) {
+        let turn = desk.turn
         queue.async {
             guard let ask = make() else { return tell(.refused(.refused)) }
-            DispatchQueue.main.async { self.desk.ask(ask, tell) }
+            DispatchQueue.main.async { self.desk.ask(ask, turn: turn, tell) }
         }
     }
 

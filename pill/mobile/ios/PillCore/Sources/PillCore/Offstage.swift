@@ -246,7 +246,7 @@ public protocol OffstageStage: AnyObject {
 }
 
 /// The one view and who has it: one file at a time, its answer waited for so long and no longer. All of it on one thread, the
-/// main one, as a web view is.
+/// main one, as a web view is, but for `turn`.
 public final class OffstageDesk {
     public typealias Tell = (OffstageTold) -> Void
 
@@ -272,6 +272,16 @@ public final class OffstageDesk {
     private var session: Session?
     /// Numbers the commands and the views, never the same twice.
     private var last = 0
+    private let lock = NSLock()
+    /// How many times the page has left: under `lock`.
+    private var leaves = 0
+
+    /// Whose turn it is: another once the page has left. Taken, on any thread, as a command comes, and shown with it (`ask`).
+    public var turn: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return leaves
+    }
 
     public init(stage: OffstageStage) { self.stage = stage }
 
@@ -280,7 +290,10 @@ public final class OffstageDesk {
         return last
     }
 
-    public func ask(_ ask: OffstageAsk, _ tell: @escaping Tell) {
+    /// `turn`: what it was as the command came. Looked over on a thread of its own, one may get here after the page that sent it
+    /// has left: no view is begun for it, nor one that is there asked.
+    public func ask(_ ask: OffstageAsk, turn: Int, _ tell: @escaping Tell) {
+        guard turn == self.turn else { return tell(.refused(.gone)) }
         switch ask.what {
         case let .open(sessionId, code): open(ask, sessionId, code, tell)
         case let .paint(sessionId, _, _):
@@ -333,8 +346,13 @@ public final class OffstageDesk {
     }
 
     /// The page that asked has left, or the app was put away, where a command's time runs on and the view is stopped: that is
-    /// no word of the file.
-    public func left() { end(.gone) }
+    /// no word of the file. What is still on its way from that page comes to nothing.
+    public func left() {
+        lock.lock()
+        leaves += 1
+        lock.unlock()
+        end(.gone)
+    }
 
     /// What view `id`'s page said. Anything out of turn is nothing.
     public func hear(_ id: Int, _ said: OffstageSaid) {

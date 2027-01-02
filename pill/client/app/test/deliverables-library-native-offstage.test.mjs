@@ -427,6 +427,39 @@ test("a phone's app has such a view too, and is asked the same", async (t) => {
   }
 });
 
+test("Android's app is asked for no file past eight million characters, which the page draws itself, and the next has the view", async (t) => {
+  const MOST = 8 << 20;
+  // One character that is not ASCII, and every one of them has two bytes in Java.
+  const most = "•" + "x".repeat(MOST - 1);
+  for (const long of [most + "x", "•".repeat(MOST + 1), "x".repeat(MOST) + "•"]) {
+    const shell = shellOf();
+    await t.test(`${long.length} of them, the last ${long.at(-1)}`, async (t) => {
+      const { offstage, nativeTransport } = await page(t, null, phoneOf("android", shell));
+      assert.equal(nativeTransport().textMost, MOST);
+      const open = (text) => offstage(live(), (s) => s.open("slide", text, 720));
+      // No frame is asked for in its place either: `page` throws where one is.
+      assert.equal(await open(long), null);
+      assert.equal(await open(long), null, "nor is it slow, or not to be had");
+      assert.ok(shell.of("open").every(isProbe), "the shell is not given it");
+      assert.ok((await open(most)).drawn);
+      assert.equal((await open("<svg/>")).title, "<svg/>");
+      const [probe, ...files] = shell.of("open");
+      assert.ok(isProbe(probe) && files.length === 2 && files[0].text === most, "the longest there may be goes whole");
+      assert.deepEqual(files.map((q) => q.sessionId), ["s1", "s1"], "the one view has them all");
+      assert.deepEqual(shell.of("close"), []);
+    });
+  }
+  for (const kind of ["ios", "desktop"]) {
+    await t.test(`${kind} takes it`, async (t) => {
+      const shell = shellOf();
+      const { offstage, nativeTransport } = await (kind === "ios" ? page(t, null, phoneOf(kind, shell)) : page(t, shell));
+      assert.equal(nativeTransport().textMost, undefined);
+      assert.ok((await offstage(live(), (s) => s.open("slide", most + "x", 720))).drawn);
+      assert.ok(shell.of("open")[1].text === most + "x");
+    });
+  }
+});
+
 test("a phone's refusals are read as the desktop's are", async (t) => {
   const kinds = { timeout: "OverTime", died: "OverTime", refused: "TooLarge", gone: "Gone", busy: "Unread", unavailable: "Unavailable" };
   for (const [word, name] of Object.entries(kinds)) {

@@ -4,7 +4,8 @@
 //
 // The app for the Mac, for Linux and for a phone or tablet draws it in a web view of the shell's that is never shown, with a
 // process of its own (`nativeStage.ts`): that is asked for first, wherever the shell has one. What follows is the rest: a
-// shell from before it, the app for Windows, and a browser.
+// shell from before it, the app for Windows, and a browser. A file longer than the shell takes (Android's alone has such a
+// bound) is drawn in the app, as where there is neither, and the next has the shell's view again.
 //
 // The frame is the app's sandbox host page once more (`shell/sandboxFrame.ts`), `sandbox="allow-scripts"`, an opaque origin
 // that loads nothing, at an address of its own (`sandbox/draw.html`) that has a process to itself (front.rs,
@@ -24,7 +25,7 @@ import { FRAME_PATH, docMessage, readyOn } from "../../shell/sandboxFrame";
 import { frameToken, inlineScript, FRAME_STYLE } from "../../wiki/diagramFrame";
 import { clip, TooLarge } from "./bounds";
 import { Slow, Unread } from "./keep";
-import { Gone, Idle, nativeFrame, nativeTransport, OverTime, Unavailable } from "./nativeStage";
+import { Gone, Idle, nativeFrame, nativeTransport, OverTime, TooLong, Unavailable } from "./nativeStage";
 import scriptUrl from "./offstage.frame.ts?worker&url";
 
 /** What the frame is asked, and what it says: each answer by its question's `n`. */
@@ -307,8 +308,8 @@ async function apart(signal: AbortSignal, tried = 0): Promise<Frame | null> {
 
 /**
  * Has `use` draw one file in the frame, one at a time in the order asked: null where this browser has no thread to spare
- * for it, and nothing was drawn. Past its time the frame is taken down and `Slow` thrown; as `signal` is aborted it is
- * taken down too, and the next has a new one.
+ * for it, or the shell takes no file so long, and nothing was drawn. Past its time the frame is taken down and `Slow`
+ * thrown; as `signal` is aborted it is taken down too, and the next has a new one.
  */
 export function offstage<T>(signal: AbortSignal, use: (stage: Stage) => Promise<T>): Promise<T | null> {
   const run = line.then(async (): Promise<T | null> => {
@@ -349,6 +350,10 @@ export function offstage<T>(signal: AbortSignal, use: (stage: Stage) => Promise<
           return points;
         },
       });
+    } catch (e) {
+      // It says nothing of the file, nor of the view, which was not asked.
+      if (e instanceof TooLong) return null;
+      throw e;
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);

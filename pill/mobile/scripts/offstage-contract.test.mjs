@@ -55,6 +55,14 @@ test("every side refuses in the same few words, as the message the page reads", 
   assert.match(KT, /call\.reject\(told\.why\.word, told\.why\.name\)/);
 });
 
+test("the page sends Android no longer a file than Android takes", () => {
+  assert.equal(WEB.match(/^const ANDROID_TEXT_MOST = (.*);$/m)?.[1], "8 << 20");
+  assert.equal(DESK.match(/^ +const val TEXT_MOST = (.*)$/m)?.[1], "8 shl 20");
+  assert.ok(WEB.includes('...(on === "android" ? { textMost: ANDROID_TEXT_MOST } : {})'), "and only Android has the bound");
+  assert.match(DESK, /req\.text\.length <= TEXT_MOST/, "in characters, as the page counts them");
+  assert.match(read("README.md"), new RegExp(`on Android ${(8 << 20).toLocaleString("en").replaceAll(",", " ")} characters`));
+});
+
 test("the page each view loads is the desktop's, but for Android's own way out", () => {
   const between = (src, from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)) + to.length);
   const lines = (src) => between(src, "<!doctype html>", "</script></body></html>").split("\n").map((l) => l.trim()).filter(Boolean);
@@ -94,6 +102,13 @@ test("iOS: a view of its own that loads nothing, keeps nothing, and has nothing 
   // To make a pool holds up the app for half a second: it has the page's, and nothing else of the page's.
   assert.doesNotMatch(VIEW + SWIFT, /WKProcessPool\(\)/);
   assert.match(SWIFT, /PillOffstage\(pool: \{ \[weak self\] in self\?\.bridge\?\.webView\?\.configuration\.processPool \}\)/);
+  // Asked on the bridge's thread and told of a page's leaving on the main one: there before either, not made by whichever is first.
+  assert.match(SWIFT, /private var offstage: PillOffstage!/);
+  assert.match(SWIFT, /override public func load\(\) \{\s+offstage = PillOffstage\(/);
+  assert.match(VIEW, /init\(pool: [^{]*\{\s+self\.pool = pool\s+desk = OffstageDesk\(stage: self\)\s+\}/);
+  assert.doesNotMatch(SWIFT + VIEW, /lazy var (offstage|desk)\b/);
+  // Whose turn it is is taken as the command comes, before it is looked over on a thread of its own.
+  assert.match(VIEW, /let turn = desk\.turn\s+queue\.async \{[\s\S]*?desk\.ask\(ask, turn: turn, tell\)/);
 });
 
 test("Android: a view of its own in a process of its own, shut", () => {
@@ -124,11 +139,15 @@ test("Android: a view of its own in a process of its own, shut", () => {
   assert.ok(view.indexOf('setDataDirectorySuffix("offstage")') > 0 && view.indexOf('setDataDirectorySuffix("offstage")') < view.indexOf("return WebView(this)"));
   assert.doesNotMatch(app, /\bWebView\(/);
   assert.match(app, /unbind\(\)\s+endProcess\(\)/);
+  // What a view that has ended still says is not waited for with its pipe open, and a system with no such service stops nothing.
+  assert.match(app, /@Volatile private var ended = false/);
+  assert.match(app, /if \(ended\) drop\(pipe\)\s+else back\.execute \{ if \(ended\) drop\(pipe\) else /);
+  assert.ok(app.includes("running?.runningAppProcesses.orEmpty()"));
   assert.match(read("android/app/proguard-rules.pro"), /^-keep class dev\.pill\.app\.OffstageService \{ public <init>\(\); \}$/m);
 });
 
 test("the view goes with the page that asked and as the app goes to the back, and nothing of a file is logged", () => {
-  assert.equal(SWIFT.match(/offstage\??\.left\(\)/g).length, 2);
+  assert.equal(SWIFT.match(/offstage\??\.left\(\)/g).length, 3);
   assert.equal(KT.match(/^ +offstageLeft\(\)$/gm).length, 4);
   for (const [what, src] of [["iOS", VIEW], ["its core", code(CORE)], ["Android", SERVICE], ["its desk", code(DESK)]]) assert.doesNotMatch(src, /\b(print|NSLog|os_log|Log\.[a-z]|Logger|println|printStackTrace|URLSession\.shared|HttpURLConnection)\b/, what);
 });

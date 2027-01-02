@@ -76,8 +76,8 @@ final class OffstageTests: XCTestCase {
         OffstagePaint(sessionId: sessionId, across: across, down: down, x: x, y: 0, w: 8, h: 8, timeoutMs: timeoutMs)
     }
 
-    private func ask(_ req: OffstageOpen) { desk.ask(OffstageAsk(req)!) { self.told.append($0) } }
-    private func ask(_ req: OffstagePaint) { desk.ask(OffstageAsk(req)!) { self.told.append($0) } }
+    private func ask(_ req: OffstageOpen) { desk.ask(OffstageAsk(req)!, turn: desk.turn) { self.told.append($0) } }
+    private func ask(_ req: OffstagePaint) { desk.ask(OffstageAsk(req)!, turn: desk.turn) { self.told.append($0) } }
 
     private func say(_ t: String, n: Int? = nil, token: String? = nil, to id: Int? = nil, _ more: [String: Any] = [:]) {
         let said: [String: Any] = ["type": "pill-offstage-native", "token": token ?? view.token, "n": n ?? view.n, "t": t]
@@ -247,6 +247,57 @@ final class OffstageTests: XCTestCase {
         desk.left()
         XCTAssertEqual(told, [.refused(.gone)])
         XCTAssertEqual(view.ended, 1)
+    }
+
+    func testWhatWasOnItsWayAsThePageLeftBeginsNoView() {
+        // Taken as it came and looked over elsewhere, it gets here only after the page has left.
+        let turn = desk.turn
+        desk.left()
+        desk.ask(OffstageAsk(open())!, turn: turn) { self.told.append($0) }
+        XCTAssertEqual(told, [.refused(.gone)])
+        XCTAssertTrue(stage.raised.isEmpty)
+
+        // With a view up, and at a file: that one is ended at once, and what was behind it finds neither it nor another.
+        told = []
+        let id = up()
+        let behind = desk.turn
+        ask(paint(id))
+        desk.left()
+        XCTAssertEqual(view.ended, 1)
+        XCTAssertEqual(told, [.refused(.gone)])
+        for late in [OffstageAsk(paint(id))!, OffstageAsk(open(id))!, OffstageAsk(open())!] { desk.ask(late, turn: behind) { self.told.append($0) } }
+        XCTAssertEqual(told, Array(repeating: .refused(.gone), count: 4))
+        XCTAssertEqual(stage.raised.count, 1)
+
+        // The next page has a view of its own, which what is left of the last one's does not disturb.
+        told = []
+        let next = up()
+        desk.ask(OffstageAsk(open(code: "other()"))!, turn: behind) { self.told.append($0) }
+        XCTAssertEqual(told, [.refused(.gone)])
+        XCTAssertEqual(stage.raised.count, 2)
+        XCTAssertEqual(view.ended, 0)
+        ask(paint(next))
+        say("painted", ["png": png(8, 8)])
+        XCTAssertEqual(told.last, .painted(png: png(8, 8)))
+    }
+
+    func testWhoseTurnItIsMayBeAskedOnAnyThreadAsThePageLeaves() {
+        let desk = self.desk!
+        let before = desk.turn
+        let stop = DispatchGroup()
+        for _ in 0..<4 {
+            DispatchQueue.global().async(group: stop) {
+                var last = before
+                for _ in 0..<2_000 {
+                    let now = desk.turn
+                    XCTAssertGreaterThanOrEqual(now, last)
+                    last = now
+                }
+            }
+        }
+        for _ in 0..<500 { desk.left() }
+        stop.wait()
+        XCTAssertEqual(desk.turn, before + 500)
     }
 
     func testItIsLetGoOfOnceNothingIsAskedForAWhile() {

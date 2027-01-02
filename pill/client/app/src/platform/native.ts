@@ -117,6 +117,8 @@ export interface PillDesktopApi {
  * not draw; the view is as it was), `unavailable` (there is no such view here).
  */
 export interface NativeOffstageTransport {
+  /** The most characters of a file's text it may be asked to open; left out where it takes any the library draws. */
+  readonly textMost?: number;
   /**
    * Opens a file's text in the view, started on `code` (the app's own script, `offstage.frame.ts`) if there is none or it runs
    * another. With `sessionId`, in that view and no other: `gone` where it is not there any more, and none is started. `drawn`:
@@ -125,7 +127,7 @@ export interface NativeOffstageTransport {
   open(req: { sessionId?: string; code: string; as: "drawing" | "slide" | "site"; text: string; side: number; timeoutMs: number }): Promise<{ sessionId: string; drawn: boolean; title: string; blurb: string }>;
   /** Paints what is open, all of it `w` by `h` from `x`, `y`, and gives the points as a PNG that is `across` by `down`. */
   paint(req: { sessionId: string; across: number; down: number; x: number; y: number; w: number; h: number; timeoutMs: number }): Promise<ArrayBuffer | Uint8Array | { pngBase64: string }>;
-  /** Takes this page's view down. With `kill`, whatever it is doing: its process has ended once this resolves. Without, only if it is doing nothing. */
+  /** Takes this page's view down. With `kill`, whatever it is doing. Without, only if it is doing nothing. Once this resolves another may be asked for. */
   close(req: { sessionId?: string; kill?: boolean }): Promise<unknown>;
 }
 
@@ -142,6 +144,13 @@ export function pillNativeOf(cap: CapacitorGlobal | undefined): PillNativePlugin
     return null;
   }
 }
+
+/**
+ * The most characters of a file's text that go over Android's bridge. The app's own process has several copies of it at a time
+ * on its way, two bytes a character as soon as one of them is not ASCII, in a heap of some hundred megabytes: past that the
+ * whole app is stopped, not the file. `OffstageDesk.kt` holds to the same (`TEXT_MOST`).
+ */
+const ANDROID_TEXT_MOST = 8 << 20;
 
 /**
  * The phone's and the tablet's hidden web view (`NativeOffstageTransport`), through `PillNative`: a WKWebView of its own on
@@ -162,6 +171,7 @@ export function phoneOffstage(cap: CapacitorGlobal | undefined): NativeOffstageT
     }
   };
   return {
+    ...(on === "android" ? { textMost: ANDROID_TEXT_MOST } : {}),
     open: async (req) => worded(plugin.offstageOpen!(req)),
     paint: async (req) => worded<{ pngBase64: string }>(plugin.offstagePaint!(req)),
     close: async (req) => worded(plugin.offstageClose!(req)),
