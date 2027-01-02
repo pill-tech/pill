@@ -1098,6 +1098,13 @@ impl Feed {
             .collect()
     }
 
+    /// Whether line `line` is among the open ones. Said no before the rows
+    /// hear it closed ([`crate::needs::Rows::line_closed`]), so what is kept
+    /// for a line and then finds it open is always there for that to let go.
+    pub fn line_open(&self, line: u64) -> bool {
+        locked(&self.inner.conns).contains_key(&line)
+    }
+
     /// A terminal's output for line `line` alone, as [`Feed::to_lines`]
     /// bounded, waiting `wait` at most for the room it lacks: a replay
     /// pushed with backpressure, never a burst into a full queue.
@@ -3766,6 +3773,11 @@ async fn handle(
             let reads = session.reads.clone();
             tasks.spawn(async move {
                 let Ok(leave) = reads.acquire_owned().await else { return };
+                // A device whose access was taken away has nothing more read.
+                // What `arrived` kept for it goes as the line closes.
+                if conn.is_cut() || conn.is_closed() {
+                    return;
+                }
                 let binary = Binary {
                     bytes: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE),
                     files: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE) && conn.has_feature(pill_proto::client::BINARY_FILES_FEATURE),
@@ -3813,9 +3825,9 @@ async fn handle(
         }
         ClientFrame::Cmd(command) => {
             // Waits when too many wait already, which holds up only this
-            // client's own line.
+            // client's own line, and never its end.
             let lane = if held_lane(&command.name) { &commands.held } else { &commands.ordered };
-            if lane.send(Waiting(command)).await.is_err() {
+            if !queue_command(conn, lane, command).await {
                 return false;
             }
         }
@@ -4561,6 +4573,33 @@ fn kept_for_replay(name: &str, output: &pill_proto::Output) -> bool {
     !(UNRECORDED_SETUP.contains(&name) || name == pill_proto::CUA_TAKEOVER_COMMAND || (name == UNRECORDED_PAIRING && matches!(output, pill_proto::Output::SignInLink { .. })))
 }
 
+/// Puts `command` on `lane`, once it has room: false where the line is to end
+/// instead. A line cut or closed meanwhile waits no longer, however long the
+/// command under way takes, so its client is told why at once.
+async fn queue_command(conn: &Conn, lane: &mpsc::Sender<Waiting>, command: CommandFrame) -> bool {
+    let sending = lane.send(Waiting(command));
+    tokio::pin!(sending);
+    let mut nudged = false;
+    let queued = loop {
+        tokio::select! {
+            biased;
+            sent = &mut sending => break sent.is_ok(),
+            _ = conn.nudged() => {
+                if conn.is_cut() || conn.is_closed() {
+                    break false;
+                }
+                nudged = true;
+            }
+        }
+    };
+    // Nudged for something else (to catch its client up): the line's own loop
+    // is still to see to that.
+    if nudged {
+        conn.nudge();
+    }
+    queued
+}
+
 /// Applies a lane's commands one at a time, in the order they came, and
 /// answers each.
 async fn answer_commands(inner: Arc<Inner>, conn: Arc<Conn>, mut waiting: mpsc::Receiver<Waiting>) {
@@ -4850,6 +4889,44 @@ const HANDSHAKE_MOST: usize = 64 << 10;
 #[cfg(test)]
 mod held_aside_tests {
     use super::*;
+
+    /// A line nudged as it waits for room on a lane, for anything but its
+    /// end: it waits on, and the nudge is there still for its own loop. One
+    /// not nudged is not nudged by it, and one cut waits no longer.
+    #[tokio::test]
+    async fn a_nudge_taken_as_a_command_waits_for_room_is_given_back() {
+        let command = |id: &str| CommandFrame { id: id.into(), name: "thread.rename".into(), args: serde_json::Value::Null, expect: Vec::new(), raw: None };
+        let conn = || Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 16, bytes: 1 << 20, held: 16, low: 0 });
+        let nudged = |conn: &Conn| futures_util::FutureExt::now_or_never(conn.nudged()).is_some();
+        fn waits(queueing: impl std::future::Future<Output = bool> + Unpin) -> bool {
+            futures_util::FutureExt::now_or_never(queueing).is_none()
+        }
+        for nudge in [false, true] {
+            let conn = conn();
+            let (lane, mut waiting) = mpsc::channel(1);
+            assert!(queue_command(&conn, &lane, command("one")).await, "there is room");
+            let mut queueing = Box::pin(queue_command(&conn, &lane, command("two")));
+            assert!(waits(&mut queueing));
+            if nudge {
+                conn.nudge();
+                assert!(waits(&mut queueing), "it waits on");
+                assert!(!nudged(&conn), "the premise: it took the nudge");
+            }
+            assert_eq!(waiting.recv().await.unwrap().0.id, "one");
+            assert!(queueing.await);
+            assert_eq!(waiting.recv().await.unwrap().0.id, "two");
+            assert_eq!(nudged(&conn), nudge);
+        }
+        let conn = conn();
+        let (lane, mut waiting) = mpsc::channel(1);
+        assert!(queue_command(&conn, &lane, command("one")).await);
+        let mut queueing = Box::pin(queue_command(&conn, &lane, command("two")));
+        assert!(waits(&mut queueing));
+        conn.cut("signed out");
+        assert!(!queueing.await, "the line is to end");
+        assert_eq!(waiting.recv().await.unwrap().0.id, "one");
+        assert!(waiting.try_recv().is_err(), "and the command is on no lane");
+    }
 
     /// Says it is dropped, as the bytes a wiped answer holds are.
     struct Dropped(Arc<std::sync::atomic::AtomicBool>);

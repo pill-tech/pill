@@ -214,8 +214,13 @@ pub trait Rows: Send + Sync + 'static {
     /// first. Where its task was aborted, its reads were only told to end: none
     /// is polled again, but one being polled on another thread just then
     /// goes on to its next wait, and may keep something for the line after
-    /// this. That is let go of as the line is found gone
-    /// ([`LinePush::Gone`](crate::LinePush::Gone)).
+    /// this. Whoever keeps it sees to that itself, each in its own way: a
+    /// terminal's viewer goes as the next push to it finds the line gone
+    /// ([`LinePush::Gone`](crate::LinePush::Gone)), a text to read aloud is
+    /// refused where its session is gone, a recording streamed in pieces is
+    /// dropped after a while idle (90 s), and a desktop taken over is left
+    /// again at once where its line is open no more
+    /// ([`Feed::line_open`](crate::Feed::line_open)).
     fn line_closed(&self, line: u64) {
         let _ = line;
     }

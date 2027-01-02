@@ -107,6 +107,7 @@ impl Devices for Door {
 /// The record's rows, noting each line said to have closed.
 struct Noted {
     record: Record,
+    door: Arc<Door>,
     closed: Mutex<Vec<u64>>,
 }
 
@@ -124,6 +125,8 @@ impl Rows for Noted {
         self.record.closed_items(project, since)
     }
     fn line_closed(&self, line: u64) {
+        // Whoever keeps something for a line after this finds it gone.
+        assert!(!self.door.feed.get().expect("the feed started").line_open(line), "still open as it is said to have closed");
         self.closed.lock().unwrap().push(line);
     }
 }
@@ -169,7 +172,7 @@ impl Bench {
         for token in ["phone", "desk"] {
             door.tokens.pair(token, &record.owner);
         }
-        let rows = Arc::new(Noted { record: record.clone(), closed: Mutex::default() });
+        let rows = Arc::new(Noted { record: record.clone(), door: door.clone(), closed: Mutex::default() });
         let commands = Arc::new(Endless::default());
         let needs = Needs { rows: rows.clone(), pieces: Arc::new(store.clone()), devices: door.clone(), commands: commands.clone() };
         let feed = Feed::start(config, needs).await.expect("the feed starts");
@@ -224,6 +227,7 @@ impl Bench {
         assert_eq!((stats.connected, stats.lagged), (1, 1));
         assert!(stats.tails > stats.tails_idle, "the premise: a tail is held");
         assert_eq!(self.door.tokens.notices().len(), 1, "the premise: in use");
+        assert!(self.feed.line_open(self.door.tokens.notices()[0].2));
         (client, serving, thread)
     }
 
