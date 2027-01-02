@@ -262,12 +262,7 @@ pub(crate) fn add(ctx: &mut Ctx, a: &AccountAdd) -> R<Output> {
     // A key account may name its own address (a provider reached through a
     // proxy or a compatible server): a base URL. The hub has the gateway
     // try the key there before it sends this.
-    let base = a.address.trim();
-    if !(base.starts_with("https://") || base.starts_with("http://"))
-        || base.contains(char::is_whitespace)
-    {
-        return invalid("an account's address is a base URL, such as https://models.example/v1");
-    }
+    pill_proto::api::check_account_address(&a.address).or_else(invalid)?;
     if ctx.exists(RowKind::Account, &a.name)? {
         return no(Rejected::Exists {
             row: RowRef::new(RowKind::Account, a.name.as_str()),

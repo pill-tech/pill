@@ -1465,7 +1465,7 @@ impl Hub {
         // System jobs (Memory's answer, a thread's name, a dictation's
         // cleanup) run through the harness the member chose, on a
         // connected node, signed in as that harness's threads are.
-        let asker = asker::HarnessAsker::new(record.clone(), nodes.clone(), grants.clone(), tokens.clone(), clock.clone(), gateway.clone());
+        let asker = asker::HarnessAsker::new(record.clone(), nodes.clone(), grants.clone(), tokens.clone(), keys.clone(), clock.clone(), gateway.clone());
         decider.use_asker(asker.clone());
         places.dictation.use_asker(asker.clone());
         // Memory's fast planner and the enrichment of curated writes, on the

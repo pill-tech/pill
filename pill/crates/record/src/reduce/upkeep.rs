@@ -22,14 +22,6 @@ fn skipped(reason: &str) -> R<Output> {
     Ok(Output::Skipped { reason: reason.into() })
 }
 
-fn base_url(address: &str) -> R<()> {
-    let base = address.trim();
-    if !(base.starts_with("https://") || base.starts_with("http://")) || base.contains(char::is_whitespace) {
-        return invalid("an account's address is a base URL, such as https://models.example/v1");
-    }
-    Ok(())
-}
-
 // ------------------------------------------------------------- accounts
 
 /// Changes an account; a model it is now to serve that the record does not
@@ -88,8 +80,11 @@ pub(crate) fn apply_account_update(ctx: &mut Ctx, a: &AccountUpdate) -> R<Output
         }
     }
     if let Some(address) = &a.address {
-        base_url(address)?;
+        // Only a new one is checked: an account kept from before addresses
+        // were read whole, given back as it is with another change, is not
+        // refused for it.
         if address.trim() != row.address {
+            pill_proto::api::check_account_address(address).or_else(invalid)?;
             row.address = address.trim().to_owned();
             changed.insert("address".into(), json!(row.address));
         }

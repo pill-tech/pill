@@ -666,6 +666,64 @@ fn an_accounts_models_caps_and_routing_are_the_members() {
     assert_eq!(workspace(&w).routing, Routing::default());
 }
 
+/// An account's address is refused, as it is added or changed, where its host
+/// or port is not one: a client would dial elsewhere than it says. Nothing
+/// is kept of it, and the refusal never says it back. One kept from before
+/// that was checked stays as it is through any other change, given back or
+/// not, until a new one that reads is given.
+#[test]
+fn an_accounts_address_that_cannot_be_read_is_refused_as_it_is_saved() {
+    let dir = std::env::temp_dir().join(format!("pill-account-address-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let add = |name: &str, address: &str| {
+        Command::AccountAdd(AccountAdd {
+            name: name.into(),
+            provider: "a provider".into(),
+            kind: AccountKind::Key,
+            plan: String::new(),
+            format: "openai".into(),
+            address: address.into(),
+            credential: format!("the key of {name}"),
+            key_in: None,
+            models: BTreeMap::new(),
+            billed_by_use: false,
+            serves: Serves::Any,
+            key: None,
+        })
+    };
+    let update = |address: Option<&str>, plan: Option<&str>| {
+        Command::AccountUpdate(AccountUpdate { account: "Kept".into(), plan: plan.map(str::to_owned), format: None, address: address.map(str::to_owned), credential: None, models: None, billed_by_use: None })
+    };
+    let kept = |w: &World| w.store.find::<Account>("Kept").unwrap().unwrap();
+
+    w.ok(w.member(), add("Kept", "http://192.168.1.4:8317/v1"));
+    for bad in ["https://[::1]junk", "https://host:x", "http://127.0.0.1:99999/v1", "https://user:s3cr3t@host:x", "https://[::1", "https://host:0"] {
+        for command in [add("New", bad), update(Some(bad), Some("Pro"))] {
+            match w.refused(w.member(), command) {
+                Rejected::Invalid { reason } => assert!(reason.starts_with("an account's address is a base URL") && !reason.contains("s3cr3t"), "{bad}: {reason}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+        assert!(w.store.find::<Account>("New").unwrap().is_none(), "{bad}");
+        assert_eq!((kept(&w).address.as_str(), kept(&w).plan.as_str()), ("http://192.168.1.4:8317/v1", ""), "{bad}");
+    }
+
+    // As an older hub left it: written straight into the record.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute("UPDATE r_account SET body = json_set(body, '$.address', 'https://[::1]junk') WHERE id = 'Kept'", []).unwrap();
+    assert_eq!(kept(&w).address, "https://[::1]junk", "it still reads");
+    w.ok(w.member(), update(None, Some("Pro")));
+    w.ok(w.member(), update(Some("https://[::1]junk"), Some("Max")));
+    assert_eq!((kept(&w).address.as_str(), kept(&w).plan.as_str()), ("https://[::1]junk", "Max"));
+    assert!(matches!(w.refused(w.member(), update(Some("https://[::1]other"), None)), Rejected::Invalid { .. }));
+    w.ok(w.member(), update(Some("https://[::1]:8443"), None));
+    assert_eq!(kept(&w).address, "https://[::1]:8443");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_thread_reaches_each_of_them_as_a_setting() {
     for name in ["account.update", "harness.set_auth", "node.set_skills", "node.set_mcp_servers", "workspace.set_hub_node"] {

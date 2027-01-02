@@ -5353,7 +5353,7 @@ impl Runner {
             match auth {
                 Ok(auth) => {
                     let model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &auth_harness, &auth, row.as_ref(), on_account);
-                    let api_models = api_models_for(&auth_harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref());
+                    let api_models = api_models_for(&auth_harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref(), |provider| crate::codex_security::provider_key(&self.keys, provider));
                     (auth, model, api_models, sign_in)
                 }
                 Err(why) => {
@@ -9314,7 +9314,7 @@ impl Runner {
         let (auth, model, api_models) = match auth {
             Ok(auth) => {
                 let model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &harness, &auth, model_row.as_ref(), on_account);
-                let api_models = api_models_for(&harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref());
+                let api_models = api_models_for(&harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref(), |provider| crate::codex_security::provider_key(&self.keys, provider));
                 (auth, model, api_models)
             }
             Err(why) => {

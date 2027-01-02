@@ -220,7 +220,7 @@ fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     for harness in ["antigravity", "codex", "opencode", "muse"] {
         routing.harnesses.insert(harness.into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::Api, provider: Some("shared-router".into()) });
     }
-    let told = |harness: &str| api_models_for(harness, &wire::TurnAuth::Api, &routing, &accounts, std::slice::from_ref(&named), None, None);
+    let told = |harness: &str| api_models_for(harness, &wire::TurnAuth::Api, &routing, &accounts, std::slice::from_ref(&named), None, None, |_| None);
     assert_eq!(told("antigravity"), ["gemini-4-carbon", "glm-5.3"]);
     assert_eq!(told("codex"), ["claude-for-codex", "glm-5.3", "gpt-6-sol"]);
     assert_eq!(told("muse"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);

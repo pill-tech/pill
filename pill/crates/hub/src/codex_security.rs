@@ -127,6 +127,13 @@ pub fn unverified_router_refusal() -> String {
     )
 }
 
+/// Why a provider whose address cannot be read ([`host_port`]) cannot be
+/// checked for Codex Security: where it is reached is not known, so nothing
+/// is said of what it looks like, only that its address is to be corrected.
+pub fn unreadable_address_refusal() -> String {
+    format!("{ANTIGRAVITY_MODEL_BLOCKED}: Codex Security cannot read this provider's address, so it cannot confirm what the provider serves. Correct its base URL in Settings or choose an OpenAI provider.")
+}
+
 // ------------------------------------------------- pill-router by any name
 
 /// A URL's host (in lowercase, any loopback name or address as one) and
@@ -166,38 +173,47 @@ fn host_port(url: &str) -> Option<(String, u16)> {
     Some((if loopback(&host) { "loopback".to_owned() } else { host }, port))
 }
 
+/// The IP address a host is, if it is one: an IPv6 address's zone
+/// (`fe80::1%2`, `fe80::1%25eth0`) only says which interface it is reached
+/// on, so it is left out. `IpAddr` itself reads no zone.
+fn ip_of(host: &str) -> Option<std::net::IpAddr> {
+    host.split('%').next()?.parse().ok()
+}
+
 /// Whether a host names this machine: `localhost`, any `127.*`, `::1`, or
 /// an IPv4-mapped loopback (`::ffff:127.0.0.1`).
 fn loopback(host: &str) -> bool {
     if host == "localhost" || host.ends_with(".localhost") {
         return true;
     }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-        Err(_) => false,
+    match ip_of(host) {
+        Some(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+        Some(std::net::IpAddr::V6(v6)) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+        None => false,
     }
 }
 
 /// Whether a host (as [`host_port`] gives it) is one only a private network
 /// reaches, where a pill-router of a member's own runs: this machine, a
 /// tailnet (`.tail…`, `.ts.net`, `100.64.0.0/10`), a private range
-/// (RFC 1918, IPv6 unique-local) or a link-local address.
+/// (RFC 1918, IPv6 unique-local), a link-local address (with a zone or
+/// not), or the unspecified one (`0.0.0.0`, `::`), which a client dials as
+/// this machine.
 fn private_host(host: &str) -> bool {
     let private_name = [".ts.net", ".tail", ".local", ".internal", ".lan", ".home.arpa"].iter().any(|end| host.ends_with(end));
     if host == "loopback" || private_name || host.split('.').any(|label| label == "tail") {
         return true;
     }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => {
+    match ip_of(host) {
+        Some(std::net::IpAddr::V4(v4)) => {
             let [a, b, ..] = v4.octets();
-            v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b))
+            v4.is_private() || v4.is_link_local() || v4.is_unspecified() || (a == 100 && (64..128).contains(&b))
         }
-        Ok(std::net::IpAddr::V6(v6)) => {
+        Some(std::net::IpAddr::V6(v6)) => {
             let first = v6.segments()[0];
-            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_private() || v4.is_link_local())
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || v6.is_unspecified() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_private() || v4.is_link_local() || v4.is_unspecified())
         }
-        Err(_) => false,
+        None => false,
     }
 }
 
@@ -305,7 +321,8 @@ fn sent_as<'a>(account: &'a Account, name: &'a str, served: Option<&'a str>) -> 
 /// Codex Security, and fails closed:
 /// - asked and not answering, on a private network or at an address that
 ///   cannot be read ([`host_port`]): refused;
-/// - not asked, at an address that cannot be read: refused;
+/// - not asked, at an address that cannot be read: refused (at such an
+///   address, always as [`unreadable_address_refusal`]);
 /// - not the workspace's own pill-router (none connected, another address),
 ///   or one that has not said what it serves ([`router_ready`]): refused;
 /// - no model named: refused, as pill-router runs only a model chosen;
@@ -326,19 +343,20 @@ pub fn pill_router_provider_refusal(account: &Account, model: Option<&str>, serv
     let host = host_port(&account.address);
     let unread = host.is_none();
     let private = host.is_none_or(|(host, _)| private_host(&host));
+    let unverified = || if unread { unreadable_address_refusal() } else { unverified_router_refusal() };
     // At the connected pill-router's own address it is that pill-router,
     // whatever asking it found: judged by what it has said it serves.
     let router = same
         || match probe {
             Some(RouterProbe::PillRouter) => true,
-            Some(RouterProbe::Unverified) if private => return Some(unverified_router_refusal()),
+            Some(RouterProbe::Unverified) if private => return Some(unverified()),
             Some(_) => false,
             None => unread || looks_like_pill_router(account, pill_router),
         };
     if !router {
         return None;
     }
-    let Some(pr) = pill_router.filter(|pr| same && router_ready(pr)) else { return Some(unverified_router_refusal()) };
+    let Some(pr) = pill_router.filter(|pr| same && router_ready(pr)) else { return Some(unverified()) };
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else { return Some(no_model_refusal()) };
     let refused = sent_as(account, model, served).iter().any(|id| resolves_exact(pr, id).is_empty() || blocked_on_router(pr, id));
     refused.then(pill_router_refusal)
@@ -347,9 +365,9 @@ pub fn pill_router_provider_refusal(account: &Account, model: Option<&str>, serv
 /// How long what a provider answered about being pill-router is kept.
 const PROBE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 /// How long a provider that could not be asked is kept as such, never asked
-/// again on every turn: on a private network, a turn that only its answer
-/// stops is held meanwhile, not refused ([`TurnCheck::Defer`]), and asks
-/// again once this is over.
+/// again on every turn: on a private network, or at an address that cannot
+/// be read, a turn that only its answer stops is held meanwhile, not refused
+/// ([`TurnCheck::Defer`]), and asks again once this is over.
 pub const PROBE_UNVERIFIED_KEPT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How long a provider is given to answer whether it is pill-router.
 pub const PROBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -436,11 +454,12 @@ pub fn probe_cached_at(address: &str, key: Option<&str>) -> Option<RouterProbe> 
     probe_cached(address, key)
 }
 
-/// [`probe_cached_at`] for a read that knows no key: the models a Codex
-/// Security turn is told (`StartTurn::api_models`), so a provider found to
-/// be a pill-router is held to what it serves there as at its turns.
-pub fn probe_cached_for_address(address: &str) -> Option<RouterProbe> {
-    probe_cached_at(address, None)
+/// The key an API provider is asked with, as the hub keeps it: what its
+/// probe is asked and read by ([`probe_cached_at`]), at a turn's check
+/// ([`turn_check`]) and for the models the turn is told
+/// (`StartTurn::api_models`) alike. None where it names none or none is kept.
+pub(crate) fn provider_key(keys: &crate::keys::Keys, provider: &Account) -> Option<String> {
+    (!provider.credential.is_empty()).then(|| keys.secret(&provider.credential).map(|(key, _)| key)).flatten()
 }
 
 /// Keeps what asking a provider found: a minute for an answer,
@@ -562,10 +581,10 @@ pub enum TurnCheck {
     /// It is refused, with why (`AntigravityModelBlocked`).
     Refuse(String),
     /// It may not start now, with why: its API provider, on a private
-    /// network, did not answer whether it is a pill-router
-    /// ([`RouterProbe::Unverified`]), and nothing else stands in its way.
-    /// Held and asked again, never refused for good: the provider may only
-    /// be restarting.
+    /// network or at an address that cannot be read, did not answer whether
+    /// it is a pill-router ([`RouterProbe::Unverified`]), and nothing else
+    /// stands in its way. Held and asked again, never refused for good: the
+    /// provider may only be restarting, or its address be corrected.
     Defer(String),
     /// Its API provider must be asked whether it is a pill-router first:
     /// asked off the runner's loop ([`probe_in_background`]), the turn held
@@ -607,7 +626,7 @@ pub fn turn_check(harness: &str, model: Option<&str>, routing: &pill_proto::Rout
         // own default.
         let refused_anyway = model.map(str::trim).is_some_and(|m| m.is_empty() || blocked_reason(m).is_some());
         if let Some(provider) = asked.filter(|_| !refused_anyway) {
-            let key = (!provider.credential.is_empty()).then(|| keys.secret(&provider.credential).map(|(key, _)| key)).flatten();
+            let key = provider_key(keys, provider);
             // Read by its address first: a pill-router found by any key is one.
             match probe_cached_at(&provider.address, key.as_deref()) {
                 Some(said) => probe = Some(said),
@@ -1090,7 +1109,7 @@ mod tests {
     fn every_refusal_is_plain_words_the_app_shows_as_they_are() {
         let google = account(serde_json::json!({ "name": "my_google `key`", "provider": "google" }));
         let mut said = vec![blocked_reason("agy_gpt-6-sol").unwrap(), blocked_reason("google.gemma-4").unwrap(), account_blocked_reason(&google).unwrap(), pill_router_refusal()];
-        said.extend([model_refusal(), no_model_refusal(), unverified_router_refusal()]);
+        said.extend([model_refusal(), no_model_refusal(), unverified_router_refusal(), unreadable_address_refusal()]);
         for why in &said {
             assert!(why.starts_with("AntigravityModelBlocked: "), "{why}");
             assert!(!reads_as_code(why), "{why}");
@@ -1145,11 +1164,12 @@ mod tests {
             "http://127.0.0.2:8317",
             "http://[::1]:8317",
             "http://[::ffff:127.0.0.1]:8317/v1",
+            "http://[::1%1]:8317/v1",
         ] {
             assert!(same_router(&at(same), Some(&pr)) && looks_like_pill_router(&at(same), Some(&pr)), "{same}");
         }
         // Another host only a private network reaches, at its port.
-        for private in ["http://router.tail:8317/v1", "http://box.tail1234.ts.net:8317", "http://192.168.1.4:8317", "http://10.0.0.9:8317", "http://100.101.102.103:8317", "http://[fd00::4]:8317"] {
+        for private in ["http://router.tail:8317/v1", "http://box.tail1234.ts.net:8317", "http://192.168.1.4:8317", "http://10.0.0.9:8317", "http://100.101.102.103:8317", "http://[fd00::4]:8317", "http://0.0.0.0:8317", "http://[::]:8317", "http://[fe80::1%2]:8317"] {
             assert!(!same_router(&at(private), Some(&pr)), "{private}");
             assert!(looks_like_pill_router(&at(private), Some(&pr)), "{private}");
             assert!(looks_like_pill_router(&at(private), None), "{private}: pill-router's default port, none connected");
@@ -1177,10 +1197,58 @@ mod tests {
             // provider: refused until it has said it is no pill-router.
             assert!(!same_router(&at(junk), Some(&pr)) && !is_openai(junk), "{junk}");
             for probe in [None, Some(RouterProbe::Unverified), Some(RouterProbe::PillRouter)] {
-                assert_eq!(pill_router_provider_refusal(&at(junk), Some("gpt-6-sol"), None, Some(&pr), probe), Some(unverified_router_refusal()), "{junk} {probe:?}");
+                assert_eq!(pill_router_provider_refusal(&at(junk), Some("gpt-6-sol"), None, Some(&pr), probe), Some(unreadable_address_refusal()), "{junk} {probe:?}");
             }
             assert_eq!(pill_router_provider_refusal(&at(junk), Some("gpt-6-sol"), None, Some(&pr), Some(RouterProbe::NotPillRouter)), None, "{junk}");
         }
+    }
+
+    /// The unspecified address (dialed as this machine) and a link-local one
+    /// with a zone are no public hosts: a provider there that gives no answer
+    /// is refused, as any other on a private network.
+    #[test]
+    fn an_unspecified_or_zoned_host_is_never_taken_for_a_public_one() {
+        for (url, host) in [
+            ("http://0.0.0.0:4321/v1", "0.0.0.0"),
+            ("http://[::]:4321/v1", "::"),
+            ("http://[::ffff:0.0.0.0]:4321", "::ffff:0.0.0.0"),
+            ("http://[fe80::1]:4321", "fe80::1"),
+            ("http://[fe80::1%2]:4321/v1", "fe80::1%2"),
+            ("http://[FE80::1%25eth0]:4321", "fe80::1%25eth0"),
+            ("http://[fd00::4%2]:4321", "fd00::4%2"),
+            ("http://[::1%1]:4321", "loopback"),
+        ] {
+            assert_eq!(host_port(url), Some((host.to_owned(), 4321)), "{url}");
+            assert!(private_host(host), "{host}");
+            for pr in [None, Some(&workspace_router())] {
+                let refusal = |probe| pill_router_provider_refusal(&at(url), Some("gpt-6-sol"), None, pr, probe);
+                assert_eq!(refusal(Some(RouterProbe::Unverified)), Some(unverified_router_refusal()), "{url}");
+                assert_eq!(refusal(Some(RouterProbe::NotPillRouter)), None, "{url}");
+            }
+        }
+        // A zone makes no public address private, nor does one unread.
+        for public in ["8.8.8.8", "0.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1111%2", "::2", "api.example.com", "%2", ""] {
+            assert!(!private_host(public), "{public:?}");
+        }
+    }
+
+    /// An address whose port is not one is unread with no brackets too (the
+    /// client would dial the scheme's own port), and says that, not that it
+    /// looks like a pill-router.
+    #[test]
+    fn a_provider_at_an_address_with_no_such_port_is_said_to_be_unreadable() {
+        for junk in ["http://127.0.0.1:99999", "http://127.0.0.1:99999/v1", "https://models.example:x", "https://models.example:"] {
+            assert_eq!(host_port(junk), None, "{junk}");
+            for pr in [None, Some(&workspace_router())] {
+                let refusal = |probe| pill_router_provider_refusal(&at(junk), Some("gpt-6-sol"), None, pr, probe);
+                for probe in [None, Some(RouterProbe::Unverified), Some(RouterProbe::PillRouter)] {
+                    assert_eq!(refusal(probe), Some(unreadable_address_refusal()), "{junk} {probe:?}");
+                }
+                assert_eq!(refusal(Some(RouterProbe::NotPillRouter)), None, "{junk}");
+            }
+        }
+        let said = unreadable_address_refusal();
+        assert!(said.contains("cannot read this provider's address") && !said.contains("looks like a pill-router"), "{said}");
     }
 
     #[test]
@@ -1389,6 +1457,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A provider at an address that cannot be read is asked first, as any
+    /// other: a turn on it waits through no answer, told its address cannot
+    /// be read, and starts only once it has said it is no pill-router.
+    #[test]
+    fn a_turn_whose_providers_address_cannot_be_read_is_asked_then_deferred() {
+        use pill_proto::api::{AuthMode, HarnessAuth};
+        let dir = std::env::temp_dir().join(format!("pill-hub-codex-security-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        keys.put_secret("api:custom", "sk-unread", 1).unwrap();
+        let mut routing = pill_proto::Routing::default();
+        routing.harnesses.insert("codex-security".into(), HarnessAuth { mode: AuthMode::Api, provider: Some("Custom".into()) });
+        for address in ["http://127.0.0.1:99999/v1", "https://[::1]junk"] {
+            let accounts = [account(serde_json::json!({ "name": "Custom", "provider": "api-custom", "address": address, "credential": "api:custom", "models": { "gpt-6-sol": "" }, "api": { "preset": "custom", "label": "Custom", "wire": "openai_compatible" } }))];
+            let check = || turn_check("codex-security", Some("gpt-6-sol"), &routing, &accounts, None, &keys);
+            assert_eq!(check(), TurnCheck::Probe { address: address.into(), key: Some("sk-unread".into()) });
+            remember_probe(address, Some("sk-unread"), RouterProbe::Unverified);
+            assert_eq!(check(), TurnCheck::Defer(unreadable_address_refusal()), "{address}");
+            remember_probe(address, Some("sk-unread"), RouterProbe::NotPillRouter);
+            assert_eq!(check(), TurnCheck::Allow, "{address}: it answered");
+            remember_probe(address, Some("sk-unread"), RouterProbe::PillRouter);
+            assert_eq!(check(), TurnCheck::Refuse(unreadable_address_refusal()), "{address}: it said it is one");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A provider that said it is pill-router stays one through no answer,
     /// however long (no time window to fail open on), by any key at its root
     /// (a key rotated is no new provider); only an answer that it is not
@@ -1413,18 +1507,18 @@ mod tests {
         assert_eq!(keep_probe(never, RouterProbe::Unverified), RouterProbe::Unverified);
     }
 
-    /// Read by address alone, a provider found to be pill-router by any key
+    /// Read with no key, a provider found to be pill-router by any key
     /// it was asked with is one; else what asking it with no key found.
     #[test]
     fn a_probe_is_read_by_address_whatever_key_it_was_asked_with() {
         let address = "http://Keyed.Example.test:9/v1/";
-        assert_eq!(probe_cached_for_address(address), None);
+        assert_eq!(probe_cached_at(address, None), None);
         remember_probe("http://keyed.example.test:9", Some("sk-k"), RouterProbe::PillRouter);
         assert_eq!(probe_cached(address, None), None, "not with no key");
-        assert_eq!(probe_cached_for_address(address), Some(RouterProbe::PillRouter));
+        assert_eq!(probe_cached_at(address, None), Some(RouterProbe::PillRouter));
         remember_probe("http://plain.example.test:9", None, RouterProbe::NotPillRouter);
-        assert_eq!(probe_cached_for_address("http://plain.example.test:9/v1"), Some(RouterProbe::NotPillRouter));
-        assert_eq!(probe_cached_for_address("https://api.openai.com/v1"), Some(RouterProbe::NotPillRouter));
+        assert_eq!(probe_cached_at("http://plain.example.test:9/v1", None), Some(RouterProbe::NotPillRouter));
+        assert_eq!(probe_cached_at("https://api.openai.com/v1", None), Some(RouterProbe::NotPillRouter));
     }
 
     /// A turn on the connected pill-router's own address, or asking for a

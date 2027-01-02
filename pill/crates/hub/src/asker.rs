@@ -72,6 +72,7 @@ use crate::clock::Clock;
 use crate::decisions::JobSetting;
 use crate::grants::{Grants, TurnOf};
 use crate::harness_route::{api_models_for, model_named_checked, model_named_for};
+use crate::keys::Keys;
 use crate::nodes::{NodeNow, Nodes};
 use crate::reach::SeatReach;
 use crate::record::Record;
@@ -952,6 +953,9 @@ pub struct HarnessAsker {
     nodes: Nodes,
     grants: Arc<Grants>,
     tokens: Arc<Tokens>,
+    /// The keys API providers are asked with
+    /// ([`crate::codex_security::provider_key`]).
+    keys: Arc<Keys>,
     clock: Arc<dyn Clock>,
     /// The gateway's feed, where the hub runs one: the sign-ins it keeps.
     feed: Option<Arc<crate::gateway::Feed>>,
@@ -1105,10 +1109,10 @@ impl AskSnapshot {
 }
 
 impl HarnessAsker {
-    pub fn new(record: Record, nodes: Nodes, grants: Arc<Grants>, tokens: Arc<Tokens>, clock: Arc<dyn Clock>, gateway: Option<Arc<crate::gateway::Kept>>) -> Arc<HarnessAsker> {
+    pub fn new(record: Record, nodes: Nodes, grants: Arc<Grants>, tokens: Arc<Tokens>, keys: Arc<Keys>, clock: Arc<dyn Clock>, gateway: Option<Arc<crate::gateway::Kept>>) -> Arc<HarnessAsker> {
         let feed = gateway.as_ref().map(|kept| kept.feed().clone());
         let gone: Option<Gone> = gateway.map(|kept| Arc::new(move |thread: &ThreadId| kept.ephemeral_gone(thread)) as Gone);
-        Arc::new(HarnessAsker { record, nodes, grants, tokens, clock, feed, gone, next: AtomicU64::new(1), within: Mutex::new(HashMap::new()), stall: Mutex::new(None), quiet: Mutex::new(None), warm_seats: Arc::new(WarmSeats::default()) })
+        Arc::new(HarnessAsker { record, nodes, grants, tokens, keys, clock, feed, gone, next: AtomicU64::new(1), within: Mutex::new(HashMap::new()), stall: Mutex::new(None), quiet: Mutex::new(None), warm_seats: Arc::new(WarmSeats::default()) })
     }
 
     /// How many seats are kept for warms now: tests read it.
@@ -1778,7 +1782,7 @@ impl HarnessAsker {
                 }
             }
         };
-        let api_models = api_models_for(harness, &auth, on.routing, on.accounts, on.models, on.pill_router, Some(model.as_str()));
+        let api_models = api_models_for(harness, &auth, on.routing, on.accounts, on.models, on.pill_router, Some(model.as_str()), |provider| crate::codex_security::provider_key(&self.keys, provider));
         Ok(Ready { harness: harness.to_owned(), node, auth, seat, given, api_models })
     }
 }
@@ -2117,7 +2121,7 @@ mod tests {
         let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
         let router = Router::start(vec![leased_answer("ag-banned", "ya29.banned", at + HOUR), (200, json!({ "ok": true, "locked": true }))]).await;
         let grants = Arc::new(router.grants(None, None));
-        let asker = HarnessAsker::new(hub.record.clone(), hub.nodes.clone(), grants.clone(), hub.tokens.clone(), clock, None);
+        let asker = HarnessAsker::new(hub.record.clone(), hub.nodes.clone(), grants.clone(), hub.tokens.clone(), hub.keys.clone(), clock, None);
         let n = node(1);
         let (line, mut lines) = hub.nodes.outbox().line();
         hub.nodes.outbox().put(&n, 1, line);

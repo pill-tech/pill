@@ -210,11 +210,78 @@ fn loopback(host: &str) -> bool {
     host == "localhost" || host == "::1" || host.starts_with("127.") && host.split('.').count() == 4 && host.split('.').all(|p| p.parse::<u8>().is_ok())
 }
 
+/// The host (an IPv6 address without its brackets) and port a URL's
+/// authority names, with no user name or password in it, or why it is none.
+/// The one reading of them for every address saved: nothing but a port
+/// follows a bracketed host's `]`, a port is 1 to 65535, and a host is a
+/// name or an address. A client that reads what is refused here more loosely
+/// dials elsewhere than it says (`[::1]junk` as `::1`, `host:99999` at the
+/// scheme's own port). An IPv6 address may name its zone (`fe80::1%2`), and
+/// a name may end in a dot.
+fn host_and_port(authority: &str) -> Result<(&str, Option<u16>), &'static str> {
+    if authority.is_empty() {
+        return Err("it names no host");
+    }
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (host, after) = inner.split_once(']').ok_or("its host is not closed")?;
+        let (ip, zone) = host.split_once('%').map_or((host, None), |(ip, zone)| (ip, Some(zone)));
+        let zone_reads = zone.is_none_or(|zone| !zone.is_empty() && zone.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '%')));
+        if ip.parse::<std::net::Ipv6Addr>().is_err() || !zone_reads {
+            return Err("its host is not an IPv6 address");
+        }
+        match after {
+            "" => (host, None),
+            _ => (host, Some(after.strip_prefix(':').ok_or("its port is not a port")?)),
+        }
+    } else {
+        let (host, port) = authority.split_once(':').map_or((authority, None), |(host, port)| (host, Some(port)));
+        if host.is_empty() {
+            return Err("it names no host");
+        }
+        if !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) {
+            return Err("its host is not a host name");
+        }
+        // Every part of a host name has something in it (`a..b`, `.tail`).
+        if host.strip_suffix('.').unwrap_or(host).split('.').any(|label| label.chars().all(|c| c == '-')) {
+            return Err("its host has an empty part");
+        }
+        (host, port)
+    };
+    let port = match port {
+        // Digits alone: `parse` takes a `+` too.
+        Some(port) => Some(port.parse::<u16>().ok().filter(|p| *p != 0 && port.chars().all(|c| c.is_ascii_digit())).ok_or("its port is not a port")?),
+        None => None,
+    };
+    Ok((host, port))
+}
+
+/// Whether an account's address (`account.add`, `account.update`) can be
+/// read as a base URL, or why not: `http://` or `https://`, no whitespace,
+/// and a host and port that read as [`check_base_url`]'s do. Looser than it
+/// in what an account may be reached at (plain `http://` to any host, a user
+/// name), which these commands have always taken. What is refused is never
+/// said back, as it may carry a password.
+pub fn check_account_address(address: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("an account's address is a base URL, such as https://models.example/v1{why}"));
+    let address = address.trim();
+    let Some(rest) = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://")) else { return bad("") };
+    if address.contains(char::is_whitespace) {
+        return bad("");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    match host_and_port(authority) {
+        Ok(_) => Ok(()),
+        Err(why) => bad(&format!(": {why}")),
+    }
+}
+
 /// A custom provider's base URL, checked and made plain (no trailing `/`).
 /// `https://` to any host; plain `http://` only to this machine
 /// (`127.0.0.1`, `localhost`, `[::1]`) or a tailnet `.tail` name, whose
 /// traffic the tailnet carries encrypted. Never a user name or password in
-/// it, a query or a fragment, whitespace, or another scheme.
+/// it, a query or a fragment, whitespace, another scheme, or a host or port
+/// that is not one ([`host_and_port`]).
 pub fn check_base_url(url: &str) -> Result<String, String> {
     let url = url.trim();
     let bad = |why: &str| Err(format!("`{}` is not a provider's base URL: {why}", url.chars().take(120).collect::<String>()));
@@ -232,28 +299,13 @@ pub fn check_base_url(url: &str) -> Result<String, String> {
         return bad("a base URL has no query or fragment");
     }
     let authority = rest.split('/').next().unwrap_or_default();
-    if authority.is_empty() {
-        return bad("it names no host");
-    }
     if authority.contains('@') {
         return bad("a base URL carries no user name or password");
     }
-    let host = if authority.starts_with('[') {
-        match authority.find(']') {
-            Some(end) => &authority[..=end],
-            None => return bad("its host is not closed"),
-        }
-    } else {
-        authority.rsplit_once(':').map_or(authority, |(host, port)| if port.chars().all(|c| c.is_ascii_digit()) { host } else { authority })
+    let host = match host_and_port(authority) {
+        Ok((host, _)) => host,
+        Err(why) => return bad(why),
     };
-    if host.is_empty() || host.trim_matches(|c| c == '[' || c == ']').is_empty() {
-        return bad("it names no host");
-    }
-    if let Some(port) = authority.strip_prefix(host).and_then(|p| p.strip_prefix(':')) {
-        if port.parse::<u16>().map_or(true, |p| p == 0) {
-            return bad("its port is not a port");
-        }
-    }
     let lower = host.to_ascii_lowercase();
     match scheme.as_str() {
         "https" => {}
@@ -336,41 +388,17 @@ pub fn check_pill_router_url(url: &str) -> Result<String, String> {
     if authority.contains('@') {
         return bad("it carries no user name or password");
     }
-    if authority.is_empty() {
-        return bad("it names no host");
-    }
-    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let Some((inside, after)) = inner.split_once(']') else { return bad("its host is not closed") };
-        if inside.parse::<std::net::Ipv6Addr>().is_err() {
-            return bad("its host is not an IPv6 address");
-        }
-        match after {
-            "" => (inside, None),
-            _ => match after.strip_prefix(':') {
-                Some(port) => (inside, Some(port)),
-                None => return bad("its port is not a port"),
-            },
-        }
-    } else {
-        match authority.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
-        }
+    let host = match host_and_port(authority) {
+        Ok((host, _)) => host,
+        Err(why) => return bad(why),
     };
-    if host.is_empty() {
-        return bad("it names no host");
+    // Stricter than a provider's: an IPv6 address names no zone, and a name
+    // does not end in a dot.
+    if host.contains('%') {
+        return bad("its host is not an IPv6 address");
     }
-    if !authority.starts_with('[') && !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) {
-        return bad("its host is not a host name");
-    }
-    // Every part of a host name has something in it (`a..b`, `.tail`).
-    if !authority.starts_with('[') && host.split('.').any(|label| label.is_empty() || label.chars().all(|c| c == '-')) {
+    if host.ends_with('.') {
         return bad("its host has an empty part");
-    }
-    if let Some(port) = port {
-        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) || port.parse::<u16>().map_or(true, |p| p == 0) {
-            return bad("its port is not a port");
-        }
     }
     if scheme == "http" && !near_host(host) {
         return bad("plain http:// is only for this machine, a private network or the tailnet (100.64.0.0/10, *.ts.net, *.tail): use https://");
@@ -3775,11 +3803,82 @@ mod tests {
             "https://:443",
             "https://models.example:0",
             "https://models.example:99999",
+            "https://models.example:x",
+            "https://models.example:",
+            "https://models.example:+443",
+            "https://models.example:80:80",
+            "http://127.0.0.1:99999",
+            "https://[::1]junk",
+            "https://[::1]8317",
+            "https://[::1].models.example",
+            "https://[::1]:",
+            "https://[::1]:x",
+            "https://[::1]:0",
+            "https://[::1",
+            "https://[]",
+            "https://[models.example]",
+            "https://[fe80::1%]",
+            "https://::1",
+            "https://models..example",
+            "https://.",
+            "http://.tail",
+            "https://models.example\\x",
             "javascript:alert(1)",
             "file:///etc/passwd",
         ] {
             assert!(check_base_url(bad).is_err(), "{bad}");
         }
+    }
+
+    /// An address that reads as a base URL is taken as it was before, a host
+    /// with a zone or a last dot among them.
+    #[test]
+    fn a_base_url_that_reads_is_still_taken() {
+        for good in ["https://[2606:4700:4700::1111]:8443/v1", "https://[fe80::1%2]:8443", "https://[fe80::1%25eth0]", "https://models.example./v1", "https://my_host:8080", "https://models.example:65535"] {
+            assert_eq!(check_base_url(good).as_deref(), Ok(good));
+        }
+    }
+
+    /// An account's address is refused where its host or port is not one,
+    /// and only there: plain `http://` to any host and a user name are taken
+    /// as they were. What is refused is never said back.
+    #[test]
+    fn an_account_s_address_is_refused_only_where_it_cannot_be_read() {
+        for good in [
+            "https://models.example",
+            " https://models.example/v1/ ",
+            "http://127.0.0.1:1/v1",
+            "http://192.168.1.4:8317",
+            "http://hub:1",
+            "http://[::1]:9000",
+            "http://[fe80::1%2]:9000/v1",
+            "http://0.0.0.0:8317",
+            "https://user:secret@api.example.com/v1",
+            "https://models.example?key=x",
+        ] {
+            assert_eq!(check_account_address(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "",
+            "models.example",
+            "ftp://models.example",
+            "https://models example",
+            "https://",
+            "https:///v1",
+            "https://[::1]junk",
+            "http://[::1]junk:8317/v1",
+            "https://host:x",
+            "https://host:",
+            "http://127.0.0.1:99999/v1",
+            "https://host:0",
+            "https://[::1",
+            "https://user:s3cr3t@host:x/v1",
+            "https://user:s3cr3t@[::1]junk",
+        ] {
+            let why = check_account_address(bad).unwrap_err();
+            assert!(why.starts_with("an account's address is a base URL") && !why.contains("s3cr3t") && !why.contains("junk"), "{bad}: {why}");
+        }
+        assert!(check_account_address("https://host:x").unwrap_err().ends_with(": its port is not a port"));
     }
 
     #[test]

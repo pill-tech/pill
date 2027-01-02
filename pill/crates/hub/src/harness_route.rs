@@ -131,6 +131,10 @@ pub(crate) fn antigravity_slug(name: &str, effort: Option<&str>, efforts: &[Stri
 /// them all under the one wire it was started on, so one in another
 /// format would be sent in the wrong one. None while it is not connected or
 /// is switched off.
+///
+/// `key_of` gives the key a provider is asked with
+/// ([`crate::codex_security::provider_key`]), read only for Codex Security.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn api_models_for(
     harness: &str,
     auth: &wire::TurnAuth,
@@ -139,6 +143,7 @@ pub(crate) fn api_models_for(
     models: &[pill_proto::Model],
     pill_router: Option<&pill_proto::PillRouter>,
     run_model: Option<&str>,
+    key_of: impl Fn(&pill_proto::Account) -> Option<String>,
 ) -> Vec<String> {
     if !matches!(auth, wire::TurnAuth::Api) {
         return Vec::new();
@@ -184,10 +189,11 @@ pub(crate) fn api_models_for(
     if codex_security && crate::codex_security::account_blocked(provider) {
         return Vec::new();
     }
-    // What asking the provider whether it is a pill-router found, by any
-    // key: one found to be is held to what the workspace's pill-router
-    // serves Codex Security, as its turns are.
-    let probe = codex_security.then(|| crate::codex_security::probe_cached_for_address(&provider.address)).flatten();
+    // What asking the provider whether it is a pill-router found, read as
+    // its turn's check reads it (`codex_security::turn_check`): one found to
+    // be by any key, else what asking it with its own key found. So it is
+    // held to what its turns are.
+    let probe = codex_security.then(|| crate::codex_security::probe_cached_at(&provider.address, key_of(provider).as_deref())).flatten();
     provider
         .models
         .iter()
@@ -507,10 +513,10 @@ mod tests {
         // One from before `/v1/capabilities`, or not synced: nothing.
         pr.status = Some(pill_proto::PillRouterStatus { ok: true, capabilities_endpoint: false, ..Default::default() });
         assert!(blocked(check("gpt-6-sol", &router, Some(&pr))));
-        assert!(api_models_for("codex-security", &wire::TurnAuth::Api, &router, &accounts, &[], Some(&pr), None).is_empty());
+        assert!(api_models_for("codex-security", &wire::TurnAuth::Api, &router, &accounts, &[], Some(&pr), None, |_| None).is_empty());
         pr.status = said.clone();
         // Told only what it may run.
-        let told = |routing: &pill_proto::Routing| api_models_for("codex-security", &wire::TurnAuth::Api, routing, &accounts, &[], Some(&pr), None);
+        let told = |routing: &pill_proto::Routing| api_models_for("codex-security", &wire::TurnAuth::Api, routing, &accounts, &[], Some(&pr), None, |_| None);
         assert_eq!(told(&router), ["gpt-6-sol"]);
         assert_eq!(told(&api), ["gpt-6-sol"], "never `house-large`, a Gemini model at its provider");
         assert!(told(&on(AuthMode::Api, Some("Google"))).is_empty());
@@ -524,16 +530,32 @@ mod tests {
         assert!(blocked(check("gpt-oss-120b")) && blocked(check("gpt-house")));
         assert!(blocked(check("gpt-6.3-astra")), "listed nowhere on pill-router: refused");
         assert!(blocked(validate_antigravity_model("codex-security", None, &wire::TurnAuth::Api, &disguised, &accounts, None, &[], Some(&pr))), "no model named");
-        assert_eq!(api_models_for("codex-security", &wire::TurnAuth::Api, &disguised, &accounts, &[], Some(&pr), None), ["gpt-6-sol"]);
+        assert_eq!(api_models_for("codex-security", &wire::TurnAuth::Api, &disguised, &accounts, &[], Some(&pr), None, |_| None), ["gpt-6-sol"]);
         // A custom provider on a public address, found to be a pill-router
         // when its turn asked it (with its key), is told none of its models,
         // as its turns are refused: not the one connected.
         accounts.push(provider("Public", "https://public-router.example.test/v1", "openai_compatible", serde_json::json!({ "gpt-6-sol": "" })));
         let public = on(AuthMode::Api, Some("Public"));
-        assert_eq!(api_models_for("codex-security", &wire::TurnAuth::Api, &public, &accounts, &[], Some(&pr), None), ["gpt-6-sol"], "not asked yet");
+        assert_eq!(api_models_for("codex-security", &wire::TurnAuth::Api, &public, &accounts, &[], Some(&pr), None, |_| None), ["gpt-6-sol"], "not asked yet");
         crate::codex_security::remember_probe("https://public-router.example.test/v1", Some("sk-public"), crate::codex_security::RouterProbe::PillRouter);
-        assert!(api_models_for("codex-security", &wire::TurnAuth::Api, &public, &accounts, &[], Some(&pr), None).is_empty());
-        assert_eq!(api_models_for("codex", &wire::TurnAuth::Api, &on(AuthMode::Api, Some("Public")), &accounts, &[], Some(&pr), None), Vec::<String>::new(), "Codex's own routing names no provider");
+        assert!(api_models_for("codex-security", &wire::TurnAuth::Api, &public, &accounts, &[], Some(&pr), None, |_| None).is_empty());
+        // What asking it with its own key found is what it is held to, as at
+        // its turns, never what asking it with none or another did.
+        let private = "http://10.9.8.6:8317/v1";
+        accounts.push(provider("Private", private, "openai_compatible", serde_json::json!({ "gpt-6-sol": "" })));
+        let on_private = on(AuthMode::Api, Some("Private"));
+        let keyed = |key: Option<&str>| api_models_for("codex-security", &wire::TurnAuth::Api, &on_private, &accounts, &[], Some(&pr), None, |asked| {
+            assert_eq!(asked.name, "Private");
+            key.map(str::to_owned)
+        });
+        assert!(keyed(Some("sk-own")).is_empty(), "not asked yet, and it looks like a pill-router");
+        crate::codex_security::remember_probe(private, Some("sk-own"), crate::codex_security::RouterProbe::NotPillRouter);
+        assert_eq!(keyed(Some("sk-own")), ["gpt-6-sol"], "it said, asked with its key, that it is none");
+        assert!(keyed(None).is_empty() && keyed(Some("sk-other")).is_empty(), "never asked so");
+        crate::codex_security::remember_probe(private, Some("sk-own"), crate::codex_security::RouterProbe::Unverified);
+        crate::codex_security::remember_probe(private, None, crate::codex_security::RouterProbe::NotPillRouter);
+        assert!(keyed(Some("sk-own")).is_empty(), "no answer to its own key");
+        assert_eq!(api_models_for("codex", &wire::TurnAuth::Api, &on(AuthMode::Api, Some("Public")), &accounts, &[], Some(&pr), None, |_| None), Vec::<String>::new(), "Codex's own routing names no provider");
     }
 
     /// B129: a blank or `default` model, or one Antigravity cannot run where
@@ -640,7 +662,7 @@ mod tests {
             "api": { "preset": "custom", "label": "Router", "wire": "openai_compatible", "harnesses": ["muse"] },
         }));
         let (models, accounts) = (vec![own], vec![provider]);
-        let told = |harness: &str, routing: &pill_proto::Routing, run: Option<&str>| api_models_for(harness, &wire::TurnAuth::Api, routing, &accounts, &models, Some(&pr), run);
+        let told = |harness: &str, routing: &pill_proto::Routing, run: Option<&str>| api_models_for(harness, &wire::TurnAuth::Api, routing, &accounts, &models, Some(&pr), run, |_| None);
         let on = |harness: &str, mode: AuthMode, provider: Option<&str>| {
             let mut routing = pill_proto::Routing::default();
             routing.harnesses.insert(harness.into(), HarnessAuth { mode, provider: provider.map(str::to_owned) });
@@ -678,7 +700,7 @@ mod tests {
             routing.harnesses.insert(h.into(), HarnessAuth { mode: AuthMode::Api, provider: Some("shared".into()) });
         }
         let told = |routing: &pill_proto::Routing, h: &str| {
-            let mut m = api_models_for(h, &wire::TurnAuth::Api, routing, &accounts, &[], None, None);
+            let mut m = api_models_for(h, &wire::TurnAuth::Api, routing, &accounts, &[], None, None, |_| None);
             m.sort();
             m
         };
@@ -756,15 +778,15 @@ mod tests {
         for h in ["claude-code", "codex", "opencode", "antigravity"] {
             routing.harnesses.insert(h.into(), HarnessAuth { mode: AuthMode::PillRouter, provider: None });
         }
-        let told = |h: &str, pr: Option<&pill_proto::PillRouter>| api_models_for(h, &wire::TurnAuth::Api, &routing, &[], &[], pr, None);
+        let told = |h: &str, pr: Option<&pill_proto::PillRouter>| api_models_for(h, &wire::TurnAuth::Api, &routing, &[], &[], pr, None, |_| None);
         assert_eq!(told("claude-code", Some(&pr)), ["claude-opus-5-5"]);
         assert_eq!(told("codex", Some(&pr)), ["gpt-6-sol"]);
         assert_eq!(told("opencode", Some(&pr)), ["claude-opus-5-5", "glm-5", "gpt-6-sol"]);
         assert!(told("antigravity", Some(&pr)).is_empty(), "served on a leased account, not over HTTP");
-        assert!(api_models_for("antigravity", &wire::TurnAuth::Account { grant: None }, &routing, &[], &[], Some(&pr), None).is_empty());
+        assert!(api_models_for("antigravity", &wire::TurnAuth::Account { grant: None }, &routing, &[], &[], Some(&pr), None, |_| None).is_empty());
         // Told with its turn's model: only those in the same format, so a
         // harness registering them under one wire never sends one in another.
-        let with = |h: &str, run: &str| api_models_for(h, &wire::TurnAuth::Api, &routing, &[], &[], Some(&pr), Some(run));
+        let with = |h: &str, run: &str| api_models_for(h, &wire::TurnAuth::Api, &routing, &[], &[], Some(&pr), Some(run), |_| None);
         assert_eq!(with("opencode", "glm-5"), ["glm-5"]);
         assert_eq!(with("opencode", "claude-opus-5-5"), ["claude-opus-5-5"]);
         assert_eq!(with("opencode", "gpt-6-sol"), ["gpt-6-sol"]);
@@ -773,7 +795,7 @@ mod tests {
         // Anthropic's Messages API first, and the Responses API too, is
         // Codex's in its own wire.
         pr.models.insert("gpt-6-both".into(), model("gpt-6-both", &[Anthropic, OpenaiResponses], &[], true));
-        let with = |h: &str, run: &str| api_models_for(h, &wire::TurnAuth::Api, &routing, &[], &[], Some(&pr), Some(run));
+        let with = |h: &str, run: &str| api_models_for(h, &wire::TurnAuth::Api, &routing, &[], &[], Some(&pr), Some(run), |_| None);
         assert_eq!(with("codex", "gpt-6-sol"), ["gpt-6-both", "gpt-6-sol"]);
         assert_eq!(with("codex", "gpt-6-both"), ["gpt-6-both", "gpt-6-sol"]);
         assert!(told("claude-code", None).is_empty());

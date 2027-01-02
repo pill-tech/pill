@@ -274,11 +274,11 @@ fn a_turn_on_an_api_provider_is_told_that_providers_models_and_no_others() {
     let accounts = vec![provider("router-gemini", &["router/gemini-pro-high", "router/gemini-flash-high"]), provider("other", &["gemini-3.7-flash"])];
     let mut routing = pill_proto::Routing::default();
     routing.harnesses.insert("antigravity".into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::Api, provider: Some("router-gemini".into()) });
-    let models = api_models_for("antigravity", &wire::TurnAuth::Api, &routing, &accounts, &[], None, None);
+    let models = api_models_for("antigravity", &wire::TurnAuth::Api, &routing, &accounts, &[], None, None, |_| None);
     assert_eq!(models, ["router/gemini-flash-high", "router/gemini-pro-high"]);
-    assert!(api_models_for("antigravity", &wire::TurnAuth::Account { grant: None }, &routing, &accounts, &[], None, None).is_empty(), "on its account, none");
+    assert!(api_models_for("antigravity", &wire::TurnAuth::Account { grant: None }, &routing, &accounts, &[], None, None, |_| None).is_empty(), "on its account, none");
     routing.harnesses.insert("antigravity".into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::Api, provider: Some("gone".into()) });
-    assert!(api_models_for("antigravity", &wire::TurnAuth::Api, &routing, &accounts, &[], None, None).is_empty(), "its provider gone, none");
+    assert!(api_models_for("antigravity", &wire::TurnAuth::Api, &routing, &accounts, &[], None, None, |_| None).is_empty(), "its provider gone, none");
 }
 
 /// Antigravity's `agy` takes the effort in the model's name: a base model
