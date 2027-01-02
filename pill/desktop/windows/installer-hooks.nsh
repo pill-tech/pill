@@ -250,11 +250,11 @@ Function un.PillRemoveKeptApart
     StrCpy $R1 $R1 "" 3
     StrCpy $R1 "\$R1"
   ${EndIf}
-  StrCpy $R2 "pill-desktop-device-token:$R1"
-  System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)' ; CRED_TYPE_GENERIC
-  ; What is sealed with the master key cannot be read again without it. So it
-  ; goes only once Windows says there is no such folder as the hub's: not where a
-  ; file in use has kept part of it, nor where it was a link, and is elsewhere.
+  ; What is sealed with the master key cannot be read again without it, and a hub
+  ; that still has its record takes this computer by its sign-in alone: it would
+  ; not pair it anew. So both go only once Windows says there is no such folder as
+  ; the hub's: not where a file in use has kept part of it, nor where it was a
+  ; link, and is elsewhere.
   ${If} $R6 = 0
     StrCpy $R2 "$R0\hub"
     System::Call 'kernel32::GetFileAttributesW(w R2) i .R3 ?e'
@@ -263,6 +263,8 @@ Function un.PillRemoveKeptApart
       ${If} $R4 = 2 ; ERROR_FILE_NOT_FOUND
       ${OrIf} $R4 = 3 ; ERROR_PATH_NOT_FOUND
         StrCpy $R2 "pill-hub-master-key:$R1\hub"
+        System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)' ; CRED_TYPE_GENERIC
+        StrCpy $R2 "pill-desktop-device-token:$R1"
         System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)'
       ${EndIf}
     ${EndIf}

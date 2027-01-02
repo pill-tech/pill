@@ -445,12 +445,13 @@ NSI
       holds "  ... is uninstalled" uninstall_it /DELETEAPPDATA
       holds "  ... but for that file" test -f "$roaming/hub/record" -a ! -e "$roaming/hub/node"
       holds "  ... and the hub's master key" has "$key"
-      holds "  ... which is all that is left" gone "$token"
+      holds "  ... and this computer's sign-in to it" has "$token"
       holds "  ... with the sockets' folder gone" test ! -e "$sockets"
       rm -f "$n/hold"; wait "$held"
       holds "  ... and uninstalled again, the file in use no more" uninstall_it /DELETEAPPDATA
       holds "  ... nothing of it is left" test ! -e "$roaming"
       holds "  ... nor the hub's master key" gone "$key"
+      holds "  ... nor this computer's sign-in" gone "$token"
 
       # Removed by hand before, folder and all.
       holds "secrets of data that is there no more" apart
@@ -466,7 +467,8 @@ NSI
         holds "  ... and its app uninstalled" uninstall_it /DELETEAPPDATA
         holds "  ... is gone itself" test ! -e "$roaming"
         holds "  ... and not what it leads to" test -f "$kept"
-        holds "  ... nor the hub's master key" has "$key"
+        holds "  ... and keeps the hub's master key" has "$key"
+        holds "  ... and this computer's sign-in to it" has "$token"
 
         mkdir -p "$n/kept-sockets"; echo x >"$n/kept-sockets/file"
         holds "a sockets' folder that is a link" link /J "$(win "$sockets")" "$(win "$n/kept-sockets")"
