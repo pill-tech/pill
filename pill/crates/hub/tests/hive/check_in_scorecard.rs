@@ -838,7 +838,7 @@ async fn a_worker_reads_its_projects_check_in_state_but_never_writes_its_ledger(
 #[test]
 fn the_ledger_and_policy_tools_refuse_unknown_keys_within_their_budget() {
     let all: Vec<_> = pill_hub::tools::offered(None).into_iter().map(|(tool, _)| tool).collect();
-    for (name, most) in [("project_set_check_in_ledger", 2_048), ("project_set_check_in_policy", 2_624)] {
+    for (name, most) in [("project_set_check_in_ledger", 2_036), ("project_set_check_in_policy", 2_624)] {
         let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("no tool {name}"));
         assert_eq!(tool.input["additionalProperties"], false, "{name}: {}", tool.input);
         let sent = serde_json::to_vec(&json!({ "name": tool.name, "description": tool.description, "input": tool.input })).unwrap().len();

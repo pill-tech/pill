@@ -555,7 +555,7 @@ pub struct ProjectSetCheckInLedger {
     /// Items whose holds end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_holds: Option<Vec<ItemId>>,
-    /// Each <=200 chars; whole list, `[]` clears.
+    /// Each <=200; whole list, `[]` clears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commitments: Option<Vec<String>>,
     /// Till answered; whole list, `[]` clears.
