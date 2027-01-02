@@ -145,7 +145,7 @@ setup="$bundle/Pill_${version}_x64-setup.exe"
 [ -f "$shell" ] || fail "Tauri made no Pill.exe"
 # Tauri's uninstaller empties what a link in the app's data leads to, so the
 # hooks keep it from its two RMDir /r (installer-hooks.nsh). They know of no other.
-python3 -I "$here/check-nsis-removes.py" "$script" || fail "the uninstaller could remove what is not Pill's (above)"
+python3 -I "$here/check-nsis-removes.py" "$script" "$desktop/windows/installer-hooks.nsh" || fail "the uninstaller could remove what is not Pill's (above)"
 
 # --- What is in it. ---
 7z x -y -bd -o"$work/in" "$setup" >/dev/null || fail "7z cannot unpack ${setup##*/}"

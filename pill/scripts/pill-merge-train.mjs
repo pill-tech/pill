@@ -358,6 +358,20 @@ export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
   "pill/scripts/check-nsis-removes.py",
   "pill/scripts/tests/fake-pe.py",
 ]);
+/**
+ * The Windows signing script's test (offline, with a stand-in signer and Tauri), and what it runs or reads that is no
+ * script of its own name: the scripts a signing runs, the installer's hooks and configurations, the offer of source,
+ * and the two files that each pin the Tauri CLI, which it holds to one version (build-release.sh, release.yml).
+ */
+export const SIGN_WINDOWS_TEST = "pill/scripts/tests/sign-windows-release.sh";
+export const SIGN_WINDOWS_SURFACE = Object.freeze([
+  ...WINDOWS_DESKTOP_SURFACE,
+  "pill/scripts/sign-windows-file.py",
+  "pill/scripts/sign-windows-file.ps1",
+  "pill/scripts/package.sh",
+  "pill/scripts/build-release.sh",
+  ".github/workflows/release.yml",
+]);
 /** The test of CI's sharded offline tests, and what it reads that is no script of its own name: the splitter and ci.yml's jobs around it. */
 export const OFFLINE_SHARDS_TEST = "pill/scripts/tests/offline-tests.sh";
 export const OFFLINE_SHARDS_SURFACE = Object.freeze(["pill/scripts/ci/offline-tests.sh", ".github/workflows/ci.yml"]);
@@ -2048,6 +2062,9 @@ export function planVerification(files, fs, plan = {}) {
   // Beside a change to the build script or the test itself, planned above by its name.
   if (files.some((f) => WINDOWS_DESKTOP_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(WINDOWS_DESKTOP_TEST)) {
     add({ name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${sh(WINDOWS_DESKTOP_TEST)}`, keys: ["scripts:build-windows-desktop"] });
+  }
+  if (files.some((f) => SIGN_WINDOWS_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(SIGN_WINDOWS_TEST)) {
+    add({ name: "pill/scripts: sign-windows-release.sh", cwd: ".", cmd: `bash ${sh(SIGN_WINDOWS_TEST)}`, keys: ["scripts:sign-windows-release"] });
   }
   if (files.some((f) => SIGN_MACOS_SURFACE.includes(f)) && fs.exists(SIGN_MACOS_TEST)) {
     add({ name: "pill/scripts: sign-macos-tarballs.sh", cwd: ".", cmd: `bash ${sh(SIGN_MACOS_TEST)}`, keys: ["scripts:sign-macos-tarballs"] });

@@ -43,7 +43,7 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f id kept deep share at data key token connected others held had
+  local hooks n old links f id kept deep share shared server="" at data key token connected others held had
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
@@ -346,15 +346,31 @@ NSI
       holds "  ... is removed" remove "$old"
       holds "  ... with all in it" test ! -e "$old"
       [ "$links" = 0 ] || holds "  ... and nothing the link led to" test -f "$n/kept/deep/file"
-      if [ "$windows" = 1 ]; then
-        # Another computer's folder, which a company may keep %APPDATA% in: this one's, by its share.
-        mkdir -p "$deep"; echo x >"$deep/file"
-        share="$(win "$old")"; share="\\\\localhost\\${share%%:*}\$${share#*:}"
-        if (cd "$n" && PILL_REMOVE="$share" run ./remove.exe /S) && [ -e "$old" ] && ! run cmd /d /c dir "$share"; then
-          skip "a folder on a share: this computer shares no disk"
-        else holds "a folder on a share is removed, with all in it" test ! -e "$old"; fi
-        rm -rf "$old"
+      # Another computer's folder, which a company may keep %APPDATA% in.
+      if [ "$windows" = 1 ]; then # this one's, by its share
+        shared="$old" share="$(win "$old")"; share="\\\\localhost\\${share%%:*}\$${share#*:}"
+      else # Wine has \\server\share beside its drives, at unc/server/share
+        server="${WINEPREFIX:-$HOME/.wine}/dosdevices/unc/pill-hooks-test-$$"
+        shared="$server/share/names" share="\\\\${server##*/}\\share\\names"
       fi
+      by_share() { (cd "$n" && PILL_REMOVE="$share" run ./remove.exe "$@"); }
+      deep="$shared${deep#"$old"}"
+      mkdir -p "$deep"; echo x >"$deep/file"
+      if by_share /S && [ -e "$shared" ] && ! run cmd /d /c dir "$share"; then
+        skip "a folder on a share: this computer shares no disk"
+      else
+        holds "a folder on a share is removed, with all in it" test ! -e "$shared"
+        mkdir -p "$shared/a/b"; rm -f "$n/said.txt"
+        holds "  ... and with the window shown" by_share
+        read_said
+        if [ -f "$n/said.txt" ]; then
+          listed "  ... its list has it" 1 -xF "Remove folder: $share"
+          holds "  ... the line above, a folder in it by the share's name too" test "$(head -n 1 "$tmp/said")" = "Remove folder: $share\\a\\b"
+        else
+          skip "what it says of a share: it has no window here"
+        fi
+      fi
+      rm -rf "$shared" ${server:+"$server"}
 
       # What it says as it goes.
       mkdir -p "$old/a/b"; echo x | tee "$old/1" "$old/a/b/2" >/dev/null
@@ -528,11 +544,12 @@ fi
 script="$tmp/script"
 two='    RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"'
-removes() { # name exit-code installer.nsi an-include
+hooks="$pill/desktop/windows/installer-hooks.nsh"
+removes() { # name exit-code installer.nsi an-include [the-hooks]
   local got=0
   rm -rf "$script"; mkdir -p "$script/pages/more"
   printf '%s\n' "$3" >"$script/installer.nsi"; printf "${BOM:-}%s\n" "$4" >"$script/pages/more/x.nsh"
-  python3 -I "$here/check-nsis-removes.py" "$script" >"$tmp/out" 2>&1 || got=$?
+  python3 -I "$here/check-nsis-removes.py" "$script" "${5:-$hooks}" >"$tmp/out" 2>&1 || got=$?
   if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: exit $got, not $2: $(cat "$tmp/out")"; fi
 }
 removes "a script that removes the two folders whole" 0 "$two" '; RMDir /r "$INSTDIR"
@@ -547,11 +564,50 @@ removes "  ... or in quotes" 1 "$two" 'RMDir "/r" "$INSTDIR"'
 removes "  ... or on the next line" 1 "$two" 'RMDir \
   /r "$INSTDIR"'
 removes "  ... one of the two again" 1 "$two" 'RmDir /r "$APPDATA\${BUNDLEID}"'
+# Wherever it is in its line, and by whatever name.
+removes "  ... or after a comment in its line" 1 "$two" '/* all of it */ RMDir /r "$INSTDIR"'
+says "  ... said" '/* all of it */ RMDir /r "$INSTDIR"; RmDir /r "$APPDATA'
+removes "  ... or after one that began lines before" 1 "$two" '/* all
+; of */ RMDir /r "$INSTDIR"'
+removes "  ... or with one among its words" 1 "$two" 'RMDir /* all of it */ /r "$INSTDIR"'
+removes "  ... or in an \${IfThen}" 1 "$two" '${IfThen} $0 == 1 ${|} RMDir /r "$INSTDIR" ${|}'
+says "  ... said" '${IfThen} $0 == 1 ${|} RMDir /r "$INSTDIR" ${|}; RmDir'
+removes "  ... or in a !define" 1 "$two" "!define WIPE 'RMDir /r \"\$INSTDIR\"'"
+removes "  ... or in one with its quotes escaped" 1 "$two" '!define /redef WIPE "RMDir $\"/r$\" $INSTDIR"'
+removes "  ... or by a name a !define gives it" 1 "$two" '!define WIPE RMDir
+${WIPE} /r "$INSTDIR"'
+says "  ... said" '${WIPE} /r "$INSTDIR"; RmDir'
+removes "  ... or its /r by one, which another holds" 1 "$two" '!define /ifndef ALL /r
+!define HOW "/REBOOTOK ${ALL}"
+RMDir ${HOW} "$INSTDIR"'
+removes "  ... or after a ; that begins no comment" 1 "$two" 'RMDir "/REBOOTOK" /r $INSTDIR;x
+StrCpy $0 "; /*"'
+removes "  ... or after a comment that says /*" 1 "$two" '; /* not a block
+RMDir /r "$INSTDIR"'
+removes "one in a comment alone, in a line or in many" 0 "$two" '/* RMDir /r "$INSTDIR" */ RMDir "$INSTDIR"
+/* once
+RMDir /r "$INSTDIR"
+*/ StrCpy $0 1 # RMDir /r "$INSTDIR"
+; RMDir \
+RMDir /r "$INSTDIR"'
+removes "names of a !define that hold none, one of them itself" 0 "$two" '!define A "${B} x"
+!define B "${A} RMDir"
+!define C /r
+${B} "$INSTDIR"
+Push ${C}'
+# The hooks, which Tauri's script includes from where they are.
+{ cat "$hooks"; printf '!macro MORE\n  ${IfThen} $0 == 1 ${|} RMDir /r "$INSTDIR" ${|}\n!macroend\n'; } >"$tmp/more.nsh"
+removes "hooks that remove a folder whole" 1 "$two" '' "$tmp/more.nsh"
+says "  ... said" 'keeps it from: ${IfThen} $0 == 1 ${|} RMDir /r "$INSTDIR" ${|}; RmDir'
+printf '!define WIPE RMDir\n' >"$tmp/more.nsh"
+removes "  ... or name what Tauri's script does it by" 1 "$two" '${WIPE} /r "$INSTDIR"' "$tmp/more.nsh"
+removes "no hooks" 1 "$two" '' "$tmp/none.nsh"
+says "  ... said" "there are no hooks at $tmp/none.nsh to look at"
 removes "one alone" 1 'RmDir /r "$APPDATA\${BUNDLEID}"' ''
 removes "none" 1 '' ''
 says "  ... said" "keeps it from: none"
 rm "$script/installer.nsi"
-python3 -I "$here/check-nsis-removes.py" "$script" >"$tmp/out" 2>&1 && bad "no script at all" || ok "no script at all"
+python3 -I "$here/check-nsis-removes.py" "$script" "$hooks" >"$tmp/out" 2>&1 && bad "no script at all" || ok "no script at all"
 says "  ... said" "Tauri left no installer.nsi in $script to look at"
 
 # A repository of its own: the script writes into desktop/.
@@ -681,6 +737,10 @@ holds "  ... with all else as it was" test "$(jq -c '.bundle.windows.nsis | keys
 REMOVES='  RMDir /REBOOTOK /r "$INSTDIR"' build "an uninstaller that removes another folder whole" 1
 says "  ... said" 'removes other folders whole than installer-hooks.nsh keeps it from: RMDir /REBOOTOK /r "$INSTDIR"'
 says "  ... and why it matters" "the uninstaller could remove what is not Pill's (above)"
+cp "$repo/pill/desktop/windows/installer-hooks.nsh" "$tmp/aside"; echo '/* all */ RMDir /r "$INSTDIR"' >>"$repo/pill/desktop/windows/installer-hooks.nsh"
+build "hooks that remove a folder whole" 1
+says "  ... said" 'than installer-hooks.nsh keeps it from: /* all */ RMDir /r "$INSTDIR"'
+mv "$tmp/aside" "$repo/pill/desktop/windows/installer-hooks.nsh"
 # An earlier build's is there, and is not taken for this one's.
 holds "the script of the build before" test -f "$repo/pill/desktop/target/$target/release/nsis/x64/installer.nsi"
 NO_SCRIPT=1 build "a Tauri that leaves no installer.nsi" 1

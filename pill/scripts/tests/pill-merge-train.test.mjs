@@ -46,6 +46,8 @@ import {
   PDF_WASM_SOURCES,
   PDF_WASM_SOURCES_TEST,
   touchesPdfWasm,
+  SIGN_WINDOWS_SURFACE,
+  SIGN_WINDOWS_TEST,
   WINDOWS_DESKTOP_SURFACE,
   WINDOWS_DESKTOP_TEST,
   OFFLINE_SHARDS_SURFACE,
@@ -713,6 +715,41 @@ test("planVerification: what the Windows installer is made of runs its test, wit
   assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh", "pill/scripts/build-windows-desktop.sh"]), [want], "once");
   for (const file of ["pill/desktop/tauri.conf.json", "pill/desktop/tauri.windows.conf.json.md", "pill/desktop/windowsill.nsh", "pill/desktop/src/main.rs"]) assert.deepEqual(planned([file]), [], file);
   assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh"], fakeFs({})), [], "a tree without the test");
+});
+
+test("planVerification: what a Windows signing runs, and either pin of the Tauri CLI, runs its test", () => {
+  const fs = fakeFs({ [SIGN_WINDOWS_TEST]: "", [WINDOWS_DESKTOP_TEST]: "" });
+  const want = { name: "pill/scripts: sign-windows-release.sh", cwd: ".", cmd: `bash ${SIGN_WINDOWS_TEST}`, keys: ["scripts:sign-windows-release"] };
+  const planned = (files, tree = fs) => planVerification(files, tree).filter((s) => s.name === want.name);
+  for (const file of [
+    "pill/scripts/check-nsis-removes.py",
+    "pill/scripts/build-release.sh",
+    ".github/workflows/release.yml",
+    "pill/desktop/windows/installer-hooks.nsh",
+    "pill/desktop/tauri.windows.conf.json",
+    "pill/scripts/check-windows-crt.py",
+    "pill/scripts/windows-files-list.py",
+    "pill/scripts/sign-windows-file.py",
+    "pill/scripts/sign-windows-file.ps1",
+    "pill/scripts/package.sh",
+    "pill/scripts/tests/fake-pe.py",
+    "pill/scripts/sign-windows-release.py",
+    SIGN_WINDOWS_TEST,
+  ]) {
+    assert.deepEqual(planned([file]), [want], file);
+  }
+  const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+  // Each is there: a file moved away would plan nothing, and say nothing.
+  for (const path of SIGN_WINDOWS_SURFACE) assert.ok(existsSync(new URL(`../../../${path}`, import.meta.url)), path);
+  // The pins are where they are looked for, and every script the test copies is one a change to runs it.
+  assert.match(read("pill/scripts/build-release.sh"), /^TAURI_CLI_VERSION=\d/m);
+  assert.match(read(".github/workflows/release.yml"), /^ *TAURI_CLI_VERSION: "\d/m);
+  const copied = /^cp "\$here"\/\{(.+)\} "\$repo\/pill\/scripts\/"$/m.exec(read(SIGN_WINDOWS_TEST))[1].split(",");
+  assert.ok(copied.includes("check-nsis-removes.py"));
+  for (const name of copied) assert.deepEqual(planned([`pill/scripts/${name}`]), [want], name);
+  assert.deepEqual(planned([".github/workflows/release.yml", "pill/scripts/build-release.sh", "pill/scripts/sign-windows-release.py"]), [want], "once");
+  for (const file of [".github/workflows/ci.yml", "pill/desktop/tauri.conf.json", "pill/scripts/macos-sign.sh", "pill/desktop/src/main.rs"]) assert.deepEqual(planned([file]), [], file);
+  assert.deepEqual(planned(["pill/scripts/check-nsis-removes.py"], fakeFs({})), [], "a tree without the test");
 });
 
 test("planVerification: the offline tests' splitter and ci.yml run the test of CI's shards and their gate", () => {

@@ -39,7 +39,8 @@ AllowSkipFiles off
 ; done once Tauri is through (NSIS_HOOK_POSTUNINSTALL). Were Tauri to name its
 ; variable otherwise, this would be a warning alone, and its RMDir /r would run:
 ; it is an error. And no installer is packed, or signed, whose script has
-; another RMDir /r than the two (check-nsis-removes.py).
+; another RMDir /r than the two, or whose hooks, these, have one
+; (check-nsis-removes.py, which says how far it looks).
 !pragma warning error 6000 ; unknown variable/constant
 Var PillDeleteAppData
 
@@ -144,6 +145,11 @@ Function ${UN}PillRemoveFolder
               ${If} $0 = 0x10
                 ; A folder: emptied before the rest of the one it is in.
                 StrCpy $0 $1 "" 4
+                StrCpy $3 $0 4
+                ${If} $3 == "UNC\" ; \\server\share for \\?\UNC\server\share
+                  StrCpy $0 $0 "" 3
+                  StrCpy $0 "\$0"
+                ${EndIf}
                 SetDetailsPrint textonly ; for this alone: a System::Call can undo it
                 DetailPrint "$(^RemoveFolder)$0"
                 SetDetailsPrint both

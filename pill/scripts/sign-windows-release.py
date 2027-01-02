@@ -507,7 +507,7 @@ class Release:
         )
         if nsis:
             self.run(
-                [sys.executable, "-I", os.path.join(HERE, "check-nsis-removes.py"), os.path.join(release, "nsis", "x64")],
+                [sys.executable, "-I", os.path.join(HERE, "check-nsis-removes.py"), os.path.join(release, "nsis", "x64"), windows["nsis"]["installerHooks"]],
                 "the uninstaller could remove what is not Pill's (above)",
             )
         folder = os.path.join(release, "bundle", kind)

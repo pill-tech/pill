@@ -745,6 +745,10 @@ says "  ... said" "holds a list that is wrong about uninstall.exe"
 # What the uninstaller removes whole, by the script Tauri made it from.
 fails "an uninstaller that removes another folder whole" 'than installer-hooks.nsh keeps it from: RMDir /REBOOTOK /r "$INSTDIR"; RmDir /r "$APPDATA\${BUNDLEID}"; RmDir /r "$LOCALAPPDATA\${BUNDLEID}"' REMOVES='  RMDir /REBOOTOK /r "$INSTDIR"'
 says "  ... and why it matters" "the uninstaller could remove what is not Pill's (above)"
+fails "  ... in the middle of a line" 'keeps it from: /* all */ ${IfThen} $0 == 1 ${|} RMDir /r "$INSTDIR" ${|}; RmDir' REMOVES='/* all */ ${IfThen} $0 == 1 ${|} RMDir /r "$INSTDIR" ${|}'
+cp -p "$repo/pill/desktop/windows/installer-hooks.nsh" "$tmp/aside"; echo '!define WIPE "RMDir /r"' >>"$repo/pill/desktop/windows/installer-hooks.nsh"
+fails "hooks that could remove a folder whole" 'keeps it from: !define WIPE "RMDir /r"; RmDir'
+mv "$tmp/aside" "$repo/pill/desktop/windows/installer-hooks.nsh"
 fails "no script to look at" "Tauri left no installer.nsi in" NO_SCRIPT=1
 release "  ... which the .msi has none of" 0 NO_SCRIPT=1 REMOVES='RMDir /r x' -- --targets msi
 fails "a first list that is not the last" "holds another pill-files.part.json" CHANGE='echo >>pill-files.part.json'
