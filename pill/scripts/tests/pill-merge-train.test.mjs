@@ -1199,6 +1199,9 @@ test("planVerification: a change to a mobile check plans MOBILE_READS_GUARD on i
   const guard = (files) => planVerification(files, fs).filter((s) => s.keys.includes("scripts:mobile-reads"));
   const want = { name: "pill/scripts: mobile reads drift guard", cwd: ".", cmd: "node --test --test-name-pattern='mobile reads drift guard' pill/scripts/tests/pill-merge-train.test.mjs", keys: ["scripts:mobile-reads"] };
   for (const file of ["pill/mobile/scripts/new.test.mjs", "pill/mobile/scripts/sync-web.mjs", "pill/mobile/scripts/publish-fdroid-repo.sh", "pill/mobile/fdroid/render-site.mjs"]) assert.deepEqual(guard([file]), [want], file);
+  // And the modules outside pill/mobile whose imports it follows, where no other step has it.
+  for (const file of MOBILE_READS_GUARD.modules) assert.deepEqual(guard([file]), [want], file);
+  assert.deepEqual(guard([...MOBILE_READS_GUARD.modules, "pill/mobile/scripts/new.test.mjs"]), [want], "once");
   for (const file of ["pill/mobile/ios/App/App/MainViewController.swift", "pill/mobile/scripts/gen-icons.py", "pill/client/app/src/ui.tsx"]) assert.deepEqual(guard([file]), [], file);
   assert.deepEqual(guard(["pill/mobile/scripts/new.test.mjs", "pill/scripts/pill-merge-train.mjs"]), [], "in the scripts' node tests already");
   assert.deepEqual(planVerification(["pill/mobile/scripts/new.test.mjs"], fakeFs({})), [], "a tree without the guard");
@@ -1217,7 +1220,8 @@ test("mobile reads drift guard: every file outside pill/mobile its static checks
   if (!existsSync(join(root, MOBILE_PKG, "package.json"))) return; // not run from a pill checkout
   const tree = treeFs(root);
   const dir = `${MOBILE_PKG}/scripts`;
-  const found = new Map(readdirSync(join(root, dir)).filter((n) => n.endsWith(".test.mjs")).map((n) => [n.slice(0, -".test.mjs".length), mobileOutsideReads(`${dir}/${n}`, root)]));
+  const modules = new Set();
+  const found = new Map(readdirSync(join(root, dir)).filter((n) => n.endsWith(".test.mjs")).map((n) => [n.slice(0, -".test.mjs".length), mobileOutsideReads(`${dir}/${n}`, root, modules)]));
   const total = [...found.values()].reduce((n, reads) => n + reads.size, 0);
   assert.ok(found.size > 15 && total > 50, `${found.size} checks name ${total} files outside pill/mobile: is it reading the tree?`);
 
@@ -1245,6 +1249,11 @@ test("mobile reads drift guard: every file outside pill/mobile its static checks
     assert.ok(path === "*" ? found.get(name)?.size > 0 : found.get(name)?.has(path), `${name} still names ${path}`);
     assert.ok(why.length > 10, path);
   }
+  // An import added to a module outside pill/mobile that they load changes what this finds: each plans this guard, alone
+  // (MOBILE_READS_GUARD.modules, no stale one) or in the scripts' node tests.
+  const plannedBy = (f) => planVerification([f], tree).flatMap((s) => s.keys);
+  for (const f of modules) assert.ok(plannedBy(f).some((k) => k === "scripts:mobile-reads" || k === "scripts:node"), `add ${f} to MOBILE_READS_GUARD.modules in pill-merge-train.mjs`);
+  for (const f of MOBILE_READS_GUARD.modules) assert.ok(modules.has(f), `no mobile check loads ${f}: take it out of MOBILE_READS_GUARD.modules`);
   // sprite-glyph is the brand icon gate's: it runs it, and is planned for every file the check reads.
   assert.ok(tree.readText("pill/scripts/check-brand-icons.mjs").includes("pill/mobile/scripts/sprite-glyph.test.mjs"));
   for (const f of found.get("sprite-glyph")) assert.ok(touchesBrandIcons([f], tree), f);
@@ -1282,8 +1291,8 @@ test("mobileOutsideReads: a read is found whatever its line's comments hold, one
 // in their code (no comment's) that is, from the package or its scripts/, a `../` path to a file; or, under a folder such
 // a path names (and any folder named under that), a file. A template counts up to its first `${`, as a folder. Not a file pill/mobile has too, nor what
 // is built (dist, node_modules). And what a module it imports from outside imports in turn, though not what that reads.
-// A path worked out, or read by a program the check runs, is not seen.
-function mobileOutsideReads(test, root) {
+// A path worked out, or read by a program the check runs, is not seen. The modules from outside go in `outside` too.
+function mobileOutsideReads(test, root, outside = new Set()) {
   const at = (p) => lstatSync(join(root, p), { throwIfNoEntry: false });
   const inside = (p) => p === MOBILE_PKG || p.startsWith(`${MOBILE_PKG}/`);
   const skipped = (p) => inside(p) || /(^|\/)(node_modules|dist)(\/|$)/.test(p);
@@ -1306,7 +1315,10 @@ function mobileOutsideReads(test, root) {
     loaded.add(file);
     const module = scan(file);
     if (inside(file)) modules.push(module);
-    else if (!skipped(file)) out.add(file);
+    else if (!skipped(file)) {
+      out.add(file);
+      outside.add(file);
+    }
     for (const from of module.imports) enter(from);
   };
   enter(test);
@@ -1548,6 +1560,7 @@ test("the repository of a batch is the one every candidate names, or none", () =
   for (const none of [of(), of(undefined), of("pill-tech/pill", undefined), of("pill-tech/pill", "acme/web"), of("pill"), of("pill-tech/pill", "pill")]) assert.equal(none, undefined);
   assert.equal(of("pill-tech/pill", "pill-tech/pill.git", "github.com/pill-tech/pill"), "pill-tech/pill", "one repository, however it is spelled");
   assert.equal(of("https://KEY@github.com/acme/web"), "acme/web", "never the key in its address");
+  assert.equal(of("acme/web", "https://KEY@github.com/acme/web/pull/7"), "acme/web", "nor what a link into it goes on to");
 });
 
 test("happy path: stacks clean branches, pushes main fast-forward, labels merged, closes items, frees locks", (t) => {
@@ -8089,7 +8102,16 @@ test("repoOfUrl / otherRepo: the checkout's repository from its remote, and a ro
     ["acme/pill", "acme/pill", "github.com/acme/pill"],
     ["group.x/sub/pill", "https://git.example.com/group.x/sub/pill"],
     [null, "the pill repository", "/srv/git/pill-tech/pill-link.git", "https://github.com/"],
+    // A link to something in a GitHub repository names that repository.
+    [null, "https://github.com/pill-tech/pill/pull/123", "https://github.com/Pill-Tech/Pill/tree/main/", "github.com/pill-tech/pill/pull/123/files", "https://www.github.com/pill-tech/pill/issues?q=is%3Aopen", "https://KEY@github.com/pill-tech/pill#readme", "ssh://git@github.com:22/pill-tech/pill.git"],
+    ["pill-tech/pill-link", "https://github.com/pill-tech/pill-link/pull/4#issuecomment-1", "github.com/pill-tech/pill-link/tree/main"],
+    // Another host's may be this deep, and one that only ends or starts as GitHub's is another host.
+    ["group/sub/pill", "https://git.example.com/group/sub/pill", "git.example.com/group/sub/pill"],
+    ["pill-tech/pill/pull/1", "https://notgithub.com/pill-tech/pill/pull/1", "https://github.com.example.com/pill-tech/pill/pull/1"],
   ]) for (const repo of spellings) assert.equal(otherRepo({ repo }, "pill-tech/pill"), named, repo);
+  // An owner that looks like a host is the checkout's own where the whole name is.
+  for (const repo of ["group.x/sub/pill", "Group.X/sub/pill.git", "group.x/sub/pill/", "git.example.com/group.x/sub/pill", "https://git.example.com/group.x/sub/pill.git"]) assert.equal(otherRepo({ repo }, "group.x/sub/pill"), null, repo);
+  assert.equal(otherRepo({ repo: "group.x/sub/web" }, "group.x/sub/pill"), "sub/web");
   assert.equal(otherRepo({ repo: "pill" }, "pill-tech/pill-link"), "pill", "a bare name is the checkout's own, or another");
   for (const repo of ["pill-tech/pill-link", "pill-link"]) assert.equal(otherRepo({ repo }, null), null, "a checkout that names none holds nobody back");
 });

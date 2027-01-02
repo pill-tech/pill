@@ -641,28 +641,40 @@ export function repoOfUrl(url) {
   return m ? repoName(m[1]) : null;
 }
 
+/** A `repo` label's own words: lowercased, with no `/` or `.git` at its end. */
+function labelWords(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+}
+
+/** A GitHub address, with or without its scheme, and the `owner` and `name` it starts with. */
+const GITHUB_ADDRESS = /^(?:[a-z]+:\/\/)?(?:[^/@]*@)?(?:www\.)?github\.com(?::\d+\/|[:/])([\w.-]+\/[\w.-]+)(?=[/?#]|$)/;
+
 /**
  * The repository a root's `repo` label names, however it is spelled: a remote's URL, `github.com/owner/name`, a `.git`
- * at its end, all as `owner/name`; a bare `name` as it is. Null for anything else.
+ * at its end, a link to something in a GitHub repository (`https://github.com/owner/name/pull/1`), all as `owner/name`;
+ * a bare `name` as it is. Null for anything else.
  */
 function labelRepo(value) {
+  const name = labelWords(value);
+  const github = GITHUB_ADDRESS.exec(name);
+  if (github) return github[1].replace(/\.git$/, "");
   const url = repoOfUrl(value);
   if (url) return url;
-  const name = String(value ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
   const path = name.replace(/^[a-z\d-]+(?:\.[a-z\d-]+)+\/(?=[^/]+\/)/, "");
   return repoName(path) ?? (/^[\w.-]+$/.test(path) ? path : null);
 }
 
 /**
  * The repository `labels.repo` names (labelRepo) when it is not `repo` (the
- * checkout's, repoOfUrl), or null: one of them names none, or they agree. A
+ * checkout's, repoOfUrl), or null: one of them names none, or they agree (as
+ * written, too: `group.x/sub/name` may be a whole name, not a host's `sub/name`). A
  * bare name is held against the checkout's own name alone. Such a root is
  * left ready, not ejected: a train run in its own repository takes it, and a
  * train run in the wrong checkout ejects nobody.
  */
 export function otherRepo(labels, repo) {
   const named = labelRepo(labels?.repo);
-  if (!repo || !named) return null;
+  if (!repo || !named || labelWords(labels.repo) === repo) return null;
   return named === (named.includes("/") ? repo : repo.split("/").at(-1)) ? null : named;
 }
 
@@ -1886,8 +1898,9 @@ export const CLIENT_HEAP = 'NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTION
  * table, also plans the table's drift guard (COMPILED_IN_GUARD), so the
  * branch that adds an include from outside its crate is the one it stops.
  * A file outside pill/mobile that its static checks read (MOBILE_OUTSIDE_READS)
- * plans the checks that read it, not all of them; and a change to those checks
- * plans that table's drift guard (MOBILE_READS_GUARD).
+ * plans the checks that read it, not all of them; and a change to those checks,
+ * or to a module from outside they load, plans that table's drift guard
+ * (MOBILE_READS_GUARD).
  * A change to where the hub words its refusals of a handoff or a push plans
  * the test of how this train reads them (HUB_WORDS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
@@ -2106,8 +2119,8 @@ export function planVerification(files, fs, plan = {}) {
   }
 
   // MOBILE_OUTSIDE_READS' drift guard, likewise: the branch whose mobile check starts to read a file outside
-  // pill/mobile is the one it stops.
-  if (!steps.some((s) => s.keys.includes("scripts:node")) && fs.exists(MOBILE_READS_GUARD.test) && files.some((f) => /^pill\/mobile\/(?:scripts|fdroid)\/[^/]+\.(?:mjs|sh)$/.test(f))) {
+  // pill/mobile is the one it stops. So is one that changes a module from outside it that such a check loads.
+  if (!steps.some((s) => s.keys.includes("scripts:node")) && fs.exists(MOBILE_READS_GUARD.test) && files.some((f) => /^pill\/mobile\/(?:scripts|fdroid)\/[^/]+\.(?:mjs|sh)$/.test(f) || MOBILE_READS_GUARD.modules.includes(f))) {
     add({ name: "pill/scripts: mobile reads drift guard", cwd: ".", cmd: `node --test --test-name-pattern=${sh(MOBILE_READS_GUARD.pattern)} ${sh(MOBILE_READS_GUARD.test)}`, keys: ["scripts:mobile-reads"] });
   }
 
@@ -2975,8 +2988,16 @@ export const MOBILE_READS_NOT_PLANNED = Object.freeze([
   ["store-hardening", "pill/scripts/check-brand-icons.mjs", "never read: the test writes a stand-in"],
 ]);
 
-/** The merge train's test of MOBILE_OUTSIDE_READS against the tree, and the name pattern that runs it alone. */
-export const MOBILE_READS_GUARD = Object.freeze({ test: "pill/scripts/tests/pill-merge-train.test.mjs", pattern: "mobile reads drift guard" });
+/**
+ * The merge train's test of MOBILE_OUTSIDE_READS against the tree, the name pattern that runs it alone, and the modules
+ * outside pill/mobile whose imports it follows from a mobile check: a change to one runs it (planVerification). Those
+ * that plan `pill/scripts: node tests`, which has it, are left out; the test holds this list to what it loads.
+ */
+export const MOBILE_READS_GUARD = Object.freeze({
+  test: "pill/scripts/tests/pill-merge-train.test.mjs",
+  pattern: "mobile reads drift guard",
+  modules: Object.freeze(["assets/brand/icon-system/tools/raster.mjs", "pill/client/app/src/qr.ts"]),
+});
 
 /** The mobile checks that read one of `files` from outside pill/mobile (MOBILE_OUTSIDE_READS), package-relative, in its order. */
 export function mobileReadersOf(files) {
