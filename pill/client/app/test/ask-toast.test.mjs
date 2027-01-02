@@ -326,7 +326,7 @@ test("M1: the ask's project comes from its thread when it names none, so Open th
   assert.match(d, /const project = str\(a\.project\) \|\| str\(x\?\.project\) \|\| null;/);
   assert.match(d, /projectName: project \? str\(the\(\)\.row\("project", project\)\?\.name\) \|\| undefined : "Home",/);
   assert.match(read("asks/NoticeView.tsx"), /dismissNotice\(props\.id, n \? noticeAboutNamed\(n, noticeThreadRow\(\)\) : undefined\);/);
-  assert.match(read("asks/noticeDismiss.ts"), /for \(const id of b\.ids\) known\.delete\(id\);\s*backInList\(b\.ids\);/, "M13: Undo forgets them");
+  assert.match(read("asks/noticeDismiss.ts"), /for \(const id of b\.ids\) known\.delete\(id\), refusals\.delete\(id\);\s*backInList\(b\.ids\);/, "M13: Undo forgets them");
   assert.match(read("asks/SecretPart.tsx"), /if \(!str\(v\.saved\)\) props\.onKept\?\.\(name\);/, "M15: a saved one only picked says nothing");
 });
 

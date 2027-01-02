@@ -13,7 +13,7 @@ pub(super) fn command(name: &str, args: Value) -> Command {
     serde_json::from_value(json!({ "name": name, "args": args })).unwrap()
 }
 
-fn digest(n: u8) -> String {
+pub(super) fn digest(n: u8) -> String {
     format!("sha256:{}", format!("{n:02x}").repeat(32))
 }
 
@@ -235,7 +235,7 @@ fn another_members_device_neither_holds_nor_puts_away_a_notice() {
             let mut envelope = w.envelope(reviewer.clone(), sent.clone());
             envelope.shown = by.clone();
             let refused = w.store.apply(&envelope, w.now).unwrap_err();
-            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("only the member whose device signed in")), "{name} by {by:?}: {refused:?}");
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("only the member whose device this is")), "{name} by {by:?}: {refused:?}");
             assert!(!about(&w, &second).past, "{name}");
         }
     }

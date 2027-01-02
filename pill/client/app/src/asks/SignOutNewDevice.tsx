@@ -13,7 +13,7 @@ import { fieldId } from "../kit/Field";
 import { Confirm } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { str } from "../ui";
-import { newDeviceDismissBlock, newDeviceOf, sameMember, seenDevice, seenName } from "./newDevice";
+import { heldNoticeDevice, newDeviceDismissBlock, newDeviceOf, sameMember, seenDevice, seenName } from "./newDevice";
 import type { NewDeviceBlock } from "./newDevice";
 import { isPastNotice } from "./noticeRow";
 import { t } from "../i18n/t";
@@ -24,22 +24,25 @@ export function useDismissBlock(): { known: () => boolean; block: (notice: Row |
   const { rows: devices, loaded } = useRowsIn("device", () => ({ kind: "device" }));
   return {
     known: () => loaded() && (selfDevice() !== "" || !!status()?.caughtUp),
-    block: (notice) => (newDeviceOf(notice) === null ? null : newDeviceDismissBlock(notice, selfDevice(), devices(), str(status()?.member))),
+    block: (notice) => (heldNoticeDevice(notice) === null ? null : newDeviceDismissBlock(notice, selfDevice(), devices(), str(status()?.member))),
   };
 }
 
 /**
- * Whether a notice in a list is not this device's to dismiss (`useDismissBlock`). A new device's is held back while the
- * devices, or which one this is, are still on their way: Clear all pressed as the page opens never takes with it a
- * notice the hub would hand back.
+ * Whether a notice in a list is not this device's to dismiss (`useDismissBlock`). One of a device that signed in, or
+ * whose key was replaced, is held back while the devices, or which one this is, are still on their way: Clear all
+ * pressed as the page opens never takes with it a notice the hub would hand back.
  */
 export function useNotDismissable(): (notice: Row | null | undefined) => boolean {
   const { known, block } = useDismissBlock();
-  return (notice) => newDeviceOf(notice) !== null && (!known() || block(notice) !== null);
+  return (notice) => heldNoticeDevice(notice) !== null && (!known() || block(notice) !== null);
 }
 
 /** Said where Dismiss would stand. */
-export const dismissBlockWords = (block: NewDeviceBlock): string => (block === "other-member" ? t("inbox.notice.otherMember") : t("inbox.notice.earlierDevice"));
+export const dismissBlockWords = (block: NewDeviceBlock): string => {
+  if (block === "other-member") return t("inbox.notice.otherMember");
+  return block === "another-device" ? t("inbox.notice.anotherDevice") : t("inbox.notice.earlierDevice");
+};
 
 /** Whether this screen may sign a device out: one signed in, not itself, and only the member who paired it; one that names no member, any (`device_revoke`). */
 export function canSignOut(d: Row | null | undefined): boolean {

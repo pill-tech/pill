@@ -156,6 +156,9 @@ html[data-u-at="phone"] .ndv > :is(.u-facts.u-facts, .u-row.ndv-all) {
   width: var(--u-ic-s);
   height: var(--u-ic-s);
 }
+/* A replaced key's notice never has the card, only its own words: its mark is at the edge on every screen. Said by a class
+   of its own, as a new device's notice shows its words too until the card is drawn, and its mark must not move then. */
+.ndv-note.ndv-note.ndv-bare,
 html[data-u-at="phone"] .ndv-note.ndv-note {
   grid-template-columns: var(--u-ic-s) minmax(0, 1fr);
   column-gap: 8px;

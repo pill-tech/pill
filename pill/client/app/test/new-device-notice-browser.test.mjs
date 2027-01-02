@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createECDH, createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -25,6 +25,7 @@ const SIZES = [
 const OPEN = ":is(.u-sheet.mbi-sheet, .main.akv[data-notice])";
 const CONFIRM = ".u-sheet.u-confirm";
 const EARLIER = "Only a device paired earlier can dismiss this.";
+const ANOTHER = "Only another device paired before this notice can dismiss it.";
 const digest = (token) => `sha256:${createHash("sha256").update(token).digest("hex")}`;
 
 // Under why there is no Dismiss, or what to do about a device that is not known.
@@ -478,6 +479,74 @@ test("whatever a device says of itself, or nothing, its card holds it", { timeou
         await shot(`${size.name}-dark-13-${locale}`);
       }
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a replaced key's notice the hub will not let this device dismiss says which device can", { timeout: 480_000 }, async (t) => {
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+  const hubEnv = process.env.PILL_DEMO_HUB_ENV;
+  t.after(() => void (hubEnv === undefined ? delete process.env.PILL_DEMO_HUB_ENV : (process.env.PILL_DEMO_HUB_ENV = hubEnv)));
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "web_token_hardening" });
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  const { press } = hands(app);
+  try {
+    await pairByLink(app.hub, { name: "Trusted Mac", os: "macOS 26", client: "Chrome" });
+    const { device, token } = await pairByLink(app.hub, { name: "Studio Mac", os: "macOS 26", client: "Chrome" });
+    // Its key added, then another in its place: the hub tells the member.
+    const on = await online(app.hub, token);
+    const addKey = () => {
+      const key = createECDH("prime256v1");
+      key.generateKeys();
+      on.say({ t: "device_key_add", public_key: key.getPublicKey().toString("base64url"), token });
+    };
+    const replaced = () => rows(app.hub, "notice").find((x) => x.key?.startsWith(`device-key:${device}:`))?.id;
+    addKey();
+    await on.told("device_key_kept");
+    addKey();
+    for (let i = 0; i < 100 && !replaced(); i++) await new Promise((r) => setTimeout(r, 100));
+    on.close();
+    const notice = replaced();
+    assert.ok(notice, "the key replaced is told of");
+    // Chrome is that device now.
+    app.on("Fetch.requestPaused", (p) => void app.send("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from(J({ url: "/feed", token })).toString("base64") }).catch(() => {}));
+    await app.send("Page.navigate", { url: "about:blank" });
+    await app.send("Storage.clearDataForOrigin", { origin: `http://127.0.0.1:${app.port}`, storageTypes: "all" });
+    await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/pill.json*" }] });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=ink` });
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .main') && __pill.the().status.caughtUp`, 30_000);
+    // A screen behind the hub, which has not heard of the others yet, still offers Dismiss: the hub alone refuses it.
+    // Every toast is kept as it comes: a refusal stands for two seconds.
+    await app.run(`(() => {
+      const p = __pill.the(), list = p.list.bind(p), watchList = p.watchList.bind(p);
+      const mine = (spec, keys) => (spec?.kind === "device" && keys ? keys.filter((k) => k === ${J(device)}) : keys);
+      p.list = (spec) => mine(spec, list(spec));
+      p.watchList = (spec, fn) => watchList(spec, (keys) => fn(mine(spec, keys)));
+      window.__faults = [];
+      new MutationObserver(() => {
+        for (const c of document.querySelectorAll(".u-toast-card[data-tone=fault]")) {
+          const said = c.innerText.trim();
+          if (said && !__faults.includes(said)) __faults.push(said);
+        }
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      __pill.go({ project: null, screen: { kind: "needs" } });
+      return true;
+    })()`);
+    const face = faceOf(SIZES[0], notice);
+    await app.until(`!!${face}`, 20_000);
+    await app.run(`(${face}.click(), true)`);
+    await press(OPEN, "Dismiss");
+    await app.until(`!!document.querySelector(".u-toast-card") && !${face}`, 10_000);
+    // Its Undo runs out, the dismissal is sent, and the hub refuses it.
+    await app.until(`__faults.length > 0`, 30_000);
+    if (SHOTS) {
+      await new Promise((r) => setTimeout(r, 400));
+      await app.shot(join(SHOTS, "desktop-dark-15-replaced-key-refused.png"));
+    }
+    assert.deepEqual(await app.run(`__faults`), [ANOTHER]);
+    await app.until(`!!${face}`, 10_000);
+    assert.equal(rows(app.hub, "notice").find((x) => x.id === notice).past, false, "the notice stands");
   } finally {
     await app.close();
   }

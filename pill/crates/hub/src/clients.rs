@@ -3004,6 +3004,7 @@ mod who_tests {
             revoked,
             push: None,
             node: None,
+            paired_by: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

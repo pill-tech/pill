@@ -1960,16 +1960,37 @@ device, nor any paired after it. The hub's local key cannot while any device is 
 neither can another member. With every earlier device of yours signed out, any of yours still signed in can dismiss it.
 
 Signing the new device out from one you paired earlier puts its notice away. Signed out any other way (from itself,
-from a device paired after it, with the local key, by an agent on your word, or by a yes in an ask, which does not
-record the device it was given from), its notice stays in your Inbox and is changed to say the device has since been
+from a device paired after it, with the local key, by an agent on your word, or by a yes in an ask, whichever device
+it was given from), its notice stays in your Inbox and is changed to say the device has since been
 signed out. The same devices as before can dismiss it. `pill-hub reset-devices` (below) signs out every device still
 signed in and puts their notices away. A reviewer link's screens on a review hub are not told of.
 
 The notice that the key a device signs in with was replaced is held in the same way, one notice for each time. While
 another device of yours that was paired when the notice came is still signed in, only such a device can put the
 notice away: not the device whose key was replaced, nor any paired after the notice. That stays so after the device
-is signed out, which leaves the notice as it is. With no such device left, any of yours still signed in can dismiss
-it. The local key, agents and other members are refused as above.
+is signed out, which leaves the notice as it is. A device let in by the one whose key was replaced, or by another
+that one let in, can dismiss the notice only while no other such device is signed in: whoever copied a device's
+token could pair one more with it, replace the key and put the notice away from there. With no such device left at
+all, any of yours still signed in can dismiss it. The local key, agents and other members are refused as above.
+
+Two limits. Where every other device of yours was let in by the one whose key was replaced, one of those can put the
+notice away, or nobody could. And any device of yours can sign your others out, so a copied token can too, which
+leaves no other device to hold the notice for.
+
+Which device let another in is the one that said yes to it. For a pairing link made on one device and approved on
+another, that is the one that approved it. Where the yes came from no device (your assistant's, or one given with the
+hub's local key), it is the one the link was made on. A yes in an ask can make a link, and the link is then made on the
+device the yes came from; it never lets in a screen that waits. These count as let in by none, so they can put the
+notice away as your other devices can: a device paired with the hub's local key alone, on the hub's machine; one let
+in with that key or by your assistant from a link that names no device, such as one made before Pill kept this; and
+any device paired before then.
+
+The hub owes that notice from the moment it takes the new key: both are written to `keys.db` in one step. If the
+notice cannot be put in your Inbox then, or the hub stops first, the hub tries again each minute and when it next
+starts, until it is there. Only a notice your Inbox refuses as not valid, or as about something it does not have, is
+given up: the hub writes that in its log and does not try again. "Paired when the notice came" goes by when the notice
+reached your Inbox, not by when the key was replaced. So where it came late, a device paired in between counts as
+paired before it, unless the one whose key was replaced let it in.
 
 A notification on your phones goes with either notice, but it is not held the same way. It follows your notification
 settings: Inbox notices turned off, quiet hours, or another device in use at the time keep it back, and the local key

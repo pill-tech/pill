@@ -124,19 +124,22 @@ function withStore<T>(mode: IDBTransactionMode, ask: (store: IDBObjectStore) => 
 }
 
 const allKeys = (): Promise<KeyRecord[]> => withStore<KeyRecord[]>("readonly", (s) => s.getAll() as IDBRequest<KeyRecord[]>);
+const newestOf = (all: readonly KeyRecord[], device: string): KeyRecord[] => all.filter((r) => r.device === device).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 /** What is kept for `device`, the newest first. */
-export const keysOf = async (device: string): Promise<KeyRecord[]> => (await allKeys()).filter((r) => r.device === device).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+export const keysOf = async (device: string): Promise<KeyRecord[]> => newestOf(await allKeys(), device);
 
 /**
  * The record `id`; with `device`, where that is gone, the newest of the device's: another tab gave it another key, and
  * this one was not told yet under which name. One the hub named goes before any it did not, however new: that one may be
- * a key still being made, which the hub would not take.
+ * a key still being made, which the hub would not take. Read in one step: none another tab writes, or lets go of, between
+ * the two goes unseen.
  */
 export async function readKeys(id: string, device?: string): Promise<KeyRecord | null> {
-  const held = await withStore<KeyRecord | undefined>("readonly", (s) => s.get(id) as IDBRequest<KeyRecord | undefined>);
+  const all = await allKeys();
+  const held = all.find((r) => r.id === id);
   if (held || !device) return held ?? null;
-  const all = await keysOf(device);
-  return all.find((r) => r.key) ?? all[0] ?? null;
+  const its = newestOf(all, device);
+  return its.find((r) => r.key) ?? its[0] ?? null;
 }
 export const writeKeys = (record: KeyRecord): Promise<void> => withStore("readwrite", (s) => s.put({ ...record, at: record.at ?? Date.now() })).then(() => undefined);
 export const dropKeys = (id: string): Promise<void> => withStore("readwrite", (s) => s.delete(id)).then(() => undefined);
