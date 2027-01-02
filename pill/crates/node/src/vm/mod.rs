@@ -258,9 +258,12 @@ pub struct VmMetrics {
     pub restore_fallbacks: u64,
     /// Commands that found their VM pre-warmed: no wake at all.
     pub pool_hits: u64,
-    /// VMs made with an overlay formatted already: ahead in the pool, or from
-    /// the guest image.
+    /// VMs made with an overlay this machine formatted ahead, from the pool.
     pub overlay_pool_hits: u64,
+    /// VMs made with the formatted overlay the guest image carries, as none was
+    /// ready in the pool.
+    #[serde(default)]
+    pub overlay_template_hits: u64,
     /// VMs booted or restored ahead of their next command.
     pub prewarms: u64,
     /// The last wake, from asking the driver to its guest answering.
@@ -275,6 +278,7 @@ struct Counters {
     restore_fallbacks: AtomicU64,
     pool_hits: AtomicU64,
     overlay_pool_hits: AtomicU64,
+    overlay_template_hits: AtomicU64,
     prewarms: AtomicU64,
     /// Plus one (0: none yet).
     last_wake_ms: AtomicU64,
@@ -292,6 +296,7 @@ impl Counters {
             restore_fallbacks: get(&self.restore_fallbacks),
             pool_hits: get(&self.pool_hits),
             overlay_pool_hits: get(&self.overlay_pool_hits),
+            overlay_template_hits: get(&self.overlay_template_hits),
             prewarms: get(&self.prewarms),
             last_wake_ms: get(&self.last_wake_ms).checked_sub(1),
         }
@@ -3687,9 +3692,13 @@ impl VmManager {
             return Ok(id);
         }
         let id = format!("vm-{}", &uuid::Uuid::now_v7().simple().to_string()[20..]);
-        let (dir, pooled) = image::prepare_instance_from(&self.data, &id, Some(&self.pool)).map_err(|err| format!("the VM's folder: {err}"))?;
-        if pooled {
-            Counters::add(&self.metrics.overlay_pool_hits);
+        let (dir, overlay) = image::prepare_instance_from(&self.data, &id, Some(&self.pool)).map_err(|err| format!("the VM's folder: {err}"))?;
+        match overlay {
+            image::Overlay::Pool => Counters::add(&self.metrics.overlay_pool_hits),
+            image::Overlay::Image => Counters::add(&self.metrics.overlay_template_hits),
+            image::Overlay::Blank | image::Overlay::Kept => {}
+        }
+        if matches!(overlay, image::Overlay::Pool | image::Overlay::Image) {
             self.replenish();
         }
         let meta = Meta { id: id.clone(), key: isolation.key.clone(), compartment: isolation.compartment.clone(), label: isolation.label.clone(), folder: folder.to_owned(), resolved, started_at: self.clock.now(), driver: None, network: isolation.network, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };

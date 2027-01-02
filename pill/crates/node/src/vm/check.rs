@@ -32,8 +32,9 @@
 //! whether or not it still printed.
 //!
 //! Where the machine has `mkfs.ext4`, the VM's overlay comes formatted from
-//! the warm pool, else from the guest image if it carries one
-//! (`overlay_pooled`), so the guest must mount what it did not format.
+//! the warm pool (`overlay_pooled`), else from the guest image if it carries one
+//! (`metrics.overlay_template_hits`), so the guest must mount what it did not
+//! format.
 //!
 //! With `--switch` it also puts the VM to sleep and wakes it as it is first,
 //! timing the wake (`restore_ms`) and saying whether it restored; the
@@ -92,9 +93,9 @@ pub struct Report {
     /// the last wake's time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<super::VmMetrics>,
-    /// Whether the VM's overlay came formatted, from the warm pool or from the
-    /// guest image (None: this machine has no formatter, and the image carries
-    /// no formatted overlay).
+    /// Whether the VM's overlay came from the warm pool (None: none was ready
+    /// there, as on a machine with no formatter). One from the guest image is
+    /// counted in `metrics`, as `overlay_template_hits`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay_pooled: Option<bool>,
     /// The VM's overlay, with the guest's work written to it.
@@ -627,13 +628,13 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
     let read_only = lay_out_read_only(data)?;
     let id = manager.assign(&Isolation { key: key.into(), compartment: None, label: "vm check".into(), network: None }, &folder).map_err(|why| anyhow::anyhow!(why))?;
     let vm_dir = image::instances_dir(data).join(&id);
-    let pooled = manager.metrics().overlay_pool_hits == 1;
+    let overlay_pooled = pool_ready.then(|| manager.metrics().overlay_pool_hits == 1);
     let mut found = examine(&manager, probe.driver, &id, &folder, &read_only).await;
     if let Ok(report) = &mut found {
-        if pool_ready && !pooled {
+        if overlay_pooled == Some(false) {
             report.problems.push("an overlay was ready in the pool, but the VM was not given it".into());
         }
-        report.overlay_pooled = (pool_ready || pooled).then_some(pooled);
+        report.overlay_pooled = overlay_pooled;
     }
     if let Ok(report) = &mut found
         && report.net.is_some()

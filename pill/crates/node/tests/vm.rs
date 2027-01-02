@@ -3051,6 +3051,44 @@ fn fake_formatter(dir: &Path) -> PathBuf {
     path
 }
 
+/// The formatted overlay an image carries, as small as a node takes one: packed
+/// as `build.sh` packs it, its one block an ext4 superblock of the full size.
+fn packed_overlay() -> String {
+    use base64::Engine;
+    use std::io::Write;
+    let mut record = vec![0u8; 4 + 4096];
+    let superblock = &mut record[4 + 1024..];
+    superblock[0x04..0x08].copy_from_slice(&((image::OVERLAY_BYTES / 4096) as u32).to_le_bytes());
+    superblock[0x18..0x1c].copy_from_slice(&2u32.to_le_bytes());
+    superblock[0x38..0x3a].copy_from_slice(&0xEF53u16.to_le_bytes());
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    zlib.write_all(&record).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(zlib.finish().unwrap())
+}
+
+/// One from the image is not counted as one from the pool: `vm check` goes by
+/// that to say a ready one was not given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_overlay_from_the_pool_and_one_from_the_image_are_counted_apart() {
+    let w = world(MockDriver::new(), true).await;
+    let at = image::find(&w.scratch.0).unwrap().dir.join("manifest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    manifest["overlay_template"] = packed_overlay().into();
+    std::fs::write(&at, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let counted = || (metrics(&w).overlay_pool_hits, metrics(&w).overlay_template_hits);
+    let key = "thr_01JD00000000000000000000F3";
+    w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    assert_eq!(counted(), (0, 1), "no pool here: the image's");
+    w.vm.set_overlay_formatter(Some(fake_formatter(&w.scratch.0)));
+    assert!(w.vm.fill_overlay_pool_now().await > 0);
+    let key = "thr_01JD00000000000000000000F4";
+    w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    assert_eq!(counted(), (1, 1), "the pool's first");
+    // The same thread's VM again: nothing made, nothing counted.
+    w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    assert_eq!(counted(), (1, 1));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_vm_takes_an_overlay_formatted_ahead_and_off_empties_the_pool() {
     let w = world(MockDriver::new(), true).await;
@@ -3072,7 +3110,7 @@ async fn a_new_vm_takes_an_overlay_formatted_ahead_and_off_empties_the_pool() {
     w.vm.set_overlay_formatter(None);
     let key = "thr_01JD00000000000000000000F2";
     let other = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
-    assert_eq!(metrics(&w).overlay_pool_hits, 1);
+    assert_eq!((metrics(&w).overlay_pool_hits, metrics(&w).overlay_template_hits), (1, 0));
     let blank = image::instances_dir(&w.scratch.0).join(&other).join("overlay.img");
     assert_eq!(std::fs::metadata(&blank).unwrap().len(), image::OVERLAY_BYTES);
     // Off: every VM stops and the pool goes.

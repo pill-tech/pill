@@ -376,7 +376,31 @@ fn read_kernels(dir: &Path) -> Result<Kernels, String> {
     read_json(dir)
 }
 
-/// A manifest as `install` writes it: [`Manifest`] and [`Kernels`] in one.
+/// How the name of each manifest field that is a file's sum ends
+/// (`rootfs_sha256`). A new one must too: it is all that tells an older node
+/// that the field names a file ([`manifest_to_install`]).
+const SUM_FIELD: &str = "_sha256";
+
+/// The manifest to install for the image in `from`: `known`, what this node
+/// reads of it, and every other field as it is there, for the node to find once
+/// it is updated to a release that reads it. Except the sum of a file this node
+/// does not know: that file is not installed, and an installed manifest names
+/// only what is.
+fn manifest_to_install(from: &Path, known: &Written) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let as_map = |value| match value {
+        serde_json::Value::Object(map) => Ok(map),
+        _ => Err("the image's manifest is no JSON object".to_owned()),
+    };
+    let mut manifest = as_map(serde_json::to_value(known).map_err(|err| err.to_string())?)?;
+    for (name, value) in as_map(read_json(from)?)? {
+        if !name.ends_with(SUM_FIELD) {
+            manifest.entry(name).or_insert(value);
+        }
+    }
+    Ok(manifest)
+}
+
+/// A manifest as this node knows it: [`Manifest`] and [`Kernels`] in one.
 #[derive(Serialize)]
 struct Written<'a> {
     #[serde(flatten)]
@@ -574,7 +598,7 @@ fn put_in_use(data: &Path, from: &Path, consume: bool, needs_bzimage: bool, pin:
         perms.set_readonly(true);
         let _ = std::fs::set_permissions(part.join(name), perms);
     }
-    let written = Written { manifest: &manifest, kernels: &kernels };
+    let written = manifest_to_install(from, &Written { manifest: &manifest, kernels: &kernels })?;
     std::fs::write(part.join("manifest.json"), serde_json::to_vec_pretty(&written).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
     if dir.exists() {
         make_writable(&dir);
@@ -662,6 +686,19 @@ pub(super) fn make_writable(dir: &Path) {
 /// what the guest writes.
 pub const OVERLAY_BYTES: u64 = 16 << 30;
 
+/// Where the overlay of a VM's folder came from ([`prepare_instance_from`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    /// Formatted ahead on this machine, from the warm pool.
+    Pool,
+    /// Formatted in the guest image ([`Image::overlay_template`]).
+    Image,
+    /// Made blank: the guest formats it.
+    Blank,
+    /// It was there already.
+    Kept,
+}
+
 /// A VM's folder, with its overlay made if it has none yet.
 pub fn prepare_instance(data: &Path, id: &str) -> std::io::Result<PathBuf> {
     prepare_instance_from(data, id, None).map(|(dir, _)| dir)
@@ -670,11 +707,11 @@ pub fn prepare_instance(data: &Path, id: &str) -> std::io::Result<PathBuf> {
 /// As [`prepare_instance`]; a new overlay is taken from `pool` when one is
 /// ready there, else written from the one the image in use carries (formatted
 /// already either way, so the guest skips formatting it), else made blank and
-/// sparse. Whether it is formatted.
+/// sparse. Which of them it was.
 ///
 /// The folder is this user's alone: what a run is given is in its `tmp`, whose
 /// own files the guest's user must read, whoever that is there.
-pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::OverlayPool>) -> std::io::Result<(PathBuf, bool)> {
+pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::OverlayPool>) -> std::io::Result<(PathBuf, Overlay)> {
     let dir = instances_dir(data).join(id);
     // (On Windows it takes the access list of the folder it is in, which is so
     // already, and to which a running VM's helper is let in.)
@@ -684,14 +721,14 @@ pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::O
     std::fs::create_dir_all(dir.join("tmp"))?;
     let overlay = dir.join("overlay.img");
     if std::fs::symlink_metadata(&overlay).is_ok() {
-        return Ok((dir, false));
+        return Ok((dir, Overlay::Kept));
     }
     if pool.is_some_and(|pool| pool.take_into(&overlay)) {
-        return Ok((dir, true));
+        return Ok((dir, Overlay::Pool));
     }
     if let Some(packed) = find(data).ok().and_then(|image| image.overlay_template()) {
         match super::pool::write_packed(&packed, &overlay) {
-            Ok(()) => return Ok((dir, true)),
+            Ok(()) => return Ok((dir, Overlay::Image)),
             Err(why) => tracing::info!(why, "the guest image's formatted overlay could not be used: the VM formats its own"),
         }
     }
@@ -702,7 +739,7 @@ pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::O
         let _ = std::fs::remove_file(&overlay);
         return Err(err);
     }
-    Ok((dir, false))
+    Ok((dir, Overlay::Blank))
 }
 
 /// A new file at `path` for a disk's blocks, before its length is set: owner
@@ -912,6 +949,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    /// A node updated later finds all that the image it was given before said, but
+    /// for a file it did not take; and what this node dropped stays dropped.
+    #[test]
+    fn what_a_newer_manifest_says_is_kept_as_an_older_node_installs_it() {
+        let scratch = scratch("newer");
+        let (data, from) = (scratch.join("data"), scratch.join("built"));
+        let (manifest, _) = built_with_bzimage(&from, "2027.1.1", &fake_bzimage());
+        std::fs::remove_file(from.join(BZIMAGE)).unwrap();
+        let mut newer: serde_json::Value = read_json(&from).unwrap();
+        newer["later"] = serde_json::json!({ "deep": [1, null, "two"] });
+        newer["later_sha256"] = "00".into();
+        std::fs::write(from.join("manifest.json"), serde_json::to_vec(&newer).unwrap()).unwrap();
+        let image = install_for(&data, &from, false, false).unwrap();
+        assert_eq!(image.manifest, manifest);
+        for gone in ["later_sha256", "bzimage_sha256"] {
+            newer.as_object_mut().unwrap().remove(gone).unwrap();
+        }
+        assert_eq!(read_json::<serde_json::Value>(&image.dir).unwrap(), newer);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
     /// A manifest from before `agent_protocol` still loads, and installed again
     /// names none; one that names it keeps it. Which of them a node asks a
     /// newer image for hangs on the agent, and on the node's own release.
@@ -1028,16 +1086,16 @@ mod tests {
             head
         };
         assert_eq!(install_with(None).overlay_template(), None);
-        assert!(!prepare_instance_from(&data, "vm-none", None).unwrap().1);
+        assert_eq!(prepare_instance_from(&data, "vm-none", None).unwrap().1, Overlay::Blank);
         let packed = super::super::pool::packed_for_tests();
         assert_eq!(install_with(Some(packed.clone())).overlay_template(), Some(packed));
-        assert!(prepare_instance_from(&data, "vm-formatted", None).unwrap().1);
+        assert_eq!(prepare_instance_from(&data, "vm-formatted", None).unwrap().1, Overlay::Image);
         assert_eq!(starts_with("vm-formatted", 2048)[1024 + 0x38..][..2], [0x53, 0xEF]);
         // A VM that has its overlay keeps it.
-        assert!(!prepare_instance_from(&data, "vm-none", None).unwrap().1);
+        assert_eq!(prepare_instance_from(&data, "vm-none", None).unwrap().1, Overlay::Kept);
         assert_eq!(starts_with("vm-none", 2048), vec![0; 2048]);
         install_with(Some("not one".into()));
-        assert!(!prepare_instance_from(&data, "vm-blank", None).unwrap().1);
+        assert_eq!(prepare_instance_from(&data, "vm-blank", None).unwrap().1, Overlay::Blank);
         assert_eq!(starts_with("vm-blank", 2048), vec![0; 2048]);
         let _ = std::fs::remove_dir_all(&scratch);
     }

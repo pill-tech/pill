@@ -15,9 +15,12 @@
 # (pill/crates/win_versioninfo.rs): PILL_BUILD_VERSION when set, else Pill's
 # own, from pill/Cargo.toml.
 #
-# --fs-tests also builds libkrun's devices and utils tests as patched (the
-# Windows virtio-fs passthrough's and epoll's among them) into
-# <out>/tests/libkrun-{devices,utils}.exe, to run on a Windows
+# Every build runs patch 0011's tests (which memory is mapped ahead), which are
+# arithmetic alone, on the machine it builds on.
+#
+# --fs-tests also builds libkrun's devices, utils and vmm tests as patched (the
+# Windows virtio-fs passthrough's, epoll's and patch 0011's among them) into
+# <out>/tests/libkrun-{devices,utils,vmm}.exe, to run on a Windows
 # machine.
 #
 # Runs on Linux (a boat.dev sandbox, size xlarge, or any Ubuntu box), never a
@@ -177,18 +180,31 @@ for p in "${PATCHES[@]}"; do
   patch -p1 -s -d "$work/src" < "$here/patches/$p" || { echo "build-windows.sh: $p does not apply to libkrun $LIBKRUN_VERSION" >&2; exit 1; }
 done
 
+# Patch 0011's function and its tests, out of the patched source: the rest of
+# that file is Windows', and this is not.
+echo "build-windows.sh: patch 0011's tests" >&2
+vstate="$work/src/src/libkrun/src/vmm/windows/vstate.rs"
+{ sed -n '/^fn boot_ranges(/,/^}/p' "$vstate"; sed -n '/^#\[cfg(test)\]$/,$p' "$vstate"; } > "$work/boot_ranges.rs"
+rustc --edition 2021 --test -o "$work/boot_ranges" "$work/boot_ranges.rs"
+ran="$("$work/boot_ranges")" || { echo "$ran" >&2; echo "build-windows.sh: patch 0011's tests failed" >&2; exit 1; }
+grep -q '^test result: ok\. [1-9]' <<<"$ran" || { echo "$ran" >&2; echo "build-windows.sh: none of patch 0011's tests ran" >&2; exit 1; }
+
 (cd "$work/src" && CARGO_TARGET_DIR="$work/libkrun-target" cargo xwin build --release --locked --target "$TARGET" -p libkrun --no-default-features --features "$FEATURES")
 built="$work/libkrun-target/$TARGET/release"
 install -m 0755 "$built/krun.dll" "$out/krun.dll"
 install -m 0644 "$built/krun.dll.lib" "$out/krun.dll.lib"
 if [ "$fs_tests" = 1 ]; then
   mkdir -p "$out/tests"
-  for part in devices utils; do
+  for part in devices utils vmm; do
     echo "build-windows.sh: libkrun's $part tests" >&2
-    features=()
-    [ "$part" = utils ] || features=(--features blk,net)
-    exe="$(cd "$work/src" && CARGO_TARGET_DIR="$work/libkrun-target" cargo xwin test --release --locked --no-run --target "$TARGET" -p "krun-$part" --lib ${features[@]+"${features[@]}"} --message-format=json-render-diagnostics \
-      | sed -n 's/.*"name":"krun_'"$part"'".*"executable":"\([^"]*\)".*/\1/p' | head -n1)"
+    package="krun-$part" lib="krun_$part" features=()
+    case "$part" in
+      devices) features=(--features blk,net) ;;
+      # libkrun's own crate, which the vmm is a module of.
+      vmm) package=libkrun lib=krun features=(--no-default-features --features "$FEATURES") ;;
+    esac
+    exe="$(cd "$work/src" && CARGO_TARGET_DIR="$work/libkrun-target" cargo xwin test --release --locked --no-run --target "$TARGET" -p "$package" --lib ${features[@]+"${features[@]}"} --message-format=json-render-diagnostics \
+      | sed -n 's/.*"name":"'"$lib"'".*"executable":"\([^"]*\)".*/\1/p' | head -n1)"
     [ -n "$exe" ] && [ -f "$exe" ] || { echo "build-windows.sh: no $part test executable was built" >&2; exit 1; }
     install -m 0755 "$exe" "$out/tests/libkrun-$part.exe"
   done

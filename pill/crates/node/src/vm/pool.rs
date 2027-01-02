@@ -429,6 +429,7 @@ const PACKED_BLOCK: usize = 4096;
 /// The most a packed overlay may unpack to (one is about 200 KB).
 const PACKED_MOST: u64 = 16 << 20;
 const S_BLOCKS_COUNT_LO: usize = 0x04;
+const S_BLOCKS_COUNT_HI: usize = 0x150;
 const S_LOG_BLOCK_SIZE: usize = 0x18;
 
 /// The blocks of `packed`, an image's formatted and never-booted overlay, each
@@ -463,7 +464,10 @@ fn unpack_overlay(packed: &str) -> Result<Vec<(u64, Vec<u8>)>, String> {
     let superblock = &first[SUPERBLOCK_AT as usize..][..1024];
     ext4_mountable(superblock)?;
     let u32_at = |at: usize| u32::from_le_bytes([superblock[at], superblock[at + 1], superblock[at + 2], superblock[at + 3]]);
-    let bytes = 1024u64.checked_shl(u32_at(S_LOG_BLOCK_SIZE)).and_then(|size| size.checked_mul(u64::from(u32_at(S_BLOCKS_COUNT_LO))));
+    // Both halves, whether or not it has the 64bit feature: so the guest's
+    // kernel counts them (`ext4_blocks_count`).
+    let count = (u64::from(u32_at(S_BLOCKS_COUNT_HI)) << 32) | u64::from(u32_at(S_BLOCKS_COUNT_LO));
+    let bytes = 1024u64.checked_shl(u32_at(S_LOG_BLOCK_SIZE)).and_then(|size| size.checked_mul(count));
     if bytes != Some(OVERLAY_BYTES) {
         return Err(format!("its filesystem is not {} GB", OVERLAY_BYTES >> 30));
     }
@@ -876,6 +880,11 @@ mod tests {
         let whole = first_block(WHOLE);
         let mut unknown = whole.clone();
         unknown[1024 + S_FEATURE_INCOMPAT + 3] = 0x80;
+        // The right size by the low half of its block count alone.
+        let mut high = whole.clone();
+        high[1024 + S_BLOCKS_COUNT_HI] = 1;
+        let mut high_64bit = high.clone();
+        high_64bit[1024 + S_FEATURE_INCOMPAT] |= 0x80;
         let short = {
             use base64::Engine;
             use std::io::Write;
@@ -894,6 +903,8 @@ mod tests {
             ("no ext4", packed(&[(0, vec![1; PACKED_BLOCK])]), "not ext4"),
             ("a feature the kernel lacks", packed(&[(0, unknown)]), "incompatible"),
             ("a filesystem larger than the disk", packed(&[(0, first_block(WHOLE * 2))]), "not 16 GB"),
+            ("a 64-bit one larger still", packed(&[(0, high_64bit)]), "not 16 GB"),
+            ("the same, not said to be 64-bit", packed(&[(0, high)]), "not 16 GB"),
             ("a smaller one", packed(&[(0, first_block(WHOLE / 2))]), "not 16 GB"),
             ("far too much", packed(&many), "more than 16 MB"),
         ] {
