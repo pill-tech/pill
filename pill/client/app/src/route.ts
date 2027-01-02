@@ -833,6 +833,9 @@ type Owns = (p: Place, under: Under | null) => boolean;
  * screens left stay ahead as Forward, as the browser's own Back would leave them, and Back from `target` never reopens
  * them. Otherwise `target` is written over the shown entry. Only a Close or a Back of the flow's own runs it: no move
  * the member did not ask for steps back through the history.
+ *
+ * The browser may step to another entry of the shown address while the guard is asked, which leaves no screen: the close
+ * goes from there to the same entry of `target` all the same, or with none, counts the flow's again (`closeOverFlow`).
  */
 export function closeTo(target: Place, owns: Owns): void {
   if (stepping) return;
@@ -841,7 +844,16 @@ export function closeTo(target: Place, owns: Owns): void {
   // Opened from somewhere else (a thread, Search, a sidebar pick) with more than one of the flow's screens on the stack:
   // back to the flow's first entry in one step, once the screen shown may be left (`beforeLeave`).
   if (overFlow(k, next)) return guarded(next, shownPlace(), () => closeOverFlow(target, owns));
-  goUp(target, Math.max(k, 1));
+  if (returning()) return;
+  const at = write(next);
+  // The entry to go back to, when the one just behind the flow is `target`.
+  const dest = entryAt(cursor - k) === at ? cursor - k : null;
+  guarded(next, shownPlace(), () => {
+    // A step taken by what waited for the guard: the close waits for it in turn (`goNow`).
+    if (stepping) return goUpNow(target);
+    if (dest !== null && entryAt(dest) === at) return goUpNow(target, cursor - dest);
+    closeOverFlow(target, owns);
+  });
 }
 /**
  * Whether a close steps back over a flow of `k` entries onto its first, `target` written over it (`closeOverFlow`). Never
@@ -851,8 +863,8 @@ const overFlow = (k: number, next: Place): boolean => k >= 2 && !bounded(next) &
 /**
  * `closeTo` over a flow, once the screen shown may be left: back to the flow's first entry in one step and `target`
  * written over it, so none of the flow stays behind to reopen. The place goes straight to `target` (the screens stepped
- * over are never drawn), the screen is left once, and the pop is said only now. The stack read again: changed while
- * the guard was asked, the close is the plain one.
+ * over are never drawn), the screen is left once, and the pop is said only now. The stack read again, as it may have
+ * changed while the guard was asked: with nothing to step over, or `target` just behind the flow, the close is the plain one.
  */
 function closeOverFlow(target: Place, owns: Owns): void {
   if (stepping) return;
@@ -1162,9 +1174,9 @@ let goingUp = false;
  * Up to `up`, written over the shown entry, as a Back, once the screen shown may be left (`beforeLeave`). The pop is
  * marked only around the approved move itself (`goUpNow`), never across a guard's await.
  */
-function goUp(up: Place, behind = 1): void {
+function goUp(up: Place): void {
   if (returning()) return;
-  guarded(moved(up), shownPlace(), () => goUpNow(up, behind));
+  guarded(moved(up), shownPlace(), () => goUpNow(up));
 }
 /** `goUp` once the screen shown may be left: the move itself, marked as the app's own Back going up. */
 function goUpNow(up: Place, behind = 1): void {

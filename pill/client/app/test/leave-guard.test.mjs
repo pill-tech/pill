@@ -2229,6 +2229,72 @@ test("#107097: a close over a flow the browser dropped, then its Back refused: n
   }
 });
 
+test("#107472: a close asked about while the browser steps to another entry of the file's address: it goes from the entry the browser is on, and writes over none", async () => {
+  const ofFile = (p) => p.screen.kind === "deliverable";
+  const list = P("prj_1", { kind: "none" });
+  const R = await routeAt("#/");
+  // The file on `n` entries at one address, closed on the one `from`, the browser `by` away by the answer.
+  for (const kind of ENGINES) for (const [n, from, by] of [[2, 1, -1], [2, 0, 1], [3, 2, -1], [3, 2, -2], [3, 1, 1], [3, 0, 2]]) for (const target of [thread("s"), list]) for (const word of [true, false]) {
+    reopened();
+    await clocked(kind, 1, async (clock) => {
+      const said = `${kind}, ${n} entries, from ${from} by ${by}, to ${R.hashOf(target)}, a ${word ? "yes" : "no"}`;
+      R.go(thread("s"));
+      // Two addresses in turn, as one pressed again adds no entry; then each entry said as the same one.
+      for (let i = 0; i < n; i++) R.go(i % 2 ? COMPARE : REVISION);
+      await clock.run();
+      for (let i = n - 1; i >= 0; i--) {
+        R.replacePlace(COMPARE);
+        if (i > 0) R.goBack();
+        await clock.run();
+      }
+      if (from > 0) history.go(from);
+      await clock.run();
+      const first = at - from;
+      const urls = stack.map((e) => e.url);
+      assert.deepEqual(urls.slice(first - 1), [R.hashOf(thread("s")), ...Array(n).fill(R.hashOf(COMPARE))], `${said}: as set out`);
+      const off = R.beforeLeave(() => new Promise((r) => clock.later(() => r(word), 300)));
+      R.closeTo(target, ofFile);
+      history.go(by);
+      await clock.run();
+      off();
+      if (!word) {
+        assert.deepEqual([R.place(), at], [COMPARE, first + from + by], `${said}: the file stays, where the browser went`);
+        return agrees(R, urls, said);
+      }
+      // The screen it was opened from is gone back to; any other is written over the file's first entry alone.
+      const behind = target !== list;
+      assert.deepEqual([R.place(), at], [target, behind ? first - 1 : first], `${said}: closed`);
+      agrees(R, behind ? urls : urls.with(first, R.hashOf(list)), said);
+    });
+  }
+});
+
+test("#107472: a close asked about while the browser steps past the screen it goes to, onto the file opened before or after: it goes to that screen's own entry, and writes over none", async () => {
+  const ofFile = (p) => p.screen.kind === "deliverable";
+  const R = await routeAt("#/");
+  // The file opened from s, then from t: closed on one, the browser on the other by the answer.
+  for (const kind of ENGINES) for (const [from, by, target] of [[3, -2, "t"], [1, 2, "s"]]) for (const word of [true, false]) {
+    reopened();
+    await clocked(kind, 1, async (clock) => {
+      const said = `${kind}, from ${from} by ${by}, to ${target}, a ${word ? "yes" : "no"}`;
+      for (const p of [thread("s"), COMPARE, thread("t"), COMPARE]) R.go(p);
+      await clock.run();
+      const first = at - 3;
+      if (from < 3) history.go(from - 3);
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      assert.deepEqual([at, R.place(), R.beforeFlow(ofFile)], [first + from, COMPARE, thread(target)], `${said}: as set out`);
+      const off = R.beforeLeave(() => new Promise((r) => clock.later(() => r(word), 300)));
+      R.closeTo(thread(target), ofFile);
+      history.go(by);
+      await clock.run();
+      off();
+      assert.deepEqual([R.place(), at], word ? [thread(target), first + from - 1] : [COMPARE, first + from + by], `${said}: where it ends`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
 test("#107097: a pick made while a step onto another entry of the same address is in flight is written on that entry, and stays", async () => {
   const D = P("prj_1", { kind: "deliverable", id: "del_a" });
   const R = await routeAt("#/");

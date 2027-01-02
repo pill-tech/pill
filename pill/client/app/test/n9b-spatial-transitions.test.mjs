@@ -373,7 +373,7 @@ test("route: each move is said synchronously, before its screen is set, and the 
   assert.match(r, /import \{ classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir \} from "\.\/shell\/spatialTransition";/);
   assert.match(r, /navigated\(parse\(shown\), next, \{ \.\.\.\(onto \|\| goingUp \? \{ back: true \} : \{ replace: !!opts\?\.replace \}\), at: on \}\);\s*\}\s*show\(next\);/, "go(): said, then set; the app's own Back going up is a back (M4)");
   assert.match(r, /toIsAncestor: isAncestor\(to, from, beneath\.get\(at\) \?\? null\)/, "P1-1: by ancestry, the screen left read as it was opened");
-  for (const at of ["goUp(up);\n  return true;", "goUp(target, Math.max(k, 1));", "() => goUp(up)"]) assert.ok(r.includes(at), `M4: ${at}`);
+  for (const at of ["goUp(up);\n  return true;", "return goUpNow(target, cursor - dest);", "return goUpNow(target, Math.max(k, 1));", "() => goUp(up)"]) assert.ok(r.includes(at), `M4: ${at}`);
   assert.match(r, /window\.addEventListener\("popstate", \(e\?: Event\) => applyLocation\(true, e\)\);/, "P2-1: the popstate tells its own event");
   assert.match(r, /if \(pop\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(!stepping\?\.reset\) traversedAt = Date\.now\(\);\s*uaTransition = Boolean\(/, "P2-1: the popstate's own transition read (after the step's stamp, #45371)");
   assert.match(r, /function landed\(\): void \{[^}]*norm\(location\.hash\) === shown\) \{\s*lapsedOn = null;\s*clearSwipeBackCommit\(\);\s*uaTransition = false;/, "M5: a step that changes no address leaves no mark armed");
