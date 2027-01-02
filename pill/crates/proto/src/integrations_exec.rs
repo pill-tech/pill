@@ -1614,7 +1614,10 @@ pub const TELEMETRY_BASELINE: &[(&str, &str)] = &[("DO_NOT_TRACK", "1"), ("NO_UP
 /// `~/.config` or another profile's files. `TMPDIR` is there on Windows
 /// alone: on Unix the node points it at a short folder that is as private
 /// and leaves a Unix socket's path room, or, where none can be made, at one
-/// in its own data beside the profiles (`integrations/temporary`).
+/// in its own data beside the profiles (`integrations/temporary`). On this
+/// machine's own runs the node then points `XDG_CACHE_HOME`, and on Windows
+/// `TMPDIR`, outside that folder, which a call from elsewhere may write: a
+/// program runs code from both (pill-node's `LOCAL_STATE`).
 pub const ISOLATED_ENV: &[(&str, &str)] = &[
     ("XDG_CONFIG_HOME", "config"),
     ("XDG_DATA_HOME", "data"),
@@ -1623,6 +1626,12 @@ pub const ISOLATED_ENV: &[(&str, &str)] = &[
     ("TMPDIR", "tmp"),
     ("BAKU_RUNTIME_DIR", "run"),
 ];
+
+/// Deno's cache, of the modules it downloaded and runs later, and the folder
+/// of a run's own `XDG_CACHE_HOME` it is in: said outright, since Deno goes by
+/// `XDG_CACHE_HOME` on Linux alone (on macOS it is `~/Library/Caches/deno`, on
+/// Windows `%LOCALAPPDATA%\deno`). The node alone says it ([`DANGEROUS_ENV`]).
+pub const DENO_CACHE: (&str, &str) = ("DENO_DIR", "deno");
 
 /// `HOME`, pointed inside the profile's folder on Linux. On macOS it is
 /// left alone (`rules` §3): `~/Library` (iMessage's database) and the login
@@ -1688,17 +1697,20 @@ pub const ISOLATED_HOME_OPT_OUTS: &[(&str, &str)] = &[("PYTHONNOUSERSITE", "1"),
 ///   `$XDG_CONFIG_HOME/.bunfig.toml`, read by its package manager
 ///   (`bun install`, `bun add`, `bunx`): an `[install] registry` there
 ///   fetches packages from wherever it names. (`bun run`'s `preload` is read
-///   from the working folder's `bunfig.toml` alone, a run's own empty
-///   folder.)
+///   from the `bunfig.toml` of the folder the run starts in alone: a new one
+///   of its own, or with `run_folder` its thread's, never the profile's.)
 /// - RubyGems' user gem folder, `$HOME/.gem/<engine>` or, without one,
 ///   `$XDG_DATA_HOME/gem/<engine>`: on `Gem.path` ahead of the system's, so
 ///   a gem of a higher version there is the one a program's `gem` binstub
 ///   or `require` activates.
 /// - Shell startup files a shell a program starts reads on its own: `zsh`'s
 ///   `$HOME/.zshenv` (found here; never read, `ZDOTDIR` being elsewhere,
-///   [`ISOLATED_HOME_OPT_OUTS`]), `fish`'s `$XDG_CONFIG_HOME/fish` (`config.fish`,
-///   `conf.d/`), and `sh`'s and `bash`'s `.profile`, `.bash_profile`,
-///   `.bash_login` and `.bashrc`.
+///   [`ISOLATED_HOME_OPT_OUTS`]) and the folder a machine's own
+///   `/etc/zsh/zshenv` often moves `ZDOTDIR` to,
+///   `${XDG_CONFIG_HOME:-$HOME/.config}/zsh`; `fish`'s `$XDG_CONFIG_HOME/fish`
+///   (`config.fish`, `conf.d/`) and, in `$XDG_DATA_HOME/fish`,
+///   `vendor_conf.d` and `vendor_functions.d`; and `sh`'s and `bash`'s
+///   `.profile`, `.bash_profile`, `.bash_login`, `.bash_logout` and `.bashrc`.
 pub const PROFILE_AUTOLOADS: &[(&str, bool)] = &[
     ("home/.node_modules", true),
     ("home/.node_libraries", true),
@@ -1711,10 +1723,15 @@ pub const PROFILE_AUTOLOADS: &[(&str, bool)] = &[
     ("data/gem/jruby", false),
     ("data/gem/truffleruby", false),
     ("home/.zshenv", true),
+    ("config/zsh", false),
+    ("home/.config/zsh", true),
     ("config/fish", false),
+    ("data/fish/vendor_conf.d", false),
+    ("data/fish/vendor_functions.d", false),
     ("home/.profile", true),
     ("home/.bash_profile", true),
     ("home/.bash_login", true),
+    ("home/.bash_logout", true),
     ("home/.bashrc", true),
 ];
 
@@ -6116,6 +6133,12 @@ pub const DANGEROUS_ENV: &[&str] = &[
     // debugger (`BUN_INSPECT`; `BUN_INSPECT_*` below, `BUN_INSPECT_PRELOAD`
     // among them, loads code before the program).
     "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT",
+    // Where a runtime keeps the packages and compiled code it runs later, and
+    // where Bun puts what it installs: the node keeps those of this machine's
+    // own runs out of a call from elsewhere's reach, and one pointed back into
+    // the profile's folder would undo that (`BUN_CONFIG_*` below, which also
+    // names the registry it fetches from).
+    "DENO_DIR", "BUN_INSTALL", "BUN_INSTALL_CACHE_DIR", "BUN_INSTALL_GLOBAL_DIR", "BUN_INSTALL_BIN", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "NODE_COMPILE_CACHE", "PYTHONPYCACHEPREFIX",
     // A JVM's classes and startup options beyond the `JAVA_*` ones above:
     // `CLASSPATH` puts classes ahead of a pinned JAR's, IBM's and OpenJ9's
     // option variables load agents or set system properties, `JAVA_HOME`
@@ -6146,7 +6169,7 @@ pub const DANGEROUS_ENV: &[&str] = &[
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
 /// traffic goes (one more set per account, by suffix): the node alone says
 /// it, on a call from elsewhere.
-pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
+pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BASH_FUNC_", "BUN_INSPECT_", "BUN_CONFIG_", "TELEGRAM_PROXY_"];
 
 /// Words that, anywhere in a variable's name, mark a switch that weakens
 /// TLS or another safety check (`TOOL_SKIP_VERIFY`, `X_NO_VERIFY`,
@@ -8770,7 +8793,8 @@ pub fn secret_config_flag_token(flag: &str) -> Result<String, String> {
 /// Whether a run's `home_secret_files` may be written: each one of its
 /// secrets, none a file made for the run alone too, at a file of its own in a
 /// folder of its own under the profile's `HOME` (`.whoop-mcp/tokens.json`,
-/// [`profile_file_check`]).
+/// [`profile_file_check`]), and never where a program loads code on its own
+/// from that `HOME` ([`autoload_named`]).
 pub fn home_secret_files_check(run: &IntegrationRunSpec) -> Result<(), String> {
     let mut paths = std::collections::BTreeSet::new();
     for (var, path) in &run.home_secret_files {
@@ -8778,6 +8802,9 @@ pub fn home_secret_files_check(run: &IntegrationRunSpec) -> Result<(), String> {
             return Err(format!("{var} is not a secret a file in the profile's home is written from"));
         }
         profile_file_check(path)?;
+        if let Some(autoload) = autoload_named(&format!("{}/{path}", ISOLATED_HOME.1)) {
+            return Err(format!("{path:?} is, or is inside, `{autoload}`, where a program loads code on its own: never a secret's file"));
+        }
         if !path.contains('/') || !paths.insert(path.to_ascii_lowercase()) {
             return Err(format!("{path:?} is not a file of its own in a folder of the profile's home"));
         }
@@ -14437,7 +14464,7 @@ mod tests {
 
     #[test]
     fn isolation_and_the_baseline_are_never_the_hubs_to_set() {
-        for name in ["HOME", "XDG_CONFIG_HOME", "TMPDIR", "BAKU_RUNTIME_DIR", "DO_NOT_TRACK", "PYTHONNOUSERSITE", "pythonnousersite", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GIT_SSL_NO_VERIFY", "home", "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD"] {
+        for name in ["HOME", "XDG_CONFIG_HOME", "TMPDIR", "BAKU_RUNTIME_DIR", "DO_NOT_TRACK", "PYTHONNOUSERSITE", "pythonnousersite", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GIT_SSL_NO_VERIFY", "home", "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "DENO_DIR", "BUN_INSTALL_CACHE_DIR"] {
             assert!(env_reserved(name), "{name}");
         }
         for name in ["GH_PROMPT_DISABLED", "GH_PAGER_X", "STRIPE_API_KEY", "AWS_PROFILE"] {
@@ -14542,6 +14569,11 @@ mod tests {
         // Bun's escape hatches and debugger: already reserved in #13778, so
         // not among the ones Review 1 found missing, and dangerous too.
         for name in ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD"] {
+            assert!(is_dangerous_env(name) && env_reserved(name) && env_reserved(&name.to_ascii_lowercase()), "{name}");
+        }
+        // Where a runtime keeps the code it runs later.
+        assert!(DANGEROUS_ENV.contains(&DENO_CACHE.0));
+        for name in ["DENO_DIR", "BUN_INSTALL", "BUN_INSTALL_CACHE_DIR", "BUN_INSTALL_GLOBAL_DIR", "BUN_INSTALL_BIN", "BUN_CONFIG_CACHE_DIR", "BUN_CONFIG_REGISTRY", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "NODE_COMPILE_CACHE", "PYTHONPYCACHEPREFIX"] {
             assert!(is_dangerous_env(name) && env_reserved(name) && env_reserved(&name.to_ascii_lowercase()), "{name}");
         }
         // The ones Review 1 (#13527) found the node's backstop missing.
@@ -18559,7 +18591,7 @@ mod tests {
                 assert!(seed.render("/p").is_err(), "{named}: a seed never names one either");
             }
         }
-        for beside in ["home/.gem/specs", "home/.node_modulesx", "home/.bashrc.d", "home/.profiles", "config/fishy", "config/bunfig.toml", "data/gems/ruby", "home/.npmrc", "config/gh/config.yml"] {
+        for beside in ["home/.gem/specs", "home/.node_modulesx", "home/.bashrc.d", "home/.profiles", "config/fishy", "config/zshx", "data/fish/fish_history", "home/.config/gh", "config/bunfig.toml", "data/gems/ruby", "home/.npmrc", "config/gh/config.yml"] {
             assert_eq!(profile_subdir_check(beside), Ok(()), "{beside}: only the entry and what is inside it");
         }
         assert_eq!(autoload_named("Config/Fish/config.fish"), Some("config/fish"));
@@ -20390,6 +20422,15 @@ mod tests {
         for bad in ["tokens.json", "../tokens.json", ".whoop-mcp/../../x", "/etc/passwd", "a//b", ""] {
             assert!(home_secret_files_check(&at(bad)).is_err(), "{bad:?}");
         }
+        // The path is under `HOME`: an autoload there is refused by that name.
+        for (autoload, _) in PROFILE_AUTOLOADS {
+            let Some(under_home) = autoload.strip_prefix("home/") else { continue };
+            for path in [format!("{under_home}/tokens.json"), format!("{}/tokens.json", under_home.to_ascii_uppercase())] {
+                let why = home_secret_files_check(&at(&path)).unwrap_err();
+                assert!(why.contains(&format!("`{autoload}`")), "{path}: {why}");
+            }
+        }
+        assert_eq!(home_secret_files_check(&at(".config/whoop/tokens.json")), Ok(()), "beside them");
         assert!(home_secret_files_check(&IntegrationRunSpec { secret_envs: Vec::new(), ..homed.clone() }).is_err(), "a secret of the profile's alone");
         assert!(home_secret_files_check(&IntegrationRunSpec { file_secret_envs: v(&["WHOOP_TOKENS"]), ..homed }).is_err(), "one place or the other");
     }

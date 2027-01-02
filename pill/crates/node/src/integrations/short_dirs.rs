@@ -273,10 +273,11 @@ fn mine(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == me())
 }
 
-/// The folders of `profile` (its own folder `dir`) of `integration`, made
-/// where they are not there: short ones, else ones in the node's data. Off
-/// Unix, where a run's sandbox is another and no socket has a path, the
-/// profile's own `tmp`, or one beside it for a call from elsewhere.
+/// The folders of `profile` of `integration`, made where they are not there:
+/// short ones, else ones in the node's data. Off Unix, where a run's sandbox is
+/// another and no socket has a path, one in `dir`: the profile's own folder for
+/// a call from elsewhere, and for a run from this machine the one such a call
+/// never has ([`local_state`]).
 pub(super) fn make(data: &Path, integration: &str, profile: &str, dir: &Path, whose: For) -> Result<Dirs, String> {
     #[cfg(unix)]
     {

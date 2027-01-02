@@ -570,17 +570,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(outside);
     }
 
-    /// The profiles' folder is kept apart from programs in any letter case
-    /// too: one inside it, and one in a folder that holds it.
+    /// The profiles' folder, and what is kept for this machine's own runs,
+    /// are kept apart from programs in any letter case too: one inside
+    /// either, and one in a folder that holds them.
     #[test]
     fn a_program_beside_the_profiles_is_refused_in_any_letter_case() {
         let _deep = crate::vm::sockets::testing::Deep::new();
-        let profiles = Path::new("/L/Pill/integrations/profiles");
-        for program in ["/l/pill/INTEGRATIONS/Profiles/ex/default/tool", "/L/PILL/tool"] {
-            assert!(super::super::check_apart(Path::new(program), profiles).unwrap_err().contains("kept apart"), "{program}");
+        let integrations = Path::new("/L/Pill/integrations");
+        for program in ["/l/pill/INTEGRATIONS/Profiles/ex/default/tool", "/l/pill/INTEGRATIONS/Local/ex/default/tool", "/L/PILL/tool"] {
+            assert!(super::super::check_apart(Path::new(program), integrations).unwrap_err().contains("kept apart"), "{program}");
         }
-        for program in ["/L/Pill/integrations/bin/tool", "/L/Pill/integrations/profiles-2/tool", "/tool"] {
-            assert_eq!(super::super::check_apart(Path::new(program), profiles), Ok(()), "{program}");
+        for program in ["/L/Pill/integrations/bin/tool", "/L/Pill/integrations/profiles-2/tool", "/L/Pill/integrations/local-2/tool", "/tool"] {
+            assert_eq!(super::super::check_apart(Path::new(program), integrations), Ok(()), "{program}");
         }
     }
 

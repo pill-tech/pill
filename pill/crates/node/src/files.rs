@@ -978,8 +978,9 @@ pub(crate) fn change_walls(data: &std::path::Path, key_file: Option<&std::path::
     let mut folders = vec![data.join("homes"), integrations.join(crate::integrations::PROFILES), data.join(crate::file_write::HISTORY_FOLDER)];
     // The profiles' temporary files too, wherever they are: Chrome's cookies.
     folders.push(integrations.join(crate::integrations::TEMPORARY));
-    // What was moved out of them, sign-ins and secrets in it.
-    folders.extend([crate::integrations::LEFT_BEHIND, crate::integrations::SET_ASIDE].map(|moved| integrations.join(moved)));
+    // What was moved out of them, sign-ins and secrets in it, and what this
+    // machine's own runs keep for them, which those run code from.
+    folders.extend([crate::integrations::LEFT_BEHIND, crate::integrations::SET_ASIDE, crate::integrations::LOCAL_STATE].map(|beside| integrations.join(beside)));
     folders.extend(crate::integrations::short_parents());
     let walls = agent_walls(data, key_file, Some(allowed.unwrap_or_default()))?
         .with_secret_files(&never)

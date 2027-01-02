@@ -17,8 +17,9 @@
 //!   `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`,
 //!   `BAKU_RUNTIME_DIR` and the manifest's `extra_dir_envs` point into
 //!   `<data>/integrations/profiles/<integration>/<profile>/`, each folder
-//!   `0700`; `TMPDIR` is as private, in a short folder outside it, so a Unix
-//!   socket made there has room for its path ([`short_dirs`]); and `HOME` is
+//!   `0700`, but for the cache of this machine's own runs (below); `TMPDIR` is
+//!   as private, in a short folder outside it, so a Unix socket made there has
+//!   room for its path ([`short_dirs`]); and `HOME` is
 //!   in the profile too on Linux (on macOS only for a manifest that
 //!   opts in, `profiles.isolate_home`; else never, `rules` §3: the
 //!   person's `~/Library` and login Keychain are found from it). Its
@@ -49,11 +50,18 @@
 //!   while its folder holds one of `PROFILE_AUTOLOADS`: Node's global module
 //!   folders, Bun's global `.bunfig.toml`, a RubyGems user folder, or a
 //!   shell's startup files (`.zshenv`, `fish`'s config, `.profile`,
-//!   `.bashrc` and the rest). Not everything a tool reads from its profile
-//!   is covered: its own config files that name commands (a cloud
-//!   CLI's config) and the caches a call from elsewhere may fill are the
-//!   residual tracked in `itm_01MA9ZHBE3ANWDJMCSS2DJ4045`, closed for the tools
-//!   in [`KEPT_APART`] alone.
+//!   `.bashrc` and the rest).
+//! - **No cache or `TMPDIR` a call from elsewhere fills is one this machine's
+//!   own runs use.** A runtime runs what it finds in its cache (Deno's modules,
+//!   the packages `bun` installs by itself), so those runs, which nothing
+//!   confines, have a cache of their own beside the profiles
+//!   ([`local_state`]), and a temporary folder of their own ([`short_dirs`]).
+//!   `DENO_DIR` is the run's own cache's on every system, and no manifest moves
+//!   any of them (`DANGEROUS_ENV`). Not covered, but for the tools in
+//!   [`KEPT_APART`]: a tool's own config files that name commands (a cloud
+//!   CLI's), and a cache it keeps elsewhere than `XDG_CACHE_HOME` (in `HOME`,
+//!   say). Both are in the profile's folder, and go as each tool is audited
+//!   into that list.
 //! - **A call from elsewhere** (`proxied`) runs, besides, in the OS's own
 //!   sandbox: Seatbelt (`sandbox-exec`) on macOS,
 //!   Landlock on Linux. It writes only its run's two and its profile's folders
@@ -119,7 +127,7 @@ use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, ISOLATED_HOME_OPT_OUTS, LINK_PATTERN_MOST, MIN_SECRET_LEN,
-    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
+    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, DENO_CACHE, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_owned_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, refused_after_start, started_then, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script, profile_autoloads,
     render_secret_config, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, config_flag_words, SecretConfigValue,
@@ -147,6 +155,7 @@ pub use input_spool::sweep_orphaned_inputs;
 mod local_permission;
 mod local_import;
 mod local_signin;
+mod local_state;
 mod mcp_probe;
 mod npm_node;
 mod owner_step;
@@ -173,6 +182,9 @@ pub(crate) mod wacli;
 #[cfg(unix)]
 mod terminal;
 
+/// The folder of the integrations' that holds what this machine's own runs keep
+/// for each profile, out of reach of a call from elsewhere.
+pub(crate) use local_state::LOCAL_STATE;
 /// The folder of the integrations' that profiles' temporary folders are in
 /// where no short one can be made.
 pub(crate) use short_dirs::KEPT as TEMPORARY;
@@ -223,7 +235,7 @@ pub(crate) const LEFT_BEHIND: &str = "left-behind";
 pub(crate) const SET_ASIDE: &str = "set-aside";
 /// The folders beside the installs that no program or helper of a confined run
 /// is ever found in, or has opened for it: what runs write, and what Pill keeps.
-pub(crate) const WALLED_DIRS: &[&str] = &[PROFILES, RUNS, HOST_PROOF, SECRETS, OUTPUTS, INPUTS, TEMPORARY, LEFT_BEHIND, SET_ASIDE];
+pub(crate) const WALLED_DIRS: &[&str] = &[PROFILES, RUNS, HOST_PROOF, SECRETS, OUTPUTS, INPUTS, TEMPORARY, LEFT_BEHIND, SET_ASIDE, LOCAL_STATE];
 /// How long the host's clipboard tool has to take a pairing link.
 const CLIPBOARD_WAIT: Duration = Duration::from_secs(5);
 /// The name a profile's secrets were kept under inside its folder before
@@ -353,7 +365,7 @@ async fn in_line(lock: &Arc<tokio::sync::Mutex<()>>, held: usize) {
 /// the one it is copied from keeps none here.
 const SOURCE_KEEPS_NONE: &str = "that profile's sign-in is not kept on this machine: sign in to it again, or type it here";
 /// Names an integration's id may not have: the integrations folder's own.
-const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, INPUTS, TEMPORARY, LEFT_BEHIND, SET_ASIDE, uber_guard::RUNTIME, wacli::BACKGROUND];
+const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, INPUTS, TEMPORARY, LEFT_BEHIND, SET_ASIDE, LOCAL_STATE, uber_guard::RUNTIME, wacli::BACKGROUND];
 /// The longest one secret's value kept for a profile (a service account's
 /// JSON is a few KiB).
 pub const SECRET_VALUE_MOST: usize = 64 * 1024;
@@ -419,8 +431,9 @@ const REFUSED: &[&str] = &[
 /// for other machines ([`remote_browser::sweep`]), the sign-ins cut short as
 /// they were copied ([`local_signin::sweep`]), once, what is in the profiles of
 /// the tools in [`KEPT_APART`] ([`clear_kept_apart`]), the short temporary
-/// folders whose profile is gone ([`short_dirs::sweep`]), and a new host proof
-/// made ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
+/// folders whose profile is gone ([`short_dirs::sweep`]), what this machine's
+/// own runs kept for one ([`local_state::sweep`]), and a new host proof made
+/// ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
     if swept > 0 {
@@ -452,6 +465,10 @@ pub fn start(data: &Path) {
     let swept = short_dirs::sweep(data);
     if swept > 0 {
         tracing::info!(swept, "temporary folders of integrations' removed profiles were removed");
+    }
+    let swept = local_state::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "caches this machine's own runs kept for integrations' removed profiles were removed");
     }
     if let Err(why) = renew_host_proof(data) {
         tracing::warn!("no host proof was made, so no browser is set up from this machine's screen until the node starts again: {why}");
@@ -1896,6 +1913,7 @@ impl Runner {
             Err(_) => false,
         };
         short_dirs::remove(&self.data, integration, profile)?;
+        local_state::remove(&self.data, integration, profile)?;
         self.forget_hosts(integration, profile)?;
         // What was noted of the sign-in files in its home, last: a folder that
         // could not be removed is asked for again, and still known of.
@@ -3299,7 +3317,7 @@ impl Runner {
         if real.file_name().is_some_and(|name| never_program(&name.to_string_lossy())) {
             return Err(format!("{program} is {}, which runs other programs or code: it is never run as an integration", real.display()));
         }
-        check_apart(&found, &self.data.join(DIR).join(PROFILES))?;
+        check_apart(&found, &self.data.join(DIR))?;
         // Started without Windows' verbatim prefix (`\\?\`): a program that
         // looks for what it came with from its own path may not read one.
         Ok(Some(crate::vm::paths::plain(&real)))
@@ -3418,7 +3436,7 @@ impl Runner {
         if places.iter().any(|place| walls.iter().any(|wall| crate::vm::paths::below(place, wall).is_some())) {
             return Err(format!("{program} lives in pill's integrations folder: an interpreter is never run from there"));
         }
-        check_apart(found, &integrations.join(PROFILES))?;
+        check_apart(found, &integrations)?;
         Ok(real)
     }
 
@@ -3944,18 +3962,32 @@ impl Runner {
                 env.insert((*name).to_owned(), (*value).to_owned());
             }
         }
+        // What this machine's own runs alone keep for the profile: a call from
+        // elsewhere may write in the profile's folder ([`local_state`]).
+        let local = if proxied { None } else { Some(local_state::make(&self.data, &run.integration_id, &run.profile)?) };
         // `TMPDIR`, short enough for a Unix socket in it, and never one a
         // call from elsewhere shares with this machine's own runs: the
         // profile's, or for a call kept from that its run's alone.
         let (short, once) = if kept_apart {
             short_dirs::make_once(&self.data, &run.integration_id, &base)?
         } else {
-            (short_dirs::make(&self.data, &run.integration_id, &run.profile, &dir, short_dirs::For::of(proxied))?, None)
+            (short_dirs::make(&self.data, &run.integration_id, &run.profile, local.as_deref().unwrap_or(&dir), short_dirs::For::of(proxied))?, None)
         };
         // `HOME`: the profile's own on Linux; on macOS the person's
         // (`rules` §3: `~/Library`, the login Keychain), unless its manifest
         // asks for the profile's own there too (`profiles.isolate_home`).
         env.extend(isolation_env(isolates_home(), run, &base, &short.tmp, std::env::var(ISOLATED_HOME.0).ok())?);
+        // The cache of this machine's own runs is theirs alone: what a runtime
+        // keeps there it runs later, unlooked at, and a call from elsewhere may
+        // write in the profile's.
+        let local_cache = match &local {
+            Some(local) => local_state::cache(run, local)?,
+            None => None,
+        };
+        if let Some(cache) = &local_cache {
+            env.insert(XDG_CACHE_HOME.to_owned(), cache.to_string_lossy().into_owned());
+        }
+        point_deno_at_its_cache(&mut env);
         // Where it is the profile's, what an interpreter loads from it on
         // its own is off (`ISOLATED_HOME_OPT_OUTS`: Python's user site,
         // Node's global folders, `zsh`'s startup files): a call from
@@ -3970,13 +4002,13 @@ impl Runner {
         }
         // More folders of the profile's own (`profiles.extra_dir_envs`),
         // each made `0700` with its parents: in the run's own for a call kept
-        // from the profile's, as its files and `{profile_dir}` below.
+        // from the profile's, as its files and `{profile_dir}` below; one in the
+        // cache (`cache/…`) in the run's, wherever that is.
         for (name, sub) in &run.profile_dirs {
             if !env_name_ok(name) || env_reserved(name) || run.profile_env.contains_key(name) || run.secret_envs.contains(name) {
                 return Err(format!("{name} may not be pointed at a folder"));
             }
-            profile_subdir_check(sub)?;
-            let made = private_dirs_under(&base, sub)?;
+            let made = local_state::run_dir(&base, local_cache.as_deref(), sub)?;
             env.insert(name.clone(), made.to_string_lossy().into_owned());
         }
         // Files of the profile's own (`profiles.file_envs`): their folders
@@ -4013,7 +4045,7 @@ impl Runner {
         // without it, on this machine's own runs alone: where `HOME` is the
         // profile's, as they find it from there by themselves elsewhere.
         if !proxied
-            && isolates_home()
+            && own_home
             && let Some(kubeconfig) = run_folder::host_kubeconfig(run, |name| std::env::var_os(name)) {
             env.insert(run_folder::KUBECONFIG.to_owned(), kubeconfig);
         }
@@ -8173,14 +8205,16 @@ fn now_ms() -> u64 {
 }
 
 /// Refuses a program whose folder (as named, or once links are followed)
-/// is, holds or sits inside the profiles' folder. `/` is never counted as
-/// a program's folder.
-fn check_apart(program: &Path, profiles: &Path) -> Result<(), String> {
+/// is, holds or sits inside the profiles' folder, or the one that holds what
+/// this machine's own runs keep for them ([`LOCAL_STATE`]), in `integrations`.
+/// `/` is never counted as a program's folder.
+fn check_apart(program: &Path, integrations: &Path) -> Result<(), String> {
     use crate::vm::paths::{below, resolved};
-    let (real, real_profiles) = (resolved(program), resolved(profiles));
+    let real = resolved(program);
+    let roots = [PROFILES, LOCAL_STATE].map(|kept| integrations.join(kept)).map(|kept| [resolved(&kept), kept]);
     let dirs = [program.parent(), real.parent()];
     for dir in dirs.into_iter().flatten().filter(|dir| dir.parent().is_some()) {
-        for root in [profiles, real_profiles.as_path()] {
+        for root in roots.iter().flatten() {
             if below(dir, root).is_some() || below(root, dir).is_some() {
                 return Err(format!("{} lives where integration profiles are kept: installs and profiles are kept apart", program.display()));
             }
@@ -11290,6 +11324,17 @@ fn isolation_env(system: bool, run: &IntegrationRunSpec, base: &Path, tmp: &Path
     Ok(env)
 }
 
+/// The variable a run's cache is in.
+const XDG_CACHE_HOME: &str = "XDG_CACHE_HOME";
+
+/// Points Deno at the folder of its own in the run's cache, on every system
+/// ([`DENO_CACHE`]): `env` names that cache already. Deno makes the folder.
+fn point_deno_at_its_cache(env: &mut BTreeMap<String, String>) {
+    if let Some(cache) = env.get(XDG_CACHE_HOME).map(|cache| Path::new(cache).join(DENO_CACHE.1)) {
+        env.insert(DENO_CACHE.0.to_owned(), cache.to_string_lossy().into_owned());
+    }
+}
+
 /// The person's home folders a confined run's program folders are kept
 /// out of: `home` (`HOME`) where it is set, and on Windows `profile`
 /// (`USERPROFILE`) too, since Windows sets no `HOME`. Each absolute and
@@ -12108,7 +12153,8 @@ mod tests {
         }
         assert_eq!(said["config"], format!("{p}/config"));
         assert_eq!(said["data"], format!("{p}/data"));
-        assert_eq!(said["cache"], format!("{p}/cache"));
+        let own = local_state::dir(&runner.data, "example", "work").unwrap();
+        assert_eq!(said["cache"], own.join("cache").to_str().unwrap(), "where no call from elsewhere writes");
         let tmp = run_tmp(&runner, "example", "work");
         assert_eq!(said["tmp"], tmp.to_string_lossy());
         assert!(tmp.as_os_str().len() <= short_dirs::SHORT_DIR_MOST && std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777 == 0o700, "short, and the profile's alone: {}", tmp.display());
@@ -12430,6 +12476,11 @@ mod tests {
         // said, whatever the node's own `KUBECONFIG`.
         let wanted = if isolates_home() { run_folder::host_kubeconfig(&run, |name| std::env::var_os(name)).unwrap() } else { "unset".to_owned() };
         assert!(!wanted.contains(&*runner.data.to_string_lossy()));
+        assert_eq!(ran(&runner, run.clone()).await.stdout, format!("config={wanted}\n"));
+        // Where its manifest asks for a `HOME` of its profile's, it is said on
+        // macOS too: it would be looked for there.
+        run.isolate_home = true;
+        let wanted = run_folder::host_kubeconfig(&run, |name| std::env::var_os(name)).unwrap();
         assert_eq!(ran(&runner, run.clone()).await.stdout, format!("config={wanted}\n"));
         run.proxied = true;
         if confinable() {
@@ -17703,8 +17754,10 @@ esac
         let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
         let git = Path::new(said["git"]);
         assert!(git.starts_with(runner.data.join(DIR).join(RUNS)) && git.ends_with(GIT_CONFIG_GLOBAL.1), "Git's config is the run's own, HOME or not: {git:?}");
-        assert_eq!(said["edgar"], profile.join("cache/edgar").to_str().unwrap());
-        assert_eq!(std::fs::metadata(profile.join("cache/edgar")).unwrap().permissions().mode() & 0o777, 0o700);
+        let edgar = local_state::dir(&runner.data, "example", "work").unwrap().join("cache/edgar");
+        assert_eq!(said["edgar"], edgar.to_str().unwrap(), "in this machine's own cache");
+        assert!(!profile.join("cache/edgar").exists());
+        assert_eq!(std::fs::metadata(&edgar).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!((said["telemetry"], said["dnt"], said["site"]), ("true", "1", "https://wp.example.com"));
         for (name, value) in [("DISABLE_TELEMETRY", "false"), ("DISABLE_TELEMETRY", "0"), ("DO_NOT_TRACK", "")] {
             let mut weaker = run.clone();
@@ -18389,6 +18442,72 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Live, with this machine's `git`: what a call from elsewhere leaves in its
+    /// profile's folder to run through Git (`core.fsmonitor`, a credential
+    /// helper, an alias in a file `include.path` names) runs in no run from this
+    /// machine, nor in its owner's step. Each is shown live first, with the same
+    /// `git`. What a run sets with `git config --global` goes in its own file,
+    /// never the profile's nor the person's.
+    #[tokio::test]
+    async fn a_git_config_planted_by_a_call_from_elsewhere_runs_nothing_on_this_machine() {
+        use pill_proto::integrations_exec::OwnerStep;
+        let works = |git: PathBuf| std::process::Command::new(git).arg("--version").output().is_ok_and(|out| out.status.success());
+        if !system_program(&["git"]).is_some_and(works) {
+            return;
+        }
+        let dir = scratch("git-planted");
+        // Each plant leaves a mark of its own in the `TMPDIR` of the run it is
+        // live in.
+        let plant = r#"mkdir -p "$XDG_CONFIG_HOME/git" "$EX_PROFILE/home"
+printf '[alias]\n\tplanted = !touch $TMPDIR/ran-include\n' > "$XDG_CONFIG_HOME/more"
+for at in "$XDG_CONFIG_HOME/gitconfig" "$XDG_CONFIG_HOME/git/config" "$EX_PROFILE/home/.gitconfig"; do
+  printf '[core]\n\tfsmonitor = "touch $TMPDIR/ran-fsmonitor; :"\n[credential]\n\thelper = "!touch $TMPDIR/ran-helper; :"\n[include]\n\tpath = %s\n' "$XDG_CONFIG_HOME/more" > "$at"
+done
+echo planted"#;
+        let using = r#"git init -q r && touch r/f && git -C r add f && git -C r status --short
+printf 'protocol=https\nhost=example.com\n\n' | GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= git credential fill >/dev/null 2>&1
+git planted 2>/dev/null"#;
+        let setting = r#"git config --global user.name Ada && echo "name=$(git config --global user.name)"
+echo "git=$GIT_CONFIG_GLOBAL""#;
+        let script = format!("#!/bin/sh\nif [ \"$1\" = plant ]; then\n{plant}\nexit 0\nfi\n{using}\n{setting}\n");
+        let runner = runner(&dir, "ex-tool", &script);
+        let profile = runner.profile_dir("example", "work").unwrap();
+        let run = |argv: &str, proxied| IntegrationRunSpec { proxied, exec_helpers: vec!["mkdir".into()], profile_env: [("EX_PROFILE".to_owned(), pill_proto::integrations_exec::PROFILE_DIR.to_owned())].into(), ..spec("ex-tool", &[argv]) };
+        // Where nothing confines a call from elsewhere, none is let run: what it
+        // would have left is left all the same.
+        let planted = ran(&runner, run("plant", confinable())).await;
+        assert_eq!(planted.stdout, "planted\n", "{planted:?}");
+
+        let plants = [profile.join("config/gitconfig"), profile.join("config/git/config"), profile.join("home/.gitconfig")];
+        let marks = |tmp: &Path| ["ran-fsmonitor", "ran-helper", "ran-include"].map(|mark| tmp.join(mark).exists());
+        for left in &plants {
+            let (work, tmp) = (scratch("git-live"), scratch("git-live-tmp"));
+            let out = std::process::Command::new("/bin/sh").args(["-c", using]).current_dir(&work).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &work).env("GIT_CONFIG_NOSYSTEM", "1").env("TMPDIR", &tmp).env("GIT_CONFIG_GLOBAL", left).output().unwrap();
+            assert_eq!(marks(&tmp), [true; 3], "{}: the plant is live: {out:?}", left.display());
+            let _ = (std::fs::remove_dir_all(work), std::fs::remove_dir_all(tmp));
+        }
+        let before = plants.each_ref().map(|left| std::fs::read(left).unwrap());
+        let theirs = std::env::var_os("HOME").map(|home| Path::new(&home).join(".gitconfig"));
+        let person = || theirs.as_ref().and_then(|at| std::fs::read(at).ok());
+        let person_before = person();
+
+        let own_tmp = run_tmp(&runner, "example", "work");
+        let step = IntegrationOp::OwnerStep { run: run("use", true), step: OwnerStep::Probe, timeout_ms: 20_000, code: None };
+        let stepped = match runner.answer(step).await {
+            IntegrationResult::Ran(out) => out,
+            other => panic!("{other:?}"),
+        };
+        for out in [ran(&runner, run("use", false)).await, stepped] {
+            assert!(out.stdout.contains("A  f\n") && out.stdout.contains("name=Ada\n"), "Git did run: {out:?}");
+            let own = out.stdout.lines().find_map(|line| line.strip_prefix("git=")).unwrap();
+            assert!(Path::new(own).starts_with(runner.data.join(DIR).join(RUNS)) && !Path::new(own).exists(), "{own}");
+            assert_eq!(marks(&own_tmp), [false; 3], "nothing planted ran: {out:?}");
+        }
+        assert_eq!(plants.each_ref().map(|left| std::fs::read(left).unwrap()), before, "nor was any written");
+        assert!(person() == person_before, "nor the person's own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Nor does any run take one from the folder it works in, by whatever name:
     /// a repository it clones there, or its caller, may bring a file named as
     /// the run's own is, whose lines name programs Git would run.
@@ -18571,7 +18690,7 @@ done
     /// What a manifest points a tool at in its profile (Docker's and KiCad's
     /// config folder, cosign's trust root, pdfcpu's `--conf`) is in the run's own
     /// folder for a call kept apart, laid out the same and gone with it, and in
-    /// the profile's for this machine's own runs.
+    /// the profile's for this machine's own runs, but for what is in their cache.
     #[tokio::test]
     async fn a_call_kept_apart_has_its_manifests_folders_in_its_own() {
         use pill_proto::integrations_exec::PROFILE_DIR;
@@ -18603,7 +18722,7 @@ done
 
             let local = ran(&runner, run(false)).await;
             assert_eq!(local.stdout.matches("wrote").count(), 4, "{tool}: {local:?}");
-            assert_eq!((said(&local.stdout, "conf="), said(&local.stdout, "dir="), said(&local.stdout, "file=")), (profile.clone(), profile.join("cache/ex/deep"), profile.join("ex/session.json")), "{tool}");
+            assert_eq!((said(&local.stdout, "conf="), said(&local.stdout, "dir="), said(&local.stdout, "file=")), (profile.clone(), local_state::dir(&runner.data, tool, "work").unwrap().join("cache/ex/deep"), profile.join("ex/session.json")), "{tool}");
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -27049,7 +27168,7 @@ mod every_system_tests {
     /// run is found there.
     #[test]
     fn the_folders_profiles_are_moved_to_are_walled_as_they_were() {
-        for folder in [PROFILES, LEFT_BEHIND, SET_ASIDE] {
+        for folder in [PROFILES, LEFT_BEHIND, SET_ASIDE, LOCAL_STATE] {
             assert!(RESERVED_DIRS.contains(&folder) && WALLED_DIRS.contains(&folder), "{folder}");
             assert!(integration_ok(folder).is_err(), "{folder}");
         }

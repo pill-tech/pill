@@ -7732,6 +7732,7 @@ fn the_audit_script_and_schema_list_the_dangerous_env_as_the_node_does() {
     assert_eq!(list("ENV_RESERVED_EXTRA"), rust(exec::NODE_RESERVED_ENV));
     assert_eq!(list("ENV_RESERVED_PREFIXES"), rust(exec::NODE_RESERVED_ENV_PREFIXES));
     assert_eq!(list("HOST_SET_ENV"), rust(exec::HOST_SET_ENV));
+    assert_eq!(list("PROFILE_AUTOLOADS"), exec::PROFILE_AUTOLOADS.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), "where a program loads code on its own");
     assert_eq!(list("ISOLATED_ENV"), names(exec::ISOLATED_ENV));
     assert_eq!(list("TELEMETRY_BASELINE"), names(exec::TELEMETRY_BASELINE));
     assert!(text.contains(&format!("upper === '{}'", exec::ISOLATED_HOME.0)), "the script's envReserved holds {}", exec::ISOLATED_HOME.0);
@@ -7777,12 +7778,16 @@ fn the_audit_script_and_schema_list_the_dangerous_env_as_the_node_does() {
 /// §2.1: `BUN_BE_BUN=1` passes the opt-out values and turns any
 /// Bun-compiled standalone CLI into a full `bun`; `BUN_OPTIONS` feeds it
 /// runtime flags. Neither is ever set, nor named by a secret, a field or a
-/// profile variable, whatever its case.
+/// profile variable, whatever its case; nor is where Bun or another runtime
+/// keeps code it runs later.
 #[test]
 fn buns_escape_hatches_are_never_set() {
     let profile = ProfileId::parse("work").unwrap();
     // Review 1 P2-1 (#13527): Bun's debugger and preload variables too.
-    for name in ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY"] {
+    for name in ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY",
+        // Where Bun, Deno, Node and Python keep the code they run later.
+        "DENO_DIR", "BUN_INSTALL", "BUN_INSTALL_CACHE_DIR", "BUN_INSTALL_GLOBAL_DIR", "BUN_INSTALL_BIN", "BUN_CONFIG_CACHE_DIR", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "NODE_COMPILE_CACHE", "PYTHONPYCACHEPREFIX",
+    ] {
         assert!(integ::is_dangerous_env(name) && integ::is_dangerous_env(&name.to_ascii_lowercase()), "{name}");
         for value in ["1", "0", "true", "false", "on", ""] {
             assert!(integ::check_env_override(name, value).is_err(), "{name}={value:?}");

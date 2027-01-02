@@ -2,6 +2,15 @@
 //! apart from the next, no telemetry, bounded, and with secrets scrubbed
 //! from what comes back.
 //!
+//! **No run of a member's goes through here.** The node runs those itself
+//! (pill-node's `integrations`), in the OS's sandbox where a call is from
+//! elsewhere. This runner has no sandbox and no notion of where a call is
+//! from: it keeps a profile's cache and Git's global config in the profile's
+//! folder, which is safe only while every run of that profile is this
+//! runner's. Never point it at a profile the node also serves: what a call
+//! from elsewhere left there (a `core.fsmonitor`, a cached module) would run
+//! here, unconfined.
+//!
 //! - **No shell, ever.** The program is started directly with its
 //!   arguments ([`tokio::process::Command::args`]), from an absolute path
 //!   (the installed, pinned binary), checked by name and by what it really

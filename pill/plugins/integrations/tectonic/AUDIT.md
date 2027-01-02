@@ -33,7 +33,7 @@ A fixture `paper.tex` (article class, `amsmath`, an equation and one `\cite`) wi
 - `tectonic --keep-logs paper.tex` with an empty cache: wrote `paper.pdf` (21,958 bytes, `%PDF-1.5`) and `paper.blg` (BibTeX ran) in 70 s, most of it the first package download.
 - `tectonic --only-cached paper.tex` then built again from the cache alone.
 - **Hosts reached** (every HTTPS connection, logged by a local CONNECT proxy): `relay.fullyjustified.net:443` and `data1b.fullyjustified.net:443` only. `relay.fullyjustified.net` redirects the default bundle to `data1b.fullyjustified.net`. Both are in `permissions.network`.
-- The cache lives under `XDG_CACHE_HOME/tectonic` (formats, bundle hashes and data), so each profile keeps its own.
+- The cache lives under `XDG_CACHE_HOME/tectonic` (formats, bundle hashes and data), so each profile keeps its own, and in it runs on this machine and calls from elsewhere each theirs: a format file is a memory image the engine loads.
 
 ## Shell escape
 

@@ -3205,13 +3205,15 @@ fn buns_escape_hatches_cannot_be_set() {
         "BUN_BE_BUN", "BUN_OPTIONS", "bun_be_bun", "bun_options",
         // Review 1 P2-1 (#13527): the debugger, and code loaded before the program.
         "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY", "bun_inspect", "bun_inspect_preload", "bun_inspect_connect_to", "bun_inspect_notify",
+        // Where Bun, Deno, Node and Python keep the code they run later.
+        "DENO_DIR", "BUN_INSTALL", "BUN_INSTALL_CACHE_DIR", "BUN_INSTALL_GLOBAL_DIR", "BUN_INSTALL_BIN", "BUN_CONFIG_CACHE_DIR", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "NODE_COMPILE_CACHE", "PYTHONPYCACHEPREFIX",
     ];
     for name in names {
         for value in ["1", "0", ""] {
             cases.refused(&format!("an override {name}={value:?}"), template(), |m| m["runtime"]["env_overrides"][name] = json!(value), &format!("/runtime/env_overrides/{name}"), "propertyNames");
         }
     }
-    for name in ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY"] {
+    for name in ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY", "DENO_DIR", "BUN_INSTALL_CACHE_DIR", "BUN_CONFIG_CACHE_DIR"] {
         cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
         cases.refused(&format!("a config folder in {name}"), template(), |m| m["profiles"]["config_dir_env"] = json!(name), "/profiles/config_dir_env", "not");
     }

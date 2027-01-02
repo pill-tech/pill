@@ -1040,6 +1040,7 @@ impl Entered {
         for (name, sub) in ISOLATED_ENV.iter().filter(|(name, _)| *name != "TMPDIR") {
             env.insert((*name).to_owned(), home.join(sub).to_string_lossy().into_owned());
         }
+        point_deno_at_its_cache(env);
         // On macOS `HOME` is the person's (`rules` §3), and shut to it.
         if isolates_home() {
             env.insert(ISOLATED_HOME.0.to_owned(), home.to_string_lossy().into_owned());

@@ -362,7 +362,10 @@ keeps the defaults.
   site-packages) and `-m` with `-I` (the working folder and `PYTHON*`
   variables ignored), and `Rscript` runs with
   `--no-init-file --no-environ` (no `.Rprofile`, `~/.Renviron` or
-  `R_LIBS_USER` from it). Some still read the working folder whatever pill
+  `R_LIBS_USER` from it). What `deno` downloads and what `bun` installs for
+  a script by itself is kept in the run's own cache, and a run on this
+  machine has none of what a call from elsewhere left in one (**Its cache**,
+  under [Profiles](#profiles)). Some still read the working folder whatever pill
   passes: `bun` loads `bunfig.toml` (its `preload` runs before the
   script); `lua`/`luajit` look for modules in `./?.lua` and `./?.so`
   (LuaJIT and Lua 5.1 first, Lua 5.2 and later last); `java`'s default
@@ -1018,7 +1021,11 @@ which certificates it trusts, or where a profile lives:
   `DOTNET_STARTUP_HOOKS`, `LUA_INIT`, `LUA_INIT_*`,
   `LUA_PATH`, `LUA_PATH_*`, `LUA_CPATH`, `LUA_CPATH_*`,
   `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
-  `BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_*`, `NPM_CONFIG_*`.
+  `BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_*`, `NPM_CONFIG_*`, and where
+  one keeps the code it runs later: `DENO_DIR`, `BUN_INSTALL`,
+  `BUN_INSTALL_CACHE_DIR`, `BUN_INSTALL_GLOBAL_DIR`, `BUN_INSTALL_BIN`,
+  `BUN_CONFIG_*`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_COMPILE_CACHE`,
+  `PYTHONPYCACHEPREFIX`.
   (`BUN_BE_BUN=1` turns any Bun-compiled standalone CLI into a full `bun`,
   so not even an opt-out value may set it; `BUN_INSPECT` and
   `BUN_INSPECT_*`, `BUN_INSPECT_PRELOAD` among them, open Bun's debugger or
@@ -1120,6 +1127,18 @@ keeps Microsoft 365's list of tools within what the hub keeps of one.
 A flag that ends in `=` takes its value in the same word
 (`--config-dir=<folder>`). `default_profile` names the first profile set up.
 
+**Its cache.** Whatever the `isolation`, a program's `XDG_CACHE_HOME`, and the
+`DENO_DIR` in it, is one of two. A call from elsewhere has the profile's own
+`cache` folder, which it may write (or its run's own, where the node keeps the
+tool's calls out of the profile). A run on this machine, and every sign-in,
+check or setup step, has another, kept beside the profiles where no call from
+elsewhere reads or writes: a runtime runs code from its cache without looking
+at it again. Each lasts from one run to the next and goes with the profile. So
+a tool downloads what it caches once for each, and nothing one caches is there
+for the other: keep what both need (a sign-in, a setting) in the config or
+data folder. Pill's own law readers alone keep one cache for both, for the
+pace they hold to. There is nothing to ask for in a manifest.
+
 `isolate_home` (`true` or `false`, left out `false`) gives each profile a
 `HOME` of its own on macOS too: its own `0700` `home` folder, as every
 profile has on Linux. Left out, macOS keeps the person's `HOME`, where it
@@ -1183,6 +1202,9 @@ by a relative path under it, made `0700` before every run:
 "extra_dir_envs": { "EDGAR_CACHE_DIR": "cache/edgar" }
 ```
 
+`cache`, and what is in it, is the run's cache (**Its cache**, above): on a
+run on this machine, in the one no call from elsewhere reaches.
+
 A path is at most eight plain parts (letters, digits, `.`, `_`, `-`), none
 only dots, never from `/` or `~`. A variable is one no one else owns: not
 pill's (`HOME`, `TMPDIR`, the telemetry baseline), not a secret's, a
@@ -1244,7 +1266,9 @@ the profile's own values.
 `{{profile_dir}}`, `{{config_dir}}`, `{{data_dir}}`, `{{cache_dir}}`,
 `{{state_dir}}`, `{{secret_env_helper}}`, `{{field.<key>}}` and
 `{{preset.<key>}}`, each once, in
-one pass (a value holding `{...}` is never read again). A field or preset
+one pass (a value holding `{...}` is never read again). `{{cache_dir}}` is the
+profile's own `cache` folder on every run, one on this machine too, so a call
+from elsewhere may write it: never point a tool at it for code it keeps. A field or preset
 may end `|trim_end_slash`, which drops the `/` at its value's end, so
 `{{field.server|trim_end_slash}}/remote.php/dav/` never holds `//`; no
 other modifier is taken. `{{#if field.<key>}}...{{/if}}` keeps what it
@@ -3831,21 +3855,35 @@ notes that only what the script prints goes on.
     `profiles.isolate_home`), every run has Python's user site
     off (`PYTHONNOUSERSITE=1`, so a planted `*.pth` or `usercustomize.py`
     never runs), Node's global module folders off
-    (`NODE_OPTIONS=--no-global-search-paths`), and `zsh`'s startup files
-    off (`ZDOTDIR=/dev/null`), however late something is planted.
+    (`NODE_OPTIONS=--no-global-search-paths`, which needs Node 16.10 or
+    later: an older one refuses to start), and `zsh`'s startup files
+    off (`ZDOTDIR=/dev/null`), however late something is planted. A
+    machine whose own `/etc/zsh/zshenv` sets `ZDOTDIR` again undoes the
+    last: the folder it most often names is in the next list.
   - No run of a profile starts while its folder holds one of these, and no
     manifest may name a file or folder in one: Node's `home/.node_modules`
     or `home/.node_libraries`; Bun's global `home/.bunfig.toml` or
     `config/.bunfig.toml`, which its package manager reads (an
     `[install] registry` there would fetch packages from anywhere); a
     RubyGems user folder (`home/.gem/<engine>`, `data/gem/<engine>`); or a
-    shell's startup files (`home/.zshenv`, `config/fish`, `home/.profile`,
-    `home/.bash_profile`, `home/.bash_login`, `home/.bashrc`). The run is
+    shell's startup files (`home/.zshenv`, `config/zsh`,
+    `home/.config/zsh`, `config/fish`, `data/fish/vendor_conf.d`,
+    `data/fish/vendor_functions.d`, `home/.profile`, `home/.bash_profile`,
+    `home/.bash_login`, `home/.bash_logout`, `home/.bashrc`). The run is
     refused, naming what it found, until it is removed.
+  - A run on this machine has a cache (`XDG_CACHE_HOME`, `DENO_DIR`, and
+    each `extra_dir_envs` folder in `cache`) and a `TMPDIR` that no call
+    from elsewhere reads or writes: modules, packages and programs kept
+    there are only ever its own.
+  - Git's global config is an empty file of each run's own
+    (`GIT_CONFIG_GLOBAL`), so a command one run sets there
+    (`core.fsmonitor`, `credential.helper`) is gone before the next.
 
-  Not covered: a tool's own config files that name commands to run (a
-  cloud CLI's config) and the caches it fills. A call from
-  elsewhere can still change those for later runs of its profile.
+  Not covered: a tool's own config files in the profile that name commands
+  to run (a cloud CLI's plugins or sign-in helpers), and a cache it keeps
+  outside `XDG_CACHE_HOME` (in `~/.cache` by name, or where `{{cache_dir}}`
+  put it). A call from elsewhere can still change those for later runs of
+  its profile, but for the tools of the list below.
 
   The node keeps its own short list of built-in CLIs this is closed for
   (no sign-in, and nothing their calls need from an earlier one): from

@@ -265,6 +265,9 @@ const DANGEROUS_ENV = new Set([
   // Turn any Bun-compiled standalone CLI into a full `bun`, feed it flags, or
   // open its debugger (`BUN_INSPECT_*` below: preload, connect-to, notify).
   'BUN_BE_BUN', 'BUN_OPTIONS', 'BUN_INSPECT',
+  // Where a runtime keeps the packages and compiled code it runs later, and
+  // where Bun puts what it installs (`BUN_CONFIG_*` below): the node's to say.
+  'DENO_DIR', 'BUN_INSTALL', 'BUN_INSTALL_CACHE_DIR', 'BUN_INSTALL_GLOBAL_DIR', 'BUN_INSTALL_BIN', 'BUN_RUNTIME_TRANSPILER_CACHE_PATH', 'NODE_COMPILE_CACHE', 'PYTHONPYCACHEPREFIX',
   // A JVM's classes, startup options, the `java` macOS's stub runs and its
   // native libraries (a pinned `java -jar ./tool.jar`'s escape hatches).
   'CLASSPATH', 'IBM_JAVA_OPTIONS', 'OPENJ9_JAVA_OPTIONS', 'JAVA_HOME', 'JAVA_LIBRARY_PATH',
@@ -281,16 +284,18 @@ const DANGEROUS_ENV = new Set([
   // behind a pinned `--RTS` (hledger, pandoc).
   'GHCRTS',
 ]);
-const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'BUN_CONFIG_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
 
 // Where, in a profile's folder, a program loads code on its own (pill-proto's
 // PROFILE_AUTOLOADS): no manifest names a folder or file there, nor inside
-// one, any case (profile_subdir_check). One list with Rust.
+// one, any case (profile_subdir_check). One list with Rust, in its order
+// (`pill-plugin`'s test holds this one to it).
 const PROFILE_AUTOLOADS = [
   'home/.node_modules', 'home/.node_libraries', 'home/.bunfig.toml', 'config/.bunfig.toml',
   'home/.gem/ruby', 'home/.gem/jruby', 'home/.gem/truffleruby', 'data/gem/ruby', 'data/gem/jruby', 'data/gem/truffleruby',
-  'home/.zshenv', 'config/fish', 'home/.profile', 'home/.bash_profile', 'home/.bash_login', 'home/.bashrc',
+  'home/.zshenv', 'config/zsh', 'home/.config/zsh', 'config/fish', 'data/fish/vendor_conf.d', 'data/fish/vendor_functions.d',
+  'home/.profile', 'home/.bash_profile', 'home/.bash_login', 'home/.bash_logout', 'home/.bashrc',
 ];
 
 function autoloadNamed(path) {
@@ -4744,10 +4749,11 @@ async function selfTest() {
   for (const name of ['NODE_TLS_REJECT_UNAUTHORIZED', 'FOO_SKIP_VERIFY', 'npm_config_registry', 'XDG_CONFIG_HOME', 'https_proxy', 'GOSUMDB', 'PYTHONSAFEPATH', 'PYTHONNOUSERSITE', 'pythonnousersite', 'ELECTRON_RUN_AS_NODE', 'SSLKEYLOGFILE', 'X_STRICT_SSL', 'RCLONE_NO_CHECK_CERTIFICATE']) ok(dangerousEnv(name), `env ${name} allowed`);
   // A profile's paths never name where a program loads code on its own.
   for (const a of PROFILE_AUTOLOADS) for (const path of [a, `${a}/x`, a.toUpperCase(), `${a.toUpperCase()}/conf.d/a.fish`]) ok(autoloadNamed(path) === a, `profile path ${path} allowed`);
-  for (const path of ['home/.gem/specs', 'home/.node_modulesx', 'home/.bashrc.d', 'home/.profiles', 'config/fishy', 'config/bunfig.toml', 'data/gems/ruby', 'home/.npmrc', 'home/.env']) ok(autoloadNamed(path) === null, `profile path ${path} refused`);
+  for (const path of ['home/.gem/specs', 'home/.node_modulesx', 'home/.bashrc.d', 'home/.profiles', 'config/fishy', 'config/zshx', 'data/fish/fish_history', 'home/.config/gh', 'config/bunfig.toml', 'data/gems/ruby', 'home/.npmrc', 'home/.env']) ok(autoloadNamed(path) === null, `profile path ${path} refused`);
   ok(profilePaths({ profiles: { extra_dir_envs: { A: 'home/.node_modules' }, file_envs: { B: 'config/fish/config.fish' }, seed_files: [{ path: 'home/.bashrc', content: 'x' }] } }).filter(([, path]) => autoloadNamed(path)).length === 3, 'extra_dir_envs, file_envs and seed_files are checked');
   for (const name of ['BUN_BE_BUN', 'BUN_OPTIONS', 'bun_be_bun', 'bun_options']) ok(dangerousEnv(name), `env ${name} allowed`);
   for (const name of ['BUN_INSPECT', 'BUN_INSPECT_PRELOAD', 'BUN_INSPECT_CONNECT_TO', 'BUN_INSPECT_NOTIFY', 'bun_inspect', 'bun_inspect_preload', 'bun_inspect_brk']) ok(dangerousEnv(name), `env ${name} allowed`);
+  for (const name of ['DENO_DIR', 'BUN_INSTALL', 'BUN_INSTALL_CACHE_DIR', 'BUN_INSTALL_GLOBAL_DIR', 'BUN_INSTALL_BIN', 'BUN_CONFIG_CACHE_DIR', 'BUN_CONFIG_REGISTRY', 'BUN_RUNTIME_TRANSPILER_CACHE_PATH', 'NODE_COMPILE_CACHE', 'PYTHONPYCACHEPREFIX', 'deno_dir']) ok(dangerousEnv(name), `env ${name} allowed`);
   ok(!dangerousEnv('BUN_INSPECTOR_HOME') && !dangerousEnv('BUN_DISABLE_TELEMETRY'), 'only BUN_INSPECT and BUN_INSPECT_* are refused');
   for (const name of ['CLASSPATH', 'IBM_JAVA_OPTIONS', 'OPENJ9_JAVA_OPTIONS', 'JAVA_HOME', 'JAVA_LIBRARY_PATH', 'classpath', 'java_home', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS']) ok(dangerousEnv(name), `env ${name} allowed`);
   ok(!dangerousEnv('JAVA_VERSION') && !dangerousEnv('MUSTANG_TOKEN'), 'only the JVM escape hatches are refused');

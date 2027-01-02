@@ -1194,10 +1194,20 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   those with a sign-in or an account of theirs that are still to be moved (Google Cloud,
   DigitalOcean, Railway and the like), and those with downloads or state their calls share (Trivy's
   databases, Tectonic's TeX packages, MLflow's store, the law libraries' caches and the like). A
-  program, plugin or setting such a call managed to leave there could be used by a later run on the
+  plugin or setting such a call managed to leave there could be used by a later run on the
   machine itself. What holds it back is that the call runs only the tool's own program, with the
   words Pill checks. To close it for one of these, turn off "Other machines and sandboxes" on its
   connection.
+- **Its cache.** This machine's own runs of a tool, its sign-ins and its checks never use a cache a
+  call from elsewhere could have written. A runtime keeps programs and modules in its cache and runs
+  them later without checking them again, so these runs have one of their own (`XDG_CACHE_HOME`, and
+  Deno's `DENO_DIR`), in `integrations/local` in the node's data, which no call from elsewhere reads
+  or writes. It goes with the profile. A tool used both ways downloads what it caches (Trivy's
+  databases, Tectonic's TeX packages) once for each. Two things stay shared. Pill's own law and
+  company register readers keep one cache for both, since it holds when each public source was last
+  asked: a call from elsewhere could make one wait or answer wrongly, never run anything. And a tool
+  that keeps its cache somewhere other than the folder it is told to (Contabo's, in `~/.cache`) keeps
+  it in the profile's home folder where it has one.
 - **Git's global config.** No run, from elsewhere or not, reads or writes yours, or one kept in its
   profile's folder: each has an empty one of its own (`GIT_CONFIG_GLOBAL`), gone when it ends. It is
   never in the folder the run works in, where a repository it clones could bring one.

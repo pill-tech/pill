@@ -87,7 +87,7 @@ Left to Standard: `kubernetes` / `k8s` (deploys a node-collector job into the cl
 `module` and the experimental `vm`. Trivy's flag parser takes no abbreviated long flag. A one-letter flag's value goes in its
 own word (`-f json`): attached, its letters read as flags (`-fjson` holds `-o`).
 
-The first scan still downloads the vulnerability database into the profile's own cache.
+The first scan still downloads the vulnerability database into the profile's own cache. Where it follows `XDG_CACHE_HOME` (Linux), scans run on this machine and calls from elsewhere each have their own, so it is downloaded once for each.
 
 ## Windows (added 2026-12-27)
 

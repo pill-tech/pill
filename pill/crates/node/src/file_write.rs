@@ -6584,6 +6584,7 @@ pub(crate) mod tests {
             data.join("integrations/profiles/acme/default/login.json"),
             data.join("integrations/left-behind/0123abcd/default/login.json"),
             data.join("integrations/set-aside/acme-0123abcd/default/login.json"),
+            data.join("integrations/local/acme/default/cache/deno/mod.ts"),
             data.join("homes/codex/auth.json"),
             state.history_dir().join("k").join("snapshots").join("1.bin"),
             threads.join(THREAD).join(pill_proto::node_files::THREAD_OVERLAYS).join("codex/auth.json"),
