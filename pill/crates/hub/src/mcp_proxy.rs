@@ -6925,6 +6925,11 @@ impl McpHub {
                 break;
             }
         }
+        // Read in part, it says nothing of what is past the end: the same
+        // tool listed again, as something else. Nothing is called.
+        if cursor.is_some() {
+            return Err(ViewMcpError::NotRun);
+        }
         let tools = given;
         media_render::log_hosted_tool_drift(&s.plan.integration, &tools);
         // Held to the View's level under the sign-in it goes with, and to
@@ -7023,6 +7028,11 @@ impl McpHub {
             if cursor.is_none() || full {
                 break;
             }
+        }
+        // Read in part, it says nothing of what is past the end: the same
+        // tool listed again, as something else. Nothing is called.
+        if cursor.is_some() {
+            return Err(ViewMcpError::NotRun);
         }
         let tools = given;
         crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &policy).map_err(|_| ViewMcpError::NotRun)?;
@@ -22509,6 +22519,106 @@ mod tests {
         assert_eq!(calls_sent(&script), 0, "nothing called");
         assert!(started.elapsed() < Duration::from_secs(2), "given up at its part of the time: {:?}", started.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lists a View's call of `update_item` is tried off: what each is,
+    /// its pages, how many of them are read and whether the tool is called.
+    /// `again` is the tool listed once more, as something else.
+    fn view_lists() -> Vec<(&'static str, Vec<serde_json::Value>, usize, bool)> {
+        let tool = view_tools(list_schema())["tools"][1].clone();
+        let again = serde_json::json!({ "name": "update_item", "annotations": { "destructiveHint": true }, "inputSchema": { "type": "object" } });
+        let filler = |n: usize| serde_json::json!({ "name": format!("u{n}") });
+        let page = |tools: &[serde_json::Value], next: serde_json::Value| serde_json::json!({ "tools": tools, "nextCursor": next });
+        let none = serde_json::Value::Null;
+        // The tool on the first of `pages`, `last` on the last.
+        let long = |pages: usize, last: &serde_json::Value| -> Vec<serde_json::Value> {
+            (0..pages)
+                .map(|n| match n {
+                    0 => page(std::slice::from_ref(&tool), serde_json::json!("c0")),
+                    n if n + 1 == pages => page(std::slice::from_ref(last), none.clone()),
+                    n => page(&[filler(n)], serde_json::json!(format!("c{n}"))),
+                })
+                .collect()
+        };
+        // As many tools as are kept, in one page.
+        let full: Vec<serde_json::Value> = std::iter::once(tool.clone()).chain((1..TOOLS_KEPT_MOST).map(filler)).collect();
+        vec![
+            ("again on a page past those read", long(HYDRATE_PAGES_MOST + 1, &again), HYDRATE_PAGES_MOST, false),
+            ("again past a full page", vec![page(&full, serde_json::json!("c0")), page(std::slice::from_ref(&again), none.clone())], 1, false),
+            ("again on a page read", long(3, &again), 3, false),
+            ("as many pages as are read", long(HYDRATE_PAGES_MOST, &filler(0)), HYDRATE_PAGES_MOST, true),
+            ("a full last page", vec![page(&full, none.clone())], 1, true),
+            ("a full last page, its cursor empty", vec![page(&full, serde_json::json!(""))], 1, true),
+        ]
+    }
+
+    /// `itm_01MBAZ8N5ZSJXQS8VFXPX01TV6`: a View's call of a hosted server's
+    /// tool is never made off a list with a page left unread, which may list
+    /// it again as something else; off one read to its end it is, however
+    /// many pages or tools.
+    #[tokio::test]
+    async fn a_views_call_is_never_made_off_a_list_with_a_page_unread() {
+        for (n, (what, pages, read, called)) in view_lists().into_iter().enumerate() {
+            let (hub, _node, _sent, dir) = a_hub(&format!("view-unread-{n}")).await;
+            let script = Arc::new(Script::default());
+            hub.set_remote_transport(script.clone());
+            opened(&script);
+            let json = [("content-type", "application/json")];
+            for (page, result) in pages.iter().take(read).enumerate() {
+                script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-view-list-{page}"), "result": result }).to_string());
+            }
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-call", "result": { "structuredContent": { "id": "x" } } }).to_string());
+            let got = hub.view_remote_call(open_plan(CapabilityTier::Standard), &view_call("update_item", true, CapabilityTier::Standard, None)).await;
+            if called {
+                assert_eq!(got.expect(what)["structuredContent"]["id"], "x", "{what}");
+            } else {
+                assert_eq!(got, Err(ViewMcpError::NotRun), "{what}");
+            }
+            let listed = bodies(&script).iter().filter(|body| body["method"] == "tools/list").count();
+            assert_eq!((listed, calls_sent(&script)), (read, usize::from(called)), "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// [`a_views_call_is_never_made_off_a_list_with_a_page_unread`], of a
+    /// `stdio_mcp` server on its host.
+    #[tokio::test]
+    async fn a_views_stdio_call_is_never_made_off_a_list_with_a_page_unread() {
+        for (n, (what, pages, read, called)) in view_lists().into_iter().enumerate() {
+            let (hub, node, mut sent, dir) = a_hub(&format!("view-host-unread-{n}")).await;
+            hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, held: HOLDS, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
+            let call = ViewMcpCall { integration: "openscad".into(), ..view_call("update_item", true, CapabilityTier::Standard, Some(node.clone())) };
+            let calling = {
+                let hub = hub.clone();
+                tokio::spawn(async move { hub.view_adapter_call(call).await })
+            };
+            let (mut listed, mut calls) = (0, 0);
+            // Until its session is closed on its host.
+            while let HubFrame::McpProxyReq(req) = next_req(&mut sent).await {
+                let result = match req.message["method"].as_str().unwrap_or_default() {
+                    "initialize" => serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
+                    "notifications/initialized" => continue,
+                    "tools/list" => {
+                        listed += 1;
+                        pages[listed - 1].clone()
+                    }
+                    "tools/call" => {
+                        calls += 1;
+                        serde_json::json!({ "structuredContent": { "id": "x" } })
+                    }
+                    other => panic!("unexpected {other}"),
+                };
+                hub.take_reply(&node, McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: Some(serde_json::json!({ "jsonrpc": "2.0", "id": req.message["id"], "result": result })), error: None });
+            }
+            let got = tokio::time::timeout(Duration::from_secs(5), calling).await.unwrap().unwrap();
+            if called {
+                assert_eq!(got.expect(what)["structuredContent"]["id"], "x", "{what}");
+            } else {
+                assert_eq!(got, Err(ViewMcpError::NotRun), "{what}");
+            }
+            assert_eq!((listed, calls), (read, usize::from(called)), "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Step 4b R2-P2-1: a View's call that stops waiting on a slow token

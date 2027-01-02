@@ -104,7 +104,10 @@ pub const CALLBACK_QUERY_MOST: usize = pill_proto::wire::OAUTH_CAPTURE_QUERY_MOS
 const RETURNED_MOST: usize = 16 * 1024;
 /// The longest value a screen sends for one field or secret.
 const VALUE_MOST: usize = 8 * 1024;
-/// The most pages of tools the sign-in's check reads.
+/// The most pages of tools the sign-in's check reads. One that calls a
+/// tool to prove a key reads as many as a call of it does
+/// ([`crate::mcp_proxy::HYDRATE_PAGES_MOST`]), since it calls none off a
+/// list with a page left unread.
 const PROBE_PAGES_MOST: usize = 8;
 /// What the sign-in's check reads of one answer at most: as much as a
 /// proxied call's, so a server whose tools can be called can be signed in to
@@ -2298,9 +2301,11 @@ pub async fn probe_tools_as<T: Transport + Sync>(transport: &T, url: &str, heade
 /// tools as listed, within what a proxied session keeps of them
 /// ([`crate::mcp_proxy::TOOLS_KEPT_MOST`],
 /// [`crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST`]) and within what they take
-/// in memory ([`PROBE_TOOLS_HELD_MOST`]): a longer list is read no
-/// further and is no failure; and, where `call` names one, that tool called once with
-/// its fixed arguments before the session ends: never off a list read in
+/// in memory ([`PROBE_TOOLS_HELD_MOST`]), at most [`PROBE_PAGES_MOST`] pages
+/// of them, or [`crate::mcp_proxy::HYDRATE_PAGES_MOST`] where `call` names a
+/// tool: a longer list is read no further and is no failure; and, where
+/// `call` names one, that tool called once with its fixed arguments before
+/// the session ends: never off a list read in
 /// part (cut short in memory, or with a page left unread), whose unread end
 /// may list it again; only where `policy` lets it
 /// through at the server's own list ([`crate::remote_mcp::authorize_tool_call`]),
@@ -2354,7 +2359,8 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
     let (mut tools_left, mut cut) = (PROBE_TOOLS_HELD_MOST, false);
     let mut cursor: Option<Value> = None;
     let mut listed = Err("it did not list its tools".to_owned());
-    for page in 0..PROBE_PAGES_MOST {
+    let pages_most = if call.is_some() { crate::mcp_proxy::HYDRATE_PAGES_MOST } else { PROBE_PAGES_MOST };
+    for page in 0..pages_most {
         let id = format!("pill-hub-probe-list-{page}");
         let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
@@ -3623,7 +3629,8 @@ pub(crate) mod tests {
 
     /// A server whose list of tools never ends, or ends after `pages`: every
     /// page `each` tools (`t0`, `t1`, … across them), each described in
-    /// `wordy` bytes, and a `nextCursor`. What it was asked is kept.
+    /// `wordy` bytes, and a `nextCursor`. It lists them to anyone, and takes
+    /// its key (`good-key-123`) only on a call. What it was asked is kept.
     struct Endless {
         each: usize,
         wordy: usize,
@@ -3653,6 +3660,7 @@ pub(crate) mod tests {
                     let tools: Vec<Value> = (page * self.each..(page + 1) * self.each).map(|n| json!({ "name": format!("t{n}"), "description": "x".repeat(self.wordy) })).collect();
                     json!({ "tools": tools, "nextCursor": (page + 1 < self.pages).then(|| (page + 1).to_string()) })
                 }
+                "tools/call" if request.header("x-api-key") != Some("good-key-123") => return Ok(crate::remote_mcp::HttpResponse { status: 401, ..Default::default() }),
                 "tools/call" => json!({ "content": [] }),
                 _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
             };
@@ -3744,6 +3752,7 @@ pub(crate) mod tests {
     /// the list was full; one past that is not offered.
     #[tokio::test]
     async fn a_check_calls_no_tool_off_a_list_with_a_page_unread() {
+        use crate::mcp_proxy::HYDRATE_PAGES_MOST;
         use crate::remote_mcp::failure;
         let url = "https://mcp.example.com/mcp";
         let unread = || Err(failure::list_too_long(url));
@@ -3755,9 +3764,9 @@ pub(crate) mod tests {
             ("t0", 8, WORDY, 4, 3, unread()),
             ("t0", 2_000, 0, usize::MAX, 3, unread()),
             // As many pages as are read, and one more.
-            ("t0", 1, 0, PROBE_PAGES_MOST + 1, PROBE_PAGES_MOST, unread()),
+            ("t0", 1, 0, HYDRATE_PAGES_MOST + 1, HYDRATE_PAGES_MOST, unread()),
             // The same, read to their end.
-            ("t0", 1, 0, PROBE_PAGES_MOST, PROBE_PAGES_MOST, Ok(PROBE_PAGES_MOST)),
+            ("t0", 1, 0, HYDRATE_PAGES_MOST, HYDRATE_PAGES_MOST, Ok(HYDRATE_PAGES_MOST)),
             ("t0", 8, WORDY, 3, 3, Ok(20)),
             ("t23", 8, WORDY, 3, 3, Err("its check tool t23 is not one this server lists for reading".to_owned())),
         ] {
@@ -3766,6 +3775,33 @@ pub(crate) mod tests {
             let probed = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.map(|tools| tools.len());
             assert_eq!(probed, said, "{name}: {each} a page, {pages} pages");
             assert_eq!((server.asked("tools/list"), server.asked("tools/call"), server.asked("DELETE")), (listed, usize::from(said.is_ok()), 1), "{name}: {each} a page, {pages} pages");
+        }
+    }
+
+    /// `itm_01MBAZ8N5ZSJXQS8VFXPX01TV6`: a key is checked off as many pages
+    /// as a call of its server's tools reads, so one that works passes and one
+    /// revoked is refused, never said unread. A check that calls nothing reads
+    /// no more than it did.
+    #[tokio::test]
+    async fn a_key_is_checked_off_as_many_pages_as_a_call_reads() {
+        use crate::mcp_proxy::HYDRATE_PAGES_MOST;
+        let url = "https://mcp.example.com/mcp";
+        const { assert!(PROBE_PAGES_MOST < HYDRATE_PAGES_MOST) };
+        for pages in PROBE_PAGES_MOST + 1..=HYDRATE_PAGES_MOST {
+            // Listed on its last page alone.
+            let last = format!("t{}", pages - 1);
+            let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(std::slice::from_ref(&last)));
+            let check = pill_plugin::integration::McpTestTool { name: last, arguments: serde_json::Map::new() };
+            for (key, said) in [("good-key-123", Ok(pages)), ("revoked-key-456", Err("it refused the key".to_owned()))] {
+                let server = Endless { pages, ..Endless::new(1, 0) };
+                let probed = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, key)), &BTreeMap::new(), Some((&check, &policy))).await.map(|tools| tools.len());
+                assert_eq!(probed, said, "{pages} pages");
+                assert!(probed.as_ref().err().is_none_or(|why| crate::remote_mcp_key::judge(why)), "{pages} pages: read as refused");
+                assert_eq!((server.asked("tools/list"), server.asked("tools/call"), server.asked("DELETE")), (pages, 1, 1), "{pages} pages");
+            }
+            let server = Endless { pages, ..Endless::new(1, 0) };
+            assert_eq!(probe_tools(&server, url, &BTreeMap::new(), "at-1").await, Ok(PROBE_PAGES_MOST as u64), "{pages} pages");
+            assert_eq!(server.asked("tools/list"), PROBE_PAGES_MOST, "{pages} pages");
         }
     }
 
