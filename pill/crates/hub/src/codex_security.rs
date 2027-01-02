@@ -130,7 +130,9 @@ pub fn unverified_router_refusal() -> String {
 // ------------------------------------------------- pill-router by any name
 
 /// A URL's host (in lowercase, any loopback name or address as one) and
-/// port (its scheme's where it names none).
+/// port (its scheme's where it names none). None where it cannot be read:
+/// nothing but a port follows a bracketed host's `]`, so `[::1]junk` is no
+/// address.
 fn host_port(url: &str) -> Option<(String, u16)> {
     let url = url.trim();
     let (scheme, rest) = url.split_once("://")?;
@@ -143,7 +145,10 @@ fn host_port(url: &str) -> Option<(String, u16)> {
     let (host, port) = match authority.strip_prefix('[') {
         Some(v6) => {
             let (host, after) = v6.split_once(']')?;
-            (host, after.strip_prefix(':'))
+            match after {
+                "" => (host, None),
+                _ => (host, Some(after.strip_prefix(':')?)),
+            }
         }
         None => match authority.rsplit_once(':') {
             Some((host, port)) => (host, Some(port)),
@@ -298,7 +303,9 @@ fn sent_as<'a>(account: &'a Account, name: &'a str, served: Option<&'a str>) -> 
 ///
 /// Such a provider is held to what the workspace's pill-router serves
 /// Codex Security, and fails closed:
-/// - asked and not answering, on a private network: refused;
+/// - asked and not answering, on a private network or at an address that
+///   cannot be read ([`host_port`]): refused;
+/// - not asked, at an address that cannot be read: refused;
 /// - not the workspace's own pill-router (none connected, another address),
 ///   or one that has not said what it serves ([`router_ready`]): refused;
 /// - no model named: refused, as pill-router runs only a model chosen;
@@ -314,7 +321,11 @@ pub fn pill_router_provider_refusal(account: &Account, model: Option<&str>, serv
         return None;
     }
     let same = same_router(account, pill_router);
-    let private = host_port(&account.address).is_some_and(|(host, _)| private_host(&host));
+    // An address that cannot be read is never taken for a public one: the
+    // client may still dial it (`[::1]junk` as `::1`).
+    let host = host_port(&account.address);
+    let unread = host.is_none();
+    let private = host.is_none_or(|(host, _)| private_host(&host));
     // At the connected pill-router's own address it is that pill-router,
     // whatever asking it found: judged by what it has said it serves.
     let router = same
@@ -322,7 +333,7 @@ pub fn pill_router_provider_refusal(account: &Account, model: Option<&str>, serv
             Some(RouterProbe::PillRouter) => true,
             Some(RouterProbe::Unverified) if private => return Some(unverified_router_refusal()),
             Some(_) => false,
-            None => looks_like_pill_router(account, pill_router),
+            None => unread || looks_like_pill_router(account, pill_router),
         };
     if !router {
         return None;
@@ -1145,6 +1156,30 @@ mod tests {
         }
         for other in ["http://127.0.0.1:8318/v1", "http://127.0.0.1", "https://api.openai.com/v1", "https://router.example.com:8317", "http://100.200.0.1:8317", "not a url"] {
             assert!(!same_router(&at(other), Some(&pr)) && !looks_like_pill_router(&at(other), Some(&pr)), "{other}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_a_port_follows_a_bracketed_host() {
+        for (url, read) in [
+            ("http://[::1]", ("loopback", 80)),
+            ("https://[::1]/v1", ("loopback", 443)),
+            ("http://[::1]:8317/v1", ("loopback", 8317)),
+            ("https://[2606:4700:4700::1111]", ("2606:4700:4700::1111", 443)),
+            ("https://user@[FD00::4]:8443?x=1", ("fd00::4", 8443)),
+        ] {
+            assert_eq!(host_port(url), Some((read.0.to_owned(), read.1)), "{url}");
+        }
+        let pr = workspace_router();
+        for junk in ["https://[::1]junk", "http://[::1]junk:8317", "http://[::1]x:8443/v1", "https://[::1].example.com", "https://[::1]8317", "http://[::1]]:8317", "http://[::1]:", "http://[::1]:x", "http://[::1]:8317:8317", "http://[::1]:65536", "http://[::1"] {
+            assert_eq!(host_port(junk), None, "{junk}");
+            // Never read as the connected pill-router, nor as a public
+            // provider: refused until it has said it is no pill-router.
+            assert!(!same_router(&at(junk), Some(&pr)) && !is_openai(junk), "{junk}");
+            for probe in [None, Some(RouterProbe::Unverified), Some(RouterProbe::PillRouter)] {
+                assert_eq!(pill_router_provider_refusal(&at(junk), Some("gpt-6-sol"), None, Some(&pr), probe), Some(unverified_router_refusal()), "{junk} {probe:?}");
+            }
+            assert_eq!(pill_router_provider_refusal(&at(junk), Some("gpt-6-sol"), None, Some(&pr), Some(RouterProbe::NotPillRouter)), None, "{junk}");
         }
     }
 

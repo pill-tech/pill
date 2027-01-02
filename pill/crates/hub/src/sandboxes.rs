@@ -1810,7 +1810,12 @@ pub fn screen_vnc_url_ok(url: &str, loopback: bool) -> Result<(), String> {
         return Err(NOT_ONE.into());
     }
     let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        // Nothing but a port follows the `]`: `[::1]junk` is no address.
+        Some(v6) => match v6.split_once(']') {
+            Some((host, "")) => host,
+            Some((host, after)) if after.strip_prefix(':').is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port >= 1)) => host,
+            _ => return Err(NOT_ONE.into()),
+        },
         None => authority.split(':').next().unwrap_or_default(),
     };
     let ip = host.parse::<std::net::IpAddr>().ok();
@@ -11674,7 +11679,7 @@ mod tests {
     /// TLS; this machine for a test alone.
     #[test]
     fn a_screens_vnc_is_carried_to_a_public_wss_address_alone() {
-        for ok in ["wss://api.instabox.sh/v1/machines/m_1/vnc", "wss://vnc.example.com:8443/x?y=1", "wss://8.8.8.8/vnc", "wss://[2606:4700:4700::1111]/vnc"] {
+        for ok in ["wss://api.instabox.sh/v1/machines/m_1/vnc", "wss://vnc.example.com:8443/x?y=1", "wss://8.8.8.8/vnc", "wss://[2606:4700:4700::1111]/vnc", "wss://[2606:4700:4700::1111]", "wss://[2606:4700:4700::1111]:8443/vnc"] {
             assert_eq!(screen_vnc_url_ok(ok, false), Ok(()), "{ok}");
         }
         let inside = [
@@ -11684,6 +11689,14 @@ mod tests {
         for not in inside {
             assert!(screen_vnc_url_ok(not, false).is_err() && screen_vnc_url_ok(not, true).is_err() == !not.contains("[::1]"), "{not}");
         }
+        // Nothing but a port follows a bracketed host, this machine's too.
+        for after in ["junk", "x:8443", ".example.com", "8443", "]", ":", ":x", ":+443", ":0", ":65536", ":443:443"] {
+            for host in ["[2606:4700:4700::1111]", "[::1]"] {
+                let junk = format!("wss://{host}{after}/vnc");
+                assert!(screen_vnc_url_ok(&junk, false).is_err() && screen_vnc_url_ok(&junk, true).is_err(), "{junk}");
+            }
+        }
+        assert!(screen_vnc_url_ok("wss://[2606:4700:4700::1111/vnc", false).is_err() && screen_vnc_url_ok("ws://[::1/vnc", true).is_err(), "never closed");
         for test_alone in ["ws://127.0.0.1:1234/vnc", "ws://localhost:1234/vnc", "wss://localhost/vnc", "ws://[::1]:1/"] {
             assert_eq!((screen_vnc_url_ok(test_alone, true), screen_vnc_url_ok(test_alone, false).is_err()), (Ok(()), true), "{test_alone}");
         }
