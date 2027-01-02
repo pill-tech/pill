@@ -2544,6 +2544,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/asana/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/attio/pill-plugin.json", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/australia-legislation/", ["pill/crates/plugin/tests/legal_global.rs"]],
+  ["pill/plugins/integrations/auto-editor/AUDIT.md", ["pill/crates/plugin/tests/integration_manifest.rs"]],
   ["pill/plugins/integrations/aws/", ["pill/crates/plugin/tests/mcp_triggers_w3v3.rs"]],
   ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/agent_managed_nodes.rs", "pill/crates/plugin/tests/aws_integration.rs", "pill/crates/plugin/tests/macos_pkg.rs", "pill/crates/trigger-engine/tests/integration_shipped_triggers.rs"]],
   ["pill/plugins/integrations/azure/", ["pill/crates/plugin/tests/mcp_triggers_w3v3.rs"]],
