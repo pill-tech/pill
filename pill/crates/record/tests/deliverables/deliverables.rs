@@ -2844,6 +2844,37 @@ fn an_ask_with_pinned_deliverables_is_never_answered_from_a_push_notification() 
     assert_eq!(w.ask(&cleared).state, AskState::Answered);
 }
 
+/// An ask raised with its deliverables is refused a push's answer from the
+/// moment it is raised: nothing is pinned after it, so no push can come
+/// first.
+#[test]
+fn an_ask_raised_with_deliverables_is_never_answered_from_a_push_notification() {
+    let mut w = World::new();
+    let human = w.member();
+    let worker = World::agent(&w.thread(None, "Forecast agent"));
+    let d = registered_by(&mut w, worker.clone());
+    let command: Command = serde_json::from_value(json!({
+        "name": "ask.raise",
+        "args": {
+            "title": "Share the Q3 forecast?",
+            "context": "The forecast agent finished the Q3 forecast spreadsheet. Approving shares the file with finance; declining keeps it here for another pass.",
+            "parts": [{ "id": "p1", "kind": "approve", "action": "Share the forecast", "does": "Sends the file to finance.", "where": "finance", "undo": "Ask finance to delete it." }],
+            "deliverables": [{ "deliverable": d }]
+        }
+    }))
+    .unwrap();
+    let ask = raised(&w.ok(worker, command));
+    assert!(ask.for_hive.is_none(), "the premise: the member's ask");
+
+    for value in [AnswerValue::Yes, AnswerValue::No] {
+        let refused = w.refused(human.clone(), answer_through(&ask.id, value.clone(), "push"));
+        assert!(refused_for_pins(&refused), "{value:?}: {refused:?}");
+        still_open(&w, &ask.id);
+    }
+    w.ok(human, answer_through(&ask.id, AnswerValue::Yes, "the app"));
+    assert_eq!(w.ask(&ask.id).state, AskState::Answered);
+}
+
 /// A batch from a push notification holding one ask with pinned files is
 /// refused whole: neither ask is answered.
 #[test]
