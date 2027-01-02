@@ -1217,6 +1217,40 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     assert.equal(await promptOpen(), false);
   });
 
+  // waves/active #106597 Minor 1: two askings about one reply at once. The newer one's word stands.
+  test("a reply's first asking ends after a newer one said it is on a draft: What changes? stays open", async () => {
+    const o = { ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } };
+    // No answer in time.
+    await answer(o);
+    await then(`(window.__asked = [], window.__gate = new Promise(() => {}), __m.reply("del_a", "dnt_e", "Waits too"))`);
+    await page.run(`(window.__past = false, setTimeout(() => (window.__past = true), 5_200), true)`);
+    await then(`(window.__gate = null, window.__tellDrafts.del_a([], 6))`);
+    assert.deepEqual(await page.run(`[window.__asked[0], window.__asked.slice(1).sort()]`), ["dnt_e", ["dnt_d", "dnt_e"]], "asked again while the first is on its way");
+    assert.equal(await promptOpen(), true, "still a draft");
+    await page.until(`window.__past`, 10_000);
+    assert.equal(await promptOpen(), true, "the first never answered: the newer word stands");
+    await then(`window.__tellDrafts.del_a([])`);
+    assert.equal(await page.run(`window.__asked.length`), 3, "nor is it asked about again for that");
+    await then(`(window.__draftNotes = ["dnt_d"], window.__tellDrafts.del_a([], 7))`);
+    assert.equal(await promptOpen(), false, "sent elsewhere: its reply can go");
+
+    // An answer from before its Send was refused, heard last.
+    await answer({ ...o, drafts: ["dnt_d"] });
+    await then(`(window.__gate = new Promise((r) => (window.__open = r)), __m.reply("del_a", "dnt_e", "Waits too"))`);
+    await then(`(window.__gate = null, window.__draftNotes = ["dnt_d", "dnt_e"], window.__tellDrafts.del_a([], 6))`);
+    assert.equal(await promptOpen(), true);
+    await then(`window.__open()`);
+    assert.equal(await promptOpen(), true, "what the first heard is out of date");
+  });
+
+  test("a reply never known to be on a draft, asked about twice with no answer: it can go, as what is counted would be sent", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
+    await then(`(window.__gate = new Promise(() => {}), __m.reply("del_a", "dnt_1", "Yes"))`);
+    assert.equal(await promptOpen(), true, "on its way");
+    await then(`(window.__gate = null, window.__mute = true, window.__tellDrafts.del_a([], 6))`);
+    assert.equal(await promptOpen(), false);
+  });
+
   test("its draft sent while the press was asking about it: asked again as What changes? opens, not left waiting", async () => {
     await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } })}), true)`);
     await page.until(`!!document.querySelector(".akp-answers .btn.pri")`);

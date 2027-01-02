@@ -646,6 +646,8 @@ export function AskPin(props: {
    * its file's notes stood then (`notesAt`); undefined, one kept back whose last asking got no answer.
    */
   let repliesAsked = new Map<string, string | undefined>();
+  /** Those of them known to be on a draft: the hub said so, or that send kept them back. No answer leaves one held. */
+  let repliesHeld = new Set<string>();
   /** Those of them that can go: not on a draft, or the hub could not say of one it had never said was. */
   const [repliesCleared, setRepliesCleared] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
   /** What is known to go with the answer: the drafts, the ask's own notes, and the replies cleared. */
@@ -657,12 +659,16 @@ export function AskPin(props: {
       const { counted, at, cleared } = now;
       // One no longer counted (sent, removed, its draft told) is asked about again if it comes back.
       const keys = new Set(counted.map((r) => r.key));
-      for (const key of [...repliesAsked.keys()]) if (!keys.has(key)) repliesAsked.delete(key);
+      for (const key of [...repliesAsked.keys()]) {
+        if (keys.has(key)) continue;
+        repliesAsked.delete(key);
+        repliesHeld.delete(key);
+      }
       setRepliesCleared((was) => ([...was].every((key) => keys.has(key)) ? was : new Set([...was].filter((key) => keys.has(key)))));
       const asked = repliesAsked;
+      const held = repliesHeld;
       // One kept back is asked about again only once its file's notes changed: its draft may have been sent elsewhere.
       const fresh = counted.filter((r) => !asked.has(r.key) || (!cleared.has(r.key) && asked.get(r.key) !== at.get(r.deliverable)));
-      const keptBack = new Set(fresh.filter((r) => asked.has(r.key)).map((r) => r.key));
       for (const r of fresh) asked.set(r.key, at.get(r.deliverable));
       for (const id of new Set(fresh.map((r) => r.deliverable))) {
         const mine = fresh.filter((r) => r.deliverable === id);
@@ -670,11 +676,13 @@ export function AskPin(props: {
         void askGoneReplies(id, here).then(({ drafts, unanswered }) => {
           // Opened again since: what that send kept back stands.
           if (asked !== repliesAsked) return;
-          // One kept back stays so when the hub gave no answer, and is asked about again the next time its file is read,
-          // unless it already was since.
-          const unsure = mine.filter((r) => keptBack.has(r.key) && unanswered.has(r.note));
-          for (const r of unsure) if (asked.has(r.key) && asked.get(r.key) === at.get(id)) asked.set(r.key, undefined);
-          const go = mine.filter((r) => !drafts.has(r.note) && !unsure.includes(r) && asked.has(r.key));
+          // One asked about again since (its file's notes changed) is that newer asking's to say, whatever this one heard.
+          const latest = mine.filter((r) => asked.has(r.key) && asked.get(r.key) === at.get(id));
+          for (const r of latest) if (drafts.has(r.note)) held.add(r.key);
+          // One held stays so when the hub gave no answer, and is asked about again the next time its file is read.
+          const unsure = latest.filter((r) => held.has(r.key) && unanswered.has(r.note));
+          for (const r of unsure) asked.set(r.key, undefined);
+          const go = latest.filter((r) => !drafts.has(r.note) && !unsure.includes(r));
           if (go.length) setRepliesCleared((was) => new Set([...was, ...go.map((r) => r.key)]));
         });
       }
@@ -684,6 +692,7 @@ export function AskPin(props: {
     // Every reply still counted was just kept back by the send (`carry`), which asked at `at`; opened at the press,
     // there is none.
     repliesAsked = new Map(countedReplies().map((r) => [r.key, at.get(r.deliverable)]));
+    repliesHeld = new Set(repliesAsked.keys());
     setRepliesCleared(new Set<string>());
     setRequesting(true);
     flush();
