@@ -731,6 +731,10 @@ export function Files(): JSX.Element {
   /** The files in the list as it stands (its sort, its filter, hidden or not): never a folder, a link or a device. */
   const walk = createMemo(() => rows().filter((e) => e.kind === "file").map((e) => ({ name: e.name, path: joinPath(here(), e.name) })));
   const fileStep = stepHold();
+  // Let go of with the file it was for: that file closed while it still opened (by Back too), or another put in its place.
+  createEffect(fileAt, (path) => {
+    if (!path || !fileStep.heldFor(path)(false)) fileStep.drop();
+  });
   /** The next file in the reader's place, shown as this one is (from Compare, Expanded). Its close steps have run. */
   const stepFile = async (dir: StepDir, by: StepBy) => {
     const from = untrack(fileAt);
@@ -774,9 +778,16 @@ export function Files(): JSX.Element {
       before: all[at - 1]?.name,
       after: all[at + 1]?.name,
       onStep: (dir, by) => void stepFile(dir, by),
-      heldStep: fileStep.heldFor(all[at]!.path),
     };
   });
+  /**
+   * The same, for the reader of `s`: it takes the step to its own file alone. The address moves on first, and the reader
+   * of the file left, still drawn for a moment, would take the next one's.
+   */
+  const siblingsOf = (s: Shown): FileSiblings | null => {
+    const among = siblings();
+    return among && { ...among, heldStep: fileStep.heldFor(s.path) };
+  };
 
   /**
    * A step that had the focus while the file was looked up: put back in the file's own bar. Never once the reader is
@@ -1252,7 +1263,7 @@ export function Files(): JSX.Element {
       when={readerAs(s) ? `${readerAs(s)!.key}#${readerMount()}` : null}
       keyed
       fallback={
-        <DeliverableStateShell placement={placementIn(onPhone)} name={s.name} appSidebar={focus.appSidebar()} onClose={closeReader} closeLabel={t("filesScreen.closeFile")} siblings={siblings()} onStepLeft={(step) => stepLeft(s.path, step)}>
+        <DeliverableStateShell placement={placementIn(onPhone)} name={s.name} appSidebar={focus.appSidebar()} onClose={closeReader} closeLabel={t("filesScreen.closeFile")} siblings={siblingsOf(s)} onStepLeft={(step) => stepLeft(s.path, step)}>
           <Skeleton lines={5} />
         </DeliverableStateShell>
       }
@@ -1282,7 +1293,7 @@ export function Files(): JSX.Element {
       onClose={closeReader}
       canShowBeside={!!fileView() && !onPhone && paneWidth() - sidebarReturns() >= SPLIT_LEAST}
       besideLabel={t("deliverables.place.besideList")}
-      siblings={siblings()}
+      siblings={siblingsOf(s)}
       nameHint={s.name}
       onCopyPath={() => void copyPath(s.path)}
       sidebarPin={{ pinned: !!filePin(views(), s.node, s.path, null) }}

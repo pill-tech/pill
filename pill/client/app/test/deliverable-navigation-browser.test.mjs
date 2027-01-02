@@ -31,10 +31,34 @@ function sound(m, at, { finger = false, steps = true, close = true } = {}) {
   noted.push({ at, name: m.name, room: m.room, wide: m.wide, height: m.height, glyph: m.glyph, count: m.count });
 }
 
+/** The page's messages to the sync worker that name a read, held on the way until let go: a file stays looked up, or opening. */
+const HOLD = `(() => {
+  const real = Worker.prototype.postMessage, on = new Set();
+  let held = [];
+  window.__hold = {
+    on: (...reads) => reads.forEach((r) => on.add(r)),
+    count: (read) => held.filter((h) => h.read === read).length,
+    off: (...reads) => {
+      reads.forEach((r) => on.delete(r));
+      const go = held.filter((h) => reads.includes(h.read));
+      held = held.filter((h) => !reads.includes(h.read));
+      for (const h of go) real.apply(h.to, h.args);
+    },
+  };
+  Worker.prototype.postMessage = function (...args) {
+    let said = "";
+    try { said = JSON.stringify(args[0]) ?? ""; } catch {}
+    const read = [...on].find((r) => said.includes('"' + r + '"'));
+    return read ? void held.push({ read, to: this, args }) : real.apply(this, args);
+  };
+  return true;
+})()`;
+const LOOKUP = "deliverables.list", OPENING = "files.stream_ticket";
+
 test("a mouse: every host's bar, and what a step does there", { skip, timeout: 900_000 }, async (t) => {
   const { BAR, DLV, LARGEST, MEASURE, PLACES, openWorld, sleep } = await import("./deliverable-navigation-world.mjs");
   const s = await openWorld({ signal: t.signal });
-  const { app, w, n, go, press, key, shows, el } = s;
+  const { app, w, n, go, press, key, shows, el, size } = s;
   const name = (k) => w.files[k].name;
   const bar = async (at, how) => {
     const m = await app.run(MEASURE);
@@ -233,6 +257,119 @@ test("a mouse: every host's bar, and what a step does there", { skip, timeout: 9
       await shows("take-02.txt", "panel");
       assert.equal(await app.run("window.__took"), true, "focused in the bar standing in");
       await app.until(`${focus} === "1"`, 5_000).catch(async () => assert.fail(`the focus is on ${await app.run(focus)}`));
+    });
+
+    await t.test("Files: a step to the next file puts the focus in that file's bar: a pointer's on its name, a key's on Next", async () => {
+      await go({ kind: "files", node: n.node, path: n.dir }, null);
+      const row = `document.querySelector('.fx-t [data-path$="/take-02.txt"] .fx-n')`;
+      await app.until(`!!${row} && !document.querySelector(".dlv-bar")`, 30_000);
+      await app.run(`(${row}.click(), true)`);
+      await shows("take-02.txt", "panel");
+      const lands = async (f, on, how) => {
+        await app.until(`${el(DLV)}?.getAttribute("aria-label") !== ${J(f)}`, 30_000);
+        const now = await app.run(`${el(DLV)}?.getAttribute("aria-label")`);
+        await app.until(`${focus} === ${J(on)} && !!document.activeElement.closest(".dlv")`, 5_000).catch(async () => assert.fail(`${how}, on ${now}: the focus is on ${await app.run(focus)}`));
+      };
+      await press(NEXT);
+      await lands("take-02.txt", "name", "a pointer's step");
+      const at = await app.run(`${el(DLV)}.getAttribute("aria-label")`);
+      await app.run(`(${el(NEXT)}.focus(), true)`);
+      await key("Enter");
+      await lands(at, "1", "a key's step");
+    });
+
+    await t.test("Files: a step focused while a file opens goes with that file: closed or left for another, it is never put back later", async (t) => {
+      const sel = (f) => `.fx-page [data-path$="/${f}"] .fx-n`;
+      const row = (f) => el(sel(f));
+      // Another file than the last one looked up, each time: Files keeps that one's answer, and opens it with no lookup's bar.
+      let turn = 0;
+      const another = () => ["take-03.txt", "take-02.txt"][turn++ % 2];
+      const folder = async () => {
+        await go({ kind: "files", node: n.node, path: n.dir }, null);
+        await app.until(`!!document.querySelector(".fx-find input")`, 30_000);
+        await app.run(`((f) => { f.value = ""; return f.dispatchEvent(new Event("input", { bubbles: true })); })(document.querySelector(".fx-find input"))`);
+        await app.until(`!!${row("take-02.txt")} && !document.querySelector(".dlv-bar")`, 30_000);
+      };
+      const letGo = () => app.run(`(__hold.off(${J(LOOKUP)}, ${J(OPENING)}), true)`);
+      const standIn = `.dlv-state-shell [data-step="1"]:not(:disabled)`;
+      /** What `act` opens, held at its lookup with Next focused in the bar standing in; then, for OPENING, held as it opens, its bar's focus on `on`. */
+      const heldAt = async (at, act, on = "1") => {
+        await app.run(`(__hold.on(${J(LOOKUP)}, ${J(OPENING)}), true)`);
+        await act();
+        await app.until(`((b) => { b?.focus(); return !!b && document.activeElement === b && __hold.count(${J(LOOKUP)}) > 0 && __hold.count(${J(OPENING)}) === 0; })(${el(standIn)})`, 10_000);
+        if (at === LOOKUP) return;
+        await app.run(`(__hold.off(${J(LOOKUP)}), true)`);
+        await app.until(`__hold.count(${J(OPENING)}) > 0 && !!${el(standIn)} && !!document.activeElement.closest(".dlv-state-shell") && ${focus} === ${J(on)}`, 10_000).catch(async () =>
+          assert.fail(`held as it opens: ${J(await app.run(`({ held: __hold.count(${J(OPENING)}), bar: !!${el(standIn)}, focus: ${focus} })`))}`),
+        );
+      };
+      const open = (f) => app.run(`(${row(f)}.click(), true)`);
+      /** Opened again where the list gives way to it, so nothing has the focus: it goes to the name, and stays there. */
+      const opensOnName = async (f, placement, at) => {
+        await open(f);
+        await shows(f, placement);
+        await app.until(`["1", "-1", "name"].includes(${focus})`, 10_000);
+        await sleep(300);
+        assert.equal(await app.run(focus), "name", at);
+      };
+      await app.run(HOLD);
+      try {
+        for (const [where, width, height, mobile, placement] of [["a narrow pane", 900, 900, false, "panel"], ["a phone", 390, 844, true, "mobile"]]) {
+          for (const at of [LOOKUP, OPENING]) {
+            for (const way of ["×", "Back"]) {
+              await t.test(`${where}: closed by ${way} while ${at === LOOKUP ? "looked up" : "opening"}`, async () => {
+                await size(width, height, mobile);
+                const f = another();
+                await folder();
+                await heldAt(at, () => open(f));
+                if (way === "×") await press(".dlv-state-shell .dlv-close");
+                else await app.run("(history.back(), true)");
+                await app.until(`!document.querySelector(".dlv-bar") && !!${row(f)}`, 10_000);
+                if (way === "×") await app.until(`document.activeElement === ${row(f)}`, 5_000);
+                await letGo();
+                await opensOnName(f, placement, `${where}, ${way}`);
+              });
+              await letGo();
+            }
+          }
+        }
+        for (const at of [LOOKUP, OPENING]) {
+          await t.test(`another file picked while ${at === LOOKUP ? "looked up" : "opening"}`, async () => {
+            await size(1440, 900);
+            const f = another();
+            await folder();
+            await heldAt(at, () => open(f));
+            await app.run(`(${row("take-05.txt")}.scrollIntoView({ block: "center" }), true)`);
+            await press(sel("take-05.txt"));
+            await letGo();
+            await shows("take-05.txt", "panel");
+            await sleep(300);
+            assert.equal(await app.run(`document.activeElement === ${row("take-05.txt")}`), true, "the focus stays on the row picked");
+            await size(900, 900);
+            await press(CLOSE);
+            await app.until(`!document.querySelector(".dlv-bar") && !!${row(f)}`, 10_000);
+            await opensOnName(f, "panel", "back on the first");
+          });
+          await letGo();
+        }
+        await t.test("reached by a pointer's step: the name, whatever had the focus meanwhile", async () => {
+          await size(1440, 900);
+          await folder();
+          await open("take-02.txt");
+          await shows("take-02.txt", "panel");
+          await heldAt(OPENING, () => press(NEXT), "name");
+          await app.run(`(${el(standIn)}.focus(), true)`);
+          assert.equal(await app.run(focus), "1", "Next focused again as it opens");
+          await letGo();
+          // The next one, whichever way the folder is sorted by now.
+          await app.until(`![null, undefined, "take-02.txt"].includes(${el(DLV)}?.getAttribute("aria-label"))`, 30_000);
+          await app.until(`["1", "-1", "name"].includes(${focus})`, 10_000);
+          assert.equal(await app.run(focus), "name");
+        });
+      } finally {
+        await letGo();
+        await size(1440, 900);
+      }
     });
 
     await t.test("beside its thread: the steps at the start, Close at the end; Expanded, × closes it and the thread has nothing beside it", async () => {
