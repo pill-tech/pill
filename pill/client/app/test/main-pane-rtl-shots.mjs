@@ -4,9 +4,11 @@
 //   - Home: every thread row's title starts on one edge, whether the row has a time and a mark or not (and its last
 //     line under it, when it has one: the demo's have none), and its time ends on the row's end edge; New thread stands
 //     at the head's end;
-//   - a project's column: Show N more's token reads "2 unread" in that order, and the column's and its rows' end insets;
-//   - an outcome's pane (`.main`): its start inset the same in both directions.
-// What each measured goes to notes.json; it exits 1 when a reading is wrong.
+//   - a project's column: Show N more's token reads "8 unread" (the 8 threads made here) in that order, the column's and
+//     its rows' end insets are the same in both directions, and no row ends under the sidebar's drag edge;
+//   - an outcome's pane (`.main`): its insets the same in both directions.
+// What each measured goes to notes.json; it exits 1 when a reading is wrong, or missing where its view has it (a phone's
+// Home and column are screens of their own, so those readings are the desktop's and the iPad's).
 //
 //   PLAYWRIGHT_DIR=… node test/main-pane-rtl-shots.mjs <folder>
 // (PLAYWRIGHT_DIR: a folder where `npm i playwright && npx playwright install --with-deps chromium webkit` ran.)
@@ -31,6 +33,8 @@ const VIEWS = [
   { view: "ipad", width: 834, height: 1194, touch: true },
   { view: "phone", width: 390, height: 844, touch: true },
 ];
+/** Threads made in the project, unread: what Show N more counts. */
+const CHECKS = 8;
 const TITLES = ["Plan the offsite", "Renew the domain before the end of the month", "Gym schedule", "Tax documents"];
 
 /** Home's thread rows, each box measured from its row's own start and end edge, in the page's direction. */
@@ -113,7 +117,7 @@ try {
               await page.waitForFunction(() => typeof __pill !== "undefined" && __pill.the().status.caughtUp, null, { timeout: 60_000 });
               if (!seeded) {
                 for (const title of TITLES) await page.evaluate(`__pill.the().send("thread.create", { title: ${J(title)}, harness: "claude-code" }).answer`);
-                for (let i = 1; i <= 8; i++) await page.evaluate(`__pill.the().send("thread.create", { project: ${J(project)}, title: "Column check ${i}", harness: "claude-code" }).answer`);
+                for (let i = 1; i <= CHECKS; i++) await page.evaluate(`__pill.the().send("thread.create", { project: ${J(project)}, title: "Column check ${i}", harness: "claude-code" }).answer`);
                 seeded = true;
               }
               if (d === "rtl") await page.evaluate("(document.documentElement.dir = 'rtl', true)");
@@ -121,7 +125,7 @@ try {
               const bad = (why) => notes.wrong.push(`${tag}: ${why}`);
               await page.evaluate("__pill.go({ project: null, screen: { kind: 'none' } })");
               if (v.view !== "phone") {
-                await page.waitForSelector(".home-msgs .htl .htr .ht-at", { timeout: 20_000 });
+                await page.waitForSelector(".home-msgs .htl .htr .ht-at", { timeout: 60_000 });
                 // Down to the rows, the one with a time in sight.
                 await page.evaluate("document.querySelector('.home-msgs .htl .ht-at').scrollIntoView({ block: 'center' })");
                 await wait(500);
@@ -133,16 +137,27 @@ try {
                   if (r.line !== null && !near(r.line, r.name)) bad(`"${r.title}": its last line starts ${r.line}px in, its title ${r.name}px`);
                   if (r.at !== null && !near(r.at, 12)) bad(`"${r.title}": its time ends ${r.at}px in`);
                 }
-                if (got.home.newThread !== null && !near(got.home.newThread, 0)) bad(`New thread ${got.home.newThread}px short of the head's end`);
+                if (got.home.newThread === null) bad("no New thread in Home's head");
+                else if (!near(got.home.newThread, 0)) bad(`New thread ${got.home.newThread}px short of the head's end`);
                 if (got.home.overflowX > 0) bad(`the page ${got.home.overflowX}px wider than the window`);
               }
               await shot("home");
               await page.evaluate(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+              // The first page's threads are still coming in: the count is read once it is whole, or as it stands after 15s.
+              if (v.view !== "phone") await page.waitForFunction(`document.querySelector('.app > .col .sb-unread bdi')?.textContent === ${J(`${CHECKS} unread`)}`, null, { timeout: 15_000 }).catch(() => {});
               await wait(1200);
               got.column = await page.evaluate(COLUMN);
-              if (got.column?.unread && !got.column.unread.numberFirst) bad(`the token reads backwards: ${J(got.column.unread)}`);
+              if (v.view !== "phone") {
+                const { unread, rowUnderSplit } = got.column ?? {};
+                if (!unread) bad(`no unread token on Show more: ${J(got.column)}`);
+                else if (unread.words !== `${CHECKS} unread` || !unread.numberFirst) bad(`the token does not read "${CHECKS} unread": ${J(unread)}`);
+                // 0.5: a fraction of a pixel, as rounded.
+                if (rowUnderSplit == null) bad(`no row, or no drag edge, to measure: ${J(got.column)}`);
+                else if (rowUnderSplit > 0.5) bad(`a row ends ${rowUnderSplit}px under the sidebar's drag edge`);
+              }
               await shot("project");
-              if (outcome) {
+              if (!outcome) bad("the demo has no open outcome to measure");
+              else {
                 await page.evaluate(`__pill.go({ project: ${J(project)}, screen: { kind: "outcome", id: ${J(outcome)} } })`);
                 await wait(1000);
                 got.main = await page.evaluate(MAIN);
@@ -156,10 +171,16 @@ try {
           }
           const L = read.ltr ?? {}, R = read.rtl ?? {};
           notes.runs.push({ engine, view: v.view, mode, ltr: L, rtl: R });
-          const pair = (what, l, r) => l != null && r != null && !near(l, r) && notes.wrong.push(`${engine}-${v.view}-${mode}: ${what} ${l} left to right, ${r} right to left`);
-          pair("Home's rows start", L.home?.rows[0]?.name, R.home?.rows[0]?.name);
-          pair("the column's end inset", L.column?.padEnd, R.column?.padEnd);
-          pair("a row's end from the column's", L.column?.rowToEdge, R.column?.rowToEdge);
+          const pair = (what, l, r) => {
+            if (l == null || r == null) notes.wrong.push(`${engine}-${v.view}-${mode}: ${what} not read: ${l} left to right, ${r} right to left`);
+            else if (!near(l, r)) notes.wrong.push(`${engine}-${v.view}-${mode}: ${what} ${l} left to right, ${r} right to left`);
+          };
+          if (v.view !== "phone") {
+            pair("Home's rows start", L.home?.rows[0]?.name, R.home?.rows[0]?.name);
+            pair("the column's end inset", L.column?.padEnd, R.column?.padEnd);
+            pair("a row's end from the column's", L.column?.rowToEdge, R.column?.rowToEdge);
+            pair("a row's end from the drag edge", L.column?.rowUnderSplit, R.column?.rowUnderSplit);
+          }
           pair("the pane's start inset", L.main?.start, R.main?.start);
           pair("the pane's end inset", L.main?.end, R.main?.end);
         }

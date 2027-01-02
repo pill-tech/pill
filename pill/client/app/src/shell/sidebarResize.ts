@@ -185,8 +185,8 @@ export function pullX(clientX: number, strip: { left: number; right: number }, v
 }
 
 /**
- * How far the strip's tab follows a pull `dx` inward (from the strip's start edge): damped, never past `PULL_NUDGE_MAX`,
- * never backward.
+ * How far the strip's tab follows a pull `dx` inward (from the strip's start edge): damped, never past
+ * `PULL_NUDGE_MAX`, never backward.
  */
 export function pullNudge(dx: number): number {
   if (!(dx > 0)) return 0;
