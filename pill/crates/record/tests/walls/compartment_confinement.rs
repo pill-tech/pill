@@ -2402,26 +2402,32 @@ fn a_thread_at_its_starters_machine_is_not_freed_by_a_place_on_no_machine() {
 
 /// One let in at the place of a machine revoked since is kept there no longer:
 /// its project offering one on no machine too, any machine that reaches it may
-/// take it, not its starter's own alone.
+/// take it, not its starter's own alone. So it is not left to wait for one where
+/// each of those is turned off.
 #[test]
 fn a_thread_at_a_revoked_machines_place_is_freed_by_a_place_on_no_machine() {
     for reads_only in [true, false] {
         let (mut c, launch, role) = KeptTo::Nothing.world(reads_only);
         let (mac, ours) = (c.mac.clone(), c.place.clone());
         let studio = c.w.store.all::<Node>().unwrap().into_iter().find(|n| n.name == "Studio").expect("the Studio").id;
-        pair(&mut c.w, "Mini", 3);
+        let mini = pair(&mut c.w, "Mini", 3);
         let nowhere = no_machines(&mut c.w);
         offers(&mut c.w, &launch, &[ours.clone(), nowhere]);
         let by = c.w.thread_in(&launch, &role, "On the Studio");
         ran_on(&mut c.w, &by, &studio, false, true);
         let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", Some(&ours), Some(on(&studio)))));
         c.w.ok(c.w.member(), Command::NodeRevoke(OnNode { node: mac.clone() }));
-        if !reads_only {
-            asks_first(&mut c.w, AsksFirst::Everything);
-        }
         let stood = row(&c.w, &notes);
         let place = c.w.store.find::<Place>(ours.as_str()).unwrap().expect("its place, still there");
         assert_eq!((stood.place.as_ref(), place.node, place.auto_node), (Some(&ours), Some(mac), true), "only reads {reads_only}: the premise");
+        [&studio, &mini].into_iter().for_each(|machine| turned(&mut c.w, machine, false));
+        let refused = c.w.refused(World::agent(&c.cloud), set_target(&notes, None));
+        assert!(off(&refused), "only reads {reads_only}: {refused}");
+        assert_eq!(row(&c.w, &notes), stood, "only reads {reads_only}: not left to wait");
+        [&studio, &mini].into_iter().for_each(|machine| turned(&mut c.w, machine, true));
+        if !reads_only {
+            asks_first(&mut c.w, AsksFirst::Everything);
+        }
         if reads_only {
             let refused = c.w.refused(World::agent(&by), set_target(&notes, None));
             assert!(refused.to_string().contains("only reads"), "{refused}");
