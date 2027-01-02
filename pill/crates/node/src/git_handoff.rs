@@ -44,7 +44,7 @@ use pill_git_confine::Folder;
 use pill_git_handoff::{checked_prerequisites, is_local_origin_url, local_origin_path, unique_name, ApplyRequest, BridgeFiles, BridgePackFile, ExportRequest, Git};
 use pill_proto::wire::{
     GitBundleApplied, GitBundleApply, GitBundleBaseChecked, GitBundleCheckBase, GitBundleDiscard, GitBundleExport, GitBundleExported, GitBundlePiece, GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitCheckpointBranches, GitCheckpointBranchesResult, GitPayload, GitStageKind, HubFrame, NodeFrame,
-    check_commit_sha, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST,
+    check_commit_sha, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_STAGED_MOST_REFUSAL,
 };
 use pill_proto::ThreadId;
 
@@ -1236,7 +1236,7 @@ fn stage_within(dir: &Path, order: &GitBundleStagePiece, bytes_most: u64, files_
     }
     if have + bytes.len() as u64 > stage_most(order.kind) {
         let _ = std::fs::remove_file(&path);
-        return Err(format!("a staged file holds at most {} MiB", stage_most(order.kind) >> 20));
+        return Err(format!("{GIT_STAGED_MOST_REFUSAL}{} MiB", stage_most(order.kind) >> 20));
     }
     let (all, files) = staged_now(dir);
     if all.saturating_add(bytes.len() as u64) > bytes_most || (order.token.is_none() && files >= files_most) {
@@ -1789,7 +1789,8 @@ mod tests {
         // (Sparse: nothing that large is written.)
         std::fs::File::create(&path).unwrap().set_len(GIT_HANDOFF_BRIDGE_SINGLE_MOST - 1).unwrap();
         assert_eq!(stage_in(&dir, &piece(GIT_HANDOFF_BRIDGE_SINGLE_MOST - 1)).unwrap().received, GIT_HANDOFF_BRIDGE_SINGLE_MOST);
-        assert!(stage_in(&dir, &piece(GIT_HANDOFF_BRIDGE_SINGLE_MOST)).unwrap_err().contains("at most 512 MiB"));
+        // In the words the hub knows it by.
+        assert_eq!(stage_in(&dir, &piece(GIT_HANDOFF_BRIDGE_SINGLE_MOST)).unwrap_err(), format!("{GIT_STAGED_MOST_REFUSAL}512 MiB"));
         assert!(!path.exists(), "nothing of it is kept");
         let _ = std::fs::remove_dir_all(dir);
     }

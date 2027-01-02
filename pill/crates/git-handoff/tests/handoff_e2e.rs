@@ -7642,11 +7642,18 @@ fn a_bridge_within_one_pack_is_one_and_past_it_is_refused_to_a_receiver_of_one()
     let (bare, dev, _) = origin(&tmp);
     let shallow = sandbox(&tmp, "shallow", &bare);
     let full = full_clone(&tmp, "full", &bare);
-    let tip = grow(&dev, 3);
+    // The tip comes in the bundle: a bridge of two files, then of three.
+    let two = grow(&dev, 3);
+    let tip = commit_bytes(&dev, "clip3.bin", &noise(700 << 10, 43), "M3");
+    sh(&dev, &["push", "-q", "origin", "main"]);
     for repo in [&shallow, &full] {
-        let why = cut_for(&git, &tmp, &bare, repo, &tip, BridgeLimits::single(BRIDGE_COMMITS_MOST, 1 << 20), false).err().unwrap();
-        assert!(why.contains("past the 1 MiB the hub sends") && pill_git_handoff::is_past_bridge_bytes(&why), "{why}");
-        assert!(nothing_left(&tmp) && !tmp.at("packs").exists());
+        // Past twice what it takes, how much there is is said too.
+        for (tip, said) in [(&two, None), (&tip, Some(3 << 20))] {
+            let why = cut_for(&git, &tmp, &bare, repo, tip, BridgeLimits::single(BRIDGE_COMMITS_MOST, 1 << 20), false).err().unwrap();
+            assert!(why.contains("past the 1 MiB the hub sends") && pill_git_handoff::is_past_bridge_bytes(&why), "{why}");
+            assert_eq!(pill_git_handoff::bridge_disk_said(&why), said, "{why}");
+            assert!(nothing_left(&tmp) && !tmp.at("packs").exists());
+        }
         let sent = cut_for(&git, &tmp, &bare, repo, &tip, BridgeLimits::multipack(BRIDGE_COMMITS_MOST), false).unwrap();
         assert_eq!((sent.plan.packs.len(), &sent.plan.packs[0].path), (1, &tmp.at("one")));
         assert!(!tmp.at("packs").exists());
@@ -8087,6 +8094,7 @@ fn an_unshallow_over_a_commit_past_one_pack_carries_it_in_several() {
         let repo = sandbox(&tmp, "recv", &bare);
         let why = cut_for(&git, &tmp, &bare, &repo, &tip, BridgeLimits::single(UNSHALLOW_COMMITS_MOST, 1 << 20), true).err().unwrap();
         assert!(why.contains("would exceed the 1 MiB the hub carries") && pill_git_handoff::is_past_bridge_bytes(&why), "{why}");
+        assert_eq!(pill_git_handoff::bridge_disk_said(&why), (files == 4).then_some(3 << 20), "{why}");
         let small = BridgeLimits { max_total_bytes: 1 << 20, ..split() };
         let why = cut_for(&git, &tmp, &bare, &repo, &tip, small, true).err().unwrap();
         assert!(why.contains("past the 1 MiB the hub sends") && why.contains("fetch-depth: 0"), "{why}");

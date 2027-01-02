@@ -10715,6 +10715,20 @@ fn fetch_at_most(url: &str, most: u64, threshold: u64) {
     TEST_FETCH_LIMITS.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), (most, threshold));
 }
 
+/// The most a machine takes as a bridge's pack, where a test sets it for what
+/// `git_fetch` brings from an origin ([`super::fetch_pack_most`]).
+static TEST_FETCH_PACK_MOST: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+pub(super) fn fetch_pack_most(url: &str) -> Option<u64> {
+    TEST_FETCH_PACK_MOST.get()?.lock().unwrap().get(url).copied()
+}
+
+/// From now on what a `git_fetch` from `url` brings past `bytes` is staged
+/// as a bundle again, not as a bridge's pack.
+fn fetch_pack_at_most(url: &str, bytes: u64) {
+    TEST_FETCH_PACK_MOST.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), bytes);
+}
+
 /// An [`EngineNode`] that keeps the kind each piece was staged as.
 struct KindNode<'n> {
     node: &'n EngineNode,
@@ -10801,7 +10815,7 @@ async fn a_checkpoint_kept_past_the_budget_makes_room_and_never_waits_on_itself(
 async fn git_fetch_brings_a_large_new_root_into_a_checkout_of_the_replaced_history() {
     assert_eq!((fetch_bundle_most("https://example.com/a.git", true), fetch_bundle_most("https://example.com/a.git", false)), (GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_BRIDGE_MOST));
     // Past what a machine takes as a pack, as the bundle it takes larger.
-    assert_eq!([GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST + 1, GIT_HANDOFF_BUNDLE_MOST].map(|bytes| stage_past(bundle_stage_threshold("https://example.com/a.git"), bytes, true)), [GitStageKind::BridgePack, GitStageKind::Bundle, GitStageKind::Bundle]);
+    assert_eq!([GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST + 1, GIT_HANDOFF_BUNDLE_MOST].map(|bytes| stage_past(bundle_stage_threshold("https://example.com/a.git"), super::fetch_pack_most("https://example.com/a.git", true), bytes)), [GitStageKind::BridgePack, GitStageKind::Bundle, GitStageKind::Bundle]);
     assert_eq!((fetch_bundle_most("https://example.com/a.git", false), bundle_stage_threshold("https://example.com/a.git")), (GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_LEGACY_BUNDLE_MOST));
     let tmp = Tmp::new();
     let (bare, dev, a, b0) = lease_world(&tmp);
@@ -10931,7 +10945,7 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
     publish_with(&flow(&tp, true, 1), &json!({}), "gho_late".into()).await.unwrap();
 
     // A machine from before: refused as it was, told what to do about it.
-    let hint = "past the 1 MiB the hub sends; this machine runs a pill.dev from before git_bridge_multipack: update it to take up to 1024 MiB of missing history, or start a fresh cloud sandbox thread, which begins with the project's repositories (up to 1024 MiB each), or fetch it with git where origin's key is";
+    let hint = "past the 1 MiB the hub sends; this machine runs a pill.dev from before git_bridge_multipack: update it to take up to 1024 MiB of missing history, or start a fresh cloud sandbox thread, which begins with the latest commit of each project repository's default branch (up to 1024 MiB each), then fetch again there, or fetch it with git where origin's key is";
     let why = git_fetch_with(&flow(&ta, false, 2), &json!({}), false, true).await.unwrap_err();
     assert!(why.contains(hint), "{why}");
     let why = fetch_with(&flow(&tb, false, 3), &json!({ "handoff": "gho_late" })).await.unwrap_err();
@@ -10944,6 +10958,16 @@ async fn a_bridge_past_one_pack_is_sent_in_several_to_a_machine_that_takes_them(
     assert!(why.ends_with(past) && !why.contains("update it"), "{why}");
     let why = fetch_with(&flow(&tb, true, 3), &json!({ "handoff": "gho_late" })).await.unwrap_err();
     assert!(why.ends_with(past) && !why.contains("update it"), "{why}");
+    // Nor is one from before told to update for what an updated one is
+    // refused the same: past twice that on the hub's disk.
+    bridge_total_at(&file_url(&bare), 1 << 20);
+    let past = "\u{2248}3 MiB, past the 1 MiB the hub sends: fetch it with git where origin's key is, or keep large files in Git LFS or in smaller commits";
+    for takes in [false, true] {
+        let why = git_fetch_with(&flow(&ta, takes, 2), &json!({}), false, true).await.unwrap_err();
+        assert!(why.ends_with(past) && !why.contains("update it"), "{takes}: {why}");
+        let why = fetch_with(&flow(&tb, takes, 3), &json!({ "handoff": "gho_late" })).await.unwrap_err();
+        assert!(why.ends_with(past) && !why.contains("update it"), "{takes}: {why}");
+    }
     bridge_total_at(&file_url(&bare), GIT_HANDOFF_BRIDGE_TOTAL_MOST);
     assert!(sent().is_empty() && engine.staged.lock().unwrap().is_empty(), "nothing sent");
     assert_eq!(left(), 0);
@@ -11768,19 +11792,156 @@ async fn git_fetch_of_one_large_commit_goes_to_a_machine_that_takes_a_larger_fil
     assert!(node.staged().is_empty());
 }
 
+/// One commit past what a machine takes as a bridge's pack is staged as the
+/// bundle it takes larger, and lands.
+#[tokio::test]
+async fn git_fetch_of_one_commit_past_a_pack_is_staged_as_a_bundle_and_lands() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, _) = lease_world(&tmp);
+    std::fs::write(dev.join("film.bin"), noise(2 << 20)).unwrap();
+    sh(&dev, &["add", "."]);
+    sh(&dev, &["commit", "-q", "-m", "film"]);
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let tip = sh(&dev, &["rev-parse", "HEAD"]);
+    let url = file_url(&bare);
+    fetch_at_most(&url, 4 << 20, 1 << 10);
+    fetch_pack_at_most(&url, 1 << 20);
+
+    let thread = thread_n(84);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), a.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let node = KindNode { node: &engine, kinds: Mutex::default() };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let got = git_fetch_with(&project_flow(&store, &project, &origin, &node, &thread, false, 1), &json!({}), false, true).await.unwrap();
+    assert_eq!((got["commit"].as_str(), got["target_ref"].as_str()), (Some(tip.as_str()), Some("refs/remotes/origin/main")), "{got}");
+    assert_eq!(node.staged(), [GitStageKind::Bundle]);
+    assert_eq!(sh(&a, &["rev-parse", "refs/remotes/origin/main"]), tip);
+    assert_eq!(sh(&a, &["cat-file", "-s", "refs/remotes/origin/main:film.bin"]), (2 << 20).to_string());
+    sh(&a, &["fsck", "--full", "--no-progress"]);
+    assert!(engine.staged.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0);
+}
+
+/// An [`EngineNode`] from before bundles were taken larger: one staged past
+/// `most` bytes is removed and refused, in a node's own words, and what it is
+/// told to discard is removed too.
+struct SmallBundleNode<'n> {
+    node: &'n EngineNode,
+    most: usize,
+    /// The bundles it refused, by their tokens.
+    refused: Mutex<Vec<String>>,
+    discarded: Mutex<Vec<String>>,
+}
+
+impl NodeLink for SmallBundleNode<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        let (bundle, id) = match &order {
+            HubFrame::GitBundleStagePiece(piece) => (piece.kind == GitStageKind::Bundle, piece.id.clone()),
+            _ => (false, String::new()),
+        };
+        let answer = self.node.answer(order);
+        if let (true, Ok(NodeFrame::GitBundleStaged(GitBundleStaged { token: Some(token), received, .. }))) = (bundle, &answer) {
+            if *received > self.most as u64 {
+                self.node.staged.lock().unwrap().remove(token);
+                self.refused.lock().unwrap().push(token.clone());
+                let error = Some(format!("{}{} MiB", pill_proto::wire::GIT_STAGED_MOST_REFUSAL, self.most >> 20));
+                return Box::pin(async move { Ok(NodeFrame::GitBundleStaged(GitBundleStaged { id, error, ..Default::default() })) });
+            }
+        }
+        Box::pin(async move { answer })
+    }
+
+    fn discard(&self, tokens: Vec<String>) {
+        let mut staged = self.node.staged.lock().unwrap();
+        for token in &tokens {
+            assert!(staged.remove(token).is_some() || self.refused.lock().unwrap().contains(token), "only what was staged, each once");
+        }
+        self.discarded.lock().unwrap().extend(tokens);
+    }
+}
+
+/// A machine that takes several packs yet a smaller bundle refuses one
+/// midway: a `git_fetch` and a `branch_fetch` both say what to do about it,
+/// what was staged beside it is discarded, and nothing moves or is left.
+#[tokio::test]
+async fn a_bundle_refused_for_its_size_midway_says_what_to_do_and_leaves_nothing_staged() {
+    let tmp = Tmp::new();
+    let (bare, dev, a, _) = lease_world(&tmp);
+    let url = file_url(&bare);
+    // The history under the tip, a bridge of its own, and a tip whose bundle
+    // is past what the machine takes of one.
+    std::fs::write(dev.join("clip.bin"), noise(700 << 10)).unwrap();
+    sh(&dev, &["add", "."]);
+    sh(&dev, &["commit", "-q", "-m", "clip"]);
+    std::fs::write(dev.join("film.bin"), &noise(4 << 20)[1 << 20..]).unwrap();
+    sh(&dev, &["add", "."]);
+    sh(&dev, &["commit", "-q", "-m", "film"]);
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    fetch_at_most(&url, 8 << 20, 1 << 10);
+    fetch_pack_at_most(&url, 1 << 20);
+    // And a handoff as large, on history the checkout lacks too.
+    let publisher = tmp.0.join("work/publisher");
+    sh(&tmp.0, &["clone", "-q", "--depth=1", &url, publisher.to_str().unwrap()]);
+    sh(&publisher, &["checkout", "-q", "-b", "feat/large"]);
+    std::fs::write(publisher.join("mine.bin"), &noise(8 << 20)[5 << 20..]).unwrap();
+    sh(&publisher, &["add", "."]);
+    sh(&publisher, &["commit", "-q", "-m", "mine"]);
+
+    let (thread, from) = (thread_n(85), thread_n(86));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), a.clone()), (from.clone(), publisher)]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    publish_with(&project_flow(&store, &project, &origin, &engine, &from, false, 1), &json!({}), "gho_large".into()).await.unwrap();
+
+    let was = || [&["for-each-ref"][..], &["rev-parse", "HEAD"], &["status", "--porcelain"]].map(|args| sh(&a, args));
+    let before = was();
+    for handoff in [false, true] {
+        let node = SmallBundleNode { node: &engine, most: 1 << 20, refused: Mutex::default(), discarded: Mutex::default() };
+        let flow = project_flow(&store, &project, &origin, &node, &thread, false, 2);
+        let why = if handoff { fetch_with(&flow, &json!({ "handoff": "gho_large" })).await } else { git_fetch_with(&flow, &json!({}), false, true).await }.unwrap_err();
+        assert_eq!(why, "a staged file holds at most 1 MiB; this machine runs an older pill.dev: update it to take up to 1024 MiB, or start a fresh cloud sandbox thread, which begins with the latest commit of each project repository's default branch (up to 1024 MiB each), then fetch again there", "handoff: {handoff}");
+        let (refused, discarded) = (node.refused.lock().unwrap().clone(), node.discarded.lock().unwrap().clone());
+        assert_eq!(refused.len(), 1, "sent no further once refused");
+        // Its own, and the bridge's pack if that was under way by then.
+        assert!(discarded.contains(&refused[0]), "handoff: {handoff}: {refused:?} {discarded:?}");
+        assert!(engine.staged.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(store.scratch().unwrap()).unwrap().count(), 0);
+        assert_eq!(was(), before);
+    }
+}
+
 /// Each refusal for size says what to do next, once: what one of
 /// unshallowing says already is not said again, and any other failure is
 /// left as it is.
 #[test]
 fn a_refusal_for_size_says_what_to_do_next() {
     let unshallow = "unshallowing this repository would exceed the 128 MiB the hub carries: unshallow where origin's key is (e.g., CI fetch-depth: 0)";
-    assert_eq!(past_bridge_bytes(unshallow, true), unshallow);
-    let why = past_bridge_bytes(unshallow, false);
+    let most = GIT_HANDOFF_BRIDGE_TOTAL_MOST;
+    assert_eq!(past_bridge_bytes(unshallow, true, most), unshallow);
+    let why = past_bridge_bytes(unshallow, false, most);
     assert!(why.contains("update it to take up to 1024 MiB") && why.contains("fresh cloud sandbox thread") && why.matches("where origin's key is").count() == 1, "{why}");
     let file = "one file in the bridge packs to 600 MiB, past the 512 MiB the hub sends in one pack";
-    assert_eq!(past_bridge_bytes(file, true), format!("{file}: {PAST_ANY_MACHINE}"));
+    assert_eq!(past_bridge_bytes(file, true, most), format!("{file}: {PAST_ANY_MACHINE}"));
 
-    // A machine that takes several packs, yet a bundle of 32 MiB alone.
+    // Updating is said up to twice what an updated machine takes (git may
+    // pack it smaller), and no further.
+    let bridge = |mib: u64| format!("the bridge would be \u{2248}{mib} MiB, past the 128 MiB the hub sends");
+    let why = past_bridge_bytes(&bridge(2048), false, most);
+    assert!(why.contains("update it to take up to 1024 MiB") && why.ends_with("then fetch again there, or fetch it with git where origin's key is"), "{why}");
+    assert_eq!(past_bridge_bytes(&bridge(2049), false, most), format!("{}: {PAST_ANY_MACHINE}", bridge(2049)));
+    let unshallow = |mib: u64| format!("unshallowing this repository would exceed the 128 MiB the hub carries (\u{2248}{mib} MiB on disk): unshallow where origin's key is (e.g., CI fetch-depth: 0)");
+    assert!(past_bridge_bytes(&unshallow(2048), false, most).contains("update it to take up to 1024 MiB"));
+    assert_eq!(past_bridge_bytes(&unshallow(2049), false, most), unshallow(2049));
+
+    // A machine that takes several packs, yet a bundle of 32 MiB alone. Its
+    // words are those of nodes already out there: written out, never taken
+    // from the constant, which must stay as they say it.
     let why = past_staged_bundle("a staged file holds at most 32 MiB".into());
     assert!(why.starts_with("a staged file holds at most 32 MiB; this machine runs an older pill.dev: update it to take up to 1024 MiB, or start a fresh cloud sandbox thread"), "{why}");
     assert_eq!(past_staged_bundle("the staged file is gone (it waited too long): fetch again".into()), "the staged file is gone (it waited too long): fetch again");
@@ -13608,7 +13769,7 @@ async fn a_warm_caches_refusal_of_a_bridge_past_what_is_sent_stands_unless_a_syn
     std::fs::rename(&w.bare, &away).unwrap();
     for id in ["gho_late", "gho_top"] {
         let why = fetch(&w, id, &at_b0).await.unwrap_err();
-        assert!(why.starts_with("the bridge pack is past the 1 MiB the hub sends; this machine runs"), "{id}: {why}");
+        assert!(why.starts_with("the bridge would be \u{2248}3 MiB, past the 1 MiB the hub sends; this machine runs"), "{id}: {why}");
     }
     std::fs::rename(&away, &w.bare).unwrap();
 

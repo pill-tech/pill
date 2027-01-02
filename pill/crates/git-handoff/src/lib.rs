@@ -883,6 +883,19 @@ pub fn is_past_bridge_bytes(why: &str) -> bool {
     why.contains(PAST_SENT) || why.contains(" MiB the hub carries")
 }
 
+/// What comes before the MiB a refused bridge takes on the hub's disk, where
+/// its refusal says them.
+const ABOUT: char = '\u{2248}';
+
+/// The bytes (rounded up to a MiB) a bridge refused for them
+/// ([`is_past_bridge_bytes`]) takes on the hub's disk, where its refusal says
+/// so: git may still pack them smaller, so a bridge is refused for them alone
+/// only past twice what it may take.
+pub fn bridge_disk_said(why: &str) -> Option<u64> {
+    let (mib, _) = why.split_once(ABOUT)?.1.split_once(" MiB")?;
+    mib.parse::<u64>().ok()?.checked_mul(1 << 20)
+}
+
 /// One pack of a bridge, as the hub keeps it until it is sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BridgePack {
@@ -5687,7 +5700,7 @@ impl Git {
             one.push("--thin");
         }
         if limits.max_packs <= 1 {
-            return self.pack_one(cache, &one, input, limits.max_pack_bytes, out)?.map(|pack| vec![pack]).ok_or_else(|| past_one_pack(limits.max_pack_bytes));
+            return self.pack_one(cache, &one, input, limits.max_pack_bytes, out)?.map(|pack| vec![pack]).ok_or_else(|| past_one_pack(limits.max_pack_bytes, disk()));
         }
         let disk = disk();
         if thin || disk.is_none_or(|disk| disk <= limits.max_pack_bytes.saturating_mul(2)) {
@@ -5739,8 +5752,8 @@ impl Git {
         // what lies there.
         remove_packs_dir(&dir);
         let total_most = limits.max_total_bytes >> 20;
-        if let Some(disk) = disk.filter(|disk| *disk > limits.max_total_bytes.saturating_mul(2)) {
-            return Err(format!("the bridge would be \u{2248}{} MiB, past the {total_most} MiB the hub sends", disk.div_ceil(1 << 20)));
+        if let Some(why) = past_on_disk(limits.max_total_bytes, disk) {
+            return Err(why);
         }
         let _room = match &self.split_room {
             Some(SplitRoom(room)) => Some(room(disk.unwrap_or(limits.max_total_bytes).max(limits.max_pack_bytes))?),
@@ -6166,7 +6179,7 @@ impl Git {
             if take <= 1 {
                 let _ = std::fs::remove_file(out);
                 return Err(match disk {
-                    Some(disk) if disk > max_bytes.saturating_mul(2) => format!("unshallowing this repository would exceed the {carried} MiB the hub carries (\u{2248}{} MiB on disk): unshallow where origin's key is (e.g., CI fetch-depth: 0)", disk.div_ceil(1 << 20)),
+                    Some(disk) if disk > max_bytes.saturating_mul(2) => format!("unshallowing this repository would exceed the {carried} MiB the hub carries ({ABOUT}{} MiB on disk): unshallow where origin's key is (e.g., CI fetch-depth: 0)", disk.div_ceil(1 << 20)),
                     _ => format!("unshallowing this repository would exceed the {carried} MiB the hub carries: unshallow where origin's key is (e.g., CI fetch-depth: 0)"),
                 });
             }
@@ -6530,9 +6543,18 @@ impl BridgePlan {
     }
 }
 
-/// Why a bridge that must be one pack is refused past `max_bytes`.
-fn past_one_pack(max_bytes: u64) -> String {
-    format!("the bridge pack is past the {} MiB the hub sends", max_bytes >> 20)
+/// Why a bridge that must be one pack is refused past `max_bytes`: with what
+/// it takes on disk (`disk`, where git can say) when that is what says so
+/// ([`past_on_disk`]), since git is ended before it says what it packs to.
+fn past_one_pack(max_bytes: u64, disk: Option<u64>) -> String {
+    past_on_disk(max_bytes, disk).unwrap_or_else(|| format!("the bridge pack is past the {} MiB the hub sends", max_bytes >> 20))
+}
+
+/// Why a bridge that takes `disk` in the cache is past `max_bytes` whatever
+/// git packs it to: none unless it is past twice them.
+fn past_on_disk(max_bytes: u64, disk: Option<u64>) -> Option<String> {
+    let disk = disk.filter(|disk| *disk > max_bytes.saturating_mul(2))?;
+    Some(format!("the bridge would be {ABOUT}{} MiB, past the {} MiB the hub sends", disk.div_ceil(1 << 20), max_bytes >> 20))
 }
 
 /// Commits `rev-list --parents` listed, each with its parents.

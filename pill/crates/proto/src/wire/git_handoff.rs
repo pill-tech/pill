@@ -41,7 +41,12 @@ pub const GIT_CHECKPOINT_OMITTED_MOST: usize = 256;
 /// ([`GitBridge::extra_packs`]), each staged file of kind
 /// [`GitStageKind::BridgePack`] up to [`GIT_HANDOFF_BRIDGE_SINGLE_MOST`]. A
 /// node without it is sent one pack of at most [`GIT_HANDOFF_BRIDGE_MOST`]
-/// alone, and the hub says to update it for more.
+/// alone, and the hub says to update it for more. The hub reads from it, too,
+/// what the one commit of a `git_fetch` may take: up to
+/// [`GIT_HANDOFF_BUNDLE_MOST`] to a node with it (staged as
+/// [`GitStageKind::Bundle`] past [`GIT_HANDOFF_BRIDGE_SINGLE_MOST`]), else
+/// [`GIT_HANDOFF_BRIDGE_MOST`]. A node may have it and still be from before
+/// bundles that large: it refuses one with [`GIT_STAGED_MOST_REFUSAL`].
 pub const GIT_BRIDGE_MULTIPACK_FEATURE: &str = "git_bridge_multipack";
 
 /// `git_bundle_discard`: the node removes what was staged on it for a fetch
@@ -60,12 +65,18 @@ pub const GIT_ORDER_REPLAY_FEATURE: &str = "git_order_replay";
 /// The largest handoff bundle: 1 GiB (1024 MiB), so a commit of large
 /// binaries that no pack makes smaller is still carried. It moves in pieces
 /// of at most [`ATTACHMENT_PIECE_MOST`], as a small one does; a node from
-/// before holds itself to the 32 MiB it was built with, and says so.
+/// before holds itself to the 32 MiB it was built with, and says so
+/// ([`GIT_STAGED_MOST_REFUSAL`]).
 pub const GIT_HANDOFF_BUNDLE_MOST: u64 = 1024 << 20;
 /// The largest file a node from before [`GIT_HANDOFF_BUNDLE_MOST`] was
 /// raised takes staged as [`GitStageKind::Bundle`]: 32 MiB. It takes a
 /// larger one as [`GitStageKind::BridgePack`], and opens either the same.
 pub const GIT_HANDOFF_LEGACY_BUNDLE_MOST: u64 = 32 << 20;
+/// How a node's refusal of a staged file past what it takes of its
+/// [`GitStageKind`] begins, the most it takes (`<n> MiB`) after it: by this
+/// the hub knows the refusal, and adds what to do about it. Nodes already out
+/// there say these very words, so they never change.
+pub const GIT_STAGED_MOST_REFUSAL: &str = "a staged file holds at most ";
 /// The largest bridge the hub sends in one pack: 128 MiB. Past it, a node
 /// with [`GIT_BRIDGE_MULTIPACK_FEATURE`] is sent several, split at this size.
 pub const GIT_HANDOFF_BRIDGE_MOST: u64 = 128 << 20;
