@@ -804,9 +804,9 @@ pub mod cursor;
 pub(crate) mod executable;
 pub use executable::{
     MANAGED_HARNESS_BIN_VAR, MANAGED_WRAPPER_NODE, MANAGED_WRAPPER_NODE_ARG,
-    MANAGED_WRAPPER_TARGET, ManagedWrapper, invalidate_executable_versions, managed_wrapper,
-    managed_wrapper_in, managed_wrapper_target, managed_wrapper_target_in, newest_candidate,
-    node_manager_bins, plain_path, search_path_dirs,
+    MANAGED_WRAPPER_TARGET, ManagedWrapper, invalidate_executable_versions, managed_version_in,
+    managed_wrapper, managed_wrapper_in, managed_wrapper_target, managed_wrapper_target_in,
+    newest_candidate, node_manager_bins, plain_path, search_path_dirs,
 };
 pub mod install;
 pub(crate) mod media;

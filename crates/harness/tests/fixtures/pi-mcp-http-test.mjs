@@ -3,7 +3,8 @@
 // answers come as an event stream or as JSON; calls run side by side; a
 // notice refreshes the catalog; a stream of notices that drops fails no call
 // and is opened again, later each time, the catalog fetched once more for what
-// changed meanwhile; a cancel is said and its call let go; a
+// changed meanwhile, and one refused (503) is asked for again the same way,
+// but never where there is none (405); a cancel is said and its call let go; a
 // session the server lost is opened again and the refused call, never run,
 // sent once more; one cut short is never sent again; shutdown ends the
 // session.
@@ -40,6 +41,7 @@ const server = createServer(async (request, response) => {
     drop = undefined;
     // Reset before any answer, or answered and closed at once.
     if (how === 'reset') return request.socket.resetAndDestroy();
+    if (typeof how === 'number') return refuse(how);
     response.writeHead(200, {'Content-Type': 'text/event-stream'});
     response.write(': open\n\n');
     if (how === 'close') return response.end();
@@ -190,6 +192,37 @@ try {
     // Shutdown ends the session at the server.
     handlers.session_shutdown();
     await until(() => !sessions.has(next.details.session), 'the DELETE');
+  }
+
+  // The stream of notices is refused as the session starts: asked for again
+  // after a 503, and the catalog fetched once more as it opens; a 405 says
+  // there is none, and it is never asked for again.
+  for (const status of [503, 405]) {
+    seen.length = 0;
+    extra = 0;
+    drop = status;
+    const {handlers, tools} = load({Authorization: KEY});
+    await handlers.session_start();
+    const gets = () => seen.filter(one => one.method === 'GET');
+    const lists = () => seen.filter(one => one.rpc === 'tools/list').length;
+    await until(() => gets().length === 1, `the GET answered ${status}`);
+    const before = lists();
+    extra = 1;
+    if (status === 503) {
+      await until(() => lists() === before + 1, 'the catalog after the 503');
+      assert.equal(gets().length, 2);
+      assert.ok(gets()[1].at - gets()[0].at >= 900, `asked again after ${gets()[1].at - gets()[0].at} ms`);
+      assert.equal(gets()[1].id, gets()[0].id, 'in the same session');
+      assert.ok(listed.includes('extra_0'), 'the tool that came meanwhile');
+    } else {
+      // Past the first wait (1 s) before another would be asked for.
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      assert.equal(gets().length, 1, 'never asked again');
+      assert.equal(lists(), before);
+    }
+    assert.equal(text(await tools.pill_echo.execute('c', {text: 'still'})), 'still');
+    assert.equal(seen.filter(one => one.rpc === 'initialize').length, 1);
+    handlers.session_shutdown();
   }
 
   // A key the server refuses: the session starts with the meta-tools, and

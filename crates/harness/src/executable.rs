@@ -180,7 +180,8 @@ fn runnable(path: &Path) -> bool {
 }
 
 /// The one of `candidates` a launch runs: the newest by the version it says,
-/// the first of equals and of ones that say none. One alone is not asked.
+/// the first of equals and of ones that say none. One alone is not asked,
+/// and a Pill node's managed command is read, not run.
 pub fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     let candidates: Vec<_> = candidates
@@ -189,9 +190,9 @@ pub fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
         .collect();
     let mut best = candidates.first()?.clone();
     if candidates.len() > 1 {
-        let mut version = binary_version(&best);
+        let mut version = candidate_version(&best);
         for path in candidates.iter().skip(1) {
-            let next = binary_version(path);
+            let next = candidate_version(path);
             if next.as_ref().is_some_and(|next| {
                 version
                     .as_ref()
@@ -203,6 +204,17 @@ pub fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
         }
     }
     Some(best)
+}
+
+/// The version of one of several candidates: read off a managed wrapper,
+/// whichever harness it is of, while all it names is still there
+/// ([`ManagedWrapper::intact`]: one that cannot start never wins over one
+/// that can); any other is asked ([`binary_version`]).
+fn candidate_version(path: &Path) -> Option<semver::Version> {
+    small_text(path)
+        .filter(|text| managed_wrapper_in(text).is_some_and(|wrapper| wrapper.intact()))
+        .and_then(|text| managed_version_in(&text, None))
+        .or_else(|| binary_version(path))
 }
 
 type VersionKey = (PathBuf, Option<std::time::SystemTime>, u64);
@@ -958,16 +970,18 @@ fn small_text(cli: &Path) -> Option<String> {
 /// managed command: read off its wrapper, nothing run. None for anything
 /// else, which has to be asked ([`binary_version`]).
 pub(crate) fn managed_version(cli: &Path, harness: &str) -> Option<semver::Version> {
-    managed_version_in(&small_text(cli)?, harness)
+    managed_version_in(&small_text(cli)?, Some(harness))
 }
 
-/// [`managed_version`] of a wrapper's text.
-fn managed_version_in(text: &str, harness: &str) -> Option<semver::Version> {
+/// The version a managed wrapper's text says of its `harness` (with none
+/// given, of whichever it is), nothing run.
+pub fn managed_version_in(text: &str, harness: Option<&str>) -> Option<semver::Version> {
     managed_wrapper_in(text)?;
     let comment = wrapper_comment(text)?;
     let of = text.lines().find_map(|line| said(line, comment, MANAGED_WRAPPER_OF))?;
     let mut words = of.split_whitespace();
-    (words.next()? == harness).then(|| semver::Version::parse(words.next()?).ok())?
+    let of = words.next()?;
+    harness.is_none_or(|harness| harness == of).then(|| semver::Version::parse(words.next()?).ok())?
 }
 
 /// [`managed_wrapper_target`] of a wrapper's text.
@@ -1300,6 +1314,51 @@ mod tests {
         );
         script(&second, "1.200.0");
         assert_eq!(newest_candidate(vec![first.clone(), second]), Some(first));
+    }
+
+    /// Of several candidates a managed wrapper is read, never run, and any
+    /// other still asked; one whose Node.js or program is gone is asked too,
+    /// says nothing, and loses to one that runs.
+    #[cfg(unix)]
+    #[test]
+    fn newest_binary_reads_managed_wrappers_without_running_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = |name: &str| std::fs::read_to_string(dir.path().join(format!("{name}.calls"))).unwrap_or_default().lines().count();
+        let node = dir.path().join("node");
+        std::fs::write(&node, "").unwrap();
+        let managed = |name: &str, version: &str| {
+            let (cli, target) = (dir.path().join(name).join("pi"), dir.path().join(format!("{name}.js")));
+            std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            std::fs::write(&target, "").unwrap();
+            exec_ready_source(
+                &cli,
+                format!(
+                    "#!/bin/sh\n{MANAGED_WRAPPER_OF}pi {version} sha512-x\n{MANAGED_WRAPPER_TARGET}{}\n{MANAGED_WRAPPER_NODE}{}\necho x >> '{}.calls'\n[ -e '{}' ] && echo {version}\n",
+                    target.display(),
+                    node.display(),
+                    dir.path().join(name).display(),
+                    node.display(),
+                ),
+            );
+            cli
+        };
+        let (old, new) = (managed("old", "1.9.0"), managed("new", "1.12.0"));
+        assert_eq!(newest_candidate(vec![old.clone(), new.clone()]), Some(new.clone()));
+        assert_eq!(newest_candidate(vec![new.clone(), old.clone()]), Some(new.clone()));
+        assert_eq!((ran("old"), ran("new")), (0, 0), "read, not run");
+
+        // Beside one that is not managed, that one alone is run.
+        let own = dir.path().join("own").join("pi");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        exec_ready_source(&own, format!("#!/bin/sh\necho x >> '{}.calls'\necho 1.10.0\n", dir.path().join("own").display()));
+        assert_eq!(newest_candidate(vec![old.clone(), own.clone()]), Some(own.clone()));
+        assert_eq!(newest_candidate(vec![own.clone(), new.clone()]), Some(new.clone()));
+        assert_eq!((ran("old"), ran("new"), ran("own")), (0, 0, 1));
+
+        // Its Node.js was taken away: its line is no longer believed.
+        std::fs::remove_file(&node).unwrap();
+        assert_eq!(newest_candidate(vec![new, own.clone()]), Some(own));
+        assert_eq!(ran("new"), 1);
     }
 
     #[cfg(unix)]
@@ -1910,12 +1969,15 @@ mod tests {
             Some(ManagedWrapper { target: r"C:\d é\codex.js".into(), node: Some((r"C:\Program Files\nodejs\node.exe".into(), vec![])) })
         );
         // Its version, whole, for the harness it is of alone.
-        let of = |text: &str| managed_version_in(&text.replace("pill-harness: codex 1 ", "pill-harness: codex 1.2.3-beta.4 "), "codex").map(|version| version.to_string());
+        let of = |text: &str| managed_version_in(&text.replace("pill-harness: codex 1 ", "pill-harness: codex 1.2.3-beta.4 "), Some("codex")).map(|version| version.to_string());
         assert_eq!(of(cmd).as_deref(), Some("1.2.3-beta.4"));
         assert_eq!(of(&cmd.replace("@echo off", "#!/bin/sh").replace("REM ", "# ")).as_deref(), Some("1.2.3-beta.4"));
         for none in [cmd.to_owned(), cmd.replace("codex 1 ", "pi 1.2.3 "), cmd.replace("codex 1 ", "codex 1.2.3 ").replace("-target", "")] {
-            assert_eq!(managed_version_in(&none, "codex"), None, "{none}");
+            assert_eq!(managed_version_in(&none, Some("codex")), None, "{none}");
         }
+        let pi = cmd.replace("codex 1 ", "pi 1.2.3 ");
+        assert_eq!(managed_version_in(&pi, None), Some(semver::Version::new(1, 2, 3)), "whichever harness it is of");
+        assert_eq!(managed_version_in(cmd, None), None, "no whole version");
         let native = "@echo off\r\nREM pill-harness-target: C:\\d\\claude.exe\r\n\"%~dp0..\\claude.exe\" %*\r\n";
         assert_eq!(managed_wrapper_target_in(native), Some(r"C:\d\claude.exe".into()));
         // From before the `node` had a line of its own: said by the command.

@@ -70,19 +70,21 @@ const line = (message) => JSON.stringify(message).replace(/[\u2028\u2029]/g, (c)
 // with `headers` and, once `initialize` is answered, its session. Answers
 // come as one JSON body or as an event stream. After the handshake one GET
 // holds the stream of what the server says unasked, where it has one,
-// opened again when it drops, however it does: each call has a connection of
-// its own, so a lost stream of notices says nothing about the calls in
-// flight, and a server that is gone shows on the next POST. A session the
+// opened again when it drops or is refused, however it is: each call has a
+// connection of its own, so a lost stream of notices says nothing about the
+// calls in flight, and a server that is gone shows on the next POST. A 405
+// alone says there is no such stream, and is not asked again. A session the
 // server no longer has (404), or a POST cut short, ends this connection as a
 // process's exit does: what waits is refused, and the next call shakes hands
 // again. The request a 404 answered was not run: its error names it
 // (`notRun`). Redirects are not followed: the host gives a `url` only for
 // servers of its own, which answer none.
 //
-// How long after a stream of notices dropped the next is asked for: twice
-// the last wait each time, from the first to the second number, and the first
-// again once a stream stayed open as long as the second. The host ends a
-// session with no such stream for 60 s, so the longest wait is well under it.
+// How long after a stream of notices dropped, or was refused, the next is
+// asked for: twice the last wait each time, from the first to the second
+// number, and the first again once a stream stayed open as long as the
+// second. The host ends a session with no such stream for 60 s, so the
+// longest wait is well under it.
 const LISTEN_AGAIN_MS = 1000;
 const LISTEN_AGAIN_MOST_MS = 30_000;
 function connectHttp(url, headers) {
@@ -148,10 +150,15 @@ function connectHttp(url, headers) {
         response.resume();
         return end(lost());
       }
-      // No such stream here (405): notices are not owed.
-      if (response.statusCode !== 200 || !isEvents(response)) {
+      // No such stream here: notices are not owed.
+      if (response.statusCode === 405) {
         settled = true;
         return response.resume();
+      }
+      // Any other refusal (a 503 of a busy server) may pass.
+      if (response.statusCode !== 200 || !isEvents(response)) {
+        response.resume();
+        return again();
       }
       // The host keeps no notice for a stream that is not open: what changed
       // since the last one dropped is asked for, as if it had been said now.

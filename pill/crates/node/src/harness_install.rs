@@ -945,7 +945,7 @@ pub fn write_wrapper(dir: &Path, pin: &Pin, version: &str, digest: &str) -> anyh
 /// [`write_wrapper`] for an install that was here already: where the image's
 /// own command (`system`) says the same but for its folder, `<dir>/bin/<bin>`
 /// is, or stays, a link to that one ([`crate::sandbox_server::share_command`]),
-/// with no moment as a second file the engine would run beside it.
+/// with no moment as a second file the engine would compare with it.
 fn put_command(dir: &Path, pin: &Pin, version: &str, digest: &str, system: Option<&Path>) -> anyhow::Result<PathBuf> {
     if let Some(system) = system {
         let text = wrapper_for(dir, pin, version, digest)?;
@@ -1073,14 +1073,20 @@ fn compile_cache_in(dir: &Path, pin: &Pin) -> Option<PathBuf> {
 }
 
 /// For an install that was here already: its record, and its compiled code
-/// where there is none or it is another build's. No install fails for
-/// either.
+/// where there is none or it is another build's: compiled aside, and put in
+/// place of what was there only once it ran ([`put_compile_cache`]). No
+/// install fails for either.
 fn keep_known(dir: &Path, pin: &Pin, version: &str, folder: &Path, command: &Path) {
     if let Some(cache) = compile_cache_in(dir, pin)
         && (!cache.is_dir() || recorded_version(dir, pin).as_deref() != Some(version))
-        && let Err(err) = run_version(command, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref(), Some(&cache))
     {
-        eprintln!("{} {version} is installed, but its compiled code could not be kept: {err:#}", pin.harness);
+        let staging = compile_cache_aside(dir);
+        let _staging = TmpGuard::new(staging.clone());
+        let kept = run_version(command, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref(), Some(&staging))
+            .and_then(|()| Ok(put_compile_cache(dir, &staging, &cache)?));
+        if let Err(err) = kept {
+            eprintln!("{} {version} is installed, but its compiled code could not be kept: {err:#}", pin.harness);
+        }
     }
     record_or_warn(dir, pin, version, folder);
 }
@@ -1821,23 +1827,30 @@ pub(crate) mod tests {
     }
 
     /// The harness crate reads every managed wrapper this writes back to the
-    /// file it runs, under the one variable both name.
+    /// file it runs, under the one variable both name, and its version off the
+    /// line it looks for: written otherwise, it would run the harness to ask.
     #[test]
     fn the_harness_crate_reads_every_managed_wrapper_back() {
         assert_eq!(MANAGED_HARNESS_BIN_VAR, "PILL_MANAGED_HARNESS_BIN");
         let node = (PathBuf::from("/opt/node/bin/node"), vec!["--no-warnings".to_owned()]);
+        let says_version = |text: &str, pin: &Pin| {
+            let version = semver::Version::parse(&pin.version).unwrap_or_else(|err| panic!("{} {}: {err}", pin.harness, pin.version));
+            assert_eq!(zeron_harness::managed_version_in(text, Some(&pin.harness)), Some(version), "{text}");
+        };
         for pin in pins() {
             let target = Path::new("/d").join(&pin.harness).join(&pin.version).join(pin.entry());
             for node in [None, Some(&node)] {
                 let text = wrapper_text(pin, &target, &pin.version, "sha512-abc", node);
                 let read = zeron_harness::managed_wrapper_in(&text).unwrap_or_else(|| panic!("{text}"));
                 assert_eq!((read.target, read.node.as_ref()), (target.clone(), node), "{text}");
+                says_version(&text, pin);
             }
         }
         // The same of a Windows wrapper.
         let codex = pin("codex").unwrap();
         let args = ["--no-warnings".to_owned()];
-        let text = windows_wrapper_text(codex, r"C:\d", r"C:\d\codex\1\codex.js", "1", "sha512-abc", Some((r"C:\n\node.exe", &args)));
+        let text = windows_wrapper_text(codex, r"C:\d", r"C:\d\codex\1\codex.js", &codex.version, "sha512-abc", Some((r"C:\n\node.exe", &args)));
+        says_version(&text, codex);
         let read = zeron_harness::managed_wrapper_in(&text).unwrap_or_else(|| panic!("{text}"));
         assert_eq!((read.target, read.node), (PathBuf::from(r"C:\d\codex\1\codex.js"), Some((PathBuf::from(r"C:\n\node.exe"), args.to_vec()))), "{text}");
     }
@@ -2120,14 +2133,26 @@ pub(crate) mod tests {
         assert_eq!(ran(), "unset\n");
         assert!(!cache.join("an-older-versions").exists());
         // Here already: run once more only where it is not recorded, or its
-        // compiled code is gone.
+        // compiled code is gone; what another version left goes then too.
+        let older = cache.join("an-older-versions");
+        std::fs::write(&older, "").unwrap();
         keep_known(&dir, pi, "9.0.0", &folder, &command);
-        assert_eq!((ran().lines().count(), recorded_version(&dir, pi).as_deref()), (2, Some("9.0.0")));
+        assert_eq!((ran().as_str(), recorded_version(&dir, pi).as_deref()), ("unset\n", Some("9.0.0")), "compiled aside, into an empty folder");
+        assert!(!older.exists());
+        assert_eq!(held(), [COMPILE_CACHE_DIR], "nothing is left aside");
+        std::fs::write(&older, "").unwrap();
         keep_known(&dir, pi, "9.0.0", &folder, &command);
-        assert_eq!(ran().lines().count(), 2);
+        assert!(older.exists(), "recorded, and its code is there: not run");
         std::fs::remove_dir_all(&cache).unwrap();
         keep_known(&dir, pi, "9.0.0", &folder, &command);
-        assert_eq!(ran().lines().count(), 1);
+        assert_eq!(ran(), "unset\n");
+        // One that does not run any more leaves what is there whole.
+        std::fs::write(&older, "").unwrap();
+        let broken = put_install(&dir, pi, "8.0.0", &format!("{says}exit 3\n"));
+        let command = write_wrapper(&dir, pi, "8.0.0", "sha512-abc").unwrap();
+        keep_known(&dir, pi, "8.0.0", &broken, &command);
+        assert!(older.exists() && ran() == "unset\n");
+        assert_eq!(held(), [COMPILE_CACHE_DIR], "nothing is left aside");
     }
 
     /// What Node.js really keeps, and the record, hold nothing of the

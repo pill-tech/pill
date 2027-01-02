@@ -1868,7 +1868,7 @@ mod tests {
 
     /// An image's command on `PATH` and the node's own are one file, so the
     /// engine picks it with neither run; an upgrade's command, and an image's
-    /// that differs or others may write, are left alone.
+    /// that differs or others may write, are left alone, and read, not run.
     #[cfg(unix)]
     #[test]
     fn an_images_command_is_the_nodes_own_so_no_start_compares_the_two() {
@@ -1894,8 +1894,8 @@ mod tests {
         let is_link = || std::fs::symlink_metadata(&ours).unwrap().is_symlink();
         let picked = || zeron_harness::newest_candidate(vec![ours.clone(), theirs.clone()]);
 
-        // One others may write is not shared: the node has its own, and the
-        // engine would run the two.
+        // One others may write is not shared: the node has its own, a
+        // second file for the engine to compare.
         mode(&theirs, 0o777);
         link_system_harnesses(&system, &root);
         assert!(!is_link());
@@ -1917,13 +1917,13 @@ mod tests {
         assert!(!is_link() && std::fs::read_to_string(&ours).unwrap().contains("pi 99.0.0"));
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), image);
         assert_eq!(picked(), Some(ours.clone()));
-        assert!(ran.exists(), "two builds are still compared");
+        assert!(!ran.exists(), "two builds are compared by what their commands say of them");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An install of a harness the image has already keeps its command the
-    /// image's own file: the engine would otherwise run the two until the
-    /// sandbox's next start. One the image says otherwise of, or others may
+    /// image's own file: the engine would otherwise have two to compare until
+    /// the sandbox's next start. One the image says otherwise of, or others may
     /// write, is the node's own file, and the image's is never written.
     #[cfg(unix)]
     #[test]
