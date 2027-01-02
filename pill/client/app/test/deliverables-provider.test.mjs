@@ -309,6 +309,8 @@ describe("provider sources keep the surface's rules", () => {
     const [adapter] = await Promise.resolve([asEnglish(readFileSync(resolve(SRC, "adapters/ProviderAdapter.tsx"), "utf8"), { tr: "" })]);
     assert.match(adapter, /addEventListener\("securitypolicyviolation", onViolation\)/);
     assert.match(adapter, /removeEventListener\("securitypolicyviolation", onViolation\)/);
+    // The view says what it frames, and a card, which frames nothing, says so.
+    assert.match(adapter, /refusesGoogleFrame\(e as SecurityPolicyViolationEvent, props\.placement === "inline" \? null : src\(\)\)/);
   });
 });
 
@@ -360,7 +362,8 @@ describe("the provider's row, frame and panel, rendered", () => {
       join(src, "entry.tsx"),
       `import { renderToString } from "@solidjs/web";
 import { DeliverableSurface } from ${JSON.stringify(surfacePath)};
-import { ProviderBar, ProviderHostContext, providerAdapter } from ${JSON.stringify(adapterPath)};
+import { ProviderBar, ProviderHostContext, providerAdapter, refusesGoogleFrame } from ${JSON.stringify(adapterPath)};
+export { refusesGoogleFrame };
 import { parseProviderUrl } from ${JSON.stringify(resolve(SRC, "providerUrl.ts"))};
 export function bar(props: any) {
   return renderToString(() => <ProviderBar doc={parseProviderUrl(props.url)} onMode={() => {}} onPull={() => {}} busy={null} canSync={true} mode="synced" {...props} />, { manifest: {} as any });
@@ -572,6 +575,31 @@ export function surface(props: any, status: any) {
     assert.match(html, /class="dlv-prov-hint"/);
     assert.ok(text(html).includes("Open in Google Sheets"));
     assert.match(html, /<span class="dlv-prov-badge">Google Sheets<\/span>/);
+  });
+
+  test("a refused frame is known by its document, or by the Google sign-in page the document sent it to", () => {
+    const refuses = (blockedURI, framed, directive = "frame-src") => mod.refusesGoogleFrame({ effectiveDirective: directive, blockedURI }, framed);
+    const framed = [
+      `https://docs.google.com/spreadsheets/d/${ID}/edit?rm=minimal`,
+      `https://docs.google.com/document/d/${ID}/edit?rm=minimal`,
+      `https://docs.google.com/presentation/d/${ID}/preview`,
+    ];
+    // The document itself, whatever this view frames.
+    for (const at of [...framed, null, undefined]) assert.equal(refuses("https://docs.google.com", at), true, String(at));
+    // A browser names a refused redirect by where it was going: its origin, or the whole address.
+    for (const at of framed)
+      for (const to of ["https://accounts.google.com", "https://www.google.com", "https://accounts.google.com/v3/signin/identifier?continue=x", "https://www.google.com/accounts/"]) {
+        assert.equal(refuses(to, at), true, `${to} from ${at}`);
+        assert.equal(refuses(to, at, "child-src"), true, `${to} from ${at}`);
+        assert.equal(mod.refusesGoogleFrame({ violatedDirective: "frame-src", blockedURI: to }, at), true, `${to} from ${at}`);
+      }
+    // With no Google document in the frame, a refused sign-in page is some other frame's.
+    for (const at of [null, undefined, "", "https://www.notion.so/x", "https://live.browser-use.com/x", "https://docs.google.com/forms/d/x/edit"])
+      for (const to of ["https://accounts.google.com", "https://www.google.com"]) assert.equal(refuses(to, at), false, `${to} from ${at}`);
+    // Another host, a lookalike, plain http, or another directive is never it.
+    for (const to of ["https://accounts.google.com.evil.example/", "https://www.google.com.evil.example", "https://accounts-google.com", "https://evil.example/https://accounts.google.com", "https://mail.google.com", "https://google.com", "http://accounts.google.com", "inline", "", undefined])
+      assert.equal(refuses(to, framed[0]), false, String(to));
+    for (const directive of ["img-src", "script-src-elem", "connect-src", "frame-ancestors", ""]) assert.equal(refuses("https://accounts.google.com", framed[0], directive), false, directive);
   });
 
   test("read-only live view frames the preview; a card frames nothing, floats no badge and draws no button", () => {

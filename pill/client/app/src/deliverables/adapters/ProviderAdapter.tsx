@@ -4,10 +4,11 @@
 //   - Live view: the document itself, framed from `docs.google.com` in the person's own Google session, sandboxed,
 //     sending no referrer, at an address rebuilt here from its id (`providerUrl.ts`), never a stored link. A frame
 //     still loading stays; past a few seconds a way out is offered beside it. A frame this page's policy refuses (the
-//     static host frames no Google page) or a provider that is never framed (Notion, Figma) draws
-//     an honest panel instead: Open in Google Docs, and Pull a copy into Pill. A thread's or a notice's card frames
-//     nothing and draws no button in its inert crop (its head carries Open): two short labels, the product and
-//     Synced copy not pulled (External link for a provider that never syncs), whatever its link.
+//     static host frames no Google page, and none frames Google's sign-in, where a private document sends its frame)
+//     or a provider that is never framed (Notion, Figma) draws an honest panel instead: Open in Google Docs, and Pull
+//     a copy into Pill. A thread's or a notice's card frames nothing and draws no button in its inert crop (its head
+//     carries Open): two short labels, the product and Synced copy not pulled (External link for a provider that
+//     never syncs), whatever its link.
 //   - Synced copy: the copy pulled into Pill, drawn by its own adapter (Office), where people and
 //     agents co-edit, compare and anchor notes on its revisions. Pull latest brings Google's version in, and pulling
 //     over edits made in Pill asks first. Push sends those edits back (DL-4B) while the hub says they can go
@@ -79,10 +80,17 @@ function ProviderPanel(props: { doc: ProviderDoc | null; reason: ProviderPanelRe
   );
 }
 
-/** Whether a policy violation is this page refusing a Google document's frame. */
-export function refusesGoogleFrame(e: { effectiveDirective?: string; violatedDirective?: string; blockedURI?: string }): boolean {
+/**
+ * Whether a policy violation is this page refusing a Google document's frame. A document that needs a sign-in sends its
+ * frame on to Google's own pages, and the violation then names where it was sent, not the document: those hosts count
+ * only while `framed`, the address in this view's frame, is a Google document's.
+ */
+export function refusesGoogleFrame(e: { effectiveDirective?: string; violatedDirective?: string; blockedURI?: string }, framed?: string | null): boolean {
   const directive = e.effectiveDirective || e.violatedDirective || "";
-  return /^(frame|child)-src/.test(directive) && /^https:\/\/docs\.google\.com(\/|$)/.test(e.blockedURI ?? "");
+  if (!/^(frame|child)-src/.test(directive)) return false;
+  const blocked = e.blockedURI ?? "";
+  if (/^https:\/\/docs\.google\.com(\/|$)/.test(blocked)) return true;
+  return !!framed && isFramableProviderUrl(framed) && /^https:\/\/(accounts|www)\.google\.com(\/|$)/.test(blocked);
 }
 
 /** The live view: the provider's own frame (with a way out beside it once it is slow), or the honest panel. */
@@ -102,7 +110,8 @@ export function ProviderLiveView(props: DeliverableAdapterProps) {
   const [refused, setRefused] = createSignal(false, { ownedWrite: true });
   const timer = setTimeout(() => setLate(true), FRAME_WAIT_MS);
   const onViolation = (e: Event) => {
-    if (refusesGoogleFrame(e as SecurityPolicyViolationEvent)) setRefused(true);
+    // A card frames nothing, so no sign-in page refused here was its own.
+    if (refusesGoogleFrame(e as SecurityPolicyViolationEvent, props.placement === "inline" ? null : src())) setRefused(true);
   };
   if (typeof document !== "undefined") document.addEventListener("securitypolicyviolation", onViolation);
   onCleanup(() => {
