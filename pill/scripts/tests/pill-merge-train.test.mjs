@@ -51,6 +51,7 @@ import {
   SIGN_WINDOWS_TEST,
   WINDOWS_DESKTOP_SURFACE,
   WINDOWS_DESKTOP_TEST,
+  WINDOWS_KEY_NAMES,
   OFFLINE_SHARDS_SURFACE,
   OFFLINE_SHARDS_TEST,
   CLIENT_LICENSES,
@@ -706,6 +707,8 @@ test("planVerification: what the Windows installer is made of runs its test, wit
     "pill/scripts/windows-files-list.py",
     "pill/scripts/check-nsis-removes.py",
     "pill/scripts/tests/fake-pe.py",
+    "pill/crates/hub/src/keys/os_store.rs",
+    "pill/desktop/src/device_token.rs",
     "pill/scripts/build-windows-desktop.sh",
     WINDOWS_DESKTOP_TEST,
   ]) {
@@ -713,6 +716,9 @@ test("planVerification: what the Windows installer is made of runs its test, wit
   }
   // Each is there: a file moved away would plan nothing, and say nothing.
   for (const path of WINDOWS_DESKTOP_SURFACE) assert.ok(existsSync(new URL(`../../../${path}`, import.meta.url)), path);
+  // Every Rust source the test reads is one a change to runs it.
+  const sources = [...readFileSync(new URL(`../../../${WINDOWS_DESKTOP_TEST}`, import.meta.url), "utf8").matchAll(/"\$pill\/([^"$]+\.rs)"/g)].map((m) => `pill/${m[1]}`);
+  assert.deepEqual([...new Set(sources)].sort(), [...WINDOWS_KEY_NAMES].sort());
   assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh", "pill/scripts/build-windows-desktop.sh"]), [want], "once");
   for (const file of ["pill/desktop/tauri.conf.json", "pill/desktop/tauri.windows.conf.json.md", "pill/desktop/windowsill.nsh", "pill/desktop/src/main.rs"]) assert.deepEqual(planned([file]), [], file);
   assert.deepEqual(planned(["pill/desktop/windows/installer-hooks.nsh"], fakeFs({})), [], "a tree without the test");
@@ -751,8 +757,9 @@ test("planVerification: what a Windows signing runs, and either pin of the Tauri
   assert.ok(copied.includes("check-nsis-removes.py"));
   for (const name of copied) assert.deepEqual(planned([`pill/scripts/${name}`]), [want], name);
   assert.deepEqual(planned([".github/workflows/release.yml", "pill/scripts/build-release.sh", "pill/scripts/sign-windows-release.py"]), [want], "once");
-  // The other manifests the test copies say nothing it reads.
-  for (const file of [".github/workflows/ci.yml", "pill/desktop/tauri.conf.json", "pill/scripts/macos-sign.sh", "pill/desktop/src/main.rs", "pill/Cargo.toml", "pill/crates/release/Cargo.toml", "pill/crates/platform/Cargo.toml"]) assert.deepEqual(planned([file]), [], file);
+  // The other manifests the test copies say nothing it reads, and the sources the desktop installer's test reads are not its.
+  for (const path of WINDOWS_KEY_NAMES) assert.ok(!read(SIGN_WINDOWS_TEST).includes(path.replace(/^pill\//, "")), path);
+  for (const file of [".github/workflows/ci.yml", "pill/desktop/tauri.conf.json", "pill/scripts/macos-sign.sh", "pill/desktop/src/main.rs", "pill/Cargo.toml", "pill/crates/release/Cargo.toml", "pill/crates/platform/Cargo.toml", ...WINDOWS_KEY_NAMES]) assert.deepEqual(planned([file]), [], file);
   assert.deepEqual(planned(["pill/scripts/check-nsis-removes.py"], fakeFs({})), [], "a tree without the test");
 });
 

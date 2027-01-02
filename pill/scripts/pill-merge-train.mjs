@@ -343,9 +343,12 @@ export const HUB_WORDS_GUARD = Object.freeze({
   pattern: "which refusals are for good",
   files: Object.freeze(["pill/crates/git-handoff/src/lib.rs", "pill/crates/hub/src/git_handoff.rs", "pill/crates/proto/src/wire.rs"]),
 });
+/** Where the hub and the app name what they keep in Windows' credentials: the desktop installer's test holds its hooks to those names. */
+export const WINDOWS_KEY_NAMES = Object.freeze(["pill/crates/hub/src/keys/os_store.rs", "pill/desktop/src/device_token.rs"]);
 /**
  * The Windows desktop installer's test (offline, with stand-ins for Tauri), and what it reads that is no script of its
- * own name: the installer's hooks and configurations, the offer of source, and the scripts the build runs.
+ * own name: the installer's hooks and configurations, the names the hooks repeat, the offer of source, and the scripts
+ * the build runs.
  */
 export const WINDOWS_DESKTOP_TEST = "pill/scripts/tests/build-windows-desktop.sh";
 export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
@@ -357,6 +360,7 @@ export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
   "pill/scripts/windows-files-list.py",
   "pill/scripts/check-nsis-removes.py",
   "pill/scripts/tests/fake-pe.py",
+  ...WINDOWS_KEY_NAMES,
 ]);
 /**
  * The Windows signing script's test (offline, with a stand-in signer and Tauri), and what it runs or reads that is no
@@ -364,11 +368,11 @@ export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
  * the two files that each pin the Tauri CLI, which it holds to one version (build-release.sh, release.yml), the
  * script whose plugins the signing's are held to (build-windows-desktop.sh), and the desktop app's Cargo.toml, which
  * names the crates a signing copies. Left out: the other Cargo.toml files the test copies (pill's, crates/release's
- * and crates/platform's), as nothing in it reads what they say.
+ * and crates/platform's), as nothing in it reads what they say, and WINDOWS_KEY_NAMES, which it never opens.
  */
 export const SIGN_WINDOWS_TEST = "pill/scripts/tests/sign-windows-release.sh";
 export const SIGN_WINDOWS_SURFACE = Object.freeze([
-  ...WINDOWS_DESKTOP_SURFACE,
+  ...WINDOWS_DESKTOP_SURFACE.filter((f) => !WINDOWS_KEY_NAMES.includes(f)),
   "pill/scripts/sign-windows-file.py",
   "pill/scripts/sign-windows-file.ps1",
   "pill/scripts/package.sh",

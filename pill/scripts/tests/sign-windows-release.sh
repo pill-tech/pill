@@ -20,6 +20,8 @@
 #   bash pill/scripts/tests/sign-windows-release.sh            all of it, its parts at once
 #   bash pill/scripts/tests/sign-windows-release.sh <part>     files, release, inputs, packed or given
 set -uo pipefail
+# What ls and sort say is held to an order written here: the same one on every machine.
+export LC_ALL=C
 here="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$#" -eq 0 ]; then
   # Each part has a folder of its own and shares nothing with the others.
