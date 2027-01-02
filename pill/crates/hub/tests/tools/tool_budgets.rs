@@ -514,7 +514,10 @@ mod budget {
         // 2027-01-01 (itm_01MAJC2K6XA6ADSGBXFCA1AW8S): its sandbox's
         // `priority`, two words and one line (+108 B); its other words cut by
         // 104 B. Was 4608 (4598).
-        ("job_start", 4608), // 4602
+        // 2027-01-02 (itm_01MB9T472JPTTBWMXZY53CBVDF): that `from` is no kept
+        // sandbox's id (+53 B); its sandbox's other words cut by 49 B. Was
+        // 4608 (4602).
+        ("job_start", 4608), // 4606
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
@@ -2181,8 +2184,9 @@ fn job_start_says_where_a_pull_lands_unasked() {
     assert!(job.description.chars().count() <= TOOL_DESCRIPTION_CHARS && !job.description.ends_with('…'), "{}", job.description);
     let input = job.input.to_string();
     assert!(input.contains("Outside own/working folder: asked."), "{input}");
-    // Nor is what a kept sandbox is asked for, or a running one needs, cut.
-    for whole in ["every provider it may run on destroys on TTL (custom plugins always ask).", "A running sandbox's id; name `provider` unless kept."] {
+    // Nor is what a kept sandbox is asked for, a running one needs, or that
+    // a warm base is no kept sandbox, cut.
+    for whole in ["every provider it may run on destroys on TTL (custom plugins always ask).", "A running sandbox's id; name `provider` unless kept.", "not a kept sandbox id; use `sandbox`"] {
         assert!(input.contains(whole), "{whole:?} in {input}");
     }
     let whole = every_tool_uncompacted().into_iter().find(|tool| tool.name == "job_start").unwrap();

@@ -259,7 +259,7 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Its `sbx_` id or name. Default: heavy-job one.
+    /// `sbx_` id or name. Default: heavy-job one.
     ///
     /// The workspace's own, in its order of preference.
     // A name too (`hub::tools::sandbox_provider_named` makes it the id
@@ -322,7 +322,7 @@ pub struct JobSandbox {
     /// Base; defaults are minimal, may lack libpq: install packages in `command` (`sudo -n` if not root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Keep it after. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
+    /// Kept after. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
     ///
     /// Its id is in the output.
     /// Run in again with `sandbox`; previewed with `sandbox_preview` and
@@ -350,9 +350,10 @@ pub struct JobSandbox {
     /// False: never move when full.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub overflow: bool,
-    /// Warm base to boot.
+    /// Warm base to boot a new sandbox (not a kept sandbox id; use `sandbox`).
     ///
-    /// By name or id. Passed as `create --from`; refused where the provider keeps none.
+    /// By name or id. Passed as `create --from`; refused where the provider
+    /// keeps none, and where it is a kept sandbox's id the caller may see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// Seconds a new one lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`.
@@ -371,14 +372,16 @@ pub struct JobSandbox {
     /// files. Kept, later jobs in it (`sandbox`) each pull some of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<JobPull>,
-    /// Named, within max job size.
+    /// Named, within job max.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_gb: Option<u32>,
-    /// Type, where allowed.
+    /// Type.
+    ///
+    /// Refused where the provider it runs on allows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
     /// False if more than the folder matters.
@@ -387,9 +390,10 @@ pub struct JobSandbox {
     /// where that passed under a day ago, as `job_start` says of itself.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// Rerun; its result is newest.
+    /// Rerun.
     ///
-    /// Red or green: a later job reads this run's, never an older one's.
+    /// Its result is the newest, red or green: a later job reads this run's,
+    /// never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
     /// `high`: Hive or member-directed only.

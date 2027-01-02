@@ -332,6 +332,17 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
             }
         }
         let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+        // A sandbox a job kept, named as the warm base to boot: refused,
+        // naming the field it goes in, where the caller may see it
+        // ([`kept_provider_as`]) on the provider named, else on any. One it
+        // may not see is never said to be there: its job goes on as with any
+        // base of no such name.
+        if let (None, Some(from)) = (&sandbox.sandbox, sandbox.from.as_deref().map(str::trim)) {
+            let on: Vec<SandboxProvider> = providers.iter().filter(|p| sandbox.provider.as_ref().is_none_or(|named| *named == p.id)).cloned().collect();
+            if !matches!(kept_provider_as(ctx, &on, from, approved)?, KeptProvider::None) {
+                return invalid(format!("`{from}` is a kept sandbox, not a warm base: use `sandbox.sandbox` (and leave out `from`, `keep`, and `ttl_s`) to run in it"));
+            }
+        }
         // A sandbox a job kept, named with no provider, runs on the one it
         // was kept on, as the caller may see it ([`kept_provider_as`]); a
         // provider named always wins.
@@ -3507,6 +3518,40 @@ mod tests {
             }
         }
 
+        /// How `actor`'s job for `of` comes out with `from` as its warm base:
+        /// `started`, `asked: <what the member is asked>` or why it is refused.
+        fn boots(&mut self, actor: &Actor, of: &ThreadId, from: &str, on: Option<&SandboxProviderId>) -> String {
+            let mut asked = serde_json::json!({ "from": from, "upload": false });
+            if let Some(on) = on {
+                asked["provider"] = serde_json::json!(on);
+            }
+            match self.tried(actor, "job.start", serde_json::json!({ "thread": of, "command": "make test", "sandbox": asked })) {
+                Ok(Output::Created { .. }) => "started".into(),
+                Ok(Output::Raised { ask }) => match &ask.parts[0].spec {
+                    PartSpec::Change { after, .. } => format!("asked: {after}"),
+                    other => panic!("{other:?}"),
+                },
+                Ok(other) => panic!("{other:?}"),
+                Err(Rejected::Invalid { reason }) => format!("invalid: {reason}"),
+                Err(other) => format!("refused: {other:?}"),
+            }
+        }
+
+        /// `by`'s job booting `from` is refused, told it is a kept sandbox.
+        fn told_kept(&mut self, by: &ThreadId, from: &str, on: Option<&SandboxProviderId>) {
+            let said = self.boots(&Actor::Thread { thread: by.clone() }, by, from, on);
+            assert_eq!(said, said_kept(from), "{by} {on:?}");
+        }
+
+        /// `by`'s job booting `from` comes out as one booting a base no
+        /// sandbox was ever kept by the name of, on any provider.
+        fn told_no_more(&mut self, by: &ThreadId, from: &str, on: Option<&SandboxProviderId>) {
+            let actor = Actor::Thread { thread: by.clone() };
+            let said = self.boots(&actor, by, from, on);
+            assert!(!said.contains("is a kept sandbox"), "{by} {on:?}: {said}");
+            assert_eq!(said, self.boots(&actor, by, "sb-none", on).replace("sb-none", from), "{by} {on:?}: as one that is not there");
+        }
+
         /// What `by` is told of `sandbox` by each read of a kept one:
         /// whether it owns it (named on `on`, else resolved), the provider
         /// it resolves to (`Err(n)`: on `n`, ambiguous), and its time left.
@@ -3731,6 +3776,164 @@ mod tests {
             assert_eq!(self.on_the_yes(ask), Err(Rejected::Conflict { reason: neutral }));
             assert_eq!(self.store.all::<Job>().unwrap().len(), jobs, "nothing started");
         }
+    }
+
+    /// How a job is refused that names a kept sandbox as its warm base.
+    fn said_kept(from: &str) -> String {
+        format!("invalid: `{from}` is a kept sandbox, not a warm base: use `sandbox.sandbox` (and leave out `from`, `keep`, and `ttl_s`) to run in it")
+    }
+
+    /// itm_01MB9T472JPTTBWMXZY53CBVDF: a kept sandbox's id given as the warm
+    /// base (`from`) is refused, naming `sandbox.sandbox`, to who may see it:
+    /// the thread whose job kept it, its project's Hive and the member, its
+    /// provider named or not, and kept on two as on one.
+    #[test]
+    fn a_kept_sandbox_named_as_a_warm_base_is_refused_naming_the_field_it_goes_in() {
+        let mut w = Walls::new();
+        let (member, lab, rack) = (w.member.clone(), w.lab.clone(), w.rack.clone());
+        let sides = [(w.web_hive.clone(), w.web_worker.clone(), "sb-web"), (w.client_hive.clone(), w.client_worker.clone(), "sb-client")];
+        for (hive, worker, sandbox) in sides {
+            w.kept(&worker, &rack, sandbox, 7_200);
+            for on in [None, Some(&rack)] {
+                w.told_kept(&worker, sandbox, on);
+                w.told_kept(&hive, sandbox, on);
+                assert_eq!(w.boots(&member, &worker, sandbox, on), said_kept(sandbox), "{on:?}");
+            }
+            // Kept on another provider than the one named: not refused.
+            for by in [&worker, &hive] {
+                w.told_no_more(by, sandbox, Some(&lab));
+            }
+            // Spaces around it are no part of it.
+            let spaced = format!(" {sandbox} ");
+            assert_eq!(w.boots(&Actor::Thread { thread: worker.clone() }, &worker, &spaced, None), said_kept(sandbox));
+            // Kept on both: ambiguous, and refused all the same.
+            w.kept(&worker, &lab, sandbox, 7_200);
+            for on in [None, Some(&lab), Some(&rack)] {
+                w.told_kept(&worker, sandbox, on);
+            }
+        }
+    }
+
+    /// One whose caller may not see it is never said to be a kept sandbox:
+    /// another project's thread, one across a sealed wall, a worker of its
+    /// Hive's, and a contact's conversation, even on the thread whose job
+    /// kept it, are told what they are of a base that is not there.
+    #[test]
+    fn a_kept_sandbox_named_as_a_warm_base_is_never_told_of_to_who_may_not_see_it() {
+        for mut w in [Walls::unsealed(), Walls::new()] {
+            let (lab, rack) = (w.lab.clone(), w.rack.clone());
+            let (web_hive, web_worker, client_hive, client_worker) = (w.web_hive.clone(), w.web_worker.clone(), w.client_hive.clone(), w.client_worker.clone());
+            w.kept(&web_worker, &rack, "sb-web", 7_200);
+            w.kept(&client_worker, &rack, "sb-client", 7_200);
+            w.kept(&web_hive, &rack, "sb-hive", 7_200);
+            for on in [None, Some(&rack), Some(&lab)] {
+                // Another project's.
+                for by in [&client_worker, &client_hive] {
+                    w.told_no_more(by, "sb-web", on);
+                }
+                for by in [&web_worker, &web_hive] {
+                    w.told_no_more(by, "sb-client", on);
+                }
+                // Its Hive's own.
+                w.told_no_more(&web_worker, "sb-hive", on);
+            }
+            // The thread whose job kept it, a contact's conversation since.
+            w.told_kept(&web_worker, "sb-web", None);
+            for tier in [Tier::Trusted, Tier::ReadOnly] {
+                w.keep(|ctx| assert!(retag(ctx, &web_worker, Some(tier)).contact_conversation()));
+                for on in [None, Some(&rack)] {
+                    w.told_no_more(&web_worker, "sb-web", on);
+                    // Nor is its project's Hive told of a contact's.
+                    w.told_no_more(&web_hive, "sb-web", on);
+                }
+            }
+        }
+        // Of the Hive's own project, across the sealed wall from it.
+        let mut w = Walls::new();
+        let (lab, rack) = (w.lab.clone(), w.rack.clone());
+        let sides = [(w.web_hive.clone(), w.web_walled.clone(), "sb-web"), (w.client_hive.clone(), w.client_walled.clone(), "sb-client")];
+        for (hive, walled, sandbox) in sides {
+            w.kept(&walled, &rack, sandbox, 7_200);
+            for on in [None, Some(&rack), Some(&lab)] {
+                w.told_no_more(&hive, sandbox, on);
+            }
+            w.told_kept(&walled, sandbox, None);
+        }
+    }
+
+    /// The thread that took over the work of the one whose job kept it is
+    /// told so too, until a sealed wall stands between the two.
+    #[test]
+    fn a_kept_sandbox_named_as_a_warm_base_is_told_of_to_the_thread_that_took_its_work_over() {
+        let mut w = Walls::unsealed();
+        let (member, rack) = (w.member.clone(), w.rack.clone());
+        let (keeper, successor) = (w.web_walled.clone(), w.web_worker.clone());
+        let web = w.store.find::<Thread>(successor.as_str()).unwrap().unwrap().project;
+        let Output::Created { row: outcome } = w.apply(&member, "outcome.create", serde_json::json!({ "project": web, "title": "Sweep" })) else { panic!("no outcome") };
+        let Output::Filed { item, .. } = w.apply(&member, "item.file", serde_json::json!({ "outcome": outcome.id, "title": "Sweep", "closes_on": { "kind": "manual" } })) else { panic!("no item") };
+        w.apply(&member, "item.claim", serde_json::json!({ "item": item, "thread": keeper, "lease": 600_000 }));
+        w.kept(&keeper, &rack, "sb-rack", 7_200);
+        w.apply(&member, "item.release", serde_json::json!({ "item": item }));
+        w.told_no_more(&successor, "sb-rack", None);
+        w.apply(&member, "item.claim", serde_json::json!({ "item": item, "thread": successor, "lease": 600_000 }));
+        for on in [None, Some(&rack)] {
+            w.told_kept(&successor, "sb-rack", on);
+        }
+        w.seal();
+        for on in [None, Some(&rack)] {
+            w.told_no_more(&successor, "sb-rack", on);
+        }
+        w.told_kept(&keeper, "sb-rack", None);
+    }
+
+    /// One destroyed, or past its time to live, is no kept sandbox any more:
+    /// even the thread whose job kept it is not told to run in it.
+    #[test]
+    fn a_kept_sandbox_gone_is_not_told_of_as_a_warm_base() {
+        let mut w = Walls::new();
+        let (worker, rack) = (w.web_worker.clone(), w.rack.clone());
+        let destroyed = w.kept(&worker, &rack, "sb-gone", 7_200);
+        w.kept(&worker, &rack, "sb-old", 7_200);
+        for sandbox in ["sb-gone", "sb-old"] {
+            w.told_kept(&worker, sandbox, None);
+        }
+        w.apply(&Actor::Hub, "hub.job_state", serde_json::json!({ "job": destroyed, "state": "done", "exit_code": 0, "sandbox_destroyed": true }));
+        w.told_kept(&worker, "sb-old", None);
+        for on in [None, Some(&rack)] {
+            w.told_no_more(&worker, "sb-gone", on);
+        }
+        w.now += 7_200_001;
+        for on in [None, Some(&rack)] {
+            w.told_no_more(&worker, "sb-old", on);
+        }
+    }
+
+    /// A job started on the member's yes is weighed as the thread that
+    /// asked: his own sight of a sandbox kept across a sealed wall from it
+    /// is never told to it in the refusal.
+    #[test]
+    fn a_warm_base_approved_is_weighed_as_the_thread_that_asked() {
+        let mut w = Walls::new();
+        let (hive, worker, walled, rack) = (w.web_hive.clone(), w.web_worker.clone(), w.web_walled.clone(), w.rack.clone());
+        let asks = |w: &mut Walls, from: &str| -> Ask {
+            let sandbox = serde_json::json!({ "from": from, "upload": false, "pull": { "paths": ["out"], "to": "/srv/out" } });
+            match w.apply(&Actor::Thread { thread: hive.clone() }, "job.start", serde_json::json!({ "thread": hive, "command": "make test", "sandbox": sandbox })) {
+                Output::Raised { ask } => *ask,
+                other => panic!("not asked: {other:?}"),
+            }
+        };
+        let (unseen, seen) = (asks(&mut w, "sb-walled"), asks(&mut w, "sb-web"));
+        w.kept(&walled, &rack, "sb-walled", 7_200);
+        w.kept(&worker, &rack, "sb-web", 7_200);
+        let told = |w: &Walls| w.store.find::<Thread>(hive.as_str()).unwrap().unwrap().queued.iter().map(|q| q.text.clone()).collect::<Vec<_>>().join("\n");
+        w.says_yes(&unseen);
+        let started = w.on_the_yes(&unseen).unwrap();
+        assert_eq!(started.sandbox.and_then(|s| s.from).as_deref(), Some("sb-walled"));
+        assert!(!told(&w).contains("is a kept sandbox"), "{}", told(&w));
+        w.says_yes(&seen);
+        assert!(told(&w).contains("`sb-web` is a kept sandbox"), "{}", told(&w));
+        let Err(Rejected::Invalid { reason }) = w.on_the_yes(&seen) else { panic!("its own side's is refused") };
+        assert_eq!(format!("invalid: {reason}"), said_kept("sb-web"));
     }
 
     /// A sandbox kept by a thread of a Hive's own project across a sealed

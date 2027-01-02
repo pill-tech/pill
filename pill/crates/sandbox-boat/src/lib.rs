@@ -258,6 +258,10 @@ pub fn from_ref(from: &str) -> Result<FromRef, Fail> {
     if from.starts_with("bsh_") && from.len() <= 200 && from.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
         return Ok(FromRef::Name(from.to_owned()));
     }
+    // A sandbox's own id: run in, never booted from.
+    if from.starts_with("bx_") {
+        return Err(Fail::invalid_input("`--from` is a warm base's name or id, or a boat.dev share code (`bsh_...`), not a sandbox id (`bx_...`)"));
+    }
     base_name(from).map(|n| FromRef::Name(n.to_owned())).map_err(|_| Fail::invalid_input("`--from` is a warm base's name or id, or a boat.dev share code (`bsh_...`)"))
 }
 
@@ -2511,6 +2515,18 @@ mod tests {
         for bad in ["", "Base", "../x", "bsh_a/b", "x y", "latest"] {
             assert_eq!(from_ref(bad).unwrap_err().code, "invalid_input", "{bad:?}");
         }
+    }
+
+    /// A sandbox's id is no warm base, and is refused saying so.
+    #[test]
+    fn from_ref_says_a_sandbox_id_is_no_warm_base() {
+        for id in ["bx_988asqbx", "bx_"] {
+            let why = from_ref(id).unwrap_err();
+            assert_eq!(why.code, "invalid_input", "{id}");
+            assert!(why.message.contains("not a sandbox id (`bx_...`)"), "{id}: {}", why.message);
+        }
+        let other = from_ref("Base").unwrap_err();
+        assert!(!other.message.contains("sandbox id"), "{}", other.message);
     }
 
     #[test]
