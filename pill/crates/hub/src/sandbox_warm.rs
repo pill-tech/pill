@@ -335,6 +335,17 @@ const SKILLS_BAKED_MOST: usize = 16 * 1024 * 1024;
 /// How long one call that puts some of them in may take.
 const BAKE_WITHIN: Duration = Duration::from_secs(60);
 
+/// How long all the calls that put them in may take together, but for the
+/// one that then cleans up ([`BAKE_CLEAN`]).
+const SKILLS_WITHIN: Duration = Duration::from_secs(120);
+
+/// How long a staging sandbox may take to be given a project's repositories
+/// and skills, whatever any step of it waits for: what its seeding
+/// ([`crate::sandbox_git::SeedLimits::for_warm_base`]), its sealing and its
+/// skills ([`SKILLS_WITHIN`]) may take one after the other, and under what it
+/// may live ([`STAGING_TTL_S`]).
+const REPOS_WITHIN: Duration = Duration::from_secs(1500);
+
 /// Where the bases of projects' repositories are noted, beside
 /// [`WarmConfig::made`].
 const REPO_NOTES: &str = "sandbox-repo-bases.json";
@@ -1633,7 +1644,7 @@ impl Warm {
                 state.repos.push(base.clone());
                 me.note_repos(&state);
             }
-            let made = me.make_repos(&places.sandboxes, &provider, &base, &work.seed).await;
+            let made = me.make_repos(&places.sandboxes, &provider, &base, &work.seed, REPOS_WITHIN).await;
             if let Err(why) = me.settle_repos(&pending.key, &base, made) {
                 eprintln!("pill-hub: {}'s warm base of a project's repositories could not be made, so its threads' sandboxes boot from {}: {why}", provider.name, work.release);
             }
@@ -1642,9 +1653,9 @@ impl Warm {
     }
 
     /// Makes `base`: a staging sandbox booted from the release's base (never
-    /// from a bare image), given the repositories by `seed`, saved, and
-    /// destroyed whatever came of it.
-    async fn make_repos(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, base: &RepoBase, seed: &SeedRepos) -> Result<(), String> {
+    /// from a bare image), given the repositories by `seed` within `within`,
+    /// saved, and destroyed whatever came of it.
+    async fn make_repos(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, base: &RepoBase, seed: &SeedRepos, within: Duration) -> Result<(), String> {
         let asked = ThreadSandbox {
             image: None,
             // No thread's: named for the base it becomes.
@@ -1663,7 +1674,8 @@ impl Warm {
         })?;
         let made = async {
             self.staging_runs(sandboxes, provider, in_use.sandbox()).await?;
-            seed(provider.clone(), in_use.sandbox().to_owned()).await?;
+            let seeded = tokio::time::timeout(within, seed(provider.clone(), in_use.sandbox().to_owned())).await;
+            seeded.map_err(|_| format!("its staging sandbox was not given them within {} s", within.as_secs()))??;
             // Noted first: one whose answer never comes may be saved all the same.
             {
                 let mut state = self.state();
@@ -2122,18 +2134,29 @@ fn skills_baked(blobs: &crate::skill_blobs::SkillBlobs, skills: &[pill_proto::Re
 /// node finds there it checks against the hashes the hub names, file by
 /// file, before it uses any. How many were put in. Never the release's base:
 /// it is every project's, and a skill may be for some alone. Where a call
-/// fails, what it left half-made is removed before the base is saved without
-/// the rest.
+/// fails, or they take longer than [`SKILLS_WITHIN`] together, what was left
+/// half-made is removed before the base is saved without the rest.
 pub(crate) async fn bake_skills(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, blobs: crate::skill_blobs::SkillBlobs, skills: Vec<pill_proto::ResolvedSkill>) -> Result<usize, String> {
+    bake_skills_within(sandboxes, provider, sandbox, blobs, skills, SKILLS_WITHIN).await
+}
+
+/// [`bake_skills`], all its calls within `within` together.
+async fn bake_skills_within(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, blobs: crate::skill_blobs::SkillBlobs, skills: Vec<pill_proto::ResolvedSkill>, within: Duration) -> Result<usize, String> {
     if skills.is_empty() {
         return Ok(0);
     }
     let calls = tokio::task::spawn_blocking(move || skills_baked(&blobs, &skills, SKILLS_BAKED_MOST)).await.map_err(|err| err.to_string())?;
-    let mut put = 0;
+    let until = tokio::time::Instant::now() + within;
+    let (all, mut put) = (calls.iter().map(|call| call.named.len() / 2).sum::<usize>(), 0);
     for call in calls {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        // Nothing half-made is there: each before it ended well.
+        if left.is_zero() {
+            return Err(format!("{put} of {all} were put in within {} s", within.as_secs()));
+        }
         let mut command = vec!["sh", "-c", BAKE_SKILLS, "pill"];
         command.extend(call.named.iter().map(String::as_str));
-        let why = match sandboxes.exec_in(provider, sandbox, &command, Some(crate::pictures::base64_encode(&call.tar).into_bytes()), BAKE_WITHIN).await {
+        let why = match sandboxes.exec_in(provider, sandbox, &command, Some(crate::pictures::base64_encode(&call.tar).into_bytes()), BAKE_WITHIN.min(left)).await {
             Ok((Some(0), ..)) => {
                 put += call.named.len() / 2;
                 continue;
@@ -2337,6 +2360,22 @@ mod tests {
         exec_ready_script(&dir.join("tools/rm"), "#!/bin/sh\nfor at in \"$@\"; do :; done\n[ -z \"$(find \"$at\" -type d ! -perm -200 2>/dev/null)\" ] || exit 1\nPATH=\"${PATH#*:}\" exec rm \"$@\"\n");
         assert!(bake_skills(&sandboxes, &provider, "sb-1", blobs.clone(), vec![small.clone()]).await.is_err());
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "nothing half-made left");
+
+        // All the calls have their time together: one that never ends is given
+        // up on with what is left of it, and cleaned up after; what was put in
+        // before it stays. With none left, none is made.
+        let seconds = Duration::from_secs(5);
+        exec_ready_script(&program, &format!("#!/bin/sh\necho call >> '{dir}/late'\nif [ \"$(wc -l < '{dir}/late')\" -eq 2 ]; then mkdir '{cache}/.stage-warm-2'; exec sleep 60; fi\nshift 3\nunset PILL_NODE_DATA\nHOME='{home}' exec \"$@\"\n", dir = dir.display(), cache = cache.display(), home = home.display()));
+        let late = || std::fs::read_to_string(dir.join("late")).unwrap_or_default().lines().count();
+        let given = || vec![small.clone(), wide.clone(), wider.clone()];
+        let why = bake_skills_within(&sandboxes, &provider, "sb-1", blobs.clone(), given(), Duration::ZERO).await.unwrap_err();
+        assert!(why.starts_with("0 of 3 ") && late() == 0, "{why}");
+        let began = std::time::Instant::now();
+        assert!(bake_skills_within(&sandboxes, &provider, "sb-1", blobs.clone(), given(), seconds).await.is_err());
+        assert!(began.elapsed() < BAKE_WITHIN / 2, "{:?}", began.elapsed());
+        assert_eq!(late(), 3, "two to put them in, and one to clean up");
+        assert!(at(&small).join(".pill-bundle").exists() && at(&wide).join(".pill-bundle").exists() && !at(&wider).exists());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2, "nothing half-made left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3676,11 +3715,35 @@ esac
         provider.fields.warm_bases = true;
         let base = RepoBase::new(&provider.id, warm.base(), &scope_of('a', '1'), ago(0));
         let never: SeedRepos = Box::new(|_, _| Box::pin(std::future::pending()));
-        assert!(tokio::time::timeout(Duration::from_secs(3), warm.make_repos(&places.sandboxes, &provider, &base, &never)).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_secs(3), warm.make_repos(&places.sandboxes, &provider, &base, &never, REPOS_WITHIN)).await.is_err());
         assert_eq!(warm.staging_noted().len(), 1, "the premise: it was at it");
         assert!(warm.state().staging_in_use.is_empty());
         warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
         assert!(warm.staging_noted().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A base whose repositories never come is given up on in time, never
+    /// saved, and its staging sandbox destroyed. The time it has holds all
+    /// that its seeding may take, and ends before its staging sandbox does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_whose_repositories_never_come_is_given_up_on_in_time() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-never-seeded");
+        let (places, _held) = places_at(&dir);
+        let warm = Warm::new(WarmConfig { ledger: Some(dir.join("staging.json")), ..follow_config() });
+        let mut provider = mock_provider(&keeps_bases(&dir));
+        provider.fields.warm_bases = true;
+        let base = RepoBase::new(&provider.id, warm.base(), &scope_of('a', '1'), ago(0));
+        let never: SeedRepos = Box::new(|_, _| Box::pin(std::future::pending()));
+        let made = tokio::time::timeout(Duration::from_secs(30), warm.make_repos(&places.sandboxes, &provider, &base, &never, Duration::from_secs(1))).await;
+        assert_eq!(made.expect("given up on"), Err("its staging sandbox was not given them within 1 s".into()));
+        assert!(warm.staging_noted().is_empty(), "destroyed, with nothing left to");
+        assert_eq!(std::fs::read_dir(dir.join("bases")).unwrap().count(), 0, "never saved");
+
+        let seeding = crate::sandbox_git::SeedLimits::default().for_warm_base().total + crate::sandbox_git::SEAL_WITHIN + SKILLS_WITHIN + BAKE_WITHIN;
+        assert!(seeding <= REPOS_WITHIN && REPOS_WITHIN < Duration::from_secs(STAGING_TTL_S));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -624,6 +624,17 @@ impl Store {
         slept
     }
 
+    /// Notes the thread's sandbox as asleep once a member stopped it, in one
+    /// step with what it is by then. One still being made stays so: asleep,
+    /// its next turn would wake it as it is, its workspace never made ready.
+    /// Left as it is, its maker goes on with it or whoever reaches it next
+    /// lets it go. Nor is one let go already taken back.
+    fn sleep_stopped(&self, thread: &ThreadId) {
+        let conn = self.conn();
+        let _ = conn.execute("UPDATE thread_sandboxes SET state = 'sleeping', shell_at = 0 WHERE thread_id = ?1 AND state IN ('running', 'waking', 'sleeping')", [thread.as_str()]);
+        self.note(conn, thread);
+    }
+
     pub fn remove(&self, thread: &ThreadId) {
         let conn = self.conn();
         let _ = conn.execute("DELETE FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()]);
@@ -3157,11 +3168,10 @@ impl SandboxLinks {
         unwelcomed.insert(b.thread.clone(), b.sandbox_id.clone());
     }
 
-    /// How `b`'s sandbox, running or being made, is reached.
+    /// How `b`'s running sandbox is reached. One still being made is its
+    /// maker's alone to reach, and never comes here
+    /// ([`SandboxLinks::reach_said`]).
     fn start_of(&self, b: &Binding) -> Start {
-        if b.state == BindingState::Creating {
-            return Start::Bootstrap;
-        }
         match self.unwelcomed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&b.thread) {
             Some(sandbox) if *sandbox == b.sandbox_id => Start::Woken,
             _ => Start::Running,
@@ -5126,7 +5136,7 @@ impl SandboxLinks {
                 // [`STOPPED_WAITS`]): then left stopped. One stopped before
                 // that is woken, as whoever reaches it now asks.
                 let stopped_meanwhile = || !was_member_stopped && self.is_member_stopped(&b.thread);
-                if tried.killed && b.state == BindingState::Running && !stopped_meanwhile() && !self.dial_refused() {
+                if tried.killed && !stopped_meanwhile() && !self.dial_refused() {
                     match self.cycle_killed(b, provider, &why).await {
                         Cycled::Not => {}
                         Cycled::Gone => return Ok(Reached::Gone),
@@ -5139,7 +5149,7 @@ impl SandboxLinks {
                         Cycled::Stopped => return self.resume(b, provider, allow_wedged_expire, line).await,
                     }
                 }
-                match self.on_connect_failed(b, provider, why, allow_wedged_expire, false).await {
+                match self.on_connect_failed(b, provider, why, allow_wedged_expire).await {
                     ConnectFailed::Settled(reached) => reached.map_err(Unwoken::failed),
                     ConnectFailed::Stopped(_) if stopped_meanwhile() => {
                         self.store.set_state(&b.thread, BindingState::Sleeping);
@@ -5216,14 +5226,13 @@ impl SandboxLinks {
     /// said to be asleep there ([`ConnectFailed::Stopped`], for the caller
     /// to wake or not: never woken here, so a wake's own failed connect
     /// never wakes it again), else let go only as
-    /// [`SandboxLinks::wedged_or`] says. `never_welcomed`: its binding was
-    /// still being made, never once reached.
+    /// [`SandboxLinks::wedged_or`] says.
     ///
     /// One asleep there keeps its state here, and with it its room under the
     /// workspace's limits, for a wake at once: a caller that does not wake it
     /// marks it [`BindingState::Sleeping`], and so does
     /// [`SandboxLinks::resume`] where it does not run after all.
-    async fn on_connect_failed(&self, b: &Binding, provider: &SandboxProvider, why: String, allow_wedged_expire: bool, never_welcomed: bool) -> ConnectFailed {
+    async fn on_connect_failed(&self, b: &Binding, provider: &SandboxProvider, why: String, allow_wedged_expire: bool) -> ConnectFailed {
         // Refused as it dialled (a stop, a demotion): said as it is, its
         // sandbox neither woken, nor let go as wedged, for it.
         if self.dial_refused() {
@@ -5244,30 +5253,25 @@ impl SandboxLinks {
             Ok(state) if state == "stopped" => return ConnectFailed::Stopped(why),
             // Still running or starting at its provider, or not to be
             // asked: wedged, maybe.
-            _ => self.wedged_or(b, provider, why, allow_wedged_expire, never_welcomed).await,
+            _ => self.wedged_or(b, provider, why, allow_wedged_expire).await,
         })
     }
 
     /// `why`, for a sandbox that could not be reached, unless it is wedged
     /// and nothing would be lost with it (`allow_wedged_expire`, for a
-    /// turn's own reach alone): one never once reached (`never_welcomed`)
-    /// at once, or a virgin one ([`SandboxLinks::is_virgin_sandbox`]) once
-    /// it failed [`WEDGED_VIRGIN_REACH_FAILURES`] times in a row. Either is
+    /// turn's own reach alone): a virgin one
+    /// ([`SandboxLinks::is_virgin_sandbox`]) once it failed
+    /// [`WEDGED_VIRGIN_REACH_FAILURES`] times in a row. It is
     /// let go ([`SandboxLinks::expire`], destroyed now or by the reaper),
     /// and the thread made a fresh one. A sandbox with any work in it is
     /// never let go for this: its files are kept, whatever its reach. Nor is
     /// any for the hub's own wait to push into it ([`is_push_limiter_wait`]).
-    async fn wedged_or(&self, b: &Binding, provider: &SandboxProvider, why: String, allow_wedged_expire: bool, never_welcomed: bool) -> Result<Reached, String> {
+    async fn wedged_or(&self, b: &Binding, provider: &SandboxProvider, why: String, allow_wedged_expire: bool) -> Result<Reached, String> {
         // The hub's own pushes had no turn for it: nothing was asked of it,
         // so nothing is counted against it either. Nor is it ever let go for
         // a reach this hub refused itself.
         if !allow_wedged_expire || is_push_limiter_wait(&why) || self.dial_refused() {
             return Err(why);
-        }
-        if never_welcomed {
-            eprintln!("pill-hub: thread {}'s unreached sandbox {} at {} could not be connected ({why}): letting it go for a fresh one", b.thread, b.sandbox_id, provider.name);
-            self.expire(b, Some(provider)).await;
-            return Ok(Reached::Wedged);
         }
         if self.is_virgin_sandbox(b) {
             let count = self.note_reach_failure(&b.thread, &b.sandbox_id);
@@ -5302,7 +5306,6 @@ impl SandboxLinks {
         self.still_waking(b)?;
         // Found asleep, should an update have been under way.
         self.say_readying(&b.thread, pill_proto::SandboxReadying::Waking);
-        let never_welcomed = b.state == BindingState::Creating;
         // Its room under the workspace's limits, held until it is awake (and
         // counted as such) or is not to be.
         let _slot = match self.room_for(&b.thread, provider, line).await {
@@ -5355,7 +5358,7 @@ impl SandboxLinks {
             Ok(ResumeOutcome::Running | ResumeOutcome::Starting) => {
                 if let Err(why) = self.running(provider, &b.sandbox_id, false).await {
                     self.store.set_state(&b.thread, BindingState::Sleeping);
-                    return self.wedged_or(b, provider, why, allow_wedged_expire, never_welcomed).await.map_err(Unwoken::failed);
+                    return self.wedged_or(b, provider, why, allow_wedged_expire).await.map_err(Unwoken::failed);
                 }
                 // Running at its provider from here, reached or not: the
                 // reaper stops it once idle, and the next turn reaches it
@@ -5367,7 +5370,7 @@ impl SandboxLinks {
                 // answer within [`WOKEN_PROBE`].
                 match self.connect(b, provider, Start::Woken).await {
                     Ok(link) => Ok(Reached::Link(link)),
-                    Err(why) => match self.on_connect_failed(b, provider, why, allow_wedged_expire, never_welcomed).await {
+                    Err(why) => match self.on_connect_failed(b, provider, why, allow_wedged_expire).await {
                         ConnectFailed::Settled(reached) => reached.map_err(Unwoken::failed),
                         // Stopped again right after it was woken: asleep, and
                         // never woken twice in one reach.
@@ -5383,7 +5386,7 @@ impl SandboxLinks {
                             // logged, not said: the address of a stopped
                             // sandbox answers 403, which would read as refused
                             // for good.
-                            match self.wedged_or(b, provider, why, allow_wedged_expire, never_welcomed).await {
+                            match self.wedged_or(b, provider, why, allow_wedged_expire).await {
                                 Ok(reached) => Ok(reached),
                                 Err(why) => {
                                     eprintln!("pill-hub: thread {}'s sandbox {} at {} {STOPPED_WHILE_REACHED} ({why})", b.thread, b.sandbox_id, provider.name);
@@ -5402,7 +5405,7 @@ impl SandboxLinks {
             }
             Err(why) => {
                 self.store.set_state(&b.thread, BindingState::Sleeping);
-                self.wedged_or(b, provider, why, allow_wedged_expire, never_welcomed).await.map_err(Unwoken::failed)
+                self.wedged_or(b, provider, why, allow_wedged_expire).await.map_err(Unwoken::failed)
             }
         }
     }
@@ -7690,7 +7693,9 @@ impl SandboxLinks {
     /// grant it may hold is taken back first ([`SandboxLinks::revoke_before_sleep`]),
     /// then it is stopped at its provider, its link let go, and it sleeps
     /// until the thread's next turn wakes it. Once the thread's sandbox is
-    /// not being made or woken, so that is never left running after. What
+    /// not being made or woken, so that is never left running after. One left
+    /// part made is stopped too but stays so, never woken as it is
+    /// ([`Store::sleep_stopped`]). What
     /// its provider said, or why it could not stop it (the thread's
     /// sandbox stays as it was); None where the sandbox is no thread's.
     pub async fn stop_sandbox(&self, provider: &SandboxProvider, sandbox: &str) -> Option<Result<String, String>> {
@@ -7722,7 +7727,7 @@ impl SandboxLinks {
         match self.sandboxes().stop(provider, sandbox, false).await {
             Ok(StopOutcome::Stopped(state)) => {
                 if still() {
-                    self.store.set_state(&thread, BindingState::Sleeping);
+                    self.store.sleep_stopped(&thread);
                     self.forget_stop_failed(&thread);
                 }
                 Some(Ok(state))
@@ -7752,12 +7757,13 @@ impl SandboxLinks {
 
     /// A member stopped a sandbox that is a thread's: its link is let go and
     /// it sleeps, woken by the thread's next turn. Once the thread's sandbox
-    /// is not being made or woken, so that is never left running after.
+    /// is not being made or woken, so that is never left running after. One
+    /// left part made stays so ([`Store::sleep_stopped`]).
     pub async fn stopped(&self, provider: &SandboxProviderId, sandbox: &str) {
         for b in self.store.all().into_iter().filter(|b| &b.provider == provider && b.sandbox_id == sandbox) {
             let _held = tokio::time::timeout(STOPPED_WAITS, self.hold(&b.thread)).await.ok();
             self.close(&b.thread, "the member stopped the thread's sandbox");
-            self.store.set_state(&b.thread, BindingState::Sleeping);
+            self.store.sleep_stopped(&b.thread);
             self.store.set_member_stopped(&b.thread, true);
             self.forget_redials(&b.thread);
             self.forget_stop_failed(&b.thread);
@@ -13913,6 +13919,43 @@ esac
             assert_eq!(w.noted("prepares"), [half.sandbox_id.clone(), now.sandbox_id], "made ready first");
         }
 
+        /// Nor is one its member stopped part made, either way a stop is
+        /// noted: it is never asleep, for the next turn to wake as it is, its
+        /// workspace never made ready.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_stopped_part_made_is_never_woken_as_it_is() {
+            let mut w = World::start("stopped-part-made").await;
+            for by_the_hub in [true, false] {
+                let (thread, _) = w.made(if by_the_hub { "Stopped" } else { "Said stopped" }).await;
+                let half = w.links().binding(&thread).unwrap();
+                w.links().store.set_state(&thread, BindingState::Creating);
+                if by_the_hub {
+                    assert!(w.links().stop_sandbox(&w.provider, &half.sandbox_id).await.unwrap().is_ok());
+                    assert_eq!(w.noted("stops").last(), Some(&half.sandbox_id), "stopped at its provider all the same");
+                } else {
+                    w.links().stopped(&w.provider.id, &half.sandbox_id).await;
+                }
+                assert_eq!(w.state(&thread), BindingState::Creating, "by the hub {by_the_hub}");
+
+                let link = w.ready(&thread, std::slice::from_ref(&w.provider)).await.unwrap();
+                let now = w.links().binding(&thread).unwrap();
+                assert_ne!(now.sandbox_id, half.sandbox_id, "by the hub {by_the_hub}: a fresh one");
+                assert_eq!((now.link, now.state), (link, BindingState::Running));
+                assert_eq!(w.noted("destroyed").last(), Some(&half.sandbox_id), "let go");
+                assert_eq!(w.noted("prepares").last(), Some(&now.sandbox_id), "made ready first");
+                assert!(w.noted("resumes").is_empty(), "never woken");
+            }
+
+            // One let go already is not taken back by a stop, and one that
+            // ran is asleep.
+            let (thread, _) = w.made("Let go").await;
+            for (was, then) in [(BindingState::Destroying, BindingState::Destroying), (BindingState::Expired, BindingState::Expired), (BindingState::Running, BindingState::Sleeping), (BindingState::Waking, BindingState::Sleeping)] {
+                w.links().store.set_state(&thread, was);
+                w.links().store.sleep_stopped(&thread);
+                assert_eq!(w.state(&thread), then, "{was:?}");
+            }
+        }
+
         /// The last [`TIMINGS_KEPT`] alone are kept, a making given up part
         /// way among them.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -14264,8 +14307,8 @@ esac
         }
 
         /// A sandbox is never taken for wedged for the hub's own wait to push
-        /// into it, never reached yet or virgin, however often; for a reason
-        /// of its own it still is.
+        /// into it, virgin as it is, however often; for a reason of its own it
+        /// still is.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_sandbox_no_push_had_a_turn_for_is_never_taken_for_wedged() {
             let mut w = World::start("push-wait-not-wedged").await;
@@ -14273,13 +14316,16 @@ esac
             let b = w.links().binding(&thread).unwrap();
             assert!(w.links().is_virgin_sandbox(&b));
             for why in [format!("pill-node 1.0.0 could not be sent into the sandbox: {} came within 180 s (4 at once already)", crate::sandbox_bin::PUSH_NO_TURN), format!("{} are paused for 30 s", crate::sandbox_bin::PUSH_BREAKER_SAID)] {
-                for never_welcomed in [true, false, false, false] {
-                    assert_eq!(w.links().wedged_or(&b, &w.provider, why.clone(), true, never_welcomed).await.err().as_ref(), Some(&why));
+                for _ in 0..=WEDGED_VIRGIN_REACH_FAILURES {
+                    assert_eq!(w.links().wedged_or(&b, &w.provider, why.clone(), true).await.err().as_ref(), Some(&why));
                 }
             }
             assert!(w.links().reach_failures.lock().unwrap().is_empty(), "none counted");
             assert!(w.links().binding(&thread).is_some() && w.noted("destroyed").is_empty());
-            assert!(matches!(w.links().wedged_or(&b, &w.provider, "no hello in time".into(), true, true).await, Ok(Reached::Wedged)));
+            for _ in 1..WEDGED_VIRGIN_REACH_FAILURES {
+                assert!(w.links().wedged_or(&b, &w.provider, "no hello in time".into(), true).await.is_err());
+            }
+            assert!(matches!(w.links().wedged_or(&b, &w.provider, "no hello in time".into(), true).await, Ok(Reached::Wedged)));
             assert_eq!(w.noted("destroyed").len(), 1);
         }
 

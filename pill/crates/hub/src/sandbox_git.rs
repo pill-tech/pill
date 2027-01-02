@@ -131,14 +131,15 @@ pub struct GitIdentity {
 /// (`<login>@users.noreply.<host>`, GitHub's own form), never an AI tool's
 /// (`pill_git_handoff::wip::ai_identity`), so a sandbox's commits go up to a
 /// repository with `no_ai_attribution` as they are. None for a login or host
-/// that is not plainly one. In the sandbox, [`CHECKOUT`] takes the checkout's
+/// that is not plainly one, nor for a login Git would read as an option
+/// (`-` first: it is given to `git config` as it is). In the sandbox, [`CHECKOUT`] takes the checkout's
 /// `HEAD` author instead where it is the same account's no-reply address in
 /// another form (GitHub's `<id>+<login>@`, GitLab's `<id>-<login>@`).
 pub fn identity_of(account: &GitAccount) -> Option<GitIdentity> {
     let login = account.login.trim();
     let host = account.host.trim().to_ascii_lowercase();
     let plain = |text: &str, also: &[char]| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || also.contains(&c));
-    if !plain(login, &['-', '_', '.']) || !plain(&host, &['-', '.']) || host.starts_with(['.', '-']) || !host.contains('.') {
+    if !plain(login, &['-', '_', '.']) || login.starts_with('-') || !plain(&host, &['-', '.']) || host.starts_with(['.', '-']) || !host.contains('.') {
         return None;
     }
     let identity = GitIdentity { name: login.to_owned(), email: format!("{login}@users.noreply.{host}") };
@@ -557,6 +558,23 @@ pub const PIECE: usize = 2 * 1024 * 1024;
 /// seeding runs 32 at most.
 pub const SEND_CONCURRENCY: usize = 8;
 
+/// `stop`, which ends a process and all it started, as [`CHECKOUT`] and
+/// [`UPDATE_ALL`] need it.
+macro_rules! stop {
+    () => {
+        r#"# Ends process $1 and all it started: held first, so it starts no other.
+stop() {
+  kill -STOP "$1" 2>/dev/null || return 0
+  for child in $(grep -l "^PPid:[[:space:]]*$1\$" /proc/[0-9]*/status 2>/dev/null); do
+    child="${child#/proc/}"
+    stop "${child%/status}"
+  done
+  kill -KILL "$1" 2>/dev/null || true
+}
+"#
+    };
+}
+
 /// The person's identity (`$gname`, `$gmail`) set in the checkout `g` runs
 /// Git in, as [`CHECKOUT`] says.
 macro_rules! identity {
@@ -629,10 +647,14 @@ fi
 /// thread starts beside a skill it may not have. [`KEEP_SKILLS`] in their
 /// place leaves the cache alone.
 ///
-/// All are looked at side by side, each saying its own line, and are given
-/// `$2` seconds together (by `timeout`, where the sandbox has it), so a slow
-/// disk never keeps the workspace from being said. Those are counted from when
-/// the skills are gone through: however long that takes, the looks have theirs.
+/// All are looked at side by side, eight at once (a workspace of many is
+/// never as many `git status` on one disk), each saying its own line, and are
+/// given `$2` seconds together (by `timeout`, where the sandbox has it), so a
+/// slow disk never keeps the workspace from being said: one whose turn comes
+/// too late is said as one that could not be told of. Those are counted from
+/// when the skills are gone through: however long that takes, the looks have
+/// theirs. Both are within what this call is given in all ([`PREPARE_WITHIN`]),
+/// which skills slow to remove leave less of.
 pub const PREPARE: &str = concat!(
     r#"set -eu
 w="$1"; shift
@@ -703,17 +725,22 @@ look() {
 }
 # One that could not be looked at at all is said as one that could not be
 # told of: never as one that is not there.
-pids=""
+pids=""; at_once=0
 while [ "$#" -ge 4 ]; do
   if [ "$1" = "." ]; then d="$w"; else d="$w/$1"; fi
   if [ -e "$d/.git" ]; then
+    # The one begun longest ago makes room for the next.
+    if [ "$at_once" -ge 8 ]; then
+      wait "${pids%% *}" || true
+      pids="${pids#* }"; at_once=$((at_once - 1))
+    fi
     {
       (
         look "$2" "$3" "$4"
         if [ "$is" = have ]; then echo "pill-have $h $named $1"; else echo "pill-$is $h $1"; fi
       ) || echo "pill-unsure - $1"
     } &
-    pids="$pids $!"
+    pids="$pids$! "; at_once=$((at_once + 1))
   fi
   shift 4
 done
@@ -812,16 +839,9 @@ runs() {
     kill -0 "$1" 2>/dev/null
   fi
 }
-# Ends process $1 and all it started: held first, so it starts no other.
-stop() {
-  kill -STOP "$1" 2>/dev/null || return 0
-  for child in $(grep -l "^PPid:[[:space:]]*$1\$" /proc/[0-9]*/status 2>/dev/null); do
-    child="${child#/proc/}"
-    stop "${child%/status}"
-  done
-  kill -KILL "$1" 2>/dev/null || true
-}
-if [ -e "$dest/.git" ]; then
+"#,
+    stop!(),
+    r#"if [ -e "$dest/.git" ]; then
   if [ -e "$dest/.git/.pill-seeding" ]; then
     by="$(cat "$dest/.git/.pill-seeding" 2>/dev/null || true)"
     what="${by%%:*}"; sent="${by#*:}"; pid="${sent%%:*}"; sent="${sent#*:}"
@@ -986,11 +1006,29 @@ echo "updated"
 /// Each says how it ended, as it does: `pill-update`, its number, its exit,
 /// and for one that failed the end of what it said. One that says nothing was
 /// not brought forward. That one fails is nothing to the others, nor to the
-/// exit of this. What was received is removed on any exit.
-const UPDATE_ALL: &str = r#"set -eu
+/// exit of this. What was received is removed on any exit. Stopped by a signal
+/// it can clean up after, it first ends every `UPDATE` still running, with all
+/// it started, so none goes on by itself: each leaves its mark, as one killed
+/// does.
+const UPDATE_ALL: &str = concat!(
+    r#"set -eu
 w="$1"; name="$2"; update="$3"; shift 3
-b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"; all="$b.d"
-finish() { rm -rf "$b" "$b".p* "$all" || true; }
+b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"; all="$b.d"; updating=0
+"#,
+    stop!(),
+    r#"finish() {
+  if [ "$updating" -eq 1 ]; then
+    trap '' HUP INT TERM
+    # Its own children, found as they are now: none begun as the signal came
+    # is missed.
+    for child in $(grep -l "^PPid:[[:space:]]*$$\$" /proc/[0-9]*/status 2>/dev/null); do
+      child="${child#/proc/}"
+      stop "${child%/status}"
+    done
+    wait || true
+  fi
+  rm -rf "$b" "$b".p* "$all" || true
+}
 trap finish EXIT
 trap 'exit 129
 )' HUP 2>/dev/null || trap 'exit 129' HUP
@@ -1018,7 +1056,7 @@ else
 fi
 rm -rf "$b" "$b".p*
 umask "$mask"
-n=0
+n=0; updating=1
 while [ "$#" -ge 7 ]; do
   (
     c=0
@@ -1031,7 +1069,9 @@ while [ "$#" -ge 7 ]; do
   shift 7
 done
 wait
-"#;
+updating=0
+"#
+);
 
 /// Takes the checkout `$2` the sandbox came with out of the workspace `$1`:
 /// moved aside whole first, so none is left in part.
@@ -1118,7 +1158,7 @@ sync 2>/dev/null || true
 pub const NOTHING_SPARED: &str = "none of its repositories would be spared a sandbox made from it";
 
 /// How long [`SEAL`] may take.
-const SEAL_WITHIN: Duration = Duration::from_secs(110);
+pub(crate) const SEAL_WITHIN: Duration = Duration::from_secs(110);
 
 /// What [`CHECKOUT`] says of a checkout an earlier try is still making, or
 /// was killed in.
@@ -4037,10 +4077,13 @@ const TOGETHER: Duration = Duration::from_millis(400);
 
 /// How long what a sandbox came with is looked at ([`SendRetry::PROD`]):
 /// each well within the time its call is given ([`PREPARE_WITHIN`],
-/// [`LOOK_WITHIN`]).
+/// [`LOOK_WITHIN`]). The first shares its call's with the skills taken out
+/// before it ([`PREPARE`]), which has the rest of that.
 const LOOKS: [Duration; 2] = [Duration::from_secs(25), Duration::from_secs(90)];
 
-/// The most a workspace may take to be made.
+/// The most a workspace may take to be made, in all: the skills it may not
+/// have taken out, then what it came with looked at ([`LOOKS`]), one after the
+/// other in the one call ([`PREPARE`]).
 const PREPARE_WITHIN: Duration = Duration::from_secs(60);
 
 /// The most a second look at one checkout may take ([`look_again`]).
@@ -4751,7 +4794,9 @@ fn not_seeded(seed: &Seed, fail: &SeedError) -> SeedError {
 /// is said, its key hidden, and left out; the sandbox or the way to it
 /// failing is the seeding's failure. One left out is not left as the sandbox
 /// came with it either, at an old commit and maybe no more the project's to
-/// read: it is taken out ([`TAKE_OUT`]). Nor is one left out of a warm base
+/// read: it is taken out ([`TAKE_OUT`]), and in one from a base with the
+/// project's repositories ([`SeedInto::RepoBase`]) whatever was said of it: one
+/// whose look was killed is said as one not there is. Nor is one left out of a warm base
 /// ([`SeedInto::Staging`]) but for good ([`left_out_for_good`]): that fails. So is the hub's failure once `until`
 /// has passed: the seeding ran out of time, which says nothing of the
 /// repository (its clone past [`SeedLimits::clone`] with time left does). One
@@ -4779,8 +4824,7 @@ async fn seed_or_leave_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sa
     eprintln!("pill-hub: {} was left out of a thread's sandbox: {}", seed.url, redact_secret(&fail.error.why, &hidden));
     let hubs = match guest.found.get(&seed.dir) {
         Some(Found::Clean(_) | Found::Unsure(_)) => true,
-        Some(Found::Own(_)) => guest.into == SeedInto::RepoBase,
-        None => false,
+        Some(Found::Own(_)) | None => guest.into == SeedInto::RepoBase,
     };
     if hubs {
         let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
@@ -6003,7 +6047,7 @@ pub(crate) mod tests {
             assert_eq!(who(Forge::Github, "github.com", login), None, "{login}");
         }
         // Nor a login or host that is not plainly one.
-        for (host, login) in [("github.com", ""), ("github.com", "a b"), ("github.com", "x\"$(id)"), ("github.com", "o<c>"), ("localhost", "octo"), (".github.com", "octo"), ("git hub.com", "octo"), ("", "octo")] {
+        for (host, login) in [("github.com", ""), ("github.com", "a b"), ("github.com", "x\"$(id)"), ("github.com", "o<c>"), ("github.com", "-octo"), ("github.com", "--unset"), (" github.com", " -e "), ("localhost", "octo"), (".github.com", "octo"), ("git hub.com", "octo"), ("", "octo")] {
             assert_eq!(who(Forge::Github, host, login), None, "{host} {login}");
         }
     }
@@ -10190,6 +10234,21 @@ PATH="${PATH#*:}" exec git "$@"
         assert!(found == ["a", "c"] && guest.found.len() == 2, "{out}");
     }
 
+    /// A sandbox's `git` that kills the look at `b`, as above, once: noted as
+    /// `killed` in its home.
+    #[cfg(target_os = "linux")]
+    const KILLED_ONCE: &str = r#"#!/bin/sh
+case "$*" in *"/b rev-parse "*) if mkdir "$HOME/killed" 2>/dev/null; then
+  p=$PPID; top=""; kids=""
+  while [ "$p" -gt 1 ]; do
+    case "$(tr '\0' ' ' < "/proc/$p/cmdline")" in "sh -c set -eu"*) kids="$kids $top"; top="$p" ;; esac
+    p="$(sed -n 's/^PPid:[^0-9]*//p' "/proc/$p/status")"
+  done
+  kill -s KILL $kids; exit 1
+fi ;; esac
+PATH="${PATH#*:}" exec git "$@"
+"#;
+
     /// In a sandbox from a base with its project's repositories, one whose
     /// look was killed is no one's own, and is replaced: never taken for made
     /// already, at the base's commit and with no one's identity.
@@ -10200,21 +10259,7 @@ PATH="${PATH#*:}" exec git "$@"
         let seeds = ["a", "b", "c"].map(|dir| required(URL, dir, None));
         s.seed(&seeds).await.unwrap();
         s.forge.commit("two\n");
-        // As above, once.
-        s.tool(
-            "git",
-            r#"#!/bin/sh
-case "$*" in *"/b rev-parse "*) if mkdir "$HOME/killed" 2>/dev/null; then
-  p=$PPID; top=""; kids=""
-  while [ "$p" -gt 1 ]; do
-    case "$(tr '\0' ' ' < "/proc/$p/cmdline")" in "sh -c set -eu"*) kids="$kids $top"; top="$p" ;; esac
-    p="$(sed -n 's/^PPid:[^0-9]*//p' "/proc/$p/status")"
-  done
-  kill -s KILL $kids; exit 1
-fi ;; esac
-PATH="${PATH#*:}" exec git "$@"
-"#,
-        );
+        s.tool("git", KILLED_ONCE);
         let seeds = seeds.map(|seed| Seed { identity: Some(GitIdentity { name: "ada".into(), email: "ada@example.com".into() }), ..seed });
         let (hit, whole, [_, checkout, _]) = s.started_with(&seeds, SeedInto::RepoBase).await;
         assert!(s.here.join("boxes/sb-1/home/killed").exists(), "the premise");
@@ -10223,6 +10268,108 @@ PATH="${PATH#*:}" exec git "$@"
             s.current(dir);
             assert_eq!(ok(git(&s.workspace().join(dir), &["config", "--local", "--get", "user.email"])), "ada@example.com", "{dir}");
         }
+    }
+
+    /// Nor is one the thread does not need, refused by its forge since, left
+    /// there: its look killed, nothing said it was there, and it is taken out
+    /// all the same.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_from_a_base_whose_look_is_killed_and_is_refused_is_taken_out() {
+        let s = Seeding::new("seed-base-look-killed-refused");
+        let seeds = ["a", "b", "c"].map(|dir| required(URL, dir, None));
+        s.seed(&seeds).await.unwrap();
+        s.forge.commit("two\n");
+        s.tool("git", KILLED_ONCE);
+        let [a, _, c] = seeds;
+        let refused = Seed { url: "file:///nowhere/b.git".into(), dir: "b".into(), ..seed_of(None) };
+        assert!(s.workspace().join("b/.git").is_dir(), "the premise");
+        let (_, whole, _) = s.started_with(&[a, refused], SeedInto::RepoBase).await;
+        assert!(s.here.join("boxes/sb-1/home/killed").exists(), "the premise");
+        assert!(!whole, "nothing of it sent");
+        assert!(!s.workspace().join("b").exists(), "the base's is not left");
+        s.current("a");
+
+        // In a thread's own sandbox, one not said to be there is no one's to
+        // take out.
+        std::fs::remove_dir(s.here.join("boxes/sb-1/home/killed")).unwrap();
+        let mine = s.workspace().join("b");
+        ok(git(&s.forge.root, &["clone", "-q", s.forge.src.to_str().unwrap(), mine.to_str().unwrap()]));
+        let refused = Seed { url: "file:///nowhere/b.git".into(), dir: "b".into(), ..seed_of(None) };
+        s.started_with(&[c, refused], SeedInto::Thread).await;
+        assert!(s.here.join("boxes/sb-1/home/killed").exists(), "the premise");
+        assert!(mine.join(".git").is_dir(), "left as it is");
+    }
+
+    /// However many a workspace came with, no more than a few are looked at
+    /// at once, and each is told of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn many_checkouts_are_looked_at_a_few_at_once() {
+        let s = Seeding::new("seed-looks-at-once");
+        s.seed(&[required(URL, "r0", None)]).await.unwrap();
+        let dirs: Vec<String> = (0..20).map(|n| format!("r{n}")).collect();
+        for dir in &dirs[1..] {
+            assert!(std::process::Command::new("cp").arg("-R").arg(s.workspace().join("r0")).arg(s.workspace().join(dir)).status().unwrap().success());
+        }
+        // How many go on as each begins, noted.
+        s.tool("git", "#!/bin/sh\ncase \"$*\" in *\"status --porcelain\"*) mkdir -p \"$HOME/now\"; : > \"$HOME/now/$$\"; ls \"$HOME/now\" | wc -l >> \"$HOME/most\"; sleep 0.3; rm -f \"$HOME/now/$$\" ;; esac\nPATH=\"${PATH#*:}\" exec git \"$@\"\n");
+        let at = s.workspace().display().to_string();
+        let mut command = vec!["sh", "-c", PREPARE, "pill", &at, "40"];
+        command.extend(dirs.iter().flat_map(|dir| [dir.as_str(), URL, "", ""]));
+        let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &command, None, Duration::from_secs(60)).await.unwrap();
+        assert_eq!(code, Some(0), "{out}{err}");
+        let times = SeedTimes::default();
+        let guest = Guest::said(&out, &times, SeedInto::Thread).unwrap();
+        assert!(dirs.iter().all(|dir| matches!(guest.found.get(dir), Some(Found::Clean(_)))), "{out}");
+        let most: Vec<usize> = std::fs::read_to_string(s.here.join("boxes/sb-1/home/most")).unwrap().lines().map(|n| n.trim().parse().unwrap()).collect();
+        assert_eq!(most.len(), dirs.len());
+        assert!((2..=8).contains(most.iter().max().unwrap()), "{most:?}");
+    }
+
+    /// An update of several that is stopped leaves none of them running on by
+    /// itself, nor anything they started, nor what it was sent; and says it
+    /// was cut off.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_of_several_that_is_stopped_ends_all_it_started() {
+        let root = scratch("update-all-stopped");
+        let (home, w) = (root.join("home"), root.join("w"));
+        let seed = home.join(".pill/seed");
+        for dir in [&seed, &w, &root.join("sent")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(root.join("sent/0"), "what changed").unwrap();
+        // For each, its own process and one it started, which would outlive it.
+        const NEVER_ENDS: &str = "sleep 300 & echo \"$$ $!\" > \"$1/$2.new\"; mv \"$1/$2.new\" \"$1/$2\"; wait";
+        let ids = |dir: &str| std::fs::read_to_string(w.join(dir)).unwrap_or_default().split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        // One ended is gone, or waits for its parent to read how.
+        let runs = |id: &String| std::fs::read_to_string(format!("/proc/{id}/stat")).is_ok_and(|stat| !stat.rsplit(')').next().unwrap().trim_start().starts_with(['Z', 'X']));
+        for (signal, code) in [("HUP", 129), ("INT", 130), ("TERM", 143)] {
+            assert!(std::process::Command::new("tar").arg("-cf").arg(seed.join("all.tar")).arg("-C").arg(root.join("sent")).arg(".").status().unwrap().success());
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", UPDATE_ALL, "pill", w.to_str().unwrap(), "all.tar", NEVER_ENDS]);
+            for dir in ["a", "b", "c"] {
+                let _ = std::fs::remove_file(w.join(dir));
+                command.args([dir, "base", "head", "main", "", "", "0"]);
+            }
+            let mut all = command.env("HOME", &home).env_remove("PILL_SANDBOX_HOME").stdout(std::process::Stdio::null()).spawn().unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while ["a", "b", "c"].iter().any(|dir| ids(dir).len() != 2) {
+                assert!(std::time::Instant::now() < until, "{signal}: all begun");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let started: Vec<String> = ["a", "b", "c"].iter().flat_map(|dir| ids(dir)).collect();
+            assert!(started.iter().all(runs), "{signal}: the premise");
+            assert!(std::process::Command::new("kill").args(["-s", signal, &all.id().to_string()]).status().unwrap().success());
+            assert_eq!(all.wait().unwrap().code(), Some(code), "{signal}");
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while started.iter().any(runs) {
+                assert!(std::time::Instant::now() < until, "{signal}: {started:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(files_in(&seed).is_empty(), "{signal}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Checkouts anyone may have worked in are gone through side by side: a
