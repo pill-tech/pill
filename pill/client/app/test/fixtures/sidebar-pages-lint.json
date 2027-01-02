@@ -3410,6 +3410,186 @@
       "name": "an address past a string with a U+2028 in it",
       "html": "<main>x</main><script>a = 'b\u2028\"'; fetch(\"https://example.com/x\");</script>",
       "refused": true
+    },
+    {
+      "name": "a division after a function that is a value",
+      "html": "<main>x</main><script>var x = function(){} / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after a class that is a value",
+      "html": "<main>x</main><script>var x = class{} / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after a class that extends a call",
+      "html": "<main>x</main><script>x = class extends f({ a: 1 }) { m() {} } / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after an async generator that is a value",
+      "html": "<main>x</main><script>x = async function* g(a = {}) {} / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after a name that is await",
+      "html": "<main>x</main><script>var await = 4; await / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after a name that is yield",
+      "html": "<main>x</main><script>var yield = 4; yield / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after await in a function that is not async, in one that is",
+      "html": "<main>x</main><script>async function f(){ function g(a = await / 1){ await / 1 } } fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after await past an async arrow",
+      "html": "<main>x</main><script>f = async () => 1, await / 1; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division after await in a block past an async arrow",
+      "html": "<main>x</main><script>f = async () => 1\n{ await / 1 } fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a name that is async, multiplied",
+      "html": "<main>x</main><script>async * 2\nif (a) /'/.test(b); fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a name that is async, counted up",
+      "html": "<main>x</main><script>async++ ** 2\nfor (const a of /'/[b]) c; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a regex after a function that is declared",
+      "html": "<main>x</main><script>function f(){} /'/.test(a); fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a regex after a class that is declared",
+      "html": "<main>x</main><script>class A {} /'/.test(a); fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a regex after await in an async function",
+      "html": "<main>x</main><script>async function f(){ await /'/.exec(a) } fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a regex after await in an async arrow",
+      "html": "<main>x</main><script>f = async x => await /'/.exec(a); fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a regex after yield in a generator",
+      "html": "<main>x</main><script>function* g(){ yield /'/ } fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "regexes after await and yield in methods",
+      "html": "<main>x</main><script>o = { async m() { await /'/ }, *g() { yield /'/ }, async *[a]() { yield /'/ } }; fetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a division by await past a brace that closes nothing",
+      "html": "<main>x</main><script>async () => } await / 1; fetch(\"https://e.com/x\") /</script>",
+      "refused": true
+    },
+    {
+      "name": "a picture a callback handed to Pill sets, on the next line",
+      "html": "<main>x</main><script>pill.data.subscribe(q, () => img.src =\n \"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, in an object handed to Pill",
+      "html": "<main>x</main><script>pill.menu({ run: () => el.src =\n \"https://e.com/x\" })</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, in a callback with a body",
+      "html": "<main>x</main><script>pill.data.subscribe(q, () => { img.src =\n \"https://e.com/x\" })</script>",
+      "refused": true
+    },
+    {
+      "name": "the same, one of two",
+      "html": "<main>x</main><script>pill.data.subscribe(q, (a, b) => b ? 0 : img.src =\n \"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a call in a callback handed to Pill, over lines",
+      "html": "<main>x</main><script>pill.data.subscribe(q, () => fetch(\n \"https://e.com/x\"))</script>",
+      "refused": true
+    },
+    {
+      "name": "a picture set in what Pill is handed",
+      "html": "<main>x</main><script>pill.menu(el.src =\n \"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a name a callback handed to Pill sets",
+      "html": "<main>x</main><script>pill.data.subscribe(q, () => page =\n \"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "a page opened in a callback handed to Pill, over lines",
+      "html": "<main>x</main><script>pill.menu({ run: () => pill.open(\n \"https://e.com/x\") })</script>",
+      "refused": false
+    },
+    {
+      "name": "a page opened past a picture's address compared",
+      "html": "<main>x</main><script>pill.open(el.src === a ?\n \"https://e.com/x\" : b)</script>",
+      "refused": false
+    },
+    {
+      "name": "an address beside a callback that reads a picture's",
+      "html": "<main>x</main><script>pill.menu({ run: () => el.src, href:\n \"https://e.com/x\" })</script>",
+      "refused": false
+    },
+    {
+      "name": "an action Pill runs",
+      "html": "<main>x</main><script>pill.actions.run(\"open\", \"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "the same, over lines",
+      "html": "<main>x</main><script>pill.actions.run(\n\"open\",\n\"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "a name that ends in action",
+      "html": "<main>x</main><script>transaction(\"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "the same, over lines",
+      "html": "<main>x</main><script>transaction(\n\"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "a name that starts with action",
+      "html": "<main>x</main><script>actions.push(\n\"https://e.com/x\")</script>",
+      "refused": false
+    },
+    {
+      "name": "a form's action",
+      "html": "<main>x</main><script>form.action =\n \"https://e.com/x\"</script>",
+      "refused": true
+    },
+    {
+      "name": "a button's formAction",
+      "html": "<main>x</main><script>b.formAction =\n \"https://e.com/x\"</script>",
+      "refused": true
+    },
+    {
+      "name": "a form's action, set as an attribute over lines",
+      "html": "<main>x</main><script>form.setAttribute(\n\"action\",\n\"https://e.com/x\")</script>",
+      "refused": true
     }
   ],
   "position": [

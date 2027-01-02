@@ -1183,6 +1183,38 @@ function external(url: string): boolean {
   return /^(?:https?:|wss?:|ftp:|\/\/)/i.test(head);
 }
 
+/**
+ * Where a style's `image-set(` are that name an address outside the Page in a string before their first `)`, in order, and
+ * the first such address of each. One pass from its end, so that many with no `)` are read in linear time: what the strings
+ * from a quote on name is that quote's string, or what those after it do. The hub's `far_pictures`.
+ */
+function farPictures(css: string): { at: number; far: string }[] {
+  const out: { at: number; far: string }[] = [];
+  if (!/image-set\(/i.test(css)) return out;
+  /** The quotes since the last `)`, the last first: where the first address that the strings from each on name starts and ends. */
+  let far: ([number, number] | null)[] = [];
+  /** Which of them were the last `"` and the last `'`. */
+  let ends = new Map<string, { at: number; nth: number }>();
+  let close = css.length;
+  for (let i = css.length - 1; i >= 0; i--) {
+    const c = css[i]!;
+    if (c === ")") {
+      far = [];
+      ends = new Map();
+      close = i;
+    } else if (c === '"' || c === "'") {
+      const end = ends.get(c);
+      const to = end?.at ?? close;
+      ends.set(c, { at: i, nth: far.length });
+      far.push(external(css.slice(i + 1, to)) ? [i + 1, to] : end ? (far[end.nth - 1] ?? null) : null);
+    } else if (c === "(" && far.length && /^image-set$/i.test(css.slice(Math.max(0, i - 9), i))) {
+      const first = far[far.length - 1];
+      if (first) out.push({ at: i - 9, far: css.slice(...first) });
+    }
+  }
+  return out.reverse();
+}
+
 /** A string literal of a script: where it starts, inside its quotes, and its text. `sure`: whether {@link readJs} reads a string there too, and not what is after a template inside another. */
 type Literal = { text: string; at: number; sure: boolean };
 
@@ -1229,8 +1261,10 @@ function* quoted(js: string): Generator<{ text: string; at: number }> {
 /** A string's text as its script reads it, the line ends it is written over (a `\` and the line end after it) left out: they are no part of it. The hub's `joined_lines`. */
 const joinedLines = (text: string) => (text.includes("\\") ? text.replace(/\\(\r\n|[^])/g, (all, c: string) => (isLineEnd(c[0]) ? "" : all)) : text);
 
-/** The words before a URL in a script that load or call it. An `open(` does too, but Pill's own ({@link loads}). */
-const LOADS = /fetch|websocket|eventsource|sendbeacon|xmlhttprequest|import\(|importscripts|src|href|url\(|action|location/i;
+/** The words before a URL in a script that load or call it. An `open(` does too, but Pill's own ({@link loads}), and an `action` that is a name of its own ({@link saysLoad}). */
+const LOADS = /fetch|websocket|eventsource|sendbeacon|xmlhttprequest|import\(|importscripts|src|href|url\(|location/i;
+/** What {@link saysLoad} may say yes to: one look that most of what it is asked never gets past. */
+const MAY_LOAD = new RegExp(`${LOADS.source}|action`, "i");
 
 /** The words just before `at` on its line, at most 80 bytes of them, as the hub counts. */
 function before(js: string, at: number): string {
@@ -1385,14 +1419,31 @@ function opens(js: string, code: string, at: number, own: boolean): boolean {
 }
 
 /**
+ * Whether `said` names what loads or calls an address: one of {@link LOADS}, in a longer name too, or a form's `action` or
+ * `formaction`, as a whole name alone (`transaction(` and `pill.actions.run(` load none). `cut`: the name it starts in may
+ * have started before it. The hub's `says_load`.
+ */
+function saysLoad(said: string, cut: boolean): boolean {
+  if (!MAY_LOAD.test(said)) return false;
+  if (LOADS.test(said)) return true;
+  for (const { index: at } of said.matchAll(/action/gi)) {
+    if (inName(said[at + 6])) continue;
+    let from = at;
+    while (from > 0 && inName(said[from - 1])) from--;
+    if (/^(?:form)?$/i.test(said.slice(from, at)) && !(cut && from === 0)) return true;
+  }
+  return false;
+}
+
+/**
  * Whether a script loads or calls the URL at `at`: one of {@link LOADS} stands just before it on its line, or an `open(`
  * does ({@link opens}), or it is the first thing an `open(` is given, on whatever line. `own`: the Page has a `pill` of its
  * own, so none is taken for Pill's. The hub's `loads` answers the same.
  */
 function loads({ text: js, module }: Script, code: string, at: number, own: boolean): boolean {
   const said = before(js, at);
-  if (LOADS.test(said)) return true;
   const from = at - said.length;
+  if (saysLoad(said, inName(js[from - 1]))) return true;
   for (const m of said.matchAll(/open/gi)) {
     const open = from + m.index!;
     let next = pastGap(js, open + 4, at, module);
@@ -1406,7 +1457,10 @@ function loads({ text: js, module }: Script, code: string, at: number, own: bool
   return end >= 4 && /^open$/i.test(code.slice(end - 4, end)) && opens(js, code, end - 4, own);
 }
 
-/** What a call makes of an address it is given: it `loads` or calls it, it is one of `pill`'s own (`pill.open(`), which loads none, or its name says nothing. */
+/**
+ * What a call makes of an address it is given: it `loads` or calls it, it is one of `pill`'s own (`pill.open(`), which loads
+ * none, though a callback it is given may ({@link expressionBefore}), or its name says nothing.
+ */
 type Call = "loads" | "pill" | "";
 
 /** What loads or calls an address of a script from another line than its own. The hub's `Calls`. */
@@ -1444,7 +1498,7 @@ class Calls {
       call = this.seen.get(open);
       if (call === undefined) this.seen.set(open, (call = this.round(bare, open)));
     }
-    return call === "loads" || (!call && LOADS.test(expressionBefore(this.code, at, open !== undefined && bare[open] === "(" ? open : null)));
+    return call === "loads" || saysLoad(expressionBefore(this.code, at, open !== undefined && bare[open] === "(" ? open : null, call === "pill" ? bare : null), false);
   }
 
   /** What the bracket at `open` makes of an address right in it. */
@@ -1472,39 +1526,59 @@ function callOf(js: string, code: string, bare: string, paren: number, own: bool
   }
   const open = /^open$/i.test(names[0]!) && opens(js, code, end - 4, own);
   names.reverse();
-  if (open || LOADS.test(`${names.join(".")}(`)) return "loads";
+  if (open || saysLoad(`${names.join(".")}(`, false)) return "loads";
   const ofPage = /^(?:window|globalThis|self)$/.test(names[0]!) ? 1 : 0;
   return !own && names.length > ofPage + 1 && names[ofPage] === "pill" ? "pill" : "";
 }
 
 /**
  * The code just before `at`, at most 80 bytes back, as the hub counts: back over a line's end too where what is before it
- * goes on past it, every run of spaces as one. `paren`: the `(` `at` is right in, if it is in one. The hub's
- * `expression_before`.
+ * goes on past it, every run of spaces as one. A `_` stands for the rest of a name it starts in. `paren`: the `(` `at` is
+ * right in, if it is in one. `pills`: `at` is right in what a call of Pill's own is given, whose word it is but for what a
+ * callback does with it (`() => img.src = …`) and what it is set to on the way (`img.src = …`): that alone, then, and the
+ * script with its comments, strings and regexes blanked. The hub's `expression_before`.
  */
-function expressionBefore(code: string, at: number, paren: number | null): string {
+function expressionBefore(code: string, at: number, paren: number | null, pills: string | null): string {
   let said = "";
   let i = at;
+  /** From `i` to here is what stands before `said` and is not in it yet: put there a piece at a time. */
+  let to = at;
+  /** In a call of Pill's own: the brackets closed and not yet opened, how much of the end of `said` is past what is set, and whether a callback starts it. */
+  let closed = 0;
+  let set: number | null = null;
+  let callback = false;
   for (let left = 80; left > 0 && i > 0; ) {
     const from = backJs(code, i);
     if (from < i) {
       const last = from > 0 ? code[from - 1]! : " ";
       const goesOn = "(=?:&|+>.!".includes(last) || "(=?:&|+.".includes(code[i]!) || (last === "," && paren !== null && paren < from) || (last === "{" && code[from - 2] === "$");
       if (!goesOn && LINE_END.test(code.slice(from, i))) break;
-      said = ` ${said}`;
+      said = ` ${code.slice(i, to)}${said}`;
       left--;
-      i = from;
+      i = to = from;
       continue;
+    }
+    if (pills !== null) {
+      const b = pills[i - 1]!;
+      if (b === ")" || b === "]" || b === "}") closed++;
+      else if (b === "(" || b === "[" || b === "{") {
+        // What it is given starts here.
+        if (closed-- === 0) break;
+      } else if (closed === 0 && b === ",") break;
+      else if (closed === 0 && b === ">" && pills[i - 2] === "=") {
+        callback = true;
+        break;
+      } else if (closed === 0 && b === "=" && set === null && pills[i] !== "=" && pills[i] !== ">" && !(i > 1 && "=!<>".includes(pills[i - 2]!))) set = said.length + to - i;
     }
     const c = code.charCodeAt(i - 1);
     const pair = c >= 0xdc00 && c <= 0xdfff && i > 1;
     left -= c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
     if (left < 0) break;
-    const start = i - (pair ? 2 : 1);
-    said = code.slice(start, i) + said;
-    i = start;
+    i -= pair ? 2 : 1;
   }
-  return said;
+  said = code.slice(i, to) + said;
+  if (inName(code[i - 1])) said = `_${said}`;
+  return pills === null || callback ? said : set === null ? "" : said.slice(0, said.length - set);
 }
 
 /**
@@ -1603,10 +1677,9 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (external(plain.slice(to, to + 200))) add("external-url", where(m.index!), plain.slice(m.index!, m.index! + 60));
     }
     // `image-set()` names its pictures in strings, no `url()` needed.
-    for (const m of plain.matchAll(/image-set\(([^)]{0,2048})/gi)) {
+    for (const { at, far } of farPictures(plain)) {
       if (full("external-url")) break;
-      const far = Array.from(m[1]!.matchAll(/(["'])(.*?)(?:\1|$)/gs), (x) => x[2]!).find(external);
-      if (far !== undefined) add("external-url", where(m.index!), far);
+      add("external-url", where(at), far);
     }
     tokens(clean, where);
     // An emoji anywhere but in a comment, a selector too: told at the line it is written on, once for each. A line's end
@@ -1750,17 +1823,31 @@ export const lintHtml = lintPage;
 
 /**
  * The words an expression follows, so that a `/` after one opens a regex, and those a name or a pattern does, so that a `{`
- * after one opens no block. An `of` is such a word in a `for (…)` alone. The hub's `BEFORE_REGEX`.
+ * after one opens no block. An `of` is such a word in a `for (…)` alone, and an `await` and a `yield` where they are no
+ * names ({@link Words}). The hub's `BEFORE_REGEX`.
  */
-const BEFORE_REGEX = new Set(["await", "case", "const", "default", "delete", "do", "else", "in", "instanceof", "let", "new", "return", "throw", "typeof", "var", "void", "yield"]);
+const BEFORE_REGEX = new Set(["case", "const", "default", "delete", "do", "else", "extends", "in", "instanceof", "let", "new", "return", "throw", "typeof", "var", "void"]);
+
+/** Which words are an operator here and no name: an `await` in an `async` function, a `yield` in a generator. In a module every `await` is one. The hub's `Words`. */
+type Words = { readonly awaits: boolean; readonly yields: boolean };
+const NO_WORDS: Words = { awaits: false, yields: false };
 
 /**
  * What the word that came last says of what follows it. A `head`'s `(…)` is no value (`if (a) /b/.test(c)`), nor is a
  * `for`'s, which may have an `of`. What `ends` (a `return`, a `yield`) a line's end ends: a `{` on the next line opens a
- * block. The hub's `Said`.
+ * block. After a `default` a function or a class is declared, and after a `static` a `*` opens a generator. An `arrow` is a
+ * `=>`. A function may follow an `async` on its line, `called` is the `(…)` right after one (what an arrow takes, or a
+ * call's), and a {@link Head} is a function's up to its `{`. A `class` is one that its name, its `extends` or its `{` is
+ * right after. Where a value starts, so that the function or the class is one, it is an `async value` or a `class value`.
+ * The hub's `Said`.
  */
-type Said = "" | "head" | "for" | "ends";
-const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["yield", "ends"]]);
+type Said = "" | "head" | "for" | "ends" | "default" | "static" | "arrow" | "async" | "async value" | "called" | "class" | "class value" | Head;
+/** A function's head: a `function`, or the `async` or `*` of a method, and what follows it. `value`: it is written as a value. */
+type Head = { readonly words: Words; readonly value: boolean };
+const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["default", "default"], ["static", "static"]]);
+const isAsync = (said: Said) => said === "async" || said === "async value";
+/** What it says past a name: an `async` is that of a method, or of an arrow that takes the name, and the head of a function goes on. The hub's `Said::named`. */
+const named = (said: Said): Said => (typeof said === "object" ? said : isAsync(said) ? { words: { awaits: true, yields: false }, value: false } : "");
 const LINE_END = /[\n\r\u2028\u2029]/;
 const isLineEnd = (c: string | undefined) => c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029";
 
@@ -1778,11 +1865,14 @@ function lineEnd(js: string, from: number, most: number): number {
 const htmlComment = (js: string, i: number, lineStart: boolean) => js.startsWith("<!--", i) || (lineStart && js.startsWith("-->", i));
 
 /**
- * What a `{` opens in a script: an `object` (or a pattern of one) is a value, which a `/` after its `}` divides; after a
- * `block`'s, statements or a body, a `/` opens a regex, and so it is taken for a function's and a class's written as a
- * value too, which nothing divides; a `put` is a template's `${`. The hub's `Brace`.
+ * What a `{` opens in a script: an `object` (or a pattern of one) is a value, which a `/` after its `}` divides, as do the
+ * body of a `function` written as one (`x = function () {}`) and a `class value`'s; after a `block`'s, statements or the body
+ * of a function that is declared, and a `class`'s, a `/` opens a regex; a `put` is a template's `${`. The hub's `Brace`.
  */
-type Brace = "object" | "block" | "put";
+type Brace = "object" | "block" | "function" | "class" | "class value" | "put";
+
+/** An arrow whose body is an expression still going: how many brackets are open around it, and the `asks` and the words there. The hub's `Arrow`. */
+type Arrow = { readonly depth: number; readonly asks: number; readonly words: Words };
 
 /**
  * A script with its comments blanked and, unless `keepStrings`, what is inside its string literals ('…', "…", `…`,
@@ -1820,17 +1910,42 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
   let value = false;
   let dot = false;
   let said: Said = "";
-  /** Each `(` still open: the word before it, and how many `{` are open around it. */
-  const parens: { said: Said; within: number }[] = [];
+  /** Each `(` and `[` still open: the word before it, how many `{` are open around it, and the words there. Three lists and no objects: a hostile script opens a million. */
+  const rounds: Said[] = [];
+  const withins: number[] = [];
+  const outer: Words[] = [];
   /** Whether a statement may start here, so that a `{` opens a block and no object. */
   let statement = true;
   /** How many `?` in this `{…}` still wait for their `:`. */
   let asks = 0;
-  /** Each `{` and `${` still open: what it is, and the `asks` around it. */
-  const braces: { brace: Brace; asks: number }[] = [];
-  const open = (brace: Brace) => {
-    braces.push({ brace, asks });
+  /** Each `{` and `${` still open: what it is, and the `asks` and the words around it. */
+  const braces: { brace: Brace; asks: number; words: Words }[] = [];
+  const open = (brace: Brace, around: Words) => {
+    braces.push({ brace, asks, words: around });
     asks = 0;
+  };
+  const push = (round: Said) => {
+    rounds.push(round);
+    withins.push(braces.length);
+    outer.push(words);
+  };
+  /** Whether the innermost `{` is an object's or a class's, where a name before a `(` is a method's. */
+  const inBody = () => {
+    const within = braces.length > 0 ? braces[braces.length - 1]!.brace : "";
+    return within === "object" || within === "class" || within === "class value";
+  };
+  /** Each class whose `{` is still to come: whether it is a value, and how many brackets are open around it. */
+  const classes: { brace: "class" | "class value"; depth: number }[] = [];
+  const arrows: Arrow[] = [];
+  let words: Words = { awaits: module, yields: false };
+  /** Ends the arrows right in `depth` brackets or more, those of them alone that had `least` `asks`, the innermost first: the words are those around them again. */
+  const endArrows = (depth: number, least = 0) => {
+    while (arrows.length > 0) {
+      const a = arrows[arrows.length - 1]!;
+      if (a.depth < depth || a.asks < least) return;
+      words = a.words;
+      arrows.pop();
+    }
   };
   /** No regex closes before here: its line was read to the end once. */
   let noRegex = 0;
@@ -1850,6 +1965,7 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       if (!toLineEnd && LINE_END.test(js.slice(i, end))) {
         lineStart = true;
         if (said === "ends") statement = true;
+        if (isAsync(said)) said = "";
       }
       told("comment", i, end);
       i = end;
@@ -1859,15 +1975,19 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       if (LINE_END.test(c)) {
         lineStart = true;
         if (said === "ends") statement = true;
+        if (isAsync(said)) said = "";
       }
       i++;
       continue;
     }
+    const first = lineStart;
     lineStart = false;
+    const depth = rounds.length + braces.length;
     const putsEnd = c === "}" && braces[braces.length - 1]?.brace === "put";
     if (c === '"' || c === "'" || c === "`" || putsEnd) {
       dot = statement = false;
-      said = "";
+      // A method's name may be a string.
+      said = c === '"' || c === "'" ? named(said) : "";
       value = true;
       if (c === '"' || c === "'") {
         const { end, closed } = stringEnd(js, i, n, left);
@@ -1875,11 +1995,14 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
         i = end;
         continue;
       }
-      if (putsEnd) asks = braces.pop()!.asks;
+      if (putsEnd) {
+        endArrows(depth);
+        ({ asks, words } = braces.pop()!);
+      }
       const from = ++i;
       while (i < n && js[i] !== "`") {
         if (js[i] === "$" && js[i + 1] === "{") {
-          open("put");
+          open("put", words);
           value = false;
           break;
         }
@@ -1907,17 +2030,33 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       while (i < n && js[i] !== "#" && inName(js[i])) i++;
       const word = js.slice(from, i);
       // `for (a of b)` has an `of` past what it sets; any other is a name.
-      const round = parens[parens.length - 1];
-      const of: boolean = word === "of" && value && round?.said === "for" && round.within === braces.length;
-      value = dot || !(of || BEFORE_REGEX.has(word));
+      const of: boolean = word === "of" && value && rounds[rounds.length - 1] === "for" && withins[withins.length - 1] === braces.length;
+      // A word on a new line past a value starts a statement.
+      if (first && value && !dot && word !== "in" && word !== "instanceof") endArrows(depth);
       // `for await (…)` is a `for (…)`.
-      said = dot ? "" : said === "for" && word === "await" ? "for" : (SAID.get(word) ?? "");
+      const operator: boolean = word === "await" ? module || words.awaits || said === "for" : word === "yield" ? words.yields : of || BEFORE_REGEX.has(word);
+      /** Whether a value starts here, and so a function's or a class's is one. */
+      const starts: boolean = !value && (!statement || said === "arrow") && said !== "default";
+      if ((said === "class" || said === "class value") && !dot) classes.push({ brace: said, depth });
+      value = dot || !operator;
       statement = !dot && (word === "do" || word === "else");
+      // A function's name keeps its head, a private one too.
+      if (typeof said !== "object") {
+        if (dot || of) said = "";
+        else if (word === "function") said = { words: isAsync(said) ? { awaits: true, yields: false } : NO_WORDS, value: isAsync(said) ? said === "async value" : starts };
+        else if (isAsync(said)) said = named(said);
+        else if (word === "async") said = starts ? "async value" : "async";
+        else if (word === "class") said = starts ? "class value" : "class";
+        else if (word === "await" && said === "for") said = "for";
+        else if (word === "yield" && operator) said = "ends";
+        else said = SAID.get(word) ?? "";
+      }
       dot = false;
       continue;
     }
     // `a++ / b` divides and `++/a/.lastIndex` does not: as before it.
     if ((c === "+" || c === "-") && next === c) {
+      said = "";
       i += 2;
       continue;
     }
@@ -1933,33 +2072,81 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       i += 2;
       continue;
     }
-    const had = value || statement;
-    value = c === "]" || c === ".";
-    // An arrow's `{` opens its body.
-    statement = c === ";" || (c === ">" && js[i - 1] === "=");
-    if (c === "(") parens.push({ said, within: braces.length });
-    else if (c === ")") {
-      const word = parens.pop()?.said;
-      statement = word === "head" || word === "for";
+    if (c === "=" && next === ">") {
+      arrows.push({ depth, asks, words });
+      words = { awaits: said === "called" || (typeof said === "object" && said.words.awaits), yields: false };
+      value = dot = false;
+      // Its `{` opens its body.
+      statement = true;
+      said = "arrow";
+      i += 2;
+      continue;
+    }
+    const wasValue = value;
+    const wasStatement = statement;
+    const was: Said = said;
+    said = "";
+    if (c === "#") said = named(was);
+    else if (c === "*") {
+      // Anywhere but in an object or a class, an `async` is a name there.
+      if (isAsync(was)) said = inBody() ? { words: { awaits: true, yields: true }, value: false } : "";
+      else if (typeof was === "object") said = { words: { awaits: was.words.awaits, yields: true }, value: was.value };
+      // A method's, where nothing is there to multiply.
+      else if ((was === "static" && inBody()) || !(value || was === "ends" || js[i - 1] === "*")) said = { words: { awaits: false, yields: true }, value: false };
+    }
+    value = c === ".";
+    statement = c === ";";
+    if (c === "(") {
+      push(was);
+      // What a function takes is read with its own words.
+      if (typeof was === "object") words = was.words;
+    } else if (c === "[") push(named(was));
+    else if (c === ")" || c === "]") {
+      const round = rounds.pop() ?? "";
+      withins.pop();
+      endArrows(depth);
+      words = outer.pop() ?? words;
+      // What a function takes, or its name worked out (`[a]() {}`).
+      said = isAsync(round) ? "called" : named(round);
+      statement = c === ")" && (round === "head" || round === "for");
       value = !statement;
     } else if (c === "{") {
-      open(had ? "block" : "object");
-      statement = had;
+      while (classes.length && classes[classes.length - 1]!.depth > depth) classes.pop();
+      let around = words;
+      let brace: Brace = "block";
+      if (typeof was === "object" && wasValue) {
+        if (was.value) brace = "function";
+        words = was.words;
+      } else if (was === "arrow") around = arrows.pop()?.words ?? words;
+      else if (was === "class" || was === "class value") brace = was;
+      else if (wasValue && classes[classes.length - 1]?.depth === depth) brace = classes.pop()!.brace;
+      // A method's body.
+      else if (wasValue && inBody()) words = NO_WORDS;
+      // A block on a new line, past what an arrow gives back.
+      else if (wasValue) {
+        endArrows(depth);
+        around = words;
+      } else if (!wasStatement) brace = "object";
+      open(brace, around);
+      statement = brace !== "object";
     } else if (c === "}") {
+      endArrows(depth);
       const closed = braces.pop();
-      asks = closed?.asks ?? 0;
-      value = closed?.brace === "object";
+      asks = 0;
+      if (closed) ({ asks, words } = closed);
+      value = closed?.brace === "object" || closed?.brace === "function" || closed?.brace === "class value";
       statement = !value;
-    } else if (c === "?") {
+    } else if (c === "," || c === ";") endArrows(depth);
+    else if (c === "?") {
       // `a?.b` asks nothing, and `a?.5:b` does.
       if (next !== "." || /[0-9]/.test(js[i + 2] ?? "")) asks++;
     } else if (c === ":") {
       // A `?`'s, a property's, or a label's and a `case`'s.
+      endArrows(depth, asks);
       if (asks > 0) asks--;
       else statement = braces[braces.length - 1]?.brace !== "object";
     }
     dot = c === "." || c === "#";
-    said = "";
     i++;
   }
 }

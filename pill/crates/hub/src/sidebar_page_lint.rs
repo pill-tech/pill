@@ -1411,6 +1411,41 @@ fn font_shorthand_ok(value: &str) -> bool {
     })
 }
 
+/// Where a style's `image-set(` are that name an address outside the page in a
+/// string before their first `)`, in order. `lower`: the style in lowercase. One
+/// pass from its end, so that many with no `)` are read in linear time: what the
+/// strings from a quote on name is that quote's string, or what those after it
+/// do. The app's `farPictures`.
+fn far_pictures(text: &str, lower: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    if !lower.contains("image-set(") {
+        return out;
+    }
+    // The quotes since the last `)`, the last first: whether the strings from
+    // each on name one. Which of them were the last `"` and the last `'`.
+    let mut far: Vec<bool> = Vec::new();
+    let mut ends: [Option<(usize, usize)>; 2] = [None; 2];
+    let mut close = text.len();
+    for (i, b) in text.bytes().enumerate().rev() {
+        match b {
+            b')' => {
+                far.clear();
+                (ends, close) = ([None; 2], i);
+            }
+            b'"' | b'\'' => {
+                let end = &mut ends[usize::from(b == b'"')];
+                let (to, after) = end.map_or((close, false), |(at, nth)| (at, nth > 0 && far[nth - 1]));
+                *end = Some((i, far.len()));
+                far.push(after || external(&text[i + 1..to]));
+            }
+            b'(' if lower[..i].ends_with("image-set") && far.last() == Some(&true) => out.push(i - "image-set".len()),
+            _ => {}
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// A stylesheet, or a `style` attribute (`inline`: its declarations alone).
 fn css(found: &mut Found, text: &str, base: usize, inline: bool) {
     // Escapes decoded first, as the browser reads them: a property or a
@@ -1430,20 +1465,8 @@ fn css(found: &mut Found, text: &str, base: usize, inline: bool) {
         }
     }
     // `image-set()` names its images in strings, no `url()` needed.
-    for (at, _) in lower.match_indices("image-set(") {
-        let open = at + "image-set(".len();
-        let close = lower[open..].find(')').map_or(lower.len(), |c| open + c).min(open + 2048);
-        let mut inside = snippet(&text, open, close - open);
-        while let Some(q) = inside.find(['"', '\'']) {
-            let quote = inside.as_bytes()[q] as char;
-            let rest = &inside[q + 1..];
-            let end = rest.find(quote).unwrap_or(rest.len());
-            if external(&rest[..end]) {
-                found.at("external-url", base + at, snippet(&text, at, 60));
-                break;
-            }
-            inside = &rest[(end + 1).min(rest.len())..];
-        }
+    for at in far_pictures(&text, &lower) {
+        found.at("external-url", base + at, snippet(&text, at, 60));
     }
     for gradient in ["linear-gradient(", "radial-gradient(", "conic-gradient("] {
         for (at, _) in lower.match_indices(gradient) {
@@ -2567,8 +2590,9 @@ fn global_name(bytes: &[u8], at: usize, len: usize) -> bool {
 }
 
 /// The words before a URL in a script that load or call it. An `open(` does
-/// too, but Pill's own ([`loads`]).
-const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", "import(", "importscripts", "src", "href", "url(", "action", "location", "srcset"];
+/// too, but Pill's own ([`loads`]), and an `action` that is a name of its own
+/// ([`says_load`]).
+const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", "import(", "importscripts", "src", "href", "url(", "location", "srcset"];
 
 /// The calls whose string is a selector: an id that reads as hex
 /// (`querySelector('#bad')`) is not a color.
@@ -2879,6 +2903,22 @@ fn opens(text: &str, code: &str, at: usize, own: bool) -> bool {
     !text[..at].ends_with(in_name) && !ends_in_word(before_star(said), &["function"]) && (own || !before_dot(said).is_some_and(global_pill))
 }
 
+/// Whether `said`, lowercase, names what loads or calls an address: one of
+/// [`LOADS`], in a longer name too, or a form's `action` or `formaction`, as a
+/// whole name alone (`transaction(` and `pill.actions.run(` load none). `cut`:
+/// the name it starts in may have started before it. The app's `saysLoad`.
+fn says_load(said: &str, cut: bool) -> bool {
+    let whole = |at: usize| {
+        // What is past it first: a name of many is then read back once.
+        if said[at + "action".len()..].starts_with(in_name) {
+            return false;
+        }
+        let before = said[..at].trim_end_matches(in_name);
+        matches!(&said[before.len()..at], "" | "form") && !(cut && before.is_empty())
+    };
+    LOADS.iter().any(|word| said.contains(word)) || said.match_indices("action").any(|(at, _)| whole(at))
+}
+
 /// Whether a script loads or calls what is at `at`: one of [`LOADS`] stands
 /// just before it on its line, or an `open(` does ([`opens`]), or it is the
 /// first thing an `open(` is given, on whatever line. `own`: the page has a
@@ -2886,10 +2926,10 @@ fn opens(text: &str, code: &str, at: usize, own: bool) -> bool {
 /// one. The app's `loads`.
 fn loads(text: &str, code: &str, at: usize, own: bool, module: bool) -> bool {
     let said = before(text, at, 80);
-    if LOADS.iter().any(|word| said.contains(word)) {
+    let from = at - said.len();
+    if says_load(&said, text[..from].ends_with(in_name)) {
         return true;
     }
-    let from = at - said.len();
     let called = |i: usize| {
         let gap = |i: usize| past_gap(text, i, at, module);
         let next = gap(i + "open".len()).and_then(|i| if text[i..].starts_with("?.") { gap(i + 2) } else { Some(i) });
@@ -2910,7 +2950,8 @@ fn loads(text: &str, code: &str, at: usize, own: bool, module: bool) -> bool {
 enum Call {
     /// It loads or calls it: one of [`LOADS`], or an `open(` ([`opens`]).
     Loads,
-    /// It is one of Pill's own (`pill.open(`), which loads none.
+    /// It is one of Pill's own (`pill.open(`), which loads none. A callback it
+    /// is given may ([`expression_before`]).
     Pills,
     /// Its name says nothing.
     Other,
@@ -2957,14 +2998,7 @@ impl Calls<'_> {
             })
         });
         let paren = round.filter(|open| bare[*open..].starts_with('('));
-        match call {
-            Call::Loads => true,
-            Call::Pills => false,
-            Call::Other => {
-                let said = expression_before(code, at, paren);
-                LOADS.iter().any(|word| said.contains(word))
-            }
-        }
+        call == Call::Loads || says_load(&expression_before(code, at, paren, (call == Call::Pills).then_some(bare.as_str())), false)
     }
 }
 
@@ -2985,7 +3019,7 @@ fn call_of(text: &str, code: &str, bare: &str, paren: usize, own: bool) -> Call 
     let open = names[0].eq_ignore_ascii_case("open") && opens(text, code, called.len() - "open".len(), own);
     names.reverse();
     let name = names.join(".").to_ascii_lowercase() + "(";
-    if open || LOADS.iter().any(|word| name.contains(word)) {
+    if open || says_load(&name, false) {
         return Call::Loads;
     }
     let of_page = usize::from(matches!(names[0], "window" | "globalThis" | "self"));
@@ -2997,10 +3031,19 @@ fn call_of(text: &str, code: &str, bare: &str, paren: usize, own: bool) -> Call 
 
 /// The code just before `at`, lowercase, at most 80 bytes back: back over a
 /// line's end too where what is before it goes on past it, every run of spaces
-/// as one. `paren`: the `(` `at` is right in, if it is in one.
-fn expression_before(code: &str, at: usize, paren: Option<usize>) -> String {
+/// as one. A `_` stands for the rest of a name it starts in. `paren`: the `(`
+/// `at` is right in, if it is in one. `pills`: `at` is right in what a call of
+/// Pill's own is given, whose word it is but for what a callback does with it
+/// (`() => img.src = …`) and what it is set to on the way (`img.src = …`): that
+/// alone, then, and the script with its comments, strings and regexes blanked.
+/// The app's `expressionBefore`.
+fn expression_before(code: &str, at: usize, paren: Option<usize>, pills: Option<&str>) -> String {
     let bytes = code.as_bytes();
     let (mut said, mut i, mut left) = (Vec::new(), at, 80_usize);
+    // In a call of Pill's own: the brackets closed and not yet opened, and
+    // where in `said` what is set starts.
+    let (mut closed, mut set) = (0_usize, None);
+    let mut callback = false;
     while left > 0 && i > 0 {
         let from = back(bytes, i);
         if from < i {
@@ -3014,12 +3057,30 @@ fn expression_before(code: &str, at: usize, paren: Option<usize>) -> String {
             i = from;
             continue;
         }
+        if let Some(bare) = pills.map(str::as_bytes) {
+            match bare[i - 1] {
+                b')' | b']' | b'}' => closed += 1,
+                // What it is given starts here.
+                b'(' | b'[' | b'{' | b',' if closed == 0 => break,
+                b'(' | b'[' | b'{' => closed -= 1,
+                b'>' if closed == 0 && bare[..i].ends_with(b"=>") => {
+                    callback = true;
+                    break;
+                }
+                b'=' if closed == 0 && set.is_none() && !b"=>".contains(bare.get(i).unwrap_or(&b' ')) && !(i > 1 && b"=!<>".contains(&bare[i - 2])) => set = Some(said.len()),
+                _ => {}
+            }
+        }
         let Some(c) = code[..i].chars().next_back().filter(|c| c.len_utf8() <= left) else { break };
         said.push(c.to_ascii_lowercase());
         left -= c.len_utf8();
         i -= c.len_utf8();
     }
-    said.iter().rev().collect()
+    if code[..i].ends_with(in_name) {
+        said.push('_');
+    }
+    let from = if pills.is_none() || callback { 0 } else { set.unwrap_or(said.len()) };
+    said[from..].iter().rev().collect()
 }
 
 /// Whether a literal is a scheme and nothing after it, and nothing is joined
@@ -3227,8 +3288,17 @@ fn clipboard_api(text: &str) -> Vec<(usize, &str)> {
 
 /// The words an expression follows, so that a `/` after one opens a regex, and
 /// those a name or a pattern does, so that a `{` after one opens no block. An
-/// `of` is such a word in a `for (…)` alone.
-const BEFORE_REGEX: &[&str] = &["await", "case", "const", "default", "delete", "do", "else", "in", "instanceof", "let", "new", "return", "throw", "typeof", "var", "void", "yield"];
+/// `of` is such a word in a `for (…)` alone, and an `await` and a `yield` where
+/// they are no names ([`Words`]).
+const BEFORE_REGEX: &[&str] = &["case", "const", "default", "delete", "do", "else", "extends", "in", "instanceof", "let", "new", "return", "throw", "typeof", "var", "void"];
+
+/// Which words are an operator here and no name: an `await` in an `async`
+/// function, a `yield` in a generator. In a module every `await` is one.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Words {
+    awaits: bool,
+    yields: bool,
+}
 
 /// What the word that came last says of what follows it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3242,6 +3312,34 @@ enum Said {
     /// A `return` or a `yield`, which a line's end ends: a `{` on the next
     /// line opens a block.
     Ends,
+    /// A `default`, after which a function or a class is declared.
+    Default,
+    /// A `static`, after which a `*` opens a generator.
+    Static,
+    /// A `=>`.
+    Arrow,
+    /// An `async` on this line, which a function may follow. `value`: where a
+    /// value starts, so that the function is one.
+    Async { value: bool },
+    /// The `(…)` right after one: what an arrow takes, or a call's.
+    Called,
+    /// A function's head, up to its `{`: a `function`, or the `async` or `*`
+    /// of a method, and what follows it.
+    Function { words: Words, value: bool },
+    /// A `class`, which its name, its `extends` or its `{` is right after.
+    Class { value: bool },
+}
+
+impl Said {
+    /// What it says past a name: an `async` is that of a method, or of an
+    /// arrow that takes the name, and the head of a function goes on.
+    fn named(self) -> Said {
+        match self {
+            Said::Async { .. } => Said::Function { words: Words { awaits: true, yields: false }, value: false },
+            Said::Function { .. } => self,
+            _ => Said::Nothing,
+        }
+    }
 }
 
 /// What a `{` opens in a script.
@@ -3250,10 +3348,14 @@ enum Brace {
     /// An object, or a pattern of one: a value, which a `/` after its `}`
     /// divides.
     Object,
-    /// Statements or a body: a `/` after its `}` opens a regex. So it is taken
-    /// for a function's and a class's written as a value too, which nothing
-    /// divides.
+    /// Statements, or the body of a function that is declared: a `/` after its
+    /// `}` opens a regex.
     Block,
+    /// The body of a function written as a value (`x = function () {}`), which
+    /// a `/` after its `}` divides.
+    Function,
+    /// A class's. `value`: it is written as one too.
+    Class { value: bool },
     /// A template's `${`.
     Put,
 }
@@ -3276,6 +3378,31 @@ fn blank_parts(text: &str, module: bool, blanks: impl Fn(Part) -> bool) -> Strin
         }
     });
     out.text()
+}
+
+/// A `{` or a `${` still open: what it is, and the `asks` and the words around
+/// it.
+struct Open {
+    brace: Brace,
+    asks: usize,
+    words: Words,
+}
+
+/// An arrow whose body is an expression still going: how many brackets are open
+/// around it, and the `asks` and the words there.
+struct Arrow {
+    depth: usize,
+    asks: usize,
+    words: Words,
+}
+
+/// Ends the arrows that `over` says are, the innermost first: the words are
+/// those around them again.
+fn end_arrows(arrows: &mut Vec<Arrow>, words: &mut Words, over: impl Fn(&Arrow) -> bool) {
+    while let Some(arrow) = arrows.last().filter(|arrow| over(arrow)) {
+        *words = arrow.words;
+        arrows.pop();
+    }
 }
 
 /// What of a script is no code, as [`read_js`] tells it.
@@ -3302,11 +3429,15 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
     // Whether a statement may start here, so that a `{` opens a block and no
     // object; and how many `?` in this `{…}` still wait for their `:`.
     let (mut statement, mut asks) = (true, 0_usize);
-    // Each `(` still open: the word before it, and how many `{` are open
-    // around it. Each `{` and `${` still open: what it is, and the `asks`
-    // around it.
-    let mut parens: Vec<(Said, usize)> = Vec::new();
-    let mut braces: Vec<(Brace, usize)> = Vec::new();
+    // Each `(` and `[` still open: the word before it, how many `{` are open
+    // around it, and the words there. Each `{` and `${` still open.
+    let mut parens: Vec<(Said, usize, Words)> = Vec::new();
+    let mut braces: Vec<Open> = Vec::new();
+    // Each class whose `{` is still to come: whether it is a value, and how
+    // many brackets are open around it.
+    let mut classes: Vec<(bool, usize)> = Vec::new();
+    let mut arrows: Vec<Arrow> = Vec::new();
+    let mut words = Words { awaits: module, yields: false };
     // No regex closes before here: its line was read to the end once.
     let mut no_regex = 0;
     let mut open = LeftOpen::default();
@@ -3329,6 +3460,9 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             if !to_line_end && text[i..end].contains(line_end) {
                 line_start = true;
                 statement |= said == Said::Ends;
+                if matches!(said, Said::Async { .. }) {
+                    said = Said::Nothing;
+                }
             }
             told(Part::Comment, i, end);
             i = end;
@@ -3339,14 +3473,20 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             if line_end(c) {
                 line_start = true;
                 statement |= said == Said::Ends;
+                if matches!(said, Said::Async { .. }) {
+                    said = Said::Nothing;
+                }
             }
             i += c.len_utf8();
             continue;
         }
-        line_start = false;
-        let puts_end = b == b'}' && matches!(braces.last(), Some((Brace::Put, _)));
+        let first = std::mem::take(&mut line_start);
+        let depth = parens.len() + braces.len();
+        let puts_end = b == b'}' && braces.last().is_some_and(|open| open.brace == Brace::Put);
         if matches!(b, b'"' | b'\'' | b'`') || puts_end {
-            (dot, said, statement) = (false, Said::Nothing, false);
+            // A method's name may be a string.
+            said = if matches!(b, b'"' | b'\'') { said.named() } else { Said::Nothing };
+            (dot, statement) = (false, false);
             value = true;
             let from = i + 1;
             if matches!(b, b'"' | b'\'') {
@@ -3355,13 +3495,14 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
                 i = end;
                 continue;
             }
-            if puts_end {
-                asks = braces.pop().map_or(0, |(_, around)| around);
+            if let Some(open) = braces.pop_if(|_| puts_end) {
+                end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+                (asks, words) = (open.asks, open.words);
             }
             i = from;
             while i < bytes.len() && bytes[i] != b'`' {
                 if bytes[i..].starts_with(b"${") {
-                    braces.push((Brace::Put, std::mem::take(&mut asks)));
+                    braces.push(Open { brace: Brace::Put, asks: std::mem::take(&mut asks), words });
                     value = false;
                     break;
                 }
@@ -3387,16 +3528,40 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             let end = text[i..].find(|c: char| !in_name(c) || c == '#').map_or(bytes.len(), |end| i + end);
             let word = &text[i..end];
             // `for (a of b)` has an `of` past what it sets; any other is a name.
-            let of = word == "of" && value && parens.last() == Some(&(Said::For, braces.len()));
-            value = dot || !(of || BEFORE_REGEX.contains(&word));
-            statement = !dot && matches!(word, "do" | "else");
-            said = match word {
-                _ if dot => Said::Nothing,
-                "if" | "while" | "with" => Said::Head,
-                "for" => Said::For,
+            let of = word == "of" && value && parens.last().is_some_and(|round| round.0 == Said::For && round.1 == braces.len());
+            // A word on a new line past a value starts a statement.
+            if first && value && !dot && !matches!(word, "in" | "instanceof") {
+                end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+            }
+            let operator = match word {
                 // `for await (…)` is a `for (…)`.
-                "await" if said == Said::For => Said::For,
-                "return" | "yield" => Said::Ends,
+                "await" => module || words.awaits || said == Said::For,
+                "yield" => words.yields,
+                _ => of || BEFORE_REGEX.contains(&word),
+            };
+            // Whether a value starts here, and so a function's or a class's is
+            // one.
+            let starts = !value && (!statement || said == Said::Arrow) && said != Said::Default;
+            if let (Said::Class { value }, false) = (said, dot) {
+                classes.push((value, depth));
+            }
+            value = dot || !operator;
+            statement = !dot && matches!(word, "do" | "else");
+            said = match (word, said) {
+                // Its name, a private one too.
+                (_, Said::Function { .. }) => said,
+                _ if dot || of => Said::Nothing,
+                ("function", Said::Async { value }) => Said::Function { words: Words { awaits: true, yields: false }, value },
+                ("function", _) => Said::Function { words: Words::default(), value: starts },
+                (_, Said::Async { .. }) => said.named(),
+                ("async", _) => Said::Async { value: starts },
+                ("class", _) => Said::Class { value: starts },
+                ("if" | "while" | "with", _) => Said::Head,
+                ("for", _) | ("await", Said::For) => Said::For,
+                ("return", _) => Said::Ends,
+                ("yield", _) if operator => Said::Ends,
+                ("default", _) => Said::Default,
+                ("static", _) => Said::Static,
                 _ => Said::Nothing,
             };
             dot = false;
@@ -3405,6 +3570,7 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
         }
         // `a++ / b` divides and `++/a/.lastIndex` does not: as before it.
         if matches!(b, b'+' | b'-') && next == Some(b) {
+            said = Said::Nothing;
             i += 2;
             continue;
         }
@@ -3418,24 +3584,87 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             i += 2;
             continue;
         }
+        if b == b'=' && next == Some(b'>') {
+            arrows.push(Arrow { depth, asks, words });
+            let awaits = said == Said::Called || matches!(said, Said::Function { words, .. } if words.awaits);
+            words = Words { awaits, yields: false };
+            // Its `{` opens its body.
+            (value, dot, said, statement) = (false, false, Said::Arrow, true);
+            i += 2;
+            continue;
+        }
+        let in_body = braces.last().is_some_and(|open| matches!(open.brace, Brace::Object | Brace::Class { .. }));
+        let after = match b {
+            b'#' => said.named(),
+            b'*' => match said {
+                // Anywhere but in an object or a class, an `async` is a name.
+                Said::Async { .. } if !in_body => Said::Nothing,
+                Said::Async { .. } => Said::Function { words: Words { awaits: true, yields: true }, value: false },
+                Said::Function { words, value } => Said::Function { words: Words { yields: true, ..words }, value },
+                // A method's, where nothing is there to multiply.
+                _ if (said == Said::Static && in_body) || !(value || said == Said::Ends || bytes[..i].ends_with(b"*")) => Said::Function { words: Words { awaits: false, yields: true }, value: false },
+                _ => Said::Nothing,
+            },
+            _ => Said::Nothing,
+        };
+        let before = std::mem::replace(&mut said, after);
         (value, statement) = match b {
             b'(' => {
-                parens.push((said, braces.len()));
+                parens.push((before, braces.len(), words));
+                // What a function takes is read with its own words.
+                if let Said::Function { words: own, .. } = before {
+                    words = own;
+                }
                 (false, false)
             }
-            b')' => {
-                let head = matches!(parens.pop(), Some((Said::Head | Said::For, _)));
+            b'[' => {
+                parens.push((before.named(), braces.len(), words));
+                (false, false)
+            }
+            b')' | b']' => {
+                let closed = parens.pop();
+                end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+                let (round, _, around) = closed.unwrap_or((Said::Nothing, 0, words));
+                words = around;
+                // What a function takes, or its name worked out (`[a]() {}`).
+                said = if matches!(round, Said::Async { .. }) { Said::Called } else { round.named() };
+                let head = b == b')' && matches!(round, Said::Head | Said::For);
                 (!head, head)
             }
             b'{' => {
-                let brace = if value || statement { Brace::Block } else { Brace::Object };
-                braces.push((brace, std::mem::take(&mut asks)));
-                (false, brace == Brace::Block)
+                let around = words;
+                while classes.last().is_some_and(|class| class.1 > depth) {
+                    classes.pop();
+                }
+                let mut open = Open { brace: Brace::Block, asks: std::mem::take(&mut asks), words: around };
+                match before {
+                    Said::Function { words: own, value: written } if value => {
+                        open.brace = if written { Brace::Function } else { Brace::Block };
+                        words = own;
+                    }
+                    Said::Arrow => open.words = arrows.pop().map_or(around, |arrow| arrow.words),
+                    Said::Class { value } => open.brace = Brace::Class { value },
+                    _ if value && classes.last().is_some_and(|class| class.1 == depth) => open.brace = Brace::Class { value: classes.pop().is_some_and(|class| class.0) },
+                    // A method's body.
+                    _ if value && in_body => words = Words::default(),
+                    // A block on a new line, past what an arrow gives back.
+                    _ if value => {
+                        end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+                        open.words = words;
+                    }
+                    _ if statement => {}
+                    _ => open.brace = Brace::Object,
+                }
+                let object = open.brace == Brace::Object;
+                braces.push(open);
+                (false, !object)
             }
             b'}' => {
-                let (brace, around) = braces.pop().unwrap_or((Brace::Block, 0));
-                asks = around;
-                (brace == Brace::Object, brace == Brace::Block)
+                end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+                let open = braces.pop().unwrap_or(Open { brace: Brace::Block, asks: 0, words });
+                (asks, words) = (open.asks, open.words);
+                let value = matches!(open.brace, Brace::Object | Brace::Function | Brace::Class { value: true });
+                (value, !value)
             }
             b'?' => {
                 // `a?.b` asks nothing, and `a?.5:b` does.
@@ -3445,18 +3674,20 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
                 (false, false)
             }
             // A `?`'s, a property's, or a label's and a `case`'s.
-            b':' if asks > 0 => {
-                asks -= 1;
-                (false, false)
+            b':' => {
+                end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth && arrow.asks >= asks);
+                let asked = asks > 0;
+                asks -= usize::from(asked);
+                (false, !asked && braces.last().is_none_or(|open| open.brace != Brace::Object))
             }
-            b':' => (false, !matches!(braces.last(), Some((Brace::Object, _)))),
-            b';' => (false, true),
-            // An arrow's `{` opens its body.
-            b'>' => (false, i > 0 && bytes[i - 1] == b'='),
-            b']' | b'.' => (true, false),
+            b',' | b';' => {
+                end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+                (false, b == b';')
+            }
+            b'.' => (true, false),
             _ => (false, false),
         };
-        (dot, said) = (matches!(b, b'.' | b'#'), Said::Nothing);
+        dot = matches!(b, b'.' | b'#');
         i += 1;
     }
 }
@@ -4832,13 +5063,29 @@ mod tests {
         FIRST.get_or_init(std::time::Instant::now).elapsed()
     }
 
-    /// Review 1's worst cases (#9044 P1-3), each 2 MiB or near it: linear
-    /// now, so each is done in a moment even in a test build. Held to the CPU
-    /// time it takes: beside the rest of the suite one waited past the bound.
+    /// Lints each of `cases`, 2 MiB or near it, and holds it to the CPU time it
+    /// takes: beside the rest of the suite one waited past the bound. Linear,
+    /// each is done in a moment even in a test build.
+    fn linted_in_linear_time(cases: &[(&str, String)]) {
+        for (what, html) in cases {
+            assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
+            let (started, began) = (std::time::Instant::now(), cpu_time());
+            let linted = check(html);
+            let _ = kit_needed(html, 3);
+            let took = cpu_time() - began;
+            eprintln!("{what}: {} bytes, {} problems, {took:?} of CPU in {:?}", html.len(), linted.total, started.elapsed());
+            assert!(linted.issues.len() <= PER_RULE_MOST * RULES.len());
+            assert!(took < std::time::Duration::from_secs(10), "{what} took {took:?}");
+        }
+    }
+
+    // Review 1's worst cases (#9044 P1-3) and those since, in tests of their
+    // own that run side by side.
+
     #[test]
-    fn a_two_mebibyte_page_is_linted_in_linear_time() {
+    fn a_two_mebibyte_page_of_controls_and_the_sdk_is_linted_in_linear_time() {
         let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
-        let cases: Vec<(&str, String)> = vec![
+        linted_in_linear_time(&[
             ("h1 x 500k", "<h1>".repeat(most / 4)),
             ("hash runs", format!("<style>a{{--x:{}}}</style>", "#g".repeat((most - 32) / 2))),
             ("url( x 500k", format!("<style>a{{b:{}}}</style>", "url(".repeat((most - 32) / 4))),
@@ -4858,6 +5105,13 @@ mod tests {
             ("classes", format!("<p class=\"{}\">x</p>", "u-bar-x u- ".repeat((most - 32) / 11))),
             ("taken apart", format!("<script>pill.ui;{}</script>", "{{}={ui}=pill ".repeat((most - 48) / 14))),
             ("helpers called on nothing", format!("<script>pill.ui;{}</script>", ". \n tabs ?. ".repeat((most - 48) / 13))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_icons_and_names_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Calls, values and tags with no end, each inside the one before.
             ("icons called for ever", format!("<script>{}</script>", "icon(".repeat((most - 32) / 5))),
             ("icons in values with no end", format!("<script>{}</script>", "icon=\"${".repeat((most - 32) / 8))),
@@ -4871,6 +5125,13 @@ mod tests {
             ("ui aliases", format!("<script>{}</script>", (0..most / 14).map(|n| format!("a{n}=b.ui;")).collect::<String>())),
             // Menus of anything, and anchors and rules that are none.
             ("menus and anchors", format!("<script>{}</script>", "a.menu ;, anchor ; ( \"-\" ;".repeat((most - 32) / 28))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_comments_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Comments before nothing, with no end, and one after another.
             ("comments and rules", format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
             ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
@@ -4885,6 +5146,13 @@ mod tests {
             ("strings over lines", format!("<script>{}</script>", "'\\\r\n".repeat((most - 32) / 4))),
             ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
             ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_schemes_and_opens_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // A scheme, and an `open`, each before a comment with no end or
             // spaces that go on.
             ("schemes before comments", format!("<script>{}</script>", "src\"https:\"/*".repeat((most - 32) / 13))),
@@ -4895,6 +5163,13 @@ mod tests {
             ("spaces before an address", format!("<script>pill.open({}\"https:\"{}</script>", " ".repeat(most / 2), "\"https:\" ".repeat(most / 20))),
             ("settings blocks", "<i id=\"pill-customize\">".repeat(most / 23)),
             ("a settings block with no end", format!("<script type=\"application/json\" id=\"pill-customize\">{}", "[".repeat(most - 64))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_emoji_and_escapes_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Emoji, and text past ASCII that is none: as themselves, and
             // with each kind of escape, whole and with no end.
             ("emoji", format!("<p>{}</p>", "\u{2705}".repeat((most - 32) / 3))),
@@ -4910,6 +5185,13 @@ mod tests {
             ("ranges in a script", format!("<script>'{}'</script>", "\\u2705-".repeat((most - 32) / 7))),
             ("script escapes with no end", format!("<script>'\u{e9}{}'</script>", "\\u{0".repeat((most - 32) / 4))),
             ("a script escape of zeros", format!("<script>'\u{e9}\\u{{{}'</script>", "0".repeat(most - 48))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_strings_and_regexes_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Strings, escapes and comments in a style, whole and with no
             // end; regexes, divisions and templates likewise.
             ("strings in a style", format!("<style>/**/{}</style>", "'/*'\"\\\"*/\" ".repeat((most - 32) / 11))),
@@ -4922,6 +5204,13 @@ mod tests {
             ("divisions", format!("<script>{}</script>", "a/".repeat((most - 32) / 2))),
             ("templates in templates", format!("<script>{}</script>", "`${".repeat((most - 32) / 3))),
             ("braces in templates", format!("<script>`${{{}</script>", "{`}`}".repeat((most - 48) / 5))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_addresses_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Addresses on other lines than what calls them: many in one call,
             // in one object and in one chain, each in a call of its own, and each
             // after spaces that go on.
@@ -4932,6 +5221,13 @@ mod tests {
             ("addresses after gaps", format!("<script>{}</script>", format!("a({}\"//a\")", "\n".repeat(1000)).repeat((most - 32) / 1008))),
             ("a long name that calls", format!("<script>{}(\n{}</script>", "a.".repeat(most / 4), "\"//a\",\n".repeat(most / 18))),
             ("names that call in calls", format!("<script>{}</script>", "a.b?.(\n\"//a\",".repeat((most - 32) / 13))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_addresses_in_strings_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Strings in what templates put in, those written over lines, and
             // those that a U+2028 or a carriage return is in.
             ("addresses in templates", format!("<script>{}</script>", "`${\n\"//a\"}`".repeat((most - 32) / 11))),
@@ -4943,22 +5239,39 @@ mod tests {
             ("strings with no end past U+2028", format!("<script>{}</script>", "'\u{2028}\\".repeat((most - 32) / 5))),
             ("both quotes with no end past U+2028", format!("<script>{}</script>", "'\u{2028}\"\u{2029}a=".repeat((most - 32) / 10))),
             ("regexes that hold quotes", format!("<script>{}</script>", "a(/\"/g,\n\"//a\")".repeat((most - 32) / 14))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_sizes_and_pictures_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
             // Sizes, and tokens put in, each inside the one before.
             ("sizes with no end", format!("<style>.a{{font:{}}}</style>", "calc(".repeat((most - 32) / 5))),
             ("sizes", format!("<style>.a{{font:{} var(--u-sans)}}</style>", "max(1px,min(2px,3px))/".repeat((most - 48) / 22))),
             ("families put in with no end", format!("<script>a.fontFamily=`{}`</script>", "var(--u-${a}".repeat((most - 48) / 12))),
             ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
-        ];
-        for (what, html) in &cases {
-            assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
-            let (started, began) = (std::time::Instant::now(), cpu_time());
-            let linted = check(html);
-            let _ = kit_needed(html, 3);
-            let took = cpu_time() - began;
-            eprintln!("{what}: {} bytes, {} problems, {took:?} of CPU in {:?}", html.len(), linted.total, started.elapsed());
-            assert!(linted.issues.len() <= PER_RULE_MOST * RULES.len());
-            assert!(took < std::time::Duration::from_secs(10), "{what} took {took:?}");
-        }
+            // Pictures with no end, each address looking for the name it is in.
+            ("pictures with no end", format!("<style>.a{{b:{}</style>", "image-set('".repeat((most - 32) / 11))),
+            ("pictures and far addresses", format!("<style>.a{{b:{}</style>", "image-set(\n'//a' ".repeat((most - 32) / 17))),
+        ]);
+    }
+
+    #[test]
+    fn a_two_mebibyte_page_of_functions_and_callbacks_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        linted_in_linear_time(&[
+            // Names that end as one that loads does, and callbacks handed to Pill.
+            ("names that end in action", format!("<script>{}</script>", "action".repeat((most - 48) / 6))),
+            ("actions of actions", format!("<script>{}</script>", "action.".repeat((most - 48) / 7))),
+            ("callbacks handed to Pill", format!("<script>{}</script>", "pill.x(()=>a=\n\"//a\",".repeat((most - 48) / 20))),
+            ("callbacks in one call", format!("<script>pill.x({}</script>", "()=>a=\n\"//a\",".repeat((most - 48) / 13))),
+            // Functions, classes and arrows, each inside the one before.
+            ("functions in functions", format!("<script>{}</script>", "async function*a(b=".repeat((most - 48) / 19))),
+            ("bodies in bodies", format!("<script>{}</script>", "x=function(){".repeat((most - 48) / 13))),
+            ("classes with no body", format!("<script>{}</script>", "class a extends ".repeat((most - 48) / 16))),
+            ("arrows that give arrows", format!("<script>{}</script>", "async a=>".repeat((most - 48) / 9))),
+        ]);
     }
 
     #[test]

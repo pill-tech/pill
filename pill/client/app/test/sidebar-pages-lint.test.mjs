@@ -383,6 +383,17 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "sizes with no end": "<style>.a{font:" + fill("calc(") + "}</style>",
     "sizes": "<style>.a{font:" + fill("max(1px,min(2px,3px))/") + " var(--u-sans)}</style>",
     "a size's name for ever": "<style>.a{font:" + fill("c") + "}</style>",
+    "pictures and far addresses": "<style>.a{b:" + fill("image-set(\n'//a' ") + "</style>",
+    // Names that end as one that loads does, and callbacks handed to Pill.
+    "names that end in action": "<script>" + fill("action") + "</script>",
+    "actions of actions": "<script>" + fill("action.") + "</script>",
+    "callbacks handed to Pill": "<script>" + fill('pill.x(()=>a=\n"//a",') + "</script>",
+    "callbacks in one call": "<script>pill.x(" + fill('()=>a=\n"//a",') + "</script>",
+    // Functions, classes and arrows, each inside the one before.
+    "functions in functions": "<script>" + fill("async function*a(b=") + "</script>",
+    "bodies in bodies": "<script>" + fill("x=function(){") + "</script>",
+    "classes with no body": "<script>" + fill("class a extends ") + "</script>",
+    "arrows that give arrows": "<script>" + fill("async a=>") + "</script>",
   };
   for (const [name, html] of Object.entries(cases)) {
     let found;
