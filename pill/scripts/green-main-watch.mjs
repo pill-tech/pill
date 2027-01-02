@@ -44,8 +44,9 @@
 //      run with the steps skipped behind it, so they are judged when it
 //      passes; killed again it is neither red nor green this tick
 //      (`infra-error`, nobody blamed), and so is a step its retry skips (a
-//      need that passed before failed). Every step is judged on its own from
-//      here.
+//      need that passed before failed). A step that only `uses` one killed
+//      twice runs without it and is judged, on head and on every commit below.
+//      Every step is judged on its own from here.
 //   4. A step that passes resolves its own open incident at once, even while
 //      another step is red; not one that passed without a step it `uses`, as
 //      the tests that want that one were skipped. `last_green` moves to head
@@ -65,8 +66,11 @@
 //      the culprit once more (green this time: `flaky`, P1, no revert; a step
 //      it needs failing there, or a pass without one it uses that its red run
 //      had, settles nothing: once more again, and still unsettled the culprit
-//      is not pinned, as above). A regression files a P0 incident on
-//      `ops/deploys` (labels kind=incident severity=p0 status=open
+//      is not pinned, as above). Candidates the bisect never ran are told from
+//      those it could not check in full. Red on head with a step it `uses` that
+//      the culprit's red run was without, the incident says so and lists the
+//      skipped commits as candidates too (label `also_candidates`).
+//      A regression files a P0 incident on `ops/deploys` (labels kind=incident severity=p0 status=open
 //      source=green-main-watch culprit last_green red_head step) and replies
 //      on the culprit's `waves/merges` root when its merge names one. Its
 //      incident is in the state as soon as it is filed. A refused incident
@@ -502,14 +506,17 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
  *   them) and what they `needs` and `uses`, as the whole suite: nothing stops
  *   it, a step whose `needs` went red is skipped. One it `uses` killed again
  *   holds nothing up either.
+ * `pastKilled` (with `onlyStep`): one it only `uses` that is killed is as a red
+ * one: `onlyStep` runs all the same, and the run is not `infra` for that one.
  * `beat` (or the factory's) runs before each install and before and after
  * each step, so a long suite keeps the watcher's claim fresh.
  * Returns { ok, steps, failures: [{ step, tail, code, signal, timedOut, infra, logFile }],
- * skipped: [names], failed, tail, infra, logFile } (`failed`... from `onlyStep`'s own failure, else the first).
+ * skipped: [names], failed, tail, infra, logFile } (`failed`... from `onlyStep`'s own failure, else one of a
+ * step it `needs`, else the first).
  */
 export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, runStep = runShell, beat: factoryBeat = null }) {
   let n = 0;
-  return ({ tip, onlyStep = null, onlySteps = null, lastGreen = null, beat = factoryBeat }) => {
+  return ({ tip, onlyStep = null, onlySteps = null, pastKilled = false, lastGreen = null, beat = factoryBeat }) => {
     const alive = () => beat && beat();
     alive();
     const dir = worktree.checkout(tip);
@@ -528,9 +535,10 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
     const needed = onlyStep ? needsOf(steps, onlyStep).add(onlyStep) : null;
     const done = () => {
       writeFileSync(logFile, text);
-      const first = failures.find((f) => f.step === onlyStep) || failures[0];
+      const first = failures.find((f) => f.step === onlyStep) || failures.find((f) => needed?.has(f.step)) || failures[0];
+      const infra = !!first?.infra && !(onlyStep && pastKilled && !needed.has(first.step));
       return first
-        ? { ok: false, steps, failures, skipped, failed: first.step, tail: first.tail, code: first.code, signal: first.signal, timedOut: first.timedOut, infra: first.infra, logFile }
+        ? { ok: false, steps, failures, skipped, failed: first.step, tail: first.tail, code: first.code, signal: first.signal, timedOut: first.timedOut, infra, logFile }
         : { ok: true, steps, failures, skipped, logFile };
     };
     const fail = (step, res) => {
@@ -538,10 +546,10 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
       red.add(step.name);
       if (res.infra) killed.add(step.name);
     };
-    /** Whether `onlyStep` ends here: not for a red step it only uses. */
-    const stops = (step, res) => !!onlyStep && (needed.has(step.name) || !!res.infra);
+    /** Whether `onlyStep` ends here: not for a red step it only uses (nor, `pastKilled`, a killed one). */
+    const stops = (step, res) => !!onlyStep && (needed.has(step.name) || (!!res.infra && !pastKilled));
     for (const step of steps) {
-      const blocked = (step.needs || []).find((d) => red.has(d) || skipped.includes(d)) || (onlySteps ? null : (step.uses || []).find((d) => killed.has(d)));
+      const blocked = (step.needs || []).find((d) => red.has(d) || skipped.includes(d)) || (onlySteps || pastKilled ? null : (step.uses || []).find((d) => killed.has(d)));
       if (blocked) {
         skipped.push(step.name);
         red.add(step.name);
@@ -1303,13 +1311,19 @@ export function runTick(opts, deps) {
       const res = state.heartbeat?.();
       if (res && res.ok === false) throw new Error(`state lock lost (heartbeat refused: ${res.error}); another watcher took it`);
     };
-    /** One step on one commit; killed twice is TickAbort (infra), nobody blamed. */
+    const killedOnHead = new Set(); // killed twice there
+    /**
+     * One step on one commit; killed twice (it, or one it needs) is TickAbort (infra), nobody blamed. One it only
+     * uses killed twice did not pass, no more: the step runs without it, as on head. Killed twice on head already,
+     * that one gets one try here, or every probe would wait for two timeouts.
+     */
     const check = (args) => {
-      let r = verify({ lastGreen, beat, ...args });
+      const pastKilled = [...needsOf(plannedSteps, args.onlyStep, { uses: true })].some((d) => killedOnHead.has(d));
+      let r = verify({ lastGreen, beat, pastKilled, ...args });
       beat();
       if (!r.ok && r.infra) {
         log(`verify ${short(args.tip)}: ${r.failed} was killed (${r.timedOut ? "timed out" : r.signal || `exit ${r.code}`}); once more`);
-        r = verify({ lastGreen, beat, ...args });
+        r = verify({ lastGreen, beat, pastKilled: true, ...args });
         beat(); // still ours before anything is acted on: a watcher that lost its claim posts nothing
       }
       if (!r.ok && r.infra) throw new TickAbort("infra-error", { step: r.failed, tail: r.tail, logFile: r.logFile, tip: args.tip });
@@ -1351,8 +1365,10 @@ export function runTick(opts, deps) {
       skipped = skipped.filter((name) => !behind.includes(name));
       for (const name of retry) {
         const fa = againFailures.find((x) => x.step === name);
-        if (fa?.infra) infra.push({ step: name, tail: fa.tail, logFile: fa.logFile });
-        else if (fa) failures.push(fa);
+        if (fa?.infra) {
+          infra.push({ step: name, tail: fa.tail, logFile: fa.logFile });
+          killedOnHead.add(name);
+        } else if (fa) failures.push(fa);
         else if (againSkipped.has(name)) skipped.push(name);
       }
       // A step that passed on the full suite and failed on the retry (a need of a killed step): not judged this tick.
@@ -1597,6 +1613,17 @@ function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, 
   let from = found.index;
   while (from > 0 && !(runs.has(commits[from - 1]) && passedLike(runs.get(commits[from - 1]), step, redWithout(culprit)))) from--;
   found.candidates = commits.slice(from, found.index + 1);
+  // Red on head with a step the culprit's red run was without: the tests that want that one may be red on head for
+  // another commit, one the bisect skipped or one after the culprit. Said on the incident, the culprit named all the same.
+  const headHad = redWithout(culprit).filter((d) => !without.includes(d));
+  const cleared = commits.findLastIndex((sha, i) => i < found.index && verdicts.get(sha) === false); // passed there with all head had
+  const also = headHad.length ? found.skipped.filter((sha) => commits.indexOf(sha) > cleared && !found.candidates.includes(sha)) : [];
+  const alsoLabel = also.length ? { also_candidates: also.map(short).join(",").slice(0, 250) } : {};
+  const ticked = (shas) => shas.map((sha) => `\`${short(sha)}\``).join(", ");
+  const names = (steps) => `\`${steps.join("`, `")}\``;
+  const alsoLines = headHad.length
+    ? [`\`${step}\` was red on head with ${names(headHad)} passing, but at \`${short(culprit)}\` without: its tests that want ${names(headHad)} were skipped there, so what is red on head may be another commit's. Also candidates: ${also.length ? `${ticked(also)} (skipped by the bisect, not cleared), and ` : ""}any commit after \`${short(culprit)}\`.`]
+    : [];
   // Once more on the culprit: red twice is a regression, green the second time is a flake. A step it
   // needs failing on the confirm run settles nothing (the step never ran): once more again, and still
   // unsettled the culprit is not pinned (filed with its candidates, never reverted).
@@ -1613,19 +1640,26 @@ function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, 
   const needs = unconfirmed && onlyUsed(again, step) ? "uses" : "needs";
   const unsure = found.candidates.length > 1 || unconfirmed;
   const info = culpritInfo(git, culprit);
-  const bisect = { range: commits.length, tested: tested.map(([sha, r]) => ({ sha, red: r })), ...(found.known ? { known: true } : {}), ...(found.skipped.length ? { skipped: found.skipped } : {}), ...(unsure ? { candidates: found.candidates } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) };
+  const bisect = { range: commits.length, tested: tested.map(([sha, r]) => ({ sha, red: r })), ...(found.known ? { known: true } : {}), ...(found.skipped.length ? { skipped: found.skipped } : {}), ...(unsure ? { candidates: found.candidates } : {}), ...(also.length ? { also } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) };
   const skippedText = found.skipped.length ? `, ${found.skipped.length} skipped (a step \`${step}\` needs or uses failed there)` : "";
   const runsText = `${tested.length} bisect probe${tested.length === 1 ? "" : "s"}${found.known ? " (a culprit already found this tick, and its parent)" : ""}${skippedText} + ${confirms} confirm run${confirms === 1 ? "" : "s"} (after the full suite on head and a check of the last green)`;
+  // What a pass was without, and whether the culprit's red run was too (the last green's may have lacked more).
   const lacking = (r) => {
-    const names = r ? usesNotPassed(r, step) : [];
-    return names.length ? ` without \`${names.join("`, `")}\` (not passing there, nor where \`${step}\` was red)` : "";
+    const all = r ? usesNotPassed(r, step) : [];
+    const inBoth = all.filter((d) => redWithout(culprit).includes(d));
+    const here = all.filter((d) => !inBoth.includes(d));
+    const parts = [
+      ...(inBoth.length ? [`without ${names(inBoth)} (not passing there, nor where \`${step}\` was red)`] : []),
+      ...(here.length ? [`without ${names(here)} (not passing there this time, but passing where \`${step}\` was red: the tests that want it were not run again there)`] : []),
+    ];
+    return parts.length ? ` ${parts.join(" and ")}` : "";
   };
   if (!unconfirmed && !stepRedIn(again, step)) {
     const seq = fileIncident(opts, board, summary, {
       severity: "p1",
       title: `\`${step}\` is flaky on main: red at \`${short(head)}\`, bisected to \`${short(culprit)}\` ${quoteSubject(info)}, which then passed when run again`,
-      labels: { culprit, last_green: lastGreen, red_head: head, step, flaky: "true" },
-      lines: [`Range \`${short(lastGreen)}..${short(head)}\` (${commits.length} first-parent commits, ${runsText}).${lacking(again) ? ` It passed${lacking(again)}.` : ""} Nothing reverted.`],
+      labels: { culprit, last_green: lastGreen, red_head: head, step, flaky: "true", ...alsoLabel },
+      lines: [`Range \`${short(lastGreen)}..${short(head)}\` (${commits.length} first-parent commits, ${runsText}).${lacking(again) ? ` It passed${lacking(again)}.` : ""} Nothing reverted.`, ...alsoLines],
       tail: red?.tail || f.tail,
       logFile: red?.logFile || f.logFile,
     });
@@ -1634,16 +1668,29 @@ function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, 
   if (unsure) {
     const list = found.candidates.map(short);
     const several = list.length > 1;
-    const before = list.slice(0, -1).map((c) => `\`${c}\``).join(", ");
+    // Those before the culprit: run, but not in full, or never run (the bisect went past them on a later pass
+    // without a step the culprit's red run had, so that pass does not clear them).
+    const before = found.candidates.slice(0, -1);
+    const partial = before.filter((sha) => runs.has(sha));
+    const notRun = before.filter((sha) => !runs.has(sha));
+    const uncleared = [
+      ...(partial.length ? [`could not check it in full: ${ticked(partial)}`] : []),
+      ...(notRun.length ? [`were not run, as a later commit passed, but without a step it uses that passed at \`${short(culprit)}\`, which clears none of them: ${ticked(notRun)}`] : []),
+    ].join("; or ");
+    const fix = [
+      ...(unconfirmed ? [`fix \`${need}\` (flaky?)`] : partial.length ? ["fix the step it needs or uses on those commits"] : []),
+      ...(notRun.length ? [`run \`${step}\` on those not run`] : []),
+    ].join(", ");
     const seq = fileIncident(opts, board, summary, {
       severity: "p0",
       title: several
-        ? `main went red on \`${step}\` at one of ${list.length} commits \`${list[0]}\`..\`${short(culprit)}\`: the step could not be checked in full on all but the last (a step it needs or uses failed there)`
+        ? `main went red on \`${step}\` at one of ${list.length} commits \`${list[0]}\`..\`${short(culprit)}\`: ${notRun.length ? `only the last was seen red, and those before it are not cleared (${partial.length} not checked in full, ${notRun.length} not run)` : "the step could not be checked in full on all but the last (a step it needs or uses failed there)"}`
         : `main went red on \`${step}\`, first seen red at \`${short(culprit)}\` ${quoteSubject(info)}, but not confirmed there (a step it ${needs} failed on ${confirms} confirm runs)`,
-      labels: { culprit, last_green: lastGreen, red_head: head, step, candidates: list.join(",").slice(0, 250), ...(unconfirmed ? { unconfirmed: "true" } : {}) },
+      labels: { culprit, last_green: lastGreen, red_head: head, step, candidates: list.join(",").slice(0, 250), ...alsoLabel, ...(unconfirmed ? { unconfirmed: "true" } : {}) },
       lines: [
-        `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}. \`${short(culprit)}\` ${quoteSubject(info)} is the first commit it ran red on${unconfirmed ? `, once: on the confirm run${confirms === 1 ? "" : "s"} \`${need}\`, which \`${step}\` ${needs}, failed there, so \`${step}\` ${needs === "uses" ? "passed there without the tests that want it" : "never ran again"}` : ", twice"}${several ? `; the commits before it back to a green one could not check it in full: ${before}` : ""}.`,
-        `Nothing reverted (the culprit is not known for sure). ${unconfirmed ? `Fix \`${need}\` (flaky?)` : "Fix the step it needs or uses on those commits"}, or find the culprit by hand.`,
+        `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}. \`${short(culprit)}\` ${quoteSubject(info)} is the first commit it ran red on${unconfirmed ? `, once: on the confirm run${confirms === 1 ? "" : "s"} \`${need}\`, which \`${step}\` ${needs}, failed there, so \`${step}\` ${needs === "uses" ? "passed there without the tests that want it" : "never ran again"}` : ", twice"}${several ? `; the commits before it back to a green one ${uncleared}` : ""}.`,
+        `Nothing reverted (the culprit is not known for sure). ${fix[0].toUpperCase()}${fix.slice(1)}, or find the culprit by hand.`,
+        ...alsoLines,
       ],
       tail: red?.tail || f.tail,
       logFile: red?.logFile || f.logFile,
@@ -1655,9 +1702,10 @@ function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, 
   const seq = fileIncident(opts, board, summary, {
     severity: "p0",
     title: `main went red at \`${short(culprit)}\` ${quoteSubject(info)}: \`${step}\``,
-    labels: { culprit, last_green: lastGreen, red_head: head, step, ...(info.seq ? { merge_seq: String(info.seq) } : {}) },
+    labels: { culprit, last_green: lastGreen, red_head: head, step, ...(info.seq ? { merge_seq: String(info.seq) } : {}), ...alsoLabel },
     lines: [
       `Bisected \`${short(lastGreen)}..${short(head)}\`: ${commits.length} first-parent commits, ${runsText}; the culprit failed twice and its parent \`${short(parent)}\` passed${lacking(parent === lastGreen ? baseRun : runs.get(parent))}.`,
+      ...alsoLines,
       ...(incidentOf.has(culprit) ? [`The same culprit broke another step this tick: #${incidentOf.get(culprit)}.`] : []),
       `Culprit: \`${culprit}\` ${quoteSubject(info)} by ${info.author}${info.seq ? ` (\`${MERGES_CHANNEL}\` #${info.seq}${info.branch ? `, branch \`${info.branch}\`` : ""}${info.item ? `, ${info.item}` : ""})` : ""}.`,
       opts.revert === "off" ? "Revert it (`git revert -m 1` for a merge) or fix forward; other lanes keep merging." : `Revert (\`--revert ${opts.revert}\`): being made and checked; the outcome follows here.`,
@@ -1783,7 +1831,7 @@ export function tryRevert(opts, deps, { culprit, head, info, step, lastGreen, ch
     try {
       const r = check({ tip: commit, onlyStep: step });
       if (r.ok) return null;
-      if (!stepRedIn(r, step)) return `\`${r.failed}\`, which \`${step}\` ${onlyUsed(r, step) ? "uses" : "needs"}, is red with the revert (${short(commit)}): \`${step}\` could not be checked${onlyUsed(r, step) ? " in full" : ""}, not pushed`;
+      if (!stepRedIn(r, step)) return `\`${r.failed}\`, which \`${step}\` ${onlyUsed(r, step) ? "uses" : "needs"}, ${failuresOf(r)[0].infra ? "was killed" : "is red"} with the revert (${short(commit)}): \`${step}\` could not be checked${onlyUsed(r, step) ? " in full" : ""}, not pushed`;
       return `\`${step}\` is still red with the revert (${short(commit)}): more than one commit is involved`;
     } catch (err) {
       if (err instanceof TickAbort) return `checking the revert ${short(commit)} was killed twice (${err.detail.step || step}): not pushed`;
