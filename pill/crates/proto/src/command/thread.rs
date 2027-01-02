@@ -218,8 +218,9 @@ pub struct ThreadRegister {
     // `finish` persists (R1.2): the first `finish` over a registration
     // whose latest revision says otherwise is a revision of its own, even
     // with the same fields; said again, it only confirms. What moves the
-    // latest reason (`SqliteStore::registration_summary`) on from it is the
-    // thread's (or the member's) own later revision under another reason:
+    // latest reason (`SqliteStore::registration_summary`) on from it is a
+    // later revision under another reason, by any who may register the
+    // thread (itself, one that started it, its project's Hive, the member):
     // changed fields, or (but for `hourly_refresh`) `focus_paths` given,
     // even with every field the same. The same title and description with
     // `focus_paths` left out only confirm it, whatever the reason; where

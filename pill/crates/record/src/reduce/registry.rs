@@ -889,7 +889,8 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
     // The hub's summary of a thread that said it finished keeps it
     // finished, whatever reason it names (`discussion_refresh` names
     // `update`): copying its paths over, it never makes them hold work
-    // back again. Only the thread (or the member) reopens it.
+    // back again. Only a caller that answers for the thread reopens it
+    // (`may_register`), never this.
     let reason = if summary_only && before.is_some() && latest_reason(ctx.conn, id.as_str())? == Some(RegReason::Finish) {
         Some(RegReason::Finish)
     } else {

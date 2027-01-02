@@ -59,13 +59,14 @@ pub enum RegReason {
     // The thread's work is done. Persists: the first `finish` over a latest
     // revision that says otherwise is a revision of its own (same fields or
     // not); said again, it writes nothing. It stays the latest reason until
-    // the thread (or the member) registers again under another reason with
-    // changed fields or (but for `HourlyRefresh`) its focus paths given,
-    // the same or not. The same title and description with the paths left
-    // out only confirm it, and the hub's own summary of a Discussion keeps
-    // it. Its focus paths are kept, but hold no work back until then. At
-    // rest, a finished thread is told of a stale-work change on its next
-    // turn, never woken for it; running, it is steered as any other.
+    // any who may register the thread (itself, one that started it, its
+    // project's Hive, the member) registers it again under another reason
+    // with changed fields or (but for `HourlyRefresh`) its focus paths given,
+    // the same or not. The same title and description with the paths left out
+    // only confirm it, and the hub's own summary of a Discussion keeps it.
+    // Its focus paths are kept, but hold no work back until then. At rest, a
+    // finished thread is told of a stale-work change on its next turn, never
+    // woken for it; running, it is steered as any other.
     Finish,
 }
 
