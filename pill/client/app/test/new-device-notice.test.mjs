@@ -257,9 +257,11 @@ test("both of a notice's screens offer the sign-out, and only while it is active
 
 test("a dismissal the hub refuses is not blamed on the connection", () => {
   const dismiss = read("asks/noticeDismiss.ts");
-  assert.match(dismiss, /res\.rejected\?\.why === "not_allowed"\) refused = id;/);
+  assert.match(dismiss, /res\.rejected\?\.why === "not_allowed"\) refused = words\.get\(id\);/);
   assert.match(dismiss, /if \(!sameMember\(of, status\(\)\?\.member\)\) return t\("inbox\.notice\.otherMember"\);/);
   assert.match(dismiss, /return isKeyReplaced\(notice\) \? t\("inbox\.notice\.anotherDevice"\) : t\("inbox\.notice\.earlierDevice"\);/);
-  assert.match(dismiss, /const notice = the\(\)\.row\("notice", id\);\s*const device = heldNoticeDevice\(notice\);/);
-  assert.match(dismiss, /if \(refused\) toast\(\{ text: NOTICE_REFUSED\(refused\),/);
+  // Worded as it is dismissed, before the copy of it kept from the record is forgotten: sent, it is drawn gone, and its
+  // row is not back yet as the refusal comes.
+  assert.match(dismiss, /refusals\.set\(id, NOTICE_REFUSED\(the\(\)\.row\("notice", id\) \?\? keptNotice\(id, false\)\)\);[^;]*forgetNotice\(id\);/);
+  assert.match(dismiss, /if \(refused\) toast\(\{ text: refused,/);
 });

@@ -13,7 +13,7 @@ import { TOAST_ACTION_MS } from "../kit/say";
 import { currentToast, dropToast } from "./focusQueue";
 import { noticeSheetParts } from "./mobileInbox";
 import { heldNoticeDevice, isKeyReplaced, sameMember } from "./newDevice";
-import { forgetNotice } from "./noticeRow";
+import { forgetNotice, keptNotice } from "./noticeRow";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { andMore } from "../kit/andMore";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
@@ -64,6 +64,11 @@ export function nameNoticesWith(fn: (id: string) => NoticeAbout | undefined): vo
 }
 /** What each notice dismissed here was, read as it was dismissed (its row may be gone from the list by then). */
 const known = new Map<string, NoticeAbout>();
+/**
+ * What each says if the hub refuses it, worded as it was dismissed: a dismissal sent is drawn gone at once (`predict.ts`),
+ * and the refusal comes before its row is back, so by then nothing here can say whose device it was about.
+ */
+const refusals = new Map<string, string>();
 
 /** The notices dismissed here and not yet sent: gone from the list, and back with Undo while the toast stands. */
 const [heldNotices, setHeldNotices] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
@@ -78,8 +83,7 @@ export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed")
  * The hub refuses a member the dismissal of two notices alone, of a new device and of a device's key replaced: where it is
  * another member's device, or from that device, or from one not to be trusted with it while one that is, is signed in.
  */
-export const NOTICE_REFUSED = (id: string): string => {
-  const notice = the().row("notice", id);
+export const NOTICE_REFUSED = (notice: Row | null | undefined): string => {
   const device = heldNoticeDevice(notice);
   const of = device ? the().row("device", device)?.member : null;
   if (!sameMember(of, status()?.member)) return t("inbox.notice.otherMember");
@@ -130,9 +134,10 @@ function flushNotices(b: Batch | null = batch): void {
   if (!b) return;
   clearTimeout(b.timer);
   if (batch === b) batch = null;
-  for (const id of b.ids) known.delete(id);
+  const words = new Map(b.ids.map((id) => [id, refusals.get(id)]));
+  for (const id of b.ids) known.delete(id), refusals.delete(id);
   const failed: string[] = [];
-  let refused = "";
+  let refused: string | undefined;
   let left = b.ids.length;
   const done = (id: string, ok: boolean) => {
     if (!ok) failed.push(id);
@@ -142,14 +147,14 @@ function flushNotices(b: Batch | null = batch): void {
     backInList(failed);
     // Said in the one toast, unless a later dismissal's Undo stands there: the notices are back in the list either way.
     if (batch) return;
-    if (refused) toast({ text: NOTICE_REFUSED(refused), tone: "fault" });
+    if (refused) toast({ text: refused, tone: "fault" });
     else toast({ text: NOTICE_NOT_DISMISSED(), tone: "fault" });
   };
   for (const id of b.ids) {
     try {
       send("notice.dismiss", { notice: id }).answer.then(
         (res) => {
-          if (!res.ok && res.rejected?.why === "not_allowed") refused = id;
+          if (!res.ok && res.rejected?.why === "not_allowed") refused = words.get(id);
           done(id, !!res.ok);
         },
         () => done(id, false),
@@ -198,6 +203,8 @@ export function dropNotices(ids: string[], word: Batch["word"], focusBack: (firs
   if (!ids.length) return;
   const home = isHomeScope(inboxScopeOf(place()));
   for (const id of ids) {
+    // Its row on the device's copy, else the record's as it was read to be drawn (Inbox History, an old link).
+    refusals.set(id, NOTICE_REFUSED(the().row("notice", id) ?? keptNotice(id, false)));
     // A copy of it read from the record before (Inbox History, an old link) says it is active: read it afresh next time.
     forgetNotice(id);
     const a = about.find((x) => x.id === id) ?? namesOf(id);
@@ -224,7 +231,7 @@ export function dropNotices(ids: string[], word: Batch["word"], focusBack: (firs
           if (batch !== b) return;
           clearTimeout(b.timer);
           batch = null;
-          for (const id of b.ids) known.delete(id);
+          for (const id of b.ids) known.delete(id), refusals.delete(id);
           backInList(b.ids);
           focusBack(b.ids[0]!);
         },
