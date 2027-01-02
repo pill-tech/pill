@@ -485,6 +485,10 @@ struct Prepared {
     read_at: std::time::Instant,
     /// How long its optional context took to read for this preparation.
     context_ms: u64,
+    /// The wake of its sandbox asked for as it was read
+    /// ([`crate::sandbox_links::SandboxLinks::wake_early`]). None for one kept
+    /// ([`KeptPrep`]): it was placed once with it.
+    waking: Option<u64>,
 }
 
 /// What was prepared for a turn that waits for its cloud sandbox, or for a
@@ -3242,11 +3246,13 @@ impl Runner {
                     }
                 };
                 // Its sandbox starts as the rest is read. Asked for again as
-                // the turn is placed, which is then the same wake
-                // (`SandboxLinks::wake`): that one's end is the turn's.
+                // the turn is placed, which is then the same wake, over by
+                // then or not (`SandboxLinks::wake_prepared`): that one's end
+                // is the turn's.
+                let mut waking = None;
                 if let (Some(links), Some(ready)) = (&links, &ready) {
                     if let Some(candidates) = sandbox_to_wake(links, &outbox, ready, lives_on.as_ref()) {
-                        links.wake(&ready.row.id, candidates, crate::sandbox_links::opts_of(&ready.row));
+                        waking = Some(links.wake_early(&ready.row.id, candidates, crate::sandbox_links::opts_of(&ready.row)));
                     }
                 }
                 let mut context_ms = 0;
@@ -3265,7 +3271,7 @@ impl Runner {
                     },
                     None => None,
                 };
-                Ok(Prepared { basis, access, ready, context, read_at, context_ms })
+                Ok(Prepared { basis, access, ready, context, read_at, context_ms, waking })
             };
             tokio::time::timeout(PREP_MOST, reads).await.unwrap_or_else(|_| Err(format!("the record did not answer within {}s", PREP_MOST.as_secs())))
         };
@@ -3443,7 +3449,7 @@ impl Runner {
         let Some(ready) = got.ready else { return After::Tell(ask.held) };
         self.chunked.preps.hop(thread, Hop::Prepared);
         let handed = due.handed;
-        let given_back = Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, ask.withheld < WITHHELD_MOST)).await;
+        let given_back = Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, ask.withheld < WITHHELD_MOST, got.waking)).await;
         // Handed, or not after all: what it held back of its thread's name
         // is told now either way.
         Box::pin(self.settle_naming(thread)).await;
@@ -3472,7 +3478,7 @@ impl Runner {
             // what was said anywhere until it starts.
             Some(GivenBack::Waits(prepared)) if got.access == 0 => {
                 let (ready, context) = *prepared;
-                let prepared = Prepared { basis: got.basis, access: got.access, ready: Some(Box::new(ready)), context, read_at: got.read_at, context_ms: 0 };
+                let prepared = Prepared { basis: got.basis, access: got.access, ready: Some(Box::new(ready)), context, read_at: got.read_at, context_ms: 0, waking: None };
                 self.chunked.preps.ahead.insert(thread.clone(), KeptPrep { key: now.clone(), prepared });
             }
             Some(GivenBack::Waits(_)) => {}
@@ -3810,7 +3816,11 @@ impl Runner {
     /// `access`: whose words it might be told as it was prepared
     /// ([`prep_access`]). Where that moved as it was placed, no turn is sent,
     /// nor its opening noted, and it is given back too.
-    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
+    ///
+    /// `waking`: the wake of its sandbox asked for as it was prepared
+    /// ([`Prepared::waking`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool, waking: Option<u64>) -> Option<GivenBack> {
         let Due { mut row, mut view, message, handed } = due;
         let judged = Judged::of(&view);
         // Its row is the one read last, never the one it was prepared from.
@@ -3903,7 +3913,7 @@ impl Runner {
                                     // turn is sent once it is ready.
                                     None => {
                                         sandbox_note = Some(Some(links.readying(thread)));
-                                        wake = Some(links.wake(thread, candidates.clone(), crate::sandbox_links::opts_of(&row)));
+                                        wake = Some(links.wake_prepared(thread, candidates.clone(), crate::sandbox_links::opts_of(&row), waking));
                                         why = Some(format!("its {named} is being made ready"));
                                         sandbox_wait = candidates.len();
                                         None

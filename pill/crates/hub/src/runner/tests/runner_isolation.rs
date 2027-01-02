@@ -2040,7 +2040,9 @@ async fn what_was_read_for_a_turn_is_used_once_its_sandbox_is_up() {
         say(&hub, &owner, &thread, "go").await;
         reading(&pulse, 1).await;
         within("its sandbox is being made", || async { hub.sandbox_links.wake_under_way(&thread) }).await;
-        assert_eq!(preps(&hub).await.1, std::slice::from_ref(&thread), "{name}: as it is still being prepared");
+        // Making the other project starts a thread of its own, which may
+        // still be being prepared: this one alone, once that is done.
+        within("it alone is still being prepared", || async { (preps(&hub).await.1 == std::slice::from_ref(&thread)).then_some(()) }).await;
         pulse.release();
         waits_for_its_sandbox(&hub, &thread).await;
         within("its provider is asked to make it", || async { hub.sandbox_links.binding(&thread).map(drop) }).await;
@@ -2135,6 +2137,43 @@ async fn a_sandbox_refused_for_good_as_places_change_is_said_at_once() {
     assert!(hub.transcripts.view(&thread).is_none_or(|view| view.pending_recovery.is_none()), "never parked to be tried again");
     assert_eq!(gate.reads(), 1, "placed once");
     after.release();
+    stopped(hub, dir).await;
+}
+
+/// A sandbox asked for as its turn is prepared, and refused for good before
+/// that turn is placed to wait for it: that refusal is what the turn ends
+/// by, once placed. Said as it came it would find no turn waiting, and be
+/// lost: the provider would be asked a second time for the same message.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_refused_while_its_turn_is_prepared_is_said_as_it_is_placed() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-refused-in-prep").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let thread = resting_thread(&hub, &owner, "Refused early").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    dispatch::prep_gate::wait_out(&thread);
+    let pulse = dispatch::prep_gate::hold_pulse(&thread);
+    say(&hub, &owner, &thread, "go").await;
+    reading(&pulse, 1).await;
+    within("its sandbox is being made", || async { hub.sandbox_links.wake_under_way(&thread) }).await;
+
+    // Refused, and over, as the turn is still being prepared.
+    std::fs::write(&refuse, "").unwrap();
+    within("its provider refuses", || async { (!refuse.exists() && hub.sandbox_links.wake_under_way(&thread).is_none()).then_some(()) }).await;
+    // Behind that refusal, had the runner been told it. Never `settle`, which
+    // waits for the turn held here to be prepared.
+    assert!(preps(&hub).await.1.contains(&thread), "the premise: its turn is still being prepared");
+    let row = row_of(&hub, &thread).await;
+    assert!(row.turn.is_some() && row.last_turn.is_none(), "the premise: its turn is not over: {row:?}");
+    pulse.release();
+
+    let row = within("its turn ends, refused", || async { Some(row_of(&hub, &thread).await).filter(|row| row.turn.is_none()) }).await;
+    let last = row.last_turn.as_ref().expect("a turn ended");
+    assert_eq!(last.how, HowEnded::Failed, "{last:?}");
+    assert!(last.reason.as_deref().is_some_and(|why| why.contains("401 unauthorized")), "{last:?}");
+    assert_eq!(heads(&row), ["go"], "its message is still queued");
+    assert!(hub.transcripts.view(&thread).is_none_or(|view| view.pending_recovery.is_none()), "never parked to be tried again");
+    assert!(hub.sandbox_links.wake_under_way(&thread).is_none(), "its provider is asked no second time");
     stopped(hub, dir).await;
 }
 

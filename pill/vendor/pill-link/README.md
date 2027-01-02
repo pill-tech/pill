@@ -304,7 +304,14 @@ it did (upstream's `Queued` counts MCP uploads).
 
 ## What changed in the copy
 
-The sources are upstream's, at the commits above, but for `crates/client`.
+The sources are upstream's, at the commits above, but for `crates/client` and
+the end of a hub's connection in `crates/server`.
+
+`crates/server/src/hub.rs` (`see_out`): a hub the relay ends (a ping flood,
+say) keeps its socket until it has closed its own side, for 5 s at most, and
+what it still sends is read and dropped. Upstream drops the socket once its
+close is written; with input unread that resets the connection, and the hub
+could lose the bye that says why (`tests/connect_path.rs`).
 
 `crates/client` gained the hub's end of a stream a device opens straight to
 it with no relay (the hub's `/e2e`), and an accept loop of the hub's own that
@@ -342,8 +349,8 @@ this repository.
 
 **To go upstream.** `accept_direct` and `DirectOptions` belong in
 `pill-tech/pill-link` itself (with `tunnel.ts`'s `HubKeyMismatchError`), as
-does a public `next_any`/`Accepted`, and must land there before this copy is
-dropped.
+does a public `next_any`/`Accepted`, and the relay's `see_out`, and must land
+there before this copy is dropped.
 
 ## Moving off the copy
 

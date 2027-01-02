@@ -1892,10 +1892,14 @@ async fn a_wait_between_turns_is_given_up_once_its_node_is_back_without_it() {
     // thread's own has come back, so a job any node may run goes to it.
     let (other_id, other_key) = w.hub.pair("the desktop");
     let mut other = Node { line: Some(hello(&w.hub, &other_id, &other_key, &w.features).await), held: Vec::new() };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    shown_connected(&mut w.client, &other_id);
     w.node.line.take().expect("connected").close().await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait("the thread's own machine, shown away", QUICK, || {
+        let nodes = w.client.get("nodes", json!({}));
+        nodes["nodes"].as_array()?.iter().any(|row| row["id"] == w.node_id.as_str() && row["connected"] == false).then_some(())
+    });
     w.reconnect().await;
+    shown_connected(&mut w.client, &w.node_id);
     let call = w.consult(json!({ "question": "Which lock first?", "model": MODEL, "harness": "claude-code", "blocking": false })).await;
     let id = w.answer_of(&call, QUICK).await["consult_id"].as_str().unwrap().to_owned();
     let job = other.job().await;

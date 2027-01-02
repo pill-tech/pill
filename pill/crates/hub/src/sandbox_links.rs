@@ -839,6 +839,10 @@ impl EnsureOpts {
 struct Wakes {
     last: u64,
     under_way: HashMap<ThreadId, Wake>,
+    /// How a wake begun as its turn was prepared ended in a refusal before
+    /// that turn was placed, at most one per thread: the turn's to take as it
+    /// is placed ([`SandboxLinks::wake_prepared`]).
+    ended_early: HashMap<ThreadId, EndedEarly>,
 }
 
 /// A wake under way: its id, and what it was asked for.
@@ -849,6 +853,44 @@ struct Wake {
     /// One for something else was asked for since, and put off for it: the
     /// runner is told as it ends, however it does, so it asks again.
     superseded: bool,
+    /// Begun as its turn was prepared ([`SandboxLinks::wake_early`]), and no
+    /// turn placed waits for it yet: the runner would drop its refusal.
+    early: bool,
+}
+
+/// A wake refused while still [`Wake::early`], and what the runner is told
+/// of it once a turn placed waits for it.
+struct EndedEarly {
+    wake: Wake,
+    refusal: Msg,
+}
+
+impl Wake {
+    fn asked_for(&self, candidates: &[SandboxProvider], opts: &EnsureOpts) -> bool {
+        self.providers.iter().eq(candidates.iter().map(|p| &p.id)) && self.opts == *opts
+    }
+}
+
+impl Wakes {
+    /// The id of the wake whose end is this ask's ([`SandboxLinks::wake`]),
+    /// and whether it is begun here, to be seen through. `early`: no turn
+    /// waits for it yet; one that does has any under way be its own.
+    fn ask(&mut self, thread: &ThreadId, candidates: &[SandboxProvider], opts: &EnsureOpts, early: bool) -> (u64, bool) {
+        if let Some(wake) = self.under_way.get_mut(thread) {
+            wake.early &= early;
+            if wake.asked_for(candidates, opts) {
+                return (wake.id, false);
+            }
+            wake.superseded = true;
+        }
+        self.last += 1;
+        let (id, begun) = (self.last, !self.under_way.contains_key(thread));
+        if begun {
+            let providers = candidates.iter().map(|p| p.id.clone()).collect();
+            self.under_way.insert(thread.clone(), Wake { id, providers, opts: opts.clone(), superseded: false, early });
+        }
+        (id, begun)
+    }
 }
 
 /// How the links behave: the hub's config, smaller in tests.
@@ -4899,36 +4941,75 @@ impl SandboxLinks {
     /// one ends, [`Msg::SandboxReady`] where it was left to a redial, and
     /// places the turn again, which asks anew if it still needs a sandbox.
     pub fn wake(self: &Arc<Self>, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts) -> u64 {
-        let providers: Vec<_> = candidates.iter().map(|p| p.id.clone()).collect();
-        let id = {
-            let mut waking = self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            waking.last += 1;
-            let id = waking.last;
-            match waking.under_way.get_mut(thread) {
-                Some(wake) if wake.providers == providers && wake.opts == opts => return wake.id,
-                Some(wake) => {
-                    wake.superseded = true;
-                    return id;
-                }
-                None => waking.under_way.insert(thread.clone(), Wake { id, providers, opts: opts.clone(), superseded: false }),
-            };
-            id
+        self.wake_prepared(thread, candidates, opts, None)
+    }
+
+    /// [`SandboxLinks::wake`] for a turn that is only being prepared, and is
+    /// yet to wait for what it returns. Refused before the turn is placed,
+    /// that is kept for it ([`SandboxLinks::wake_prepared`]) rather than told
+    /// to a runner with no turn waiting, which would drop it and have a
+    /// second sandbox made for the same turn.
+    pub(crate) fn wake_early(self: &Arc<Self>, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts) -> u64 {
+        let (id, begun) = {
+            let mut waking = self.wakes();
+            // Of a preparation before this one: what it read may have changed.
+            waking.ended_early.remove(thread);
+            waking.ask(thread, &candidates, &opts, true)
         };
+        if begun {
+            self.see_wake_through(id, thread, candidates, opts);
+        }
+        id
+    }
+
+    /// [`SandboxLinks::wake`] for a turn placed, which waits for it from now
+    /// on. `early`: the wake asked for as it was prepared
+    /// ([`SandboxLinks::wake_early`]). Where that one, asked for the same, was
+    /// refused already, none is begun: the runner hears that refusal now.
+    pub(crate) fn wake_prepared(self: &Arc<Self>, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts, early: Option<u64>) -> u64 {
+        let (id, begun) = {
+            let mut waking = self.wakes();
+            if let Some(ended) = waking.ended_early.remove(thread).filter(|ended| early == Some(ended.wake.id) && ended.wake.asked_for(&candidates, &opts)) {
+                let _ = self.runner.send(ended.refusal);
+                return ended.wake.id;
+            }
+            waking.ask(thread, &candidates, &opts, false)
+        };
+        if begun {
+            self.see_wake_through(id, thread, candidates, opts);
+        }
+        id
+    }
+
+    fn wakes(&self) -> std::sync::MutexGuard<'_, Wakes> {
+        self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Carries out wake `id`, begun for `thread`, and tells its end.
+    fn see_wake_through(self: &Arc<Self>, id: u64, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts) {
         let (me, thread) = (self.clone(), thread.clone());
         tokio::spawn(async move {
             let got = me.ensure_ready_unless_redialled(&thread, &candidates, opts).await;
             // Room kept for it and not used (it was up already) is let go.
             drop(me.take_kept_room(&thread));
-            let superseded = me.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).under_way.remove(&thread).is_some_and(|wake| wake.superseded);
-            let _ = match got {
+            // Over and told at once: a turn placed meanwhile finds it under
+            // way, or its refusal kept.
+            let mut waking = me.wakes();
+            let ended = waking.under_way.remove(&thread);
+            let refusal = match got {
                 Ok(Some(_)) => {
                     me.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&thread);
-                    me.runner.send(Msg::SandboxReady { thread })
+                    let _ = me.runner.send(Msg::SandboxReady { thread });
+                    return;
                 }
                 // The redial sees through only the turn this wake was for as it
                 // was asked: one put off for it is asked for again.
-                Ok(None) if superseded => me.runner.send(Msg::SandboxReady { thread }),
-                Ok(None) => Ok(()),
+                Ok(None) => {
+                    if ended.is_some_and(|wake| wake.superseded) {
+                        let _ = me.runner.send(Msg::SandboxReady { thread });
+                    }
+                    return;
+                }
                 // Refused (the hub stops, or moved): no turn is failed for
                 // it; the next hub's start takes it up.
                 Err(Unready { why, .. }) if me.dial_refused() => {
@@ -4938,21 +5019,24 @@ impl SandboxLinks {
                 Err(Unready { why, cap: Some(cap), full, failed }) => {
                     eprintln!("pill-hub: thread {thread}'s sandbox waits for room: {why}");
                     me.turn_away(&thread, failed);
-                    me.runner.send(Msg::SandboxFull { thread, wake: id, provider: cap.provider, limits: full, why })
+                    Msg::SandboxFull { thread: thread.clone(), wake: id, provider: cap.provider, limits: full, why }
                 }
                 Err(Unready { why, .. }) => {
                     eprintln!("pill-hub: thread {thread}'s sandbox is not ready: {why}");
-                    me.runner.send(Msg::SandboxFailed { thread, wake: id, why })
+                    Msg::SandboxFailed { thread: thread.clone(), wake: id, why }
                 }
             };
+            match ended {
+                Some(wake) if wake.early => drop(waking.ended_early.insert(thread, EndedEarly { wake, refusal })),
+                _ => drop(me.runner.send(refusal)),
+            }
         });
-        id
     }
 
     /// The id of the thread's wake under way ([`SandboxLinks::wake`]).
     #[cfg(all(test, unix))]
     pub(crate) fn wake_under_way(&self, thread: &ThreadId) -> Option<u64> {
-        self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).under_way.get(thread).map(|wake| wake.id)
+        self.wakes().under_way.get(thread).map(|wake| wake.id)
     }
 
     /// The thread's sandbox, connected: as it is, reached again, woken, or

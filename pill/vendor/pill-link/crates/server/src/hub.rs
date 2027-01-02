@@ -11,7 +11,7 @@ use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use futures_util::stream::SplitSink;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use pill_link_protocol::card::MAX_CARD_OPEN_FRAME;
 use pill_link_protocol::frame::{HEADER_LEN, data_cost};
@@ -30,6 +30,9 @@ const MAX_AUTH_MESSAGE: usize = 4096;
 pub(crate) const PING_BURST: u32 = 10;
 /// And one more this often after that.
 pub(crate) const PING_EVERY: Duration = Duration::from_secs(1);
+/// How long a hub the relay ended keeps its socket, after the relay's close,
+/// to read it and close its own side.
+const CLOSE_LINGER: Duration = Duration::from_secs(5);
 
 /// Socket buffers: small reads, and a write buffer that holds two of the
 /// largest frames, plus `largest_other` (a frame larger than `max_frame`
@@ -273,7 +276,7 @@ async fn run(
     }
     tracing::info!(hub = hub_id.short(), replaced, "hub online");
 
-    let (sink, stream) = socket.split();
+    let (sink, mut stream) = socket.split();
     let (end_tx, end_rx) = oneshot::channel();
     let writer = tokio::spawn(write_loop(
         relay.clone(),
@@ -283,7 +286,7 @@ async fn run(
         end_rx,
         handle.pong.clone(),
     ));
-    let (code, reason) = read_loop(&relay, &handle, stream).await;
+    let (code, reason) = read_loop(&relay, &handle, &mut stream).await;
 
     relay.unregister(&hub_id, generation);
     // Devices waiting for a place in this hub's queue, or for room in its
@@ -301,11 +304,45 @@ async fn run(
     } else {
         handle.close_all(close::HUB_GONE, "hub disconnected");
     }
-    let mut writer = writer;
-    if tokio::time::timeout(Duration::from_secs(5), &mut writer).await.is_err() {
-        writer.abort();
-    }
+    see_out(&relay, writer, &mut stream, code != 1006).await;
     tracing::info!(hub = hub_id.short(), code, streams, "hub offline");
+}
+
+/// Waits for the writer to say why the hub's connection ends (`says_bye`),
+/// and for the hub to close in turn, discarding what it still sends. A socket
+/// dropped with any of that unread is reset, and a reset can lose the bye and
+/// the close the hub has not read yet. Bounded however much it sends, and cut
+/// short as the relay shuts down.
+async fn see_out(
+    relay: &Relay,
+    writer: tokio::task::JoinHandle<()>,
+    stream: &mut SplitStream<WebSocket>,
+    says_bye: bool,
+) {
+    let mut shutdown = relay.shutdown_signal();
+    let abort = writer.abort_handle();
+    let written = tokio::time::timeout(Duration::from_secs(5), writer);
+    let closed = async { while let Some(Ok(_)) = stream.next().await {} };
+    tokio::pin!(written, closed);
+    let mut reading = says_bye;
+    loop {
+        tokio::select! {
+            done = &mut written => {
+                if done.is_err() {
+                    abort.abort();
+                }
+                break;
+            }
+            () = &mut closed, if reading => reading = false,
+        }
+    }
+    if reading && !relay.shutting_down() {
+        tokio::select! {
+            () = &mut closed => {}
+            () = tokio::time::sleep(CLOSE_LINGER) => {}
+            _ = shutdown.changed() => {}
+        }
+    }
 }
 
 /// Sends one message, giving up after `limit`.
@@ -400,11 +437,7 @@ fn stalled(relay: &Relay, handle: &HubHandle, timed_out: bool) {
 }
 
 /// Reads the hub's frames until its connection ends; answers why.
-async fn read_loop(
-    relay: &Arc<Relay>,
-    handle: &Arc<HubHandle>,
-    mut stream: futures_util::stream::SplitStream<WebSocket>,
-) -> (u16, String) {
+async fn read_loop(relay: &Arc<Relay>, handle: &Arc<HubHandle>, stream: &mut SplitStream<WebSocket>) -> (u16, String) {
     let silence = relay.config.ping_interval * 3;
     let mut kill = handle.kill.subscribe();
     let mut shutdown = relay.shutdown_signal();

@@ -167,6 +167,27 @@ async fn a_websocket_ping_flood_from_a_hub_is_cut_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_cut_off_while_it_still_sends_can_read_why() {
+    // Its socket is not reset under it: what it sends once the relay ended
+    // the connection is taken, until it has read the bye and closed.
+    let relay = relay(config()).await;
+    let identity = HubIdentity::generate();
+    let (mut hub, _) = raw_hub(&relay.url(), &identity).await;
+    for n in 0..100u64 {
+        hub.send(Message::Ping(n.to_be_bytes().to_vec().into())).await.unwrap();
+    }
+    eventually("hub dropped", || relay.relay().hubs_online() == 0).await;
+    for n in 0..50u64 {
+        hub.send(Message::Ping(n.to_be_bytes().to_vec().into()))
+            .await
+            .expect("its socket is still open");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(bye_code(&mut hub).await.0, close::LIMIT);
+    relay.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_client_heartbeat_is_a_websocket_ping_not_a_frame() {
     // Everything the hub sends goes through a recording proxy; over a few
     // heartbeats it sends RFC 6455 pings with an 8-byte nonce, and never a
