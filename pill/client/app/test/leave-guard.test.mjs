@@ -2433,6 +2433,126 @@ test("#107299: the browser's Back then its Forward, hard on a step of the app's 
   }
 });
 
+// The follow-ups of #107374.
+
+test("#107374: the app's Back overtaken by the browser's Forward, then the browser's Back hard on it: that Back is the member's own, never undone", async () => {
+  const R = await routeAt("#/");
+  for (const [kind, lost] of OVERTAKEN) for (const gap of [10, 40, 80, 120, 190, 260]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, ${lost} lost, ${gap} ms between, seed ${seed}`;
+      const { D, urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);
+      clock.lost = lost;
+      assert.equal(R.goBack(), true);
+      flush();
+      assert.deepEqual(R.place(), thread("t"), `${said}: the thread up at once`);
+      history.forward();
+      await clock.run(gap);
+      assert.deepEqual(R.place(), thread("x"), `${said}: the Forward went`);
+      history.back();
+      await clock.run();
+      assert.deepEqual([R.place(), location.hash], [D, R.hashOf(D)], `${said}: and the Back after it`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
+test("#107374: a press made after the browser's Back, before it lands over a step of the app's in flight, is dropped as one made before it is; pressed again, it goes", async () => {
+  const N = thread("new");
+  const R = await routeAt("#/");
+  for (const [kind, lost] of OVERTAKEN) for (const order of ["after", "before"]) for (const wait of [0, 50]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, ${lost} lost, pressed ${order} the Back, answered after ${wait}, seed ${seed}`;
+      const { D, urls } = await beforeFile(R, clock);
+      const g = fileGuard(R, D, () => (wait ? new Promise((r) => clock.later(() => r(true), wait)) : true));
+      const left = [];
+      const off = R.onLeave((next) => left.push(next));
+      clock.lost = lost;
+      R.goForward();
+      if (order === "before") R.go(N);
+      history.back();
+      if (order === "after") R.go(N);
+      await clock.run();
+      assert.deepEqual(g.asked, [R.hashOf(thread("s"))], `${said}: asked once, for the Back`);
+      assert.deepEqual(left, [D, thread("s")], `${said}: the press never made`);
+      assert.deepEqual(R.place(), thread("s"), `${said}: where the Back went`);
+      agrees(R, urls, said);
+      // Nothing of it is left waiting, and nothing keeps the next from being made.
+      R.go(N);
+      await clock.run();
+      assert.deepEqual(R.place(), N, `${said}: pressed again, it goes`);
+      agrees(R, [...urls.slice(0, urls.indexOf(R.hashOf(thread("s"))) + 1), R.hashOf(N)], said);
+      off();
+      g.off();
+    });
+  }
+});
+
+/** A flow of `n` screens opened on the thread s, and the two closes of it: onto that thread, and onto a list written over its first. */
+const flowOf = (n) => [...Array(n)].map((_, i) => P("prj_1", { kind: "outcome", id: "out_1", ...(i ? { item: `itm_${i}` } : {}) }));
+const inFlow = (p) => p.screen.kind === "outcome";
+/** Each close, its flow's length, and how many entries back its one step goes. */
+const CLOSES = [
+  ["onto the screen behind", thread("s"), 2, 2],
+  ["onto the screen behind", thread("s"), 3, 3],
+  ["over its first", P("prj_1", { kind: "none" }), 3, 2],
+  ["over its first", P("prj_1", { kind: "none" }), 4, 3],
+];
+
+test("#107374: a flow of several entries closed, its step overtaken by the browser's Back: the Backs after it are the member's own, never undone", async () => {
+  const R = await routeAt("#/");
+  for (const [how, target, n, by] of CLOSES) for (const [kind, lost] of OVERTAKEN) for (const gap of [10, 40, 80, 120, 190, 260]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${n} entries closed ${how}, ${kind}, ${lost} lost, ${gap} ms between, seed ${seed}`;
+      for (const p of [thread("s"), ...flowOf(n)]) R.go(p);
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      const top = at;
+      clock.lost = lost;
+      R.closeTo(target, inFlow);
+      flush();
+      assert.deepEqual([R.place(), R.stepAhead()], [target, -by], `${said}: closed at once, in one step`);
+      // The first overtakes the step; the last lands on the entry the step was going to.
+      for (let i = 1; i <= by; i++) {
+        history.back();
+        await clock.run(gap);
+        assert.equal(R.hashOf(R.place()), urls[top - i], `${said}: Back ${i} went`);
+      }
+      await clock.run();
+      assert.equal(at, top - by, `${said}: and nothing took the browser off it`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
+test("#107374: a second Back landing while the first, which overtook a close's step, is still asked about: a yes or a no, the browser stays where the second went", async () => {
+  const R = await routeAt("#/");
+  const [, target, n, by] = CLOSES[0];
+  for (const [kind, lost] of OVERTAKEN) for (const word of [true, false]) for (const gap of [10, 80, 190]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, ${lost} lost, a ${word ? "yes" : "no"}, ${gap} ms between, seed ${seed}`;
+      for (const p of [thread("s"), ...flowOf(n)]) R.go(p);
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      const top = at;
+      clock.lost = lost;
+      R.closeTo(target, inFlow);
+      const off = R.beforeLeave(() => new Promise((r) => clock.later(() => r(word), 300)));
+      history.back();
+      await clock.run(gap);
+      assert.equal(R.leaveCheckInFlight(), true, `${said}: the first asked about`);
+      history.back();
+      await clock.run();
+      off();
+      assert.deepEqual([R.place(), at], [target, top - by], `${said}: the screen the close put up, on its own entry`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
 /**
  * One run of moves picked by `seed`, and all that must hold of it after. `rich` (#107097): several entries of the file, at one
  * address and at others, the app's own Back and Forward among the moves, started from any entry, and a guard of the file's alone,

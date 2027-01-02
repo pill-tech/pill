@@ -1590,15 +1590,18 @@ function cameBack(): void {
  * step at all), which asks nothing, or the member's own traversal.
  *
  * The app's own step, overtaken by a Back, lands on the entry it was asked for, or short of it, where the member's Forward
- * after that Back lands too. Short of it, it is taken for the step only while the screen that step put up is the one to
- * stay. That screen left, or still asked about, it is the member's latest: undone, a press would be lost, while the step
- * followed there only leaves the screen where its Forward and that Back come to.
+ * after that Back lands too. A step of several entries (a flow closed) has the entry it was asked for where the member's
+ * next Back lands too, once the one before is a single entry short of it. Either way it is taken for the step only while the
+ * screen that step put up is the one to stay. That screen left, or still asked about, it is the member's latest: undone, a
+ * press would be lost, while the step followed there only leaves the screen where its Forward and that Back come to, or
+ * where the close was going.
  */
 function ownStep(r: Return, before: number): boolean {
   if (cursor === before) return true;
   const i = r.steps.findIndex((s) => s.from.includes(cursor - s.by));
   const found = r.steps[i];
-  const members = found?.app === true && cursor - found.by !== found.from[0] && (asking || r.home !== found.from[0]! + found.by);
+  const pressed = found?.app === true && (cursor - found.by !== found.from[0] || Math.abs(cursor - before) === 1);
+  const members = pressed && (asking || r.home !== found.from[0]! + found.by);
   if (members) r.steps.splice(i, 1);
   for (const s of r.steps) s.from.push(cursor);
   if (i < 0 || members) return false;
@@ -1793,7 +1796,13 @@ function revertTo(was: number): void {
 /**
  * The guards said go on to the browser's own traversal, which left the entry `was`: the screen it went to put up. While
  * an earlier no is still on its way back, or a step of the app's was overtaken, that screen's entry is the one to come back
- * to, and the moves that waited for the screen left, or for that step, are dropped (the latest thing the member did wins).
+ * to, and the moves that waited for the screen left, or for that step, are dropped.
+ *
+ * So is a press made after the Back was asked but before it landed over a step of the app's (`overtaken`), though it is the
+ * member's latest: it waits for that step as one made before the Back does, and only a landing is heard, never when the
+ * browser was asked for it, so the two cannot be told apart. Dropped on purpose: pressed again it goes, while an earlier
+ * press let through would take the member off the screen their Back went to.
+ *
  * What only waits for the browser to be on the shown screen's entry (`afterStep`) runs once it is there, not as this one
  * is put up.
  */
