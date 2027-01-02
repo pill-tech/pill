@@ -659,6 +659,10 @@ fn ticks_bring_a_view_to_what_a_fresh_read_says() {
 /// pass on an idle box; the usage budgets are for optimised code, and may
 /// not.
 ///
+/// The budgets of the usage reads are written for the reference box and
+/// scaled on a slower one by a calibration timed in the same run
+/// ([`Calibration`]); the others are held to as written.
+///
 /// Any other value of `PILL_PERF_TESTS`, one that isn't UTF-8 too, fails
 /// the run: a typo must not quietly hold, or quietly drop, the budgets.
 pub(crate) fn budgets_held() -> bool {
@@ -729,11 +733,122 @@ fn perf_env_values_are_read_or_refused() {
     }
 }
 
+/// A fixed piece of work timed beside the reads below, so that their budgets
+/// follow the box and not only the code: rows of a rollup's shape, scanned
+/// by SQLite out of the test's own database and folded in Rust on one
+/// thread, as a read is. Nothing here is the hub's: its table, its
+/// connection and its fold are the test's own, so a slower read does not
+/// slow what it is measured against.
+#[cfg(unix)]
+struct Calibration {
+    conn: Connection,
+    passes: Vec<f64>,
+}
+
+#[cfg(unix)]
+impl Calibration {
+    /// The days and the rows in each, as many as 90 days of the test's.
+    const DAYS: i64 = 90;
+    const IN_A_DAY: i64 = 120;
+    /// A pass's CPU time on the box the budgets are written for. Worked out,
+    /// not timed on such a box: on the three cloud boxes measured, all slower
+    /// (a pass took 5.9 to 8.5 ms), anything from 3.6 to 4.3 passed each of
+    /// 38 runs of the reads and failed each of 26 with the reads' work
+    /// doubled. Lower lets a slower read through; higher fails a slow box.
+    const REF_CAL_MS: f64 = 3.9;
+    /// A box is never held to less than the budgets as written, and one
+    /// this much slower than the reference is too slow to say anything.
+    const MOST: f64 = 2.5;
+
+    fn new(db: &Path) -> Calibration {
+        let mut conn = Connection::open(db).unwrap();
+        conn.execute_batch(
+            "PRAGMA mmap_size = 268435456;
+             CREATE TABLE calibration (
+                 day INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, c INTEGER NOT NULL, d INTEGER NOT NULL, e INTEGER NOT NULL,
+                 f INTEGER NOT NULL, g INTEGER NOT NULL, h INTEGER NOT NULL, i INTEGER NOT NULL, j INTEGER NOT NULL,
+                 k INTEGER NOT NULL, l INTEGER NOT NULL, m INTEGER NOT NULL, n INTEGER NOT NULL,
+                 PRIMARY KEY (day, a, b, c, d, e)) WITHOUT ROWID;",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        {
+            let mut stmt = tx.prepare("INSERT INTO calibration VALUES (?1, ?2, ?3, ?4, ?5, 0, 1, 3, 1800, 1400, 100, 70000, 4500, 1200, 9000)").unwrap();
+            for day in 0..Self::DAYS {
+                for n in 0..Self::IN_A_DAY {
+                    stmt.execute(params![day, n % 12, n / 12 % 4, n / 48, (n * 7 + day) % 8]).unwrap();
+                }
+            }
+        }
+        tx.commit().unwrap();
+        Calibration { conn, passes: Vec::new() }
+    }
+
+    /// One scan and fold of every row, timed.
+    fn pass(&mut self) {
+        let on_cpu = thread_cpu_ms();
+        let mut stmt = self.conn.prepare_cached("SELECT * FROM calibration WHERE day BETWEEN ?1 AND ?2").unwrap();
+        let mut rows = stmt.query(params![0, Self::DAYS]).unwrap();
+        let mut by: HashMap<(i64, i64), [f64; 8]> = HashMap::new();
+        let (mut read, mut total) = (0, 0.0);
+        while let Some(row) = rows.next().unwrap() {
+            let mut cells = [0i64; 15];
+            for (at, cell) in cells.iter_mut().enumerate() {
+                *cell = row.get_ref(at).unwrap().as_i64().unwrap();
+            }
+            // By model and day, and by project and day, as a read's groups.
+            for key in [(cells[1], cells[0]), (100 + cells[4], cells[0])] {
+                let sums = by.entry(key).or_default();
+                for (sum, cell) in sums.iter_mut().zip(&cells[7..]) {
+                    *sum += *cell as f64;
+                }
+            }
+            total += cells[8] as f64;
+            read += 1;
+        }
+        assert_eq!((read, by.len() as i64), (Self::DAYS * Self::IN_A_DAY, Self::DAYS * 20));
+        assert_eq!(std::hint::black_box(total), read as f64 * 1_800.0);
+        drop(by);
+        self.passes.push(thread_cpu_ms() - on_cpu);
+    }
+
+    /// The lower quartile of the passes so far, in milliseconds of CPU: what
+    /// the box takes, less swayed than the median by a neighbour's bursts.
+    fn cpu_ms(&self) -> f64 {
+        let mut passes = self.passes.clone();
+        passes.sort_by(f64::total_cmp);
+        passes[passes.len() / 4]
+    }
+
+    /// What the budgets are multiplied by on a box where a pass takes
+    /// `cal_cpu_ms`.
+    fn scale(cal_cpu_ms: f64) -> f64 {
+        (cal_cpu_ms / Self::REF_CAL_MS).clamp(1.0, Self::MOST)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn budgets_are_scaled_up_to_a_limit_and_never_down() {
+    let on = |times: f64| Calibration::scale(Calibration::REF_CAL_MS * times);
+    for (times, scale) in [(0.0, 1.0), (0.5, 1.0), (1.0, 1.0), (1.5, 1.5), (2.0, 2.0), (2.5, 2.5), (4.0, 2.5)] {
+        assert!((on(times) - scale).abs() < 1e-9, "{times} times the reference: {}", on(times));
+    }
+    // The passes' lower quartile, whatever order they came in.
+    let dir = Scratch::new("calibration");
+    let mut calibration = Calibration::new(&dir.db());
+    calibration.pass();
+    assert!(calibration.cpu_ms() > 0.0);
+    calibration.passes = vec![9.0, 3.0, 50.0, 1.0, 4.0, 2.0, 8.0, 7.0];
+    assert_eq!(calibration.cpu_ms(), 3.0);
+}
+
 #[cfg(unix)]
 /// Three years of a heavy swarm's rollups, written straight into the tables:
 /// every range and grouping is read cold under 15 ms at the 99th percentile
-/// (held to in an optimised run, [`budgets_held`]), and every read of an ask
-/// says what its first did.
+/// on the reference box, and under as much more on a slower one as the
+/// [`Calibration`] beside it took there (held to in an optimised run,
+/// [`budgets_held`]), and every read of an ask says what its first did.
 #[test]
 fn every_range_reads_under_fifteen_milliseconds_over_three_years() {
     let held = budgets_held();
@@ -780,6 +895,15 @@ fn every_range_reads_under_fifteen_milliseconds_over_three_years() {
     }
     // Written past the write path: the newest week as a put would have said it.
     requests.history.newest_week.store(week_of((NOW / DAY_MS) as i32) as i64, std::sync::atomic::Ordering::Release);
+    // Timed before the first read, and again before each ask, so that it sees
+    // the box as the reads do. Not in a run that holds no budget.
+    let mut calibration = held.then(|| Calibration::new(&dir.db()));
+    let mut calibrate = |passes: usize| {
+        if let Some(calibration) = &mut calibration {
+            (0..passes).for_each(|_| calibration.pass());
+        }
+    };
+    calibrate(20);
     // The first "All" folds every past week and keeps the fold; asks after
     // it read the weeks since. Told apart, not hidden in the percentile.
     // The first is bound too: 157 weeks of 840 rows each, folded once.
@@ -787,17 +911,15 @@ fn every_range_reads_under_fifteen_milliseconds_over_three_years() {
     requests.dashboard_cold(&Ask { range: UsageRange::All, tz: Some("UTC".into()), group_by: UsageGroup::Model, filter: UsageFilter::default(), now: NOW, scope: None }).unwrap();
     let (first_cpu, first_wall) = (thread_cpu_ms() - on_cpu, first.elapsed().as_secs_f64() * 1000.0);
     eprintln!("usage dashboard: the first All, folding every past week: {first_cpu:.1} ms of CPU, {first_wall:.1} ms wall-clock");
-    if held {
-        assert!(first_cpu < 120.0 && first_wall < 400.0, "the first All: {first_cpu:.1} ms of CPU, {first_wall:.1} ms wall-clock");
-    }
     let mut worst = Vec::new();
     let mut walls = Vec::new();
-    let mut over: Vec<String> = Vec::new();
+    let mut asks: Vec<(f64, f64, String)> = Vec::new();
     let mut firsts: Vec<(f64, f64, f64, String)> = Vec::new();
     for range in [UsageRange::H24, UsageRange::D7, UsageRange::D30, UsageRange::D90, UsageRange::All] {
         for group_by in [UsageGroup::Model, UsageGroup::Project] {
             for tz in ["UTC", "Asia/Dubai"] {
                 let ask = Ask { range, tz: Some(tz.into()), group_by, filter: UsageFilter::default(), now: NOW, scope: None };
+                calibrate(5);
                 // The read's own CPU time: on a shared box, wall-clock also counts
                 // the run queue behind its neighbours. Wall-clock is reported too.
                 let mut cpu: Vec<f64> = Vec::new();
@@ -827,11 +949,7 @@ fn every_range_reads_under_fifteen_milliseconds_over_three_years() {
                 let (p99, wall99) = (pct99(&mut cpu), pct99(&mut wall));
                 walls.push((wall99, format!("{range:?} {group_by:?} {tz}")));
                 worst.push((p99, format!("{range:?} {group_by:?} {tz}")));
-                // 15 ms of the read's own CPU, the spec's gate; and a loose
-                // bound on the wall-clock, which a loaded shared box stretches.
-                if !(p99 < 15.0 && wall99 < 60.0) {
-                    over.push(format!("{range:?} by {group_by:?} in {tz}: {p99:.2} ms of CPU, {wall99:.2} ms wall-clock"));
-                }
+                asks.push((p99, wall99, format!("{range:?} by {group_by:?} in {tz}")));
             }
         }
     }
@@ -842,13 +960,38 @@ fn every_range_reads_under_fifteen_milliseconds_over_three_years() {
     eprintln!("usage dashboard {mark} wall-clock, slowest first: {walls:?}");
     firsts.sort_by(|a, b| b.0.total_cmp(&a.0));
     eprintln!("usage dashboard, the first ask of each, slowest first: {firsts:?}");
-    for (cpu, wall, bound, what) in &firsts {
-        if !(*cpu < *bound && *wall < 3.0 * *bound) {
-            over.push(format!("the first {what}: {cpu:.2} ms of CPU, {wall:.2} ms wall-clock"));
+    // The budgets are the spec's, written for the reference box; a slower
+    // one has them scaled by how much slower the calibration ran on it.
+    let cal_cpu_ms = calibration.as_ref().map(Calibration::cpu_ms);
+    let scale = cal_cpu_ms.map_or(1.0, Calibration::scale);
+    if let Some(cal_cpu_ms) = cal_cpu_ms {
+        eprintln!(
+            "usage dashboard calibration: cal_cpu_ms {cal_cpu_ms:.2}, REF_CAL_MS {:.2}, scale {scale:.2}: held to {:.1} ms of CPU and {:.1} ms wall-clock at p99, {:.1} ms of CPU for a first ask, {:.1} ms for a first All",
+            Calibration::REF_CAL_MS,
+            15.0 * scale,
+            60.0 * scale,
+            40.0 * scale,
+            120.0 * scale
+        );
+    }
+    let mut over: Vec<String> = Vec::new();
+    let mut hold = |what: &str, (cpu, cpu_most): (f64, f64), (wall, wall_most): (f64, f64)| {
+        let (cpu_most, wall_most) = (cpu_most * scale, wall_most * scale);
+        if !(cpu < cpu_most && wall < wall_most) {
+            over.push(format!("{what}: {cpu:.2} ms of CPU (under {cpu_most:.1}), {wall:.2} ms wall-clock (under {wall_most:.1})"));
         }
+    };
+    hold("the first All", (first_cpu, 120.0), (first_wall, 400.0));
+    for (cpu, wall, what) in &asks {
+        // 15 ms of the read's own CPU, the spec's gate; and a loose bound on
+        // the wall-clock, which a loaded shared box stretches.
+        hold(what, (*cpu, 15.0), (*wall, 60.0));
+    }
+    for (cpu, wall, bound, what) in &firsts {
+        hold(&format!("the first {what}"), (*cpu, *bound), (*wall, 3.0 * bound));
     }
     if held {
-        assert!(over.is_empty(), "over the bounds: {over:?}");
+        assert!(over.is_empty(), "over the bounds at scale {scale:.2}: {over:?}");
     } else if !over.is_empty() {
         eprintln!("usage dashboard: not held to its budgets in this run; over them: {over:?}");
     }

@@ -20183,7 +20183,7 @@ mod tests {
         /// elsewhere:
         ///
         /// ```text
-        /// cd pill && cargo test --release -p pill-hub --lib -- transcripts::tests::find::a_page_of
+        /// cd pill && cargo test --release -p pill-hub --lib -- transcripts::tests::find::a_page_of --test-threads=1
         /// ```
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_page_of_a_quarter_million_piece_thread_takes_under_50_ms() {
