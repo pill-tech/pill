@@ -3,6 +3,105 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.10",
+      "released_at": "2027-01-02",
+      "title": "Isolated Library Previews, Priority Sandbox Queues & 8 MB Job Logs, and Stricter Isolation",
+      "summary": "Renders SVG and web-page previews in the Deliverables Library off the main app thread (with dedicated background-process rendering in the companion mobile build) alongside seamless New Thread starts and faster spreadsheets and long documents. Upgrades cloud sandboxes with priority job queues, up to three concurrent jobs per thread, zstd-compressed job uploads, and 8 MB durable job logs, while locking restricted Personal Assistant contacts into Isolated VMs or cloud sandboxes, adding Windows AppContainer isolation for built-in local MCP servers, and bringing zero-downtime in-place Watchdog upgrades.",
+      "highlights": [
+        {
+          "id": "isolated-library-previews-and-seamless-threads",
+          "title": "Isolated Deliverables Library previews, seamless New Thread starts, and faster spreadsheets",
+          "description": "SVG files and web pages in the Deliverables Library now render inside an isolated hidden preview frame off the app's main thread (with a five-second cutoff and software rendering so heavy graphics cannot freeze the app), while browsers without separate-process frames scrub unsafe styles before parsing and finish style checks up to five times faster with fewer false refusals. In the companion mobile build, iOS and Android render Library previews in a dedicated background process while keeping extra-large slides in-page safely on Android. Starting a New Thread now renders the thread row, model, place, and streaming reply smoothly in place with no blank flash or layout jump across desktop, iPad, and phone. Spreadsheet cell edits redraw only the changed cell without reopening the workbook, long Markdown tables skip extra layout passes, and closing or expanding multi-megabyte documents stays instant."
+        },
+        {
+          "id": "priority-sandbox-queues-faster-uploads-and-8mb-logs",
+          "title": "Priority cloud sandbox queues, faster zstd job uploads, and 8 MB durable job logs",
+          "description": "High-priority cloud sandbox jobs started directly by you or a project coordinator now run before routine background work, a single thread can run up to three sandbox jobs side by side, and queued jobs clearly explain whether they are waiting on provider capacity, thread concurrency, or queue position. Heavy-job folders now compress and cache with zstd (falling back to gzip automatically) while overlapping sandbox startup with folder packing and repository fetching, warm bases batch multi-repo updates and bake project skills, skill bundles fetch in parallel, fresh sandbox harnesses connect directly without extra relay hops, and slow-seeding providers fail over cleanly. Pill Hub now keeps up to 8 MB of each job's output on disk so early lines remain searchable across restarts (while scrubbing preview and bearer tokens cleanly across chunk boundaries), and Destroy in Settings now genuinely destroys a job's sandbox at its provider."
+        },
+        {
+          "id": "stricter-assistant-integration-and-windows-isolation",
+          "title": "Mandatory VM or sandbox isolation for restricted Assistant contacts, deeper CLI isolation, and Windows AppContainer MCP",
+          "description": "Restricted and untrusted Personal Assistant contacts are now strictly confined to Isolated VMs or cloud sandboxes — never running directly on your host machine — with durable cleanup of leftover host folders. Twenty-six built-in CLI integrations (including Docker, AWS, GitHub, GitLab, Azure, Vercel, Cloudflare, Shopify, Playwright, Helm, and more) now run with isolated per-run profiles, scoped token-refresh write-back, and isolated local caches, while FFmpeg blocks path, option, and playlist escape tricks. Lowering, revoking, or signing out of an integration now shuts down its in-place MCP server immediately mid-turn, and on Windows, held built-in local MCP servers now run inside Windows AppContainer isolation."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-documents-and-voice",
+          "title": "Interface, Documents & Voice",
+          "items": [
+            {
+              "id": "docs-sheets-slides-pdfs-and-navigation",
+              "title": "Steadier Docs, Sheets, Slides, PDFs, and back-forward navigation",
+              "description": "Editing inside Docs now keeps the active edit box anchored through tracked-change accepts and rejects, tables, refused edits, and held clicks. The Sheets formula bar preserves your text across sheet renames and updates, Slides keeps inline formatting intact during line edits with stricter patch checks, staged PDF edits survive late source failures and ticket refreshes, private Google Docs, Sheets, and Slides links that redirect to Google sign-in now show a clear blocked panel, and HTML View notes stay intact if a frame fails to start or closes for silence. Browser Back and Forward now respect unsaved-change guards accurately, sidebar focus and scroll positions stay steady as rows update, Composer restores refused or edited messages cleanly on Undo, Overview card drags feel twice as responsive, and iPad mouse and keyboard navigation moves focus cleanly without raising the on-screen keyboard."
+            },
+            {
+              "id": "asks-macos-file-access-contrast-and-ui-polish",
+              "title": "Safer outward drafts, macOS 27.3 File Access guidance, and UI & contrast polish",
+              "description": "Leaving an outward email or calendar draft with unsaved edits now prompts before discarding changes, failed sends record clear Not sent or Not confirmed receipts in the thread, multi-part asks preserve answer order, and plugin approval asks no longer stall Safari. Files, Go To, and File Access guides now include updated macOS 27.3 Full Disk Access steps alongside balanced permission rows and calmer wording. High Contrast mode sharpens pinned bars and setup-guide scroll fades, context menus keep smooth rounded scrolling with edge fades, phone top bars keep long titles clear of sync status, installed web apps reopen at the workspace home instead of an expired pairing link, Settings > Memory waits for lists to finish loading before showing its status, and Update confirmations now time out cleanly after five seconds with a larger Try again tap target."
+            },
+            {
+              "id": "sharper-parakeet-long-clip-dictation",
+              "title": "Sharper local Parakeet voice dictation on long recordings",
+              "description": "Local Parakeet voice dictation now detects quiet or skipped stretches of five seconds or longer inside 30-second-plus recordings and re-transcribes them in two halves without duplicating boundary words or dropping speech it already captured. It also retries missing-word 15 to 42 second clips in two halves, uses beam search on compatible local runners for higher accuracy, and keeps retry work within a predictable time budget."
+            }
+          ]
+        },
+        {
+          "id": "integrations-mcp-and-vault",
+          "title": "Integrations, MCP & Vault",
+          "items": [
+            {
+              "id": "jira-confluence-oauth-and-hosted-mcp-reliability",
+              "title": "Jira & Confluence OAuth fix, bounded hosted MCP checks, and cleaner sign-in sheets",
+              "description": "Fixed Atlassian per-site OAuth token validation so Jira and Confluence sign-ins and API calls succeed reliably across workspaces. Hosted MCP discovery and key checks now run within strict memory and concurrency caps (probing bundled servers five at a time), MCP servers are matched only to hosts that support their sandboxing and network-hold requirements, hosted sign-in flows consistently show Waiting for sign-in with the target site name (without mislabeling multi-server bundles like Google Workspace with a single server address), setup buttons guard against accidental double-clicks, AWS inline JSON and template container paths work cleanly, and moving or removing a Git forge wipes old credentials without triggering false offline alerts."
+            },
+            {
+              "id": "fail-closed-vault-secrets-and-sync-recovery",
+              "title": "Fail-closed Vault protection for unreadable secrets and smoother Vault sync",
+              "description": "Vault secrets whose kind, owner, or value cannot be read are now treated fail-closed — never guessed, silently overwritten, or leaked — and jobs refuse to start if secret redaction metadata cannot be read. The Vault interface now clearly explains how to recover unreadable manual versus synced logins and where replaced secrets move. Synced Vault sources no longer get halted or put into backoff by an earlier failed run after you fix their credentials or settings, locked logins deleted in Pill stay deleted until settled, resolved conflicts refresh cleanly from the upstream manager, locked key-store scrubs retry automatically, and Stripe Link cancellations stay accurate when a cancel is unconfirmed."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-sandboxes-and-agents",
+          "title": "Harnesses, Sandboxes & Agents",
+          "items": [
+            {
+              "id": "updated-harnesses-opencode-approvals-and-muse-checks",
+              "title": "Updated OpenCode 2.7.0, Antigravity 1.6.7, and Pi 1.12.0 with clearer approvals",
+              "description": "Bundled harnesses update to OpenCode 2.7.0, Antigravity 1.6.7, and Pi 1.12.0. OpenCode 2.x shell and API approval prompts now display the exact command being requested, keep plan and explore agents strictly read-only even across project overrides, and check for an exited process before sending requests. Pi swaps compiled startup caches atomically and resyncs MCP tool lists on reconnect, Muse compares release versions cleanly and verifies gateway settings strictly, Antigravity escapes percent signs reliably in Isolated VMs and project servers, missing MCP servers surface immediate errors, and Pill never suggests switched-off harnesses."
+            },
+            {
+              "id": "reliable-git-handoffs-paged-wiki-and-steadier-turns",
+              "title": "Non-blocking Git handoffs, paged Wiki history, and rock-solid turn & stop tracking",
+              "description": "Git branch handoffs now run without blocking the Hub, apply 270-second deadlines, allow single-commit fetches up to 1 GB, keep hub packs intact, clean up orphaned packs, support in-repo and worktree Git config includes when packing sandbox repos, and show clear shallow-boundary warnings. Wiki history is now paged with concise older-version reads, queued messages read full pages, tool search and object board filters work more accurately, archived threads clean up peer notices and report clear failure reasons, and piped job shells stop forcing color escape codes. Turn starts, Stop actions, queued steers, and ended-work notices now stay exact across restarts, moved threads, edits, resends, and slow disk writes, while shell-command file tracking handles nested quotes, array indices, here-documents, subshells, and function variables accurately for watched Wiki pages."
+            }
+          ]
+        },
+        {
+          "id": "security-watchdog-node-and-windows",
+          "title": "Security, Watchdog, Node & Windows",
+          "items": [
+            {
+              "id": "inplace-watchdog-upgrades-clean-hub-moves-and-sync",
+              "title": "Zero-downtime in-place Watchdog upgrades, clean Hub moves, and faster direct links",
+              "description": "On macOS and Linux, Pill Watchdog now verifies and upgrades itself in place behind the running Hub with zero downtime and serialized backup pruning. When a Hub is demoted during a workspace move, it cleanly shuts down all runners, syncers, token refreshers, reapers, and transcript intake. Revoked devices are cut off immediately with full database release on sign-out, slow connections pack sync batches off the main lock, direct peer links cap direct-connection lookup time so slow DNS no longer breaks pairing, sandboxes dial only after Hub health checks pass (distinguishing out-of-memory kills from version mismatches), and Computer Use takeover cleans up cleanly if a viewer disconnects."
+            },
+            {
+              "id": "redaction-archive-and-isolated-vm-hardening",
+              "title": "Sharper secret redaction, archive & mount protection, and safer node cleanup",
+              "description": "Secret redaction now catches chained code assignments, JSON-quoted labels, quoted values, and XML or HTML tags cleanly, while thread forks redact accurately even if the source thread was cleared or purged mid-copy and Code Mode purges history past retention limits. Archive extractors reject drive-relative paths, special files, and zip-bomb size mismatches; agent keys stay protected across stacked mounts and per-chat signed credentials; Codex and Muse sign-in files are guarded against overwrites; and sandbox pulls re-check folder permissions at both start and unpack. Node cleanup now protects user-edited skill folders and packaged MCP binaries, checks symlinks before reading session usage so macOS does not trigger unwanted Documents prompts, tracks older VM child processes cleanly before teardown, and sweeps refusing Agent-Managed servers on start, move, or archive."
+            },
+            {
+              "id": "windows-uninstall-vm-startup-and-vault-sync-fixes",
+              "title": "Cleaner Windows uninstalls, steadier Windows Isolated VMs, and Vault-sync path guards",
+              "description": "Uninstalling Pill on Windows with data removal now deletes Credential Manager entries and VM socket folders cleanly — and only once Hub data is actually removed. Windows Isolated VMs start reliably under restricted tokens with sleep-safe permission locks, and Windows Vault sync now distinguishes a folder chosen as a KeePass database from a permission error, sweeps only the signed-in user's own temp folders while ignoring junctions, checks process exits strictly, and refuses network, device, or parent-traversal CLI paths."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.9",
       "released_at": "2027-01-01",
       "title": "Computer Use Takeover, Instant Inbox Triage, and Faster Sandboxes & Lower Memory",
