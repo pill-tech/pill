@@ -1101,8 +1101,8 @@ fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths
 /// Only that: a file not there, empty, or not readable as its format is
 /// never made or changed; its servers and every key already in it stay as
 /// they are; `harness-tools.json` is never touched. Whether it was changed.
-/// A path out of the harnesses' homes, one in the place of a harness's sign-in
-/// or beneath it ([`crate::settings::never_a_sign_in`]), or a file there that cannot be
+/// A path out of the harnesses' homes, one in the place of a harness's sign-in,
+/// beneath it or above it ([`crate::settings::never_a_sign_in`]), or a file there that cannot be
 /// read, is an error. Written as [`apply`] writes, one writer at a time in this
 /// node; `pill-node sign-in`, a process of its own, may still race a run
 /// the node starts meanwhile, which then writes the file whole again.
@@ -6540,6 +6540,41 @@ pub(crate) mod tests {
             ("pi", "antigravity/.gemini/antigravity-acp/acp_token.json"),
         ] {
             for place in [place.to_owned(), place.to_uppercase(), format!("{place}/mcp.json")] {
+                let file = McpFile { path: format!("{{data}}/homes/{place}"), ..muse_file() };
+                let mut record = Record::default();
+                let put = put_servers(&settings, harness, &file, &paths, &mut record, true).unwrap_err();
+                let tools = pill_proto::wire::HarnessTools { skills: None, project_skills: None, mcp: Some(file) };
+                let heal = heal_mcp_defaults(&HarnessSettings { harness: harness.into(), tools: Some(tools), ..HarnessSettings::default() }, &paths).unwrap_err();
+                for why in [put, heal] {
+                    assert!(why.contains(&place) && why.contains("never written as its sign-in"), "{harness} {place}: {why}");
+                }
+                assert!(record.written.is_empty() && !paths.data.exists(), "{harness} {place}: nothing made");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #107977: nor in OpenCode's own store, its own table's either, nor where a
+    /// folder a sign-in is in goes, a harness's home itself too.
+    #[test]
+    fn an_mcp_file_in_opencodes_store_or_above_a_sign_in_is_never_written() {
+        let settings = Settings {
+            mcp_servers: vec![pill_proto::McpServer { name: "docs".into(), target: "docs-mcp --stdio".into(), on: true, projects: Vec::new() }],
+            ..Default::default()
+        };
+        let dir = scratch("mcp-above-sign-in");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        for (harness, place) in [
+            ("opencode", "opencode/xdg/data/opencode/auth.json"),
+            ("codex", "opencode/xdg/data/opencode/opencode.db"),
+            ("claude-code", "opencode/xdg/data/opencode"),
+            ("claude-code", "codex"),
+            ("opencode", "codex/.modes"),
+            ("pi", "codex/.modes/account"),
+            ("codex", "claude-code/.claude"),
+            ("antigravity", "muse/xdg/config"),
+        ] {
+            for place in [place.to_owned(), place.to_uppercase()] {
                 let file = McpFile { path: format!("{{data}}/homes/{place}"), ..muse_file() };
                 let mut record = Record::default();
                 let put = put_servers(&settings, harness, &file, &paths, &mut record, true).unwrap_err();

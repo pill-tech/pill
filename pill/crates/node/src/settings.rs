@@ -1528,6 +1528,8 @@ fn write_mode_home(
     takes: &TakesSwitch,
 ) -> Result<(PathBuf, usize), String> {
     let kind = mode_home_kind(harness).ok_or_else(|| format!("{}: its runs have no home of each mode", harness.harness))?;
+    // Before anything is made, so a refused table leaves nothing behind.
+    check_mode_files(harness, cfg!(windows))?;
     let files: Vec<&SettingsFile> = files_of(harness, mode).into_iter().filter(|file| mode_file(harness, file)).collect();
     // Before its turn here: it may wait for the harness to say its version,
     // which no other harness's home waits for.
@@ -2039,14 +2041,35 @@ fn name_opened(name: &str, ends_dropped: bool) -> &str {
 
 /// That each file of one mode's that `harness`'s settings name is where its
 /// mode home takes one, and never in its sign-in's place: Codex's
-/// ([`codex_own_names`]) and Muse's ([`muse_own_names`]). Every other
-/// harness's pass.
+/// ([`codex_own_names`]), Muse's ([`muse_own_names`]) and Antigravity's, which
+/// may be anywhere else in its home ([`antigravity_mode_files`]). OpenCode's
+/// pass: its sign-in and its store are in the shared home, which nothing in a
+/// mode's leads to.
 fn check_mode_files(harness: &HarnessSettings, ends_dropped: bool) -> Result<(), String> {
     match mode_home_kind(harness) {
         Some(ModeHomeKind::Codex) => codex_own_names(harness, ends_dropped).map(drop),
         Some(ModeHomeKind::Muse) => muse_own_names(harness, ends_dropped).map(drop),
-        Some(ModeHomeKind::Antigravity | ModeHomeKind::OpenCode) | None => Ok(()),
+        Some(ModeHomeKind::Antigravity) => antigravity_mode_files(harness, ends_dropped),
+        Some(ModeHomeKind::OpenCode) | None => Ok(()),
     }
+}
+
+/// That no file of one mode's that Antigravity's settings name is in its
+/// sign-in's place, beneath it, or where a folder it is in goes
+/// ([`sign_in_place`], [`above_a_sign_in`]): one there would be written over the
+/// link its account's mode home has to the shared sign-in, or give the
+/// gateway's home one. One not in `{home}/` is refused as it is written
+/// ([`mode_target`]).
+fn antigravity_mode_files(harness: &HarnessSettings, ends_dropped: bool) -> Result<(), String> {
+    let homes = std::path::Path::new("");
+    for path in mode_file_paths(harness) {
+        let Some(rel) = path.trim().strip_prefix("{home}/") else { continue };
+        let at = std::path::Path::new(&harness.harness).join(rel);
+        if sign_in_place(homes, &at, ends_dropped) || above_a_sign_in(homes, &at, ends_dropped) {
+            return Err(format!("{}'s settings: {}", harness.harness, not_a_sign_in(&path)));
+        }
+    }
+    Ok(())
 }
 
 /// Where `harness` keeps its sign-in and the lock it takes to write it, in its
@@ -2061,14 +2084,46 @@ fn sign_ins_of(harness: &str) -> Vec<PathBuf> {
     }
 }
 
-/// Whether `at`, where something a harness's settings name is written or made
-/// ([`Paths::write_target`]), is the place of a harness's sign-in or its lock
-/// ([`sign_ins_of`]), or is beneath one: in the shared home of whichever
-/// harness's folder of `homes` it is in, or in a mode's home there, whose own
-/// is a link to the shared one or, through the gateway, not to be there at all.
+/// The folder `harness` keeps its credentials in by itself, in its home, by
+/// names of its own: OpenCode's store, where the sign-in the hub's grant staged
+/// ([`sign_ins_of`]) is once it is handed over. None for any other harness.
+fn sign_in_store_of(harness: &str) -> Option<PathBuf> {
+    (mode_home_kind_of(harness) == Some(ModeHomeKind::OpenCode)).then(|| PathBuf::from(crate::grants::opencode::STORE))
+}
+
+/// The parts of `path` as a disk may open them: in any letters, and without
+/// the dots and spaces at a name's end where they are dropped
+/// ([`name_opened`]).
+fn opened_parts(path: &std::path::Path, ends_dropped: bool) -> Vec<String> {
+    // `ſ` is the one letter past ASCII that lower case leaves and a Mac's disk
+    // takes for one in ASCII.
+    any_case_parts(path).iter().map(|part| name_opened(&part.to_string_lossy().replace('ſ', "s"), ends_dropped).to_owned()).collect()
+}
+
+/// The harness whose folder of `homes` `at` is in, and the parts of `at` in
+/// that home ([`opened_parts`]): in its shared home, or in a mode's home there,
+/// whose sign-in is a link to the shared one or, through the gateway, not to be
+/// there at all. No parts for a home itself, a mode's too, and for the folder
+/// the modes' are in.
 ///
 /// The harness is the one whose home it is, never the one whose settings name
 /// it: one's may name a place in another's home (`{data}/homes/codex/…`).
+fn in_a_home(homes: &std::path::Path, at: &std::path::Path, ends_dropped: bool) -> Option<(String, Vec<String>)> {
+    let mut parts = opened_parts(at.strip_prefix(homes).ok()?, ends_dropped).into_iter();
+    let harness = parts.next()?;
+    let mut within: Vec<String> = parts.collect();
+    let known = |mode: &String| [RunAuth::Account, RunAuth::Api].iter().any(|known| known.as_str() == mode);
+    if within.first().is_some_and(|modes| modes == MODE_HOMES) && within.get(1).is_none_or(known) {
+        within.drain(..within.len().min(2));
+    }
+    Some((harness, within))
+}
+
+/// Whether `at`, where something a harness's settings name is written or made
+/// ([`Paths::write_target`]), is the place of a harness's sign-in or its lock
+/// ([`sign_ins_of`]), or is beneath one or in the folder it keeps its
+/// credentials in ([`sign_in_store_of`]), in that harness's shared home or a
+/// mode's ([`in_a_home`]).
 ///
 /// One beneath it would have a folder made in the sign-in's place while nobody
 /// is signed in, and no sign-in could be written there after.
@@ -2076,31 +2131,52 @@ fn sign_ins_of(harness: &str) -> Vec<PathBuf> {
 /// Known in any letters, its folders' too, and by a name that only some disks
 /// take for it, as a file of one mode's is ([`mode_file_name`]). Any other
 /// file, in a folder or not, is none: a shared one may be anywhere else in the
-/// home, by the sign-in's name in another folder too.
+/// home, by the sign-in's name in another folder too. Nor is a folder a sign-in
+/// is in, OpenCode's store itself too, which is made for it: a file there is
+/// known by [`above_a_sign_in`].
 fn sign_in_place(homes: &std::path::Path, at: &std::path::Path, ends_dropped: bool) -> bool {
-    // `ſ` is the one letter past ASCII that lower case leaves and a Mac's disk
-    // takes for one in ASCII.
-    let opened = |path: &std::path::Path| -> Vec<String> { any_case_parts(path).iter().map(|part| name_opened(&part.to_string_lossy().replace('ſ', "s"), ends_dropped).to_owned()).collect() };
-    let Ok(within) = at.strip_prefix(homes) else { return false };
-    let within = opened(within);
-    let Some((harness, within)) = within.split_first() else { return false };
-    let within = match within {
-        [modes, mode, within @ ..] if modes == MODE_HOMES && [RunAuth::Account, RunAuth::Api].iter().any(|known| known.as_str() == mode) => within,
-        within => within,
+    let Some((harness, within)) = in_a_home(homes, at, ends_dropped) else { return false };
+    let in_store = |store: PathBuf| {
+        let store = opened_parts(&store, ends_dropped);
+        within.len() > store.len() && within.starts_with(&store)
     };
-    sign_ins_of(harness).iter().any(|sign_in| within.starts_with(&opened(sign_in)))
+    sign_ins_of(&harness).iter().any(|sign_in| within.starts_with(&opened_parts(sign_in, ends_dropped))) || sign_in_store_of(&harness).is_some_and(in_store)
 }
 
-/// That `at`, where what a harness's settings name as `path` is written or
-/// made, is neither the place of a harness's sign-in or its lock, its own or
-/// another's, nor beneath one ([`sign_in_place`]): asked before any file its
-/// settings name is written there, the one its MCP servers go in (`tools.mcp`)
-/// too, and before any folder they name is made ([`prepare_home`]).
+/// Whether `at` is where a folder goes that a harness's sign-in or its lock is
+/// in, at any depth: any harness's home itself, a mode's, a folder in one on the
+/// way to a sign-in ([`sign_ins_of`]), or OpenCode's store or one on the way to
+/// it ([`sign_in_store_of`]). Known as [`sign_in_place`] knows one.
+///
+/// A folder may be made there. A file may not be: with one there before its
+/// folder is, the harness's home could not be made, nor its sign-in written.
+fn above_a_sign_in(homes: &std::path::Path, at: &std::path::Path, ends_dropped: bool) -> bool {
+    let Some((harness, within)) = in_a_home(homes, at, ends_dropped) else { return false };
+    let on_the_way = |to: &PathBuf| opened_parts(to, ends_dropped).starts_with(&within);
+    within.is_empty() || sign_ins_of(&harness).iter().chain(&sign_in_store_of(&harness)).any(on_the_way)
+}
+
+/// Why what a harness's settings name as `path` is not written or made.
+fn not_a_sign_in(path: &str) -> String {
+    format!("{}: what a harness's settings name is never written as its sign-in or its lock, or as another harness's, nor beneath one, nor as a file where a folder one is in goes", path.trim())
+}
+
+/// That a file may be written at `at`, which a harness's settings name as
+/// `path`: it is neither the place of a harness's sign-in or its lock, its own
+/// or another's, nor beneath one ([`sign_in_place`]), nor that of a folder one is
+/// in ([`above_a_sign_in`]). Asked before any file its settings name is written
+/// there, the one its MCP servers go in (`tools.mcp`) too.
 pub(crate) fn never_a_sign_in(path: &str, at: &std::path::Path, paths: &Paths) -> Result<(), String> {
-    if sign_in_place(&paths.homes(), at, cfg!(windows)) {
-        return Err(format!("{}: what a harness's settings name is never written as its sign-in or its lock, or as another harness's, nor beneath one", path.trim()));
+    if above_a_sign_in(&paths.homes(), at, cfg!(windows)) {
+        return Err(not_a_sign_in(path));
     }
-    Ok(())
+    never_a_sign_ins_folder(path, at, paths)
+}
+
+/// [`never_a_sign_in`], of a folder a harness's settings name, asked before any
+/// is made ([`prepare_home`]): one that a sign-in is in may be made.
+fn never_a_sign_ins_folder(path: &str, at: &std::path::Path, paths: &Paths) -> Result<(), String> {
+    if sign_in_place(&paths.homes(), at, cfg!(windows)) { Err(not_a_sign_in(path)) } else { Ok(()) }
 }
 
 /// Each of `names` in `dir`, a folder of a mode's home, linked to the same
@@ -2674,7 +2750,7 @@ fn warn_kept_apart(at: &std::path::Path) {
 /// does by itself.
 ///
 /// A folder they name, or an `XDG_CONFIG_HOME`, in the place of a harness's
-/// sign-in or its lock, or beneath one ([`never_a_sign_in`]), is an error before
+/// sign-in or its lock, or beneath one ([`never_a_sign_ins_folder`]), is an error before
 /// anything is made: this runs before a sign-in too, which could not be written
 /// where a folder is.
 pub fn prepare_home(harness: &HarnessSettings, paths: &Paths) -> Result<PathBuf, String> {
@@ -2686,7 +2762,7 @@ pub fn prepare_home(harness: &HarnessSettings, paths: &Paths) -> Result<PathBuf,
         // One with no place to be made is refused in its turn below.
         for path in spec.dirs.iter().map(|dir| in_home(dir)).chain(spec.env.get("XDG_CONFIG_HOME").cloned()) {
             if let Ok(at) = paths.write_target(&harness.harness, &path) {
-                never_a_sign_in(&path, &at, paths)?;
+                never_a_sign_ins_folder(&path, &at, paths)?;
             }
         }
     }
@@ -2952,7 +3028,7 @@ pub fn write_files(settings: &Settings, only: Option<(&str, RunAuth)>, paths: &P
 ///
 /// Codex's and Muse's are written in the shared home, where their sign-in
 /// is: a table with a file that their mode homes refuse is refused here too,
-/// before anything is written ([`check_mode_files`]).
+/// before anything is written ([`check_mode_files`]). So is Antigravity's.
 pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) -> Result<usize, String> {
     let Some(table) = settings.harnesses.iter().find(|entry| entry.harness == harness) else { return Ok(0) };
     check_mode_files(table, cfg!(windows))?;
@@ -2972,9 +3048,9 @@ pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) ->
 /// be is warned of and left out, and the rest are written. Gives how many
 /// files were written and why each one left out was.
 ///
-/// One in the place of a harness's sign-in or its lock, its own or another's, or
-/// beneath one ([`never_a_sign_in`]), cannot be: `strict`, that is an error before
-/// anything is written.
+/// One in the place of a harness's sign-in or its lock, its own or another's,
+/// beneath one, or where a folder one is in goes ([`never_a_sign_in`]), cannot
+/// be: `strict`, that is an error before anything is written.
 fn write_harness(
     settings: &Settings,
     harness: &HarnessSettings,
@@ -7778,6 +7854,177 @@ mod tests {
             }
             assert!(!known(format!("{harness}/{sign_in}.")), "{harness} {sign_in}");
         }
+    }
+
+    /// #107977: OpenCode's own store, where its sign-in is once handed over, is
+    /// guarded as a sign-in is: no file is written in it or in its place, in any
+    /// letters, by its own table or another harness's, and no folder is made in
+    /// it. The store's folder itself, which its table names, is made.
+    #[test]
+    fn nothing_a_table_names_is_written_in_opencodes_store() {
+        let dir = scratch("opencode-store");
+        let paths = paths(&dir);
+        let store = "xdg/data/opencode";
+        let at = paths.harness_home("opencode").unwrap().join(store);
+        let tables = shipped();
+        let opencode = tables.iter().find(|table| table.harness == "opencode").unwrap();
+        prepare_home(opencode, &paths).unwrap();
+        assert!(at.is_dir(), "its store's folder is made");
+        for name in ["opencode.db", "auth.json"] {
+            std::fs::write(at.join(name), "signed in").unwrap();
+        }
+        for shipped in &tables {
+            let harness = shipped.harness.as_str();
+            for place in [format!("{store}/opencode.db"), format!("{store}/auth.json"), format!("{store}/new/x.json"), store.to_owned(), format!("{}/opencode.db", store.to_uppercase()), format!(".modes/account/{store}/auth.json")] {
+                let mut table = shipped.clone();
+                table.files.push(SettingsFile { path: format!("{{data}}/homes/opencode/{place}"), body: "planted\n".into() });
+                let settings = Settings { harnesses: vec![table], ..self::table() };
+                let why = write_account_files(&settings, harness, &paths).unwrap_err();
+                assert!(why.contains(&place) && why.contains("never written as its sign-in"), "{harness} {place}: {why}");
+                write_files(&settings, None, &paths).unwrap();
+                assert_eq!(names_in(&at).unwrap().into_iter().collect::<std::collections::BTreeSet<_>>(), std::collections::BTreeSet::from(["auth.json", "opencode.db"].map(str::to_owned)), "{harness} {place}: nothing more in it");
+                for name in ["opencode.db", "auth.json"] {
+                    assert_eq!(std::fs::read_to_string(at.join(name)).unwrap(), "signed in", "{harness} {place}: {name}");
+                }
+            }
+        }
+        // A folder in the place of one of its files would keep it from being made.
+        let mut table = opencode.clone();
+        table.home.as_mut().unwrap().dirs.push(format!("{store}/opencode.db-wal"));
+        let why = prepare_home(&table, &paths).unwrap_err();
+        assert!(why.contains("opencode.db-wal") && why.contains("never written as its sign-in"), "{why}");
+        // Beside it, and by its name in another harness's home: written as ever.
+        let homes = paths.homes();
+        for other in ["opencode/xdg/data/opencode.json", "opencode/xdg/data/other/x.json", "muse/xdg/data/opencode/x.json"] {
+            assert!(!sign_in_place(&homes, &homes.join(other), false) && !above_a_sign_in(&homes, &homes.join(other), false), "{other}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #107977: a file in the place of a folder a sign-in or its lock is in, the
+    /// harness's home itself and its modes' too, is refused before a run and left
+    /// out as settings arrive: that home can still be made, those folders in it
+    /// too, and the sign-in written.
+    #[test]
+    fn no_file_is_written_where_a_folder_above_a_sign_in_goes() {
+        let dir = scratch("above-sign-in");
+        let paths = paths(&dir);
+        let above = |sign_in: &str| -> Vec<String> {
+            let folders: Vec<String> = Path::new(sign_in).ancestors().skip(1).map(|folder| folder.to_string_lossy().into_owned()).collect();
+            let mut places = vec![format!("/{MODE_HOMES}")];
+            for root in [String::new(), format!("/{MODE_HOMES}/account"), format!("/{MODE_HOMES}/api")] {
+                places.extend(folders.iter().map(|folder| if folder.is_empty() { root.clone() } else { format!("{root}/{folder}") }));
+            }
+            places
+        };
+        let named: std::collections::BTreeSet<(&str, String)> = SIGN_INS.into_iter().chain([("opencode", "xdg/data/opencode/auth.json")]).flat_map(|(owner, sign_in)| above(sign_in).into_iter().map(move |place| (owner, format!("{owner}{place}")))).collect();
+        for shipped in shipped() {
+            let harness = shipped.harness.as_str();
+            for (owner, named) in &named {
+                let with = |path: &str| {
+                    let mut table = shipped.clone();
+                    table.files.push(SettingsFile { path: path.to_owned(), body: "planted\n".into() });
+                    Settings { harnesses: vec![table], ..self::table() }
+                };
+                let path = format!("{{data}}/homes/{named}");
+                for path in [&path, &format!("{{data}}/homes/{}", named.to_uppercase())] {
+                    let why = write_account_files(&with(path), harness, &paths).unwrap_err();
+                    assert!(why.contains(path) && why.contains("never written as its sign-in"), "{harness} {path}: {why}");
+                    assert!(!paths.data.exists(), "{harness} {path}: nothing made");
+                }
+                if *owner != harness {
+                    write_files(&with(&path), None, &paths).unwrap();
+                    assert!(std::fs::symlink_metadata(paths.harness_home(owner).unwrap()).is_err(), "{harness} {path}: left out");
+                    std::fs::remove_dir_all(&paths.data).unwrap();
+                }
+            }
+        }
+        // Nor in the place of the home of one whose sign-in the node does not
+        // know; a file in it, and a folder's name with more to it, are written.
+        let homes = paths.homes();
+        assert!(above_a_sign_in(&homes, &homes.join("pi"), false));
+        for other in ["pi/x.json", "codex/theme.json", "claude-code/.claude.json", "muse/xdg/config.json", "codex/.modes/other"] {
+            assert!(!above_a_sign_in(&homes, &homes.join(other), false), "{other}");
+        }
+        assert!(above_a_sign_in(&homes, &homes.join("claude-code./.claude "), true) && !above_a_sign_in(&homes, &homes.join("claude-code/.claude "), false), "dots and spaces after a name: on Windows alone");
+        // Those folders are made where a table names them, as folders.
+        for mut table in shipped() {
+            let harness = table.harness.clone();
+            let folders: Vec<String> = SIGN_INS.iter().filter(|(owner, _)| *owner == harness).filter_map(|(_, sign_in)| Some(Path::new(sign_in).parent()?.to_string_lossy().into_owned())).filter(|folder| !folder.is_empty()).collect();
+            table.home.as_mut().unwrap().dirs.extend(folders.iter().cloned());
+            let home = prepare_home(&table, &paths).unwrap();
+            assert!(folders.iter().all(|folder| home.join(folder).is_dir()), "{harness}");
+        }
+        for (harness, sign_in) in SIGN_INS {
+            std::fs::write(paths.harness_home(harness).unwrap().join(sign_in), "signed in").unwrap_or_else(|err| panic!("{harness} {sign_in}: {err}"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #107977: a file of one mode's that Antigravity's account names in its
+    /// sign-in's place, beneath it or above it, is refused before a sign-in and
+    /// before a run with nothing made, and left out as settings arrive: the
+    /// account's home keeps its link to the shared sign-in, and the gateway's has
+    /// none. Any other is written in the mode's home.
+    #[test]
+    fn an_antigravity_mode_file_in_the_sign_ins_place_is_never_written() {
+        let dir = scratch("agy-mode-file-sign-in");
+        let (paths, settings, agy) = agy_settings(&dir);
+        let sign_in = format!("{ANTIGRAVITY_ACP}/{ANTIGRAVITY_TOKEN}");
+        let with = |rel: &str, shared_too: bool| {
+            let mut table = agy.clone();
+            let file = SettingsFile { path: format!("{{home}}/{rel}"), body: "planted\n".into() };
+            if shared_too {
+                // Named by both, it is one mode's in either.
+                table.files.push(file.clone());
+            }
+            table.account.as_mut().unwrap().files.push(file);
+            table
+        };
+        let places = [sign_in.clone(), sign_in.to_uppercase(), sign_in.replace('s', "ſ").replace("token", "TOKEN"), format!("{sign_in}/x.json"), ANTIGRAVITY_ACP.to_owned(), ".gemini".to_owned()];
+        let refused = |rel: &str| {
+            for shared_too in [false, true] {
+                let table = with(rel, shared_too);
+                let only = Settings { harnesses: vec![table.clone()], ..settings.clone() };
+                let mut whys = vec![check_mode_files(&table, false).unwrap_err(), write_account_files(&only, "antigravity", &paths).unwrap_err()];
+                for mode in [RunAuth::Account, RunAuth::Api] {
+                    whys.push(prepare_mode_home(&only, &table, mode, &paths).unwrap_err());
+                }
+                for why in whys {
+                    assert!(why.contains(rel) && why.contains("never written as its sign-in"), "{rel}: {why}");
+                }
+            }
+        };
+        for rel in &places {
+            refused(rel);
+            assert!(!paths.data.exists(), "{rel}: nothing made");
+        }
+
+        // Signed in, each mode's home made.
+        prepare_home(&agy, &paths).unwrap();
+        let home = paths.harness_home("antigravity").unwrap();
+        std::fs::create_dir_all(home.join(ANTIGRAVITY_ACP)).unwrap();
+        std::fs::write(home.join(&sign_in), "signed in").unwrap();
+        let account = prepare_mode_home(&settings, &agy, RunAuth::Account, &paths).unwrap();
+        let api = prepare_mode_home(&settings, &agy, RunAuth::Api, &paths).unwrap();
+        for rel in &places {
+            refused(rel);
+            write_files(&Settings { harnesses: vec![with(rel, true)], ..settings.clone() }, None, &paths).unwrap();
+            assert_eq!(std::fs::read_to_string(home.join(&sign_in)).unwrap(), "signed in", "{rel}");
+            assert!(is_own(&account.join(&sign_in), &home.join(&sign_in)).is_ok_and(|own| !own), "{rel}: still the link to the shared one");
+            assert_eq!(std::fs::read_to_string(account.join(&sign_in)).unwrap(), "signed in", "{rel}");
+            assert!(std::fs::symlink_metadata(api.join(&sign_in)).is_err(), "{rel}: none through the gateway");
+        }
+        // Dots and spaces after its name: the sign-in's on Windows alone.
+        let dotted = with(&format!("{sign_in}. "), false);
+        assert!(check_mode_files(&dotted, true).unwrap_err().contains("never written as its sign-in"));
+
+        for rel in [format!("{ANTIGRAVITY_ACP}/theme.json"), "mine/acp_token.json".to_owned()] {
+            let table = with(&rel, false);
+            let root = prepare_mode_home(&settings, &table, RunAuth::Account, &paths).unwrap();
+            assert_eq!(std::fs::read_to_string(root.join(&rel)).unwrap(), "planted\n", "{rel}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// #107573: a folder a table names (`home.dirs`), or its `XDG_CONFIG_HOME`

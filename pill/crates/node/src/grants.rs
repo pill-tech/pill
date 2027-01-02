@@ -3592,8 +3592,12 @@ pub(crate) mod opencode {
     pub(crate) const PREFIX: &str = "cred_pill_hub_";
     /// The folder in the grants' folder what was handed over is noted in.
     const SYNCED: &str = "opencode-synced";
-    /// OpenCode's folders in its home: its store is in `xdg/data/opencode`.
-    const DIRS: [&str; 4] = ["xdg/config/opencode", "xdg/data/opencode", "xdg/state", "xdg/cache"];
+    /// Where OpenCode keeps its store in its home, the sign-in handed over to
+    /// it too: nothing a harness's settings name is written in it
+    /// ([`crate::settings::never_a_sign_in`]).
+    pub(crate) const STORE: &str = "xdg/data/opencode";
+    /// OpenCode's folders in its home, its store's ([`STORE`]) among them.
+    const DIRS: [&str; 4] = ["xdg/config/opencode", STORE, "xdg/state", "xdg/cache"];
     /// A config root of the hand-over's own, in OpenCode's home: the one its
     /// runs read names Pill's MCP servers (which `opencode serve` would start)
     /// and, through the gateway, the turn's model by variables it is not given.
@@ -3834,7 +3838,7 @@ pub(crate) mod opencode {
             Err(err) => err.kind() != std::io::ErrorKind::NotFound,
         };
         // Nothing of OpenCode's store here: nothing to take back.
-        if !paths.harness_home(harness)?.join("xdg/data/opencode").is_dir() {
+        if !paths.harness_home(harness)?.join(STORE).is_dir() {
             return forget_synced_strictly(paths, harness);
         }
         let exe = match opencode_2(settings, harness) {
@@ -4030,7 +4034,7 @@ pub(crate) mod opencode {
                     return Ok(());
                 }
                 // Nothing of OpenCode's store here: nothing to take back.
-                if !paths.harness_home(harness)?.join("xdg/data/opencode").is_dir() {
+                if !paths.harness_home(harness)?.join(STORE).is_dir() {
                     forget_synced(paths, harness);
                     return Ok(());
                 }
