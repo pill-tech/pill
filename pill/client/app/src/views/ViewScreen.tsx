@@ -41,7 +41,7 @@ import { hasFeature } from "../features";
 import { mode } from "../theme";
 import { Ic, str } from "../ui";
 import { holdReload } from "../shell/unsaved";
-import { LEFT, SILENT } from "../shell/frameGuard";
+import { LEFT } from "../shell/frameGuard";
 import { kitCss, mountPage, BundleCache, idbStore, createHostAuth } from "../sidebar-pages";
 import type { AuthClient } from "../sidebar-pages/auth-sheet";
 import type { Fault, PageMount, ThemeState } from "../sidebar-pages";
@@ -71,7 +71,7 @@ import { CustomizePanel, PANEL_ID, settingsFor } from "./CustomizePanel";
 import { BAR_WORDS_FROM, SIDE_FROM, customOf, foldsFor, panelWidth, rowsIn, saveWidth, savedWidth, valuesIn } from "./customize";
 import { SetupHost } from "../settings/integrations/SetupSheet";
 import type { Contracts } from "./contracts";
-import { editViewBrief, fixViewBrief, type FaultKind } from "./briefs";
+import { editViewBrief, faultKind, fixViewBrief } from "./briefs";
 import { deleteView, hideView, pinView, readyAck, reportError, revertView } from "./commands";
 import { viewPlace, viewsPlace } from "./data";
 import { dataNow, iconOf, kitAt, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
@@ -439,8 +439,6 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     setState("newer");
   };
 
-  // One that only stopped answering is never told to an agent as one that tried to leave, nor as one that threw.
-  const faultKind = (f: Fault | null): FaultKind => (f?.kind === "timeout" ? "timeout" : f?.kind === "navigation" ? (f.detail === SILENT ? "silent" : "navigation") : "crash");
   /** Mounts the View's frame; `html` when it is in hand already (a version that waited), else read. */
   const start = async (ready?: { html: string; version: number }) => {
     if (gone) return;

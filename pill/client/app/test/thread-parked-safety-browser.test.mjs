@@ -293,6 +293,32 @@ test("a page of a thread's own is let go of with it, and comes back in the room 
       assert.ok(took > 4_000 && took < 15_000, `by the shorter wait, not at once nor by the whole of it: ${took} ms`);
     });
 
+    await t.test("one whose frame never starts on the way back is closed, and the note and the choice made before stay", { timeout: 180_000 }, async () => {
+      const unstarted = await noted("A page that never starts", "");
+      await goThread(app, other);
+      // Its host page is never heard to be ready, so the page is never handed to it; the wait for that is made short.
+      await app.run(`(() => {
+        window.__deaf = 0;
+        window.__mute = (e) => { if ([...document.querySelectorAll('.vhv iframe')].some((f) => f.contentWindow === e.source)) { window.__deaf++; e.stopImmediatePropagation(); } };
+        window.addEventListener('message', window.__mute, true);
+        window.__pillViewStartMs = 2_000;
+        return true;
+      })()`);
+      try {
+        await goThread(app, unstarted);
+        // Sooner than any wait of the guard's own, so it is the start's that closes it.
+        await app.until(`!!${V}?.querySelector('.vgo')`, 8_000);
+        assert.ok((await app.run(`window.__deaf`)) > 0, "the host page said it was ready, and was not heard");
+        assert.deepEqual(await app.run(KEPT), CLOSED);
+      } finally {
+        await app.run(`(window.removeEventListener('message', window.__mute, true), delete window.__pillViewStartMs, true)`);
+      }
+      await goThread(app, other);
+      await goThread(app, unstarted);
+      await app.until(`!${V}?.querySelector('.vgo') && !!${V}?.querySelector('iframe')`, 10_000);
+      assert.deepEqual(await app.run(KEPT), { said: null, frame: true, ...HELD }, "loaded again on the way back, with both still there");
+    });
+
     await t.test("the Attach window of an ask's comment goes with its thread, and leaves the next one live", async () => {
       const title = "Ship the release notes";
       const out = cmd(app.hub, "ask.raise", { title, context: "They are ready to go out.", parts: [{ id: "a", kind: "approve", action: "Send the release notes", does: "Sends them to the beta list.", where: "The team's mail account", undo: "They cannot be unsent." }] }, thread);

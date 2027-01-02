@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { loadMany } from "./ts.mjs";
 
 const SYNC = "const status = () => globalThis.__s6 ?? null;";
-const [B, T, , L, I] = await loadMany(["views/briefs", "thread/brief", "features", "sidebar-pages/lint", "sidebar-pages/icons"], { "./sync": SYNC });
+const [B, T, , L, I, G] = await loadMany(["views/briefs", "thread/brief", "features", "sidebar-pages/lint", "sidebar-pages/icons", "shell/frameGuard"], { "./sync": SYNC });
 
 /** What `fn` gives on a hub whose welcome says `features` (null: before the first welcome). */
 const on = (features, fn) => {
@@ -327,6 +327,20 @@ test("Fix with agent: the View's errors are counted, never quoted, whatever thei
   const silent = B.fixViewBrief(VIEW, null, "silent", []);
   assert.deepEqual(silent.facts.map(([k]) => k), ["Sidebar", "Version"]);
   assert.doesNotMatch([silent.instruction, silent.context, ...silent.facts.flat()].join("\n"), /stopped with an error|tried to leave/);
+});
+
+test("Fix with agent: a View ended for no answer alone is told as silent, never as one that tried to leave", () => {
+  const nav = (detail) => B.faultKind({ kind: "navigation", detail });
+  for (const why of [G.SILENT, G.LOAD_ENDS.unvouched]) {
+    assert.equal(nav(why), "silent", why);
+    const b = B.fixViewBrief(VIEW, null, nav(why), []);
+    assert.match(b.context, /^Fault: silent\.$/m, why);
+    assert.doesNotMatch([b.instruction, b.context, ...b.facts.flat()].join("\n"), /stopped with an error|tried to leave/, why);
+  }
+  for (const why of [G.LEFT, G.LOAD_ENDS.another, G.LOAD_ENDS.reset]) assert.equal(nav(why), "navigation", why);
+  assert.equal(B.faultKind({ kind: "timeout", errors: [] }), "timeout");
+  assert.equal(B.faultKind({ kind: "crash", errors: ERRORS }), "crash");
+  assert.equal(B.faultKind(null), "crash");
 });
 
 test("a View's slug and version are checked before they are written into context", () => {

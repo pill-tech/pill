@@ -637,8 +637,8 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     link?.pick(on);
   };
   const tagOf = (p: Picked) => /^<([a-z0-9-]+)/i.exec(p.html)?.[1]?.toLowerCase() ?? p.selector.split(/[ >]/).pop() ?? "element";
-  // It went somewhere else: nothing of it is shown, heard or sent to again. `keep` for one that may only be stuck: the
-  // note being written and the choices not sent yet, all made before it stopped, are still the person's to finish.
+  // It went somewhere else: nothing of it is shown, heard or sent to again. `keep` for one that may only be stuck, or
+  // never started: the note being written and the choices not sent yet, all made before, are still the person's to finish.
   const close = (keep = false) => {
     if (closed) return;
     closed = true;
@@ -699,7 +699,9 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     late = setTimeout(() => {
       if (closed || frame !== el) return;
       setStalled(true);
-      close();
+      // This frame was never handed its page, so none of it ran: a note or a choice here was made in the frame before it
+      // (Light or Dark, a palette, full screen or a thread come back to draws a new one).
+      close(true);
     }, startMostMs());
   };
   const unlink = () => {
@@ -953,7 +955,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
           <span>{why()}</span>
         </p>
       </Show>
-      {/* Kept under a view that stopped answering; one closed any other way holds none (`close`). */}
+      {/* Kept under a view that stopped answering or never started; one closed any other way holds none (`close`). */}
       <Show when={sendsEvents() && held().length > 0}>
         {/* Only the count is a live region (Discard and Send, in one, would never be made inert behind a modal); a send
             refused is said by the app's announcer. */}

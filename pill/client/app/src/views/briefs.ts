@@ -15,7 +15,8 @@
 // The one picked text that travels is `pickedWords`, cleaned and short, in the drawn facts the member sees.
 
 import type { Brief } from "../route";
-import type { Picked, PageError } from "../sidebar-pages/types";
+import type { Fault, Picked, PageError } from "../sidebar-pages/types";
+import { endedSilent } from "../shell/frameGuard";
 import { titleOf, type ViewRow } from "./model";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
@@ -186,6 +187,12 @@ export function editViewBrief(v: ViewRow, projectName: string | null, picked: Pi
 export type FaultKind = "timeout" | "crash" | "navigation" | "silent";
 
 const FAULT_KINDS: ReadonlySet<string> = new Set<string>(["timeout", "crash", "navigation", "silent"] satisfies FaultKind[]);
+
+/**
+ * What an agent is told a View's fault was. One ended for no answer alone (`endedSilent`: it stopped answering, or its
+ * second load was never vouched for) is never told as one that tried to leave, nor as one that threw.
+ */
+export const faultKind = (f: Fault | null): FaultKind => (f?.kind === "timeout" ? "timeout" : f?.kind === "navigation" ? (endedSilent(f.detail) ? "silent" : "navigation") : "crash");
 
 /**
  * `errors` is counted, never quoted: what a View threw or logged is its own text, read by the agent through

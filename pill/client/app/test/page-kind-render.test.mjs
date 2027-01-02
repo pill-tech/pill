@@ -266,7 +266,12 @@ test("a view that takes no kept note (gone, never started, or its page unreadabl
   assert.match(s, /const \[gone, setGone\] = createSignal\(false\);/, "`gone` is the view's live signal");
   assert.match(s, /const ok = \(\) => typeof read\(\) !== "string";/, "`ok` is read live from the spec");
   // Closed for leaving its page and closed for never starting are the one `close`, which sets `gone`.
-  assert.match(s, /setStalled\(true\);\s*close\(\);/);
+  assert.match(s, /setStalled\(true\);\s*(\/\/.*\n\s*)*close\(true\);\s*\}, startMostMs\(\)\);/);
+  // A note open then is kept, and its box drawn whether the view is gone or not: added or cancelled, it is no longer
+  // `picked`, so the view's `busy` lets this page's own box open.
+  assert.match(s, /<Show when=\{notable\(\) && picked\(\)\} keyed>/);
+  assert.match(s, /onCancel=\{drop\}/);
+  assert.match(s, /const drop = \(\) => \{\s*setPicked\(null\);/);
   assert.match(s, /const close = \(keep = false\) => \{\s*if \(closed\) return;\s*closed = true;\s*const left = frame;\s*frame = undefined;\s*setGone\(true\);/);
   // The host: a view settled and taking no note holds nothing back; one not yet settled is counted as one that will
   // (its busy already bars this page's box then), so the first-draw order is kept.

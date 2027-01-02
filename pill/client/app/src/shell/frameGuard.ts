@@ -24,6 +24,10 @@
 // of the browser's. So a frame held up is as silent as the one that hung, and is ended the same way (`SILENT`), which
 // empties the process for the next; and as neither can be told from the other, `SILENT` never says the page left, and an
 // html-view ended by it keeps the reader's note and choices.
+//
+// All of this is so only where the browser gives sandboxed frames a process apart from the app's. Where they share the
+// app's (seen in headless Chrome left to itself, and in full Chrome with isolation off), a page that hangs hangs the
+// whole app with it: the timers here cannot run either, so no `SILENT` ever comes, and nothing in the app can end it.
 
 /** What the guard says over the frame's port. */
 export type GuardWord = "loaded" | "reset";
