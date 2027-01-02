@@ -344,7 +344,7 @@ describe("Track 3B-Link · the Link panel, read as source", () => {
     assert.match(src, /if \(r\) linkPainted\.set\(findKey, r\);/);
     assert.match(src, /reg\.set\("dlv-doclink-target", new H\(\.\.\.all\)\)/);
     assert.match(css, /::highlight\(dlv-doclink-target\)\{background-color:rgba\(17,85,204,0\.22\)\}/);
-    assert.match(src, /function linkDone\(t: \{ block: number; from: number; to: number \}\): void \{\s*closeLink\(false\);\s*reselect\(\{ block: t\.block, from: t\.from, to: t\.to \}\);/);
+    assert.match(src, /function linkDone\(t: \{ block: number; from: number; to: number \}, since: number\): void \{\s*closeLink\(false\);\s*reselect\(\{ block: t\.block, from: t\.from, to: t\.to \}, since\);/);
     // Two rows: the address (never cut short) and Close; then Open, Remove and Apply.
     const bar = src.slice(src.indexOf('class="dlv-docfind dlv-doclink"'), src.indexOf("const findBar = () => ("));
     assert.ok(bar.indexOf('aria-label={DOCS_WORDS.linkField}') < bar.indexOf('label={DOCS_WORDS.closeFind}') && bar.indexOf('label={DOCS_WORDS.closeFind}') < bar.indexOf('class="dlv-docfind-row dlv-doclink-actions"'));
@@ -1365,6 +1365,95 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       assert.equal(await app.run(`!!document.querySelector(${panel})`), false, "Ctrl+K in a cell opens nothing");
       await k.key("Escape", "Escape", 27);
       console.log("# link: off in a table cell");
+    } finally {
+      await app.close();
+    }
+  });
+
+  // A press the page draws under: the link just applied is selected again as the engine draws it, for two seconds. That
+  // came between the button going down and up too (a person holds it 100 ms and more), so the release found words
+  // selected, read as the end of a selection, and no box opened however long one waited. Held here well past a drawing.
+  test("a press held while an applied link is drawn opens the paragraph's box where it landed, whether it went down before the link was written or just after", { timeout: 300_000 }, async (t) => {
+    const { openApp } = await import("./browser.mjs");
+    const { cmd, registerKept, rows } = await import("./deliverables-seed.mjs");
+    const { glue } = await engine();
+    const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+    try {
+      const project = rows(app.hub, "project")[0]?.id ?? null;
+      const title = `Docs 3B held press ${Date.now().toString(36)}`;
+      cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });
+      const thread = rows(app.hub, "thread").find((t) => t.title === title)?.id;
+      const id = registerKept(app.hub, { project, thread, name: "Held Press.docx", mime: DOCX, bytes: markedDoc(glue) });
+      const k = kit(app);
+      const { Q, until } = k;
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "deliverable", id: ${J(id)} } })`);
+      await until(`document.querySelector(${Q('[data-block="0"] [data-text]')})?.textContent === "See Gulf site and Gulf data"`, 30_000);
+      await until(`document.querySelectorAll(${Q('[data-block="0"] [data-text] span')}).length >= 2`, 30_000);
+      await sleep(400);
+
+      const box = Q('[data-block="0"] textarea');
+      const field = Q('.dlv-doclink input[aria-label="Link address"]');
+      const linked = (url) => `[...document.querySelectorAll(${Q('[data-block="0"] .dlv-doc-link')})].some((e) => e.textContent === "site" && e.dataset.link === ${J(url)})`;
+      const HOLD = 700;
+      const WORD = 24; // inside "data", well off "site" (9 to 13)
+      const button = (type, c) => app.send("Input.dispatchMouseEvent", { type, x: c.x, y: c.y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+      /** Where the letter at `offset` of the paragraph is drawn. */
+      const letter = (offset) =>
+        app.run(`(() => { const w = document.createTreeWalker(document.querySelector(${Q('[data-block="0"] [data-text]')}), NodeFilter.SHOW_TEXT); let at = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { if (${offset} < at + n.data.length) { const r = document.createRange(); r.setStart(n, ${offset} - at); r.setEnd(n, ${offset} - at + 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; } at += n.data.length; } return null; })()`);
+      // What each press went down on, and what its release found selected.
+      await app.run(`(window.__press = {}, window.addEventListener("mousedown", () => { window.__press = { panel: !!document.querySelector(${Q(".dlv-doclink")}) }; }, true), window.addEventListener("mouseup", () => { window.__press.selected = getSelection().toString(); }, true), true)`);
+      const release = async (c) => {
+        await button("mouseReleased", c);
+        const opened = await until(`!!document.querySelector(${box})`, 5_000).catch(() => false);
+        return { opened, caret: await app.run(`document.querySelector(${box})?.selectionStart ?? null`), ...(await app.run("window.__press")) };
+      };
+      /** ⌘K on "site" in the box now open, an address typed, Apply not pressed yet. */
+      const address = async (url) => {
+        await app.run(`(() => { const t = document.querySelector(${box}); t.focus(); t.setSelectionRange(9, 13); t.dispatchEvent(new Event("select")); return true; })()`);
+        await k.key("k", "KeyK", 75, CTRL);
+        await until(`document.activeElement === document.querySelector(${field})`);
+        await app.run(`(document.querySelector(${field}).select(), true)`);
+        await k.type(url);
+        await until(`document.querySelector(${Q(".dlv-doclink-apply")})?.disabled === false`);
+      };
+      const held = {};
+
+      // Nothing being drawn: the same press, held as long, opens the box.
+      let c = await letter(WORD);
+      await button("mousePressed", c);
+      await sleep(HOLD);
+      held.quiet = await release(c);
+      console.log("# held press, nothing drawn:", J(held.quiet));
+      assert.equal(held.quiet.opened, true, "a held press on a quiet page opens the box");
+
+      // Down as soon as the link is drawn, up after the drawings that follow.
+      await address("https://pill.dev");
+      await k.key("Enter", "Enter", 13);
+      await until(linked("https://pill.dev"));
+      c = await letter(WORD);
+      await button("mousePressed", c);
+      await sleep(HOLD);
+      held.after = await release(c);
+      console.log("# held press, down just after the link is drawn:", J(held.after));
+
+      // Down while the new address is still being written, up once it is drawn.
+      await sleep(2500);
+      if (!held.after.opened) await k.press(`${MAIN} [data-block="0"] [data-text]`);
+      await until(`!!document.querySelector(${box})`);
+      await address("https://pill.dev/docs");
+      c = await letter(WORD);
+      await Promise.all([k.key("Enter", "Enter", 13), button("mousePressed", c)]);
+      await until(linked("https://pill.dev/docs"));
+      await sleep(HOLD);
+      held.during = await release(c);
+      console.log("# held press, down while the link is written:", J(held.during));
+      assert.equal(held.during.panel, true, "the press went down before the link was written");
+
+      for (const [when, got] of Object.entries(held)) {
+        assert.equal(got.selected, "", `${when}: nothing selected again under the press`);
+        assert.equal(got.opened, true, `${when}: the box opened`);
+        assert.ok(Math.abs(got.caret - WORD) <= 1, `${when}: the caret where the press landed (${got.caret})`);
+      }
     } finally {
       await app.close();
     }

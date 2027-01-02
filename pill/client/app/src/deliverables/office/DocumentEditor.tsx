@@ -632,6 +632,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   let capturedCell: { block: number; row: number; col: number; from: number; to: number } | null = null;
   /** Words just formatted, selected again as the engine draws them anew, until the person selects or types elsewhere. */
   let pendingSel: { r: Range16; until: number } | null = null;
+  /** Presses on the page so far: a tool whose edit lands after a new one leaves the selection to that press. */
+  let presses = 0;
   /**
    * The edit in progress as plain values: Solid batches signal writes, so the logic reads these, never a signal it has
    * just set. The signals only draw.
@@ -1569,6 +1571,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     cellPressed = null;
     // Before the press takes the keys from the box: whether its refused words were there to be seen, and are now left.
     leaving = leftBy(ev);
+    // From the button going down the selection is the person's: words selected again under a held press would be what
+    // its release finds, and the click would open no box.
+    if (ev.button === 0) {
+      presses++;
+      pendingSel = null;
+    }
     if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey) return;
     const s = window.getSelection();
     if (!s || s.rangeCount === 0 || s.isCollapsed) return;
@@ -2067,8 +2075,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return true;
   }
 
-  /** Puts the selection back on the formatted words once they are drawn again, so the next format finds them. */
-  function reselect(r: Range16): void {
+  /**
+   * Puts the selection back on the formatted words once they are drawn again, so the next format finds them. Not when
+   * the page was pressed since the tool began (`since`, its `presses` then): the selection is that press's.
+   */
+  function reselect(r: Range16, since: number): void {
+    if (presses !== since) return;
     const held = { r, until: performance.now() + RESELECT_MS };
     pendingSel = held;
     let tries = 0;
@@ -2139,12 +2151,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   async function keep(run: () => Promise<Range16 | boolean | null>): Promise<void> {
     const box = editNow && editor ? { block: editNow.block, from: editor.selectionStart, to: editor.selectionEnd } : captured;
     if (box) captured = box;
+    const since = presses;
     const r = await run();
     captured = null;
     // A caret in the box: typing goes on where it was, whatever the tool did (the format shows once the box closes).
     if (box && box.from === box.to) {
       if (!editNow) startEdit(box.block, box.from, true);
-    } else if (r && typeof r === "object" && r.to > r.from) reselect(r);
+    } else if (r && typeof r === "object" && r.to > r.from) reselect(r, since);
     else if (box && r) startEdit(box.block, Math.min(box.from, box.to), true, Math.max(box.from, box.to));
   }
 
@@ -2798,16 +2811,17 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     if (!linkHeld(b, t, safeLinkUrl)) return closeLink(false);
     const ops = t.edit ? editLinkOps(t.block, b.text, t.from, t.to, url) : setLinkOps(t.block, b.text, t.from, t.to, url);
     if (!ops.length) return;
-    if (await props.api.stage(t.edit ? DOCS_WORDS.linkEdit : DOCS_WORDS.link, ops)) linkDone(t);
+    const since = presses;
+    if (await props.api.stage(t.edit ? DOCS_WORDS.linkEdit : DOCS_WORDS.link, ops)) linkDone(t, since);
   }
 
   /**
    * A link written or taken off: the panel goes and the words stay selected on the page, drawn as they now are (the
    * link in its blue, or plain), so ⌘K again edits them at once, as a format tool leaves its words (`keep`).
    */
-  function linkDone(t: { block: number; from: number; to: number }): void {
+  function linkDone(t: { block: number; from: number; to: number }, since: number): void {
     closeLink(false);
-    reselect({ block: t.block, from: t.from, to: t.to });
+    reselect({ block: t.block, from: t.from, to: t.to }, since);
   }
 
   /** Remove: the link taken off its words, which keep their text and look; one undo step. */
@@ -2819,7 +2833,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     if (b.text.slice(t.from, t.to) !== t.expect) return closeLink(false);
     if (!linkHeld(b, t, safeLinkUrl)) return closeLink(false);
     const ops = removeLinkOps(t.block, b.text, t.from, t.to);
-    if (ops.length && (await props.api.stage(DOCS_WORDS.linkRemoved, ops))) linkDone(t);
+    const since = presses;
+    if (ops.length && (await props.api.stage(DOCS_WORDS.linkRemoved, ops))) linkDone(t, since);
   }
 
   /** A safe address opened in a tab of its own, with no way back to this page; anything else is never followed. */
