@@ -1298,11 +1298,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_gateway_that_is_not_there_ends_the_request_with_its_error() {
-        // Bound and never listening: it refuses, and no other test's server is
-        // given the port while it is kept.
-        let closed = tokio::net::TcpSocket::new_v4().unwrap();
-        closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let port = closed.local_addr().unwrap().port();
+        // The port a held connection was made from: nothing ever listened
+        // there, so a dial is refused at once, and no other test is given it
+        // while both ends are kept. Not one only bound: macOS says nothing to
+        // a dial there. Bound by hand: the system may give a port it picks by
+        // itself to another connection too.
+        let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let held = held.connect(peer.local_addr().unwrap()).await.unwrap();
+        let port = held.local_addr().unwrap().port();
         let forwarder = GatewayTunnelForwarder::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let (out, mut rx) = mpsc::channel(4);
         forwarder.handle(req("gone", "GET", "/v1/models", b""), &out).await;

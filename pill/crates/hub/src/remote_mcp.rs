@@ -6367,13 +6367,17 @@ mod tests {
     /// that listens.
     #[tokio::test]
     async fn a_refusing_address_gives_way_to_a_listening_one() {
-        // Bound and never listening: it refuses, and no other test's server is
-        // given the port while it is kept.
-        let closed = tokio::net::TcpSocket::new_v4().unwrap();
-        closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let refusing = closed.local_addr().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let listening = listener.local_addr().unwrap();
+        // The port a held connection was made from: nothing ever listened
+        // there, so a dial is refused at once, and no other test is given it
+        // while both ends are kept. Not one only bound: macOS says nothing to
+        // a dial there. Bound by hand: the system may give a port it picks by
+        // itself to another connection too.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let held = held.connect(listening).await.unwrap();
+        let refusing = held.local_addr().unwrap();
         let at = std::time::Instant::now();
         let stream = happy_eyeballs(&[refusing, listening], Duration::from_secs(3), Duration::from_secs(5), tokio::net::TcpStream::connect).await.expect("connected");
         assert_eq!(stream.peer_addr().unwrap(), listening);

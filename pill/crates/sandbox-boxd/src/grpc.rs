@@ -673,11 +673,18 @@ mod tests {
             assert!(err.is_transient(), "{err}");
             boxd.may_have_taken()
         };
-        // Bound and never listening: it refuses, and no other test's server is
-        // given the port while it is kept.
-        let closed = tokio::net::TcpSocket::new_v4().unwrap();
-        closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let nobody = closed.local_addr().unwrap();
+        // The port a held connection was made from: nothing ever listened
+        // there, so a dial is refused at once, and no other test is given it
+        // while both ends are kept. Not one only bound: macOS says nothing to
+        // a dial there. Bound by hand: the system may give a port it picks by
+        // itself to another connection too.
+        let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        // Connected on a runtime of its own, kept as long as it is.
+        let net = Net::new(Duration::from_secs(5)).unwrap();
+        let held = net.block_on(held.connect(peer.local_addr().unwrap())).unwrap();
+        let nobody = held.local_addr().unwrap();
         assert!(!asked(&format!("http://{nobody}")), "no connection");
         for (reply, want) in [(Reply::raw(404, "<html>"), false), (Reply::raw(500, "<html>"), true), (Reply::raw(502, "<html>"), true), (Reply::fault(Fault::Close), true)] {
             let mock = MockApi::start(move |_| reply.clone());
