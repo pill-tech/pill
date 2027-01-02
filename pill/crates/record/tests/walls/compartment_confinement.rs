@@ -2328,9 +2328,10 @@ fn a_thread_left_to_a_place_on_no_machine_may_go_to_any() {
     }
 }
 
-/// One let in at a place on no machine that its role may use no more is not
-/// kept there: it goes where its project and its role leave it, here its
-/// starter's own machine alone, and nothing is refused or asked.
+/// One let in at a place on no machine that its role may use no more runs there
+/// no more: the hub has it wait, and no machine but those its project and its
+/// role leave it may take it, here its starter's own alone. Nothing is refused
+/// or asked.
 #[test]
 fn a_thread_at_a_place_on_no_machine_its_role_lost_is_not_left_there() {
     for reads_only in [true, false] {
@@ -2352,15 +2353,116 @@ fn a_thread_at_a_place_on_no_machine_its_role_lost_is_not_left_there() {
     }
 }
 
+/// A thread let in at a machine's place is kept there, though its project offers
+/// one on no machine too: it goes to no other machine that reaches it. With that
+/// machine turned off, one from elsewhere starts none there and leaves none there
+/// to the hub, whatever else is on. One started at neither may go to the other.
+#[test]
+fn a_thread_at_a_machine_turned_off_is_not_freed_by_a_place_on_no_machine() {
+    let (mut c, launch, role) = KeptTo::Nothing.world(false);
+    let (mac, ours, by) = (c.mac.clone(), c.place.clone(), c.cloud.clone());
+    let nowhere = no_machines(&mut c.w);
+    offers(&mut c.w, &launch, &[ours.clone(), nowhere]);
+    let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", Some(&ours), Some(on(&mac)))));
+    turned(&mut c.w, &mac, false);
+    let (stood, before) = (row(&c.w, &notes), (threads(&c.w), asks(&c.w)));
+    for (way, command) in [("started at its place", hands_off(&by, &launch, &role, "At the Mac", Some(&ours), None)), ("its target cleared", set_target(&notes, None))] {
+        let refused = c.w.refused(World::agent(&by), command);
+        assert!(off(&refused), "{way}: {refused:?}");
+        assert_eq!((threads(&c.w), asks(&c.w)), before, "{way}: nothing started nor asked");
+        assert_eq!(row(&c.w, &notes), stood, "{way}: nothing moved");
+    }
+    c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Anywhere", None, None));
+}
+
+/// On that machine, a thread leaves others at its place unweighed, though its
+/// project offers one on no machine too: none goes anywhere else. One that only
+/// reads does, and one whose approvals ask everything is asked nothing.
+#[test]
+fn a_thread_at_its_starters_machine_is_not_freed_by_a_place_on_no_machine() {
+    for reads_only in [true, false] {
+        let (mut c, launch, role) = KeptTo::Nothing.world(reads_only);
+        let (mac, ours) = (c.mac.clone(), c.place.clone());
+        let nowhere = no_machines(&mut c.w);
+        offers(&mut c.w, &launch, &[ours.clone(), nowhere]);
+        let by = c.w.thread_in(&launch, &role, "On the Mac");
+        ran_on(&mut c.w, &by, &mac, false, true);
+        let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", Some(&ours), Some(on(&mac)))));
+        if !reads_only {
+            asks_first(&mut c.w, AsksFirst::Everything);
+        }
+        let before = (threads(&c.w), asks(&c.w));
+        for (way, command) in [("started at its place", hands_off(&by, &launch, &role, "At the Mac", Some(&ours), None)), ("its target cleared", set_target(&notes, None))] {
+            let done = c.w.ok(World::agent(&by), command);
+            assert!(!matches!(done.output, Output::Raised { .. }), "only reads {reads_only}, {way}: {:?}", done.output);
+        }
+        assert_eq!((threads(&c.w), row(&c.w, &notes).target, asks(&c.w)), (before.0 + 1, None, before.1), "only reads {reads_only}: unasked");
+    }
+}
+
+/// One let in at the place of a machine revoked since is kept there no longer:
+/// its project offering one on no machine too, any machine that reaches it may
+/// take it, not its starter's own alone.
+#[test]
+fn a_thread_at_a_revoked_machines_place_is_freed_by_a_place_on_no_machine() {
+    for reads_only in [true, false] {
+        let (mut c, launch, role) = KeptTo::Nothing.world(reads_only);
+        let (mac, ours) = (c.mac.clone(), c.place.clone());
+        let studio = c.w.store.all::<Node>().unwrap().into_iter().find(|n| n.name == "Studio").expect("the Studio").id;
+        pair(&mut c.w, "Mini", 3);
+        let nowhere = no_machines(&mut c.w);
+        offers(&mut c.w, &launch, &[ours.clone(), nowhere]);
+        let by = c.w.thread_in(&launch, &role, "On the Studio");
+        ran_on(&mut c.w, &by, &studio, false, true);
+        let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", Some(&ours), Some(on(&studio)))));
+        c.w.ok(c.w.member(), Command::NodeRevoke(OnNode { node: mac.clone() }));
+        if !reads_only {
+            asks_first(&mut c.w, AsksFirst::Everything);
+        }
+        let stood = row(&c.w, &notes);
+        let place = c.w.store.find::<Place>(ours.as_str()).unwrap().expect("its place, still there");
+        assert_eq!((stood.place.as_ref(), place.node, place.auto_node), (Some(&ours), Some(mac), true), "only reads {reads_only}: the premise");
+        if reads_only {
+            let refused = c.w.refused(World::agent(&by), set_target(&notes, None));
+            assert!(refused.to_string().contains("only reads"), "{refused}");
+        } else {
+            let done = c.w.ok(World::agent(&by), set_target(&notes, None));
+            assert!(matches!(done.output, Output::Raised { .. }), "{:?}", done.output);
+        }
+        assert_eq!(row(&c.w, &notes), stood, "only reads {reads_only}: nothing moved");
+    }
+}
+
+/// A thread left to a place on no machine is refused where every machine that
+/// reaches it is turned off, and not while one is on.
+#[test]
+fn a_thread_left_to_a_place_on_no_machine_needs_one_turned_on() {
+    let (mut c, launch, role) = KeptTo::Nothing.world(false);
+    let by = c.cloud.clone();
+    let nowhere = no_machines(&mut c.w);
+    offers(&mut c.w, &launch, &[nowhere]);
+    let machines: Vec<NodeId> = c.w.store.all::<Node>().unwrap().into_iter().filter(|n| n.is_machine()).map(|n| n.id).collect();
+    assert_eq!(machines.len(), 2, "the MacBook and the Studio");
+    turned(&mut c.w, &machines[0], false);
+    c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "While one is on", None, None));
+    turned(&mut c.w, &machines[1], false);
+    let before = threads(&c.w);
+    let refused = c.w.refused(World::agent(&by), hands_off(&by, &launch, &role, "With none on", None, None));
+    assert!(off(&refused), "{refused:?}");
+    assert_eq!(threads(&c.w), before, "nothing started");
+}
+
 /// A thread moved out of a project that offers the MacBook's place alone, into
 /// one that offers the Studio's or none of its own, may run on the Studio, which
 /// it could not before though that one reached it all along: it is weighed as
-/// one brought another machine, let in at the MacBook's place or nowhere yet.
-/// Moved the other way, it is brought none.
+/// one brought another machine, let in at the MacBook's place or nowhere yet. So
+/// is one let in there whose project offers a place on no machine too (`beside`):
+/// it was kept to the MacBook all the same. Moved the other way, it is brought
+/// none.
 #[test]
 fn a_move_to_a_project_that_offers_another_machine_is_walled() {
-    for (to_the_studio, let_in) in [(false, false), (false, true), (true, false), (true, true)] {
-        let what = format!("offers the Studio's {to_the_studio}, let in {let_in}");
+    for (to_the_studio, let_in, beside) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (false, true, true), (true, true, true)] {
+        let what = format!("offers the Studio's {to_the_studio}, let in {let_in}, beside one on no machine {beside}");
         let mut c = cloud(None);
         let studio = pair(&mut c.w, "Studio", 2);
         let (ours, theirs) = (c.place.clone(), place_of(&c.w, &studio));
@@ -2380,20 +2482,27 @@ fn a_move_to_a_project_that_offers_another_machine_is_walled() {
         };
         let moved = of(&shop, "Moved", let_in.then_some(&ours));
         let back = of(&office, "Back", None);
-        offers(&mut c.w, &shop, &[ours]);
+        let mut shops = vec![ours.clone()];
+        if beside {
+            shops.push(no_machines(&mut c.w));
+        }
+        offers(&mut c.w, &shop, &shops);
         if to_the_studio {
             offers(&mut c.w, &office, &[theirs]);
         }
         let stood = row(&c.w, &moved);
+        assert_eq!((&stood.place, &stood.target), (&let_in.then_some(ours), &None), "{what}: the premise");
         let refused = c.w.refused(World::agent(&reading), moved_into(&moved, &office));
         assert!(refused.to_string().contains("only reads"), "{what}: {refused}");
         assert_eq!(row(&c.w, &moved), stood, "{what}: nothing changed");
-        if to_the_studio && !let_in {
-            turned(&mut c.w, &studio, false);
+        if to_the_studio {
+            // Let in at the MacBook's place, it may still run there too.
+            let may_take = if let_in { vec![c.mac.clone(), studio.clone()] } else { vec![studio.clone()] };
+            may_take.iter().for_each(|machine| turned(&mut c.w, machine, false));
             let refused = c.w.refused(World::agent(&c.cloud), moved_into(&moved, &office));
             assert!(off(&refused), "{what}: {refused}");
             assert_eq!(row(&c.w, &moved), stood, "{what}: nothing changed");
-            turned(&mut c.w, &studio, true);
+            may_take.iter().for_each(|machine| turned(&mut c.w, machine, true));
         }
         asks_first(&mut c.w, AsksFirst::Everything);
         let ask = raised(&c.w.ok(World::agent(&c.cloud), moved_into(&moved, &office)));
