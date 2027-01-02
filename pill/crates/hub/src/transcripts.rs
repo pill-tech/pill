@@ -953,6 +953,10 @@ struct Shared {
     /// meanwhile, or (`Err`) that it stops there.
     #[cfg(test)]
     redact_hook: Mutex<Option<RedactHook>>,
+    /// How many times a fork's copy was redacted again
+    /// ([`Writer::fork_redact`]).
+    #[cfg(test)]
+    fork_redacts: AtomicU64,
     /// Called as a piece taken is about to be handed to the writer
     /// ([`Transcripts::take_claiming`]).
     #[cfg(test)]
@@ -1667,6 +1671,8 @@ struct RetentionState {
 struct LoggedRedaction {
     /// Its count ([`RetentionState::redactions`]).
     n: u64,
+    /// Its job's id ([`RetentionJob::id`]); none for one with no job.
+    job: Option<String>,
     matcher: RetentionMatch,
     scope: RetentionScope,
     span: RetentionSpan,
@@ -1813,7 +1819,7 @@ fn widen(kept: &mut RetentionThread, more: &RetentionThread) {
 
 /// The names a thread was seen calling an integration by: its tools', and
 /// its servers' ([`SEEN_SERVER`]).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Seen {
     /// Since when it called any.
     since: Millis,
@@ -1824,7 +1830,7 @@ struct Seen {
 /// When a thread's calls by a name it was seen calling an integration by
 /// ([`Seen`]) are the integration's (for one profile's purge, that
 /// profile's).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct SeenName {
     /// When it was first seen.
     first: Millis,
@@ -2219,8 +2225,8 @@ impl Redaction {
 
     /// What a fork's copy is redacted by again for it.
     fn logged(&self) -> LoggedRedaction {
-        let RetentionOrder { matcher, scope, span, .. } = &self.order;
-        LoggedRedaction { n: 0, matcher: matcher.clone(), scope: scope.clone(), span: *span, reached: self.reach.values().cloned().collect(), seen: self.observed.clone() }
+        let RetentionOrder { matcher, scope, span, job, .. } = &self.order;
+        LoggedRedaction { n: 0, job: job.as_ref().map(|job| job.id.clone()), matcher: matcher.clone(), scope: scope.clone(), span: *span, reached: self.reach.values().cloned().collect(), seen: self.observed.clone() }
     }
 }
 
@@ -4315,6 +4321,8 @@ impl Transcripts {
             redaction: Mutex::default(),
             #[cfg(test)]
             redact_hook: Mutex::default(),
+            #[cfg(test)]
+            fork_redacts: AtomicU64::new(0),
             #[cfg(test)]
             hand_in_hook: Mutex::default(),
             counts: Counts::default(),
@@ -7895,9 +7903,11 @@ impl Writer {
         // tell its calls by. Looked at before those written: one that stops
         // meanwhile is counted among them before it is let go of
         // ([`RedactionUnderWay`]), so it is found here or there.
-        let mut logged: Vec<LoggedRedaction> = self.shared.redaction().as_ref().map(|active| active.logged.clone()).into_iter().collect();
+        let active: Option<LoggedRedaction> = self.shared.redaction().as_ref().map(|active| active.logged.clone());
+        let left = self.left_redacting(taint, active.as_ref())?;
+        let mut logged: Vec<LoggedRedaction> = active.into_iter().collect();
         logged.extend(self.shared.retention().logged.iter().filter(|logged| logged.n > taint.since).cloned());
-        logged.extend(self.left_redacting(taint)?);
+        logged.extend(left);
         let mut redone = false;
         for logged in &logged {
             redone |= self.fork_redact(t, dest, taint, logged, &mut wrote.fork_said)?;
@@ -7986,27 +7996,43 @@ impl Writer {
     /// threads it had come to change ([`RetentionJob::redacting`]), as the
     /// copy is redacted by it ([`Self::fork_redact`]): a call it redacted
     /// before it stopped tells nothing in the copy, whose words beside it
-    /// its next pass would leave.
-    fn left_redacting(&self, taint: &ForkTaint) -> rusqlite::Result<Vec<LoggedRedaction>> {
-        type Left = (serde_json::Value, RetentionScope, RetentionSpan, RetentionThread);
+    /// its next pass would leave. Not the one under way again (`active`, which
+    /// the copy is redacted by already), where that reaches the source and
+    /// takes its calls by every name it was seen calling by until now: one
+    /// first seen since it began is told here alone.
+    fn left_redacting(&self, taint: &ForkTaint, active: Option<&LoggedRedaction>) -> rusqlite::Result<Vec<LoggedRedaction>> {
+        type Left = (String, serde_json::Value, RetentionScope, RetentionSpan, RetentionThread);
         let left: Vec<Left> = {
             let retention = self.shared.retention();
             let unfinished = retention.jobs.values().filter(|job| !job.done.transcripts);
-            unfinished.filter_map(|job| Some((job.matcher.clone(), job.scope.clone(), job.span, job.redacting.iter().find(|reached| reached.thread == taint.source)?.clone()))).collect()
+            unfinished.filter_map(|job| Some((job.id.clone(), job.matcher.clone(), job.scope.clone(), job.span, job.redacting.iter().find(|reached| reached.thread == taint.source)?.clone()))).collect()
         };
+        if left.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The source's number, unless its row is gone: another thread may
+        // have that number by now, whose names say nothing of the copy.
+        // Asked of its row, not [`RetentionReads::number_of`]: one dropped
+        // whose row is still there has its own names yet.
+        let named: Option<i64> = self.conn.prepare_cached("SELECT id FROM thread WHERE thread = ?1")?.query_row([taint.source.as_str()], |row| row.get(0)).optional()?;
+        let source = taint.source_t.filter(|source| named == Some(*source));
         let mut logged = Vec::with_capacity(left.len());
-        for (matcher, scope, span, reached) in left {
+        for (job, matcher, scope, span, reached) in left {
+            let seen = match source {
+                Some(source) => self.reads().seen_by(&scope, Some(source))?,
+                None => HashMap::new(),
+            };
+            let under_way = active.filter(|active| active.job.as_deref() == Some(job.as_str()));
+            if under_way.is_some_and(|active| active.reached.iter().any(|kept| kept.thread == reached.thread) && seen.iter().all(|(t, seen)| active.seen.get(t) == Some(seen))) {
+                continue;
+            }
             // One that cannot be read never runs again either: the names its
             // source was seen calling it by still tell.
             let matcher: RetentionMatch = match serde_json::from_value::<crate::retention::Matcher>(matcher) {
                 Ok(matcher) => matcher.into_match(),
                 Err(_) => Arc::new(|_: &str, _: Option<&serde_json::Value>| false),
             };
-            let seen = match taint.source_t {
-                Some(source) => self.reads().seen_by(&scope, Some(source))?,
-                None => HashMap::new(),
-            };
-            logged.push(LoggedRedaction { n: 0, matcher, scope, span, reached: vec![reached], seen: Arc::new(seen) });
+            logged.push(LoggedRedaction { n: 0, job: Some(job), matcher, scope, span, reached: vec![reached], seen: Arc::new(seen) });
         }
         Ok(logged)
     }
@@ -8129,6 +8155,8 @@ impl Writer {
     /// The fork's session is owed nothing: it has none yet, and its first
     /// is given the copy as it is left. Whether anything changed.
     fn fork_redact(&mut self, t: i64, dest: &ThreadId, taint: &ForkTaint, logged: &LoggedRedaction, flushed: &mut said::Flushed) -> rusqlite::Result<bool> {
+        #[cfg(test)]
+        self.shared.fork_redacts.fetch_add(1, Ordering::Relaxed);
         let span = logged.span;
         let observed: HashMap<i64, Seen> = taint.source_t.and_then(|source| logged.seen.get(&source)).map(|seen| (t, seen.clone())).into_iter().collect();
         let sql = match (span.before, span.after) {
@@ -25473,7 +25501,9 @@ mod tests {
                     // once there are no more.
                     if forks.len() < 8 {
                         let fork: ThreadId = ids.id(1);
+                        let before = store.inner.shared.fork_redacts.load(Ordering::Relaxed);
                         store.fork_copy(&source, &fork, &[], 1, None).await.unwrap();
+                        assert_eq!(store.inner.shared.fork_redacts.load(Ordering::Relaxed) - before, 1, "{at:?}: by it once, under way and left");
                         holds_nothing(&fork, &format!("at {at:?} of its second pass"));
                         forks.push(fork);
                     }
@@ -25487,6 +25517,117 @@ mod tests {
                 }
                 let _ = std::fs::remove_dir_all(&dir);
             }
+        }
+
+        /// A job of `order` that stopped short with `source` among the
+        /// threads it had come to change.
+        async fn stopped_job(store: &Transcripts, order: &RetentionOrder, source: &ThreadId, matcher: serde_json::Value) -> RetentionJob {
+            let reached = RetentionThread { thread: source.clone(), first_at: 1_001, last_at: None };
+            let job = RetentionJob { matcher, redacting: vec![reached], ..kept_job("rtn_gws", order) };
+            store.keep_retention_job(&job).await.unwrap();
+            job
+        }
+
+        /// A call by the bare name `search`: `quokka`, a key of what it was
+        /// given, is left by a scrub of another tool's call, and goes with
+        /// the whole of one.
+        fn bare_search(thread: &ThreadId, seq: u64) -> EntryFrame {
+            called(thread, seq, "search", "Searched for zephyrine", serde_json::json!({ "query": "zephyrine", "quokka": 7 }), "zephyrine body")
+        }
+
+        /// A name its source was first seen calling the integration by once
+        /// a redaction's second pass had begun, which took the names before,
+        /// tells the calls of a fork's copy finished meanwhile all the same.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fork_made_in_a_second_pass_is_told_by_a_name_first_seen_since_it_began() {
+            let dir = scratch("retention-fork-name-since");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let source: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, vec![gws_call(&source, 1), text(&source, 2, 2, false, "zephyrine and so on. ")]).await;
+            store.flush().await;
+            let ordered = order(gws(), RetentionSpan::default());
+            let job = stopped_job(&store, &ordered, &source, serde_json::json!({ "integration_id": "gws", "exact": ["gws"], "prefix": "gws_", "excluded": [], "profile": null, "include_bare": true })).await;
+            let (mut parts, go) = held_at_each_part(&store);
+            let redacting = redacting(&store, RetentionOrder { job: Some(job), ..ordered });
+            assert_eq!(parts.recv().await, Some(RedactAt::Page));
+            store.taint(&source, "gws", None, Some("search"), 1_003);
+            hand(&store, &node, vec![bare_search(&source, 3)]).await;
+            store.flush().await;
+            let fork: ThreadId = ids.id(1);
+            store.fork_copy(&source, &fork, &[], 1, None).await.unwrap();
+            assert_eq!(saying(&dir, &[&source], "quokka"), [(0, 3)], "the source's own is not seen to yet");
+            assert_eq!(saying(&dir, &[&fork], "quokka"), [], "whole, never only scrubbed");
+            assert_eq!(saying(&dir, &[&fork], "zephyrine"), []);
+            for _ in 0..50 {
+                let _ = go.send(());
+            }
+            redacting.await.unwrap().unwrap();
+            assert_eq!(saying(&dir, &[&source, &fork], "quokka"), []);
+            assert_eq!(saying(&dir, &[&source, &fork], "zephyrine"), []);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A fork's source dropped as it is copied, and its number another
+        /// thread's since: the names that one called the integration by never
+        /// tell the copy's calls. They are scrubbed as any other tool's.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_is_never_told_by_the_names_of_a_thread_numbered_as_its_source_was() {
+            let dir = scratch("retention-fork-renumbered");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let [quiet, source, live, fork]: [ThreadId; 4] = std::array::from_fn(|_| ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, vec![other_call(&quiet, 1)]).await;
+            hand(&store, &node, vec![bare_search(&source, 1), text(&source, 2, 2, false, "zephyrine and so on. ")]).await;
+            store.flush().await;
+            stopped_job(&store, &order(gws(), RetentionSpan::default()), &source, serde_json::json!({ "integration_id": "gws", "exact": ["gws"], "prefix": "gws_", "excluded": [], "profile": null, "include_bare": true })).await;
+            let number = |thread: &ThreadId| -> i64 {
+                let conn = open_for_reading(&dir.join("transcripts.db")).unwrap();
+                conn.query_row("SELECT id FROM thread WHERE thread = ?1", [thread.as_str()], |row| row.get(0)).unwrap()
+            };
+            let was = number(&source);
+            let limits = ForkLimits::default();
+            let read = store.fork_read(&source, &fork, &[], 1, None, &limits, ForkMatchers::default()).await.unwrap();
+            store.forget(&source);
+            store.flush().await;
+            hand(&store, &node, vec![bare_search(&live, 1)]).await;
+            store.taint(&live, "gws", None, Some("search"), 1_001);
+            store.flush().await;
+            assert_eq!(number(&live), was, "numbered as the one dropped");
+            store.fork_write(&fork, read, &limits).await.unwrap();
+            assert_eq!(saying(&dir, &[&fork], "zephyrine"), [], "its words go: it is still among the threads the job reached");
+            assert_eq!(saying(&dir, &[&fork], "quokka"), [(0, 1)], "its call is another tool's, never redacted whole");
+            assert!(!settled_labels(&store, &fork).contains(&REDACTED_ACTION_LABEL.to_owned()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A redaction that stopped short whose kept matcher cannot be read
+        /// never runs again: a fork of a thread it had come to change is
+        /// redacted by the names its source was seen calling by alone, its
+        /// words scrubbed, and another tool's call is not taken whole.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fork_is_told_by_the_names_seen_where_a_stopped_jobs_matcher_cannot_be_read() {
+            let dir = scratch("retention-fork-unreadable-matcher");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let [source, fork]: [ThreadId; 2] = std::array::from_fn(|_| ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let other = called(&source, 2, "mcp:github:search", "Searched pulls for zephyrine", serde_json::json!({ "q": "zephyrine", "quokka": 7 }), "zephyrine pr");
+            hand(&store, &node, vec![bare_search(&source, 1), other, text(&source, 3, 3, false, "zephyrine and so on. ")]).await;
+            store.taint(&source, "gws", None, Some("search"), 1_001);
+            store.flush().await;
+            let unreadable = serde_json::json!("not a matcher");
+            assert!(serde_json::from_value::<crate::retention::Matcher>(unreadable.clone()).is_err());
+            stopped_job(&store, &order(gws(), RetentionSpan::default()), &source, unreadable).await;
+            store.fork_copy(&source, &fork, &[], 1, None).await.unwrap();
+            assert_eq!(saying(&dir, &[&fork], "zephyrine"), []);
+            assert_eq!(saying(&dir, &[&fork], "quokka"), [(0, 2)], "the named call whole, the other scrubbed alone");
+            let labels = settled_labels(&store, &fork);
+            assert_eq!(labels.iter().map(|label| label == REDACTED_ACTION_LABEL).collect::<Vec<_>>(), [true, false], "{labels:?}");
+            assert_eq!(saying(&dir, &[&source], "zephyrine"), [(0, 1), (0, 2), (0, 3)], "its source is left as it was");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// A piece written while a sweep goes on, of a thread that has the
