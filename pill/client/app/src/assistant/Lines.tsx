@@ -544,14 +544,24 @@ function Plan(props: { tier: Row | null | undefined }): JSX.Element {
 }
 
 /**
- * A channel or a plugin removed once its page is no longer what is open (`ctx.stay`): said, as a contact's removal is,
- * since nothing else here shows it. A channel's row (`listed`, until it goes) may have had the focus and take it along:
- * only then does the focus move. A plugin has no row.
+ * A channel or a plugin removed: said, as a contact's removal is. While its page is still what is open (`here`, of
+ * `ctx.stay`) that closes, to the list or to `to`, and the focus goes to what is shown then. Else nothing closes, and the
+ * focus moves only if it is on nothing. Either way a channel's row (`listed`, until it goes) may have the focus and take
+ * it along, later than the answer: it is looked at again then. A plugin has no row.
  */
-function removedAway(name: string, listed?: () => boolean): void {
+function removed(ctx: Ctx, name: string, here: boolean, listed?: () => boolean, to: string | null = null): void {
   say(t("assistant.approved.removed", { name }));
+  if (here) {
+    ctx.pick("lines", to, { replace: true });
+    refocus();
+  }
   if (listed) refocusOnceGone(listed);
-  else refocus(null, true);
+  else if (!here) refocus(null, true);
+}
+
+/** A removal refused once its page is no longer what is open: whose it was, over the hub's reason, as no page says it. */
+function notRemoved(name: string, reason: string): void {
+  say(t("assistant.set.cantRemove", { name }), undefined, reason);
 }
 
 /** Whether the channel `name` is still in the list. */
@@ -586,9 +596,8 @@ function InAppPage(props: { c: Row }): JSX.Element {
     const out = await act("channel.remove", { channel: name() });
     setBusy(false);
     setRemoving(false);
-    if (!out.ok) return say(out.reason);
-    if (!here()) return removedAway(called, listed);
-    go({ project: null, screen: { kind: "assistant", tab: "lines" } }, { replace: true });
+    if (!out.ok) return here() ? say(out.reason) : notRemoved(called, out.reason);
+    removed(ctx, called, here(), listed);
   };
   return (
     <>
@@ -785,12 +794,10 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
     const out = await act("channel.remove", { channel: name() });
     setRemoveBusy(false);
     setRemoving(null);
-    if (!out.ok) return setRemoveWhy(out.reason);
-    if (!here()) return removedAway(called, listed);
+    if (!out.ok) return here() ? void setRemoveWhy(out.reason) : notRemoved(called, out.reason);
     // The last channel on a plugin attached by hand: its page, where "Remove plugin" now shows (P1-1). With no channel
     // left at all the first visit takes the screen, so the list it is.
-    if (byHand && lastOnIt && others.length > 0) ctx.pick("lines", LINES_SEL.plugin(pid), { replace: true });
-    else ctx.pick("lines", null, { replace: true });
+    removed(ctx, called, here(), listed, byHand && lastOnIt && others.length > 0 ? LINES_SEL.plugin(pid) : null);
   };
   // An id is one token: a channel's name may hold a space ("Telegram desk"), which would split an aria reference in two.
   const idKey = name().replace(/[^\w-]+/g, "_");
@@ -1092,9 +1099,8 @@ function PluginPage(props: { id: string; catalog: ReturnType<typeof useCatalog> 
     const out = await act("plugin.remove", { plugin: props.id });
     setBusy(false);
     setAsking(false);
-    if (!out.ok) return void setWhy(out.reason);
-    if (!here()) return removedAway(called);
-    ctx.pick("lines", null, { replace: true });
+    if (!out.ok) return here() ? void setWhy(out.reason) : notRemoved(called, out.reason);
+    removed(ctx, called, here());
   };
   return (
     <Show when={entry() || row()} fallback={<p class="aempty">{ctx.stack() ? t("assistant.lines.nothingHere") : t("assistant.lines.nothingPicked")}</p>}>

@@ -10,6 +10,7 @@
 .awel-pal .pps{border-radius:0;background:none}
 .awel-tx{display:grid;gap:16px;flex:1 1 300px;min-width:0;max-width:420px}
 .awel-tx h2{font:var(--t-title);letter-spacing:-.015em;text-wrap:balance}
+.awel-tx h2:focus{outline:0}
 .awel-lead{max-width:56ch;color:var(--text-2);font:var(--t-read);text-wrap:pretty}
 .awel-steps{display:grid;gap:12px;margin:4px 0 0;counter-reset:awel}
 .awel-steps>li{display:grid;grid-template-columns:24px minmax(0,1fr);column-gap:10px;counter-increment:awel}

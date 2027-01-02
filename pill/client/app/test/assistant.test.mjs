@@ -1673,6 +1673,8 @@ test("an answer that lands once something else is open says what was done, and l
   const yes = () => press(app, ".asx .adp .aflag", "Yes, it's Sara");
   const revoke = () => press(app, ".asx .adp .aacts", "Revoke");
   const block = () => press(app, ".asx .adp [data-sec=block]", "Block");
+  // Beside Approve, or in the phone's foot.
+  const blockRequest = async () => (await press(app, ".asx .adp .aacts", "Block")) || press(app, ".arqf", "Block");
   const remove = async () => {
     await app.run(`document.querySelector('.asx .adp button[aria-label="Remove Sam"]').click()`);
     await app.until(`!!document.querySelector('.asx .adp .arm')`);
@@ -1684,6 +1686,11 @@ test("an answer that lands once something else is open says what was done, and l
     ["requests", asId("apv", 2), "Revoke", revoke, "assistant.contact.revoke_preapproval", /Haddad Dental/, ["requests", asId("arq", 1)]],
     ["approved", asId("ctc", 2), "Block", block, "assistant.contact.block", /^Blocked Sam$/, ["approved", asId("ctc", 3)]],
     ["approved", asId("ctc", 2), "Remove contact", remove, "contact.remove", /Sam/, ["approved", asId("ctc", 3)]],
+  ];
+  // A request that leaves Waiting by the other two ways, tried by Back alone, each with the stand-in's own senders.
+  const LEAVES = [
+    ["requests", asId("arq", 5), "Add to Sam", () => press(app, '.asx .adp [data-sec="holder"]', "Add to Sam"), "assistant.contact.approve", /^Added to Sam$/, null, { stale: true }],
+    ["requests", asId("arq", 1), "Block a request", blockRequest, "assistant.contact.block", /^Blocked /, null, {}],
   ];
   try {
     for (const [width, height] of [[1440, 900], [834, 1112], [390, 844]]) {
@@ -1713,12 +1720,13 @@ test("an answer that lands once something else is open says what was done, and l
     // at once, or later than the answer, as the hub sends the two apart (a contact's goes before the answer: `predict.ts`).
     for (const rowsLate of [0, ROWS_LATE]) {
       for (const [width, height] of [[834, 1112], [390, 844]]) {
-        for (const [tab, sel, words, ask, sends, told] of ASKS.filter(([, sel, words, , sends, , to]) => to && !(sel === asId("ctc", 2) && words === "Block") && !(rowsLate && sends === "contact.remove"))) {
+        const asks = ASKS.filter(([, sel, words, , sends, , to]) => to && !(sel === asId("ctc", 2) && words === "Block") && !(rowsLate && sends === "contact.remove"));
+        for (const [tab, sel, words, ask, sends, told, , opts = { claim: true }] of [...asks, ...LEAVES]) {
           const at = `${words} at ${width}, then Back${rowsLate ? ", its row gone after the answer" : ""}`;
           const row = `!!document.querySelector('.asx .alp .ait[data-id="${sel}"]')`;
           await t.test(at, async () => {
             step(at);
-            await fresh(app, { width, height, opts: { claim: true, slow: 2500, rowsLate }, tab });
+            await fresh(app, { width, height, opts: { ...opts, slow: 2500, rowsLate }, tab });
             await app.run(`__pill.toasts.dismissAll()`);
             await app.until(`!(${TOLD})`);
             await app.run(`(() => { const r = document.querySelector('.asx .alp .ait[data-id="${sel}"]'); r.focus(); r.click(); })()`);
@@ -1836,8 +1844,7 @@ test("a channel or a plugin removed once something else is open says so and leav
     await app.run(`__pill.toasts.dismissAll()`);
     await app.until(`!(${TOLD})`);
   };
-  // A removal with its page still open says nothing, so its answer is seen by the stand-in's own timer, told from any
-  // other by its length.
+  // The answer is seen by the stand-in's own timer, told from any other by its length, whatever it does.
   const SLOW = 2517;
   const watch = () =>
     app.run(`(() => {
@@ -1913,7 +1920,7 @@ test("a channel or a plugin removed once something else is open says so and leav
     await quiet();
     await ask("Remove In-app", "Remove", "In-app");
     await answered();
-    assert.equal(await told(), null, "the list without it says it");
+    assert.equal(await told(), "Removed In-app", "said, as a contact's removal is");
     assert.equal(await app.run("location.hash"), "#/assistant/lines");
     assert.equal(await app.run(`!!document.querySelector('.asx .alp .chrow[data-id="line:In-app"]')`), false, "its row stays");
 
@@ -1969,6 +1976,204 @@ test("a channel or a plugin removed once something else is open says so and leav
       assert.equal(await app.run("location.hash"), hash, `${at}: pulled away`);
       assert.equal(await told(), `Removed ${plugin.name}`, at);
       assert.equal(await app.run(`document.activeElement === window.__kept && window.__kept.isConnected`), true, `${at}: focus is on ${await app.run(FOCUSED)}`);
+    }
+  } finally {
+    await app.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("focus on nothing stays so while an answer's row stays listed: never moved after one message of several is added, and only after 5 s when the row is that late", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const TOLD = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim()`;
+  const row = (id) => `!!document.querySelector('.asx .alp .ait[data-id="${id}"]')`;
+  /** Opens the request from its row, asks, goes Back, and leaves the focus on nothing before the answer. */
+  const askThenLose = async (at, id, ask) => {
+    await app.run(`__pill.toasts.dismissAll()`);
+    await app.until(`!(${TOLD})`);
+    await app.run(`(() => { const r = document.querySelector('.asx .alp .ait[data-id="${id}"]'); r.focus(); r.click(); })()`);
+    await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
+    assert.ok(await ask(), at);
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.contact.approve'`);
+    await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
+    await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === ${J("row:" + id)}`);
+    await app.run(`document.activeElement.blur()`);
+    assert.equal(await app.run(FOCUSED), "body", at);
+    assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
+    // When the focus moved, in ms after the answer was said, and whether the row was still listed then.
+    await app.run(`(() => { const w = (window.__lost = { told: 0, after: null, listed: null }); const look = () => { if (window.__lost !== w) return; const now = performance.now(); if (!w.told && ${TOLD}) w.told = now; if (document.activeElement !== document.body) return void ((w.after = w.told ? now - w.told : -1), (w.listed = ${row(id)})); requestAnimationFrame(look); }; look(); })()`);
+    await app.until(`window.__lost.told > 0 || window.__lost.after !== null`);
+  };
+  try {
+    for (const [width, height] of [[834, 1112], [390, 844]]) {
+      {
+        const at = `One of Sam's two messages added at ${width}, then Back`;
+        const id = asId("arq", 5);
+        step(at);
+        await fresh(app, { width, height, opts: { stale: true, sms: 2, slow: 2500 }, tab: "requests" });
+        await askThenLose(at, id, () => app.run(`(() => { const b = document.querySelector('.asx .adp [data-act="add-one"]'); if (!b || b.disabled) return false; b.click(); return true; })()`));
+        assert.equal(await app.run(TOLD), "Added to Sam", at);
+        assert.equal((await lastSent(app)).args.messages.length, 1, at);
+        // Past the 5 s a row is waited for.
+        await sleep(5_600);
+        assert.deepEqual(await app.run(`[window.__lost.after, ${FOCUSED}, ${row(id)}]`), [null, "body", true], `${at}: the focus moved by itself`);
+      }
+      {
+        const at = `Yes, it's Sara at ${width}, then Back, its row still there 5 s after the answer`;
+        const id = asId("arq", 4);
+        step(at);
+        await fresh(app, { width, height, opts: { claim: true, slow: 2500, rowsLate: 9_000 }, tab: "requests" });
+        await askThenLose(at, id, () => press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+        await app.until(`window.__lost.after !== null`, 8_500);
+        const { after, listed } = await app.run(`window.__lost`);
+        assert.ok(after > 4_500 && after < 8_000, `${at}: the focus moved ${after} ms after the answer`);
+        assert.equal(listed, true, `${at}: its row had gone, so nothing is tried here`);
+        assert.match(await app.run(FOCUSED), /^row:/, at);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a channel or a plugin removed with its page open says so, and the focus goes to what is shown: the next page, the list, or the first visit after the last channel; a refusal is said wherever one is by then", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  const TOLD = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim()`;
+  const NOTE = `document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-s')?.textContent.trim()`;
+  const SIZES = [[1440, 900], [834, 1112], [390, 844]];
+  const tmp = mkdtempSync(join(tmpdir(), "pill-removed-"));
+  const open = async (width, height, opts, sel) => {
+    await fresh(app, { width, height, opts, tab: "lines", sel });
+    await app.run(`__pill.toasts.dismissAll()`);
+    await app.until(`!(${TOLD})`);
+  };
+  const ask = async (words, sure, at, sends = "channel.remove") => {
+    await app.until(`[...document.querySelectorAll('.asx .adp .lnrm button')].some((b) => b.textContent.trim() === ${J(words)})`);
+    // As a press has it: the focus on the button, which the question gives it back to.
+    await app.run(`[...document.querySelectorAll('.asx .adp .lnrm button')].find((b) => b.textContent.trim() === ${J(words)}).focus()`);
+    assert.ok(await press(app, ".asx .adp .lnrm", words), at);
+    await app.until(`!!document.querySelector('.u-confirm .u-sheet-f')`);
+    assert.ok(await press(app, ".u-confirm .u-sheet-f", sure), at);
+    await app.until(`__pill.assistant.sent().at(-1)?.name === ${J(sends)}`);
+  };
+  /** Beside the list, the heading of the page shown next; one at a time, a row of the list. Held, as the question's own
+   * return of the focus goes on for some frames. */
+  const landed = async (width, at) => {
+    await sleep(700);
+    const on = await app.run(FOCUSED);
+    if (width === 1440) assert.equal(on, "h2:" + (await app.run(`document.querySelector('.asx .adp .adh h2')?.textContent`)), `${at}: focus is on ${on}`);
+    else assert.match(on, /^row:/, `${at}: focus is on ${on}`);
+  };
+  const welcomed = async (at) => {
+    await app.until(`!!document.querySelector('.asx .awel h2')`);
+    await sleep(700);
+    assert.deepEqual(await app.run(`(() => { const a = document.activeElement; return [a.id, getComputedStyle(a).outlineStyle]; })()`), ["awel-h", "none"], `${at}: focus is on ${await app.run(FOCUSED)}`);
+  };
+  try {
+    for (const rowsLate of [0, ROWS_LATE]) {
+      const late = rowsLate ? ", its row gone after the answer" : "";
+      for (const [width, height] of SIZES) {
+        for (const [name, words, sure] of [["In-app", "Remove In-app", "Remove"], ["WhatsApp", "Remove channel", "Remove channel"]]) {
+          const at = `${name} removed at ${width}, its page open${late}`;
+          const row = `!!document.querySelector('.asx .alp .chrow[data-id="line:${name}"]')`;
+          await t.test(at, async () => {
+            step(at);
+            // First in the list, so that its own row is the one a focus given too early would land on.
+            await open(width, height, { inApp: true, freeFirst: true, slow: 300, rowsLate }, `line:${name}`);
+            await ask(words, sure, at);
+            if (rowsLate) {
+              await app.run(rowWatch(TOLD, row));
+              await outlasted(app, at);
+            }
+            await app.until(`!!(${TOLD})`);
+            await landed(width, at);
+            assert.equal(await app.run(TOLD), `Removed ${name}`, at);
+            assert.equal(await app.run("location.hash"), "#/assistant/lines", at);
+            assert.equal(await app.run(row), false, `${at}: its row stays`);
+          });
+        }
+
+        const at = `The last channel removed at ${width}, its page open${late}`;
+        await t.test(at, async () => {
+          step(at);
+          await open(width, height, { oneChannel: true, slow: 300, rowsLate }, "line:WhatsApp");
+          await ask("Remove channel", "Remove channel", at);
+          await welcomed(at);
+          assert.equal(await app.run(TOLD), "Removed WhatsApp", at);
+        });
+      }
+
+      const at = `The last channel removed at 834, then Back${late}`;
+      await t.test(at, async () => {
+        step(at);
+        await open(834, 1112, { oneChannel: true, slow: 2500, rowsLate }, null);
+        await app.run(`(() => { const r = document.querySelector('.asx .alp .chrow[data-id="line:WhatsApp"]'); r.focus(); r.click(); })()`);
+        await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
+        await ask("Remove channel", "Remove channel", at);
+        assert.ok(await press(app, ".u-confirm .u-sheet-f", "Cancel"), at);
+        await app.until(`!document.querySelector('.u-confirm')`);
+        await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
+        await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === 'row:line:WhatsApp'`);
+        assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
+        await welcomed(at);
+      });
+    }
+
+    const from = join(tmp, "chat");
+    cpSync(resolve(HERE, "../../../crates/plugin/tests/fixtures/chat"), from, { recursive: true });
+    const plugin = JSON.parse(readFileSync(join(from, "pill-plugin.json"), "utf8"));
+    execFileSync(HUB, ["cmd", "plugin.attach", J({ kind: "channel", path: from }), "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+    for (const [width, height] of SIZES) {
+      const at = `${plugin.name} removed at ${width}, its page open`;
+      await t.test(at, async () => {
+        step(at);
+        await open(width, height, { slow: 300 }, `plugins/${plugin.id}`);
+        await ask("Remove plugin", "Remove plugin", at, "plugin.remove");
+        await app.until(`!!(${TOLD})`);
+        await landed(width, at);
+        assert.equal(await app.run(TOLD), `Removed ${plugin.name}`, at);
+        assert.equal(await app.run("location.hash"), "#/assistant/lines", at);
+      });
+    }
+
+    const REFUSED = [
+      ["In-app", "line:In-app", "Remove In-app", "Remove", "channel.remove"],
+      ["WhatsApp", "line:WhatsApp", "Remove channel", "Remove channel", "channel.remove"],
+      [plugin.name, `plugins/${plugin.id}`, "Remove plugin", "Remove plugin", "plugin.remove"],
+    ];
+    for (const [width, height] of [[1440, 900], [834, 1112]]) {
+      for (const [name, sel, words, sure, sends] of REFUSED) {
+        const at = `${name} refused at ${width}, then Telegram`;
+        await t.test(at, async () => {
+          step(at);
+          await open(width, height, { inApp: true, refuse: true, slow: 2500 }, sel);
+          await ask(words, sure, at, sends);
+          const hash = "#/assistant/lines/line:Telegram";
+          await app.run(`(location.hash = ${J(hash)}, true)`);
+          await app.until(`document.querySelector('.asx .adp .adh h2')?.textContent === 'Telegram'`);
+          assert.equal(await app.run(`(() => { const h = document.querySelector('.asx .adp .adh h2'); h.focus(); window.__kept = h; return document.activeElement === h; })()`), true, at);
+          assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
+          await app.until(`!!(${TOLD})`);
+          await sleep(250);
+          assert.equal(await app.run(TOLD), `Can't remove ${name}`, at);
+          const why = await app.run(`${NOTE} ?? ''`);
+          assert.ok(why.length > 0, `${at}: no reason given`);
+          assert.deepEqual(L.hygiene(why), [], at);
+          assert.equal(await app.run("location.hash"), hash, `${at}: pulled away`);
+          assert.equal(await app.run(`document.activeElement === window.__kept && window.__kept.isConnected`), true, `${at}: focus is on ${await app.run(FOCUSED)}`);
+        });
+      }
+    }
+    for (const [name, sel, words, sure, sends] of REFUSED.slice(1)) {
+      const at = `${name} refused, its page open`;
+      await t.test(at, async () => {
+        step(at);
+        await open(1440, 900, { refuse: true, slow: 300 }, sel);
+        await ask(words, sure, at, sends);
+        await app.until(`!!document.querySelector('.asx .adp .lnrm [role=alert]')?.textContent.trim()`);
+        await sleep(250);
+        assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: said twice`);
+      });
     }
   } finally {
     await app.close();

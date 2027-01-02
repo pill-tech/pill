@@ -423,7 +423,7 @@ function Welcome(): JSX.Element {
         />
       </div>
       <div class="awel-tx">
-        <h2 id="awel-h">{t("assistant.welcome.meet", { name: name() })}</h2>
+        <h2 id="awel-h" tabindex="-1">{t("assistant.welcome.meet", { name: name() })}</h2>
         <p class="awel-lead">{t("assistant.welcome.lead", { name: name() })}</p>
         <ol class="awel-steps">
           <li>
@@ -459,9 +459,9 @@ let refocusDue: { row?: string | null; ifLost: boolean } | null = null;
 /**
  * After a pick, Back, or an approve, block or revoke changes what is open: focus goes to what is shown, never to the
  * page. One at a time (`stack`) with the list shown, to its row `row` (the one Back came from) or its first; otherwise
- * to the open one's heading, or the list's first row when nothing is open. `ifLost`: only while focus is on nothing once
- * the frames have passed. One that names no row (a late answer's) never replaces where a call still waiting was to put
- * it, as Back's own row: it waits again, for that.
+ * to the open one's heading, or the list's first row when nothing is open. With no channel left there is neither: to the
+ * first visit's heading. `ifLost`: only while focus is on nothing once the frames have passed. One that names no row (a
+ * late answer's) never replaces where a call still waiting was to put it, as Back's own row: it waits again, for that.
  */
 export function refocus(row?: string | null, ifLost = false): void {
   // Only the newest call moves focus: an older one's frames, landing after it, never take focus back.
@@ -479,7 +479,7 @@ export function refocus(row?: string | null, ifLost = false): void {
       const you = (id?: string) => !!id && /^you-\d+$/.test(id);
       const toRow = () => (row ? (rows().find((r) => r.dataset.id === row) ?? (you(row) ? rows().find((r) => you(r.dataset.id)) : undefined)) : undefined) ?? rows()[0];
       const next = document.querySelector(".asx.astk:not(.adet)") ? toRow() : (document.querySelector<HTMLElement>(".asx .adp .adh h2") ?? toRow());
-      next?.focus({ preventScroll: true });
+      (next ?? document.querySelector<HTMLElement>(".asx .awel h2"))?.focus({ preventScroll: true });
     }),
   );
 }

@@ -41,6 +41,8 @@ export interface FixtureOptions {
   notThem?: "sms" | "since" | "proven";
   /** With `claim: true`: as Yes or Not them is said, the hub has found another match already, `second`'s. */
   claimMoves?: boolean;
+  /** WhatsApp alone, which no one and no routine holds, so that its removal leaves no channel. */
+  oneChannel?: boolean;
   /** How long the hub takes to answer a command, in ms: at once, left out. */
   slow?: number;
   /** How long after that answer the rows show what it changed, in ms, as the hub sends the two apart: with it, left out. */
@@ -54,7 +56,8 @@ export interface FixtureOptions {
   placesUnread?: boolean;
   /** Nothing waiting and no one pre-approved. */
   empty?: boolean;
-  /** The hub refuses every change to a contact, a pre-approval (a new one too) or the New senders rule, in its own words. */
+  /** The hub refuses every change to a contact, a pre-approval (a new one too) or the New senders rule, and the removal of a
+   * channel or a plugin, in its own words. */
   refuse?: boolean;
   /** A workspace whose assistant has no channel yet: no one has written, nothing waits. */
   firstTime?: boolean;
@@ -550,7 +553,7 @@ function build(asked: FixtureOptions): Fixture {
     workspace: [workspace],
     node: nodes,
     place: opts.lostPlace === "named" ? [{ id: id("plc", 9), name: "Studio Mac", kind: "node", node: id("nod", 9) }] : [],
-    channel: opts.firstTime ? [] : channels,
+    channel: opts.firstTime ? [] : opts.oneChannel ? channels.filter((c) => c.name === "WhatsApp") : channels,
     contact: opts.firstTime ? [] : contacts,
     thread: opts.firstTime ? [] : threadRows,
     assistant_request: opts.firstTime ? [] : requests,
@@ -586,10 +589,10 @@ function build(asked: FixtureOptions): Fixture {
   /** Done, naming the change it logged, as the hub's answer does (`audit_id`). */
   const logged = (audit_id: string) => ({ ok: true as const, output: { audit_id } });
   // As the hub words a refusal for its own logs: an id, a backticked command name.
-  const REFUSES = new Set(["contact.update", "assistant.contact.set_tier", "assistant.contact.update", "assistant.contact.update_preapproval", "assistant.contact.preapprove", "assistant.policy.set_unknown", "assistant.line.update"]);
+  const REFUSES = new Set(["contact.update", "assistant.contact.set_tier", "assistant.contact.update", "assistant.contact.update_preapproval", "assistant.contact.preapprove", "assistant.policy.set_unknown", "assistant.line.update", "channel.remove", "plugin.remove"]);
 
   const apply = (name: string, a: Record<string, unknown>): { ok: true; output?: Record<string, unknown> } | { ok: false; reason: string } => {
-    if (opts.refuse && REFUSES.has(name)) return no(`\`${name}\` refused for ${String(a.contact ?? a.preapproval ?? a.line ?? "workspace")}: see aud_01JDAS00000000000000000999`);
+    if (opts.refuse && REFUSES.has(name)) return no(`\`${name}\` refused for ${String(a.contact ?? a.preapproval ?? a.line ?? a.channel ?? a.plugin ?? "workspace")}: see aud_01JDAS00000000000000000999`);
     const accessOf = (x: unknown) => {
       const c = (x ?? {}) as Row;
       const tier = String(c.tier) as Tier;

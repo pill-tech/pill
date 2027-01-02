@@ -364,8 +364,11 @@ function Request(props: { r: Row }): JSX.Element {
     const out = await act("assistant.contact.approve", { request, contact: str(into.id), access: accessArg("read_only", null), ...(runs ? { runs_at: runs } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
     if (!out.ok) return void setWhy(out.reason);
-    if (stays && here()) return void sayWithUndo(t("assistant.req.addedTo", { name: whom }), auditOf(out), () => refocus());
-    leave(here(), request, t("assistant.req.addedTo", { name: whom }), auditOf(out));
+    const added = t("assistant.req.addedTo", { name: whom });
+    if (!stays) return leave(here(), request, added, auditOf(out));
+    // The rest still waits, so the request and its row stay: once something else is open, no row goes and no focus with it.
+    if (here()) sayWithUndo(added, auditOf(out), () => refocus());
+    else say(added, auditOf(out));
   };
   const block = async () => {
     const whom = nameIn();

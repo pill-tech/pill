@@ -312,7 +312,9 @@ test("Minors: tab changes and removals write over the address; offline turns off
   assert.match(a, /ctx\.pick\(v as AssistantTab, null, \{ replace: true \}\)/, "a tab change replaces the address (7.8)");
   assert.match(a, /go\(\{ project: null, screen: \{ kind: "assistant", tab, \.\.\.\(sel \? \{ sel \} : \{\}\) \} \}, opts\);/);
   const lines = code("assistant/Lines.tsx");
-  assert.equal((lines.match(/ctx\.pick\("lines", null, \{ replace: true \}\)/g) ?? []).length, 2, "a removed channel's and plugin's page");
+  // One way for the three pages (In-app's, a channel's, a plugin's): to the list, or to the page `to` names.
+  assert.match(lines, /function removed\(.*, to: string \| null = null\): void \{\s*say\(.*\);\s*if \(here\) \{\s*ctx\.pick\("lines", to, \{ replace: true \}\);/, "a removed channel's and plugin's page");
+  assert.equal((lines.match(/\bremoved\(ctx, called, here\(\)/g) ?? []).length, 3, "each page's removal takes it");
   assert.match(lines, /const offline = \(\) => status\(\)\?\.line === "offline";/);
   assert.equal((lines.match(/label="Add a channel" disabled=\{offline\(\)\}/g) ?? []).length, 2);
   assert.match(lines, /checked=\{!line\(\)\.paused\} disabled=\{offline\(\)\}/);
@@ -330,9 +332,10 @@ test("P1-1: removing the last channel on a plugin attached by hand opens that pl
     const at = remove.indexOf(snap);
     assert.ok(at >= 0 && at < sent, `${snap} before channel.remove`);
   }
-  assert.match(remove, /if \(!out\.ok\) return setRemoveWhy\(out\.reason\);/);
+  // A refusal stays in the question while this page is open; once something else is, a toast says it.
+  assert.match(remove, /if \(!out\.ok\) return here\(\) \? void setRemoveWhy\(out\.reason\) : notRemoved\(called, out\.reason\);/);
   // Only with other channels left: with none, the first visit takes the screen and the plugin page could not show.
-  assert.match(remove, /if \(byHand && lastOnIt && others\.length > 0\) ctx\.pick\("lines", LINES_SEL\.plugin\(pid\), \{ replace: true \}\);\s*else ctx\.pick\("lines", null, \{ replace: true \}\);/);
+  assert.match(remove, /removed\(ctx, called, here\(\), listed, byHand && lastOnIt && others\.length > 0 \? LINES_SEL\.plugin\(pid\) : null\);/);
   // The plugin page it lands on offers Remove plugin once no channel uses it (Delta 4).
   assert.equal(C.removable({ id: "x.signal" }, false, 0), true);
   assert.equal(C.removable({ id: "x.signal" }, true, 0), false, "one Pill ships stays");
