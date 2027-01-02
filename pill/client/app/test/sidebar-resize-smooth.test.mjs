@@ -10,8 +10,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -514,8 +514,60 @@ const foldContainers = (css) =>
  *  names no size, or `all`), with its selector. */
 const lspBigResets = (css) =>
   cssRules(stripCss(css)).flatMap((r) => (selItems(r.sel).some(onLspBig) ? containerDecls(r).filter((d) => !isSize(d)).map((d) => `${r.sel}{${d}}`) : []));
+/** The classes the Assistant's `<main>` can have and its open pane's, as Assistant.tsx writes them: a rule's subject with
+ *  any other class (`.main.akn`) is another screen's. */
+const ASSISTANT = ["main asx astk aphn adet asetup", "adp"];
+const onAssistant = (sel) =>
+  ASSISTANT.some((classes) => onElement(classes, sel) && subject(sel).every((p) => !p.startsWith(".") || classes.split(" ").includes(p.slice(1))));
+/** Every declaration of a sheet that makes `.asx` or `.adp` no size container, with its selector. */
+const assistantResets = (css) =>
+  cssRules(stripCss(css)).flatMap((r) => (selItems(r.sel).some(onAssistant) ? containerDecls(r).filter((d) => !isSize(d)).map((d) => `${r.sel}{${d}}`) : []));
 
-test("a thread's breakpoint is a token: no container query on the pane's parts goes without one", () => {
+/** The modules a source loads, by `import`, `export … from` or `import("…")`: none that only its types need. */
+const loads = (ts, name, text) => {
+  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, false, name.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const out = [];
+  const typesOnly = (names) => names?.elements?.length > 0 && names.elements.every((e) => e.isTypeOnly);
+  for (const s of file.statements) {
+    if (ts.isImportDeclaration(s)) {
+      const c = s.importClause;
+      if (!(c?.isTypeOnly || (c && !c.name && typesOnly(c.namedBindings)))) out.push(s.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(s) && s.moduleSpecifier && !s.isTypeOnly && !typesOnly(s.exportClause)) out.push(s.moduleSpecifier.text);
+  }
+  const walk = (n) => {
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) out.push(n.arguments[0].text);
+    ts.forEachChild(n, walk);
+  };
+  if (/\bimport\s*(?:\/\*[\s\S]*?\*\/\s*)?\(/.test(text)) walk(file);
+  return out;
+};
+/**
+ * Every source of the app that `from` loads, itself or through others, with the way there (`a.tsx > b.ts > c.tsx`, the
+ * shortest). `files` is each source's text by its path from src/. Packages and `pill/client/sync` import nothing of the
+ * app's, so are not followed. `lost` is each relative import that names no file: an edge the walk could not take.
+ */
+const loadedFrom = (ts, from, files) => {
+  const way = new Map([[from, from]]);
+  const lost = [];
+  for (const name of way.keys())
+    for (const spec of loads(ts, name, files.get(name))) {
+      if (!spec.startsWith(".")) continue;
+      const at = posix.join(posix.dirname(name), spec.replace(/\?.*$/, ""));
+      if (at.startsWith("../")) continue;
+      const bare = at.replace(/\.js$/, "");
+      const to = [at, `${bare}.ts`, `${bare}.tsx`, `${at}/index.ts`, `${at}/index.tsx`].find((f) => files.has(f));
+      if (!to) {
+        if (!/\.\w+$/.test(at) || !existsSync(resolve(here, "../src", at))) lost.push(`${name} ${spec}`); // a sheet or a picture is there
+      } else if (!way.has(to)) way.set(to, `${way.get(name)} > ${to}`);
+    }
+  return { way, lost };
+};
+/** The sources that draw a thread's pane or its lineage. */
+const PANE_SOURCE = /^(?:thread\/(?:Thread|Lineage\w*)|shell\/SplitWorkspace)\.tsx?$/;
+/** The way from `from` to each of those it loads. */
+const waysToPane = (ts, from, files) => [...loadedFrom(ts, from, files).way].filter(([name]) => PANE_SOURCE.test(name)).map(([, way]) => way);
+
+test("a thread's breakpoint is a token: no container query on the pane's parts goes without one", async () => {
   // Each such rule, in any sheet under src/, needs its twin read from the tokens (`[data-pw~="le520"]`, shell/viewport.ts
   // `watchPane`) in a hand-owned sheet: the same selector with the step on the pane, the same declarations, in the same
   // `@scope` and `@media`. How: wiki engineering/pane-breakpoint-tokens.
@@ -555,6 +607,26 @@ test("a thread's breakpoint is a token: no container query on the pane's parts g
     if (f.name.startsWith("thread/")) assert.doesNotMatch(f.text, /assistant\/Assistant"/, `${f.name} draws no Assistant screen`);
     if (f.name.startsWith("assistant/")) assert.doesNotMatch(f.text, /thread\/(?:Thread|Lineage\w*)"/, `${f.name} draws no thread's pane or lineage`);
   }
+  // Nor through anything it loads, however far (`assistant/Lines.tsx` > `shell/SplitWorkspace.tsx` > `thread/Thread.tsx`).
+  const ts = (await import("typescript")).default;
+  const files = new Map(code.map((f) => [f.name, f.text]));
+  assert.deepEqual(loadedFrom(ts, "assistant/Assistant.tsx", files).lost, [], "every import on the way is followed");
+  assert.deepEqual(waysToPane(ts, "assistant/Assistant.tsx", files), [], "the Assistant's screen loads no thread's pane or lineage, itself or through another");
+  // The app does, by `import()`: the walk finds each one, under the names it is asked for.
+  assert.deepEqual(
+    waysToPane(ts, "App.tsx", files).map((w) => w.split(" > ").at(-1)).sort(),
+    ["shell/SplitWorkspace.tsx", "thread/Lineage.tsx", "thread/LineageRow.tsx", "thread/LineageScreen.tsx", "thread/Thread.tsx"],
+    "the sources that draw a thread's pane or its lineage",
+  );
+  // Its rows read its own containers, `.adp` in the open pane and `.asx` anywhere else: each is one at every width, under
+  // no at-rule, and no sheet takes it back.
+  const sheet = cssRules(stripCss(src("design/assistant.css")));
+  for (const own of [".asx", ".adp"])
+    assert.ok(
+      sheet.some((r) => r.ctx.length === 0 && selItems(r.sel).includes(own) && containerDecls(r).some(isSize)),
+      `assistant.css makes \`${own}\` an inline-size container, under no at-rule: without it THREAD.skip's \`.asx\` goes`,
+    );
+  assert.deepEqual(allSheets().flatMap((f) => assistantResets(f.css).map((r) => `${f.name} ${r}`)), [], "no rule makes `.asx` or `.adp` no size container");
   // Each dead entry still names a rule there is (one gone is taken off the list), and what makes it dead still holds.
   const all = unnamedQueries({ ...THREAD, dead: [] }).found;
   for (const d of THREAD.dead) assert.ok(all.includes(d), `${d} is still there`);
@@ -679,6 +751,51 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
   assert.deepEqual(probe("design/zz-probe.css", "@container th (max-height:400px){.th:where(.s10h) .msgs{gap:0}}"), [], "Home's, not a thread's");
   // In a list, each selector stands alone: the one that is `.lsp-big` itself is still caught.
   assert.equal(probe("thread/zz/probe.css", "@container (max-width:520px){.lsp-big>.cua-hd,.lsp-big{padding:0}}").length, 1, "a list exempts only what is inside");
+});
+
+test("the walk from the Assistant finds a thread's pane however far, by any import that loads it, and no type's", async () => {
+  const ts = (await import("typescript")).default;
+  const ways = (lines, more = {}) =>
+    waysToPane(ts, "assistant/Assistant.tsx", new Map(Object.entries({ "assistant/Assistant.tsx": 'import { Lines } from "./Lines";', "assistant/Lines.tsx": lines, "shell/SplitWorkspace.tsx": "", "thread/Thread.tsx": "", "thread/LineageRow.tsx": "", ...more })));
+  const split = ["assistant/Assistant.tsx > assistant/Lines.tsx > shell/SplitWorkspace.tsx"];
+  for (const l of [
+    'import { SplitWorkspace } from "../shell/SplitWorkspace";',
+    'import {\n  type A,\n  SplitWorkspace,\n} from "../shell/SplitWorkspace";',
+    'import Split, { type A } from "../shell/SplitWorkspace";',
+    'import * as s from "../shell/SplitWorkspace";',
+    'import "../shell/SplitWorkspace";',
+    'export { SplitWorkspace } from "../shell/SplitWorkspace";',
+    'export * from "../shell/SplitWorkspace.js";',
+    'const S = later(() => import("../shell/SplitWorkspace"), "S");',
+    "const S = () => <p>{import(/* later */ `../shell/SplitWorkspace`)}</p>;",
+  ])
+    assert.deepEqual(ways(l), split, `${l} is followed`);
+  for (const l of [
+    'import type { A } from "../shell/SplitWorkspace";',
+    'import { type A, type B } from "../shell/SplitWorkspace";',
+    'export type { A } from "../shell/SplitWorkspace";',
+    'type A = import("../shell/SplitWorkspace").A;',
+    '// import("../shell/SplitWorkspace")\nconst a = \'import "../shell/SplitWorkspace"\';',
+    'import { a } from "../shell/SplitWorkspaceKeys";',
+  ])
+    assert.deepEqual(ways(l, { "shell/SplitWorkspaceKeys.ts": "" }), [], `${l} loads none`);
+  // Through a folder's index, and round a loop.
+  assert.deepEqual(
+    ways('import "../kit";', { "kit/index.ts": 'export * from "./deep";', "kit/deep.ts": 'import "../assistant/Lines"; import("../thread/LineageRow");' }),
+    ["assistant/Assistant.tsx > assistant/Lines.tsx > kit/index.ts > kit/deep.ts > thread/LineageRow.tsx"],
+  );
+  assert.deepEqual(loadedFrom(ts, "a.ts", new Map([["a.ts", 'import "./gone"; import "./gone.css"; import "./design/assistant.css"; import "solid-js";']])).lost, ["a.ts ./gone", "a.ts ./gone.css"], "an import that names no file is said");
+});
+
+test("a rule that makes the Assistant's `.asx` or `.adp` no size container is caught, and another screen's is not", () => {
+  const tsx = src("assistant/Assistant.tsx");
+  const main = tsx.match(/<main [^>]*?class=\{\{([^}]*)\}\}/)?.[1] ?? "";
+  assert.equal([...main.matchAll(/(\w+):/g)].map((m) => m[1]).join(" "), ASSISTANT[0], "its `<main>`'s classes, as the check reads them");
+  assert.ok(tsx.includes(`<section class="${ASSISTANT[1]}"`), "its open pane's, as the check reads them");
+  for (const css of [".asx{container:none}", ".asx{container-type:normal}", ".bd .app.r27>.main.asx{container:pane}", ".asx.aphn{all:unset}", ".main{container:none}", ".x,.adp{container:none}", "@media (pointer:coarse){.asx .adp{container-type:normal}}", ".asx{.adp{all:unset}}"])
+    assert.equal(assistantResets(css).length, 1, `${css} is caught`);
+  for (const css of [".asx{container:asx/inline-size}", ".main.asx{container-name:pane mn main asx}", ".main.akn{container:none}", ".asx .alp{container:none}", ".adp>.adh{all:unset}", ".adp::before{all:unset}", ".main:not(.asx){container:none}"])
+    assert.deepEqual(assistantResets(css), [], `${css} is not`);
 });
 
 test("a rule that makes `.lsp-big` no size container is caught by any of its classes, in a list, nested, and by `all`", () => {
