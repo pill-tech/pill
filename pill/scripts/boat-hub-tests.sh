@@ -351,14 +351,15 @@ failing_tests() {
     # Where in part the last line from i on is that starts as asked and that the
     # test itself said: not in the message of a panic, nor in a log the tests
     # print as they fail (`--- the log of the node ---`, say, and all after it).
-    # `unsure` if it may be of the message of a panic whose end is not known.
+    # `unsure` if it may be of the message of a panic whose end is not known: one
+    # with an end after it may be in a log that message quotes, so ends it not.
     function said(i, start,   at, open, end) {
       unsure = 0
       for (i = i ? i : 1; i <= n && part[i] !~ /^--- .* log ---/; i++) {
         if (panics(part[i])) {
           end = finish(i)
-          open = !end
           if (end) i = end
+          else open = 1
         } else if (part[i] ~ start) {
           at = i
           unsure = open

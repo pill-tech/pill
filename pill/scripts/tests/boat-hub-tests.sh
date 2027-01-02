@@ -597,6 +597,29 @@ thread &apos;t::no_end_quoted&apos; (36) panicked at src/caught.rs:7:7:
 caught again
 Error: &quot;no such vault&quot;
 EOF
+  # A node's own panic, with an end, and the error after it, both in the log
+  # that what the test's panic said quotes.
+  log_case nested_panic <<EOF
+thread &apos;t::nested_panic&apos; (38) panicked at tests/common/mod.rs:1107:21:
+the node ended (exit status: 1) before a hub welcomed it:
+pill-node: up
+thread &apos;main&apos; (39) panicked at src/node.rs:10:10:
+lost the hub
+$run_with
+Error: the hub turned this node away: revoked
+$run_with
+EOF
+  # A line at the margin in the right side of an assert_eq!, before its end.
+  log_case right_cause <<EOF
+thread &apos;t::right_cause&apos; (40) panicked at src/lib.rs:32:9:
+assertion \`left == right\` failed: the vault opens
+  left: Ok(1)
+ right: Err(no such vault
+
+Caused by:
+    the key was revoked)
+$run_with
+EOF
   # Returned after a panic whose message has an end, a log and an error in it.
   log_case returned <<EOF
 thread &apos;t::returned&apos; (37) panicked at src/caught.rs:8:8:
@@ -874,6 +897,15 @@ boat-hub-tests: failed batches: 2"
   pill-hub::logs t::no_end_quoted
     panicked at src/caught.rs:7:7: caught again
     Error: \"no such vault\"
+  pill-hub::logs t::nested_panic
+    panicked at tests/common/mod.rs:1107:21: the node ended (exit status: 1) before a hub welcomed it:
+    also: Error: the hub turned this node away: revoked
+  pill-hub::logs t::right_cause
+    panicked at src/lib.rs:32:9: assertion \`left == right\` failed: the vault opens
+      left: Ok(1)
+     right: Err(no such vault
+    Caused by:
+        the key was revoked)
   pill-hub::logs t::returned
     Error: \"no such vault\"
     also: panicked at src/caught.rs:8:8: the node ended:
