@@ -1034,6 +1034,31 @@ mod tests {
         w.only_the_tree_went();
     }
 
+    /// By its path too, where a link is followed: what is no folder is refused, and a pipe,
+    /// though nobody writes to it, is never waited for.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_folder_is_synced_as_one_by_its_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let w = World::new("sync-path");
+        let at = |name: &str| w.tree().join(name);
+        std::fs::create_dir(at("dir")).unwrap();
+        std::fs::write(at("file"), "").unwrap();
+        let pipe = std::ffi::CString::new(at("pipe").as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        for name in ["dir", "file", "pipe", "none"] {
+            std::os::unix::fs::symlink(at(name), at(&format!("to-{name}"))).unwrap();
+        }
+        for (name, synced) in [("dir", true), ("to-dir", true), ("file", false), ("to-file", false), ("pipe", false), ("to-pipe", false), ("none", false), ("to-none", false)] {
+            let (path, (told, tells)) = (at(name), std::sync::mpsc::channel());
+            std::thread::spawn(move || told.send(crate::sealed_root::sync_dir(&path).is_ok()));
+            assert_eq!(tells.recv_timeout(std::time::Duration::from_secs(10)), Ok(synced), "{name}");
+        }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
     /// Every name in a folder goes, however few are listed at a time, and the
     /// folder stays.
     #[test]

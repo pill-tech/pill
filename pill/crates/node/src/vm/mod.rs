@@ -3141,6 +3141,15 @@ impl VmManager {
         all
     }
 
+    /// Whether nothing runs any more in a VM that was thread `key`'s, or may have been, as
+    /// [`VmManager::end_earlier_of`] ends and tells it: one that was stopped may have left a
+    /// process that has not ended. An error says why not. It is waited for on a thread that may.
+    pub(crate) async fn earlier_ended(&self, key: &str) -> Result<(), String> {
+        let me = self.me.upgrade().ok_or("the node is ending")?;
+        let key = key.to_owned();
+        tokio::task::spawn_blocking(move || me.end_earlier_of(&key)).await.map_err(|err| err.to_string())?
+    }
+
     /// Whether VM `id`, whose folder or record was found, is one this node has: also where it
     /// was found as it was being made, which is waited for. One that is not never is later, so
     /// what runs in it may be ended. Never asked with `assigning` held.
@@ -3184,7 +3193,10 @@ impl VmManager {
                 // pipe, could be waited for without end.)
                 Ok(there) if there.kind == at::Kind::Link => {
                     let leads = self.data.join("vm").join(kind);
-                    at::open_path(&leads).and_then(|_| pill_platform::sealed_root::sync_dir(&leads))?;
+                    // (Elsewhere the one open that syncs it takes nothing but a folder.)
+                    #[cfg(windows)]
+                    at::open_path(&leads)?;
+                    pill_platform::sealed_root::sync_dir(&leads)?;
                 }
                 _ => return Err(err),
             }

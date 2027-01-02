@@ -624,13 +624,14 @@ pub fn is_link(meta: &std::fs::Metadata) -> bool {
 }
 
 /// Makes a name made, renamed or removed in the folder `path` outlive a
-/// crash: its own `fsync` on Unix; on Windows the folder's buffers flushed
+/// crash: its own `fsync` on Unix, where what is no folder by then, as a pipe,
+/// is refused and never waited for; on Windows the folder's buffers flushed
 /// where the folder may be opened to write, and nothing else (NTFS keeps
 /// its own log of names; a folder this user may not write is left to it).
 pub fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        File::open(path)?.sync_all()
+        File::from(at::open_path(path)?).sync_all()
     }
     #[cfg(windows)]
     {

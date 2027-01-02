@@ -182,6 +182,10 @@ impl Fixture {
             std::env::set_var("XDG_DATA_HOME", self.real.join(".local/share"));
             std::env::set_var("PATH", path);
             std::env::set_var("PILL_TEST_SHIM_OUT", &self.out);
+            // The login shell the harnesses' `PATH` is asked of. The machine's own may write in
+            // the home as it starts: a zsh whose `/etc/zsh/zshrc` runs `compinit` leaves a
+            // `.zcompdump` there, which is none of the node's doing.
+            std::env::set_var("SHELL", "/bin/sh");
             // The XDG folders are the person's own, set above.
             for (_, _, variable) in HARNESSES.iter().filter(|(_, _, variable)| !variable.starts_with("XDG_")) {
                 std::env::remove_var(variable);
