@@ -1122,6 +1122,8 @@ test("m4: a check the browser's Back started keeps the drawn mark of the latest 
 // lands and the step never does; `either` (Chromium) does one or the other. A traversal past either end lands nowhere.
 
 const ENGINES = ["order", "crossed", "latest", "either"];
+/** The last timer `clocked` gave out, never given again: the route may yet clear one of an earlier clock's. */
+let timers = 0;
 /** Runs `body` with the route's timers and the history's landings on one clock, the moves of `seed` ever the same. */
 async function clocked(kind, seed, body) {
   const real = globalThis.setTimeout;
@@ -1137,9 +1139,8 @@ async function clocked(kind, seed, body) {
   };
   const upTo = (n) => Math.floor(rand() * (n + 1));
   let now = 0;
-  let id = 0;
   const queue = new Map();
-  const later = (f, ms = 0) => (queue.set(++id, { at: now + ms, f }), id);
+  const later = (f, ms = 0) => (queue.set(++timers, { at: now + ms, f }), timers);
   // Landings, and hashchanges among themselves, keep the order they were made in.
   let landBy = 0;
   let hashBy = 0;
@@ -1236,6 +1237,21 @@ const NOES = [
   ["in a microtask", () => Promise.resolve(false)],
   ["as a failed check", () => Promise.reject(new Error("save refused"))],
 ];
+
+test("#60015 n3: a timer of an earlier clock, cleared late, never takes one of a later clock's away", async () => {
+  let stale;
+  await clocked("order", 1, async (clock) => {
+    stale = [setTimeout(() => {}, 1), setTimeout(() => {}, 1)];
+    await clock.run();
+  });
+  await clocked("order", 1, async (clock) => {
+    let ran = 0;
+    for (const _ of stale) setTimeout(() => ran++, 1);
+    for (const k of stale) clearTimeout(k);
+    await clock.run();
+    assert.equal(ran, stale.length);
+  });
+});
 
 for (const surface of SURFACES) {
   for (const [how, no] of NOES) {
@@ -1785,6 +1801,77 @@ test("#54367: Compare picked once a way back is given up, then the file left: Ba
   }
 });
 
+test("#60015 n2: Compare picked once a way back is given up, then the app's own Back or Forward onto the file: Compare stays, on the file's one entry", async () => {
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const R = await routeAt("#/");
+  for (const [by, home] of [[-1, () => R.goForward()], [1, () => R.back()]]) for (const [how, no] of NOES) for (const dropped of [0, 1]) {
+    reopened();
+    await clocked("order", 1, async (clock) => {
+      const { D, urls } = await fileAmong(R, clock, ["s", "t"], ["x", "y"]);
+      const said = `${by}, ${how}, ${dropped} dropped`;
+      let asks = 0;
+      const left = [];
+      const off = R.beforeLeave(() => (asks++, no()));
+      const offLeave = R.onLeave((next) => left.push(R.hashOf(next)));
+      history.go(by);
+      clock.lost = Infinity;
+      await clock.run();
+      R.replacePlace(compare);
+      clock.lost = dropped;
+      assert.equal(home(), true);
+      await clock.run();
+      const compared = urls.map((u) => (u === R.hashOf(D) ? R.hashOf(compare) : u));
+      assert.deepEqual(R.place(), compare, `${said}: Compare stays`);
+      agrees(R, compared, said);
+      assert.deepEqual([asks, left], [1, []], `${said}: no screen left, nothing more asked`);
+      off();
+      offLeave();
+      // Each way from there, one entry of the file.
+      for (const step of [1, -1, -1]) {
+        history.go(step);
+        await clock.run();
+        agrees(R, compared, `${said}, then ${step}`);
+      }
+    });
+  }
+});
+
+test("#60015: a way back given up is over once the browser stands on another entry of the screen's address, a move refused there or not", async () => {
+  const D = P("prj_1", { kind: "deliverable", id: "del_a" });
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const R = await routeAt("#/");
+  for (const [how, no] of NOES) for (const move of ["none", "go", "go, the Back landing while asked"]) {
+    reopened();
+    await clocked("order", 1, async (clock) => {
+      const said = `${how}, ${move}`;
+      for (const p of [C, D, thread("s"), D, thread("x")]) R.go(p);
+      await clock.run();
+      history.back();
+      await clock.run();
+      const urls = stack.map((e) => e.url);
+      let slow = false;
+      const off = R.beforeLeave(() => (slow ? new Promise((r) => clock.later(() => r(no()), 50)) : no()));
+      history.back();
+      clock.lost = Infinity;
+      await clock.run();
+      clock.lost = 0;
+      assert.deepEqual([R.place(), location.hash], [D, R.hashOf(thread("s"))], `${said}: given up`);
+      slow = move.endsWith("asked");
+      if (slow) R.go(thread("new"));
+      history.back();
+      await clock.run();
+      if (move === "go") R.go(thread("new"));
+      await clock.run();
+      assert.equal(at, 2, `${said}: on the file's other entry`);
+      R.replacePlace(compare);
+      flush();
+      assert.deepEqual(R.place(), compare, said);
+      agrees(R, urls.with(2, R.hashOf(compare)), `${said}: Compare written where the browser stands`);
+      off();
+    });
+  }
+});
+
 /** `move` made as a refused Back of the browser's lands, its step back still to land; then what `check` finds. */
 const onTheWayBack = (R, kind, seed, guard, move, check) => (reopened(), clocked(kind, seed, async (clock) => {
   const { D, urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);
@@ -1973,7 +2060,6 @@ test("#57752 m3: a go queued behind one that steps back is not asked about the f
 });
 
 test("#57752: any run of the browser's traversals and the app's own moves, steps back lost now and then: no entry is written over but the screen's own", async () => {
-  const N = thread("new");
   const of = (extra) => P("prj_1", { kind: "deliverable", id: "del_a", ...extra });
   const R = await routeAt("#/");
   for (const kind of ENGINES) for (let seed = 1; seed <= 300; seed++) {
@@ -1983,20 +2069,52 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
       const home = at;
       // Odd: every answer a no, so the file stays and only its own entry may change.
       const yes = seed % 2 === 0 ? 0.3 : 0;
-      const off = R.beforeLeave(() => {
+      // The entries as they should come to be, from the answers given and where the browser stood then, never read back from
+      // the history written: a traversal changes none, and a `go` let through cuts what is ahead and adds its own. The file's
+      // is known by its screen, its address any picked for it.
+      const FILE = "the file";
+      const screenOf = (url) => (url.includes("del_a") ? FILE : url);
+      let expected = urls.map(screenOf);
+      const picks = new Set([R.hashOf(D)]);
+      const gone = new Set();
+      let yeses = 0;
+      const left = [];
+      const offLeave = R.onLeave((next) => left.push(screenOf(R.hashOf(next))));
+      const off = R.beforeLeave((next, from) => {
         const word = clock.rand() < yes;
-        return clock.rand() < 0.5 ? word : new Promise((r) => clock.later(() => r(word), clock.upTo(clock.rand() < 0.2 ? 600 : 12)));
+        const to = R.hashOf(next);
+        const landed = clock.landed;
+        const answer = () => {
+          if (!word) return word;
+          yeses++;
+          // A traversal landed meanwhile, off the screen asked about, is the member's latest: the `go` is dropped for it.
+          const overtaken = clock.landed !== landed && screenOf(location.hash) !== screenOf(R.hashOf(from));
+          // One already there is a traversal's: each `go` opens a screen of its own, once.
+          if (gone.has(to) && !expected.includes(to) && !overtaken) expected = [...expected.slice(0, at + 1), to];
+          return word;
+        };
+        return clock.rand() < 0.5 ? answer() : new Promise((r) => clock.later(() => r(answer()), clock.upTo(clock.rand() < 0.2 ? 600 : 12)));
       });
       const did = [];
       let last = D;
-      const pick = (extra) => R.hashOf(R.place()).includes("del_a") && R.replacePlace((last = of(extra)));
+      const pick = (extra) => {
+        if (screenOf(R.hashOf(R.place())) !== FILE) return;
+        picks.add(R.hashOf((last = of(extra))));
+        R.replacePlace(last);
+      };
+      // Each `go` to a screen of its own, so an entry says which made it.
+      const goNew = () => {
+        const to = thread(`new${gone.size}`);
+        gone.add(R.hashOf(to));
+        R.go(to);
+      };
       let t = 0;
       for (let i = 3 + clock.upTo(4); i > 0; i--) {
         const [name, move] = [
           ["Back", () => history.back()],
           ["Back", () => history.back()],
           ["Forward", () => history.forward()],
-          ["go", () => R.go(N)],
+          ["go", goNew],
           ["Compare", () => pick({ view: "compare" })],
           ["revision", () => pick({ rev: "2" })],
           ["the file", () => pick({})],
@@ -2014,7 +2132,12 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
       history.go(at > 0 ? -1 : 1);
       await clock.run();
       off2();
+      offLeave();
       const said = `${kind}, seed ${seed} (${did.join(" ")})`;
+      assert.deepEqual(stack.map((e) => screenOf(e.url)), expected, `${said}: the entries the answers come to`);
+      for (const { url } of stack) assert.ok(screenOf(url) !== FILE || picks.has(url), `${said}: the file's entry holds an address picked for it, not ${url}`);
+      assert.equal(screenOf(R.hashOf(R.place())), left.at(-1) ?? FILE, `${said}: the screen last said to be gone to`);
+      assert.ok(left.length <= yeses, `${said}: ${left.length} screens left on ${yeses} yeses`);
       if (!yes) {
         assert.equal(at, home, `${said}: on the file's entry`);
         assert.equal(R.hashOf(R.place()), R.hashOf(last), `${said}: the file stays, as last picked`);

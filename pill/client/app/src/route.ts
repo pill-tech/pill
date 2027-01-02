@@ -1294,6 +1294,12 @@ function step(by: number): void {
   if (returning()) return;
   const to = entryAt(cursor + by);
   if (to === undefined) return;
+  // Onto the shown screen's own entry, its way back given up: that way taken again. No screen is left, and the address the
+  // screen has since (`readdressed`) is written there as it lands.
+  if (restoring && !asking && cursor + by === restoring.home) {
+    restoring.wait = RETURN_MS;
+    return comeBack();
+  }
   guarded(parse(to), shownPlace(), () => stepBy(by));
 }
 /**
@@ -1487,9 +1493,18 @@ function overdue(): void {
   if (!asking && (r.heard || (r.wait *= 2) <= RETURN_MAX_MS)) return comeBack();
   // Given up: a later traversal is the member's own, however far it goes.
   r.steps = [];
+  if (atShown()) return cameBack();
   // The browser will not step: the moves that waited are made from where it stands, never lost. `home` is let go only by
   // one the guards let through (`guarded`), so a no still knows the entry to come back to.
   if (!asking) for (const move of r.then.splice(0)) move();
+}
+/**
+ * Whether the browser stands on the screen shown, no check on its way: on its entry (`home`), or, the way back given up, on
+ * another of the same address, which is the screen's own from then on.
+ */
+function atShown(): boolean {
+  const r = restoring;
+  return r !== null && !asking && (cursor === r.home || (r.timer === undefined && entryAt(cursor) === shown));
 }
 /** The shown screen's entry let go before the browser was on it again: `entries` says the address the browser holds there. */
 function unreaddressed(r: Return): void {
@@ -1612,7 +1627,7 @@ function applyLocation(pop: boolean, e?: Event): void {
   if (write(next) === shown) {
     landed();
     // The member's own step took the browser home.
-    if (!asking && restoring && cursor === restoring.home) cameBack();
+    if (atShown()) cameBack();
     return;
   }
   // A leave check already on its way decides, with the address it finds when it is answered: the entry shown when the
@@ -1950,13 +1965,17 @@ function guarded(next: Place, from: Place, move: () => void): void {
   // the screen that one already left.
   if (returning()) return void restoring!.then.push(() => (stepping ? move() : guarded(next, shownPlace(), move)));
   // Home: the way back is over. Given up, its entry is kept until a yes: a no leaves the screen, and `home`, as they were.
-  if (restoring && cursor === restoring.home) cameBack();
+  if (atShown()) cameBack();
   const answered = (yes: boolean): void => {
     asking = false;
     const stray = takeStray();
     const pick = takePicked();
     if (!stray) {
-      if (!yes) return pick ? replacePlace(pick) : undefined;
+      if (!yes) {
+        // The browser may have come to the screen's address while the guard was asked.
+        if (atShown()) cameBack();
+        return pick ? replacePlace(pick) : undefined;
+      }
       // The move is made from where the browser stands, and leaves the screen shown on its own entry all the same.
       if (restoring && cursor !== restoring.home) lapsedOn = restoring.home;
       cameBack();
