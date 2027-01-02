@@ -562,10 +562,11 @@ pub trait Host {
         HashSet::new()
     }
     /// The threads of which a VM is still here, though it was stopped or is none
-    /// this node loaded: something of it may run, and write, yet. `None` where
-    /// that cannot be told. With no node running no VM is taken for over anyway.
-    fn left_vm_keys(&self) -> Option<HashSet<String>> {
-        Some(HashSet::new())
+    /// this node loaded: something of it may run, and write, yet. Where that
+    /// cannot be told of each, those it can be told of, as an error. With no node
+    /// running no VM is taken for over anyway.
+    fn left_vm_keys(&self) -> Result<HashSet<String>, HashSet<String>> {
+        Ok(HashSet::new())
     }
     /// No node runs on the folder (`pill-node gc` with the node stopped,
     /// or a look beside one that answers no requests): there is no engine
@@ -674,8 +675,8 @@ impl Host for NodeHost {
     fn live_vm_keys(&self) -> HashSet<String> {
         self.0.shared.vm.live_keys()
     }
-    fn left_vm_keys(&self) -> Option<HashSet<String>> {
-        self.0.shared.vm.left_keys()
+    fn left_vm_keys(&self) -> Result<HashSet<String>, HashSet<String>> {
+        self.0.shared.vm.left_keys_told()
     }
     fn engine_idle(&self) -> bool {
         !self.0.engine.any_active()

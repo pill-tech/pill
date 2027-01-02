@@ -352,8 +352,8 @@ impl Host for Fake {
     fn live_vm_keys(&self) -> HashSet<String> {
         self.vms.as_ref().map_or_else(|| self.live_vms.clone(), |vms| vms.live_keys())
     }
-    fn left_vm_keys(&self) -> Option<HashSet<String>> {
-        self.vms.as_ref().map_or_else(|| Some(HashSet::new()), |vms| vms.left_keys())
+    fn left_vm_keys(&self) -> Result<HashSet<String>, HashSet<String>> {
+        self.vms.as_ref().map_or_else(|| Ok(HashSet::new()), |vms| vms.left_keys_told())
     }
     fn flush_usage(&self, harness: &str) -> bool {
         for path in &self.must_exist_at_flush {
@@ -6555,6 +6555,66 @@ fn an_archived_threads_vm_holds_back_a_worktree_until_all_of_it_has_ended() {
         vms.remove_leftovers();
         assert!(!dir.exists() && fake.kept_in_vm(&row.thread).is_file(), "{restarted}");
         assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1], "{restarted}");
+    }
+}
+
+/// So does the VM of one that was let out of it, stopped or never loaded, while what
+/// another VM is does not read: whose that one is cannot be told, but whose this is can.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_let_out_threads_vm_holds_back_a_worktree_though_another_vm_does_not_read() {
+    use crate::vm::{VmManager, config::SystemClock, image, linux, mock::MockDriver};
+    let Some(python) = linux::tests::python().filter(|_| has_git()) else {
+        eprintln!("SKIPPED: python3 or git is not here");
+        return;
+    };
+    for loaded in [true, false] {
+        let mut fake = Fake::new("worktrees-vm-let-out");
+        let mut ids = IdGen::new();
+        let repo = repository(&fake, "app");
+        let (_, tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
+        let row = fake.archived_in(&mut ids, &repo);
+        let key = row.thread.as_str();
+        let dir = image::instances_dir(&fake.data).join("vm-a");
+        let keep = |id: &str, key: &str| {
+            std::fs::create_dir_all(image::instances_dir(&fake.data).join(id).join("tmp")).unwrap();
+            let meta = serde_json::json!({ "id": id, "key": key, "compartment": null, "label": "a", "folder": &repo, "started_at": 1, "driver": null });
+            image::write_meta(&fake.data, id, meta.to_string().as_bytes()).unwrap();
+        };
+        fake.keep_in_vm(&row.thread);
+        if loaded {
+            keep("vm-a", key);
+        }
+        let vms = VmManager::new(&fake.data, std::sync::Arc::new(MockDriver::new()), std::sync::Arc::new(SystemClock), "pill-node".into());
+        if !loaded {
+            keep("vm-a", key);
+        }
+        keep("vm-b", "thr_elsewhere");
+        let mut left = linux::tests::one_that_is_ending(&python, &dir);
+        std::fs::write(dir.join(linux::VMM_PID), format!("{}\n", left.id())).unwrap();
+        let stopped = tokio::runtime::Runtime::new().unwrap().block_on(vms.stop_for(key));
+        let out = vms.let_out(key);
+        let unread = linux::tests::unreadable(&image::meta_path(&fake.data, "vm-b"));
+        let says = (vms.owes_vm_of(key), vms.is_kept_in(key), vms.live_keys(), vms.left_keys());
+        fake.vms = Some(vms.clone());
+        let held = (fake.worktrees_taken(two_hours_on()), tree.join("page.ts").is_file(), is_kept_in_mind(&tree));
+        let runs = left.try_wait().unwrap().is_none();
+        let _ = (left.kill(), left.wait());
+        let Some(unread) = unread else { return };
+        assert_eq!((stopped.unwrap(), runs), (loaded, true), "{loaded}: the premise");
+        out.unwrap();
+        assert_eq!(says, (loaded, false, HashSet::new(), None), "{loaded}: the premise");
+        assert_eq!(held, ([0, 0], true, false), "{loaded}: git ran where a VM may write");
+        // Once it is gone, that the other does not read holds back no one else's. (One never
+        // loaded is none of the leftovers: it stays until the node starts again.)
+        vms.remove_leftovers();
+        assert_eq!(dir.exists(), !loaded);
+        if !loaded {
+            image::remove_instance(&fake.data, "vm-a").unwrap();
+        }
+        assert!(!dir.exists() && vms.left_keys().is_none(), "{loaded}");
+        assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1], "{loaded}");
+        drop(unread);
     }
 }
 

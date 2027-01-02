@@ -2327,12 +2327,16 @@ impl VmLooks {
     /// but for those whose VM `is_over` says will write no more, and those of
     /// `live_vms`, which have one now, and of `left_vms`, one of which may not have
     /// ended: asked after `is_over`, for a VM that ended no sooner than that. Where
-    /// it cannot tell (`None`), no VM is over.
-    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, is_over: impl Fn(&str) -> bool, left_vms: impl FnOnce() -> Option<HashSet<String>>, place: &Path) -> bool {
+    /// it cannot tell of each (an error, with those it can), no VM is over: one let
+    /// out is kept in no more, and only those it tells of say that.
+    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, is_over: impl Fn(&str) -> bool, left_vms: impl FnOnce() -> Result<HashSet<String>, HashSet<String>>, place: &Path) -> bool {
         let looked = threads_now(store, (self.version, self.threads.clone())).and_then(|(version, threads)| {
             let (over, mut direct): (HashSet<String>, HashSet<String>) = crate::vm::isolated_keys_at(data).map_err(kept_untold)?.into_iter().partition(|key| is_over(key));
             direct.extend(live_vms.iter().cloned());
-            direct.extend(left_vms().unwrap_or(over));
+            direct.extend(left_vms().unwrap_or_else(|mut told| {
+                told.extend(over);
+                told
+            }));
             let kept = crate::node::isolated_among_with(&threads, &direct);
             Ok((version, threads, kept, Some(direct)))
         });
@@ -4261,7 +4265,7 @@ mod tests {
         let (data, none) = (place.data(), HashSet::new());
 
         let never = |_: &str| false;
-        let none_left = || Some(HashSet::new());
+        let none_left = || Ok(HashSet::new());
 
         let mut looks = VmLooks::default();
         assert!(looks.thread_in_a_vm(&three.thread), "nothing was looked at yet");
@@ -4291,11 +4295,17 @@ mod tests {
         assert!(looks.thread_in_a_vm(&one.thread) && looks.thread_in_a_vm(&two.thread));
 
         // Nor one of which a VM is still here, or may be: none is over then.
-        for left in [Some(HashSet::from([one.thread.as_str().to_owned()])), None] {
+        for left in [Ok(HashSet::from([one.thread.as_str().to_owned()])), Err(HashSet::new())] {
             assert!(looks.look_sync(&data, &store, &none, one_over, || left, &at("one")));
             assert!([&one.thread, &two.thread, &gone].iter().all(|thread| looks.thread_in_a_vm(thread)) && !looks.thread_in_a_vm(&three.thread));
             assert_eq!(looks.reach_sync(&data, &at("one")), Reach::Protected);
         }
+
+        // Nor is one that was let out, of which a VM is known to be here still, for what
+        // cannot be told of another's.
+        assert!(looks.look_sync(&data, &store, &none, one_over, || Err(HashSet::from([three.thread.as_str().to_owned()])), &at("three")));
+        assert!([&one.thread, &two.thread, &three.thread, &gone].iter().all(|thread| looks.thread_in_a_vm(thread)));
+        assert_eq!([looks.reach_sync(&data, &at("one")), looks.reach_sync(&data, &at("three"))], [Reach::Protected; 2]);
 
         // By the VM it has alone.
         assert!(looks.look_sync(&data, &store, &HashSet::from([three.thread.as_str().to_owned()]), never, none_left, &at("three")));

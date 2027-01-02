@@ -3187,9 +3187,11 @@ impl VmManager {
         if may_have_one { self.end_earlier_of(key) } else { Ok(()) }
     }
 
-    /// Whether a VM of thread `key`'s was stopped in which something may run still, or whose
-    /// disk was away then, and is not gone yet: also once the thread was let out. Of one that
-    /// ended and whose folder alone would not go, no. No disk is asked.
+    /// Whether a VM of thread `key`'s was stopped in which something may have run still, or
+    /// whose disk was away then, and is not gone yet: also once the thread was let out. Such a
+    /// one stays owed though all in it has ended since, until its folder is removed. Of one
+    /// that had ended by the time it was stopped, and whose folder alone would not go, no. No
+    /// disk is asked.
     pub(crate) fn owes_vm_of(&self, key: &str) -> bool {
         self.owed.has_vm_of(key)
     }
@@ -3197,7 +3199,9 @@ impl VmManager {
     /// Thread `key` was let out to run on its machine, once what ran in the VMs it had was
     /// known to have ended ([`VmManager::ended_before_out`]): those go now, not in a minute
     /// ([`VmManager::remove_leftovers`]), for the thread counts as one in a VM until then
-    /// ([`VmManager::owes_vm_of`]). One that will not go yet is left for that.
+    /// ([`VmManager::owes_vm_of`]). Where the loop removes one just then that is waited for, a
+    /// while: the turn would be without what such a thread has not. One that will not go yet,
+    /// or takes longer, is left for the loop.
     pub(crate) async fn remove_owed_of(&self, key: &str) {
         if !self.owes_vm_of(key) {
             return;
@@ -3205,10 +3209,19 @@ impl VmManager {
         let Some(me) = self.me.upgrade() else { return };
         let key = key.to_owned();
         let removed = tokio::task::spawn_blocking(move || {
+            let until = std::time::Instant::now() + REMOVE_WITHIN;
+            let mut backoff = driver::Backoff::new();
             for id in me.owed.vms_of(&key) {
-                if me.by_id(&id).is_none() {
-                    me.unremoved.leave([id.clone()]);
-                    me.remove_leftover(&id);
+                if me.by_id(&id).is_some() {
+                    continue;
+                }
+                me.unremoved.leave([id.clone()]);
+                while !me.remove_leftover(&id) {
+                    if std::time::Instant::now() >= until {
+                        tracing::warn!(vm = id, thread = key, "a stopped VM's folder is still being removed: the thread it was let out of counts as one in a VM until it is gone");
+                        break;
+                    }
+                    std::thread::sleep(backoff.delay());
                 }
             }
         });
@@ -3669,8 +3682,15 @@ impl VmManager {
     /// for what it is did not read or its disk was away. `None` where it cannot be told whose
     /// one is. It reads the disk.
     pub(crate) fn left_keys(&self) -> Option<HashSet<String>> {
-        let kept = image::kept_ids(&self.data).ok()?;
-        let mut ids: BTreeSet<String> = kept.into_iter().chain(self.unremoved.ids()).collect();
+        self.left_keys_told().ok()
+    }
+
+    /// As [`VmManager::left_keys`], and where it cannot be told whose one is, the threads it
+    /// can be told of, as an error: those of the VMs loaded, of those owed
+    /// ([`VmManager::owes_vm_of`]), and of any other whose record reads.
+    pub(crate) fn left_keys_told(&self) -> Result<HashSet<String>, HashSet<String>> {
+        let (kept, mut all) = image::kept_ids(&self.data).map_or_else(|_| (Vec::new(), false), |kept| (kept, true));
+        let mut ids: BTreeSet<String> = kept.into_iter().chain(self.unremoved.ids()).chain(self.owed.vm_ids()).collect();
         ids.extend(self.undecided.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned());
         let (mut keys, mut nobodys) = (HashSet::new(), Vec::new());
         for id in ids {
@@ -3682,21 +3702,27 @@ impl VmManager {
                 match self.kept_meta(&id) {
                     Ok(meta) => drop(keys.insert(meta.key)),
                     Err(NoMeta::Nobodys(_)) => nobodys.push(id),
-                    Err(NoMeta::Unread(_)) => return None,
+                    Err(NoMeta::Unread(_)) => all = false,
                 }
             }
         }
         // (Every shell is read for it: only where one is asked about.)
-        if !nobodys.is_empty()
-            && let Some((shells, _)) = self.shells().ok()?
-        {
-            for key in shells {
-                if self.shell_names(&key).ok()?.is_some_and(|id| nobodys.contains(&id)) {
-                    keys.insert(key);
+        if all && !nobodys.is_empty() {
+            match self.shells() {
+                Ok(Some((shells, _))) => {
+                    for key in shells {
+                        match self.shell_names(&key) {
+                            Ok(Some(id)) if nobodys.contains(&id) => drop(keys.insert(key)),
+                            Ok(_) => {}
+                            Err(_) => all = false,
+                        }
+                    }
                 }
+                Ok(None) => {}
+                Err(_) => all = false,
             }
         }
-        Some(keys)
+        if all { Ok(keys) } else { Err(keys) }
     }
 
     fn by_key(&self, key: &str) -> Option<Arc<Vm>> {
@@ -7606,6 +7632,16 @@ mod share_tests {
             assert_eq!(node.left_keys(), its("thr_a"), "what is owed says so");
             drop(unread);
         }
+        // Those it can be told of are, where it cannot be told of each: owed, or never loaded.
+        left(&w, "vm-c", "thr_c", 1);
+        left(&w, "vm-d", "thr_d", 1);
+        node.owed.owe_vm("vm-a", "thr_a", false);
+        if let Some(unread) = linux::tests::unreadable(&image::meta_path(&w.data, "vm-d")) {
+            assert_eq!((node.left_keys(), node.left_keys_told()), (None, Err(HashSet::from(["thr_a", "thr_c"].map(str::to_owned)))));
+            drop(unread);
+        }
+        std::fs::rename(&disk, &away).unwrap();
+        assert_eq!((node.left_keys(), node.left_keys_told()), (None, Err(HashSet::from(["thr_a".to_owned()]))), "the disk is away");
 
         let w = World::new();
         let node = manager(&w);
@@ -10780,6 +10816,47 @@ mod tests {
             let next = tokio::time::timeout(SOON, next).await.expect("it still waits").unwrap().unwrap();
             assert_eq!(std::fs::read_to_string(codex(&next).join("r.jsonl")).unwrap(), "theirs", "{goes}");
             assert!(w.vm.owed.vm_ids().is_empty() && w.vm.unremoved.ids().is_empty());
+        }
+    }
+
+    /// A thread let out of a VM that is still owed counts as in one no more once its turn
+    /// begins, also where the loop removes that one just then: the turn waits for it, a while.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_let_out_waits_for_its_vm_that_is_just_being_removed() {
+        for what in ["goes", "would not go", "takes long"] {
+            let (w, first) = bootable(MockDriver::new()).await;
+            w.vm.keep_in(KEY).unwrap();
+            let (vm, disk, away) = (w.vm.data().join("vm"), w.at.join("disk"), w.at.join("away"));
+            std::fs::rename(&vm, &disk).unwrap();
+            std::os::unix::fs::symlink(&disk, &vm).unwrap();
+            std::fs::rename(&disk, &away).unwrap();
+            assert!(w.vm.stop_for(KEY).await.unwrap());
+            std::fs::rename(&away, &disk).unwrap();
+            // As the loop does, part way.
+            let mut removing = w.vm.unremoved.again(&first).unwrap();
+            w.vm.ended_before_out(KEY).await.unwrap();
+            w.vm.let_out(KEY).unwrap();
+            assert!(w.vm.owes_vm_of(KEY), "{what}: the premise");
+            let manager = w.vm.clone();
+            let out = tokio::spawn(async move { manager.remove_owed_of(KEY).await });
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(!out.is_finished(), "{what}: it did not wait");
+            if what == "takes long" {
+                tokio::time::timeout(REMOVE_WITHIN + SOON, out).await.expect("it still waits").unwrap();
+                assert!(w.vm.owes_vm_of(KEY), "{what}");
+                drop(removing);
+                w.vm.remove_leftovers();
+            } else {
+                if what == "goes" {
+                    w.vm.remove_folders(&first).unwrap();
+                    w.vm.owed.settle_vm(&first).unwrap();
+                    removing.gone = true;
+                }
+                drop(removing);
+                tokio::time::timeout(SOON, out).await.expect("it still waits").unwrap();
+            }
+            assert!(!w.vm.owes_vm_of(KEY) && w.vm.unremoved.ids().is_empty(), "{what}");
+            assert!(!image::instances_dir(w.vm.data()).join(&first).exists(), "{what}");
         }
     }
 
