@@ -505,10 +505,13 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
         if (held) setLockCut(nameCut());
       };
       fit();
-      // Beside a lock a spoken draft's pill comes and goes without the row changing size: what stands in it is watched.
-      // Never the chip itself, which each fitting resizes.
-      const beside = held && typeof MutationObserver !== "undefined" ? new MutationObserver(fit) : null;
-      beside?.observe(row, { childList: true });
+      // The model's chip can say something else with the same choice picked (the source it runs on, once a second one
+      // runs that model too), and the row's size does not tell of it: what is in the chip is watched, never its size,
+      // which each fitting changes. Beside a lock a spoken draft's pill comes and goes as quietly: what stands in that row is watched too.
+      const heard = typeof MutationObserver === "undefined" ? null : new MutationObserver(fit);
+      const model = row.querySelector(":scope > .u-mp-chip");
+      if (model) heard?.observe(model, { subtree: true, childList: true, characterData: true });
+      if (held) heard?.observe(row, { childList: true });
       // Nor does the row change size where a phone puts the lock away for words to steer, and back: its icon says so, or an
       // Isolated VM's badge (fitting puts that lock away too), which no fitting resizes. It goes with its whole pane too,
       // and then nothing is tried (the row has no box, or on the way back the lock is drawn as it was fitted).
@@ -535,7 +538,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
         faces();
         ro?.disconnect();
         fitAgain = undefined;
-        beside?.disconnect();
+        heard?.disconnect();
         sight?.disconnect();
         delete row.dataset.pkFit;
         delete row.dataset.pkAlone;

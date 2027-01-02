@@ -236,7 +236,7 @@ const LINE = `(() => {
   const bolts = [...c.querySelectorAll('.u-mp-chip-s svg')].map(box).filter(Boolean);
   const word = c.querySelector('.u-mp-chip-s > span');
   return {
-    marked: r.dataset.pkMark !== undefined, fitted: r.dataset.pkFit !== undefined, name: drawn(c.querySelector('.u-mp-chip-n')), mark: drawn(c.querySelector('.u-mp-mk')),
+    marked: r.dataset.pkMark !== undefined, name: drawn(c.querySelector('.u-mp-chip-n')), mark: drawn(c.querySelector('.u-mp-mk')),
     chip: [chip.w, chip.h], place: place && [place.w, place.h], arrow: drawn(p?.querySelector(':scope > .u-ic')), count: drawn(p?.querySelector('.u-mp-place-b')),
     bolts: bolts.length, whole: bolts.every((b) => b.w >= 14 && b.h >= 14 && b.l >= chip.l && b.r <= chip.r && b.t >= chip.t && b.b <= chip.b), word: word && getComputedStyle(word).display,
     at: drawn(form.querySelector('.comp-at')), run: form.classList.contains('comp-run'), spoken: r.classList.contains('has-vcd'), label: c.getAttribute('aria-label'),
@@ -334,9 +334,7 @@ test("a chip with no room for its model's name keeps its speed: a bolt Fast, two
         await open(width, 844, true, made[speed]);
         await app.until(`!!document.querySelector('.cmp .u-mp-place[data-locked=vm]')`, 15_000);
         const l = await line(`${width} locked ${speed}`);
-        // A row with a lock in it is stepped only once itm_01MAVE81A4AVMD8XB48DD1YZV1 is in: held to the same from then on.
-        if (!l.fitted) step(`${width} locked ${speed}: this build never fits a locked row, so there is nothing to hold it to`);
-        else holds(l, `${width} locked ${speed}`, n, said, n === 1 ? 58 : 66, 44);
+        holds(l, `${width} locked ${speed}`, n, said, n === 1 ? 58 : 66, 44);
       }
     }
 

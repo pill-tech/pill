@@ -1075,9 +1075,12 @@ html[data-u-at="phone"] .rt-pick-a {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
-/* The routine's model and where it runs: two kit chips on one line, as in a composer (spec 7.2), never stacked. */
+/* The routine's model and where it runs: two kit chips on one line, as in a composer (spec 7.2), never stacked. It takes
+   the room there is, as a composer's row does: only as wide as its chips, one cut short would never hear of more
+   (thread/Picker.tsx fits them as the row's size changes). */
 .rt-ctl[data-field="model"] {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
