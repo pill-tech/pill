@@ -841,19 +841,36 @@ export function closeTo(target: Place, owns: Owns): void {
   if (stepping) return;
   const next = moved(target);
   const k = ownedRun(owns);
-  // Opened from somewhere else (a thread, Search, a sidebar pick) with more than one of the flow's screens on the stack:
-  // back to the flow's first entry in one step, once the screen shown may be left (`beforeLeave`).
-  if (overFlow(k, next)) return guarded(next, shownPlace(), () => closeOverFlow(target, owns));
-  if (returning()) return;
-  const at = write(next);
+  // Dropped on the way back after a no, as a Back is; but not one opened from somewhere else (a thread, Search, a sidebar
+  // pick) with more than one of the flow's screens on the stack, which goes back to the flow's first entry in one step.
+  if (!overFlow(k, next) && returning()) return;
   // The entry to go back to, when the one just behind the flow is `target`.
-  const dest = entryAt(cursor - k) === at ? cursor - k : null;
-  guarded(next, shownPlace(), () => {
-    // A step taken by what waited for the guard: the close waits for it in turn (`goNow`).
-    if (stepping) return goUpNow(target);
-    if (dest !== null && entryAt(dest) === at) return goUpNow(target, cursor - dest);
-    closeOverFlow(target, owns);
-  });
+  const dest = entryAt(cursor - k) === write(next) ? cursor - k : null;
+  guarded(next, shownPlace(), () => closeNow(target, owns, dest));
+}
+/** `closeTo` once the screen shown may be left. `dest`: the entry of `target` just behind the flow as it was asked, if any. */
+function closeNow(target: Place, owns: Owns, dest: number | null): void {
+  const at = write(moved(target));
+  if (stepping) {
+    // A step taken by what waited for the guard: joined where it goes to `target` (`goNow`), else waited for in turn.
+    if (at === stepping.to && !stepping.reset) return goUpNow(target);
+    return void waiting.push(() => closeWaited(target, owns, dest));
+  }
+  if (dest !== null && entryAt(dest) === at) return goUpNow(target, cursor - dest);
+  closeOverFlow(target, owns);
+}
+/**
+ * A close that waited for a step, once it landed: to the same entry of `target`, however far that is from there, or with
+ * none, over what the flow has behind it now. Not made where the step left the flow with no such entry to go to: there is
+ * nothing left to close, and the screen come to is not the flow's to write over.
+ */
+function closeWaited(target: Place, owns: Owns, dest: number | null): void {
+  if (stepping) return closeNow(target, owns, dest);
+  const next = moved(target);
+  const at = write(next);
+  if (at === shown) return;
+  if (!owns(parse(shown), shownUnder()) && (dest === null || entryAt(dest) !== at)) return;
+  guarded(next, shownPlace(), () => closeNow(target, owns, dest));
 }
 /**
  * Whether a close steps back over a flow of `k` entries onto its first, `target` written over it (`closeOverFlow`). Never
@@ -867,7 +884,6 @@ const overFlow = (k: number, next: Place): boolean => k >= 2 && !bounded(next) &
  * changed while the guard was asked: with nothing to step over, or `target` just behind the flow, the close is the plain one.
  */
 function closeOverFlow(target: Place, owns: Owns): void {
-  if (stepping) return;
   const k = ownedRun(owns);
   const next = moved(target);
   if (!overFlow(k, next)) return goUpNow(target, Math.max(k, 1));
@@ -1225,7 +1241,7 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
 /** `under`: what `then` stands under (`Under`), written with it. */
 /** `reset`: a phone's root on its way to the stack's first entry (`toRoot`): `then` is the whole stack once it lands. */
 let stepping: { to: string; timer: ReturnType<typeof setTimeout>; then?: string; kept?: boolean; by: number; on: number; reset?: boolean; under?: Under | null } | null = null;
-let waiting: Array<[Place, GoOpts | undefined]> = [];
+let waiting: Array<() => void> = [];
 let landings: Array<() => void> = [];
 /** Whether a step through the history is on its way: the address (never the place) still reads as it was. */
 export function stepInFlight(): boolean {
@@ -1316,7 +1332,7 @@ function runWaiting(): void {
   }
   const moves = waiting;
   waiting = [];
-  for (const [to, opts] of moves) go(to, opts);
+  for (const move of moves) move();
 }
 /**
  * `stepBy`, once the screen shown may be left for the entry `by` away (`beforeLeave`). Dropped while the step back a no
@@ -2203,7 +2219,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
       if (next.project !== place().project) the().view(next.project);
       return void show(next);
     }
-    return void waiting.push([to, opts]);
+    return void waiting.push(() => go(to, opts, behind));
   }
   const next = moved(to);
   // Where the screen is now, as the address says it: a place set a moment ago may not be read back yet (Solid 2.0
