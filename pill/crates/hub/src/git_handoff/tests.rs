@@ -579,6 +579,21 @@ fn a_store_from_before_checkpoints_opens_and_is_held_to_its_budget() {
     assert_eq!(store.enforce_budget_for(false, "", 2_000, 0).unwrap(), 1);
 }
 
+/// A column an older file lacks that cannot be added fails its opening, and
+/// says why. A generated one of its name is not listed as there, and is in
+/// the way.
+#[test]
+fn a_store_whose_columns_cannot_be_added_does_not_open() {
+    for (table, column, before) in [("git_handoffs", "auto", "DROP INDEX git_handoffs_auto;"), ("git_handoff_pushes", "any_branch", "")] {
+        let tmp = Tmp::new();
+        let store = Store::open(&tmp.0).unwrap();
+        store.db().execute_batch(&format!("{before} ALTER TABLE {table} DROP COLUMN {column}; ALTER TABLE {table} ADD COLUMN {column} INTEGER GENERATED ALWAYS AS (0) VIRTUAL;")).unwrap();
+        drop(store);
+        let why = Store::open(&tmp.0).err().unwrap();
+        assert!(why.contains("duplicate column name") && why.contains(column), "{why}");
+    }
+}
+
 /// Room that cannot be made never fails the handoff just kept: its row and
 /// bundle stay, as does what should have gone. A sweep says so.
 #[test]
@@ -619,6 +634,67 @@ fn a_sweep_holds_each_kind_to_its_budget_though_the_other_cannot_be() {
         assert_eq!(kept_ids(&store), [stays]);
         assert!(store.bundle_path("prj_a", stays).exists());
         assert!(!store.bundle_path("prj_a", gone).exists());
+    }
+}
+
+/// A sweep that cannot look for bundles no handoff is kept for holds both
+/// kinds to their budgets all the same, and says the first thing that failed.
+#[test]
+fn a_sweep_holds_both_kinds_to_their_budgets_though_orphans_cannot_be_cleared() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let made = |id: &str, auto: bool, branch: &str, at: i64| Handoff { bundle_bytes: 1, auto, ..handoff(id, "prj_a", branch, &"1".repeat(40), at) };
+    keep(&store, &tmp, &made("gho_published", false, "feat/x", 1_000));
+    keep(&store, &tmp, &made("gho_checkpoint", true, "feat/x", 1_000));
+    keep(&store, &tmp, &made("gho_unread", false, "feat/y", 2_000));
+    for (id, budget) in [("gho_published", PUBLISHED_BUDGET_BYTES), ("gho_checkpoint", CHECKPOINT_BUDGET_BYTES)] {
+        store.db().execute("UPDATE git_handoffs SET bundle_bytes = ?1 WHERE id = ?2", rusqlite::params![budget as i64 + 1, id]).unwrap();
+    }
+    let orphan = store.bundle_path("prj_a", "gho_orphan");
+    std::fs::write(&orphan, "x").unwrap();
+    std::fs::File::options().write(true).open(&orphan).unwrap().set_modified(std::time::SystemTime::now() - STALE * 2).unwrap();
+    // A row whose project cannot be read, which no budget gets to: what is
+    // kept is not known, so no bundle is taken for an orphan.
+    store.db().execute("UPDATE git_handoffs SET project_id = CAST(project_id AS BLOB) WHERE id = 'gho_unread'", []).unwrap();
+    store.db().execute_batch("CREATE TRIGGER no_room BEFORE DELETE ON git_handoffs BEGIN SELECT RAISE(ABORT, 'no room'); END").unwrap();
+    let why = store.sweep(3_000).unwrap_err();
+    assert!(why.contains("project_id"), "the first of the three: {why}");
+    assert_eq!(kept_ids(&store), ["gho_published", "gho_checkpoint", "gho_unread"]);
+    store.db().execute_batch("DROP TRIGGER no_room").unwrap();
+    let why = store.sweep(3_000).unwrap_err();
+    assert!(why.contains("project_id"), "{why}");
+    assert_eq!(kept_ids(&store), ["gho_unread"]);
+    for gone in ["gho_published", "gho_checkpoint"] {
+        assert!(!store.bundle_path("prj_a", gone).exists(), "{gone}");
+    }
+    assert!(orphan.exists());
+    // Readable again: the next sweep clears it.
+    store.db().execute("UPDATE git_handoffs SET project_id = CAST(project_id AS TEXT) WHERE id = 'gho_unread'", []).unwrap();
+    assert_eq!(store.sweep(3_000).unwrap(), 0);
+    assert!(!orphan.exists() && store.bundle_path("prj_a", "gho_unread").exists());
+}
+
+/// Of the checkpoints let go of, those past their time or replaced by a
+/// later one are not missed: the newest of a branch and what a live one is
+/// made on are. Of the published ones, every live one is.
+#[test]
+fn what_is_missed_of_what_makes_room_leaves_out_replaced_checkpoints() {
+    for (auto, missed) in [(true, [0, 0, 1, 1]), (false, [0, 1, 1, 1])] {
+        let tmp = Tmp::new();
+        let store = Store::open(&tmp.0).unwrap();
+        let sha = |n: u8| format!("{n:x}").repeat(40);
+        let made = |id: &str, branch: &str, commit: &str, at: i64| Handoff { bundle_bytes: 10, auto, ..handoff(id, "prj_a", branch, commit, at) };
+        keep(&store, &tmp, &Handoff { expires_at: 4_500, ..made("gho_expired", "feat/x", &sha(1), 100) });
+        keep(&store, &tmp, &made("gho_base", "feat/x", &sha(2), 200));
+        keep(&store, &tmp, &made("gho_replaced", "feat/x", &sha(3), 300));
+        keep(&store, &tmp, &made("gho_latest", "feat/x", &sha(4), 400));
+        keep(&store, &tmp, &Handoff { base_commit: sha(2), ..made("gho_child", "feat/child", &sha(5), 500) });
+        for ((gone, missed), left) in ["gho_expired", "gho_replaced", "gho_base", "gho_latest"].into_iter().zip(missed).zip([40, 30, 20, 10]) {
+            assert_eq!(store.make_room(auto, "", 5_000, left).unwrap(), (1, missed), "{gone}, auto {auto}");
+            assert!(!kept_ids(&store).iter().any(|id| id == gone), "{gone}, auto {auto}");
+        }
+        assert_eq!(store.make_room(auto, "", 5_000, 10).unwrap(), (0, 0));
+        assert_eq!(kept_ids(&store), ["gho_child"]);
     }
 }
 

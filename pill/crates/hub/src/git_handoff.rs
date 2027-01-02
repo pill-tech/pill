@@ -462,16 +462,15 @@ created_at ASC, rowid ASC";
 /// The hub's own checkpoints (`auto` ?1, 1) but `id` ?2, in the order they
 /// go at the time ?3: past their time; replaced by a later live one of the
 /// same thread and branch, with no live handoff made on top of them (in its
-/// repository, case aside); then the rest. The oldest first in each.
+/// repository, case aside); then the rest. The oldest first in each. Each
+/// with whether it was replaced so (`tier` 0) or is of the rest (1).
 const CHECKPOINT_EVICTION: &str = "
-SELECT project_id, id, bundle_bytes, expires_at FROM git_handoffs WHERE auto = ?1 AND id != ?2
-ORDER BY CASE WHEN expires_at <= ?3 THEN 0 ELSE 1 END ASC,
-CASE
+SELECT project_id, id, bundle_bytes, expires_at, CASE
     WHEN EXISTS (SELECT 1 FROM git_handoffs newer WHERE newer.project_id = git_handoffs.project_id AND newer.source_thread = git_handoffs.source_thread AND newer.repo = git_handoffs.repo AND newer.branch = git_handoffs.branch AND newer.auto = 1 AND newer.expires_at > ?3 AND (newer.created_at > git_handoffs.created_at OR (newer.created_at = git_handoffs.created_at AND newer.rowid > git_handoffs.rowid)))
         AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND lower(child.repo) = lower(git_handoffs.repo) AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 0
     ELSE 1
-END ASC,
-created_at ASC, rowid ASC";
+END AS tier FROM git_handoffs WHERE auto = ?1 AND id != ?2
+ORDER BY CASE WHEN expires_at <= ?3 THEN 0 ELSE 1 END ASC, tier ASC, created_at ASC, rowid ASC";
 
 const COLUMNS: &str = "id, project_id, repo, branch, commit_sha, base_commit, base_ref, origin_url, source_thread, item_id, note, commit_count, subjects_json, files_json, dirty, bundle_bytes, bundle_sha256, created_at, expires_at, auto";
 
@@ -660,13 +659,26 @@ impl Store {
     /// row of the push ledger, which says who may continue a branch. How
     /// many went.
     pub fn enforce_budget_for(&self, auto: bool, keep_id: &str, now: i64, budget: u64) -> Result<usize, String> {
-        let mut live_evicted = 0usize;
+        let (evicted, missed) = self.make_room(auto, keep_id, now, budget)?;
+        if missed > 0 {
+            let kind = if auto { "latest or stacked-on checkpoint" } else { "published" };
+            eprintln!("pill-hub: evicted {missed} live {kind} git handoff(s) to stay within their {} MiB budget", budget >> 20);
+        }
+        Ok(evicted)
+    }
+
+    /// [`Store::enforce_budget_for`], unsaid: how many went, and how many of
+    /// those someone may miss. Those are the live ones, but for a checkpoint
+    /// a later one replaced: once the budget is full, one such goes for about
+    /// every one kept, which says nothing of how short the room is.
+    fn make_room(&self, auto: bool, keep_id: &str, now: i64, budget: u64) -> Result<(usize, usize), String> {
+        let mut missed = 0usize;
         let evicted: Vec<(String, String)> = {
             let mut db = self.db();
             let kept: i64 = db.query_row(KEPT_BYTES, params![auto], |row| row.get(0)).map_err(db_err)?;
             let mut kept = kept.max(0) as u64;
             if kept <= budget {
-                return Ok(0);
+                return Ok((0, 0));
             }
             let tx = db.transaction().map_err(db_err)?;
             let mut evicted = Vec::new();
@@ -677,8 +689,9 @@ impl Store {
                 while kept > budget {
                     let Some(row) = rows.next().map_err(db_err)? else { break };
                     kept = kept.saturating_sub(row.get::<_, i64>(2).map_err(db_err)?.max(0) as u64);
-                    if row.get::<_, i64>(3).map_err(db_err)? > now {
-                        live_evicted += 1;
+                    let live = row.get::<_, i64>(3).map_err(db_err)? > now;
+                    if live && (!auto || row.get::<_, i64>(4).map_err(db_err)? > 0) {
+                        missed += 1;
                     }
                     evicted.push((row.get(0).map_err(db_err)?, row.get(1).map_err(db_err)?));
                 }
@@ -692,11 +705,7 @@ impl Store {
         for (project, id) in &evicted {
             let _ = std::fs::remove_file(self.bundle_path(project, id));
         }
-        if live_evicted > 0 {
-            let kind = if auto { "checkpoint" } else { "published" };
-            eprintln!("pill-hub: evicted {live_evicted} live {kind} git handoff(s) to stay within {} MiB {kind} budget", budget >> 20);
-        }
-        Ok(evicted.len())
+        Ok((evicted.len(), missed))
     }
 
     /// A handoff of `project` by its id; none for another project's.
@@ -942,15 +951,28 @@ impl Store {
         }
         self.db().execute("DELETE FROM git_handoffs WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
         clear_left(&self.root, Some(STALE));
-        let orphans = self.clear_orphans(STALE)?;
-        if orphans > 0 {
-            eprintln!("pill-hub: removed {orphans} git handoff bundle(s) no handoff was kept for");
+        let orphans = self.clear_orphans(STALE).map(|orphans| {
+            if orphans > 0 {
+                eprintln!("pill-hub: removed {orphans} git handoff bundle(s) no handoff was kept for");
+            }
+            0
+        });
+        // All are tried before any failure is said: one that cannot be done
+        // leaves the others done. The first is returned, any other said here.
+        let steps = [
+            ("bundles no handoff is kept for", orphans),
+            ("the published ones' budget", self.enforce_budget_for(false, "", now, PUBLISHED_BUDGET_BYTES)),
+            ("the checkpoints' budget", self.enforce_budget_for(true, "", now, CHECKPOINT_BUDGET_BYTES)),
+        ];
+        let (mut went, mut failed) = (gone.len(), None);
+        for (step, done) in steps {
+            match done {
+                Ok(more) => went += more,
+                Err(why) if failed.is_none() => failed = Some(why),
+                Err(why) => eprintln!("pill-hub: the git handoff sweep failed at {step} too: {why}"),
+            }
         }
-        // Both are tried before either's failure is said: one kind that
-        // cannot be held to its budget leaves the other held to its own.
-        let published = self.enforce_budget_for(false, "", now, PUBLISHED_BUDGET_BYTES);
-        let checkpoints = self.enforce_budget_for(true, "", now, CHECKPOINT_BUDGET_BYTES);
-        Ok(gone.len() + published? + checkpoints?)
+        failed.map_or(Ok(went), Err)
     }
 
     /// Removes every bundle older than `age` that no kept handoff has: what
