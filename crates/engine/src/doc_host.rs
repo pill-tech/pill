@@ -1014,6 +1014,37 @@ fn may_have_held(sent: &SessionCommandEntry) -> bool {
     }
 }
 
+/// Which of one message's `dead` attempts, in the order the doc has them, goes
+/// out again: the latest speaks for it, but for two. A send `may_have_left` a
+/// row that failed since is not the latest, whatever its time: the row says
+/// what the message came to, edited or not. And one refused as the id was
+/// another message's ([`ID_TAKEN`]) is not that message: it goes again only
+/// where nothing else does.
+///
+/// The row that failed has the time of the send that left it, or an earlier one
+/// where that sender's clock is ahead ([`DocHost::hold_until_turn_end`]), and
+/// is recorded after it. The send's own entry may land later still, where it ran
+/// by relay: then only the same time tells that the row is its own.
+fn attempt_to_send_again<'a>(
+    dead: &[&'a SessionCommandEntry],
+    may_have_left: impl Fn(&SessionCommandEntry) -> bool,
+) -> Option<&'a SessionCommandEntry> {
+    let failed_since = |at: usize, sent: &SessionCommandEntry| {
+        may_have_left(sent)
+            && dead.iter().enumerate().any(|(then, row)| {
+                row.status == SessionCommandStatus::Rejected
+                    && row.resolution.as_deref() == Some(FILES_LOST)
+                    && (row.issued_at == sent.issued_at || then > at && row.issued_at < sent.issued_at)
+            })
+    };
+    dead.iter()
+        .enumerate()
+        .filter(|(at, sent)| !failed_since(*at, sent))
+        .map(|(_, sent)| *sent)
+        // (The last of those with the same time.)
+        .max_by_key(|sent| (sent.resolution.as_deref() != Some(ID_TAKEN), sent.issued_at))
+}
+
 /// The most relayed prompts a chat remembers while their rows are dark.
 const RELAYED_PROMPTS_KEPT: usize = 64;
 
@@ -7574,10 +7605,10 @@ impl DocHost {
         // mark and resolve). Exactly-once is per command ID, so a
         // user-driven retry mints a FRESH attempt: new id, same payload and
         // message id (the executor's user-entry pre-write dedupes by message
-        // id). One re-issue per message — the LATEST attempt speaks for it.
+        // id). One re-issue per message — see `attempt_to_send_again`.
         let messages = handle.doc.read_entries_shared().unwrap_or_default();
         let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
-        let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
+        let mut dead_attempts: HashMap<&str, Vec<&SessionCommandEntry>> = HashMap::new();
         for c in &commands {
             let Some(mid) = (match &c.payload {
                 SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
@@ -7630,20 +7661,15 @@ impl DocHost {
             if live_attempt {
                 continue;
             }
-            match latest_dead.entry(mid.to_string()) {
-                std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    // (A row that failed has the time of the send that left it,
-                    // and was recorded after: it may have been edited since.)
-                    if c.issued_at >= slot.get().issued_at {
-                        slot.insert(c);
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(c);
-                }
-            }
+            dead_attempts.entry(mid).or_default().push(c);
         }
-        for old in latest_dead.values() {
+        // (One still pending that never ran has left nothing.)
+        let may_have_left = |c: &SessionCommandEntry| {
+            may_have_held(c)
+                && (c.status != SessionCommandStatus::Pending
+                    || self.inner.store.is_processed(&c.id).unwrap_or(false))
+        };
+        for old in dead_attempts.values().filter_map(|dead| attempt_to_send_again(dead, may_have_left)) {
             if old.status == SessionCommandStatus::Pending {
                 // Terminalize the consumed-but-dead original so the doc tells
                 // the truth and the next retry pass doesn't see it again.
@@ -14804,29 +14830,52 @@ mod sent_message_tests {
         }
     }
 
-    /// An agent's send held in the queue, which a person then edits and gives
-    /// a file that never comes: sent again, the edited words are told, once,
-    /// under its id, and the first ones never. By relay no outcome says that it
-    /// was held. An agent's other words are refused under that id throughout.
+    /// A send held in the queue, an agent's or a person's, which a person then
+    /// edits and gives a file that never comes: sent again, the edited words are
+    /// told, once, under its id, and the first ones never. By relay no outcome
+    /// says that it was held, its sender's clock may be ahead, and its entry may
+    /// land after its row failed. An agent's other words are refused under that
+    /// id throughout, and are not what goes again, though they came last.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_agents_row_edited_by_a_person_is_sent_again_once_its_file_is_lost() {
-        for by_relay in [false, true] {
-            let what = format!("by relay: {by_relay}");
+    async fn a_row_edited_by_a_person_is_sent_again_once_its_file_is_lost() {
+        for (by, by_agent) in [
+            ("row", true),
+            ("relay", true),
+            ("relay, its clock ahead", true),
+            ("relay, its clock ahead", false),
+            ("relay, its entry late", true),
+            ("relay, its entry late", false),
+        ] {
+            let what = format!("by {by}, an agent's: {by_agent}");
+            let (by_relay, late) = (by != "row", by.ends_with("late"));
             let rig = Rig::new();
             // Sent before the turn began, so held until it ends.
             let sent = now_ms();
             rig.send(&SessionCommandEntry { issued_at: sent - 3000, ..Rig::run("c-0", "m-0", "hold: busy") });
             rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
-            let first = SessionCommandEntry { issued_at: sent - 2000, ..Rig::agents(Rig::run("c-1", "m-1", "FIRST")) };
-            if by_relay {
-                assert_eq!(rig.host().ingest_relayed_command(CHAT, first.clone()).await.unwrap(), "executed");
-            }
-            rig.send(&first);
-            let (status, why) = rig.resolved("c-1").await;
-            if by_relay {
-                assert!(status == SessionCommandStatus::Rejected && why.unwrap().starts_with(CUT_SHORT), "the premise");
+            let first = if by.ends_with("ahead") {
+                // (A steer: a run sent since the turn began would end it.)
+                SessionCommandEntry { issued_at: sent + 60_000, ..Rig::steer("c-1", "m-1", "FIRST") }
             } else {
-                assert_eq!((status, why.as_deref()), (SessionCommandStatus::Applied, Some(HELD_FOR_TURN)), "the premise");
+                SessionCommandEntry { issued_at: sent - 2000, ..Rig::run("c-1", "m-1", "FIRST") }
+            };
+            let first = SessionCommandEntry { by_agent, ..first };
+            if by_relay {
+                assert_eq!(rig.host().ingest_relayed_command(CHAT, first.clone()).await.unwrap(), "executed", "{what}");
+            }
+            let lands = async || {
+                rig.send(&first);
+                let (status, why) = rig.resolved("c-1").await;
+                if by_relay {
+                    assert_eq!(status, SessionCommandStatus::Rejected, "{what}: the premise");
+                    assert!(why.unwrap().starts_with(CUT_SHORT), "{what}: the premise");
+                } else {
+                    let held = (SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+                    assert_eq!((status, why.as_deref()), held, "{what}: the premise");
+                }
+            };
+            if !late {
+                lands().await;
             }
             assert!(rig.queued("m-1"), "{what}: the premise");
 
@@ -14851,17 +14900,20 @@ mod sent_message_tests {
             {
                 let _no_drain = rig.handle.drain_lock.lock().await;
                 let row = rig.handle.doc.read_queue().unwrap().remove(0);
-                assert!(row.id == "m-1" && row.text == "EDITED" && row.by_agent, "{what}: {row:?}");
+                assert!(row.id == "m-1" && row.text == "EDITED" && row.by_agent == by_agent, "{what}: {row:?}");
                 assert!(rig.host().fail_queued_row(&rig.handle, &row), "{what}");
             }
             assert!(!rig.queued("m-1") && rig.was_told("EDITED") == 0, "{what}: the premise");
+            if late {
+                lands().await;
+            }
 
             let refused = (SessionCommandStatus::Rejected, Some(ID_TAKEN.to_owned()));
             if !by_relay {
                 let other = Rig::agents(Rig::run("c-2", "m-1", "OTHER"));
+                assert!(other.issued_at > first.issued_at, "{what}: the premise");
                 assert!(rig.host().queue_agent_command(CHAT, other.payload.clone()).is_err(), "{what}");
-                // (Older than what failed, for the retry to go by that one.)
-                rig.send(&SessionCommandEntry { issued_at: sent - 2500, ..other });
+                rig.send(&other);
                 assert_eq!(rig.resolved("c-2").await, refused, "{what}");
             }
 
@@ -14881,6 +14933,68 @@ mod sent_message_tests {
             assert_eq!((rig.was_told("FIRST"), rig.was_told("EDITED")), (0, 1), "{what}");
             rig.close().await;
         }
+    }
+
+    /// Of one message's attempts that failed, the one that goes again.
+    #[test]
+    fn the_latest_attempt_goes_again_but_for_what_its_row_came_to() {
+        let cut_short = format!("{CUT_SHORT} — retry to send again");
+        let was = |id: &str, issued_at: i64, why: &str| SessionCommandEntry {
+            issued_at,
+            status: SessionCommandStatus::Rejected,
+            resolution: Some(why.to_owned()),
+            ..Rig::run(id, "m-1", id)
+        };
+        let goes = |dead: &[SessionCommandEntry]| {
+            let dead: Vec<_> = dead.iter().collect();
+            attempt_to_send_again(&dead, may_have_held).map(|sent| sent.id.clone())
+        };
+        let ahead = was("ahead", 900, &cut_short);
+        let row = was("row", 100, FILES_LOST);
+        let refused = was("refused", 950, ID_TAKEN);
+        for (what, dead, expected) in [
+            ("nothing", vec![], None),
+            ("the latest, in any order", vec![was("new", 300, "no"), was("old", 200, "no")], Some("new")),
+            ("the last of two at once", vec![was("old", 200, "no"), was("new", 200, "no")], Some("new")),
+            ("the row, its sender's clock ahead", vec![ahead.clone(), row.clone()], Some("row")),
+            ("the row, its send landed late", vec![row.clone(), was("late", 100, &cut_short)], Some("row")),
+            ("the row, others refused since", vec![ahead.clone(), row.clone(), refused.clone()], Some("row")),
+            ("those refused, alone", vec![refused.clone()], Some("refused")),
+            ("one cut short, no row failed", vec![ahead.clone(), refused], Some("ahead")),
+            // Sent again, held, edited and failed once more.
+            (
+                "the later row",
+                vec![ahead.clone(), row.clone(), was("again", 200, &cut_short), was("row-2", 200, FILES_LOST)],
+                Some("row-2"),
+            ),
+            ("one sent since", vec![ahead.clone(), row.clone(), was("since", 300, "no")], Some("since")),
+            ("one sent since, cut short", vec![ahead, row.clone(), was("since", 300, &cut_short)], Some("since")),
+            // It failed by itself, so the row is not its own.
+            ("one that left no row", vec![was("alone", 300, "no"), row], Some("alone")),
+        ] {
+            assert_eq!(goes(&dead).as_deref(), expected, "{what}");
+        }
+    }
+
+    /// A row that failed for want of its files leaves nothing behind of what it
+    /// was to be sent with, nor of its place among the steered.
+    #[tokio::test]
+    async fn a_row_whose_files_are_lost_leaves_nothing_of_its_send() {
+        let rig = Rig::new();
+        rig.pause().await;
+        rig.host().workspace().unwrap().claim_chat(CHAT, Some("/tmp")).unwrap();
+        let SessionCommandPayload::Run { request, .. } = Rig::run("c-1", "m-1", "first").payload else { unreachable!() };
+        for steer in [false, true] {
+            let _no_drain = rig.handle.drain_lock.lock().await;
+            let with = (!steer).then_some(&request);
+            rig.host().hold_until_turn_end(&rig.handle, "m-1", "first", now_ms(), steer, with, &[]).unwrap();
+            let kept = || (lock(&rig.handle.held_sends).len(), lock(&rig.handle.steered_rows).len());
+            assert_eq!(kept(), if steer { (0, 1) } else { (1, 0) }, "the premise");
+            let row = rig.handle.doc.read_queue().unwrap().remove(0);
+            assert!(rig.host().fail_queued_row(&rig.handle, &row));
+            assert_eq!(kept(), (0, 0), "steered: {steer}");
+        }
+        rig.close().await;
     }
 
     /// Only the words a held send's row failed with are let by that send.
