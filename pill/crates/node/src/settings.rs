@@ -1753,11 +1753,7 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
             made.insert(first.to_string_lossy().into_owned());
         }
     }
-    let own: std::collections::BTreeSet<String> = mode_file_paths(harness)
-        .iter()
-        .filter_map(|path| path.trim().strip_prefix("{home}/").and_then(|rest| rest.split('/').next()).map(str::to_owned))
-        .chain([CODEX_CONFIG.to_owned()])
-        .collect();
+    let own = codex_own_names(harness, cfg!(windows));
     // Never linked, never moved: what is written (`.*`), the mode's own
     // files, the databases and their journals, each process's scratch, the
     // pictures.
@@ -1846,6 +1842,26 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
         }
     }
     Ok(())
+}
+
+/// The names in a Codex mode's home of the files of one mode's, its
+/// `config.toml` among them: of one in a folder, the folder's.
+///
+/// One straight in the home with dots or spaces at its end is there by both
+/// its names where they are dropped (`ends_dropped`: on Windows), as Muse's
+/// are ([`muse_own_names`]). Never by a sign-in's: `auth.json.` would else
+/// have the gateway's home keep an `auth.json`.
+fn codex_own_names(harness: &HarnessSettings, ends_dropped: bool) -> std::collections::BTreeSet<String> {
+    let mut own = std::collections::BTreeSet::from([CODEX_CONFIG.to_owned()]);
+    for path in mode_file_paths(harness) {
+        let Some(rest) = path.trim().strip_prefix("{home}/") else { continue };
+        own.extend(rest.split('/').next().map(str::to_owned));
+        let opened = name_opened(rest, ends_dropped);
+        if !rest.contains('/') && !CODEX_SIGN_IN.iter().any(|sign_in| sign_in.eq_ignore_ascii_case(opened)) {
+            own.insert(opened.to_owned());
+        }
+    }
+    own
 }
 
 /// Muse's mode home `root` linked to its shared `home`
@@ -6803,6 +6819,42 @@ mod tests {
         write_files(&only, None, &paths).unwrap();
         write_files(&only, Some(("codex", RunAuth::Api)), &paths).unwrap();
         assert!(!paths.harness_home("codex").unwrap().join("config.toml").exists(), "nothing of it in the shared home");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file of one Codex mode's is its own by the name Windows gives it on
+    /// the disk too, never by a sign-in's, and stays in its mode's home.
+    #[test]
+    fn a_codex_file_of_one_mode_is_its_own_by_each_of_its_names() {
+        let dir = scratch("codex-own-names");
+        let (paths, settings, codex) = codex_settings(&dir, "codex");
+        let with = |names: &[&str]| {
+            let mut table = codex.clone();
+            table.account.as_mut().unwrap().files.extend(names.iter().map(|name| SettingsFile { path: format!("{{home}}/{name}"), body: "one mode's\n".into() }));
+            table
+        };
+        let own = |names: &[&str], ends_dropped| codex_own_names(&with(names), ends_dropped).into_iter().collect::<Vec<_>>();
+        let dotted = ["theme.json.", "Keys.json. ."];
+        assert_eq!(own(&dotted, false), ["Keys.json. .", "config.toml", "theme.json."]);
+        assert_eq!(own(&dotted, true), ["Keys.json", "Keys.json. .", "config.toml", "theme.json", "theme.json."]);
+        for ends_dropped in [false, true] {
+            // A sign-in's name is never added, nor one for a folder.
+            for name in ["auth.json.", "AUTH.json. .", "auth.lock."] {
+                let mut names = vec![name, "config.toml"];
+                names.sort_unstable();
+                assert_eq!(own(&[name], ends_dropped), names, "ends_dropped {ends_dropped}");
+            }
+            assert_eq!(own(&["themes/dark.json."], ends_dropped), ["config.toml", "themes"], "ends_dropped {ends_dropped}");
+        }
+
+        let table = with(&["theme.json."]);
+        prepare_home(&table, &paths).unwrap();
+        let themes = |home: &Path| names_in(home).unwrap().iter().filter(|name| name.starts_with("theme.json")).count();
+        for _ in 0..3 {
+            let [account, api] = [RunAuth::Account, RunAuth::Api].map(|mode| prepare_mode_home(&settings, &table, mode, &paths).unwrap_or_else(|why| panic!("{mode:?}: {why}")));
+            assert_eq!(std::fs::read_to_string(account.join("theme.json.")).unwrap(), "one mode's\n");
+            assert_eq!((themes(&account), themes(&api), themes(&paths.harness_home("codex").unwrap())), (1, 0, 0));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

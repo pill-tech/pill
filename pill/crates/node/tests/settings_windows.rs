@@ -273,6 +273,23 @@ fn a_muse_file_of_one_mode_with_a_dot_at_its_end_stays_its_own() {
     }
 }
 
+/// The same of Codex's, whose files are straight in its home.
+#[test]
+fn a_codex_file_of_one_mode_with_a_dot_at_its_end_stays_its_own() {
+    for table in [CODEX, SECURITY] {
+        let world = unguarded_world(table, "auth.json");
+        let mut table = world.table.clone();
+        table.account.as_mut().unwrap().files.push(SettingsFile { path: "{home}/theme.json.".into(), body: "one mode's\n".into() });
+        // By the folder's own list: a name asked for may be another on the disk.
+        let themes = |home: &Path| std::fs::read_dir(home).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("theme.json")).count();
+        for _ in 0..3 {
+            let [account, api] = [RunAuth::Account, RunAuth::Api].map(|mode| prepare_mode_home(&world.settings, &table, mode, &world.paths).unwrap_or_else(|why| panic!("{} {mode:?}: {why}", table.harness)));
+            assert_eq!(std::fs::read_to_string(account.join("theme.json.")).unwrap(), "one mode's\n");
+            assert_eq!((themes(&account), themes(&api), themes(&world.home())), (1, 0, 0), "{}", table.harness);
+        }
+    }
+}
+
 /// A sign-in renewed by the harness, by the hub, and taken back: what a
 /// symbolic link does by itself.
 #[test]
