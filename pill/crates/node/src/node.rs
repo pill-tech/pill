@@ -2303,10 +2303,14 @@ pub(crate) mod test_node {
             Shared::open(config, Store::open(&self.data().join("node.sqlite3")).unwrap(), Settings::default()).unwrap()
         }
 
-        /// The node, its engine running.
+        /// The node, its engine running with its own update checks off: one
+        /// runs every harness this machine has, and fills in their versions
+        /// while the test runs, so two looks in a row could differ.
         pub(crate) async fn node(&self) -> Arc<Node> {
             let shared = Arc::new(self.shared());
-            let options = engine::Options { data_dir: self.data().join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+            let engine_dir = self.data().join("engine");
+            crate::sandbox_server::no_update_checks(&engine_dir);
+            let options = engine::Options { data_dir: engine_dir, port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
             let engine = Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
             Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(&self.data()).unwrap()))
         }
