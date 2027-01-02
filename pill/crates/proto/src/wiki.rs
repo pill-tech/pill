@@ -2813,6 +2813,12 @@ pub struct WikiHistoryArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub bodies: Option<bool>,
+    // Only versions older than this one: a cut answer's `next_before` (no
+    // doc comment: the read's description says it in fewer bytes). Sent as
+    // a plain integer, as `bodies` is a plain boolean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32")]
+    pub before: Option<u32>,
 }
 
 /// The arguments of `wiki.asset_list`.

@@ -902,9 +902,12 @@ pub const WIKI_PREVIEW_CHARS: usize = 600;
 /// ([`listed_headings`]), and the first [`WIKI_PREVIEW_CHARS`] characters
 /// of its body. A cut preview's note says how to read on: a page past the
 /// soft limit ([`pill_proto::WIKI_BODY_SOFT`]) one heading at a time
-/// first, any other whole first.
+/// first, any other whole first. An earlier version (`revision`) is made
+/// brief alike, its note naming the version to read on with: without it, the
+/// page as it is now would be answered.
 pub fn brief_wiki_page(answer: &mut Value) {
-    let Some(Value::Object(page)) = answer.get_mut("page") else { return };
+    let key = if answer.get("page").is_some() { "page" } else { "revision" };
+    let Some(Value::Object(page)) = answer.get_mut(key) else { return };
     let Some(Value::String(body)) = page.remove("body") else { return };
     let (preview, truncated) = truncate_utf8_chars(&body, WIKI_PREVIEW_CHARS);
     put_headings(page, listed_headings(&atx_headings(&body)));
@@ -912,7 +915,10 @@ pub fn brief_wiki_page(answer: &mut Value) {
     page.insert("body_bytes".into(), json!(body.len()));
     if truncated {
         page.insert("preview_truncated".into(), json!(true));
-        answer["note"] = if body.len() > pill_proto::WIKI_BODY_SOFT {
+        let version = page.get("version").and_then(Value::as_u64);
+        answer["note"] = if let ("revision", Some(version)) = (key, version) {
+            json!(format!("a preview of version {version} ({} bytes): pass version={version} with section=\"<heading>\" (shown in headings) for one section, or with view=\"full\" for the whole body", body.len()))
+        } else if body.len() > pill_proto::WIKI_BODY_SOFT {
             json!(format!("oversized page ({} bytes): read one heading at a time with section=\"<heading>\" (shown in headings), or omit view for the whole body", body.len()))
         } else {
             json!("a preview: read it again with view=\"full\" (the default) for the whole body, or pass section=\"<heading>\" for one section")

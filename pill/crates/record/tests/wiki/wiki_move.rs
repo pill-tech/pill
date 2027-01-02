@@ -179,7 +179,7 @@ fn a_folder_moves_whole_with_its_ids_history_and_links_in_one_step() {
     assert_eq!((&after.watch_paths, &after.source_threads, &after.source_commits), (&before.watch_paths, &before.source_threads, &before.source_commits));
     assert_eq!((after.verified_at, after.stale_reason.as_deref()), (before.verified_at, Some("the port moved")));
     assert_eq!(after.body, "Framing: [[pill.link/spec/relay/framing#bytes]]. Code: `[[spec/relay]]`.\n\n```\n[[spec/relay]]\n```");
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "pill.link/spec/relay".into(), limit: None, bodies: Some(true) }).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "pill.link/spec/relay".into(), limit: None, bodies: Some(true), before: None }).unwrap();
     let revs = history["revisions"].as_array().unwrap();
     assert_eq!(revs.len(), 2);
     assert_eq!(revs[0]["change_summary"], "Moved from `spec/relay` to `pill.link/spec/relay`");
@@ -214,7 +214,7 @@ fn a_single_page_moves_alone_and_may_become_a_folders_overview() {
     assert_eq!(pages.len(), 1);
     assert_eq!(relinked, &["relay/framing".to_owned()]);
     assert_eq!(need(&w, &p, "relay/framing").body, "Bytes. Up: [[relay/index]].");
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "relay/index".into(), limit: Some(1), bodies: Some(false) }).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "relay/index".into(), limit: Some(1), bodies: Some(false), before: None }).unwrap();
     assert_eq!(history["revisions"][0]["change_summary"], "Made the overview (moved from `relay` to `relay/index`)");
     let listed = index(&w, &me, &p, Some("relay"), false);
     assert_eq!(listed["folders"][0]["index"], "relay/index");

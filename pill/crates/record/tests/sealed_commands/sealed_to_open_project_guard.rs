@@ -443,7 +443,7 @@ fn the_wiki_names_no_open_project_to_sealed_work_nor_its_own_to_a_straddler() {
             ("wiki_index", w.store.wiki_index(me, &WikiIndexArgs { project: Some(p.clone()), archived: false, prefix: None, ..Default::default() }, w.now).unwrap_err()),
             ("wiki_read", w.store.wiki_read(me, &WikiReadArgs { project: Some(p.clone()), slug: "rules".into(), version: None, ..Default::default() }, w.now).unwrap_err()),
             ("wiki_search", w.store.wiki_search(me, &WikiSearchArgs { contact: None, all_contacts: false, project: Some(p.clone()), query: "rules".into(), archived: true, limit: None, prefix: None }, w.now).unwrap_err()),
-            ("wiki_history", w.store.wiki_history(me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "rules".into(), limit: None, bodies: Some(true) }).unwrap_err()),
+            ("wiki_history", w.store.wiki_history(me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "rules".into(), limit: None, bodies: Some(true), before: None }).unwrap_err()),
             ("wiki_project_to_write", w.store.wiki_project_to_write(me, Some(p)).unwrap_err()),
             ("wiki_asset_admit", w.store.wiki_asset_admit(me, Some(p), &at).unwrap_err()),
         ]

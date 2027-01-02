@@ -943,10 +943,12 @@ fn missing_hint_sql(of: &WikiOf) -> (String, String) {
     (format!("SELECT slug {from} ORDER BY slug LIMIT {MISSING_HINT_MOST}"), format!("SELECT COUNT(*) {from}"))
 }
 
-fn revisions(conn: &Connection, page: &WikiPageId, limit: u32) -> R<Vec<WikiRevision>> {
-    let sql = format!("SELECT body FROM {} WHERE gone = 0 AND page = ? ORDER BY version DESC LIMIT ?", crate::schema::table(RowKind::WikiRevision));
+/// A page's revisions, newest first: those older than version `before`, or
+/// all of them, at most `limit`.
+fn revisions(conn: &Connection, page: &WikiPageId, before: Option<u32>, limit: u32) -> R<Vec<WikiRevision>> {
+    let sql = format!("SELECT body FROM {} WHERE gone = 0 AND page = ? AND version < ? ORDER BY version DESC LIMIT ?", crate::schema::table(RowKind::WikiRevision));
     let mut stmt = conn.prepare_cached(&sql)?;
-    let mut rows = stmt.query(rusqlite::params![page.as_str(), limit as i64])?;
+    let mut rows = stmt.query(rusqlite::params![page.as_str(), before.map_or(i64::MAX, i64::from), limit as i64])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let body: String = row.get(0)?;
@@ -1636,7 +1638,7 @@ fn history_whole(conn: &Connection, actor: &Actor, a: &WikiHistoryArgs) -> R<Val
     let wiki = scope_to_read(conn, actor, a.project.as_ref(), a.contact.as_ref())?;
     let page = page(conn, &wiki, &a.slug)?;
     let limit = a.limit.unwrap_or(20).clamp(1, 200);
-    let mut revs = revisions(conn, &page.id, limit)?;
+    let mut revs = revisions(conn, &page.id, a.before, limit)?;
     if !a.bodies.unwrap_or(true) {
         for rev in &mut revs {
             rev.body.clear();

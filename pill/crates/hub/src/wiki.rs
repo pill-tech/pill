@@ -162,25 +162,38 @@ fn assets_for_a_thread(answer: &mut Value) {
 
 /// What a thread's history says when it left `bodies` out.
 const BODIES_OMITTED_NOTE: &str = "bodies omitted; pass `bodies: true`";
-/// What a thread's cut history says: the way to a version left off it.
-const HISTORY_CUT_NOTE: &str = "Older ones left off to stay near 4 KB: read one with `wiki_read` and its `version`.";
+/// What a thread's cut history says: the way to the versions left off it.
+const HISTORY_CUT_NOTE: &str = "Older ones left off to stay near 4 KB: pass `before` = `next_before` for them, or read one with `wiki_read` and its `version`.";
 
 /// `wiki.history` as a thread reads it (Hill-Climb Wave 23C): a note when
 /// its bodies were left out by default (`defaulted_off`), and its revisions
 /// held to [`crate::projection::AGENT_READ_BYTE_CAP`], newest first, each
 /// one kept whole: a body cut short would be compared or restored as the
-/// page's own words. So the newest alone may be over the cap.
+/// page's own words. So the newest alone may be over the cap. With older
+/// versions still to read, left off here or past the `limit`, its
+/// `next_before` is the last one kept, so reading on skips none.
 fn history_for_a_thread(answer: &mut Value, defaulted_off: bool) {
     use crate::projection;
     if defaulted_off {
         answer["note"] = json!(BODIES_OMITTED_NOTE);
     }
-    // One revision is never cut, so it never says it was.
-    if answer["revisions"].as_array().is_none_or(|revisions| revisions.len() < 2) {
-        return;
+    let version = |one: Option<&Value>| one.and_then(|one| one["version"].as_u64()).unwrap_or(0);
+    let Some(revisions) = answer["revisions"].as_array() else { return };
+    let (many, newest, oldest) = (revisions.len() > 1, version(revisions.first()), version(revisions.last()));
+    // A page's versions count up from 1. The newest stands in while the
+    // answer is measured: no version kept is longer written out.
+    if oldest > 1 {
+        answer["next_before"] = json!(newest);
     }
-    let cut = if defaulted_off { format!("{BODIES_OMITTED_NOTE}. {HISTORY_CUT_NOTE}") } else { HISTORY_CUT_NOTE.to_owned() };
-    projection::hold_list(answer, "revisions", projection::Keep::First, 0, &cut);
+    // One revision is never cut, so it never says it was.
+    if many {
+        let cut = if defaulted_off { format!("{BODIES_OMITTED_NOTE}. {HISTORY_CUT_NOTE}") } else { HISTORY_CUT_NOTE.to_owned() };
+        projection::hold_list(answer, "revisions", projection::Keep::First, NEXT_BEFORE_BYTES, &cut);
+    }
+    let last = version(answer["revisions"].as_array().and_then(|kept| kept.last()));
+    if last > 1 {
+        answer["next_before"] = json!(last);
+    }
 }
 
 /// A wiki read's answer at the record's revision, or why it was not read.
@@ -605,11 +618,55 @@ mod tests {
                 assert!(section.get("view").is_none() && section["note"].as_str().unwrap().starts_with("section `## Setup` ("), "{section}");
             }
         }
-        // An earlier version, which has no brief, stays whole.
+        // An earlier version stays whole unless `brief` is asked.
         done(&record, "again".into(), &me, "wiki.write", json!({ "project": project, "slug": "large", "body": "# Guide\nShort.", "expected_version": 1, "change_summary": "Cut" })).await;
         let old = read(&record, &agent, "wiki.read", json!({ "slug": "large", "version": 1 }), now).await.unwrap();
         assert_eq!(old["revision"]["body"], json!(pages[2].1), "whole");
+        assert!(old.get("view").is_none() && old.get("note").is_none());
         drop(record);
+    }
+
+    /// Wave 23C minors: `view: "brief"` of an earlier version is that
+    /// version's headings and preview, its note the way to read on in the
+    /// same version, for a thread and a member alike; any other read of it
+    /// is whole as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_earlier_version_is_brief_when_asked_and_reads_on_as_it_was() {
+        use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP, WIKI_PREVIEW_CHARS};
+        let body = format!("# Guide\nIntro.\n\n## Setup\nInstall it.\n\n## Run\n{}", "é \"quoted\" ".repeat(2_000));
+        let (record, me, project, now, _transcripts) = a_wiki("brief-version", &body).await;
+        let agent = a_thread(&record, &me, &project).await;
+        let was = json!(body.trim_end());
+        for who in [&agent, &me] {
+            let read_it = |more: Value| {
+                let mut args = json!({ "project": project, "slug": "guide", "version": 1 });
+                args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                let record = &record;
+                async move { read(record, who, "wiki.read", args, now).await.unwrap() }
+            };
+            let whole = read_it(json!({})).await;
+            assert_eq!(whole["revision"]["body"], was, "{who:?}");
+            assert!(whole.get("view").is_none() && whole.get("note").is_none(), "{who:?}");
+            assert_eq!(read_it(json!({ "view": "full" })).await, whole, "{who:?}");
+
+            let brief = read_it(json!({ "view": "brief" })).await;
+            let one = &brief["revision"];
+            assert!(one.get("body").is_none() && brief.get("page").is_none() && json_bytes(&brief) < AGENT_READ_BYTE_CAP, "{who:?}: {brief}");
+            assert_eq!((&brief["view"], &brief["current_version"], &one["version"]), (&json!("brief"), &json!(2), &json!(1)), "{who:?}");
+            assert_eq!((&one["headings"], &one["body_bytes"], &one["preview_truncated"]), (&json!(["# Guide", "## Setup", "## Run"]), &json!(body.trim_end().len()), &json!(true)), "{who:?}");
+            assert_eq!(one["preview"].as_str().unwrap(), format!("{}...", body.chars().take(WIKI_PREVIEW_CHARS).collect::<String>()), "{who:?}");
+            // All else is the version's own, as the whole read gives it.
+            for (key, value) in whole["revision"].as_object().unwrap() {
+                assert!(key == "body" || one[key] == *value, "{who:?}: {key}");
+            }
+            let note = brief["note"].as_str().unwrap();
+            assert!(note.contains("version=1 with section=\"<heading>\"") && note.contains("view=\"full\"") && !note.contains("omit"), "{note}");
+            // Read on as the note says, it is this version's words.
+            assert_eq!(read_it(json!({ "section": one["headings"][1] })).await["revision"]["body"], json!("## Setup\nInstall it."), "{who:?}");
+            // The version the page is at is its page.
+            let current = read(&record, who, "wiki.read", json!({ "project": project, "slug": "guide", "version": 2, "view": "brief" }), now).await.unwrap();
+            assert!(current["page"].get("body").is_none() && current["page"]["preview"].is_string() && current.get("revision").is_none(), "{who:?}: {current}");
+        }
     }
 
     /// Wave 24B: a member's `wiki.read` of a long page of many headings is
@@ -918,7 +975,7 @@ mod tests {
         }
         for bodies in [false, true] {
             let asked = history(&agent, json!({ "bodies": bodies })).await;
-            assert!(uncut(&asked), "{asked}");
+            assert!(uncut(&asked) && asked.get("next_before").is_none(), "{asked}");
             assert_eq!(asked, history(&me, json!({ "bodies": bodies })).await);
         }
 
@@ -938,6 +995,26 @@ mod tests {
             assert_eq!((&cut["truncated"], &cut["remaining"], &cut["note"]), (&json!(true), &json!(20 - kept.len()), &json!(note)), "{asked}");
             let whole = revisions(&history(&me, json!({ "bodies": asked["bodies"] == true })).await);
             assert_eq!(kept, whole[..kept.len()], "{asked}: the newest, each as the member reads it");
+            assert_eq!(cut["next_before"], json!(21 - kept.len()), "{asked}: the last one kept");
+            // Read on by `next_before` to its end, whatever the `limit`:
+            // every version once, in order, each page under the cap.
+            for limit in [None, Some(3), Some(1)] {
+                let (mut read_on, mut before) = (Vec::new(), None::<Value>);
+                loop {
+                    let mut args = asked.clone();
+                    args["limit"] = json!(limit);
+                    args["before"] = json!(before);
+                    let page = history(&agent, args).await;
+                    assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP && !revisions(&page).is_empty(), "{asked} {limit:?} {before:?}: {} B", json_bytes(&page));
+                    read_on.extend(revisions(&page));
+                    before = page.get("next_before").cloned();
+                    if before.is_none() {
+                        assert!(page.get("truncated").is_none(), "{page}");
+                        break;
+                    }
+                }
+                assert_eq!(read_on, whole, "{asked} {limit:?}");
+            }
             // The first one left off, read as the note says to.
             let next = 20 - kept.len();
             let older = read(&record, &agent, "wiki.read", json!({ "slug": "guide", "version": next }), now).await.unwrap();
@@ -950,23 +1027,38 @@ mod tests {
         write(21, giant.clone()).await;
         let one = history(&agent, json!({ "bodies": true })).await;
         assert_eq!((revisions(&one).len(), &one["revisions"][0]["body"]), (1, &json!(giant)));
-        assert_eq!((&one["truncated"], &one["remaining"], &one["note"]), (&json!(true), &json!(19), &json!(HISTORY_CUT_NOTE)));
+        assert_eq!((&one["truncated"], &one["remaining"], &one["note"], &one["next_before"]), (&json!(true), &json!(19), &json!(HISTORY_CUT_NOTE), &json!(21)));
         let alone = history(&agent, json!({ "bodies": true, "limit": 1 })).await;
-        assert_eq!((revisions(&alone).len(), &alone["revisions"][0]["body"], uncut(&alone)), (1, &json!(giant), true));
+        assert_eq!((revisions(&alone).len(), &alone["revisions"][0]["body"], uncut(&alone), &alone["next_before"]), (1, &json!(giant), true, &json!(21)));
+
+        // A member's pages are the record's own: older than `before`, with
+        // no `next_before`; nothing is older than the first.
+        let theirs = history(&me, json!({ "before": 5, "limit": 2, "bodies": false })).await;
+        assert_eq!(revisions(&theirs).iter().map(|one| one["version"].clone()).collect::<Vec<_>>(), [json!(4), json!(3)]);
+        assert!(uncut(&theirs) && theirs.get("next_before").is_none(), "{theirs}");
+        for who in [&agent, &me] {
+            for first in [0, 1] {
+                let none = history(who, json!({ "before": first, "bodies": false })).await;
+                assert!(revisions(&none).is_empty() && uncut(&none) && none.get("next_before").is_none(), "{none}");
+            }
+        }
     }
 
-    /// `wiki_history` as sent before Wave 23C: its name, description and
-    /// input.
-    const HISTORY_SENT_BEFORE: usize = 710;
+    /// `wiki_history` as sent once Wave 23C merged: its name, description
+    /// and input (710 before that wave).
+    const HISTORY_SENT_BEFORE: usize = 705;
 
     /// Wave 23C: `bodies` left out is said in no more bytes than before, as
-    /// a plain boolean.
+    /// a plain boolean; so is `before`, which a shorter description pays for.
     #[test]
     fn wiki_history_is_sent_in_no_more_bytes_than_before() {
         let tools = crate::tools::read_tools(None);
         let (tool, _) = tools.iter().find(|(tool, _)| tool.name == "wiki_history").expect("`wiki_history` is a tool");
         let sent = crate::projection::json_bytes(&json!({ "name": tool.name, "description": tool.description, "input": tool.input }));
+        println!("wiki_history is sent in {sent} B (at most {HISTORY_SENT_BEFORE}): {} {}", tool.description, tool.input);
         assert!(sent <= HISTORY_SENT_BEFORE, "{sent} B, over the {HISTORY_SENT_BEFORE} B it was: {}", tool.input);
+        assert_eq!(tool.input["properties"]["before"], json!({ "minimum": 0, "type": "integer" }));
+        assert!(!tool.description.contains("body"), "a thread is given none by default: {}", tool.description);
         assert_eq!(tool.input["properties"]["bodies"], json!({ "description": "Include each revision's body (off by default for threads).", "type": "boolean" }));
         assert_eq!(tool.input["required"], json!(["slug"]));
     }

@@ -86,7 +86,7 @@ fn a_page_splits_into_its_sections_and_becomes_their_overview_in_one_step() {
     let ship = need(&w, &p, "guide/shipping");
     assert_eq!((ship.body.as_str(), ship.title.as_str()), ("# Shipping\n\nTwo days.", "Shipping"));
     assert!(ship.summary.contains("Two days"), "{}", ship.summary);
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "guide/payments".into(), limit: None, bodies: Some(false) }).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "guide/payments".into(), limit: None, bodies: Some(false), before: None }).unwrap();
     assert_eq!(history["revisions"][0]["change_summary"], "Split from `guide` (`## Payments`)");
 
     // The page itself: the same id, moved, then rewritten as the overview
@@ -102,7 +102,7 @@ fn a_page_splits_into_its_sections_and_becomes_their_overview_in_one_step() {
     );
     assert_eq!((index.title.as_str(), index.summary.as_str()), (before.title.as_str(), before.summary.as_str()));
     assert_eq!((index.verified_at, index.stale_reason.as_deref()), (before.verified_at, Some("too big")));
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "guide/index".into(), limit: None, bodies: Some(true) }).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "guide/index".into(), limit: None, bodies: Some(true), before: None }).unwrap();
     let revs = history["revisions"].as_array().unwrap();
     assert_eq!(revs.len(), 3, "its history whole: written, moved, rewritten");
     assert_eq!(revs[0]["change_summary"], "Split into `guide/payments`, `guide/shipping`");
@@ -177,7 +177,7 @@ fn a_page_split_in_place_keeps_its_slug_and_takes_the_overview_given() {
     assert_eq!((after.verified_at, after.stale_reason.as_deref()), (w.now, None));
     assert_eq!(need(&w, &p, "guide-payments").stale_reason.as_deref(), Some("too big"));
     assert_eq!(need(&w, &p, "architecture").version, 1);
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "guide-payments".into(), limit: None, bodies: Some(false) }).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "guide-payments".into(), limit: None, bodies: Some(false), before: None }).unwrap();
     assert_eq!(history["revisions"][0]["change_summary"], "Payments moved out");
     assert!(events_of(&done.events, EventKind::WikiMoved).is_empty());
 }

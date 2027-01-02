@@ -2756,7 +2756,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "wiki.history",
-            description: "Read the revisions of a wiki page, newest first: each version's title, summary and body, who wrote it and when, what it changed (`change_summary`) and what it replaced (`superseded`).",
+            description: "Read a wiki page's revisions, newest first: who, when, `change_summary`, what each replaced (`superseded`). `before`: older than that version.",
             args: schema_of::<WikiHistoryArgs>(),
         },
         ReadSpec {

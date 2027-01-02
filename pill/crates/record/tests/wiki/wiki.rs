@@ -100,10 +100,16 @@ fn a_page_is_written_at_the_version_read_and_handed_back_when_it_moved_on() {
     assert_eq!(now.source_threads, vec![a.clone(), b.clone()]);
 
     // Every version is kept, newest first, with why it changed.
-    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "architecture".into(), limit: None, bodies: Some(true) }, ).unwrap();
+    let history = w.store.wiki_history(&me, &WikiHistoryArgs { contact: None, project: Some(p.clone()), slug: "architecture".into(), limit: None, bodies: Some(true), before: None }, ).unwrap();
     let versions: Vec<(u64, String)> = history["revisions"].as_array().unwrap().iter().map(|r| (r["version"].as_u64().unwrap(), r["change_summary"].as_str().unwrap().to_owned())).collect();
     assert_eq!(versions, vec![(3, "Rewrote architecture".into()), (2, "Rewrote architecture".into()), (1, "First version".into())]);
     assert_eq!(history["revisions"][2]["body"], "# Parts\n\nThree.");
+    // `before` a version: those older alone, newest first, `limit` counting them.
+    for (before, limit, older) in [(4, None, vec![3, 2, 1]), (3, None, vec![2, 1]), (3, Some(1), vec![2]), (1, None, vec![])] {
+        let page = w.store.wiki_history(&me, &WikiHistoryArgs { project: Some(p.clone()), slug: "architecture".into(), limit, before: Some(before), ..Default::default() }).unwrap();
+        let versions: Vec<u64> = page["revisions"].as_array().unwrap().iter().map(|r| r["version"].as_u64().unwrap()).collect();
+        assert_eq!((versions, page["version"].as_u64()), (older, Some(3)), "before {before}, {limit:?}");
+    }
     // An earlier version reads back whole.
     let old = w.store.wiki_read(&me, &WikiReadArgs { project: Some(p.clone()), slug: "architecture".into(), version: Some(1), ..Default::default() }, w.now).unwrap();
     assert_eq!(old["revision"]["body"], "# Parts\n\nThree.");
@@ -713,7 +719,7 @@ fn a_thread_reads_and_writes_its_own_projects_wiki_alone() {
         w.store.wiki_index(&me_too, &WikiIndexArgs { project: Some(vault.clone()), archived: true, prefix: None, ..Default::default() }, w.now).err(),
         w.store.wiki_read(&me_too, &WikiReadArgs { project: Some(vault.clone()), slug: "secrets-policy".into(), version: None, ..Default::default() }, w.now).err(),
         w.store.wiki_search(&me_too, &WikiSearchArgs { contact: None, all_contacts: false, project: Some(vault.clone()), query: "nothing".into(), archived: true, limit: None, prefix: None }, w.now).err(),
-        w.store.wiki_history(&me_too, &WikiHistoryArgs { contact: None, project: Some(vault.clone()), slug: "secrets-policy".into(), limit: None, bodies: Some(true) }).err(),
+        w.store.wiki_history(&me_too, &WikiHistoryArgs { contact: None, project: Some(vault.clone()), slug: "secrets-policy".into(), limit: None, bodies: Some(true), before: None }).err(),
     ] {
         // Across a sealed wall a read is refused as about nothing, as a
         // write is.
