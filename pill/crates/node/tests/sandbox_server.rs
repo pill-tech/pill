@@ -382,6 +382,53 @@ async fn an_authenticated_hub_is_greeted_and_kept() {
     drop(sandbox);
 }
 
+/// A hub that gives up while it is held for a node still starting is gone:
+/// the next one is greeted, and nothing of the first comes back to take its
+/// place once the node is ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_that_gives_up_while_held_does_not_come_back_once_the_node_is_ready() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let scratch = Scratch::new("sandbox-held-gone");
+    let sandbox = Sandbox::spawn(&scratch, &[], &[("PILL_SANDBOX_SECRET", SECRET)]);
+    let deadline = Instant::now() + SOON;
+    let mut gone = loop {
+        match tokio::net::TcpStream::connect(("127.0.0.1", sandbox.port)).await {
+            Ok(stream) => break stream,
+            Err(err) => assert!(Instant::now() < deadline, "it never listened: {err}"),
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    };
+    let asked = format!("GET /ws HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {SECRET}\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+    gone.write_all(asked.as_bytes()).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(20), gone.read(&mut [0; 1])).await.is_err(), "held while the node starts");
+    drop(gone);
+
+    let mut hub = HubConn::connected(sandbox.port).await;
+    for _ in 0..3 {
+        hub.wait_for("a heartbeat", |frame| matches!(frame, NodeFrame::Heartbeat(_)).then_some(())).await;
+    }
+    assert!(hub.closed.borrow().is_none(), "no newer session took its place: {:?}", *hub.closed.borrow());
+    assert!(!sandbox.log().contains("the hub's upgrade did not complete"), "the one gone was never answered");
+}
+
+/// Computer use the member turned off is off in the first hello of the
+/// sandbox's next start, before its hub sends any settings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn computer_use_turned_off_is_off_in_the_next_starts_first_hello() {
+    let scratch = Scratch::new("sandbox-cua-kept");
+    let first = Sandbox::start(&scratch, &[]).await;
+    let mut hub = HubConn::connected(first.port).await;
+    let off = pill_proto::cua::ComputerUseSettings { enabled: false, cursor_highlight: false, ..Default::default() };
+    hub.send(&HubFrame::Settings(Settings { id: "settings-cua".into(), address: Some("https://hub.example.test".into()), computer_use: Some(off), ..Settings::default() }));
+    hub.applied("settings-cua").await;
+    drop(hub);
+    drop(first);
+
+    let again = Sandbox::start(&scratch, &[]).await;
+    let hello = dial(again.port, Auth::Bearer(SECRET)).await.unwrap().hello().await;
+    assert_eq!(hello.computer_use.expect("a node says how its computer use stands").settings, off);
+}
+
 /// A hub with nothing to say is still heard: the pong to each heartbeat's
 /// ping goes out by itself, past the 8 s (three beats and 2 s) after which
 /// the node gives up a silent line. The beat is slower than the other tests',
