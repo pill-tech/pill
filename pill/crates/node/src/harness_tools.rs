@@ -5769,6 +5769,9 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
     // A folder the node laid out became the member's, or is gone: git's
     // excludes are to name it no more, for one the member makes there later.
     let mut handed = false;
+    // What the record names in the running harness's folder, where that one
+    // could not be listed: not said laid out, but still named to git.
+    let mut unlisted: BTreeSet<String> = BTreeSet::new();
     for dir in &dirs {
         let active = dir.as_path() == layout.active;
         let mine = recorded.entry(dir.clone()).or_default();
@@ -5796,7 +5799,20 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
         {
             tracing::warn!(at = %shown.display(), "the thread's own folder of skills could not be opened to its VM's guest: {err}");
         }
-        let names = at::names(&held).unwrap_or_default();
+        let names = match at::names(&held) {
+            Ok(names) => names,
+            Err(err) => {
+                // What is there is not known: nothing the record names is
+                // forgotten, and git's excludes name it still.
+                if active {
+                    unlisted.extend(mine.keys().cloned());
+                }
+                if warn_anew(&format!("hub skills dir:{}", shown.display()), err.to_string()) {
+                    tracing::warn!(at = %shown.display(), "the hub's skills there are left as they are (the folder could not be listed): {err}");
+                }
+                continue;
+            }
+        };
         // What the record names that is not there any more: forgotten.
         let had = mine.len();
         mine.retain(|slug, _| names.iter().any(|name| name.as_os_str() == OsStr::new(slug)));
@@ -5915,7 +5931,7 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             seen.get_or_insert_with(HashSet::new).insert(owned.folder_real.clone())
         };
         if (changed || handed || (first && !laid.is_empty()))
-            && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.made, layout.active, &laid)
+            && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.made, layout.active, &laid.union(&unlisted).cloned().collect())
             && warn_anew(&format!("hub skills exclude:{}", folder.display()), why.clone())
         {
             tracing::warn!(folder = %folder.display(), "the hub's skills may show in git status: {why}");
@@ -10758,6 +10774,55 @@ pub(crate) mod tests {
             let shown = git(&folder, &["status", "--porcelain", "--untracked-files=all"]);
             assert!(shown.contains(".claude/skills/notes/SKILL.md") && !shown.contains(".claude/skills/kit"), "{what}: {shown}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of skills that cannot be listed (more names in it than the
+    /// node reads) says nothing of what is there: the record keeps the hub's
+    /// skills it names and git's excludes name them still, also on a turn
+    /// that takes others away elsewhere. Listed again, all is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_hub_skills_that_cannot_be_listed_forgets_none() {
+        let dir = scratch("hub-skills-unlisted");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (known, claude, agents) = (shipped_dirs(), PathBuf::from(".claude/skills"), PathBuf::from(".agents/skills"));
+        let given = [hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "kit", "v1")];
+        let folder = thread_folder(&paths, "thr_u").join("repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "--quiet"]);
+        let put = |active: &Path, known: &[PathBuf]| put_hub_skills(&layout(&given, active, known), &folder, &["thr_u"], false, &paths).unwrap();
+        // In another harness's folder first, not looked at again until later.
+        assert_eq!(put(&agents, &[]).slugs, ["kit", "notes"]);
+        assert_eq!(put(&claude, &[]).slugs, ["kit", "notes"]);
+        let skills = folder.join(&claude);
+        let ours = || {
+            let record = read_hub_record(&paths, "thr_u");
+            record.into_iter().find(|(at, _)| at.ends_with(".claude/skills")).map(|(_, names)| names)
+        };
+        let excluded = || std::fs::read_to_string(folder.join(".git/info/exclude")).unwrap();
+        let (record, exclude) = (ours(), excluded());
+        assert_eq!(record.as_ref().map(BTreeMap::len), Some(2));
+        assert!(exclude.contains("/.claude/skills/kit\n") && exclude.contains("/.claude/skills/notes\n"), "{exclude}");
+
+        let extra = |n: usize| skills.join(format!("extra-{n}"));
+        for n in 0..=at::MAX_NAMES {
+            std::fs::File::create(extra(n)).unwrap();
+        }
+        assert!(at::names(&at::open_path(&skills).unwrap()).is_err(), "not listed");
+        assert_eq!(put(&claude, &[]), LaidOut::default());
+        assert_eq!((ours(), excluded()), (record.clone(), exclude.clone()), "nothing forgotten");
+        // The other harness's are taken away: the excludes are written anew.
+        assert_eq!(put(&claude, &known), LaidOut { slugs: Vec::new(), changed: true });
+        assert!(!folder.join(&agents).join("notes").exists());
+        assert_eq!((ours(), excluded()), (record.clone(), exclude.clone()), "nor by a turn that changed something else");
+
+        for n in 0..=at::MAX_NAMES {
+            std::fs::remove_file(extra(n)).unwrap();
+        }
+        assert_eq!(put(&claude, &known), LaidOut { slugs: vec!["kit".into(), "notes".into()], changed: false }, "as they were");
+        assert_eq!((ours(), excluded()), (record, exclude));
+        assert_eq!(git(&folder, &["status", "--porcelain", "--untracked-files=all"]), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
