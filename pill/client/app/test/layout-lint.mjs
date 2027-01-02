@@ -5092,11 +5092,15 @@ async function setupGuideWalk(findings) {
         await click("document.querySelector('.ofl-more .onb-lk')");
         await view("Harnesses, More open", "harnesses", `!!${row("pi")}?.getClientRects().length`, "harnesses-more", '.ofl-more .onb-hr[data-harness="pi"]');
         hubCmd(app.hub, "harness.add", { name: "claude-code", version: "latest" });
+        // In this page's copy first (its row offers no Add), so the screen opens again with it there.
+        await app.until(`!!${row("claude-code")} && !${row("claude-code")}.querySelector('.onb-add')`, 15_000).catch(() => {});
         await open("welcome");
         await open("harnesses");
         await app.until(`!!${row("claude-code")}?.querySelector('.onb-hb')`, 15_000).catch(() => {});
         await app.run(`(() => { const r = ${row("claude-code")}; if (r && !r.classList.contains("open")) r.querySelector(".onb-hb")?.click(); return true; })()`);
-        await view("Harnesses, one to sign in to", "harnesses", `!!${row("claude-code")}?.querySelector('.acx-go')`, "harnesses-sign-in", ".onb-hr.open .acx-go");
+        // The stand-in machine never says what it has: the other suggested row comes only once the screen stops waiting for
+        // it (LOOK_MS, flow/Connect.tsx), then stays. Waited for, or a quick capture is without it and a slow one has it.
+        await view("Harnesses, one to sign in to", "harnesses", `!!${row("claude-code")}?.querySelector('.acx-go') && !!${row("codex")}`, "harnesses-sign-in", ".onb-hr.open .acx-go");
 
         await open("devices");
         await view("Phone", "devices", "!!document.querySelector('.ofl-acts .onb-btn.pri')", "phone", ".ofl-acts .onb-btn.pri");
@@ -5121,7 +5125,7 @@ async function setupGuideWalk(findings) {
         await open("ready");
         await view("Ready", "ready", "!!document.querySelector('.ofl-acts .onb-btn.q')", "ready", ".ofl-acts .onb-btn.q");
         await open("harnesses");
-        await view("Harnesses, one signed in", "harnesses", `!!${row("opencode")}?.getClientRects().length && !!document.querySelector('.ofl-acts .onb-btn.pri:not([aria-disabled])')`, "harnesses-signed-in", '.onb-hr[data-harness="opencode"]');
+        await view("Harnesses, one signed in", "harnesses", `!!${row("opencode")}?.getClientRects().length && !!${row("codex")} && !!document.querySelector('.ofl-acts .onb-btn.pri:not([aria-disabled])')`, "harnesses-signed-in", '.onb-hr[data-harness="opencode"]');
       }
     }
   } catch (e) {
