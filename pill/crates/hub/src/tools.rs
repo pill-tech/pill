@@ -1993,13 +1993,25 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
     }
 }
 
-/// The sandbox provider `tool` names in its arguments, and how a refusal
-/// says the field: a `job_start`'s in its `sandbox`, a sandbox read's own.
-fn sandbox_provider_field<'a>(tool: &str, arguments: &'a mut Value) -> Option<(&'static str, &'a mut Value)> {
+/// Each sandbox provider `tool` names in its arguments, and how a refusal
+/// says its field: a `job_start`'s in its `sandbox`, the one (`provider`)
+/// and each of those it lists (`providers`); a sandbox read's own.
+fn sandbox_provider_fields<'a>(tool: &str, arguments: &'a mut Value) -> Vec<(String, &'a mut Value)> {
     match tool {
-        "job_start" => Some(("sandbox.provider", arguments.get_mut("sandbox")?.get_mut("provider")?)),
-        "sandboxes_list" | "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
-        _ => None,
+        "job_start" => {
+            let Some(sandbox) = arguments.get_mut("sandbox").and_then(Value::as_object_mut) else { return Vec::new() };
+            let mut fields = Vec::new();
+            for (key, given) in sandbox {
+                match (key.as_str(), given) {
+                    ("provider", one) => fields.push(("sandbox.provider".to_owned(), one)),
+                    ("providers", Value::Array(listed)) => fields.extend(listed.iter_mut().enumerate().map(|(at, one)| (format!("sandbox.providers[{at}]"), one))),
+                    _ => {}
+                }
+            }
+            fields
+        }
+        "sandboxes_list" | "sandbox_preview" | "sandbox_preview_revoke" | "sandbox_destroy" => arguments.get_mut("provider").map(|one| ("provider".to_owned(), one)).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -2057,24 +2069,30 @@ fn none_reached_hint(tool: &str) -> &'static str {
     }
 }
 
-/// The sandbox provider a `job_start` (`sandbox.provider`) or a sandbox
-/// read (`provider`) names, when it does by a name
-/// ([`sandbox_providers_like`]) or as a target says it (`sandbox:<id>`):
-/// made that provider's id, of those the calling thread's work reaches. An
-/// id is left for the record, or the read, to weigh. A name no reachable
-/// provider has, or several have, is refused, naming only providers it
-/// reaches: never one across a sealed wall. With why, how it bears on the
-/// arguments: a look-up that failed, not at all.
+/// Each sandbox provider a `job_start` (`sandbox.provider`, and each of
+/// `sandbox.providers`) or a sandbox read (`provider`) names, when it does
+/// by a name ([`sandbox_providers_like`]) or as a target says it
+/// (`sandbox:<id>`): made that provider's id, of those the calling thread's
+/// work reaches, looked up once however many are named. An id is left for
+/// the record, or the read, to weigh, as is what is no string. A name no
+/// reachable provider has, or several have, is refused, naming only
+/// providers it reaches: never one across a sealed wall. With why, how it
+/// bears on the arguments: a look-up that failed, not at all.
 pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, thread: &ThreadId, tool: &str, arguments: &mut Value) -> Result<(), (String, ArgsWrong)> {
     const TARGET: &str = "sandbox:";
-    let Some((field, given)) = sandbox_provider_field(tool, arguments) else { return Ok(()) };
-    let Some(asked) = given.as_str().map(str::trim).map(str::to_owned) else { return Ok(()) };
-    if asked.is_empty() {
-        return Err((format!("`{field}` names no provider: give a provider's `sbx_` id or name, or leave it out"), ArgsWrong::Shape));
+    let mut by_name = Vec::new();
+    for (field, given) in sandbox_provider_fields(tool, arguments) {
+        let Some(asked) = given.as_str().map(str::trim).map(str::to_owned) else { continue };
+        if asked.is_empty() {
+            return Err((format!("`{field}` names no provider: give a provider's `sbx_` id or name, or leave it out"), ArgsWrong::Shape));
+        }
+        let of_target = asked.get(..TARGET.len()).filter(|start| start.eq_ignore_ascii_case(TARGET)).map(|_| asked[TARGET.len()..].trim());
+        match SandboxProviderId::parse(of_target.unwrap_or(&asked)) {
+            Ok(id) => *given = json!(id),
+            Err(_) => by_name.push((field, given, asked)),
+        }
     }
-    let of_target = asked.get(..TARGET.len()).filter(|start| start.eq_ignore_ascii_case(TARGET)).map(|_| asked[TARGET.len()..].trim());
-    if let Ok(id) = SandboxProviderId::parse(of_target.unwrap_or(&asked)) {
-        *given = json!(id);
+    if by_name.is_empty() {
         return Ok(());
     }
     let of = thread.clone();
@@ -2089,17 +2107,22 @@ pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, threa
         })
         .await
         .map_err(|err| (format!("the hub could not look up sandbox providers just now: {err}"), ArgsWrong::None))?;
-    let listed = |of: &[&pill_proto::SandboxProvider]| of.iter().map(|p| format!("{} ({})", p.name, p.id)).collect::<Vec<_>>().join(", ");
-    let why = match sandbox_providers_like(&reached, &asked).as_slice() {
-        [one] => {
-            *given = json!(one.id);
-            return Ok(());
-        }
-        [] if reached.is_empty() => format!("No sandbox provider is named `{asked}`, and this thread reaches none: {}", none_reached_hint(tool)),
-        [] => format!("No sandbox provider is named `{asked}`: pass an `sbx_` id or one of {}, or leave it out for the default", listed(&reached.iter().collect::<Vec<_>>())),
-        many => format!("Several sandbox providers match `{asked}`: pass an `sbx_` id, one of {}", listed(many)),
-    };
-    Err((why, ArgsWrong::Shape))
+    let said = |of: &[&pill_proto::SandboxProvider]| of.iter().map(|p| format!("{} ({})", p.name, p.id)).collect::<Vec<_>>().join(", ");
+    for (field, given, asked) in by_name {
+        // One of a list is told which; what is left out is the list.
+        let (at, whole) = if field.starts_with("sandbox.providers[") { (format!(" (`{field}`)"), "`sandbox.providers`") } else { (String::new(), "it") };
+        let why = match sandbox_providers_like(&reached, &asked).as_slice() {
+            [one] => {
+                *given = json!(one.id);
+                continue;
+            }
+            [] if reached.is_empty() => format!("No sandbox provider is named `{asked}`{at}, and this thread reaches none: {}", none_reached_hint(tool)),
+            [] => format!("No sandbox provider is named `{asked}`{at}: pass an `sbx_` id or one of {}, or leave {whole} out for the default", said(&reached.iter().collect::<Vec<_>>())),
+            many => format!("Several sandbox providers match `{asked}`{at}: pass an `sbx_` id, one of {}", said(many)),
+        };
+        return Err((why, ArgsWrong::Shape));
+    }
+    Ok(())
 }
 
 /// The least and most a `job_start` waits for its job's end (`wait_ms`).
@@ -9772,7 +9795,7 @@ impl Tools {
                 return (String::new(), Some(why), wrong);
             }
         }
-        // So too the sandbox provider a job or a sandbox read names.
+        // So too each sandbox provider a job or a sandbox read names.
         if let Err((why, wrong)) = sandbox_provider_named(&self.way.record, &frame.thread, &frame.tool, &mut arguments).await {
             return (String::new(), Some(why), wrong);
         }
@@ -19930,6 +19953,16 @@ pub(crate) mod tests {
             })?;
             Ok(if tool == "job_start" { args["sandbox"]["provider"].take() } else { args["provider"].take() })
         }
+
+        /// What a `job_start`'s `sandbox.providers` is made for `thread`.
+        async fn listed(&self, thread: &ThreadId, asked: Value) -> Result<Value, String> {
+            let mut args = json!({ "command": "ls", "sandbox": { "providers": asked } });
+            sandbox_provider_named(&self.hub.record, thread, "job_start", &mut args).await.map_err(|(why, wrong)| {
+                assert_eq!(wrong, ArgsWrong::Shape, "{why}");
+                why
+            })?;
+            Ok(args["sandbox"]["providers"].take())
+        }
     }
 
     impl Drop for Named {
@@ -20023,6 +20056,64 @@ pub(crate) mod tests {
         }
     }
 
+    /// Each of a job's `sandbox.providers` is made its id as its one
+    /// `sandbox.provider` is, in the order given, names and ids together;
+    /// one that names none, or several, is refused, saying which it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sandbox_provider_named_in_a_list_makes_each_its_id() {
+        let mut w = Named::new("provider-named-list").await;
+        let thread = w.open.clone();
+        assert_eq!(
+            w.listed(&thread, json!(["boat"])).await.unwrap_err(),
+            "No sandbox provider is named `boat` (`sandbox.providers[0]`), and this thread reaches none: add one in Places or set who may use it there first (leaving it out finds none either)"
+        );
+        let boat = w.provider("integrated", "boat.dev", "Build box").await;
+        let home = w.provider("custom", "/opt/home", "Home Sandbox").await;
+        let one = w.provider("custom", "/opt/lab.one", "lab.one").await;
+        let two = w.provider("custom", "/opt/lab.two", "Lab.two").await;
+        let gone = "sbx_01JD00000000000000000000ZZ";
+        for (asked, ids) in [
+            (json!(["Home Sandbox", "boat.dev"]), json!([home, boat])),
+            (json!([" build BOX ", "home-sandbox", "LAB.TWO"]), json!([boat, home, two])),
+            (json!([format!("sandbox:{home}"), "boat"]), json!([home, boat])),
+            // Ids, one no provider has too, beside names.
+            (json!([one, "boat", gone, format!("SandBox: {home}")]), json!([one, boat, gone, home])),
+            // One named twice, two ways, is the record's to refuse.
+            (json!(["boat", "Build box"]), json!([boat, boat])),
+            // What is no string, or no list, is read as it was sent.
+            (json!([7, "boat", null, { "id": home }, ["boat"]]), json!([7, boat, null, { "id": home }, ["boat"]])),
+            (json!([]), json!([])),
+            (Value::Null, Value::Null),
+            (json!("boat"), json!("boat")),
+            (json!({ "0": "boat" }), json!({ "0": "boat" })),
+        ] {
+            assert_eq!(w.listed(&thread, asked.clone()).await, Ok(ids), "{asked}");
+        }
+        for empty in ["", "  "] {
+            assert_eq!(w.listed(&thread, json!(["boat", empty])).await.unwrap_err(), "`sandbox.providers[1]` names no provider: give a provider's `sbx_` id or name, or leave it out");
+        }
+        for none in ["buil", "/opt/home", "sandbox:auto", "sandbox:", "-"] {
+            assert_eq!(
+                w.listed(&thread, json!(["boat", home, none])).await.unwrap_err(),
+                format!("No sandbox provider is named `{none}` (`sandbox.providers[2]`): pass an `sbx_` id or one of Build box ({boat}), Home Sandbox ({home}), lab.one ({one}), Lab.two ({two}), or leave `sandbox.providers` out for the default")
+            );
+        }
+        assert_eq!(
+            w.listed(&thread, json!(["boat", "lab"])).await.unwrap_err(),
+            format!("Several sandbox providers match `lab` (`sandbox.providers[1]`): pass an `sbx_` id, one of lab.one ({one}), Lab.two ({two})")
+        );
+        // Both fields: each made its ids, for the record to refuse the two.
+        let mut both = json!({ "command": "ls", "sandbox": { "provider": "boat", "providers": ["lab.one"] } });
+        sandbox_provider_named(&w.hub.record, &thread, "job_start", &mut both).await.unwrap();
+        assert_eq!(both["sandbox"], json!({ "provider": boat, "providers": [one] }));
+        // Only a job lists them, in its `sandbox`.
+        for (tool, sent) in [("job_start", json!({ "command": "ls", "providers": ["boat"] })), ("sandboxes_list", json!({ "providers": ["boat"] }))] {
+            let mut args = sent.clone();
+            sandbox_provider_named(&w.hub.record, &thread, tool, &mut args).await.unwrap();
+            assert_eq!(args, sent, "{tool}");
+        }
+    }
+
     /// A provider a thread's work does not reach is neither found by a name
     /// nor told of: to it, there is none by that name.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -20045,12 +20136,21 @@ pub(crate) mod tests {
                 }
             }
         }
+        // Nor by one of a job's list, beside one it does reach.
+        for (thread, own, id, other, hidden) in [(&open_side, "boat", &boat, "vault.runner", &vault), (&sealed_side, "vault", &vault, "boat.dev", &boat)] {
+            assert_eq!(w.listed(thread, json!([own])).await, Ok(json!([id])));
+            let why = w.listed(thread, json!([own, other])).await.unwrap_err();
+            assert!(why.starts_with(&format!("No sandbox provider is named `{other}` (`sandbox.providers[1]`): ")) && why.contains(id.as_str()), "{why}");
+            assert!(!why.contains(hidden.as_str()) && why.matches(other).count() == 1, "{why}");
+        }
         // One of the same first part behind the wall makes nothing ambiguous.
         let twin = w.provider("custom", "/opt/boat.lab", "boat.lab").await;
         let only = Reach { projects: ProjectReach::Only { projects: vec![w.vault.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
         w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": twin }, "reach": only })).await;
         assert_eq!(w.named(&open_side, "job_start", json!("boat")).await, Ok(json!(boat)));
         assert_eq!(w.named(&sealed_side, "job_start", json!("boat")).await, Ok(json!(twin)));
+        assert_eq!(w.listed(&open_side, json!(["boat"])).await, Ok(json!([boat])));
+        assert_eq!(w.listed(&sealed_side, json!(["boat", "vault"])).await, Ok(json!([twin, vault])));
     }
 
     /// Each of those tools, called: a provider's name is answered as its id
@@ -20104,6 +20204,20 @@ pub(crate) mod tests {
         assert_eq!(direct("direct-text", job("boat", true)).await, by_id, "`sandbox` as JSON text");
         let none = direct("direct-none", job("nothing", true)).await.1.unwrap_or_default();
         assert!(none.contains(&format!("No sandbox provider is named `nothing`: pass an `sbx_` id or one of boat.dev ({boat})")), "{none}");
+        // So too one it lists.
+        let listing = |provider: &str, text: bool| {
+            let sandbox = json!({ "providers": [provider], "os": "macos" });
+            json!({ "command": "ls", "sandbox": if text { json!(sandbox.to_string()) } else { sandbox } })
+        };
+        let by_id = direct("list-id", listing(&boat, false)).await;
+        let why = by_id.1.clone().unwrap_or_else(|| panic!("refused by its id: {}", by_id.0));
+        assert!(!why.contains("sandbox provider is named") && !why.contains("expected an id"), "{why}");
+        for (n, asked) in ["boat", "BOAT.dev", &format!("sandbox:{boat}")].into_iter().enumerate() {
+            assert_eq!(direct(&format!("list-name-{n}"), listing(asked, false)).await, by_id, "{asked}");
+            assert_eq!(direct(&format!("list-text-{n}"), listing(asked, true)).await, by_id, "{asked}: `sandbox` as JSON text");
+        }
+        let none = direct("list-none", listing("nothing", false)).await.1.unwrap_or_default();
+        assert!(none.contains(&format!("No sandbox provider is named `nothing` (`sandbox.providers[0]`): pass an `sbx_` id or one of boat.dev ({boat})")), "{none}");
 
         let ran = async |call: &str, tool: &str, args: Value| w.hub.tools.call_as_thread(&thread, call, TOOL_RUN, json!({ "name": tool, "args": args })).await;
         for (tool, rest) in [("sandboxes_list", json!({ "list": "warm" })), ("sandbox_preview", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_preview_revoke", json!({ "sandbox": "sb-none", "port": 3000 })), ("sandbox_destroy", json!({ "sandbox": "sb-none" }))] {
@@ -20189,6 +20303,7 @@ pub(crate) mod tests {
         let calls = [
             ("job_start", json!({ "command": "ls", "node": "Studio" }), "machines"),
             ("job_start", json!({ "command": "ls", "sandbox": { "provider": "nothing" } }), "sandbox providers"),
+            ("job_start", json!({ "command": "ls", "sandbox": { "providers": ["boat", "nothing"] } }), "sandbox providers"),
             ("sandboxes_list", json!({ "provider": "nothing" }), "sandbox providers"),
         ];
         let done = async |tool: &str, args: &Value| {
