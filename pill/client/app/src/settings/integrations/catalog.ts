@@ -61,6 +61,7 @@ export const categoryOf = (id: string | undefined): Category | undefined => CATE
  */
 export const HIDDEN_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
   [
+    "drata",
     "microsoft-sentinel",
     "quickbooks",
   ].flatMap((id) => [id, `dev.pill.${id}`]),

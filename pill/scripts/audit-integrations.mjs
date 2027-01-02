@@ -560,6 +560,20 @@ const ELEVENLABS_READS = ['user_read', 'speech_history_read', 'convai_read', 'pr
 // Generations spend credits; the rest change the workspace: Standard only.
 const ELEVENLABS_WRITES = ['text_to_speech', 'voice_generation', 'image_video_generation', 'flows', 'convai_write', 'pronunciation_dictionaries_write', 'ads_write'];
 
+// Drata (dev.pill.drata) as audited: drata/AUDIT.md. Each region is a server
+// of its own, and its tokens name that region's own audience and Auth0 issuer.
+const DRATA_REGIONS = { us: 'mcp.drata.com', eu: 'mcp-euc1.drata.com', apac: 'mcp-apse2.drata.com' };
+const DRATA_SIBLINGS = [
+  { resource: 'https://mcp.drata.com', audience: 'https://mcp-us.drata.com', issuer: 'https://drata-prod.us.auth0.com/' },
+  { resource: 'https://mcp-euc1.drata.com', audience: 'https://mcp-eu.drata.com', issuer: 'https://drata-prod.eu.auth0.com/' },
+  { resource: 'https://mcp-apse2.drata.com', audience: 'https://mcp-apac.drata.com', issuer: 'https://drata-prod.au.auth0.com/' },
+];
+// Written out whole: anyone can have a tenant under auth0.com.
+const DRATA_HOSTS = [
+  'mcp.drata.com', 'mcp-us.drata.com', 'drata-prod.us.auth0.com', 'mcp-euc1.drata.com', 'mcp-eu.drata.com', 'drata-prod.eu.auth0.com',
+  'mcp-apse2.drata.com', 'mcp-apac.drata.com', 'drata-prod.au.auth0.com',
+];
+
 // What AppDrop is never suggested for: developers' flows, store releases,
 // simulator QA and web tools.
 const APPDROP_EXCLUDED = [
@@ -1271,6 +1285,22 @@ const POLICIES = {
     if (!deepEqual(oauth.scopes?.standard, [...ELEVENLABS_READS, ...ELEVENLABS_WRITES])) err(`ElevenLabs's Standard asks for ${JSON.stringify([...ELEVENLABS_READS, ...ELEVENLABS_WRITES])} alone, never webhooks, members or groups`);
     if (!deepEqual(m.permissions?.network, ELEVENLABS_HOSTS)) err(`ElevenLabs reaches each region's server and sign-in hosts alone: permissions.network ${JSON.stringify(ELEVENLABS_HOSTS)}`);
     if (/ELEVENLABS_|FERN_CLI|xi-api-key|elevenlabs\/cli|settings\/api-keys/.test(JSON.stringify(m))) err('ElevenLabs never names its CLI or an API key: it is the hosted server, signed in to with OAuth');
+  },
+  // Drata's metadata names a proxy of its own as the issuer, and Auth0 mints
+  // the tokens, for an audience on another host (drata/AUDIT.md): the one
+  // built-in with sibling_audiences, held to the three pairs as read live.
+  'dev.pill.drata': (m, err) => {
+    hostedReadOnly(m, err, 'Drata', 'https://{region.host}/mcp/', 'tool_annotations', null, []);
+    const region = (m.auth?.fields ?? []).find((f) => f.name === 'region');
+    const regions = Object.fromEntries((region?.options ?? []).map((o) => [o.value, o.vars?.host]));
+    if (region?.type !== 'select' || region?.default !== 'us' || !deepEqual(regions, DRATA_REGIONS)) err(`Drata picks its server from a region select, us by default: ${JSON.stringify(DRATA_REGIONS)}`);
+    const oauth = m.auth?.remote_mcp_oauth ?? {};
+    if (!deepEqual(oauth.sibling_audiences, DRATA_SIBLINGS)) err(`Drata's tokens name one audience and one Auth0 issuer for each region's server: sibling_audiences ${JSON.stringify(DRATA_SIBLINGS)}, and no other`);
+    // Any other rule would let an audience count at every region's server, or from another issuer.
+    const wider = Object.keys(oauth).filter((key) => key === 'token_audiences' || /^allow_.*audiences$/.test(key));
+    if (wider.length) err(`Drata takes no audience but by sibling_audiences: leave out ${wider.join(', ')}`);
+    if (!deepEqual(m.permissions?.network, DRATA_HOSTS)) err(`Drata reaches each region's server, audience and Auth0 hosts alone, never *.auth0.com: permissions.network ${JSON.stringify(DRATA_HOSTS)}`);
+    if (!JSON.stringify(m.tips ?? []).includes('Read-only Admin')) err("Drata's scopes can't hold Read-only: a tip points members to Drata's own read-only roles, such as Read-only Admin");
   },
   // Softeria's server as audited: no OS keychain, every file it writes in the
   // profile, its own read-only switch at read_only, and neither account
@@ -6209,6 +6239,48 @@ async function selfTest() {
       const m = copy();
       weaken(m);
       ok(says(m).some((w) => w.includes(why)), `ElevenLabs ${what} is caught`);
+    }
+  }
+  // The Drata rule: the shipped manifest passes; each weakening is caught.
+  const drataPath = join(ROOT, 'drata', 'pill-plugin.json');
+  ok(existsSync(drataPath), 'Drata ships');
+  if (existsSync(drataPath)) {
+    const shipped = JSON.parse(readFileSync(drataPath, 'utf8'));
+    const says = (m) => {
+      const out = [];
+      POLICIES['dev.pill.drata'](m, (why) => out.push(why));
+      return out;
+    };
+    ok(says(shipped).length === 0, `the shipped Drata manifest holds its rule: ${says(shipped).join('; ')}`);
+    const pairs = (m) => m.auth.remote_mcp_oauth.sibling_audiences;
+    for (const [what, why, weaken] of [
+      ['at another address', 'runs at', (m) => { m.runtime.remote_mcp_url = 'https://mcp.drata.com/mcp/'; }],
+      ['at the address that redirects', 'runs at', (m) => { m.runtime.remote_mcp_url = 'https://{region.host}/mcp'; }],
+      ['taking an API key', 'keeps no key', (m) => { m.auth.secrets = [{ name: 'api_key', env: 'DRATA_API_KEY' }]; }],
+      ['without a region', 'region select', (m) => { m.auth.fields[0].options.pop(); }],
+      ['sending a region elsewhere', 'region select', (m) => { m.auth.fields[0].options[1].vars.host = 'mcp.example.com'; }],
+      ['with another default region', 'region select', (m) => { m.auth.fields[0].default = 'eu'; }],
+      ['holding Read-only by scopes', 'Read-only is held by', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'oauth_scopes'; }],
+      ['without its audiences', 'sibling_audiences', (m) => { delete m.auth.remote_mcp_oauth.sibling_audiences; }],
+      ['without one region\'s audience', 'sibling_audiences', (m) => { pairs(m).pop(); }],
+      ['with a fourth audience', 'sibling_audiences', (m) => { pairs(m).push({ resource: 'https://mcp.drata.com', audience: 'https://api.drata.com' }); }],
+      ['with one region\'s audience at another\'s server', 'sibling_audiences', (m) => { pairs(m)[0].audience = pairs(m)[1].audience; }],
+      ['with one region\'s issuer at another\'s server', 'sibling_audiences', (m) => { pairs(m)[0].issuer = pairs(m)[1].issuer; }],
+      ['with an issuer unpinned', 'sibling_audiences', (m) => { delete pairs(m)[0].issuer; }],
+      ['with an issuer missing its slash', 'sibling_audiences', (m) => { pairs(m)[0].issuer = 'https://drata-prod.us.auth0.com'; }],
+      ['with another tenant\'s issuer', 'sibling_audiences', (m) => { pairs(m)[0].issuer = 'https://drata-dev.us.auth0.com/'; }],
+      ['with any Auth0 issuer', 'sibling_audiences', (m) => { pairs(m)[0].issuer = 'https://*.auth0.com/'; }],
+      ['with a token audience', 'leave out token_audiences', (m) => { m.auth.remote_mcp_oauth.token_audiences = ['https://mcp-us.drata.com']; }],
+      ['taking named audiences', 'leave out allow_named_audiences', (m) => { m.auth.remote_mcp_oauth.allow_named_audiences = true; }],
+      ['with an Admin level', 'capability_tiers', (m) => { m.runtime.capability_tiers.push('admin'); }],
+      ['reaching every Auth0 tenant', 'never *.auth0.com', (m) => { m.permissions.network = m.permissions.network.filter((host) => !host.endsWith('.auth0.com')).concat('*.auth0.com'); }],
+      ['reaching another host', 'permissions.network', (m) => { m.permissions.network.push('api.drata.com'); }],
+      ['not naming Drata\'s read-only roles', 'read-only roles', (m) => { m.tips = m.tips.slice(1); }],
+      ['with a trigger that runs a command', 'never poll', (m) => { m.triggers = [{ kind: 'poll', id: 'tests.failing', command_args: ['x'] }]; }],
+    ]) {
+      const m = JSON.parse(JSON.stringify(shipped));
+      weaken(m);
+      ok(says(m).some((w) => w.includes(why)), `Drata ${what} is caught`);
     }
   }
   const link = { id: 'dev.pill.stripe-link', upstream_repo: 'https://github.com/stripe/link-cli' };

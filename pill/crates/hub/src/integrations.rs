@@ -383,6 +383,7 @@ pub const FOLDER: &str = "integrations";
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
+    "drata",
     "microsoft-sentinel",
     "quickbooks",
 ];

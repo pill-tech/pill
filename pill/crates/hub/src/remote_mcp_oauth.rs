@@ -1249,6 +1249,16 @@ async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, arg
     if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp {
         return Err(Rejected::invalid(format!("{} is not a hosted MCP server", entry.name())));
     }
+    // A built-in held back is refused here as at `integration.connect`, before
+    // its vendor is asked for anything: it could be signed in with no
+    // connection otherwise. One connected before signs in all the same.
+    if crate::integrations::is_withheld_built_in(&entry.id, |feature| way.offers_feature(feature)) {
+        let key = entry.id.clone();
+        let connected = way.record.read(move |store| Ok(store.integration_connection_of(&key)?.is_some())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        if !connected {
+            return Err(Rejected::invalid(format!("{} is not offered yet", entry.id)));
+        }
+    }
     // The profile it signs in, by its id or its slug, of this integration.
     let named = crate::integrations::opt_text(args, "profile_id")?;
     let (key, wanted) = (entry.id.clone(), named.clone());

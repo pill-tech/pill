@@ -68,6 +68,7 @@ export const said: Said = {
   digitalocean: ["管理云服务器、应用和托管数据库"],
   docker: ["管理一台机器上的容器和镜像"],
   dovetail: ["整理客户研究、访谈、要点和文档"],
+  drata: ["管理合规控制、证据、风险和监控测试"],
   dropbox: ["管理文件、文件夹、共享链接和文件请求"],
   "dropbox-sign": ["管理签名请求、模板和已签署的 PDF"],
   duckdb: ["快速查询 CSV 和数据文件", "本地数据与 CSV 查询"],

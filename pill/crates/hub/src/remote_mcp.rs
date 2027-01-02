@@ -8080,7 +8080,7 @@ mod tests {
             let bad = wrong(&entry.manifest);
             assert!(bad.is_empty(), "{}: {bad:?}", entry.id);
         }
-        // The check itself: a manifest of Drata's shape, none shipped yet.
+        // The check itself: Drata's list on another manifest, sound and not.
         let shaped = |pairs: Vec<SiblingAudience>| {
             let mut manifest = crate::integrations::catalog().iter().find(|entry| entry.id == "attio").unwrap().manifest.clone();
             manifest.runtime.remote_mcp_url = Some("https://mcp.drata.com".into());

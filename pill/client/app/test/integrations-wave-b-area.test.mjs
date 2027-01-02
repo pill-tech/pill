@@ -1069,8 +1069,15 @@ test("an Unlisted connection's confirm names the machine its row does; a retired
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal")), "The Legal sign-in is removed.");
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal", "nod_b")), "The Legal sign-in is removed from Home server.");
   assert.equal(lead("docusign", "nod_a", sign("docusign", "Legal", "nod_b"), sign("docusign", "Tax", "nod_b")), "The Legal and Tax sign-ins are removed.");
-  // Every held-back built-in runs on a machine: none is a vendor's own server.
-  for (const id of C.HIDDEN_CATALOG_IDS) assert.notEqual(C.namedEntry(CAT, id).tier, "remote", id);
+  // A vendor's own server (Drata): Pill keeps its sign-ins, so the default machine setup keeps is named neither in the
+  // confirm nor in the row, which says the server each profile reaches.
+  assert.deepEqual(["drata", "quickbooks", "microsoft-sentinel"].map((id) => C.namedEntry(CAT, id).tier === "remote"), [true, false, false]);
+  assert.equal(lead("drata", "nod_a", sign("drata", "Work")), "The Work sign-in is removed.");
+  assert.equal(lead("dev.pill.drata", "nod_a", sign("dev.pill.drata", "Work"), sign("dev.pill.drata", "Home")), "The Work and Home sign-ins are removed.");
+  const k = { id: "k", integration_id: "drata", default_node_id: "nod_a" };
+  const on = (...ps) => AREA.unlistedRow(C.unlistedOf([k])[0], ps, machines, [], LIVE_IN).on;
+  const eu = { ...sign("drata", "Work"), fields: { region: "eu" } };
+  assert.deepEqual([on(), on(eu), on(eu, { ...sign("drata", "Home"), fields: { region: "us" } })], ["mcp.drata.com", "mcp-euc1.drata.com", "2 servers"]);
 });
 
 test("a routine counts only while its trigger is watched: on, and in a place that is not archived", () => {

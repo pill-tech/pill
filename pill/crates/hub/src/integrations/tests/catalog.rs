@@ -219,12 +219,12 @@ fn what_the_build_says_of_a_built_in_is_its_manifests() {
     assert_eq!(ids.len(), catalog.len());
 }
 
-/// The built-ins held back: exactly two, sorted, each one carried
+/// The built-ins held back: exactly three, sorted, each one carried
 /// (so one connected before stays callable), told by its catalog id or its
 /// manifest's in any case, and never one whose name only begins alike.
 #[test]
-fn the_hidden_built_ins_are_two_shipped_ones_known_by_either_id() {
-    assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 2);
+fn the_hidden_built_ins_are_three_shipped_ones_known_by_either_id() {
+    assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 3);
     assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
     let embedded = Catalog::load_embedded();
     for id in HIDDEN_BUILT_IN_INTEGRATIONS {

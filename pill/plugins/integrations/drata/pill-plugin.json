@@ -1,0 +1,178 @@
+{
+  "spec": 1,
+  "id": "dev.pill.drata",
+  "name": "Drata",
+  "aliases": [
+    "SOC 2",
+    "ISO 27001",
+    "HIPAA",
+    "compliance automation",
+    "GRC"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Controls, risks, evidence and failing compliance tests",
+  "about": "Finds controls that are not ready, evidence due for renewal, open risks and who is out of compliance.",
+  "tags": [
+    "compliance",
+    "soc2",
+    "iso27001",
+    "hipaa",
+    "gdpr",
+    "audit",
+    "controls",
+    "evidence",
+    "policies",
+    "risks",
+    "personnel",
+    "vendor-risk",
+    "security",
+    "grc"
+  ],
+  "setup_url": "https://help.drata.com/en/articles/13379899-drata-mcp-setup-usage-guide",
+  "setup_note": "A Drata admin turns this on once for your company. Then pick where your Drata account is kept and sign in. Agents see what your Drata role can see.",
+  "setup_steps": [
+    {
+      "text": "Once per company, a Drata admin opens Settings, MCP OAuth Configuration, and adds a configuration with an expiration date and the permissions to allow. For reading only, pick the permissions that start with read:. If sign-in stops working later, check that date first."
+    },
+    {
+      "text": "Pick the region your Drata account is kept in. Sign-in can't finish at another region's address."
+    },
+    {
+      "text": "Sign in to Drata in the browser with the email you use there and approve access. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Read-only is Pill's; Drata follows your role",
+      "text": "A Read-only grant offers only the tools Drata marks read-only, and Pill holds that itself: Drata is asked for the same access at every level. On Standard an agent can change whatever the signed-in account's role and your admin's configuration allow. To keep Drata itself to reading, sign in with one of Drata's read-only roles, such as Read-only Admin or Read-only Control Manager: Drata refuses them every create, update and delete."
+    },
+    {
+      "title": "Missing a tool?",
+      "text": "Drata gives a sign-in the permissions your admin had picked at the time. After the admin adds more in MCP OAuth Configuration, sign in again here to get them."
+    }
+  ],
+  "category": "security_privacy",
+  "subcategory": "compliance_audits",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{region.host}/mcp/",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "select",
+        "default": "us",
+        "hint": "Where your Drata account is kept.",
+        "options": [
+          {
+            "value": "us",
+            "label": "United States",
+            "vars": {
+              "host": "mcp.drata.com"
+            }
+          },
+          {
+            "value": "eu",
+            "label": "Europe",
+            "vars": {
+              "host": "mcp-euc1.drata.com"
+            }
+          },
+          {
+            "value": "apac",
+            "label": "Asia Pacific",
+            "vars": {
+              "host": "mcp-apse2.drata.com"
+            }
+          }
+        ]
+      }
+    ],
+    "remote_mcp_oauth": {
+      "read_only_enforcement": "tool_annotations",
+      "sibling_audiences": [
+        {
+          "resource": "https://mcp.drata.com",
+          "audience": "https://mcp-us.drata.com",
+          "issuer": "https://drata-prod.us.auth0.com/"
+        },
+        {
+          "resource": "https://mcp-euc1.drata.com",
+          "audience": "https://mcp-eu.drata.com",
+          "issuer": "https://drata-prod.eu.auth0.com/"
+        },
+        {
+          "resource": "https://mcp-apse2.drata.com",
+          "audience": "https://mcp-apac.drata.com",
+          "issuer": "https://drata-prod.au.auth0.com/"
+        }
+      ]
+    }
+  },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
+  "agent_hints": {
+    "summary_line": "Drata (hosted): controls, frameworks, monitoring tests, evidence, risks, policies, people, devices, vendors.",
+    "recommend_when": "Use for compliance work in Drata: controls that are not ready, failing monitoring tests, what a framework (SOC 2, ISO 27001...) still needs, evidence, risks and treatment plans, policies, people and device compliance, vendors. Not for Vanta.",
+    "capability_tags": [
+      "compliance",
+      "controls",
+      "evidence",
+      "frameworks",
+      "risks",
+      "vendor-risk"
+    ],
+    "quick_examples": [
+      "List the controls that are not ready and the frameworks they belong to",
+      "List failing monitoring tests grouped by the control they support",
+      "List high-severity risks without a treatment plan and who owns them"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server run by Drata: what is sent leaves this workspace.",
+      "On a Read-only grant only tools Drata marks read-only are offered. On Standard, Drata allows whatever the signed-in user's role and the admin's configuration allow (creating, changing and deleting risks, evidence and vendors, changing controls and personnel), so confirm any change with the member first.",
+      "Setting the owners of a control or risk replaces the ones it has: say to keep the current ones unless the member wants them gone.",
+      "Compliance data names people, devices, vendors and security gaps: share it only where the member asked."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.drata.com",
+      "mcp-us.drata.com",
+      "drata-prod.us.auth0.com",
+      "mcp-euc1.drata.com",
+      "mcp-eu.drata.com",
+      "drata-prod.eu.auth0.com",
+      "mcp-apse2.drata.com",
+      "mcp-apac.drata.com",
+      "drata-prod.au.auth0.com"
+    ]
+  }
+}

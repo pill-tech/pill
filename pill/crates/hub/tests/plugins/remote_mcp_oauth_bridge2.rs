@@ -34,10 +34,11 @@
 //! - ElevenLabs, as shipped: its access tokens name an audience that is a
 //!   name and no address (`elevenlabs-api`), taken at the sign-in and at every
 //!   renewal alike, only from its own issuer; its return names that issuer.
-//! - A built-in's `sibling_audiences` (Drata's shape) are kept with its
-//!   sign-in and held again at every renewal: one region's audience, from
-//!   its discovered or pinned issuer alone. A plugin of the owner's that
-//!   lists any is never signed in.
+//! - A built-in's `sibling_audiences` are kept with its sign-in and held
+//!   again at every renewal: one region's audience, from its discovered or
+//!   pinned issuer alone. Drata, as shipped, signs in and renews by them in
+//!   every region. A plugin of the owner's that lists any is never signed
+//!   in.
 //! - A server whose sign-in is on a host its manifest does not name is
 //!   refused before that host is asked for anything.
 //! - A sign-in at one company's subdomain (BambooHR) stays on it: metadata
@@ -1924,6 +1925,216 @@ async fn a_kept_sibling_audience_is_held_again_at_every_refresh() {
     assert!(mcp.fresh_sign_in(&key, &[DRATA_MCP], "drata", None).await.is_ok());
 }
 
+/// Each region of Drata as its manifest ships it: the profile's `region`, its
+/// server's origin, the audience of its tokens and the Auth0 tenant that
+/// mints them, whose issuer is that address and a slash.
+const DRATA_REGIONS: [[&str; 4]; 3] = [
+    ["us", DRATA_MCP, DRATA_AUDIENCE, "https://drata-prod.us.auth0.com"],
+    ["eu", "https://mcp-euc1.drata.com", "https://mcp-eu.drata.com", "https://drata-prod.eu.auth0.com"],
+    ["apac", "https://mcp-apse2.drata.com", "https://mcp-apac.drata.com", "https://drata-prod.au.auth0.com"],
+];
+
+/// Drata's servers as read live, signed out (2027-01-01, its `AUDIT.md`):
+/// `/mcp` sends on to `/mcp/`, whose challenge names no metadata; only the
+/// root of each well-known address answers; the issuer is a proxy on the
+/// server's own host, read at its own OpenID address alone, with its tokens
+/// and registration at Auth0; and a public client is given a secret all the
+/// same. Its tokens' claims are assumed from what each sign-in asks for: no
+/// live token's have been read yet. What it was sent is kept.
+struct Drata {
+    seen: Mutex<Vec<HttpRequest>>,
+    /// The next token's claims, but for its `jti`.
+    says: Mutex<Value>,
+}
+
+impl Drata {
+    /// The token requests it was sent, each its address and its form.
+    fn traded(&self) -> Vec<(String, String)> {
+        self.seen.lock().unwrap().iter().filter(|r| r.url.ends_with("/oauth/token")).map(|r| (r.url.clone(), String::from_utf8(r.body.clone()).unwrap())).collect()
+    }
+
+    fn answer(&self, request: &HttpRequest) -> HttpResponse {
+        use base64::Engine as _;
+        let missing = HttpResponse { status: 404, ..HttpResponse::default() };
+        let Some([region, origin, _, auth0]) = DRATA_REGIONS.into_iter().find(|[_, origin, _, auth0]| [origin, auth0].iter().any(|base| request.url.starts_with(&format!("{base}/")))) else { return missing };
+        let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let at = request.url.strip_prefix(origin).or_else(|| request.url.strip_prefix(auth0)).unwrap();
+        match (request.method, at) {
+            ("POST", "/mcp") => HttpResponse { status: 307, headers: vec![("location".into(), format!("{origin}/mcp/"))], body: Vec::new() },
+            ("POST", "/mcp/") if request.header("authorization").is_none() => HttpResponse { status: 401, headers: vec![("www-authenticate".into(), "Bearer realm=\"drata-mcp\"".into())], body: Vec::new() },
+            ("POST", "/mcp/") => match said["method"].as_str() {
+                Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "drata" } } }), &[]),
+                Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "a_read", "annotations": { "readOnlyHint": true } }] } }), &[]),
+                _ => HttpResponse { status: 202, ..HttpResponse::default() },
+            },
+            ("GET", "/.well-known/oauth-protected-resource") => {
+                Vendor::json(200, json!({ "resource": origin, "authorization_servers": [format!("{origin}/auth0-proxy")], "scopes_supported": ["read:control", "update:control"], "bearer_methods_supported": ["header"] }), &[])
+            }
+            ("GET", "/auth0-proxy/.well-known/openid-configuration") => Vendor::json(
+                200,
+                json!({
+                    "issuer": format!("{origin}/auth0-proxy"),
+                    "authorization_endpoint": format!("{origin}/auth0-proxy/authorize"),
+                    "token_endpoint": format!("{auth0}/oauth/token"),
+                    "registration_endpoint": format!("{auth0}/oidc/register"),
+                    "revocation_endpoint": format!("{auth0}/oauth/revoke"),
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"]
+                }),
+                &[],
+            ),
+            ("POST", "/oidc/register") => {
+                Vendor::json(201, json!({ "client_id": format!("drata-dyn-{region}"), "client_secret": "secret-never-sent", "redirect_uris": said["redirect_uris"], "token_endpoint_auth_method": "none" }), &[])
+            }
+            ("POST", "/oauth/token") => {
+                let n = self.traded().len() + 1;
+                let mut claims = self.says.lock().unwrap().clone();
+                claims["jti"] = json!(format!("j-{n}"));
+                let part = |value: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+                let token = format!("{}.{}.c2ln", part(json!({ "alg": "RS256", "typ": "JWT" })), part(claims));
+                Vendor::json(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 3600, "refresh_token": format!("rt-drata-{n}") }), &[])
+            }
+            _ => missing,
+        }
+    }
+}
+
+impl Transport for Drata {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let answer = self.answer(&request);
+        self.seen.lock().unwrap().push(request);
+        Ok(answer)
+    }
+}
+
+/// `sibling_audiences` carried whole, from the shipped manifest through
+/// start, finish, what is kept and each renewal, in every region: Drata's
+/// tokens name an audience beside the server and Auth0's own issuer, so a
+/// sign-in that lost the list on the way would fail at Connect or at its
+/// first renewal. Another region's audience or issuer counts at neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drata_as_shipped_signs_in_and_renews_in_every_region() {
+    use pill_hub::{Config, Hub, ManualClock};
+    use pill_plugin::integration::SiblingAudience;
+    let scratch = Scratch::new("bridge2-drata");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Drata { seen: Mutex::default(), says: Mutex::new(Value::Null) });
+    hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+    let mcp = hub.way.mcp().expect("the hub's MCP servers").clone();
+    mcp.set_remote_transport(vendor.clone());
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let shipped = DRATA_REGIONS.map(|[_, origin, audience, auth0]| SiblingAudience { resource: origin.into(), audience: audience.into(), issuer: Some(format!("{auth0}/")) });
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    // Held back until a live sign-in has been seen: no new connection, no
+    // sign-in ahead of one, and one made before signs in and renews all the
+    // same.
+    let refused = member.cmd("integration.connect", json!({ "integration_id": "drata" })).unwrap_err().to_string();
+    assert!(refused.contains("is not offered yet"), "{refused}");
+    let refused = member.cmd("integration.remote_mcp_oauth_start", json!({ "integration_id": "drata", "fields": { "region": "us" }, "tier": "read_only" })).unwrap_err().to_string();
+    assert!(refused.contains("is not offered yet"), "{refused}");
+    assert!(vendor.seen.lock().unwrap().is_empty(), "its vendor is asked for nothing");
+    let node = "nod_01JD0000000000000000000074";
+    member.done("node.pair", json!({ "id": node, "name": "Studio server", "public_key": pill_hub::keys::digest("the-key-of-the-studio") }));
+    connected_before(&hub, "drata", node).await;
+
+    for (i, [region, origin, audience, auth0]) in DRATA_REGIONS.into_iter().enumerate() {
+        let [_, _, other_audience, other_auth0] = DRATA_REGIONS[(i + 1) % DRATA_REGIONS.len()];
+        let (url, pin, other_pin) = (format!("{origin}/mcp/"), format!("{auth0}/"), format!("{other_auth0}/"));
+        let ours = json!({ "iss": pin, "aud": [audience, format!("{auth0}/userinfo")] });
+        // Its audience from another region's issuer, the pin without its
+        // slash, another tenant or no one; and another region's audience,
+        // from its own issuer or that region's.
+        let never = [
+            json!({ "iss": other_pin, "aud": audience }),
+            json!({ "iss": auth0, "aud": audience }),
+            json!({ "iss": "https://evil.us.auth0.com/", "aud": audience }),
+            json!({ "aud": audience }),
+            json!({ "iss": pin, "aud": other_audience }),
+            json!({ "iss": other_pin, "aud": other_audience }),
+        ];
+        let profile = member.created("integration.profile_add", json!({ "integration_id": "drata", "name": region, "slug": region, "capability_tier": "read_only", "fields": { "region": region } }));
+        let key = token_key("drata", Some(&profile));
+        let ask = json!({ "integration_id": "drata", "profile_id": profile, "tier": "read_only" });
+        // Begun, and the address the browser came back at with `rest` after its state.
+        let begin = |member: &mut Client, rest: &str| {
+            let started = member.done("integration.remote_mcp_oauth_start", ask.clone())["output"].clone();
+            let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+            assert!(authorize.starts_with(&format!("{origin}/auth0-proxy/authorize?")), "{authorize}");
+            assert_eq!((param(&authorize, "resource"), param(&authorize, "client_id")), (origin.to_owned(), format!("drata-dyn-{region}")), "{authorize}");
+            json!({ "flow_id": started["flow_id"], "returned_url": format!("{}?code=code-drata&state={}{rest}", param(&authorize, "redirect_uri"), param(&authorize, "state")) })
+        };
+
+        // A return naming an issuer is held to the one discovered, never to
+        // the pin, which is for tokens alone: its code never traded.
+        let before = vendor.traded().len();
+        let returned = begin(&mut member, &format!("&iss={}", pin.replace(':', "%3A").replace('/', "%2F")));
+        let refused = member.cmd("integration.remote_mcp_oauth_finish", returned).unwrap_err().to_string();
+        assert!(refused.contains("its iss differs"), "{region}: {refused}");
+        assert_eq!(vendor.traded().len(), before, "{region}: the code was traded");
+
+        for says in &never {
+            *vendor.says.lock().unwrap() = says.clone();
+            let returned = begin(&mut member, "");
+            let refused = member.cmd("integration.remote_mcp_oauth_finish", returned).unwrap_err().to_string();
+            assert!(refused.contains("another audience"), "{region} {says}: {refused}");
+            assert_eq!(kept(&hub, &key), None, "{region} {says}");
+        }
+
+        // Drata's own, its return naming no issuer: signed in, the list kept
+        // with it as shipped.
+        *vendor.says.lock().unwrap() = ours.clone();
+        let returned = begin(&mut member, "");
+        let done = member.done("integration.remote_mcp_oauth_finish", returned)["output"].clone();
+        assert_eq!((done["state"].as_str(), done["tool_count"].as_u64()), (Some("done"), Some(1)), "{region}: {done}");
+        let first = store.load(&key).unwrap().0;
+        assert_eq!(first.sibling_audiences, shipped, "{region}");
+        assert!(first.token_audiences.is_empty(), "{region}: {:?}", first.token_audiences);
+        assert_eq!((first.issuer, first.resource), (format!("{origin}/auth0-proxy"), origin.to_owned()), "{region}");
+
+        // Renewed twice over, each from what the one before kept.
+        let run_out = || {
+            let (mut tokens, _) = store.load(&key).unwrap();
+            tokens.expires_at_ms = Some(now_ms() - 1);
+            store.save(&key, &tokens, now_ms()).unwrap();
+        };
+        let mut before = first.access_token;
+        for _ in 0..2 {
+            run_out();
+            let renewed = mcp.fresh_sign_in(&key, &[&url], "drata", None).await.unwrap_or_else(|why| panic!("{region}: {why}")).access_token;
+            assert!(renewed != before && kept(&hub, &key).as_deref() == Some(renewed.as_str()), "{region}: kept renewed");
+            assert_eq!(store.load(&key).unwrap().0.sibling_audiences, shipped, "{region}: and its list with it");
+            before = renewed;
+        }
+        let (asked, form) = vendor.traded().last().unwrap().clone();
+        assert!(asked == format!("{auth0}/oauth/token") && form.contains("grant_type=refresh_token"), "{region}: {asked} {form}");
+
+        // The same tokens at a renewal: refused, the one before kept.
+        for says in &never {
+            *vendor.says.lock().unwrap() = says.clone();
+            run_out();
+            assert_eq!(mcp.fresh_sign_in(&key, &[&url], "drata", None).await.map(|_| ()), Err(pill_hub::mcp_proxy::SIGNED_OUT), "{region} {says}");
+            assert_eq!(kept(&hub, &key).as_deref(), Some(before.as_str()), "{region} {says}: never kept");
+        }
+        // Its own again: nothing else stood in its way.
+        *vendor.says.lock().unwrap() = ours;
+        assert!(mcp.fresh_sign_in(&key, &[&url], "drata", None).await.is_ok(), "{region}");
+    }
+
+    assert!(vendor.traded().iter().all(|(_, form)| !form.contains("secret-never-sent")), "a public client sends no secret");
+    let network = &pill_hub::integrations::catalog().iter().find(|entry| entry.id == "drata").expect("Drata ships").manifest.permissions;
+    for request in vendor.seen.lock().unwrap().iter() {
+        let host = request.url.trim_start_matches("https://").split('/').next().unwrap();
+        assert!(network.allows(host) && !request.url.ends_with("/mcp"), "never sent: {}", request.url);
+    }
+}
+
 /// A plugin of the owner's that lists `sibling_audiences` is never one the
 /// hub signs in, though it was kept as approved: the same plugin without
 /// them is.
@@ -2671,6 +2882,17 @@ async fn a_plugin_in_test_is_no_integration_to_a_threads_sign_in() {
     // The owner signs it in all the same.
     let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": CIMD_PLUGIN, "profile_id": "work", "callback_origin": ORIGIN }))["output"].clone();
     assert_eq!(started["callback_mode"], "hub", "{started}");
+}
+
+/// A built-in held back and not connected is refused to a thread's sign-in
+/// as to the member's, and its vendor is asked for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_built_in_held_back_is_not_signed_in_by_a_thread_before_it_is_connected() {
+    let vendor = Arc::new(Drata { seen: Mutex::default(), says: Mutex::new(Value::Null) });
+    let w = ForThreads::new("bridge2-thread-held-back", vendor.clone(), |_| {}).await;
+    let refused = w.call(&w.setup, START, json!({ "integration_id": "drata", "fields": { "region": "us" }, "callback_origin": ORIGIN })).await.unwrap_err();
+    assert!(refused.contains("is not offered yet"), "{refused}");
+    assert!(vendor.seen.lock().unwrap().is_empty(), "its vendor is asked for nothing");
 }
 
 /// TP-4 residual R3: a sign-in whose return would have to be pasted is
