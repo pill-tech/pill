@@ -110,7 +110,8 @@ export function placeSays(p: Place, m: Machine): PermissionSays {
   const app = (p.permission_subject ?? "").trim() || "pill-node";
   const icon = placeIcon(p.kind);
   const again: Press = { label: t("common.kit.perm.checkAgain"), name: t("common.kit.perm.checkAgainName", { name: p.name }), busy: PLACE_WORDS.checking };
-  if (p.busy) return { word: PLACE_WORDS.checking, stands: false, icon, line: placeKindWords(p.kind, os), text: "", steps: [], press: again };
+  // Asked again, it keeps its steps: who follows them still has them, and they do not fold away under the press.
+  if (p.busy) return { word: PLACE_WORDS.checking, stands: false, icon, line: placeKindWords(p.kind, os), text: "", steps: placeSays({ ...p, busy: false }, m).steps, press: again };
   if (p.status === "ready") return { word: PLACE_WORDS.ready, stands: false, icon, line: placeKindWords(p.kind, os), text: "", steps: [] };
   if (p.status === "unmounted")
     return { word: PLACE_WORDS.unmounted, stands: true, icon: "i-plug", line: t("common.kit.perm.gone", { name: p.name }), text: t("common.kit.perm.goneText", { machine: m.name }), steps: [], press: again };

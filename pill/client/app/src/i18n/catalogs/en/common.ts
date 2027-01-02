@@ -230,7 +230,7 @@ export const common = english("common", {
   "kit.perm.foldersLine": "Turn on {what} under Files and Folders to let Pill read it",
   "kit.perm.foldersText": "Allow {app} to read {what} on {machine}.",
   "kit.perm.foldersUnder": "Under {app}, turn on {what}.",
-  "kit.perm.diskLine": "Turn on Full Disk Access to let Pill read it",
+  "kit.perm.diskLine": "Allow Full Disk Access to let Pill read it",
   "kit.perm.diskText": "Give {app} Full Disk Access on {machine}.",
   "kit.perm.turnOn": "Turn on {app}.",
   "kit.perm.quietLine": "macOS has not answered yet",

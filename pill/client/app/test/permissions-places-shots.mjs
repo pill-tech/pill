@@ -11,8 +11,10 @@
 // Either way, the rule between two rows starts under the name and ends with the list (or its panel), or the run fails.
 // So it does when a row's line leaves one word alone on its last line or, in a stacked row, breaks where the row has room
 // for it on one, when computer use's "Needs permissions" is in the fault colour or its page's first title touches the
-// line over it, and when a locked drive in Files is off the edges of the drive above it. What was measured is printed
-// either way, so a build from before a change has its numbers too.
+// line over it, and when a locked drive in Files is off the edges of the drive above it. So it does when File access has
+// a line over its drives that says to turn on a switch one of them has not (27.3), or a drive whose steps are open folds
+// them while it is checked again. What was measured is printed either way, so a build from before a change has its
+// numbers too.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -120,6 +122,11 @@ const DRIVE_EDGES = `(() => {
     return { name, icon: +(left(p.querySelector('.u-ic')) - left(all.querySelector('.u-ic'))).toFixed(1), words: +(words(p, name) - words(all, 'Macintosh HD')).toFixed(1), column: pill ? +(title.right - pill.right).toFixed(1) : null, window: pill ? +(innerWidth - pill.right).toFixed(1) : null, stacked: !!pill && pill.top > p.querySelector('.u-perm-s').getBoundingClientRect().bottom };
   });
 })()`;
+/** File access's list: the line over it, each locked drive's word, and whether its steps are offered and open. */
+const DRIVE_STEPS = `(() => ({
+  lead: document.querySelector('.pfab .u-perm-lead')?.textContent.trim() ?? '',
+  rows: [...document.querySelectorAll('.pfab .u-perm')].filter((p) => p.querySelector('.u-perm-a')).map((p) => ({ name: p.querySelector('.u-perm-n').textContent.trim(), word: p.querySelector('.u-state').textContent.trim(), steps: !!p.querySelector('.u-perm-how'), open: !!p.querySelector('.u-perm-steps')?.checkVisibility() })),
+}))()`;
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, hover: !finger, quiet: true, dist });
   try {
@@ -137,7 +144,7 @@ for (const [view, width, height, finger] of VIEWS) {
       // The page from its start, the drives stood in.
       const fresh = async () => {
         await reload(app, { query: theme === "light" ? "?mode=paper" : "?mode=ink" });
-        await app.run(`(() => { const P = __pill.the(), read = P.read.bind(P); P.read = async (name, args) => (name === "files.volumes" ? { node: args.node, os: "macos", home: "/Users/sam", volumes: ${J(DRIVES)}, volumes_rev: 1 } : read(name, args)); return true; })()`);
+        await app.run(`(() => { const P = __pill.the(), read = P.read.bind(P); P.read = async (name, args) => { if (name !== "files.volumes") return read(name, args); if (args.fresh) await new Promise((r) => setTimeout(r, 800)); return { node: args.node, os: "macos", home: "/Users/sam", volumes: ${J(DRIVES)}, volumes_rev: 1 }; }; return true; })()`);
       };
       await fresh();
       const PLACES = ["places", { kind: "settings-page", area: "places", path: [node, "computer-use"] }, ".pcu .u-perm-list > li", ".pcu .u-perms"];
@@ -199,6 +206,20 @@ for (const [view, width, height, finger] of VIEWS) {
         for (const off of rule.bad) failures.push(`${file}: ${off}`);
         writeFileSync(join(out, `${file}.png`), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
         count++;
+        if (name === "file-access") {
+          const at = await app.run(DRIVE_STEPS), none = state.endsWith("27-3");
+          if (none ? at.lead || at.rows.some((r) => !r.steps) : !at.lead || at.rows.some((r) => r.steps)) failures.push(`${file}: one line for every drive, or each its own steps: ${J(at)}`);
+          if (!none) continue;
+          // Checked again with its steps open: open while the answer is out, and once it is the same.
+          await app.run(`([...document.querySelectorAll('.pfab .u-perm')].find((p) => p.textContent.includes('Archive')).querySelector('.u-perm-a button').click(), true)`);
+          await wait(400);
+          const during = (await app.run(DRIVE_STEPS)).rows.find((r) => r.name === "Archive");
+          await app.until(`![...document.querySelectorAll('.pfab .u-state')].some((e) => e.textContent.trim() === 'Checking')`, 5_000);
+          await wait(300);
+          const back = (await app.run(DRIVE_STEPS)).rows.find((r) => r.name === "Archive");
+          console.log(`${file}: checked again ${J({ during, back })}`);
+          if (during.word !== "Checking" || !during.open || back.word !== "Needs access" || !back.open) failures.push(`${file}: the open steps fold while the drive is checked again: ${J({ during, back })}`);
+        }
       }
     }
     console.log(`places ${label} ${view}`);

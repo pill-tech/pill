@@ -1946,6 +1946,11 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
   const { vols, os, why, looking, pressed, look } = useMachineDrives(id, () => props.online(), (row) => giveBack(box, row));
   const here = useThisComputer(id);
   const machine = (): Machine => ({ name: name(), os: os() || str(props.n.os), here: here(), macos: macOf(props.n).macos });
+  // As last read: a row that is asked again takes nothing away from over the list or from the other rows.
+  const said = createMemo(() => (vols() ?? []).map((v) => placeSays(volumePlace(v), machine())));
+  // One line over the list names the switch for every drive. macOS 27.3 has none for Full Disk Access: with such a drive
+  // the line would be wrong of it, so each row says its own steps instead, as computer use's rows do.
+  const byHand = () => said().some((s) => s.byHand);
   const build = stableItems<Row>();
   const items = createMemo((): PermissionItem[] =>
     build(
@@ -1962,9 +1967,8 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
         get says() {
           return placeSays(volumePlace(latest(), pressed() === vid), machine());
         },
-        // macOS 27.3 has no switch the lead could name: the row says its steps instead, as computer use's rows do.
         get how() {
-          return this.says.byHand;
+          return byHand();
         },
         onPress: () => look(true, vid),
         };
@@ -2004,7 +2008,7 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
           <LSection find="Drives and folders" name={t("settings.places.drivesFolders")} note={volumeTally(vols())}>
             <PermissionList
               label={t("settings.places.drivesFolders2", { name: name() })}
-              lead={items().some((x) => x.says.stands && x.says.steps.length && !x.says.byHand) ? leadLine(machine(), str(vols()?.find((v) => str(v.permission_subject))?.permission_subject)) : ""}
+              lead={!byHand() && said().some((s) => s.steps.length) ? leadLine(machine(), str(vols()?.find((v) => str(v.permission_subject))?.permission_subject)) : ""}
               items={items()}
             />
           </LSection>

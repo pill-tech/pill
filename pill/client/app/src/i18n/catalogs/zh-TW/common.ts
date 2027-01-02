@@ -229,7 +229,7 @@ export const common: Translated<typeof en> = {
   "kit.perm.foldersLine": "在「檔案與檔案夾」中開啟{what}的開關，讓 Pill 讀取",
   "kit.perm.foldersText": "允許{app}讀取{machine}上的{what}。",
   "kit.perm.foldersUnder": "在{app}下方開啟{what}的開關。",
-  "kit.perm.diskLine": "開啟「完全取用磁碟」，讓 Pill 讀取",
+  "kit.perm.diskLine": "授予「完全取用磁碟」權限，讓 Pill 讀取",
   "kit.perm.diskText": "在{machine}上授予{app}「完全取用磁碟」權限。",
   "kit.perm.turnOn": "開啟{app}的開關。",
   "kit.perm.quietLine": "macOS 尚未回應",

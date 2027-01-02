@@ -36,6 +36,7 @@ test("ruling 17: each permission_kind has its word, its short line, its full sen
     assert.deepEqual(added.steps.slice(2), perm.overrideSteps("full_disk_access", macos, "Ghostty").slice(1), "one set of words with the setup guide");
     assert.equal(added.byHand, true);
     assert.equal(added.text, fda.text);
+    assert.equal(added.line, "Allow Full Disk Access to let Pill read it", "no switch is named that is not there");
   }
   assert.deepEqual(perm.placeSays({ ...drive, permission_kind: "macos_full_disk_access" }, { ...MAC, macos: "27.2" }), fda, "27.2 still has the switch");
   const files = perm.placeSays({ ...drive, kind: "removable", permission_kind: "macos_removable_volumes" }, { ...MAC, macos: "27.3" });
@@ -77,6 +78,15 @@ test("ruling 18: a place reads Allowed, Needs access, Can't be read, Not connect
   const busy = perm.placeSays({ name: "NAS", kind: "network", status: "unreadable", busy: true }, MAC);
   assert.equal(busy.word, "Checking");
   assert.equal(busy.stands, false);
+  assert.deepEqual(busy.steps, [], "it had none");
+  // Asked again, a drive keeps the steps it had: they never fold away under the press.
+  for (const macos of ["27.2", "27.3"]) {
+    const locked = { name: "Archive", kind: "external", status: "needs_permission", permission_kind: "macos_full_disk_access", permission_subject: "Pill" };
+    const asked = perm.placeSays({ ...locked, busy: true }, { ...MAC, macos });
+    assert.equal(asked.word, "Checking");
+    assert.ok(asked.steps.length > 1);
+    assert.deepEqual(asked.steps, perm.placeSays(locked, { ...MAC, macos }).steps, macos);
+  }
 
   assert.equal(perm.placeIcon("internal"), "i-drive");
   assert.equal(perm.placeIcon("removable"), "i-usb");
