@@ -15,6 +15,7 @@ import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
+const SYNC_SRC = resolve(APP, "../sync/src");
 
 // What stands in for each module, by its path under `src/`. The world they read is `globalThis.__aki`:
 // `{ rows: { kind: { id: row } }, sent: [], went: [] }`.
@@ -107,7 +108,7 @@ export function labStubs() {
       if (!id.startsWith("\0aki:")) return null;
       const key = id.slice(5);
       if (key === "css") return appCss();
-      return key === "@pill/sync" ? PILL_SYNC : STUBS[key] + inertRest(SRC, key, STUBS[key]);
+      return key === "@pill/sync" ? PILL_SYNC + inertRest(SYNC_SRC, "index", PILL_SYNC) : STUBS[key] + inertRest(SRC, key, STUBS[key]);
     },
   };
 }
@@ -122,7 +123,7 @@ export async function labServer({ port = 0 } = {}) {
     logLevel: "error",
     appType: "spa",
     // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
-    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    // then finds the dependencies mid-load and can refuse the page a module (504): with no HMR to reload it, it never draws.
     optimizeDeps: { entries: ["test/fixtures/asks-interactive-lab/main.tsx"] },
     server: { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     plugins: [labStubs(), solid()],

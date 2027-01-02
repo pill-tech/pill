@@ -223,7 +223,7 @@ export async function vaultLabServer({ port = 0 } = {}) {
     appType: "spa",
     resolve: { alias: SYNC_ALIAS },
     // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
-    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    // then finds the dependencies mid-load and can refuse the page a module (504): with no HMR to reload it, it never draws.
     optimizeDeps: { entries: ["test/fixtures/vault-lab/main.tsx"] },
     server: { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
     plugins: [labStubs(), solid()],

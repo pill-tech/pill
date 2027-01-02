@@ -15,6 +15,7 @@ import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
+const SYNC_SRC = resolve(APP, "../sync/src");
 
 // What stands in for each module, by its path under `src/`, and for `@pill/sync`. The world they read is
 // `globalThis.__mrl`: `{ renders: [], deliverables: [], sent: [], went: [], refuse: {} }`. A read answers from it; a
@@ -124,7 +125,7 @@ export function labStubs() {
       if (!id.startsWith("\0mrl:")) return null;
       const key = id.slice(5);
       if (key === "css") return appCss();
-      return key === "@pill/sync" ? PILL_SYNC : STUBS[key] + inertRest(SRC, key, STUBS[key]);
+      return key === "@pill/sync" ? PILL_SYNC + inertRest(SYNC_SRC, "index", PILL_SYNC) : STUBS[key] + inertRest(SRC, key, STUBS[key]);
     },
   };
 }
@@ -139,7 +140,7 @@ export async function labServer({ ssr = false, port = 0 } = {}) {
     logLevel: "error",
     appType: ssr ? "custom" : "spa",
     // This lab's page alone is scanned for dependencies. Vite scans every lab's by default, fails on their `virtual:` styles,
-    // then finds the dependencies mid-load and refuses the page a module (504): with no HMR to reload it, it never draws.
+    // then finds the dependencies mid-load and can refuse the page a module (504): with no HMR to reload it, it never draws.
     // The render test, which has no page, is served the same: both find the one cache.
     optimizeDeps: { entries: ["test/fixtures/media-render-lab/main.tsx"] },
     server: ssr ? { middlewareMode: true, hmr: false, ws: false } : { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
