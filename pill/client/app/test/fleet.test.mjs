@@ -881,6 +881,118 @@ test("Updates left with a read or a look out: Places has the versions it answers
   }
 });
 
+/** What the row Updates says on the list of Settings: drawn there at a phone's width alone. */
+const LISTED = `[...document.querySelectorAll('.us-root .us-row')].find((r) => /^Updates/.test(r.textContent.trim()))?.querySelector('.us-row-v')?.textContent.trim()`;
+/** Leaves Updates for the list of Settings, whose row then says `words`. */
+async function toList(app, words) {
+  await app.run(`(location.hash = '#/settings', true)`);
+  await app.until(`!${UPD} && !!${LISTED}`, 15_000);
+  assert.equal(await app.run(LISTED), words);
+}
+const LOOK_FAILED = `[...document.querySelectorAll('.u-toast-card')].some((c) => c.textContent.includes("Couldn't check for updates"))`;
+/** Answers the oldest `n` reads held back (all, left out), and gives what they say time to be drawn. */
+async function answered(app, n) {
+  assert.ok((await heldReads(app)) > 0, "no read was out");
+  await app.run(`__pill.fleet.answer(${n ?? ""})`);
+  await sleep(300);
+}
+/** Updates open with its first read answered (nothing wrong), then a look that fails after `checkMs` under way. */
+async function lookUnderWay(app, checkMs = 4000) {
+  const put = () => app.run(`__pill.fleet.fixture({ state: "none", away: false, redpill: true, holdStatus: true, check: "failed", checkMs: ${checkMs} })`);
+  await put();
+  await updates(app);
+  await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+  await answered(app);
+  await app.until(`!!${UPD}?.querySelector('[data-row=track]')`);
+  assert.equal(await heldReads(app), 0, "a read was out before the look");
+  await app.run(click(UPD, "Check for updates"));
+  await app.until(`__pill.fleet.sent().some((s) => s.name === 'fleet.check')`);
+  return put;
+}
+
+test("a read begun during a look that fails, its page left, answers after the look: the list of Settings still says it failed", async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    const put = await lookUnderWay(app);
+    step("the row is told again while the look is out: the open page reads, from before the look said anything");
+    await put();
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await toList(app, "Up to date");
+    assert.equal(await app.run(LOOK_FAILED), false, "the look answered before the page was left");
+    await app.until(LOOK_FAILED, 10_000);
+    await app.until(`${LISTED} === "Couldn't check"`);
+
+    step("then the read answers");
+    await answered(app);
+    assert.equal(await app.run(LISTED), "Couldn't check", "a read older than the look's answer replaced it");
+  } finally {
+    await app.close();
+  }
+});
+
+test("the same with Updates opened again during the look: that page's read never replaces what the look said", async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    await lookUnderWay(app);
+    step("left and opened again while the look is out: the page now open has asked for no look, and reads");
+    await toList(app, "Up to date");
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await toList(app, "Up to date");
+    assert.equal(await app.run(LOOK_FAILED), false, "the look answered before the page was left");
+    await app.until(LOOK_FAILED, 10_000);
+    await app.until(`${LISTED} === "Couldn't check"`);
+
+    step("then the read answers");
+    await answered(app);
+    assert.equal(await app.run(LISTED), "Couldn't check", "a read older than the look's answer replaced it");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a page left with a read out, then a look on a later visit: the late read never replaces what that look said", async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    await app.run(`__pill.fleet.fixture({ state: "none", away: false, redpill: true, holdStatus: true, check: "failed" })`);
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+    await toList(app, "Up to date");
+    const late = await heldReads(app);
+
+    step("opened again, and a look that fails");
+    await updates(app);
+    await app.until(`__pill.fleet.held().then((n) => n > ${late}) && !!${button(UPD, "Check for updates")}`);
+    await app.run(click(UPD, "Check for updates"));
+    await app.until(LOOK_FAILED, 10_000);
+    await toList(app, "Couldn't check");
+
+    step("the first visit's read answers last");
+    await answered(app, late);
+    assert.equal(await app.run(LISTED), "Couldn't check", "a read from before the look replaced what it said");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a page left with a read out and no look since: the list of Settings takes how the hub's last look went from it", async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    // `raw`: the hub's own last look failed.
+    for (const [raw, was, now] of [[true, "Up to date", "Couldn't check"], [false, "Couldn't check", "Up to date"]]) {
+      step(`left saying "${was}", then the read says "${now}"`);
+      await app.run(`__pill.fleet.fixture({ state: "none", away: false, raw: ${raw}, holdStatus: true })`);
+      await updates(app);
+      await app.until(`__pill.fleet.held().then((n) => n > 0)`);
+      await toList(app, was);
+      await answered(app);
+      assert.equal(await app.run(LISTED), now, "what the left page's read said was not kept");
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("Updates opened while the line is down: the machines are read once it is back, with nothing polling", async (t) => {
   const app = await openApp({ restartable: true, signal: t.signal });
   const lineUp = `(() => { const s = __pill.the().status; return s.line === 'open' && s.caughtUp && s.sync.phase === 'ready'; })()`;

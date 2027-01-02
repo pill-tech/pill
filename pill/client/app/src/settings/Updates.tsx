@@ -503,7 +503,8 @@ const [lastLookFailed, setLastLookFailed] = createSignal(false, { ownedWrite: tr
 let statusAsked = 0;
 let lastAnswerTaken = 0;
 let lastFailureSaid = 0;
-// Looks asked for so far: a status read knows whether one began since it did, by a page opened after its own too.
+// Goes up as a look asked for begins, and again as it says how it went: a status read knows whether either came since it
+// was asked for, whichever page the look was asked for on.
 let asks = 0;
 /** Whether the desktop app updates this hub, as `fleet.status` last said; null before it has. Kept as `versions` is. */
 const [hubManaged, setHubManaged] = createSignal<boolean | null>(null, { ownedWrite: true });
@@ -1245,6 +1246,10 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     const mine = lookOwn();
     try {
       const c = await checkNow();
+      // Said: a read begun while the hub looked is older than this, whichever page asked for it. Kept at once, before the
+      // app's own look is in: by then a later look may have said otherwise.
+      asks++;
+      setLastLookFailed(!!c.check_code);
       // A release found arrives with the workspace row; when the hub looked, and whether it failed, from here. The
       // status is read again too: what the look found is offered against the machines connected now.
       if (st()) setSt((s) => (s ? { ...s, checked_at: c.checked_at ?? null, check_code: c.check_code ?? null } : s));
@@ -1252,7 +1257,6 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       const d = await mine;
       const mineNow = d && actionable(d) && d.version ? plainVersion(d.version) : "";
       setAskedFailed(d && ownHub() ? ownLookFailed(d) : !!c.check_code);
-      setLastLookFailed(!!c.check_code);
       // Its own hub's update is the app's: what the app found is what there is to say.
       if (mineNow && !sameRelease(mineNow, hadOwn)) {
         setFound(t("settings.updates.updateAvailable2", { mineNow }));
@@ -1271,6 +1275,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       if (c.check_code) toast({ text: t("settings.updates.couldntCheckUpdates"), tone: "fault" });
     } catch (e) {
       if (!(hubUpdating() || lineDown(e))) {
+        asks++;
         setCheckRefused(true);
         setAskedFailed(true);
         setLastLookFailed(true);
