@@ -298,10 +298,12 @@ test("a thread's own prompt cache in its More, under a finger on a phone: opened
       const at = await tap(item(words));
       assert.ok(at.h >= 44, `a finger's choice: ${at.h}`);
       await app.until(`!${item("Prompt cache")}`, 5_000);
+      // Its toast slides in over More: until it has come and gone, a tap on More can land on the toast's Dismiss.
+      await app.until(`[...document.querySelectorAll('.u-toast-t')].some((e) => e.textContent.trim().startsWith(${J(`Prompt cache: ${words}`)}))`, 5_000);
+      await app.until(`!document.querySelector('.u-toast-item')`, 15_000);
     };
     await pick("1 hour");
     await kept(() => one(app.hub, "thread", thread.id ?? thread), (r) => r.prompt_cache_ttl === "1h", "an hour");
-    await app.until(`[...document.querySelectorAll('.u-toast-t')].some((e) => e.textContent.trim() === 'Prompt cache: 1 hour')`, 5_000);
     await pick("5 minutes");
     await kept(() => one(app.hub, "thread", thread.id ?? thread), (r) => r.prompt_cache_ttl === "5m", "five minutes");
     await pick("Automatic");

@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { samplePdf } from "./pdf-fixtures.mjs";
 import { pageDrawn } from "./pdf-page-drawn.mjs";
+import { dblclicker } from "./pdf-dblclick.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
@@ -768,6 +769,7 @@ async function openChrome(url, flags = []) {
     await mouse("mouseReleased", last.x, last.y, { buttons: 0, clickCount: 1 });
   };
   const click = (p) => drag([p]);
+  const dblclick = dblclicker(mouse, run);
   /** A press held: pressed, moved, and let go as separate steps (keys between them). */
   const press = async (p) => {
     await mouse("mouseMoved", p.x, p.y, { button: "none" });
@@ -790,7 +792,7 @@ async function openChrome(url, flags = []) {
     await new Promise((r) => setTimeout(r, 200));
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   };
-  return { run, until, drag, click, press, moveTo, release, key, type, shot, size, close, said, requests };
+  return { run, until, drag, click, dblclick, press, moveTo, release, key, type, shot, size, close, said, requests };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -1065,8 +1067,7 @@ describe("Acrobat parity in Chrome", { skip: (!process.env.CHROME && "CHROME is 
 
     // Typed again with a double click, its words kept and added to.
     const c1 = await centerOf(page, SELECTED_TEXT);
-    await page.click(c1);
-    await page.click(c1);
+    await page.dblclick(c1);
     await page.until(`document.activeElement?.classList.contains("pdfe-typing") && document.activeElement.value === "Hello from Pill"`);
     await page.type(" and edited");
     await page.key("Enter", CTRL);
