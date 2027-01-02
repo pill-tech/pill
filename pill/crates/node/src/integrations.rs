@@ -709,8 +709,8 @@ struct RunFolders {
     _settings: Option<Scratch>,
     /// Its `TMPDIR`, where that must be short ([`short_dirs::make_once`]).
     _short: Option<short_dirs::Once>,
-    /// The sign-in it was given a copy of and may renew, put back in its
-    /// profile before these go ([`Runner::commit_back`]).
+    /// The sign-in it was given a copy of and may renew, looked at before
+    /// `_settings`, which it is in, goes ([`Runner::commit_back`]).
     commit_back: Option<CommitBack>,
 }
 
@@ -1728,17 +1728,24 @@ impl Runner {
     /// one too: the lock is waited for only until then. A sign-in may hold it for
     /// minutes, so the answer waits [`COMMIT_BACK_WAIT`] at most, the look at what
     /// the run left included; what is to be put back waits on.
+    ///
+    /// The run's settings folder, which the copies are in, goes with that look: it
+    /// stays until the look is over, whoever still waits, and is gone before the
+    /// lock is waited for. The run's other folders are left to `prepared`.
     async fn commit_back(&self, run: &IntegrationRunSpec, prepared: &mut Prepared, under_way: &owner_step::UnderWay) {
-        let Some(mut back) = prepared._scratch.as_mut().and_then(|folders| folders.commit_back.take()) else { return };
+        let Some(folders) = prepared._scratch.as_mut() else { return };
+        let Some(mut back) = folders.commit_back.take() else { return };
         let (locks, integration, profile) = (self.clone(), run.integration_id.trim().to_owned(), run.profile.trim().to_owned());
         let (runner, run, under_way) = (self.clone(), run.clone(), under_way.clone());
         let removed = move |under_way: &owner_step::UnderWay, wipes: u64| under_way.called_off() || runner.wipes_now(&run) != wipes;
         if removed(&under_way, back.wipes) {
             return;
         }
+        let settings = folders._settings.take();
         let writing = tokio::spawn(async move {
             let looked = tokio::task::spawn_blocking(move || {
                 back.look();
+                drop(settings);
                 back
             });
             let Ok(back) = looked.await else { return };
@@ -18758,6 +18765,58 @@ done
         let ((), left) = tokio::join!(commit, removal);
         assert_eq!(left, 0, "the removal does not wait for one that waits for it");
         assert_eq!(std::fs::read(&file).unwrap(), was.as_bytes(), "called off");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a call renewed is put back though the call is given up on before it
+    /// was even looked at: the folder it is in stays until then, and is gone
+    /// before the profile's turn is waited for.
+    #[test]
+    fn a_sign_in_renewed_by_a_call_given_up_on_is_put_back() {
+        use futures::FutureExt;
+        if !confinable() {
+            return;
+        }
+        let RenewedSignIn { tool, rel, was, now, back } = every_system_tests::renewed_sign_ins().remove(0);
+        let dir = scratch("kept-apart-renewed-given-up");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        let parts: Vec<&str> = rel.split('/').collect();
+        let file = put(&runner.profile_dir(tool, "work").unwrap(), &parts, was.as_bytes());
+        let run = IntegrationRunSpec { integration_id: tool.into(), proxied: true, ..spec("ex-tool", &[]) };
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).max_blocking_threads(1).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let mut prepared = runner.prepare(&run, &[], false, false).unwrap();
+            let (settings, work) = (Path::new(&prepared.env["XDG_CONFIG_HOME"]).parent().unwrap().to_path_buf(), prepared.cwd.clone());
+            put(&settings, &parts, now.as_bytes());
+            let under_way = owner_step::UnderWay::new(&runner, &run);
+            let lock = runner.profile_lock(tool, "work");
+            let (turn, held) = (lock.clone().lock_owned().await, Arc::strong_count(&lock));
+            // The runtime's one blocking thread is taken: the look waits for it.
+            let (gate, gated) = std::sync::mpsc::channel::<()>();
+            let holding = tokio::task::spawn_blocking(move || {
+                let _ = gated.recv();
+            });
+
+            // Asked once, then given up on, and all the run had with it.
+            assert!(runner.commit_back(&run, &mut prepared, &under_way).now_or_never().is_none(), "it waits for the look");
+            drop((prepared, under_way));
+            assert!(!work.exists(), "the run's other folders went with it");
+            assert!(settings.join(rel).exists(), "what is still to be looked at did not");
+
+            gate.send(()).unwrap();
+            holding.await.unwrap();
+            in_line(&lock, held).await;
+            assert!(!settings.exists(), "gone before its turn came");
+            assert_eq!(std::fs::read(&file).unwrap(), was.as_bytes(), "never before its turn");
+            drop(turn);
+            // Its turn is let go of once it is written.
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while Arc::strong_count(&lock) >= held {
+                assert!(std::time::Instant::now() < deadline, "its turn is never over");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        assert_eq!(every_system_tests::said(&file), every_system_tests::said_by(&back));
         let _ = std::fs::remove_dir_all(dir);
     }
 
