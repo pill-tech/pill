@@ -2012,20 +2012,36 @@ pub fn running_beside_probes(node: &NodeProcess) -> Vec<String> {
         }
         let pid = pid.as_u32();
         if alive(pid) {
-            let whose = if of_a_thread { "a thread's" } else { "no thread's" };
-            let parent = process.parent().map_or(0, Pid::as_u32);
-            found.push((pid, format!("{pid} ({whose}, parent {parent}): {}", cut_command(process))));
+            let parent = process.parent().map(|parent| (parent.as_u32(), table.process(parent).map(whole_command)));
+            found.push((pid, what_runs(pid, of_a_thread, parent, node.as_u32(), &whole_command(process))));
         }
     }
     found.sort_unstable();
     found.into_iter().map(|(_, what)| what).collect()
 }
 
-/// Whether a command is one the engine asks a harness's version, or its newest
-/// release, with (`zeron_engine::harness_updates`): `--version` of any, and
-/// what Grok and Hermes are asked in words of their own. Those words are
-/// plain enough to be another program's, so there the program is looked at
-/// too: the word before them, as a script's interpreter comes first.
+/// A line of [`running_beside_probes`]: a process, its whole command however
+/// long (an installed harness's path alone can pass 70 characters, and what
+/// it was asked comes after), and what started it. `parent` is its parent's
+/// id and command, as the same look at the processes had them.
+pub fn what_runs(pid: u32, of_a_thread: bool, parent: Option<(u32, Option<String>)>, node: u32, command: &str) -> String {
+    let whose = if of_a_thread { "a thread's" } else { "no thread's" };
+    let parent = match parent {
+        Some((parent, _)) if parent == node => format!("parent {parent}, the node"),
+        Some((parent, Some(started_by))) => format!("parent {parent} ({started_by}), node {node}"),
+        Some((parent, None)) => format!("parent {parent} (gone), node {node}"),
+        None => format!("no parent, node {node}"),
+    };
+    format!("{pid} ({whose}, {parent}): {command}")
+}
+
+/// Whether a command is one the engine looks at a harness with
+/// (`zeron_engine::harness_updates`), changing nothing: `--version` of any;
+/// what Grok and Hermes are asked in words of their own, and `doctor` of
+/// Claude Code, which names its release channel; and what a package manager
+/// is asked about a harness it installed. Those words are plain enough to be
+/// another program's, so there the program is looked at too: the word before
+/// them, as a script's interpreter comes first.
 pub fn asks_a_version(command: &[std::ffi::OsString]) -> bool {
     // `grok`, and what its launcher may run in its place: `grok-linux-x64`.
     let is = |program: &str, name: &str| {
@@ -2037,6 +2053,13 @@ pub fn asks_a_version(command: &[std::ffi::OsString]) -> bool {
         [.., "--version"] => true,
         [.., program, "version"] => is(program, "grok"),
         [.., program, "update", "--check"] => is(program, "grok") || is(program, "hermes"),
+        [.., program, "doctor"] => is(program, "claude"),
+        // Who owns an installed file, and the release Homebrew has of it.
+        [.., program, "-S", _] => Path::new(program).file_name().is_some_and(|file| file == "dpkg-query"),
+        [.., program, "-qf", "--qf", r"%{NAME}\n", _] => is(program, "rpm"),
+        [.., program, "-Qqo", _] => is(program, "pacman"),
+        [.., program, "--prefix"] => is(program, "brew"),
+        [.., program, "info", "--cask" | "--formula", "--json=v2", _] => is(program, "brew"),
         _ => false,
     }
 }
@@ -2056,9 +2079,13 @@ pub fn command_of(pid: u32) -> String {
     table.process(sysinfo::Pid::from_u32(pid)).map(cut_command).unwrap_or_default()
 }
 
-fn cut_command(process: &sysinfo::Process) -> String {
+fn whole_command(process: &sysinfo::Process) -> String {
     let words: Vec<String> = process.cmd().iter().map(|word| word.to_string_lossy().into_owned()).filter(|word| !word.is_empty()).collect();
-    let line = words.join(" ");
+    words.join(" ")
+}
+
+fn cut_command(process: &sysinfo::Process) -> String {
+    let line = whole_command(process);
     if line.chars().count() > 70 { format!("{}...", line.chars().take(70).collect::<String>()) } else { line }
 }
 

@@ -998,12 +998,21 @@ async fn only_a_version_probe_is_passed_over_when_hermes_is_asked_for_updates() 
     passes_over_only_the_probe("hermes", "update --check").await;
 }
 
+/// The same of Claude Code, whose `doctor` the engine asks for its release
+/// channel.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_version_probe_is_passed_over_when_claude_is_asked_for_its_channel() {
+    passes_over_only_the_probe("claude", "doctor").await;
+}
+
 /// Runs a node beside a `program` that never answers `asked`, and looks at
 /// what is said to run while the engine waits for it. `--version` is asked
 /// of each harness at start, to take its newest install; anything else only
 /// in a check for a newer release, which the hub orders.
 #[cfg(unix)]
 async fn passes_over_only_the_probe(program: &str, asked: &str) {
+    let harness = if program == "claude" { "claude-code" } else { program };
     let scratch = Scratch::new("probes");
     let told = scratch.dir.join("told");
     std::fs::create_dir_all(&told).unwrap();
@@ -1043,14 +1052,14 @@ async fn passes_over_only_the_probe(program: &str, asked: &str) {
         let policies = node.data.join("engine/harness-update-prefs.json");
         let switched_off = || {
             let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&policies).ok()?).ok()?;
-            (kept["policies"][program] == "off").then_some(())
+            (kept["policies"][harness] == "off").then_some(())
         };
         while switched_off().is_none() {
             assert!(Instant::now() < until, "{program}'s own checks were not switched off: {}", node.log_tail());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         hub.hellos(1, SOON).await;
-        let order = HarnessUpdatesOrder { id: "probe-check".into(), harness: program.into(), action: HarnessUpdatesAction::Check };
+        let order = HarnessUpdatesOrder { id: "probe-check".into(), harness: harness.into(), action: HarnessUpdatesAction::Check };
         assert!(hub.send(&HubFrame::HarnessUpdates(order)));
     }
     while probes().is_empty() {
@@ -1094,6 +1103,9 @@ async fn passes_over_only_the_probe(program: &str, asked: &str) {
     let lists = |pid: u32| listed.iter().any(|what| what.starts_with(&format!("{pid} (")));
     assert!(!lists(launcher) && !lists(plain), "a version probe is passed over: {launcher} and {plain} in {listed:#?}");
     assert!(lists(of_a_thread), "what carries a thread's mark is listed, wherever it runs: {of_a_thread} in {listed:#?}");
+    // Said with what started it, whole: the program's path, and what it was asked.
+    let started_by = format!("/{program} {asked}), node {}): sleep 600", node.pid());
+    assert!(listed.iter().any(|what| what.starts_with(&format!("{of_a_thread} (a thread's, parent {launcher} (")) && what.ends_with(&started_by)), "{listed:#?}");
     assert!(!stray_of_a_thread && lists(stray.id()), "what the node did not start is listed, of no thread: {} in {listed:#?}", stray.id());
     // Still starting. What it leaves running goes as `node` is dropped.
     node.kill();
@@ -1155,6 +1167,15 @@ fn a_version_probe_is_told_by_its_program_and_its_words() {
         "/opt/grok-linux-x64 version",
         "grok update --check",
         "/venv/bin/python /home/a/.local/bin/hermes update --check",
+        "/opt/pill-harnesses/managed/claude-code/2.1.358/pkg/node_modules/.bin/claude doctor",
+        "/opt/claude-code/bin/claude.exe doctor",
+        "node /bin/claude doctor",
+        "/usr/bin/dpkg-query -S /usr/bin/claude",
+        r"/usr/bin/rpm -qf --qf %{NAME}\n /usr/bin/claude",
+        "/usr/bin/pacman -Qqo /usr/bin/claude",
+        "/bin/bash /opt/homebrew/bin/brew --prefix",
+        "/opt/homebrew/bin/brew info --cask --json=v2 claude-code",
+        "/opt/homebrew/bin/brew info --formula --json=v2 opencode",
     ] {
         assert!(asks(line), "{line}");
     }
@@ -1172,9 +1193,38 @@ fn a_version_probe_is_told_by_its_program_and_its_words() {
         "/home/grok/bin/tool version",
         "brew update --check",
         "cursor-agent --version now",
+        "claude",
+        "doctor",
+        "claude update",
+        "claude doctor extra",
+        "claude -p doctor",
+        "/home/claude/bin/tool doctor",
+        "brew doctor",
+        "flutter doctor",
+        "dpkg -S /usr/bin/claude",
+        "dpkg-query -W claude",
+        "rpm -e claude",
+        "pacman -S claude",
+        "npm --prefix",
+        "brew upgrade --cask claude-code",
+        "brew info claude-code",
     ] {
         assert!(!asks(line), "{line}");
     }
+}
+
+/// What is found running is said whole: a managed harness's path alone passes
+/// 70 characters, and what it was asked, the part that tells a probe, comes
+/// after it. So is what started it, when that is not the node.
+#[test]
+fn what_runs_is_said_whole_and_with_what_started_it() {
+    let claude = "/opt/pill-harnesses/managed/claude-code/2.1.358/pkg/node_modules/.bin/claude";
+    assert!(claude.chars().count() > 70, "{claude}");
+    let update = format!("{claude} update");
+    assert_eq!(what_runs(1507, false, Some((1465, Some("pill-node".into()))), 1465, &update), format!("1507 (no thread's, parent 1465, the node): {update}"));
+    assert_eq!(what_runs(1510, true, Some((1507, Some(update.clone()))), 1465, "sleep 600"), format!("1510 (a thread's, parent 1507 ({update}), node 1465): sleep 600"));
+    assert_eq!(what_runs(1510, false, Some((1507, None)), 1465, &update), format!("1510 (no thread's, parent 1507 (gone), node 1465): {update}"));
+    assert_eq!(what_runs(1510, false, None, 1465, &update), format!("1510 (no thread's, no parent, node 1465): {update}"));
 }
 
 /// The lines of a list that say what was done, in order, by what a member
