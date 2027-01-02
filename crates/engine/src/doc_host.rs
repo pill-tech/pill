@@ -43,7 +43,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{Message, SessionsEngine, SteerLiveness, SteerOutcome};
+use crate::sessions::{Message, SendId, SentBy, SessionsEngine, SteerLiveness, SteerOutcome};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -818,8 +818,9 @@ struct ClaimedSend {
 impl UnderWay {
     /// Whether a Stop sent after the Run or Steer being executed has cancelled
     /// it: what that Stop froze is not this send's to thaw. Kept here once it
-    /// is so, apart from the Stop's mark, which goes by the message's id: a
-    /// dispatch of the same message that crosses with this one may take it.
+    /// is so, apart from the Stop's mark: its dispatch takes that, or one of the
+    /// same message whose sender isn't known that crosses with this one
+    /// ([`SentBy`]).
     /// The lock is to be held until the queue is thawed: a Stop says so under
     /// it ([`DocHost::cancel_pending_prompts`]) and freezes the queue after, so
     /// it is seen here, or its freeze comes last.
@@ -6530,7 +6531,8 @@ impl DocHost {
         // (Not one a Stop cancelled: nothing is to be sent next, and it goes
         // now, unrun, as it does below.)
         if self.sessions().is_some_and(|sessions| {
-            sessions.defers_to_turn_end(chat_id, None) && sessions.cancelled_commands(chat_id, &item.id).is_empty()
+            sessions.defers_to_turn_end(chat_id, None)
+                && !sessions.message_cancelled(chat_id, &item.id, &self.row_sent_by(&handle, &item))
         }) {
             // Send next: lead the ordinary rows; the drain delivers it the
             // moment the current turn ends.
@@ -6976,7 +6978,8 @@ impl DocHost {
     /// Under `drain_lock`, and kept until that is done ([`TakenRow`]). Under a
     /// new id, which it keeps if it is put back, where it clashes with what is
     /// shown or on its way under its own ([`Said::clashes`]), or with a message
-    /// still to come that a Stop cancelled: it would be dropped for that one.
+    /// still to come that a Stop cancelled: sent again by who doesn't know whose
+    /// it is ([`SentBy`]), it would be dropped for that one.
     fn take_row<'a>(&self, handle: &'a ChatDocHandle, key: &QueuedRowKey) -> Result<Option<TakenRow<'a>>, DocError> {
         let mut under_way = lock(&handle.under_way);
         let Some(mut item) = handle.doc.take_queued_row(key)? else {
@@ -7004,8 +7007,9 @@ impl DocHost {
     }
 
     /// The commands a Stop's mark is on under the message id `id` whose message
-    /// clashes with `mine` ([`Said::clashes`]). The mark is found by that id
-    /// alone: dispatched under it, `mine` would be dropped for theirs.
+    /// clashes with `mine` ([`Said::clashes`]). Dispatched under that id by a
+    /// sender not known ([`SentBy`]: a revival of it), `mine` would be dropped
+    /// for theirs.
     fn cancelled_others(&self, handle: &ChatDocHandle, id: &str, mine: &Said) -> Vec<String> {
         let mut marked = self.sessions().map_or_else(Vec::new, |sessions| sessions.cancelled_commands(&handle.chat_id, id));
         if !marked.is_empty() {
@@ -7156,6 +7160,30 @@ impl DocHost {
             .collect()
     }
 
+    /// Whose marks cancel `row` as it goes out: those of the commands that left
+    /// it. Not one on another command that sends the same message again and is
+    /// yet to run: the row is not that one's copy, and would run it after its
+    /// Stop by taking its mark. Where none that is over left it, as when its
+    /// command is given to the engine again after a restart, those that may have.
+    fn row_sent_by(&self, handle: &ChatDocHandle, row: &QueuedMessage) -> SentBy {
+        let _under_way = lock(&handle.under_way);
+        let mut commands = self.left_by(handle, row);
+        if commands.is_empty() {
+            let sent = handle.doc.read_commands().unwrap_or_default();
+            commands = sent
+                .into_iter()
+                .filter(|sent| sent.payload.message_id().unwrap_or(&sent.id) == row.id)
+                .map(|sent| sent.id)
+                .collect();
+            // (One whose mark was put on this id, or that is not in the doc.)
+            if let Some(sessions) = self.sessions() {
+                commands.extend(sessions.cancelled_commands(&handle.chat_id, &row.id));
+            }
+            commands.retain(|command| self.may_have_left(handle, row, command));
+        }
+        SentBy::commands(commands)
+    }
+
     /// Whether `command_id` may have left one of `rows` that is under `id`
     /// ([`Self::may_have_left`]).
     fn left_one_of<'r>(
@@ -7301,6 +7329,7 @@ impl DocHost {
         // therefore wait without disturbing the active turn's runway, then
         // anchor the prompt only once this exact row reaches the transcript.
         let message_id = item.id.clone();
+        let sent_by = self.row_sent_by(handle, item);
         if !self.missing_row_attachments(item).is_empty() {
             return Err(EngineError::Other(
                 "this message's images are still uploading".into(),
@@ -7333,7 +7362,7 @@ impl DocHost {
         };
         // Looked at before the turn in flight is touched: that one began, or
         // went on, after the Stop, and would be lost for nothing.
-        if sessions.take_cancelled_message(chat_id, &message_id) {
+        if sessions.take_cancelled_message(chat_id, &message_id, &sent_by) {
             tracing::info!(chat = %chat_id, ?send, "queued message cancelled by a later Stop: not dispatched");
             show_unrun(&prompt);
             return Ok(false);
@@ -7344,7 +7373,7 @@ impl DocHost {
                     chat_id,
                     prompt.as_str(),
                     attachments.clone(),
-                    Some(message_id.clone()),
+                    SendId { id: Some(message_id.clone()), by: sent_by.clone() },
                     now_ms(),
                     false,
                 )
@@ -7397,8 +7426,9 @@ impl DocHost {
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
         let whole = request.combined_prompt().into_owned();
+        let send = SendId { id: Some(message_id.clone()), by: sent_by };
         let run = self
-            .dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id.clone()))
+            .dispatch_with_source_context(&sessions, chat_id, harness, request, send)
             .await?;
         // No run took it: a Stop has cancelled it since.
         if run.is_empty() {
@@ -8552,8 +8582,8 @@ impl DocHost {
 
     /// A Stop cancels these `(command, message)` prompts, which it found
     /// still pending. One that is over by now, with nothing of its message
-    /// still to go out, gets no mark: another's under its id could take it
-    /// before it was spent. One resolved between that look and its mark has
+    /// still to go out, gets no mark: another's under its id, whose sender isn't
+    /// known ([`SentBy`]), could take it before it was spent. One resolved between that look and its mark has
     /// nobody left to spend the mark, so each is looked at again once marked:
     /// it is either still on its way, and spends the mark as it is resolved, or
     /// its mark goes here.
@@ -8585,8 +8615,8 @@ impl DocHost {
                 if let Some(send) = under_way.send.as_mut().filter(|send| send.command == *command_id) {
                     send.stopped = true;
                 }
-                // Another message that has that id would be dropped for this
-                // one. This one has yet to claim the id: its mark is back
+                // Another message that has that id, its sender not known
+                // ([`SentBy`]), would be dropped for this one. This one has yet to claim the id: its mark is back
                 // on it then ([`Self::claim_id`]).
                 let another = commands
                     .iter()
@@ -8893,7 +8923,7 @@ impl DocHost {
                         chat_id,
                         harness,
                         request,
-                        Some(message_id.clone()),
+                        SendId { id: Some(message_id.clone()), by: SentBy::commands([entry.id.clone()]) },
                     )
                     .await?;
                 // Only after dispatch succeeds, so a failed send cannot
@@ -8922,6 +8952,7 @@ impl DocHost {
                         Message { prefix: prompt_prefix.as_deref(), prompt },
                         attachments.clone(),
                         message_id.clone().or_else(|| Some(entry.id.clone())),
+                        SentBy::commands([entry.id.clone()]),
                         entry.issued_at,
                         *only_if_running,
                         *keep_if_orphaned,
@@ -9035,7 +9066,7 @@ impl DocHost {
                         "orphaned input resolve failed");
                 }
                 let harness = self.harness_for_request(chat_id, &request);
-                self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
+                self.dispatch_with_source_context(sessions, chat_id, harness, request, SendId::default())
                     .await?;
                 Ok((
                     SessionCommandStatus::Applied,
@@ -9186,7 +9217,7 @@ impl DocHost {
         handle: &Arc<ChatDocHandle>,
         said: Message<'_>,
         attachments: Vec<String>,
-        message_id: Option<String>,
+        send: SendId,
         issued_at: i64,
         unsteerable_turn: bool,
         keep_if_orphaned: bool,
@@ -9218,7 +9249,7 @@ impl DocHost {
                 chat_id,
                 said,
                 attachments,
-                message_id,
+                send,
                 issued_at,
                 liveness,
                 non_preemptive,
@@ -9261,6 +9292,7 @@ impl DocHost {
         said: Message<'_>,
         attachments: Vec<String>,
         message_id: Option<String>,
+        sent_by: SentBy,
         issued_at: i64,
         only_if_running: bool,
         keep_if_orphaned: bool,
@@ -9300,7 +9332,7 @@ impl DocHost {
                     handle,
                     said,
                     attachments,
-                    message_id,
+                    SendId { id: message_id, by: sent_by },
                     issued_at,
                     unsteerable_turn,
                     keep_if_orphaned,
@@ -9333,8 +9365,9 @@ impl DocHost {
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay). Not a
         // system's (`non_preemptive`): it waits for the step boundary.
+        let send = SendId { id: message_id.clone(), by: sent_by };
         match sessions
-            .steer_now(chat_id, said, attachments.clone(), message_id.clone(), issued_at, non_preemptive)
+            .steer_now(chat_id, said, attachments.clone(), send.clone(), issued_at, non_preemptive)
             .await?
         {
             SteerOutcome::Accepted => {
@@ -9362,7 +9395,7 @@ impl DocHost {
                 request.attachments = attachments;
                 let harness = self.harness_for_request(chat_id, &request);
                 let run = self
-                    .dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
+                    .dispatch_with_source_context(sessions, chat_id, harness, request, send)
                     .await?;
                 // (None where a Stop cancelled it, as with a Run.)
                 if !run.is_empty() {
@@ -9414,11 +9447,11 @@ impl DocHost {
         chat_id: &str,
         harness: HarnessId,
         request: zeron_proto::RunRequest,
-        message_id: Option<String>,
+        send: impl Into<SendId>,
     ) -> Result<String, EngineError> {
         self.stamp_source_context(chat_id, &request.cwd).await;
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_send(chat_id, harness, request, send)
             .await
     }
 
@@ -13282,8 +13315,12 @@ mod sent_message_tests {
     /// held with is taken. The first copy, which nothing stopped, runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_stop_drops_an_agents_message_sent_again_while_its_held_copy_goes_out() {
-        for file in [false, true] {
-            let what = format!("with a file: {file}");
+        // (The stopped one is run or steered; the row is over before it goes, or
+        // after: whichever is first, the mark is the stopped one's alone.)
+        for (kind, file, row_first) in
+            [("run", false, false), ("run", true, false), ("run", false, true), ("run", true, true), ("steer", false, true)]
+        {
+            let what = format!("{kind}, with a file: {file}, the row first: {row_first}");
             let rig = Rig::new();
             rig.core.uploads.commit_fetched("up-1", "a.png", b"png").unwrap();
             // Sent before the turn began, so held until it ends.
@@ -13291,24 +13328,24 @@ mod sent_message_tests {
             rig.send(&SessionCommandEntry { issued_at: sent - 3000, ..Rig::run("c-0", "m-0", "hold: busy") });
             assert_eq!(rig.resolved("c-0").await.0, SessionCommandStatus::Applied, "{what}");
             rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
-            let copy = |id: &str, issued_at| {
-                let mut entry = SessionCommandEntry { issued_at, ..Rig::agents(Rig::run(id, "m-1", "TWICE")) };
+            let copy = |kind: &str, id: &str, issued_at| {
+                let mut entry = SessionCommandEntry { issued_at, ..Rig::agents(Rig::prompt(kind, id, "m-1", "TWICE")) };
                 if file && let SessionCommandPayload::Run { request, .. } = &mut entry.payload {
                     request.attachments = vec![crate::uploads::pending_ref("up-1", "a.png")];
                 }
                 entry
             };
-            rig.send(&copy("c-1", sent - 2000));
+            rig.send(&copy("run", "c-1", sent - 2000));
             assert_eq!(rig.resolved("c-1").await.1.as_deref(), Some(HELD_FOR_TURN), "{what}");
             rig.pause().await;
             assert!(rig.core.sessions.interrupt(CHAT).await.unwrap(), "{what}");
             rig.until("idle", || !rig.core.sessions.turn_in_flight(CHAT)).await;
             assert!(rig.queued("m-1") && rig.was_told("TWICE") == 0, "{what}: the premise");
 
-            let again = copy("c-2", now_ms());
+            let again = copy(kind, "c-2", now_ms());
             let said = command_said(&again).unwrap();
             let claimed = AtomicBool::new(false);
-            let may_go = AtomicBool::new(false);
+            let may_go = Arc::new(AtomicBool::new(false));
             let seen = Arc::new(Mutex::new(None));
             // In place: see `once_told`.
             let wait = |is: &dyn Fn() -> bool| {
@@ -13321,7 +13358,7 @@ mod sent_message_tests {
             };
             let (host, handle, sessions, told) =
                 (rig.host().clone(), rig.handle.clone(), rig.core.sessions.clone(), rig.told.clone());
-            let saw = seen.clone();
+            let (saw, go) = (seen.clone(), may_go.clone());
             *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| match seam {
                 CancelSeam::Delivering => {
                     handle.doc.queue_command(&again).unwrap();
@@ -13333,7 +13370,7 @@ mod sent_message_tests {
                 }
                 CancelSeam::Allowed => {
                     claimed.store(true, Ordering::Release);
-                    wait(&|| may_go.load(Ordering::Acquire));
+                    wait(&|| go.load(Ordering::Acquire));
                 }
                 CancelSeam::Unheld => {
                     let clashes = {
@@ -13343,24 +13380,32 @@ mod sent_message_tests {
                     };
                     let pending = host.cancel_pending_prompt(CHAT, "c-2", "m-1").unwrap();
                     let on = sessions.cancelled_with_command(CHAT, "c-2");
-                    // The stopped one goes first. (A mark is taken by the
-                    // message's id alone: were the row first, it would take it.)
-                    may_go.store(true, Ordering::Release);
-                    wait(&|| {
-                        let commands = handle.doc.read_commands().unwrap();
-                        commands.iter().any(|c| c.id == "c-2" && c.status != SessionCommandStatus::Pending)
-                            && !sessions.turn_in_flight(CHAT)
-                    });
+                    if !row_first {
+                        go.store(true, Ordering::Release);
+                        wait(&|| {
+                            let commands = handle.doc.read_commands().unwrap();
+                            commands.iter().any(|c| c.id == "c-2" && c.status != SessionCommandStatus::Pending)
+                                && !sessions.turn_in_flight(CHAT)
+                        });
+                    }
                     let runs = lock(&told).iter().filter(|prompt| prompt.contains("TWICE")).count();
                     *lock(&saw) = Some((clashes, pending, on, runs));
                 }
                 _ => {}
             }));
-            assert!(rig.host().send_queued_now(CHAT, "m-1").await.unwrap(), "{what}");
+            let ran = rig.host().send_queued_now(CHAT, "m-1").await.unwrap();
+            if row_first {
+                // The row is over, and only then may the stopped one go.
+                rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
+                assert_eq!((ran, rig.was_told("TWICE")), (true, 1), "{what}: the first copy is not dropped for the other");
+                assert!(rig.marked("c-2"), "{what}: nor is the other's mark taken");
+                may_go.store(true, Ordering::Release);
+            }
+            assert!(ran, "{what}");
             let (clashes, pending, on, runs) = lock(&seen).clone().unwrap();
             assert_eq!((clashes, pending), (Some(file), true), "{what}: claimed, pending, and the row reads otherwise");
             assert_eq!(on.as_deref(), Some("m-1"), "{what}: its mark is on the id it has claimed");
-            assert_eq!(runs, 0, "{what}: over, and it never ran");
+            assert_eq!(runs, 0, "{what}: the stopped one never ran");
             assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied, "{what}");
             rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
             // Once this is told, all that was sent before it has been.
@@ -14613,7 +14658,7 @@ mod sent_message_tests {
                 if seam == CancelSeam::Thawing && !once.swap(true, Ordering::AcqRel) {
                     if stopped {
                         assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap(), "still pending");
-                        assert!(sessions.take_cancelled_message(CHAT, "m-2"), "as the steer sent again takes it");
+                        assert!(sessions.take_cancelled_message(CHAT, "m-2", &SentBy::default()), "as the steer sent again takes it");
                     }
                     handle.queue_paused.store(true, Ordering::Release);
                 }

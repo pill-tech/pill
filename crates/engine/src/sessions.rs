@@ -340,6 +340,44 @@ impl<'a> From<&'a str> for Message<'a> {
     }
 }
 
+/// The commands a message goes out for: its own for a Run or Steer, those that
+/// left it there for a queue row. A Stop's mark is on one command
+/// ([`SessionsEngine::cancel_sent_command`]), and a send takes only its own: the
+/// same message sent again by another command has its own copy to drop. Kept with
+/// a message a run took, for whatever sends it again (a failed start's retry, an
+/// orphan).
+///
+/// By default not known, and any mark on the message's id is its own. So a
+/// revival's is: of a turn the last engine began, whose command is long over, and
+/// a mark kept for it ([`SessionsEngine::reviving_message`]) has no one else to
+/// take it. So is that of a message no command sent (a caller of
+/// [`SessionsEngine::dispatch`] or [`SessionsEngine::steer`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SentBy(Option<Arc<[String]>>);
+
+impl SentBy {
+    pub(crate) fn commands(commands: impl IntoIterator<Item = String>) -> Self {
+        Self(Some(commands.into_iter().collect()))
+    }
+
+    fn sent(&self, command_id: &str) -> bool {
+        self.0.as_ref().is_none_or(|commands| commands.iter().any(|command| command == command_id))
+    }
+}
+
+/// The id a message goes out under, and who sends it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SendId {
+    pub(crate) id: Option<String>,
+    pub(crate) by: SentBy,
+}
+
+impl From<Option<String>> for SendId {
+    fn from(id: Option<String>) -> Self {
+        Self { id, by: SentBy::default() }
+    }
+}
+
 /// `text`, about to be sent to a harness as `delivered` spells it, as its
 /// driver takes it: `(prefix, prompt)`. Apart only where the driver takes
 /// them so (`apart`) and `text` ends with the message's own `words` after
@@ -372,6 +410,8 @@ struct RoutedSteer {
     prompt: String,
     prompt_prefix: Option<String>,
     message_id: String,
+    /// Whose marks cancel it, when it goes again.
+    sent_by: SentBy,
     /// The delivered text carried the fork's copied history: its delivery
     /// is recorded only when the runtime confirms consuming it (`Steered`).
     /// An orphan re-dispatches the bare prompt, still owing the history.
@@ -2648,7 +2688,7 @@ impl SessionsEngine {
             chat_id,
             HarnessId::Codex,
             request,
-            None,
+            SendId::default(),
             false,
             0,
             None,
@@ -2688,7 +2728,18 @@ impl SessionsEngine {
         request: RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
-        self.dispatch_with(chat_id, harness_id, request, message_id, false, 0, None)
+        self.dispatch_send(chat_id, harness_id, request, message_id).await
+    }
+
+    /// [`Self::dispatch`] of a message whose sender is known ([`SentBy`]).
+    pub(crate) async fn dispatch_send(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: RunRequest,
+        send: impl Into<SendId>,
+    ) -> Result<String, EngineError> {
+        self.dispatch_with(chat_id, harness_id, request, send, false, 0, None)
             .await
     }
 
@@ -2707,7 +2758,7 @@ impl SessionsEngine {
         chat_id: &'a str,
         harness_id: HarnessId,
         request: RunRequest,
-        message_id: Option<String>,
+        send: impl Into<SendId>,
         startup_retry: bool,
         spawn_attempt: u8,
         stops_seen: Option<u64>,
@@ -2716,7 +2767,7 @@ impl SessionsEngine {
             chat_id,
             harness_id,
             request,
-            message_id,
+            send.into(),
             startup_retry,
             spawn_attempt,
             stops_seen,
@@ -2735,14 +2786,14 @@ impl SessionsEngine {
         chat_id: &'a str,
         harness_id: HarnessId,
         request: RunRequest,
-        message_id: String,
+        send: SendId,
         cancels_seen: u64,
     ) -> futures::future::BoxFuture<'a, Result<String, EngineError>> {
         Box::pin(self.dispatch_inner(
             chat_id,
             harness_id,
             request,
-            Some(message_id),
+            send,
             false,
             0,
             None,
@@ -2757,13 +2808,14 @@ impl SessionsEngine {
         chat_id: &str,
         harness_id: HarnessId,
         mut request: RunRequest,
-        mut message_id: Option<String>,
+        send: SendId,
         startup_retry: bool,
         spawn_attempt: u8,
         stops_seen: Option<u64>,
         orphan_cancels_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        let SendId { id: mut message_id, by: sent_by } = send;
         // An orphan sent again that a Stop has cancelled since: read each
         // time, as a Stop's mark is ([`Self::dispatch_orphan`]). Always read
         // before a mark is taken: one left on the message then is of a later
@@ -2819,7 +2871,7 @@ impl SessionsEngine {
         if orphan_stopped()
             || self
                 .inner
-                .take_cancelled_send(chat_id, message_id.as_deref())
+                .take_cancelled_send(chat_id, message_id.as_deref(), &sent_by)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -2950,7 +3002,7 @@ impl SessionsEngine {
                         // Counted before that is looked at: a Stop between
                         // the two is one since.
                         let cancels_seen = self.inner.cancel_count(chat_id);
-                        if self.inner.send_cancelled(chat_id, &user_id) || orphan_stopped() {
+                        if self.inner.send_cancelled(chat_id, &user_id, &sent_by) || orphan_stopped() {
                             return false;
                         }
                         // The engine's own re-dispatch of an orphan, now
@@ -2961,6 +3013,7 @@ impl SessionsEngine {
                             prompt: request.prompt.clone(),
                             prompt_prefix: request.prompt_prefix.clone(),
                             message_id: user_id.clone(),
+                            sent_by: sent_by.clone(),
                             fork_history: bootstrap.is_some(),
                             after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
                             cancels_seen,
@@ -2983,7 +3036,7 @@ impl SessionsEngine {
                     drop(exiting);
                     if sent == Some(false) {
                         if !orphan_stopped() {
-                            self.inner.take_cancelled_send(chat_id, Some(&user_id));
+                            self.inner.take_cancelled_send(chat_id, Some(&user_id), &sent_by);
                         }
                         tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
                         return Ok(String::new());
@@ -3017,7 +3070,7 @@ impl SessionsEngine {
                 let queued = self.while_routed_live(chat_id, &run_id, &steer_gate, || {
                     let mut pending = lock(&ledger);
                     let cancels_seen = self.inner.cancel_count(chat_id);
-                    if self.inner.send_cancelled(chat_id, &user_id) || orphan_stopped() {
+                    if self.inner.send_cancelled(chat_id, &user_id, &sent_by) || orphan_stopped() {
                         return false;
                     }
                     let engine_owned = self.inner.take_engine_redispatch(chat_id, &user_id);
@@ -3026,6 +3079,7 @@ impl SessionsEngine {
                         prompt: request.prompt.clone(),
                         prompt_prefix: request.prompt_prefix.clone(),
                         message_id: user_id.clone(),
+                        sent_by: sent_by.clone(),
                         fork_history: false,
                         after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
                         cancels_seen,
@@ -3047,7 +3101,7 @@ impl SessionsEngine {
                     }
                     Some(false) => {
                         if !orphan_stopped() {
-                            self.inner.take_cancelled_send(chat_id, Some(&user_id));
+                            self.inner.take_cancelled_send(chat_id, Some(&user_id), &sent_by);
                         }
                         tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
                         return Ok(String::new());
@@ -3127,7 +3181,7 @@ impl SessionsEngine {
         if orphan_stopped()
             || self
                 .inner
-                .take_cancelled_send(chat_id, message_id.as_deref())
+                .take_cancelled_send(chat_id, message_id.as_deref(), &sent_by)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -3446,7 +3500,7 @@ impl SessionsEngine {
         // A Stop that cancelled the message since it was looked at above (a
         // Stop looks for the run to stop under this same lock): the run is
         // not started.
-        if orphan_stopped() || self.inner.take_cancelled_send(chat_id, Some(&user_id)) {
+        if orphan_stopped() || self.inner.take_cancelled_send(chat_id, Some(&user_id), &sent_by) {
             drop(runs);
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -3562,6 +3616,7 @@ impl SessionsEngine {
                 idle,
                 voice_active,
                 user_message_id: user_id,
+                sent_by,
                 resume_injected,
                 strict_resume,
                 resume_in_doubt,
@@ -3777,7 +3832,7 @@ impl SessionsEngine {
         chat_id: &str,
         said: impl Into<Message<'_>>,
         attachments: Vec<String>,
-        message_id: Option<String>,
+        send: impl Into<SendId>,
         issued_at: i64,
         liveness: SteerLiveness,
         turn_stopped_for_it: bool,
@@ -3785,6 +3840,7 @@ impl SessionsEngine {
         sent_under: Option<u64>,
     ) -> Result<SteerOutcome, EngineError> {
         let said = said.into();
+        let SendId { id: message_id, by: sent_by } = send.into();
         let whole = said.whole();
         let whole = whole.as_ref();
         let only_live = liveness.live_admission();
@@ -3879,13 +3935,14 @@ impl SessionsEngine {
             // and an earlier steer going
             // again after a steer's stop ([`Self::steer_now_into`], dropped).
             let cancels_seen = self.inner.cancel_count(chat_id);
-            if sent_under.is_some_and(|seen| seen != cancels_seen) || self.inner.send_cancelled(chat_id, &user_id) {
+            if sent_under.is_some_and(|seen| seen != cancels_seen) || self.inner.send_cancelled(chat_id, &user_id, &sent_by) {
                 return false;
             }
             pending.push_back(RoutedSteer {
                 prompt: said.prompt.to_owned(),
                 prompt_prefix: said.prefix.map(str::to_owned),
                 message_id: user_id.clone(),
+                sent_by: sent_by.clone(),
                 fork_history: bootstrap.is_some(),
                 after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
                 cancels_seen,
@@ -4053,7 +4110,7 @@ impl SessionsEngine {
         chat_id: &str,
         said: impl Into<Message<'_>>,
         attachments: Vec<String>,
-        message_id: Option<String>,
+        send: impl Into<SendId>,
         issued_at: i64,
         non_preemptive: bool,
     ) -> Result<SteerOutcome, EngineError> {
@@ -4061,7 +4118,7 @@ impl SessionsEngine {
             chat_id,
             said,
             attachments,
-            message_id,
+            send,
             issued_at,
             SteerLiveness::Any,
             non_preemptive,
@@ -4085,12 +4142,13 @@ impl SessionsEngine {
         chat_id: &str,
         said: impl Into<Message<'_>>,
         attachments: Vec<String>,
-        message_id: Option<String>,
+        send: impl Into<SendId>,
         issued_at: i64,
         liveness: SteerLiveness,
         non_preemptive: bool,
     ) -> Result<SteerOutcome, EngineError> {
         let said = said.into();
+        let send = send.into();
         // A later Stop cancelled it while it was on its way
         // ([`Self::cancel_sent_command`]): refused before it stops anything.
         // [`Self::steer_routed`] refuses it too, but only after the stop
@@ -4098,8 +4156,8 @@ impl SessionsEngine {
         // (a queued row sent now, without the command lock) and leave that
         // turn parked for nothing. Its mark is left as `steer_routed` leaves
         // it: for the dispatch it falls back to, or the refusal's caller.
-        if let Some(id) = message_id.as_deref()
-            && self.inner.send_cancelled(chat_id, id)
+        if let Some(id) = send.id.as_deref()
+            && self.inner.send_cancelled(chat_id, id, &send.by)
         {
             tracing::info!(chat = %chat_id, "steer cancelled by a later Stop: refused before stopping the turn");
             return Ok(SteerOutcome::NotSteerable);
@@ -4125,7 +4183,7 @@ impl SessionsEngine {
             // looked at only then, and taken.
             let cancelled = |steer: &RoutedSteer| {
                 steer.cancels_seen != self.inner.cancel_count(chat_id)
-                    || self.inner.take_cancelled_send(chat_id, Some(&steer.message_id))
+                    || self.inner.take_cancelled_send(chat_id, Some(&steer.message_id), &steer.sent_by)
             };
             while let Some(steer) = earlier.next() {
                 let attachments = steer
@@ -4147,7 +4205,7 @@ impl SessionsEngine {
                         chat_id,
                         steer.message(),
                         attachments,
-                        Some(steer.message_id.clone()),
+                        SendId { id: Some(steer.message_id.clone()), by: steer.sent_by.clone() },
                         now_ms(),
                         earlier_liveness,
                         true,
@@ -4210,7 +4268,7 @@ impl SessionsEngine {
             chat_id,
             said,
             attachments,
-            message_id,
+            send,
             issued_at,
             liveness,
             stopped,
@@ -4287,7 +4345,7 @@ impl SessionsEngine {
     /// it is dropped rather than run in a fresh runtime. The mark is that
     /// command's: whatever it comes to, it leaves none behind
     /// ([`Self::forget_cancelled_command`]), nor takes the one left on a
-    /// later command that sends the same message again.
+    /// later command that sends the same message again ([`SentBy`]).
     pub(crate) fn cancel_sent_command(&self, chat_id: &str, command_id: &str, message_id: &str) {
         let mark = CancelledSend {
             chat: chat_id.to_owned(),
@@ -4305,18 +4363,24 @@ impl SessionsEngine {
         }
     }
 
-    /// The commands whose marks are on `message_id`: what is dispatched under
-    /// it takes one of them, whoever's message it is.
+    /// The commands whose marks are on `message_id`: a dispatch of it takes one
+    /// of those it is sent by ([`SentBy`]).
     pub(crate) fn cancelled_commands(&self, chat_id: &str, message_id: &str) -> Vec<String> {
         let marks = lock(&self.inner.cancelled_sends);
         marks.iter().filter(|mark| mark.of_message(chat_id, message_id)).map(|mark| mark.command.clone()).collect()
     }
 
-    /// Whether a later Stop cancelled `message_id` while it was on its way;
-    /// its mark is taken if so, for the caller drops it, as a dispatch would
-    /// ([`Self::dispatch`]).
-    pub(crate) fn take_cancelled_message(&self, chat_id: &str, message_id: &str) -> bool {
-        self.inner.take_cancelled_send(chat_id, Some(message_id))
+    /// Whether a later Stop cancelled `message_id`, `sent_by` these commands,
+    /// its mark left for the dispatch that drops it.
+    pub(crate) fn message_cancelled(&self, chat_id: &str, message_id: &str, sent_by: &SentBy) -> bool {
+        self.inner.send_cancelled(chat_id, message_id, sent_by)
+    }
+
+    /// Whether a later Stop cancelled `message_id`, `sent_by` these commands,
+    /// while it was on its way; its mark is taken if so, for the caller drops
+    /// it, as a dispatch would ([`Self::dispatch_send`]).
+    pub(crate) fn take_cancelled_message(&self, chat_id: &str, message_id: &str, sent_by: &SentBy) -> bool {
+        self.inner.take_cancelled_send(chat_id, Some(message_id), sent_by)
     }
 
     /// For tests: [`Self::cancel_sent_command`] of messages each sent by a
@@ -7641,22 +7705,23 @@ impl Inner {
         lock(&self.cancelling_stops).get(chat_id).copied().unwrap_or(0)
     }
 
-    /// Whether a later Stop cancelled message `id` while it was on its way
-    /// ([`SessionsEngine::cancel_sent_command`]); taken out if so, for the
-    /// caller drops it. `None` (a message with no id) never was.
-    fn take_cancelled_send(&self, chat_id: &str, id: Option<&str>) -> bool {
+    /// Whether a later Stop cancelled message `id`, as `sent_by` sends it,
+    /// while it was on its way ([`SessionsEngine::cancel_sent_command`]); taken
+    /// out if so, for the caller drops it. `None` (a message with no id) never
+    /// was. A mark on another command that sends the message stays for that one.
+    fn take_cancelled_send(&self, chat_id: &str, id: Option<&str>, sent_by: &SentBy) -> bool {
         let Some(id) = id else { return false };
         let mut marks = lock(&self.cancelled_sends);
         // The oldest: commands that send one message run in their order.
-        let at = marks.iter().position(|mark| mark.of_message(chat_id, id));
+        let at = marks.iter().position(|mark| mark.of_message(chat_id, id) && sent_by.sent(&mark.command));
         at.and_then(|at| marks.remove(at)).is_some()
     }
 
     /// [`Self::take_cancelled_send`] without taking it out.
-    fn send_cancelled(&self, chat_id: &str, id: &str) -> bool {
+    fn send_cancelled(&self, chat_id: &str, id: &str, sent_by: &SentBy) -> bool {
         lock(&self.cancelled_sends)
             .iter()
-            .any(|mark| mark.of_message(chat_id, id))
+            .any(|mark| mark.of_message(chat_id, id) && sent_by.sent(&mark.command))
     }
 
     /// End a start retry that will not run (see `dispatch_inner`): its turn
@@ -7910,6 +7975,7 @@ impl Inner {
         first: Option<RunRequest>,
         failed_unanswered: bool,
         cancels_seen: u64,
+        sent_by: SentBy,
         orphans: Vec<RoutedSteer>,
     ) -> Vec<RoutedSteer> {
         let engine_owned = self.take_engine_redispatch(chat_id, message_id);
@@ -7934,6 +8000,7 @@ impl Inner {
                     prompt: first.prompt.clone(),
                     prompt_prefix: first.prompt_prefix.clone(),
                     message_id: message_id.to_owned(),
+                    sent_by,
                     fork_history: false,
                     after_stop: false,
                     cancels_seen,
@@ -10348,6 +10415,8 @@ struct RunResumeState {
     idle: bool,
     voice_active: Arc<VoiceActivity>,
     user_message_id: String,
+    /// Whose marks cancel that message, when it goes again.
+    sent_by: SentBy,
     resume_injected: bool,
     /// It may only go on in the session it resumes
     /// ([`SessionsEngine::resume_from`]).
@@ -11087,7 +11156,7 @@ async fn drive_run(
             let engine = SessionsEngine {
                 inner: inner.clone(),
             };
-            let message_id = resume_state.user_message_id.clone();
+            let send = SendId { id: Some(resume_state.user_message_id.clone()), by: resume_state.sent_by.clone() };
             let startup_retry = resume_state.startup_retry;
             let attempt = resume_state.spawn_attempt + 1;
             let stops_seen = resume_state.stops_seen;
@@ -11097,7 +11166,7 @@ async fn drive_run(
                         &chat_id,
                         harness_id,
                         retry,
-                        Some(message_id),
+                        send,
                         startup_retry,
                         attempt,
                         Some(stops_seen),
@@ -11269,6 +11338,7 @@ async fn drive_run(
                 retry_request.take(),
                 !resume_state.idle && !stopped,
                 resume_state.cancels_seen,
+                resume_state.sent_by.clone(),
                 orphans,
             );
             spawn_orphan_redispatch(&inner, &chat_id, harness_id, orphans);
@@ -12925,7 +12995,7 @@ async fn drive_run(
                 inner: inner.clone(),
             };
             let chat = chat_id.clone();
-            let message_id = resume_state.user_message_id.clone();
+            let send = SendId { id: Some(resume_state.user_message_id.clone()), by: resume_state.sent_by.clone() };
             let startup_retry = resume_state.startup_retry;
             let stops_seen = resume_state.stops_seen;
             tokio::spawn(async move {
@@ -12934,7 +13004,7 @@ async fn drive_run(
                         &chat,
                         harness_id,
                         retry,
-                        Some(message_id),
+                        send,
                         startup_retry,
                         0,
                         Some(stops_seen),
@@ -13078,9 +13148,10 @@ async fn drive_run(
             };
             let chat = chat_id.clone();
             let message_id = opener.message_id.clone();
+            let send = SendId { id: Some(message_id.clone()), by: opener.sent_by.clone() };
             tokio::spawn(async move {
                 match engine
-                    .dispatch_with(&chat, harness_id, retry, Some(message_id.clone()), false, 0, Some(stops_seen))
+                    .dispatch_with(&chat, harness_id, retry, send, false, 0, Some(stops_seen))
                     .await
                 {
                     Ok(started) if !started.is_empty() => {
@@ -13355,7 +13426,7 @@ async fn drive_run(
                 inner: inner.clone(),
             };
             let chat = chat_id.clone();
-            let message_id = resume_state.user_message_id.clone();
+            let send = SendId { id: Some(resume_state.user_message_id.clone()), by: resume_state.sent_by.clone() };
             let stops_seen = resume_state.stops_seen;
             tokio::spawn(async move {
                 // The user entry write inside dispatch is idempotent by
@@ -13365,7 +13436,7 @@ async fn drive_run(
                         &chat,
                         harness_id,
                         retry,
-                        Some(message_id),
+                        send,
                         true,
                         0,
                         Some(stops_seen),
@@ -14180,6 +14251,7 @@ async fn drive_run(
         retry_request.take(),
         failed_unanswered,
         resume_state.cancels_seen,
+        resume_state.sent_by.clone(),
         orphans,
     );
     spawn_orphan_redispatch(&inner, &chat_id, harness_id, orphans);
@@ -14469,7 +14541,13 @@ async fn redispatch_orphans(
         #[cfg(test)]
         run_seam_hook(chat, RunSeam::OrphanGoesAgain);
         match engine
-            .dispatch_orphan(chat, harness_id, request, steer.message_id.clone(), steer.cancels_seen)
+            .dispatch_orphan(
+                chat,
+                harness_id,
+                request,
+                SendId { id: Some(steer.message_id.clone()), by: steer.sent_by.clone() },
+                steer.cancels_seen,
+            )
             .await
         {
             Ok(started) if !started.is_empty() => {}
@@ -15130,14 +15208,14 @@ mod first_message_mark_tests {
         sessions.cancel_sent_messages("chat", vec!["m-1".into()]);
         sessions.cancel_sent_messages("other", vec!["m-1".into()]);
         assert_eq!(lock(&sessions.inner.cancelled_sends).len(), 2, "once per chat");
-        assert!(sessions.inner.send_cancelled("chat", "m-1"));
-        assert!(!sessions.inner.send_cancelled("chat", "m-2"), "per message");
-        assert!(sessions.inner.take_cancelled_send("chat", Some("m-1")), "a Stop cancelled it: dropped");
-        assert!(!sessions.inner.send_cancelled("chat", "m-1"), "taken out for good");
-        assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1")), "no second mark left");
-        assert!(sessions.inner.send_cancelled("other", "m-1"), "the other chat's mark stands");
-        assert!(sessions.inner.take_cancelled_send("other", Some("m-1")));
-        assert!(!sessions.inner.take_cancelled_send("chat", None), "a message with no id never was");
+        assert!(sessions.inner.send_cancelled("chat", "m-1", &SentBy::default()));
+        assert!(!sessions.inner.send_cancelled("chat", "m-2", &SentBy::default()), "per message");
+        assert!(sessions.inner.take_cancelled_send("chat", Some("m-1"), &SentBy::default()), "a Stop cancelled it: dropped");
+        assert!(!sessions.inner.send_cancelled("chat", "m-1", &SentBy::default()), "taken out for good");
+        assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1"), &SentBy::default()), "no second mark left");
+        assert!(sessions.inner.send_cancelled("other", "m-1", &SentBy::default()), "the other chat's mark stands");
+        assert!(sessions.inner.take_cancelled_send("other", Some("m-1"), &SentBy::default()));
+        assert!(!sessions.inner.take_cancelled_send("chat", None, &SentBy::default()), "a message with no id never was");
         assert!(lock(&sessions.inner.cancelled_sends).is_empty());
     }
 
@@ -15157,8 +15235,31 @@ mod first_message_mark_tests {
         sessions.forget_cancelled_command("chat", "c-1");
         assert_eq!(sessions.cancelled_with_command("chat", "c-1"), None);
         assert!(sessions.cancelled_with_command("other", "c-1").is_some(), "the other chat's stands");
-        assert!(sessions.inner.take_cancelled_send("chat", Some("m-1")), "the second one's still drops it");
-        assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1")));
+        assert!(sessions.inner.take_cancelled_send("chat", Some("m-1"), &SentBy::default()), "the second one's still drops it");
+        assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1"), &SentBy::default()));
+    }
+
+    /// Nor is a mark taken by another command's send of the same message,
+    /// though it is the only one on it: by its own alone, or by one that isn't
+    /// told whose it is. A row's is that of any command that left it.
+    #[tokio::test]
+    async fn a_mark_is_taken_only_by_a_send_of_the_command_it_was_left_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = bare_sessions(dir.path());
+        let by = |commands: &[&str]| SentBy::commands(commands.iter().map(|command| command.to_string()));
+        for (not, takes) in [
+            (by(&["c-1"]), by(&["c-2"])),
+            (by(&[]), by(&["c-1", "c-2"])),
+            (by(&["c-1", "c-3"]), SentBy::default()),
+        ] {
+            sessions.cancel_sent_command("chat", "c-2", "m-1");
+            assert!(!sessions.message_cancelled("chat", "m-1", &not), "{not:?}");
+            assert!(!sessions.take_cancelled_message("chat", "m-1", &not), "{not:?}");
+            assert_eq!(sessions.cancelled_with_command("chat", "c-2").as_deref(), Some("m-1"), "{not:?}: left");
+            assert!(sessions.message_cancelled("chat", "m-1", &takes), "{takes:?}");
+            assert!(sessions.take_cancelled_message("chat", "m-1", &takes), "{takes:?}");
+            assert_eq!(sessions.cancelled_with_command("chat", "c-2"), None, "{takes:?}: taken");
+        }
     }
 
     /// The marks on a queue row's message go with the row, all of commands
@@ -15194,22 +15295,22 @@ mod first_message_mark_tests {
         sessions.cancel_sent_messages("chat", (0..CANCELLED_SEND_MARKS + 10).map(id).collect());
         assert_eq!(lock(&sessions.inner.cancelled_sends).len(), CANCELLED_SEND_MARKS);
         for at in 0..10 {
-            assert!(!sessions.inner.send_cancelled("chat", &id(at)), "the oldest went first: {at}");
+            assert!(!sessions.inner.send_cancelled("chat", &id(at), &SentBy::default()), "the oldest went first: {at}");
         }
         for at in 10..CANCELLED_SEND_MARKS + 10 {
-            assert!(sessions.inner.send_cancelled("chat", &id(at)), "a newer mark still cancels: {at}");
+            assert!(sessions.inner.send_cancelled("chat", &id(at), &SentBy::default()), "a newer mark still cancels: {at}");
         }
-        assert!(sessions.inner.take_cancelled_send("chat", Some(&id(500))));
+        assert!(sessions.inner.take_cancelled_send("chat", Some(&id(500)), &SentBy::default()));
         assert_eq!(lock(&sessions.inner.cancelled_sends).len(), CANCELLED_SEND_MARKS - 1);
         sessions.cancel_sent_messages("other", vec!["m-0".into()]);
         assert_eq!(lock(&sessions.inner.cancelled_sends).len(), CANCELLED_SEND_MARKS, "the freed slot taken");
-        assert!(sessions.inner.send_cancelled("chat", &id(10)), "nothing pushed out for it");
+        assert!(sessions.inner.send_cancelled("chat", &id(10), &SentBy::default()), "nothing pushed out for it");
         sessions.cancel_sent_messages("chat", vec![id(0)]);
         assert_eq!(lock(&sessions.inner.cancelled_sends).len(), CANCELLED_SEND_MARKS);
-        assert!(!sessions.inner.send_cancelled("chat", &id(10)), "now the oldest went");
-        assert!(sessions.inner.take_cancelled_send("chat", Some(&id(0))), "pushed out, then cancelled again: marked anew");
-        assert!(!sessions.inner.send_cancelled("chat", &id(0)));
-        assert!(sessions.inner.send_cancelled("other", "m-0"), "the other chat's mark stands");
+        assert!(!sessions.inner.send_cancelled("chat", &id(10), &SentBy::default()), "now the oldest went");
+        assert!(sessions.inner.take_cancelled_send("chat", Some(&id(0)), &SentBy::default()), "pushed out, then cancelled again: marked anew");
+        assert!(!sessions.inner.send_cancelled("chat", &id(0), &SentBy::default()));
+        assert!(sessions.inner.send_cancelled("other", "m-0", &SentBy::default()), "the other chat's mark stands");
     }
 }
 
@@ -15251,6 +15352,7 @@ mod tests {
             prompt: prompt.into(),
             prompt_prefix: None,
             message_id: id.into(),
+            sent_by: SentBy::default(),
             fork_history: false,
             after_stop: false,
             cancels_seen: 0,
@@ -21415,7 +21517,7 @@ mod tests {
             core.sessions.inner.give_up_unconfirmed_resume(chat, None);
 
             let idle = RunRequest { prompt: String::new(), ..request() };
-            let run_id = core.sessions.dispatch_inner(chat, HarnessId::Mock, idle, None, false, 0, None, None, true).await.unwrap();
+            let run_id = core.sessions.dispatch_inner(chat, HarnessId::Mock, idle, SendId::default(), false, 0, None, None, true).await.unwrap();
             eventually("the idle runtime starts", || lock(&runs).len() == 3).await;
             let feed = lock(&runs)[2].0.clone();
             feed.send(session_started("hs-voice")).unwrap();
@@ -23356,7 +23458,7 @@ mod tests {
         assert!(lock(&runs)[0].1.steering.try_recv().is_err(), "nothing went into the mailbox");
         assert!(ledger_ids(&core, chat).is_empty());
         assert_eq!(entries_under(&core, chat, "m-cancelled"), 0, "never written by the steer");
-        assert!(core.sessions.inner.send_cancelled(chat, "m-cancelled"), "the mark is the dispatch's to take");
+        assert!(core.sessions.inner.send_cancelled(chat, "m-cancelled", &SentBy::default()), "the mark is the dispatch's to take");
         let mut fallback = request();
         fallback.prompt = "stale words".into();
         let run = core
@@ -23365,7 +23467,7 @@ mod tests {
             .await
             .unwrap();
         assert!(run.is_empty(), "the dispatch it falls back to drops it");
-        assert!(!core.sessions.inner.send_cancelled(chat, "m-cancelled"), "the mark is spent");
+        assert!(!core.sessions.inner.send_cancelled(chat, "m-cancelled", &SentBy::default()), "the mark is spent");
         assert_eq!(lock(&runs).len(), 1, "no runtime started for it");
         // A steer sent again later under another id goes in as ever.
         let next = core
@@ -23424,7 +23526,7 @@ mod tests {
         assert!(!mark.is_armed(), "no stop armed a mark");
         assert!(lock(&runs)[0].1.steering.try_recv().is_err(), "nothing went into the mailbox");
         assert!(ledger_ids(&core, chat).is_empty());
-        assert!(core.sessions.inner.send_cancelled(chat, "m-stale"), "the mark is its fallback's to take");
+        assert!(core.sessions.inner.send_cancelled(chat, "m-stale", &SentBy::default()), "the mark is its fallback's to take");
         drop(feed);
         core.sessions.shutdown().await;
     }
@@ -23485,7 +23587,7 @@ mod tests {
         };
         assert_eq!(sent, [Some("m-kept".to_owned()), Some("m-member".to_owned())]);
         for id in ["m-durable-cancelled", "m-live-cancelled"] {
-            assert!(!core.sessions.inner.send_cancelled(chat, id), "{id}: its mark taken, none lingering");
+            assert!(!core.sessions.inner.send_cancelled(chat, id, &SentBy::default()), "{id}: its mark taken, none lingering");
         }
         assert!(
             stopped_orphans(chat).iter().all(Vec::is_empty),
@@ -24613,6 +24715,7 @@ mod tests {
             prompt: format!("steer {id}"),
             prompt_prefix: None,
             message_id: id.to_owned(),
+            sent_by: SentBy::default(),
             fork_history: false,
             after_stop,
             cancels_seen: 0,
