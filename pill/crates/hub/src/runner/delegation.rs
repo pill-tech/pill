@@ -43,10 +43,10 @@ use pill_proto::transcript::{ActionState, EntryBody};
 use pill_proto::waited_parent_of;
 use pill_proto::wire::{EntryFrame, TurnMark};
 use pill_proto::{
-    Ask, AskFrom, AskState, Command, Event, EventKind, GitSettlementFacts, Item, Millis, NodeId, Output, Place, Project, ProjectRole, Role, RowKind, SettlementFacts, Thread, ThreadId, ThreadState, Where, Workspace,
+    Ask, AskFrom, AskState, Command, Event, EventKind, GitSettlementFacts, Item, Millis, NodeId, Output, Place, Project, ProjectRole, Role, RowKind, Scope, SettlementFacts, Thread, ThreadId, ThreadState, Where, Workspace,
     SETTLEMENT_FILES_MOST, WORKSPACE_KEY,
 };
-use pill_record::SqliteStore;
+use pill_record::{SqliteStore, StoreError};
 use serde_json::Value;
 
 use super::lifecycle::{end_accounted, mark_matches_turn};
@@ -3299,6 +3299,12 @@ impl Runner {
                     if !parent.helper_wake_on_blocked || !parent.waits_on_helpers.contains(&child) {
                         continue;
                     }
+                    // Unread, it is told: the record skips what its Hive was
+                    // told of already itself.
+                    let of = (ask.clone(), parent);
+                    if self.record.read_fast(move |store| hive_was_told(store, &of.0, &of.1)).await.unwrap_or(false) {
+                        continue;
+                    }
                     let why = format!("it raised an ask (\u{201c}{}\u{201d}, {})", ask.title.trim(), ask.id);
                     let note = DelegationNote::Blocked { thread: child, why };
                     let _ = self.record.hub(format!("blocked:{}", ask.id), Command::HubDelegation(Delegation { note })).await;
@@ -3438,9 +3444,26 @@ impl Runner {
 
     /// Whether `thread` is its project's Hive.
     async fn is_hive(&self, thread: &Thread) -> bool {
-        let Some(role) = thread.role.clone() else { return false };
-        self.record.read_fast(move |store| store.find::<Role>(role.as_str())).await.ok().flatten().is_some_and(|role| role.project_role == Some(ProjectRole::Hive))
+        let thread = thread.clone();
+        self.record.read_fast(move |store| is_hive_in(store, &thread)).await.unwrap_or(false)
     }
+}
+
+/// Whether `thread` is its project's Hive: in that very project's `hive` role
+/// (`derive::is_hive`).
+fn is_hive_in(store: &SqliteStore, thread: &Thread) -> Result<bool, StoreError> {
+    let Some(role) = &thread.role else { return Ok(false) };
+    Ok(store.find::<Role>(role.as_str())?.is_some_and(|role| {
+        role.project_role == Some(ProjectRole::Hive) && matches!(&role.scope, Scope::Project { project: of } if thread.project.as_ref() == Some(of))
+    }))
+}
+
+/// Whether `ask` is one the Hive of `parent`'s project answers, and `parent`
+/// is that Hive. The ask told a thread of that Hive as it was raised
+/// (`parent`, or another beside it), so `parent` is not woken on it a second
+/// time. Outside a project nobody was told of it yet, so a parent there is.
+fn hive_was_told(store: &SqliteStore, ask: &Ask, parent: &Thread) -> Result<bool, StoreError> {
+    Ok(ask.for_hive.is_some() && ask.project.is_some() && ask.project == parent.project && is_hive_in(store, parent)?)
 }
 
 /// The pieces of the turn whose end is piece `seq`, lowest first, each
@@ -3462,5 +3485,77 @@ fn turn_pieces(transcripts: &crate::transcripts::Transcripts, thread: &ThreadId,
     match transcripts.read(thread, start.saturating_sub(1), count, true) {
         Ok(pieces) => pieces.into_iter().filter(|piece| piece.seq <= seq).collect(),
         Err(_) => tail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pill_proto::{Actor, Envelope};
+    use pill_record::RecordStore;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A raised ask's parent is passed over only where it is the Hive the ask
+    /// is for. A parent that is no Hive is told, and so is a Hive parent of an
+    /// ask only the member answers, of another project's, and of one raised
+    /// outside projects.
+    #[test]
+    fn a_raised_ask_skips_only_a_parent_that_is_the_hive_it_is_for() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let now: Millis = 1_800_000_000_000;
+        let me = Actor::Member { member: store.init("A workspace", "The owner", now).unwrap() };
+        let mut n = 0;
+        let mut send = |store: &mut SqliteStore, actor: &Actor, name: &str, args: Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), actor.clone(), command), now).unwrap_or_else(|refused| panic!("{name}: {refused}")).output
+        };
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let agent = |id: &str| Actor::Thread { thread: id.parse().unwrap() };
+        let thread = |store: &SqliteStore, id: &str| store.find::<Thread>(id).unwrap().unwrap();
+        let choice = json!({ "id": "p", "kind": "choice", "question": "Which?", "options": [{ "id": "a", "label": "A", "consequence": "Builds A." }, { "id": "b", "label": "B", "consequence": "Builds B." }] });
+        let mut spend = pill_proto::PartKind::Spend.example();
+        spend["id"] = json!("p");
+
+        // Each project's Hive, a worker it started, and one the worker did.
+        let mut rows = Vec::new();
+        for name in ["Web", "Docs"] {
+            let project = made(send(&mut store, &me, "project.create", json!({ "name": name })));
+            let hive = made(send(&mut store, &me, "thread.create", json!({ "project": project, "title": "Hive" })));
+            let worker = made(send(&mut store, &agent(&hive), "thread.create", json!({ "title": "The lead" })));
+            let helper = made(send(&mut store, &agent(&worker), "thread.create", json!({ "title": "The builder" })));
+            rows.push((hive, worker, helper));
+        }
+        let mut asks = |store: &mut SqliteStore, by: &str, part: &Value| match send(store, &agent(by), "ask.raise", json!({ "title": "Which branch to build", "context": "The choice decides which fix ships first.", "blocking": true, "parts": [part] })) {
+            Output::Raised { ask } => store.find::<Ask>(ask.id.as_str()).unwrap().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let (hive, worker, helper) = &rows[0];
+        assert!(is_hive_in(&store, &thread(&store, hive)).unwrap() && !is_hive_in(&store, &thread(&store, worker)).unwrap(), "the premise");
+        // The role of another project's Hive makes no Hive of this one, nor
+        // does its own outside projects.
+        let borrowed = Thread { role: thread(&store, &rows[1].0).role, ..thread(&store, hive) };
+        assert!(borrowed.role.is_some() && !is_hive_in(&store, &borrowed).unwrap(), "another project's Hive role");
+        assert!(!is_hive_in(&store, &Thread { project: None, ..thread(&store, hive) }).unwrap(), "outside projects");
+
+        let of_worker = asks(&mut store, worker, &choice);
+        assert!(of_worker.for_hive.is_some() && of_worker.project.is_some(), "the premise: {of_worker:?}");
+        assert!(hive_was_told(&store, &of_worker, &thread(&store, hive)).unwrap(), "its Hive was told as it was raised");
+        assert!(!hive_was_told(&store, &of_worker, &thread(&store, &rows[1].0)).unwrap(), "another project's Hive was not");
+
+        let of_helper = asks(&mut store, helper, &choice);
+        assert!(of_helper.for_hive.is_some(), "the premise: {of_helper:?}");
+        assert!(!hive_was_told(&store, &of_helper, &thread(&store, worker)).unwrap(), "a parent that is no Hive is told");
+
+        let members = asks(&mut store, worker, &spend);
+        assert_eq!(members.for_hive, None, "the premise");
+        assert!(!hive_was_told(&store, &members, &thread(&store, hive)).unwrap(), "the member's ask: its Hive parent is told");
+
+        let outside = Ask { project: None, ..of_worker };
+        assert!(!hive_was_told(&store, &outside, &Thread { project: None, ..thread(&store, hive) }).unwrap(), "outside projects nobody was told yet");
     }
 }

@@ -12,6 +12,7 @@ mod agent_managed_nodes;
 mod agent_thread_lifecycle;
 mod helper_wait;
 mod helpers;
+mod hive_parent_ask;
 mod peer;
 mod peer_queue;
 mod sent_attached_marker;

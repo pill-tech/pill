@@ -537,11 +537,22 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
             || super::setting::asks_member(ctx, &part.spec, thread.as_ref())?
             || super::scope::asks_member(ctx, part);
     }
-    let asks_job = a.parts.iter().any(|part| matches!(&part.spec, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if matches!(**command, Command::JobStart(_))));
+    let jobs: Vec<&JobStart> = a
+        .parts
+        .iter()
+        .filter_map(|part| match &part.spec {
+            PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
+                Command::JobStart(job) => Some(job),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let asks_job = !jobs.is_empty();
     // A job asked that touches a machine (a command on one, a sandbox's
     // that sends a folder from it or brings files back): never a Hive's in
     // an Isolated VM to decide (`hive_takes_job`).
-    let asks_on_machine = a.parts.iter().any(|part| matches!(&part.spec, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if matches!(&**command, Command::JobStart(job) if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine))));
+    let asks_on_machine = jobs.iter().any(|job| job.sandbox.as_ref().is_none_or(JobSandbox::on_machine));
     let ask_gates = gates_asked(a)?;
     let gated_in = if ask_gates.is_empty() { None } else { gate_project(ctx, item.as_ref(), thread.as_ref(), in_project.as_ref())? };
     let member_only = member_only
@@ -837,7 +848,7 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
         (Some(thread), Actor::Thread { .. } | Actor::Hub) => {
             let head = match (&across, &item) {
                 (Some(target), Some(item)) => hive_of_other_project(ctx, target, thread, item)?,
-                _ => hive_above(ctx, thread, item.as_ref())?,
+                _ => hive_above(ctx, thread, item.as_ref(), &ask.id, &jobs)?,
             };
             match head {
                 // `hive_takes_job` checked this before any thread was told.
@@ -3144,7 +3155,13 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
 /// scope) is told as that item's (`ReactionScope::Item`), so it folds into
 /// the same hidden worker the item's other news (`item_stuck`, a wake)
 /// reaches, never a second, project-wide check-in racing it.
-pub(crate) fn hive_above(ctx: &mut Ctx, thread: &ThreadId, item: Option<&Item>) -> R<Option<ThreadId>> {
+///
+/// The one thread told instead of a check-in is the Hive thread, never a
+/// member's discussion, that started the asker and waits on it to be told
+/// when it is blocked (`run::hive_waiting_on`): the ask (`ask`) is its.
+/// Woken on it as the asker's block and a check-in opened for it too, two of
+/// Hive's would work on one question.
+fn hive_above(ctx: &mut Ctx, thread: &ThreadId, item: Option<&Item>, ask: &AskId, jobs: &[&JobStart]) -> R<Option<ThreadId>> {
     let row: Thread = ctx.need(thread.as_str())?;
     let Some(project) = row.project.clone() else {
         // Outside a project the thread at the top asks the member.
@@ -3162,24 +3179,24 @@ pub(crate) fn hive_above(ctx: &mut Ctx, thread: &ThreadId, item: Option<&Item>) 
     if !hive_sees(ctx, &project, &row)? {
         return Ok(None);
     }
+    let why = format!(
+        "{}{}",
+        crate::hub::QUESTION_FROM,
+        if row.title.is_empty() {
+            row.id.to_string()
+        } else {
+            super::assistant::title_for(ctx.conn, &Actor::Hub, &row)?
+        }
+    );
+    if let Some(parent) = super::run::hive_waiting_on(ctx, &project_row, &row, item, jobs)? {
+        super::run::tell_waiting_hive(ctx, &parent, &row, ask, &why)?;
+        return Ok(Some(parent.id));
+    }
     let about = match asked_item(ctx, &project, &row, item)? {
         Some(item) => ctx::row_ref(&item),
         None => ctx::row_ref(&row),
     };
-    let head = crate::hub::tell_hive(
-        ctx,
-        &project,
-        about,
-        &format!(
-            "{}{}",
-            crate::hub::QUESTION_FROM,
-            if row.title.is_empty() {
-                row.id.to_string()
-            } else {
-                super::assistant::title_for(ctx.conn, &Actor::Hub, &row)?
-            }
-        ),
-    )?;
+    let head = crate::hub::tell_hive(ctx, &project, about, &why)?;
     Ok(Some(head))
 }
 

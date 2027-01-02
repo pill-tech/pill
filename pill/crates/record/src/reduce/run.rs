@@ -3856,7 +3856,8 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
             // same ask or stuck item tells nothing more. One the thread is
             // walled off from is never told, nor its block kept as told.
             if a.wake_on_blocked && sight.reaches(ctx, &helper.id)? {
-                if let Some(block) = untold_block(&mut row, blocks_of(ctx, &helper, false)?) {
+                let blocks = blocks_of(ctx, &row, &helper, false)?;
+                if let Some(block) = untold_block(&mut row, blocks) {
                     blocked_now.push(blocked_line(ctx, &helper, &block.why)?);
                 }
             }
@@ -4228,13 +4229,19 @@ fn held_up_by_ask(ctx: &Ctx, child: &Thread) -> R<bool> {
 
 /// How a thread is blocked now, oldest ask first: each open ask that holds
 /// it up ([`ask_holds_up_thread`]; with `any_ask`, each open ask of its),
-/// then each item it holds said to be stuck.
-fn blocks_of(ctx: &Ctx, thread: &Thread, any_ask: bool) -> R<Vec<Block>> {
-    let mut asks = open_asks_of(ctx, &thread.id)?;
-    asks.retain(|ask| any_ask || ask_holds_up_thread(ask, thread, ctx.now));
+/// then each item it holds said to be stuck. As `parent` is told of them:
+/// without an ask its project's Hive was told of by itself
+/// ([`hive_was_told`]).
+fn blocks_of(ctx: &Ctx, parent: &Thread, thread: &Thread, any_ask: bool) -> R<Vec<Block>> {
+    let mut asks = Vec::new();
+    for ask in open_asks_of(ctx, &thread.id)? {
+        if (any_ask || ask_holds_up_thread(&ask, thread, ctx.now)) && !hive_was_told(ctx, parent, &ask)? {
+            asks.push(ask);
+        }
+    }
     let mut blocks: Vec<Block> = asks
         .into_iter()
-        .map(|ask| Block { key: format!("ask:{}", ask.id), subject: ask.id.to_string(), why: format!("it waits on an ask ({})", ask.id) })
+        .map(|ask| Block { key: ask_block(&ask.id), subject: ask.id.to_string(), why: format!("it waits on an ask ({})", ask.id) })
         .collect();
     for item in ctx.list::<Item>("claim_thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])? {
         if let Some(stuck) = item.stuck {
@@ -4242,6 +4249,27 @@ fn blocks_of(ctx: &Ctx, thread: &Thread, any_ask: bool) -> R<Vec<Block>> {
         }
     }
     Ok(blocks)
+}
+
+/// The key a parent keeps an ask's block by ([`Block::key`]).
+fn ask_block(ask: &AskId) -> String {
+    format!("ask:{ask}")
+}
+
+/// Whether an ask is one `parent`'s project's Hive answers (`for_hive`), and
+/// `parent` is that Hive: whichever of its threads the ask went to was told
+/// of it as it was raised (`ask::hive_above`), so it is no block to wake
+/// `parent` on beside that. Told of it too, two Hive threads would work on
+/// one question, and a routine's run's would reach a Hive thread of nobody's
+/// run (invariant 9). An ask only the member answers is no Hive's.
+fn hive_was_told(ctx: &Ctx, parent: &Thread, ask: &Ask) -> R<bool> {
+    if ask.for_hive.is_none() || ask.project.is_none() || ask.project != parent.project {
+        return Ok(false);
+    }
+    let Some(project) = ask.project.as_ref().map(|id| ctx.get::<Project>(id.as_str())).transpose()?.flatten() else {
+        return Ok(false);
+    };
+    may::hive(ctx, &project, parent)
 }
 
 /// The first of `blocks` the parent was not told of yet, now kept as told.
@@ -9112,7 +9140,8 @@ fn still_joined(ctx: &mut Ctx, parent: &mut Thread, child: &Thread, up: Option<D
     if !sight.reaches(ctx, &child.id)? {
         return Ok(());
     }
-    let Some(block) = untold_block(parent, blocks_of(ctx, child, false)?) else {
+    let blocks = blocks_of(ctx, parent, child, false)?;
+    let Some(block) = untold_block(parent, blocks) else {
         return Ok(());
     };
     ctx.put(parent)?;
@@ -9123,6 +9152,102 @@ fn still_joined(ctx: &mut Ctx, parent: &mut Thread, child: &Thread, up: Option<D
         EventKind::ThreadResumeQueued,
         ctx::row_ref(parent),
         json!({ "from": child.id, "blocked": true, "started": matches!(started, Some(Output::Started)), "remaining": remaining }),
+    );
+    Ok(())
+}
+
+/// The Hive thread that waits on `child` to be told when it is blocked
+/// ([`blocked_parent`]), where an ask of `child`'s for its project's Hive
+/// (`project`) goes to that thread itself, not to a check-in of its own
+/// beside it: two of Hive's would then work on one question. None wherever
+/// it could not take it cleanly, and the ask goes as any other does
+/// (`hub::tell_hive`):
+/// - it is not that project's Hive, or may not decide the jobs the ask is for
+///   (`jobs`, `setting::hive_decides`), or start one from where it is itself
+///   kept (`setting::hive_reaches_job`): its yes would be refused;
+/// - it raises the ask itself, on `child`: nobody tells a thread what it does
+///   (`hub::told`), and it would be kept as told all the same;
+/// - it is a member's discussion, which the hub never puts an agent's
+///   question in (HM-1);
+/// - the ask, `child` or itself is a routine's run's doing now (invariant 9);
+/// - it would not read it soon: archived, parked, its project archived, its
+///   last turn failed, an ask of its own open that blocks it, or as much told
+///   it as one turn takes (`hub::may_fold`);
+/// - its running turn waits on `child`, by its harness (a helper asked for in
+///   that turn, never named in a wait) or by a blocking question to it
+///   ([`waits_back_on`]): each would wait on the other;
+/// - it does not see `child`, or the item asked about, across a sealed wall.
+pub(crate) fn hive_waiting_on(ctx: &Ctx, project: &Project, child: &Thread, item: Option<&Item>, jobs: &[&JobStart]) -> R<Option<Thread>> {
+    let Some(parent) = blocked_parent(ctx, child)? else {
+        return Ok(None);
+    };
+    if ctx.actor.thread() == Some(&parent.id) {
+        return Ok(None);
+    }
+    if !may::hive(ctx, project, &parent)? || parent.members_discussion() {
+        return Ok(None);
+    }
+    if super::routine::routine_mark(ctx, &ctx.actor.clone())?.is_some()
+        || super::routine::thread_mark(ctx, &child.id)?.is_some()
+        || super::routine::thread_mark(ctx, &parent.id)?.is_some()
+    {
+        return Ok(None);
+    }
+    if parent.state == ThreadState::Parked
+        || hub::project_archived(ctx, &parent)?
+        || parent.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Failed)
+        || !hub::may_fold(&parent)
+        || hub::blocked_by(ctx, &parent.id)?.is_some()
+    {
+        return Ok(None);
+    }
+    let waits_in_turn = child.helper_of_turn.is_some() && child.helper_of_turn == parent.turn;
+    if waits_in_turn || waits_back_on(ctx, &parent, &child.id)?.is_some() {
+        return Ok(None);
+    }
+    if !jobs.is_empty() && !setting::hive_decides(ctx, &parent.id)? {
+        return Ok(None);
+    }
+    for job in jobs {
+        if !setting::hive_reaches_job(ctx, &parent, job)? {
+            return Ok(None);
+        }
+    }
+    let viewer = super::sight::Viewer::thread(ctx, &parent)?;
+    if !ParentSight::new(&parent.id).reaches(ctx, &child.id)? || !viewer.sees_other(ctx, child)? {
+        return Ok(None);
+    }
+    if let Some(item) = item {
+        if !viewer.sees_item(ctx, item)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(parent))
+}
+
+/// The Hive thread that waits on `child` ([`hive_waiting_on`]) is told of
+/// its ask: once, for its next turn, never steered into the one it runs, and
+/// woken for it at rest. Kept as a block it was told of, so neither the wait
+/// nor the child's end tells it again ([`Thread::helper_blocks_told`]).
+/// `hive.told` says `why`; the thread itself is told which ask as well, since
+/// no "is blocked" line follows to name it.
+pub(crate) fn tell_waiting_hive(ctx: &mut Ctx, parent: &Thread, child: &Thread, ask: &AskId, why: &str) -> R<()> {
+    let mut row = parent.clone();
+    remember_block(&mut row, &ask_block(ask));
+    ctx.put(&mut row)?;
+    hub::queue_told_queued(ctx, &parent.id, &format!("{why} ({}), which you wait on: its ask {ask} is yours to answer", child.id))?;
+    if let Some(out) = want_told_turn(ctx, &row)? {
+        ctx.emit(
+            EventKind::ThreadResumeQueued,
+            ctx::row_ref(&row),
+            json!({ "from": child.id, "blocked": true, "started": matches!(out, Output::Started) }),
+        );
+    }
+    crate::check_in_ops::asked(ctx, &parent.id)?;
+    ctx.emit(
+        EventKind::HiveTold,
+        ctx::row_ref(child),
+        json!({ "thread": parent.id, "opened": false, "why": why, "check_in": parent.origin.is_hidden_hub() }),
     );
     Ok(())
 }
@@ -9156,8 +9281,22 @@ pub(crate) fn helper_blocked(ctx: &mut Ctx, child: &ThreadId, why: &str) -> R<Ou
     // Told once per block: the ask or stuck item `why` names (else any it
     // has now), as the wait and a turn's end tell them
     // ([`Thread::helper_blocks_told`]).
-    let blocks = blocks_of(ctx, &child, true)?;
+    let blocks = blocks_of(ctx, &parent, &child, true)?;
     let named: Vec<&Block> = blocks.iter().filter(|block| why.contains(&block.subject)).collect();
+    // An ask its project's Hive was told of by itself ([`hive_was_told`]) is
+    // no block of its: skipped where `why` names it and no other, or names
+    // none and nothing else blocks the child.
+    if named.is_empty() {
+        let mut hives = Vec::new();
+        for ask in open_asks_of(ctx, &child.id)? {
+            if hive_was_told(ctx, &parent, &ask)? {
+                hives.push(ask.id);
+            }
+        }
+        if hives.iter().any(|ask| why.contains(ask.as_str())) || (blocks.is_empty() && !hives.is_empty()) {
+            return Ok(Output::Skipped { reason: "its project's Hive was told of that ask already".into() });
+        }
+    }
     let these: Vec<&Block> = if named.is_empty() { blocks.iter().collect() } else { named };
     if !these.is_empty() {
         if these.iter().all(|block| parent.helper_blocks_told.contains(&block.key)) {
@@ -9291,6 +9430,13 @@ fn wake_with(ctx: &mut Ctx, parent: &Thread, lines: &[String], directed: Option<
     for line in lines {
         hub::queue_helper_told_directed(ctx, &parent.id, line, directed.clone())?;
     }
+    want_told_turn(ctx, parent)
+}
+
+/// A waiting parent just told something has a turn wanted for it, ahead of
+/// new work: none while its turn runs (its next takes what it was told), nor
+/// while it waits in the queue for a resource (it takes it once it has it).
+fn want_told_turn(ctx: &mut Ctx, parent: &Thread) -> R<Option<Output>> {
     if parent.state == ThreadState::Running {
         return Ok(None);
     }

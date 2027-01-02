@@ -204,6 +204,26 @@ pub(crate) const HIVE_MAY_NOT_DECIDE: &str = "you can no longer decide this job 
 /// its job.
 pub(crate) use pill_proto::sandbox_jobs::WORKER_ASKS_AGAIN;
 
+/// Whether Hive thread `hive` may start `job` from where it is itself kept,
+/// as the record stands now. Its role's place alone says nothing of it: one
+/// thread may be moved, or left, apart from its role. Asked before an ask
+/// goes to a Hive thread already there (`run::hive_waiting_on`), and again
+/// of its yes ([`hive_may_start`]), so neither gives it a job the other
+/// refuses.
+pub(crate) fn hive_reaches_job(ctx: &Ctx, hive: &Thread, job: &JobStart) -> R<bool> {
+    // A Hive moved into an Isolated VM (its own target, or its role's)
+    // since it was asked, or whose last turn was left in one, or that helps a
+    // thread in one, starts nothing
+    // that touches a machine: its start would be refused (`job::check`). A
+    // cloud sandbox job touching no machine it still starts.
+    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && super::targets::caller_in_vm(ctx, hive)? {
+        return Ok(false);
+    }
+    // Nor does one kept in a cloud sandbox say yes for a machine it may not
+    // act on itself.
+    super::containment::allows(ctx, hive, &Command::JobStart(job.clone()))
+}
+
 /// Whether Hive thread `hive` may still start the job of an ask raised to
 /// Hive (`for_hive`), as the record stands now. Checked when Hive says
 /// yes, and again when the hub starts it, so a Hive made to only read, or
@@ -226,17 +246,7 @@ pub(crate) fn hive_may_start(ctx: &Ctx, ask: &Ask, hive: &ThreadId, job: &JobSta
     let Some(hive_row) = ctx.get::<Thread>(hive.as_str())? else {
         return Ok(false);
     };
-    // A Hive moved into an Isolated VM (its own target, or its role's)
-    // since it was asked, or whose last turn was left in one, or that helps a
-    // thread in one, starts nothing
-    // that touches a machine: its start would be refused (`job::check`). A
-    // cloud sandbox job touching no machine it still starts.
-    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && super::targets::caller_in_vm(ctx, &hive_row)? {
-        return Ok(false);
-    }
-    // Nor does one kept in a cloud sandbox say yes for a machine it may not
-    // act on itself.
-    if !super::containment::allows(ctx, &hive_row, &Command::JobStart(job.clone()))? {
+    if !hive_reaches_job(ctx, &hive_row, job)? {
         return Ok(false);
     }
     let same_project = hive_row.project.is_some() && hive_row.project == asker.project;
