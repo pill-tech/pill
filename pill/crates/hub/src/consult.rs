@@ -818,15 +818,21 @@ fn says_while_connected(nodes: &Nodes, node: &NodeId, feature: &str) -> Option<b
 /// sandbox's link: [`crate::transcripts::ThreadView::runner`]): only where that is connected
 /// and says [`THREAD_ENTRY_FEATURE`]. Anywhere else
 /// nothing is sent (an older node is never sent a frame it would not take)
-/// and false is returned, for the caller to keep or let go. Shared by every
-/// entry the hub says of its own (a consult, a question between threads).
-pub fn send_thread_entry(nodes: &Nodes, transcripts: &Transcripts, now: Millis, thread: &ThreadId, key: &str, open: bool, entry: EntryBody) -> bool {
+/// and false is returned, for the caller to keep or let go. So is it for an
+/// Agent-Managed server that refuses the thread, one of a project it has left
+/// ([`crate::runner::server_refuses_now`]). It goes behind everything handed
+/// to that node before it ([`Transcripts::send_after`]), so it never reaches
+/// the node ahead of the thread's `CreateThread`, without which the node
+/// drops it, nor ahead of an entry said before it. Shared by the consults'
+/// entries and the integration suggestions'.
+pub fn send_thread_entry(nodes: &Nodes, record: &Record, transcripts: &Transcripts, thread: &ThreadId, key: &str, open: bool, entry: EntryBody) -> bool {
     let Some(node) = transcripts.view(thread).and_then(|view| view.runner()) else { return false };
-    if !nodes.says(&node, THREAD_ENTRY_FEATURE) {
+    if !nodes.says(&node, THREAD_ENTRY_FEATURE) || crate::runner::server_refuses_now(nodes, record, thread, &node) {
         return false;
     }
-    let id = format!("thread-entry:{thread}:{key}:{now}.{}", ENTRY_NEXT.fetch_add(1, Ordering::Relaxed));
-    nodes.outbox().send(&node, &HubFrame::ThreadEntry(ThreadEntryOrder { id, thread: thread.clone(), key: key.to_owned(), open, entry }))
+    let id = format!("thread-entry:{thread}:{key}:{}.{}", record.now(), ENTRY_NEXT.fetch_add(1, Ordering::Relaxed));
+    transcripts.send_after(&node, &HubFrame::ThreadEntry(ThreadEntryOrder { id, thread: thread.clone(), key: key.to_owned(), open, entry }));
+    true
 }
 
 /// The transcript's key of consult `id`.
@@ -1336,7 +1342,8 @@ struct Inner {
     /// call: one begun for them starts given up. Kept while the call runs.
     given_up: HashSet<(ThreadId, String)>,
     /// The last entry of each consult that could not be said (its thread's
-    /// node away), by thread and key: said when the node is back.
+    /// node away, or a server that refuses it), by thread and key: said when
+    /// the node is back, or once the thread is given another.
     pending: HashMap<(ThreadId, String), (bool, EntryBody)>,
     /// Consults settled lately, with when, oldest first: what `op_wait`
     /// answers of them for [`SETTLED_KEEP`], at most [`SETTLED_MOST`].
@@ -1604,9 +1611,11 @@ impl Consults {
     }
 
     /// `thread` was archived or removed: every consult of it is stopped,
-    /// whether it blocks or went on in the background.
+    /// whether it blocks or went on in the background, and what was kept to
+    /// say into it is let go of.
     pub fn thread_gone(&self, thread: &ThreadId) {
         self.stop_where(false, |live| &live.thread == thread);
+        self.inner().pending.retain(|(of, _), _| of != thread);
         // Its warm sessions go with it.
         let gone: Vec<Warm> = {
             let mut inner = self.inner();
@@ -1671,13 +1680,14 @@ impl Consults {
     }
 
     /// Says a consult's entry into its thread's transcript; where its node
-    /// is away (or it has none yet), keeps it (in place of what was kept of
-    /// it before) to say when the node is back. A node connected that does
-    /// not take entries (older than consults) is never kept for: it would
-    /// not take this one later either. Whether it was said now.
-    fn say(&self, thread: &ThreadId, key: &str, open: bool, entry: EntryBody) -> bool {
+    /// is away or refuses it (or it has none yet), keeps it (in place of what
+    /// was kept of it before) to say when the node is back, or once the
+    /// thread is given another ([`Consults::thread_placed`]). A node connected
+    /// that does not take entries (older than consults) is never kept for: it
+    /// would not take this one later either. Whether it was said now.
+    pub fn say(&self, thread: &ThreadId, key: &str, open: bool, entry: EntryBody) -> bool {
         let Some(wired) = self.wired.get() else { return false };
-        let sent = send_thread_entry(&wired.nodes, &wired.transcripts, wired.clock.now(), thread, key, open, entry.clone());
+        let sent = send_thread_entry(&wired.nodes, &wired.record, &wired.transcripts, thread, key, open, entry.clone());
         let holder = wired.transcripts.view(thread).and_then(|view| view.runner());
         let takes = |node: &NodeId| says_while_connected(&wired.nodes, node, THREAD_ENTRY_FEATURE);
         let keep = !sent && worth_keeping(holder.as_ref(), takes);
@@ -1698,20 +1708,7 @@ impl Consults {
     /// it), is settled as cancelled.
     pub fn node_up(self: &Arc<Self>, node: &NodeId) {
         let Some(wired) = self.wired.get() else { return };
-        let kept: Vec<((ThreadId, String), (bool, EntryBody))> = {
-            let inner = self.inner();
-            inner.pending.iter().filter(|((thread, _), _)| wired.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(node)).map(|(at, kept)| (at.clone(), kept.clone())).collect()
-        };
-        for ((thread, key), (open, entry)) in kept {
-            if send_thread_entry(&wired.nodes, &wired.transcripts, wired.clock.now(), &thread, &key, open, entry.clone()) {
-                let mut inner = self.inner();
-                let at = (thread, key);
-                // Unless a later state was kept meanwhile.
-                if inner.pending.get(&at) == Some(&(open, entry)) {
-                    inner.pending.remove(&at);
-                }
-            }
-        }
+        self.flush(|thread| wired.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(node));
         // Orphans are looked for once per node in this hub's run: the first
         // time it is back. Any later one was left by this hub, which settles
         // every consult it runs.
@@ -1723,6 +1720,31 @@ impl Consults {
             tokio::time::sleep(ORPHAN_GRACE).await;
             consults.settle_orphans(&node).await;
         });
+    }
+
+    /// `thread` was given its node, and what makes it there (its
+    /// `CreateThread`, its tools) is handed to that node already: what was
+    /// kept for it while it had none, or while a server it left refused it,
+    /// is said now, behind those.
+    pub fn thread_placed(&self, thread: &ThreadId) {
+        self.flush(|of| of == thread);
+    }
+
+    /// Says what is kept for the threads `pick` takes: what is said now is
+    /// kept no more.
+    fn flush(&self, pick: impl Fn(&ThreadId) -> bool) {
+        let Some(wired) = self.wired.get() else { return };
+        let kept: Vec<((ThreadId, String), (bool, EntryBody))> = self.inner().pending.iter().filter(|((thread, _), _)| pick(thread)).map(|(at, kept)| (at.clone(), kept.clone())).collect();
+        for ((thread, key), (open, entry)) in kept {
+            if send_thread_entry(&wired.nodes, &wired.record, &wired.transcripts, &thread, &key, open, entry.clone()) {
+                let mut inner = self.inner();
+                let at = (thread, key);
+                // Unless a later state was kept meanwhile.
+                if inner.pending.get(&at) == Some(&(open, entry)) {
+                    inner.pending.remove(&at);
+                }
+            }
+        }
     }
 
     /// Settles every consult of `node`'s threads that their transcripts
@@ -3179,7 +3201,8 @@ async fn deliver_as(record: &Record, thread: &ThreadId, consult_id: &str, id: &s
 /// consults: it never would). `takes` says, of a node connected, whether
 /// it takes them, and nothing of one away. Kept for a node away, a thread
 /// with no node yet, and a node that takes entries whose send failed (its
-/// line full or closing): said when it is back.
+/// line full or closing, or it refuses the thread): said when it is back, or
+/// once the thread is given another.
 fn worth_keeping(holder: Option<&NodeId>, takes: impl Fn(&NodeId) -> Option<bool>) -> bool {
     holder.is_none_or(|node| takes(node) != Some(false))
 }
@@ -4033,6 +4056,24 @@ mod tests {
         assert!(!taken.expect("settled").owed(), "delivered now: nothing to give back");
     }
 
+    /// `itm_01MAKRY48VDCHVW8H907YX5KS4`: what was kept to say into a thread
+    /// goes with it as it is archived or removed, and another's stays.
+    #[test]
+    fn what_was_kept_to_say_into_a_thread_goes_with_it() {
+        let consults = Consults::default();
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let b = ThreadId::parse("thr_01JD0000000000000000000042").unwrap();
+        for (thread, id) in [(&a, "cst_1"), (&a, "cst_2"), (&b, "cst_1")] {
+            let entry = EntryBody::PeerAnswer { ask_id: id.into(), peer_thread: b.clone(), peer_label: "B".into(), arrival: pill_proto::transcript::PeerArrival::Late, answer: "Done.".into() };
+            consults.inner().pending.insert((thread.clone(), entry_key(id)), (false, entry));
+        }
+        consults.thread_gone(&a);
+        let kept: Vec<_> = consults.inner().pending.keys().cloned().collect();
+        assert_eq!(kept, [(b.clone(), entry_key("cst_1"))]);
+        consults.thread_gone(&b);
+        assert_eq!(consults.pending(), 0);
+    }
+
     /// `op_wait` and `op_cancel` reach only the asking thread's own
     /// consults: another thread's reads exactly as none at all.
     #[tokio::test]
@@ -4352,7 +4393,7 @@ mod tests {
         let node = NodeId::parse("nod_01JD0000000000000000000051").unwrap();
         assert!(worth_keeping(None, |_| Some(false)), "no node yet");
         assert!(worth_keeping(Some(&node), |_| None), "its node away");
-        assert!(worth_keeping(Some(&node), |_| Some(true)), "connected and taking entries: its send failed on a dying line");
+        assert!(worth_keeping(Some(&node), |_| Some(true)), "connected and taking entries, though it was not as the entry was said");
         assert!(!worth_keeping(Some(&node), |_| Some(false)), "connected, and older than consults");
     }
 

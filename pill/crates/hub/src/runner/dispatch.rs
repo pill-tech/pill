@@ -915,6 +915,12 @@ impl TurnHops {
     }
 }
 
+/// How a turn still shown open on a machine its thread no longer lives on is
+/// closed ([`Runner::close_left_turn`]).
+pub(super) fn left_turn() -> Meta {
+    Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("the thread left the machine this turn ran on".into()) }
+}
+
 /// For tests alone: holds what a thread's turn is prepared with on its
 /// reader once it is read, as a slow read would be, until let go; its
 /// pulse's read the same; fails looks at its row; and has its turns wait
@@ -4649,9 +4655,10 @@ impl Runner {
         if view.tools != tools || carryover {
             self.transcripts.send_after_on(&node, connection, &order);
         }
-        // What its questions to and from other threads kept while it had
-        // no node is said there now: behind what makes it there.
+        // What its consults and its questions to and from other threads kept
+        // while it had no node is said there now: behind what makes it there.
         if placed {
+            self.tools.consults().thread_placed(thread);
             self.tools.peer_entries().thread_placed(thread);
         }
         // And what a slot of it drained where it ran before, lost with the
@@ -6300,26 +6307,76 @@ impl Runner {
     /// on, as one interrupted: nothing more of it is taken. It was none of
     /// the record's, which has no turn of it to end.
     pub(super) fn close_left_turn(&mut self, thread: &ThreadId) {
-        self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("the thread left the machine this turn ran on".into()) });
+        self.transcripts.set(thread, left_turn());
     }
 
     /// What a move let go of on an Agent-Managed server (`let_go` of
     /// `thread.moved`): the thread moved, and each helper under it, that
-    /// lived there lives on no machine now, and what it was refused for is
-    /// let go, so its next turn is placed afresh where its project runs.
-    /// One placed again since the move (this event taken up behind that
-    /// turn) keeps the machine it has: its row names that one too.
+    /// lived there ([`Runner::server_let_go`]).
     pub(super) async fn servers_let_go(&mut self, moved: &serde_json::Value) {
         for freed in moved["let_go"].as_array().into_iter().flatten().filter(|freed| freed["node"] == true) {
             let Some(thread) = freed["thread"].as_str().and_then(|id| ThreadId::parse(id).ok()) else { continue };
-            let lives = self.transcripts.view(&thread).and_then(|view| view.node);
-            let placed_since = lives.is_some() && self.thread(&thread).await.and_then(|row| row.node) == lives;
-            let waited = !placed_since && self.lives_on_no_machine(&thread).await;
-            self.unrefuse(&thread);
-            if waited {
-                Box::pin(self.dispatch(&thread, None, false)).await;
+            self.server_let_go(&thread).await;
+        }
+    }
+
+    /// `thread` let go of the Agent-Managed server it lived on, as the record
+    /// says: it lives on no machine now, that server told to end it first
+    /// ([`Runner::last_order`]), and what it was refused for is let go, so
+    /// its next turn is placed afresh where its project runs. Said twice of
+    /// one thread (by its move, and of itself), the second finds it on none.
+    ///
+    /// Only where one look at the record, now, says both that its row names
+    /// that server no more and that the server refuses it. One placed again
+    /// since (this event taken up behind that turn) keeps the machine it has,
+    /// and so does one moved back before this was heard, which the server
+    /// takes again. A record that cannot be read lets go of nothing and sends
+    /// nothing: whatever is next to go there for the thread asks again
+    /// ([`Runner::leave_refusing_server`]).
+    pub(super) async fn server_let_go(&mut self, thread: &ThreadId) {
+        let mut waited = false;
+        if let Some(lives) = self.transcripts.view(thread).and_then(|view| view.node) {
+            let (of, on) = (thread.clone(), lives.clone());
+            let read = self
+                .record
+                .read_fast(move |store| {
+                    let elsewhere = store.find::<Thread>(of.as_str())?.is_none_or(|row| row.node.as_ref() != Some(&on));
+                    Ok(elsewhere && server_refuses_in(store, &of, &on)?)
+                })
+                .await;
+            #[cfg(test)]
+            let read = if prep_gate::fails(thread) { Err(crate::record::RecordError::Store("refused for a test".into())) } else { read };
+            match read {
+                Ok(true) => {
+                    self.last_order(thread, &lives);
+                    waited = self.lives_on_no_machine(thread).await;
+                }
+                Ok(false) => {}
+                Err(err) => eprintln!("pill-hub: whether thread {thread} left its Agent-Managed server could not be read (asked again before anything is sent there): {err}"),
             }
         }
+        self.unrefuse(thread);
+        if waited {
+            Box::pin(self.dispatch(thread, None, false)).await;
+        }
+    }
+
+    /// The one order `server` is still sent of `thread`, which has left it:
+    /// to end what it runs of it (its harness, and work that one left in the
+    /// background). It carries the thread's id, which that server has, and
+    /// nothing of where the thread went.
+    ///
+    /// Never `ArchiveThread`: the thread is not archived, and its node would
+    /// mark its folder so, which keeps what is there for less long. Nor does
+    /// `EndThread` take away a file it placed outside its folder
+    /// (`unplace`): that stays.
+    ///
+    /// As best it can: a server away as the thread left it, one let go of
+    /// elsewhere first ([`Runner::leave_refusing_server`]) and one left as
+    /// the hub started ([`servers_let_go_at_start`]) are never told.
+    fn last_order(&self, thread: &ThreadId, server: &NodeId) {
+        let id = format!("end:{thread}:left:{}", self.record.revision());
+        self.transcripts.send_after(server, &HubFrame::EndThread(ThreadOrder { id, thread: thread.clone() }));
     }
 
     /// Before an order is sent for `thread` to the machine it is noted to
@@ -6327,8 +6384,9 @@ impl Runner {
     /// that refuses its work ([`server_refuses_in`]). Fails closed: a record
     /// that cannot be read, or has no such thread, sends none. The server is
     /// let go of only where the record says the thread left it: its row
-    /// there, and naming no machine. Noted on none, one a compaction of it
-    /// is still held on is asked of.
+    /// gone, or naming that server no more, though it names another machine
+    /// ([`Runner::server_let_go`]). Noted on none, one a compaction of it is
+    /// still held on is asked of: that is let go of with it.
     pub(super) async fn leave_refusing_server(&mut self, thread: &ThreadId) -> bool {
         let noted = self.transcripts.view(thread).and_then(|view| view.node);
         let Some(node) = noted.or_else(|| self.compacting.get(thread).map(|compacting| compacting.node.clone())) else { return false };
@@ -6337,7 +6395,7 @@ impl Runner {
             .record
             .read_fast(move |store| {
                 let refuses = server_refuses_in(store, &of, &node)?;
-                Ok((refuses, refuses && store.find::<Thread>(of.as_str())?.is_some_and(|row| row.node.is_none())))
+                Ok((refuses, refuses && store.find::<Thread>(of.as_str())?.is_none_or(|row| row.node.as_ref() != Some(&node))))
             })
             .await;
         #[cfg(test)]

@@ -718,6 +718,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubAntigravityBroker(a) => account::auth_may_move(ctx, |ctx| account::antigravity_broker(ctx, a)),
         C::HubLegacyAsksFirst(_) => setup::legacy_asks_first(ctx),
         C::HubLegacyJoinedAt(_) => setup::legacy_joined_at(ctx),
+        C::HubServersLetGo(_) => run::servers_let_go(ctx),
         C::HubThreadsRelined(a) => setup::threads_relined(ctx, a),
         C::FleetUpdateStart(a) => fleet::start(ctx, a),
         C::FleetUpdatePause(_) => fleet::pause(ctx),

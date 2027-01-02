@@ -1304,5 +1304,5 @@ fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, suggested: &[Val
     let key = format!("integration_suggest:{now}.{}", SUGGEST_ENTRY_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     // Where the thread's runner takes no entries of the hub's, nothing is
     // sent: the call's answer is all there is.
-    let _ = crate::consult::send_thread_entry(nodes, &way.transcripts, now, thread, &key, false, entry);
+    let _ = crate::consult::send_thread_entry(nodes, &way.record, &way.transcripts, thread, &key, false, entry);
 }

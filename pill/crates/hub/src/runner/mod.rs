@@ -128,6 +128,88 @@ pub(crate) async fn server_refuses(record: &Record, thread: &ThreadId, node: &No
     let (of, on) = (thread.clone(), node.clone());
     record.read_fast(move |store| server_refuses_in(store, &of, &on)).await.unwrap_or(true)
 }
+
+/// [`server_refuses`] for what says an entry of the hub's own into a
+/// thread's transcript, in order and under a lock, and so cannot wait for it
+/// as a task does ([`Record::read_now`]). Only of a node `nodes` has as
+/// Agent-Managed is the record asked at all: any other refuses nothing.
+/// Fails closed too, a record not read in time included.
+pub(crate) fn server_refuses_now(nodes: &crate::nodes::Nodes, record: &Record, thread: &ThreadId, node: &NodeId) -> bool {
+    if !nodes.is_agent_managed(node) {
+        return false;
+    }
+    let (of, on) = (thread.clone(), node.clone());
+    record.read_now(move |store| server_refuses_in(store, &of, &on)).unwrap_or(true)
+}
+
+/// As the hub starts, before any token left behind is looked for and any
+/// node is back: every thread an Agent-Managed server refuses lets go of it
+/// in the record (`hub.servers_let_go`, one whose turn runs there left
+/// alone), then in what the hub noted of it. The second looks at each thread
+/// noted on such a server whose row names it no more, however that came to
+/// be: a hub stopped between a move and its word of it left those too. A
+/// record that fails leaves all as it was, said: each is asked of again
+/// before anything is sent there ([`server_refuses`]), and at the next start.
+///
+/// The token of each goes with its note, as where one is let go of as the hub
+/// runs: the server has a copy of it. Here, by what is noted of the server, as
+/// what is left once that is cleared says too little to go by: a thread last
+/// in a sandbox before, or whose row names another machine by now, keeps a
+/// token that is not left behind ([`Tokens::drop_left_behind`]). One `keys.db`
+/// will not drop keeps its note, so that the next start finds it again.
+///
+/// No last order goes to a server here: what a thread left running there is
+/// not ended.
+///
+/// Never on a copy a move left, nor a shadow: neither runs a turn.
+pub(crate) async fn servers_let_go_at_start(record: &Record, transcripts: &Transcripts, tokens: &Tokens) {
+    let id = format!("servers-let-go:{}:{}", record.now(), record.revision());
+    if let Err(err) = record.hub(id, Command::HubServersLetGo(pill_proto::command::NoArgs {})).await {
+        eprintln!("pill-hub: the threads Agent-Managed servers refuse were not let go of (again at the next start): {err}");
+    }
+    let noted = transcripts.noted_on_nodes();
+    if noted.is_empty() {
+        return;
+    }
+    let left = record
+        .read(move |store| {
+            let servers: std::collections::HashSet<NodeId> = store.all::<pill_proto::Node>()?.into_iter().filter(|node| node.agent_managed.is_some()).map(|node| node.id).collect();
+            let mut left = Vec::new();
+            for (thread, server) in noted.into_iter().filter(|(_, node)| servers.contains(node)) {
+                if store.find::<Thread>(thread.as_str())?.is_none_or(|row| row.node.as_ref() != Some(&server)) && server_refuses_in(store, &thread, &server)? {
+                    left.push((thread, server));
+                }
+            }
+            Ok(left)
+        })
+        .await;
+    let left = match left {
+        Ok(left) => left,
+        Err(err) => {
+            eprintln!("pill-hub: the threads noted on Agent-Managed servers that refuse them could not be read (again at the next start): {err}");
+            return;
+        }
+    };
+    for (thread, server) in &left {
+        let Some(view) = transcripts.view(thread) else { continue };
+        // First, while the note of where it was handed still stands: a hub
+        // stopped in between finds it again. (One refused is said there.)
+        if tokens.forget(thread).is_err() {
+            continue;
+        }
+        forget_compaction_sent(transcripts, thread);
+        if view.last_host.is_none() {
+            transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Node(server.clone())));
+        }
+        transcripts.set(thread, Meta::NoNode);
+        if view.turn_open {
+            transcripts.set(thread, left_turn());
+        }
+    }
+    if !left.is_empty() {
+        eprintln!("pill-hub: {} threads let go of Agent-Managed servers that refuse them", left.len());
+    }
+}
 use compaction::*;
 pub use lifecycle::{PreparedChange, PreparedStaleWork, StaleBatch, StaleFlight, StaleWorkPause};
 pub use context::{
@@ -3705,6 +3787,11 @@ impl Runner {
                     self.project_pulse_sent.remove(&thread);
                     self.project_pulse_before.remove(&thread);
                     Box::pin(self.servers_let_go(&event.detail)).await;
+                }
+                // Let go of its server with a thread above it that moved, or
+                // as its turn there ended.
+                (EventKind::ThreadReachMoved, Some(thread)) if event.detail["server"] == true => {
+                    Box::pin(self.server_let_go(&thread)).await;
                 }
                 // Archived, its threads run no turn again.
                 (EventKind::ProjectArchived, None) => {

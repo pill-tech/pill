@@ -1141,20 +1141,22 @@ async fn a_sandbox_thread_consults_reading_its_own_folder_on_its_link_alone() {
 
     // Reading: on the link, naming the thread, its session kept there.
     conn.send(&call("c-read", json!({ "question": "Where is the lock taken?", "model": MODEL, "harness": "claude-code", "read_only": true }))).await;
-    let mut cards: Vec<bool> = Vec::new();
+    // Its card, running, is said on the link too: behind what the hub has yet
+    // to write, so before the job or after it.
+    let (mut card, mut asked) = (false, None);
     let job = conn
-        .until("the consult's job", |f| {
+        .until("the consult's job, and its card, running", |f| {
             if let HubFrame::ThreadEntry(order) = f {
-                if order.thread == thread && order.key.starts_with("consult:") {
-                    cards.push(order.open);
-                }
+                card |= order.thread == thread && order.key.starts_with("consult:") && order.open;
             }
-            consult_job(f)
+            if let Some(job) = consult_job(f) {
+                asked = Some(job);
+            }
+            if card { asked.take() } else { None }
         })
         .await;
     assert_eq!((job.harness.as_str(), job.read_only_thread.as_ref()), ("claude-code", Some(&thread)), "{job:?}");
     assert_eq!((job.keep_session, job.session_id.as_deref(), job.session_thread.as_ref()), (true, None, Some(&thread)), "{job:?}");
-    assert!(cards.contains(&true), "its card, running, said on the link");
     let answer = pill_proto::wire::HarnessAnswer { id: job.id.clone(), text: Some("In reap(), outer first.".into()), session_id: Some("ws-sbx".into()), ..Default::default() };
     conn.send(&NodeFrame::HarnessAnswer(answer)).await;
     let result = conn.until("the consult's answer", |f| match f {

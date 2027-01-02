@@ -1109,6 +1109,7 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
     // thread (a message waiting for it), never into a turn that is going.
     let mut unanswered_by = Vec::new();
     let mut marked = Vec::new();
+    let mut left_servers = Vec::new();
     // Before any is written: a thread in an Isolated VM by whom it helps alone
     // is read by the turns of those above it, parked here too.
     let mut unmarked = Vec::new();
@@ -1117,10 +1118,14 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
             unmarked.push((thread.id.clone(), turn, host));
         }
     }
-    for mut thread in parked {
+    for thread in parked {
+        // Read again: one parked before it that let go of its server may have
+        // let go of the member's word on this one too.
+        let mut thread: Thread = ctx.need(thread.id.as_str())?;
         let was = thread.state;
         // A wait for a turn that is a routine's run's stays that run's.
         let routine = super::run::waiting_routine(ctx, &thread)?;
+        let left = super::run::leave_servers_as_its_turn_goes(ctx, &mut thread)?;
         let was_marked = super::run::turn_gone(ctx, &mut thread, "its project was stopped")?;
         thread.state = ThreadState::Parked;
         // Parked, it answers no peer question and waits on none: as when it
@@ -1148,6 +1153,9 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
         if !unanswered.is_empty() {
             unanswered_by.push((thread.id.clone(), unanswered));
         }
+        if left.is_some() {
+            left_servers.push((thread.id.clone(), left));
+        }
         if let Some(was) = was_marked {
             marked.push((thread, was));
         }
@@ -1159,6 +1167,9 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
     }
     for (thread, turn, host) in unmarked {
         super::run::mark_helpers_of_turn(ctx, &thread, &turn, &host)?;
+    }
+    for (thread, left) in left_servers {
+        super::run::tell_left_as_it_ended(ctx, &thread, left)?;
     }
     for (thread, unanswered) in unanswered_by {
         super::run::peers_come_back(ctx, &thread, unanswered, "its project was stopped")?;

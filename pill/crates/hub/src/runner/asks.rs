@@ -552,12 +552,14 @@ impl Runner {
         self.tokens.clear_refused_running(thread);
         self.reseat(thread).await;
         if on_link {
+            self.tools.consults().thread_placed(thread);
             self.tools.peer_entries().thread_placed(thread);
         } else if self.transcripts.view(thread).is_none_or(|view| view.node.is_none()) {
             self.transcripts.set(thread, Meta::Node(node.clone()));
             if let Some(links) = &self.sandbox_links {
                 links.unbind_helper(thread);
             }
+            self.tools.consults().thread_placed(thread);
             self.tools.peer_entries().thread_placed(thread);
         }
         self.transcripts.set(thread, Meta::Created(true));

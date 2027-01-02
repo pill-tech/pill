@@ -5899,6 +5899,12 @@ impl Transcripts {
         threads.iter().filter(|(_, mem)| mem.view.held_by(node)).map(|(thread, _)| thread.clone()).collect()
     }
 
+    /// Every thread noted to live on a node, and that node.
+    pub fn noted_on_nodes(&self) -> Vec<(ThreadId, NodeId)> {
+        let threads = self.inner.shared.threads();
+        threads.iter().filter_map(|(thread, mem)| mem.view.node.as_ref().map(|node| (thread.clone(), node.clone()))).collect()
+    }
+
     /// The threads whose turn is open on a node.
     pub fn open_turns(&self) -> std::collections::HashSet<ThreadId> {
         let threads = self.inner.shared.threads();

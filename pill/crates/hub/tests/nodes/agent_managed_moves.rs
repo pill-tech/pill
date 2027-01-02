@@ -38,11 +38,11 @@ use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::cua::{ComputerUseStatus, CUA_FEATURE};
 use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq, REMOTE_CUA_FEATURE};
 use pill_proto::skills_mcp::{McpProxyReq, MCP_ACCESS_DENIED};
-use pill_proto::transcript::EntryBody;
+use pill_proto::transcript::{EntryBody, PeerArrival, PeerAskState, PeerDirection};
 use pill_proto::vault::{VAULT_LOGIN_ANYWHERE_FEATURE, VAULT_LOGIN_FILL_FEATURE};
 use pill_proto::wire::{
     AskHarness, Carries, EntryFrame, HarnessAnswer, HarnessState, Hello, HelperFrame, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, ToolCallFrame, TurnOutcome, HOLDS_BACKGROUND_FEATURE, HUB_COMPACT_FEATURE, HUB_MCP_PROXY_FEATURE,
-    WIRE_VERSION,
+    THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Actor, Command, Envelope, IdGen, MemberId, NodeId, Place, ThreadId};
 use serde_json::json;
@@ -66,21 +66,29 @@ struct World {
 }
 
 /// What a machine was sent of threads: each made there (whether as one that
-/// moved to it), and each turn's words.
+/// moved to it), each turn's words, and the hub's own entries.
 #[derive(Debug, Default, PartialEq)]
 struct Sent {
     made: HashMap<ThreadId, bool>,
     turns: Vec<(ThreadId, String)>,
+    /// The key of each entry the hub said of its own.
+    entries: Vec<(ThreadId, String)>,
 }
 
 impl World {
     async fn start(name: &str) -> World {
+        World::start_with(name, |_| {}).await
+    }
+
+    /// [`World::start`], its hub's settings changed by `set` first.
+    async fn start_with(name: &str, set: impl FnOnce(&mut Config)) -> World {
         let scratch = Scratch::new(name);
         let data = scratch.dir.join("hub");
         std::fs::create_dir_all(&data).unwrap();
         let clock = Arc::new(ManualClock::at(1_900_000_000_000));
         let mut config = Config::at(&data);
         config.tick_ms = 50;
+        set(&mut config);
         let owner: MemberId = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = Hub::start(config, clock).await.unwrap();
         let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
@@ -293,9 +301,25 @@ async fn serve(hub: &Hub, node: &mut StandIn, wanted: &[&ThreadId]) -> Sent {
                 node.send(&NodeFrame::Entry(text_piece(&turn.thread, from + 1, from + 1, false, "Done."))).await;
                 node.send(&NodeFrame::Entry(mark_piece(&turn.thread, from + 2, ended(TurnOutcome::Completed)))).await;
             }
+            HubFrame::ThreadEntry(order) => sent.entries.push((order.thread.clone(), order.key.clone())),
             _ => {}
         }
     }
+}
+
+/// The threads `node` is told to end, until it is sent nothing for a while,
+/// told to archive none.
+async fn told_to_end(node: &mut StandIn) -> Vec<ThreadId> {
+    let mut told = Vec::new();
+    while let Ok(frame) = node.next(QUIET).await {
+        match frame {
+            HubFrame::EndThread(order) => told.push(order.thread.clone()),
+            HubFrame::ArchiveThread(_) => panic!("its thread is not archived: {frame:?}"),
+            _ => {}
+        }
+    }
+    told.sort();
+    told
 }
 
 /// The thread moved, and a helper under it that stays in its project, both
@@ -326,6 +350,9 @@ async fn a_moved_thread_and_the_helpers_under_it_are_placed_afresh_off_the_serve
         let (row, _) = w.member.thread(thread.as_str());
         assert_eq!((row["node"].clone(), row["target"].clone()), (json!(null), json!(null)), "{row}");
     }
+    let mut both = vec![parent.clone(), helper.clone()];
+    both.sort();
+    assert_eq!(told_to_end(&mut w.server.1).await, both, "the server ends what it ran of each, told once");
 
     w.say(&parent, "Second");
     w.say(&helper, "Second");
@@ -337,6 +364,128 @@ async fn a_moved_thread_and_the_helpers_under_it_are_placed_afresh_off_the_serve
         assert_ne!(row["last_turn"]["how"], "failed", "{row} {view}");
     }
     assert_eq!(serve(&w.hub, &mut w.server.1, &[]).await, Sent::default(), "the server is sent nothing of them");
+    w.hub.stop().await;
+}
+
+/// What two threads say of a question, or a consult says, is never written
+/// on a server its thread has left, though the hub still notes the thread
+/// there: not as it is said, nor as the server is back, nor as the hub
+/// settles what it left open there. What the consults and the questions keep
+/// is said on the thread's next machine. A thread of the server's own project is told
+/// there as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_is_sent_no_entry_of_a_thread_that_left_it() {
+    let mut w = World::start("amn-entries").await;
+    let (shop, other, server, studio) = (w.shop.clone(), w.other.clone(), w.server.0.clone(), w.studio.0.clone());
+    let features = ["durable_steer", THREAD_ENTRY_FEATURE];
+    w.server.1 = dials(&w.hub, &server, SERVER_KEY, &features).await;
+    w.studio.1 = dials(&w.hub, &studio, STUDIO_KEY, &features).await;
+    let on_it = json!({ "target": format!("node:{server}") });
+    let (ours, left) = (w.thread("Ours", &shop, on_it.clone()), w.thread("Left", &shop, on_it));
+    w.say(&ours, "First");
+    w.say(&left, "First");
+    serve(&w.hub, &mut w.server.1, &[&ours, &left]).await;
+    at_rest(&mut w.member, &[&ours, &left]);
+    // A question it asked, left waiting on its transcript by a hub before
+    // this one: written once the look at what is left there as the server
+    // first connects is over, which would settle it before the thread moves.
+    tokio::time::sleep(pill_hub::consult::ORPHAN_GRACE + Duration::from_secs(1)).await;
+    let question = EntryBody::PeerAsk {
+        ask_id: "pa_left".into(),
+        direction: PeerDirection::Outgoing,
+        peer_thread: ours.clone(),
+        peer_label: "Ours".into(),
+        peer_role: None,
+        question: "Which branch?".into(),
+        blocking: true,
+        asked_at: Some(now_ms()),
+        wait_ms: None,
+        woke: false,
+        state: PeerAskState::Waiting,
+        answer: None,
+        answered_at: None,
+    };
+    let seq = w.hub.transcripts.view(&left).unwrap().last_seq + 1;
+    w.server.1.send(&NodeFrame::Entry(EntryFrame { entry: Some(question), ..text_piece(&left, seq, seq, true, "") })).await;
+    w.server.1.until("the question, acknowledged", |frame| acked(frame, &left, seq)).await;
+    w.hub.transcripts.flush().await;
+    assert_eq!(w.hub.transcripts.peers_of(&left).unwrap().len(), 1, "the premise: left open there");
+
+    w.member.done("thread.move", json!({ "thread": left, "project": other }));
+    w.hub.settle().await;
+    told_to_end(&mut w.server.1).await;
+    w.hub.transcripts.set(&left, Meta::Node(server.clone()));
+
+    let late = |id: &str| EntryBody::PeerAnswer { ask_id: id.into(), peer_thread: ours.clone(), peer_label: "Ours".into(), arrival: PeerArrival::Late, answer: "main".into() };
+    let (consults, entries) = (w.hub.tools.consults().clone(), w.hub.tools.peer_entries().clone());
+    assert!(consults.say(&ours, "consult:ours", false, late("pa_consult")) && !consults.say(&left, "consult:left", false, late("pa_consult")));
+    assert_eq!(consults.pending(), 1, "kept for the thread's next machine");
+    assert!(entries.say(&ours, "peer_answer:ours", late("pa_ours")) && !entries.say(&left, "peer_answer:left", late("pa_late")));
+    assert_eq!(entries.pending(), 1, "kept for the thread's next machine");
+    consults.node_up(&server);
+    entries.node_up(&server);
+    entries.settle_orphans(&server).await;
+    assert_eq!(entries.pending(), 2, "so is how its question ended");
+    let sent = serve(&w.hub, &mut w.server.1, &[]).await;
+    assert_eq!(sent, Sent { entries: vec![(ours.clone(), "consult:ours".into()), (ours.clone(), "peer_answer:ours".into())], ..Sent::default() });
+
+    // The server dials again.
+    w.server.1 = dials(&w.hub, &server, SERVER_KEY, &features).await;
+    w.hub.settle().await;
+    assert_eq!(serve(&w.hub, &mut w.server.1, &[]).await, Sent::default(), "nor as it is back");
+    assert_eq!((consults.pending(), entries.pending(), w.lives_on(&left)), (1, 2, Some(server.clone())), "the premise: noted there all along");
+
+    w.say(&left, "Carry on");
+    let sent = serve(&w.hub, &mut w.studio.1, &[&left]).await;
+    assert_eq!(sent.made.get(&left), Some(&true), "{sent:?}");
+    let mut said = sent.entries.clone();
+    said.sort();
+    assert_eq!(said, [(left.clone(), "consult:left".to_owned()), (left.clone(), "peer_answer:left".to_owned()), (left.clone(), "peer_ask:pa_left".to_owned())]);
+    assert_eq!((consults.pending(), entries.pending()), (0, 0));
+    assert_eq!(serve(&w.hub, &mut w.server.1, &[]).await, Sent::default());
+    w.hub.stop().await;
+}
+
+/// What a consult kept while a server refused its thread is said on the
+/// thread's next machine, connected all along, behind the `CreateThread`
+/// that makes the thread there: a node drops an entry of a thread it does
+/// not have. What the consult says next goes behind that in turn. The hub's
+/// writes are far apart here, and one was just made, so `CreateThread` waits
+/// for the next: an entry sent past what waits would come first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_consult_kept_is_said_behind_what_makes_its_thread_on_its_next_machine() {
+    let mut w = World::start_with("amn-entry-order", |config| config.group_ms = 3_000).await;
+    let (other, server, studio) = (w.other.clone(), w.server.0.clone(), w.studio.0.clone());
+    // Both take entries: nothing is kept for a machine connected that does not.
+    let features = ["durable_steer", THREAD_ENTRY_FEATURE];
+    w.server.1 = dials(&w.hub, &server, SERVER_KEY, &features).await;
+    w.studio.1 = dials(&w.hub, &studio, STUDIO_KEY, &features).await;
+    let thread = w.thread("Left", &other, json!({}));
+    w.hub.transcripts.set(&thread, Meta::Node(server));
+    w.hub.transcripts.set(&thread, Meta::Created(true));
+    let consults = w.hub.tools.consults().clone();
+    let says = |answer: &str| EntryBody::PeerAnswer { ask_id: "pa_consult".into(), peer_thread: thread.clone(), peer_label: "Left".into(), arrival: PeerArrival::Late, answer: answer.into() };
+    assert!(!consults.say(&thread, "consult:left", true, says("Running")) && consults.pending() == 1, "the premise: kept, the server refusing it");
+
+    w.hub.transcripts.flush().await;
+    w.say(&thread, "Carry on");
+    wait("what was kept to be handed on", Duration::from_secs(20), || (consults.pending() == 0).then_some(()));
+    assert_eq!(w.lives_on(&thread), Some(studio), "the premise: placed on the studio");
+    assert!(consults.say(&thread, "consult:left", false, says("Done")));
+
+    let mut came = Vec::new();
+    w.studio
+        .1
+        .until("the thread made, and both entries", |frame| {
+            match frame {
+                HubFrame::CreateThread(create) if create.thread == thread => came.push("made"),
+                HubFrame::ThreadEntry(order) if order.thread == thread && order.key == "consult:left" => came.push(if order.open { "running" } else { "done" }),
+                _ => {}
+            }
+            (came.len() == 3).then_some(())
+        })
+        .await;
+    assert_eq!(came, ["made", "running", "done"], "an entry overtook what was handed to the node before it");
     w.hub.stop().await;
 }
 

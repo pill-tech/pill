@@ -1294,6 +1294,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubSandboxAdmit(_)
         | Command::HubLegacyAsksFirst(_)
         | Command::HubLegacyJoinedAt(_)
+        | Command::HubServersLetGo(_)
         | Command::HubThreadsRelined(_)
         | Command::HubAntigravityBroker(_)
         | Command::HubDemoted(_)

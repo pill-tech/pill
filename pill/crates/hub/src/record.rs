@@ -1952,6 +1952,29 @@ impl Record {
         async move { read_on(&self.fast_reads, &self.fast_read_depth, self.reading(ReadOf::At(caller), Pool::Fast), read).await }
     }
 
+    /// [`Record::read_fast`] for a caller that cannot wait as a task does
+    /// (it sends in order, under a lock): its thread waits for the answer
+    /// itself, at most [`READ_NOW_MOST`], and one not had by then is an
+    /// error, as is one that failed. For a point look-up alone, on a path
+    /// few calls take. The readers run on threads of their own, so a caller
+    /// on the runtime's only thread is answered too.
+    #[track_caller]
+    pub fn read_now<T: Send + 'static>(&self, read: impl FnOnce(&SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static) -> Result<T, RecordError> {
+        let how = self.reading(ReadOf::At(fast_read_caller()), Pool::Fast);
+        let (tell, told) = std_mpsc::sync_channel(1);
+        let read = move |store: &SqliteStore| {
+            let _ = tell.send(read(store).map_err(|err| err.to_string()));
+            Ok(())
+        };
+        // Held to the end: a reader that comes to it after that skips it.
+        let _asked = queue_read(&self.fast_reads, &self.fast_read_depth, how, read, None)?;
+        match told.recv_timeout(READ_NOW_MOST) {
+            Ok(read) => read.map_err(RecordError::Store),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => Err(RecordError::Store("the record was not read in time".into())),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(RecordError::Stopped),
+        }
+    }
+
     /// Runs the record's tick now, at the clock's time. Never on a copy a
     /// hub move left behind: the hub that moved owns its time (its slots,
     /// leases, holds and wakes), and nothing is acted on here again.
@@ -2429,6 +2452,9 @@ thread_local! {
 /// A short read ([`Record::read_fast`]) waits or runs this long, in
 /// milliseconds, or longer, only when it is not what its readers are for.
 const SLOW_FAST_READ_MS: u128 = 50;
+
+/// The longest [`Record::read_now`] holds up the thread that asks.
+const READ_NOW_MOST: Duration = Duration::from_millis(250);
 
 /// A short read's line when it waited for a reader or ran
 /// [`SLOW_FAST_READ_MS`] or more: how long each, and where it was called
@@ -4461,6 +4487,45 @@ mod tests {
         assert_eq!(caller.line(), line, "{caller}");
         assert!(caller.file().ends_with("record.rs"), "{caller}");
         assert_eq!(read.await.unwrap(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read its caller's thread waits for is answered on a runtime of one
+    /// thread, says an error as it was, and is given up when no reader is
+    /// free in time: never run later, nobody being there to tell.
+    #[tokio::test]
+    async fn a_read_waited_for_in_place_answers_or_gives_up() {
+        let (record, dir) = a_record("read-now");
+        assert_eq!(record.read_now(|_| Ok(5)).unwrap(), 5);
+        let held = Arc::new(AtomicBool::new(true));
+        // Every one of the fast readers, and as many more behind them.
+        for _ in 0..FAST_READERS * 2 {
+            let (reading, held) = (record.clone(), held.clone());
+            tokio::spawn(async move {
+                let _ = reading
+                    .read_fast(move |_| {
+                        while held.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(())
+                    })
+                    .await;
+            });
+        }
+        tokio::task::yield_now().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        let late = ran.clone();
+        let began = Instant::now();
+        let read = record.read_now(move |_| {
+            late.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(read.is_err(), "no reader was free");
+        assert!(began.elapsed() >= READ_NOW_MOST);
+        held.store(false, Ordering::SeqCst);
+        // Behind it in the same queue.
+        record.read_fast(|_| Ok(())).await.unwrap();
+        assert!(!ran.load(Ordering::SeqCst), "given up: skipped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

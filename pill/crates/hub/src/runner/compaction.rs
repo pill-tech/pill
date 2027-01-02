@@ -22,6 +22,19 @@ pub(crate) const COLD_BOUNDARY_MS: Millis = 5 * 60 * 1000;
 /// never shown.
 pub(crate) const COMPACT_MESSAGE: &str = "compact-";
 
+/// Lets go of a compaction of the hub's own noted as handed for `thread` to
+/// a server it has left, where one is. Its end, written and not handled yet
+/// as the hub stopped, is the compaction's: accounted for first, as for any
+/// ([`Runner::compaction_mark`]), or a reconcile would end the turn that runs
+/// now with it.
+pub(super) fn forget_compaction_sent(transcripts: &Transcripts, thread: &ThreadId) {
+    let Some(view) = transcripts.view(thread).filter(|view| sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE)) else { return };
+    if view.ended_seq > view.told_seq {
+        transcripts.set(thread, Meta::Told(view.ended_seq));
+    }
+    transcripts.set(thread, Meta::Sent(String::new()));
+}
+
 /// How long a compaction turn runs before its node is told to stop it: its
 /// end, however it comes, lets the waiting message run.
 pub(crate) const COMPACT_DEADLINE: Duration = Duration::from_secs(15 * 60);
@@ -944,14 +957,7 @@ impl Runner {
     pub(super) fn compaction_left(&mut self, thread: &ThreadId, node: &NodeId) -> bool {
         self.compacting_let_go.remove(thread);
         self.carried_away.remove(thread);
-        if self.transcripts.view(thread).is_some_and(|view| sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE)) {
-            // Its end, written and not handled yet as the hub stopped, is
-            // the compaction's: accounted for first, as for any
-            // ([`Runner::compaction_mark`]), or a reconcile would end the
-            // turn that runs now with it.
-            self.account_ends_upto(thread, None);
-            self.transcripts.set(thread, Meta::Sent(String::new()));
-        }
+        forget_compaction_sent(&self.transcripts, thread);
         if !self.compacting.get(thread).is_some_and(|compacting| compacting.node == *node) {
             return false;
         }

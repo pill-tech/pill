@@ -863,6 +863,16 @@ impl StandIn {
         }).collect()
     }
 
+    /// The orders it was sent to end `thread`, in order: to end what runs of
+    /// it, to archive it, or to remove it.
+    fn ended(&self, thread: &ThreadId) -> Vec<&'static str> {
+        self.frames.lock().unwrap().iter().filter_map(|frame| match frame {
+            HubFrame::EndThread(order) if order.thread == *thread => Some("end"),
+            HubFrame::ArchiveThread(order) if order.thread == *thread => Some(if order.remove { "remove" } else { "archive" }),
+            _ => None,
+        }).collect()
+    }
+
     /// The steer it was sent into `thread`'s turn, once it is: the last.
     async fn steered(&self, thread: &ThreadId) -> wire::Steer {
         within("it is steered in", || async {
@@ -4961,24 +4971,24 @@ async fn a_row_written_with_no_events_is_still_asked_for_by_a_reconcile() {
     stopped(hub, dir).await;
 }
 
-/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`: a move's event frees a thread of the
-/// machine it lived on, where it last ran noted first for one from before
-/// that was kept. Taken up only after the thread was placed again (its row
-/// names the machine it is noted on), it takes nothing back; nor does one
-/// that let go of no machine (`node: false`). Freed, the calls it made there
-/// between turns are waited for no longer.
+/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`, `itm_01MAKRY48VDCHVW8H907YX5KS4`: a
+/// move's event frees a thread of the server it lived on, where it last ran
+/// noted first for one from before that was kept, and that server is told to
+/// end it, once, as no archived thread. Taken up only after the thread was
+/// placed again (its row names the machine it is noted on), or after it came
+/// back to the server's project, it takes nothing back and the server is told
+/// nothing; nor does one that let go of no machine (`node: false`), or one
+/// whose thread the record could not be asked of. Freed, the calls it made
+/// there between turns are waited for no longer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     use crate::transcripts::Host;
-    let (hub, _owner, dir, _) = hub_with_threads("let-go", 1).await;
-    let thread = hub.record.read(|store| Ok(store.all::<Thread>()?.into_iter().find(|row| row.title == "Isolated 0").expect("its thread").id)).await.unwrap();
-    let lives = node('A');
+    let (hub, owner, dir) = hub_that_runs("let-go").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let thread = resting_thread(&hub, &owner, "Let go").await;
+    let lives = server.node.clone();
     hub.transcripts.set(&thread, Meta::Node(lives.clone()));
-    let names = |node: Option<&NodeId>| {
-        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
-        raw.busy_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.node', ?1) WHERE id = ?2", rusqlite::params![node.map(NodeId::as_str), thread.as_str()]).unwrap(), 1);
-    };
+    let is = |project: &str, node: Option<&NodeId>| row_as(&hub, &thread, project, node);
     let moved = |node: bool| {
         let detail = serde_json::json!({ "let_go": [{ "thread": thread, "node": node, "target": true, "paths": 0 }] });
         let row = pill_proto::RowRef::new(RowKind::Thread, thread.as_str());
@@ -4986,28 +4996,211 @@ async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     };
     let view = || hub.transcripts.view(&thread).unwrap();
     assert_eq!((view().node, view().last_host), (Some(lives.clone()), None), "the premise: a thread from before `last_host`");
+    let token = hub.tokens.for_thread(&thread, 1).unwrap();
 
     // A call it made there between turns still waits for its answer.
     let waits = hub.tools.ops().in_flight_between_turns(&thread, "c-wait");
 
-    // Placed again since: its row names the machine too.
-    names(Some(&lives));
-    moved(true);
-    hub.settle().await;
-    assert_eq!(view().node, Some(lives.clone()), "placed again since the move");
-    // No machine let go of.
-    names(None);
-    moved(false);
-    hub.settle().await;
-    assert_eq!(view().node, Some(lives.clone()), "only a target or folders were let go of");
-    assert!(!*waits.borrow(), "its machine still waits for it");
+    // Of which project it is by now, whether its row names the server,
+    // whether its move let go of a machine, and whether the record is read.
+    for (what, project, named, let_go, read) in [
+        ("placed again since the move", &other, true, true, true),
+        ("only a target or folders were let go of", &other, false, false, true),
+        ("moved away and back before the hub heard", &shop, false, true, true),
+        ("the record could not be asked", &other, false, true, false),
+    ] {
+        is(project, named.then_some(&lives));
+        if !read {
+            dispatch::prep_gate::unreadable(&thread, 1);
+        }
+        moved(let_go);
+        server.caught_up(&hub).await;
+        assert_eq!(dispatch::prep_gate::unreadable_left(&thread), 0, "{what}: it was asked");
+        assert_eq!((view().node, view().last_host), (Some(lives.clone()), None), "{what}");
+        assert_eq!(server.ended(&thread), Vec::<&str>::new(), "{what}");
+        assert_eq!(hub.tokens.thread_of(&token), Some(thread.clone()), "{what}: its token stands");
+        assert!(!*waits.borrow(), "{what}: its machine still waits for it");
+    }
 
-    moved(true);
-    hub.settle().await;
-    assert!(*waits.borrow(), "given up: that machine's word of it is taken no more");
-    assert_eq!((view().node, view().last_host), (None, Some(Host::Node(lives.clone()))));
+    // Said twice of it, it is let go of once.
+    for _ in 0..2 {
+        moved(true);
+        server.caught_up(&hub).await;
+        assert!(*waits.borrow(), "given up: that machine's word of it is taken no more");
+        assert_eq!((view().node, view().last_host), (None, Some(Host::Node(lives.clone()))));
+        assert_eq!(server.ended(&thread), ["end"], "told to end it, and never as one archived");
+    }
+    assert_eq!(hub.tokens.thread_of(&token), None, "the server's token is no thread's");
     assert!(view().host_changed(&Host::Node(node('B'))), "its next machine makes it, its conversation carried");
+    stopped(hub, dir).await;
+}
+
+/// `thread`'s row as of `project`, naming `node` as the machine it lives on
+/// or none, written with the hub told nothing of it.
+fn row_as(hub: &crate::Hub, thread: &ThreadId, project: &str, node: Option<&NodeId>) {
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let changed = raw
+        .execute(
+            "UPDATE r_thread SET body = CASE WHEN ?2 IS NULL THEN json_remove(json_set(body, '$.project', ?1), '$.node') ELSE json_set(body, '$.project', ?1, '$.node', ?2) END WHERE id = ?3",
+            rusqlite::params![project, node.map(NodeId::as_str), thread.as_str()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// `itm_01MAKRY48VDCHVW8H907YX5KS4`: a thread running on a server that by now
+/// refuses it goes on there to the end of its turn, and lets go of the server
+/// as that turn ends, so that its next one is placed elsewhere: the record
+/// and the hub note it on no machine, and the server is told to end it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_lets_go_of_a_server_that_refuses_it_as_its_turn_there_ends() {
+    let (hub, owner, dir) = hub_that_runs("let-go-at-end").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    for (project, leaves) in [(&other, true), (&shop, false)] {
+        let (thread, _) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("Runs on, leaves: {leaves}")).await;
+        say(&hub, &owner, &thread, "second").await;
+        let frame = server.started(&thread, 2).await;
+        server.answers(&hub, &frame, None);
+        marks(&hub, &server, &thread, 3, begun()).await;
+        let turn = turn_of(&row_of(&hub, &thread).await);
+        row_as(&hub, &thread, project, Some(&server.node));
+        marks(&hub, &server, &thread, 4, done()).await;
+        within("its turn is over", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn.to_string() == turn) }).await;
+        server.caught_up(&hub).await;
+        let on = (!leaves).then(|| server.node.clone());
+        assert_eq!(row_of(&hub, &thread).await.node, on, "leaves: {leaves}");
+        assert_eq!(hub.transcripts.view(&thread).unwrap().node, on, "leaves: {leaves}");
+        assert_eq!(server.ended(&thread), if leaves { vec!["end"] } else { Vec::new() }, "leaves: {leaves}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAKRY48VDCHVW8H907YX5KS4`: a hub started again lets go, before it
+/// does anything else, of every note of a thread on a server that refuses it
+/// whose row names that server no more, its turn left open there closed and
+/// its token taken from it. One still running there keeps its note, its turn
+/// and its token, as does one of the server's own project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_clears_the_notes_of_a_server_but_of_a_thread_still_running_there() {
+    use crate::transcripts::Host;
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("start-sweep", "a-harness", clock.clone(), |_| {}).await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let server_id = server.node.clone();
+    let studio = node('A');
+    owner_does(&hub, &owner, "node.pair", serde_json::json!({ "id": studio, "name": "Studio", "public_key": crate::keys::digest("Studio") })).await;
+
+    let (running, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Running there").await;
+    say(&hub, &owner, &running, "second").await;
+    let frame = server.started(&running, 2).await;
+    server.answers(&hub, &frame, None);
+    marks(&hub, &server, &running, 3, begun()).await;
+    let (turn_left, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Its turn left open").await;
+    marks(&hub, &server, &turn_left, 3, begun()).await;
+    let (elsewhere, _) = idle_on_a_server(&hub, &owner, &server, &shop, "On a machine since").await;
+    let (named, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Named there still").await;
+    let (ours, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Its own project's").await;
+    server.caught_up(&hub).await;
+    let config = (*hub.config).clone();
+    row_as(&hub, &running, &other, Some(&server_id));
+    row_as(&hub, &turn_left, &other, None);
+    row_as(&hub, &elsewhere, &other, Some(&studio));
+    row_as(&hub, &named, &other, Some(&server_id));
+    let open = |hub: &crate::Hub, thread: &ThreadId| hub.transcripts.view(thread).unwrap().turn_open;
+    assert!(open(&hub, &running) && open(&hub, &turn_left), "the premise");
+    let turn = turn_of(&row_of(&hub, &running).await);
+    let tokens = [(&running, true), (&turn_left, false), (&elsewhere, false), (&named, false), (&ours, true)].map(|(thread, stays)| (thread, hub.tokens.for_thread(thread, 1).unwrap(), stays));
     hub.stop().await;
+
+    let hub = crate::Hub::start(config, clock).await.unwrap();
+    let noted = |thread: &ThreadId| hub.transcripts.view(thread).unwrap().node;
+    for thread in [&turn_left, &elsewhere, &named] {
+        let view = hub.transcripts.view(thread).unwrap();
+        assert_eq!((view.node, view.last_host, view.turn_open), (None, Some(Host::Node(server_id.clone())), false), "{thread}");
+    }
+    for (thread, token, stays) in tokens {
+        assert_eq!(hub.tokens.thread_of(&token), stays.then(|| thread.clone()), "{thread}: its token on the server");
+    }
+    assert_eq!((noted(&running), open(&hub, &running)), (Some(server_id.clone()), true), "it runs there to its end");
+    assert_eq!(noted(&ours), Some(server_id.clone()));
+    hub.settle().await;
+    let row = row_of(&hub, &running).await;
+    assert_eq!((row.state, row.node.clone(), turn_of(&row)), (ThreadState::Running, Some(server_id.clone()), turn));
+    assert_eq!(row_of(&hub, &named).await.node, None, "let go of in the record too");
+    assert_eq!(row_of(&hub, &elsewhere).await.node, Some(studio));
+    assert_eq!((noted(&running), noted(&ours)), (Some(server_id.clone()), Some(server_id)));
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAKRY48VDCHVW8H907YX5KS4`: a copy of a hub that runs no turns, one
+/// a move left behind or a shadow, changes nothing as it starts of a thread a
+/// server refuses: neither what is noted of it, a turn left open there with
+/// it, nor its token. Started as the hub, it lets go of them. (The turn left
+/// open is not asked about where a move left the copy: the runner goes on
+/// there, and closes one by itself as it looks at the threads that run.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_runs_no_turns_lets_go_of_no_server_at_its_start() {
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("start-sweep-demoted", "a-harness", clock.clone(), |_| {}).await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    // One whose row names the server still, and two whose rows left it: one
+    // idle, and one with a turn open there.
+    let (thread, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Named there still").await;
+    let (left, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Left").await;
+    let (turn_left, _) = idle_on_a_server(&hub, &owner, &server, &shop, "Its turn left open").await;
+    marks(&hub, &server, &turn_left, 3, begun()).await;
+    server.caught_up(&hub).await;
+    let tokens = [&thread, &left].map(|of| (of.clone(), hub.tokens.for_thread(of, 1).unwrap()));
+    row_as(&hub, &thread, &other, Some(&server.node));
+    row_as(&hub, &left, &other, None);
+    row_as(&hub, &turn_left, &other, None);
+    assert!(hub.transcripts.view(&turn_left).unwrap().turn_open, "the premise");
+    let config = (*hub.config).clone();
+    hub.stop().await;
+
+    let workspace = |change: &str| {
+        let raw = rusqlite::Connection::open(config.record_path()).unwrap();
+        assert_eq!(raw.execute(&format!("UPDATE r_workspace SET body = {change}"), []).unwrap(), 1);
+    };
+    // Every column kept of a thread, and every token, as they are on disk.
+    let on_disk = |thread: &ThreadId| {
+        let raw = rusqlite::Connection::open(config.transcripts_path()).unwrap();
+        let mut look = raw.prepare("SELECT * FROM thread WHERE thread = ?1").unwrap();
+        let columns = look.column_count();
+        let noted: Vec<rusqlite::types::Value> = look.query_row([thread.as_str()], |row| (0..columns).map(|n| row.get(n)).collect()).unwrap();
+        let keys = rusqlite::Connection::open(config.keys_path()).unwrap();
+        let sealed: Vec<Vec<rusqlite::types::Value>> = keys
+            .prepare("SELECT thread, digest, sealed, made_at FROM token ORDER BY thread")
+            .unwrap()
+            .query_map([], |row| (0..4).map(|n| row.get(n)).collect())
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (noted, sealed)
+    };
+    let before = [&thread, &left, &turn_left].map(|of| (of.clone(), on_disk(of)));
+    for (what, shadow, moved) in [("a shadow", true, false), ("demoted", false, true), ("the hub", false, false)] {
+        workspace(if moved { "json_set(body, '$.moved_to', 'https://elsewhere.example')" } else { "json_remove(body, '$.moved_to')" });
+        let mut config = config.clone();
+        config.shadow = shadow;
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        assert_eq!(hub.record.is_demoted(), moved, "{what}: the premise");
+        let stays = shadow || moved;
+        for (of, token) in &tokens {
+            assert_eq!(hub.transcripts.view(of).unwrap().node.is_some(), stays, "{what}: {of} noted there");
+            assert_eq!(hub.keys.tokens().unwrap().contains(&(of.clone(), token.clone())), stays, "{what}: the token of {of}");
+        }
+        if !moved {
+            let view = hub.transcripts.view(&turn_left).unwrap();
+            assert_eq!((view.node.is_some(), view.turn_open), (stays, stays), "{what}: its turn left open");
+        }
+        assert_eq!(row_of(&hub, &thread).await.node.is_some(), stays, "{what}");
+        hub.stop().await;
+        for (of, before) in before.iter().filter(|(of, _)| !moved || *of != turn_left) {
+            assert_eq!(on_disk(of) == *before, stays, "{what}: {of} on disk");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5015,8 +5208,10 @@ async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
 /// hub, whose drop `keys.db` refused, are not their threads' again on a hub
 /// started on that folder, or on its copy: of a thread whose machine was
 /// unpaired, of one that left an Agent-Managed server's project and is noted
-/// there still, and of one let go of by it that lives nowhere. Every other
-/// thread keeps the token it had: what runs with it goes on.
+/// there still (whether or not its row names the server yet, or another
+/// machine since, and wherever it ran before: the start lets go of it first),
+/// and of one let go of by it that lives nowhere. Every
+/// other thread keeps the token it had: what runs with it goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hub_started_again_takes_back_no_token_left_from_a_machine_its_thread_left() {
     use crate::transcripts::Host;
@@ -5044,9 +5239,11 @@ async fn a_hub_started_again_takes_back_no_token_left_from_a_machine_its_thread_
         ("its machine unpaired", &shop, on(&attic), Some(("$.node", serde_json::json!(attic))), true),
         ("off the server's project, noted there still", &other, on(&server), None, true),
         ("let go of by the server, nowhere since", &other, off(&server), None, true),
+        ("off the server's project, in a sandbox before it ran there", &other, vec![Meta::LastHost(Host::Sandbox(node('C'))), Meta::Node(server.clone())], None, true),
+        ("off the server's project, on a machine since", &other, on(&server), Some(("$.node", serde_json::json!(studio))), true),
         ("on a machine", &shop, on(&studio), Some(("$.node", serde_json::json!(studio))), false),
         ("on its own project's server, its row naming none", &shop, on(&server), None, false),
-        ("off the server's project, its row there still", &other, on(&server), Some(("$.node", serde_json::json!(server))), false),
+        ("off the server's project, its row there still", &other, on(&server), Some(("$.node", serde_json::json!(server))), true),
         ("moved off a machine into a sandbox, its turn not taken yet", &shop, off(&attic), Some(("$.sandbox_provider", serde_json::json!(sandbox))), false),
         ("let go of by the server, run over its parent's sandbox link since", &other, off(&server), Some(("$.turn_off_machines", serde_json::json!(turn))), false),
         ("let go of by the server, its turn in a sandbox, its row from before it said whose", &other, off(&server), Some(("$.turn_in_sandbox", serde_json::json!(true))), false),
@@ -5136,8 +5333,8 @@ async fn a_shadow_hub_drops_no_token_left_behind() {
 /// A turn stopped as it was being prepared, its thread noted on an
 /// Agent-Managed server: the server is sent the stop only where it takes the
 /// thread's work. It does not for one that moved out of its project (then
-/// let go of, once the row names no machine), nor where the record could not
-/// be read (then nothing is let go of).
+/// let go of, by the turn's end where the row still names the server), nor
+/// where the record could not be read (then nothing is let go of).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_stopped_unsent_tells_no_server_that_does_not_take_its_work() {
     let (hub, owner, dir) = hub_that_runs("stop-server").await;
@@ -5170,7 +5367,7 @@ async fn a_turn_stopped_unsent_tells_no_server_that_does_not_take_its_work() {
 
     // Of which project, whether its row still names the server, whether the
     // record is read, and then: whether it is told, and still noted there.
-    for (n, (project, named, read, told, noted)) in [(&shop, false, true, true, true), (&other, false, true, false, false), (&other, true, true, false, true), (&shop, false, false, false, true)].into_iter().enumerate() {
+    for (n, (project, named, read, told, noted)) in [(&shop, false, true, true, true), (&other, false, true, false, false), (&other, true, true, false, false), (&shop, false, false, false, true)].into_iter().enumerate() {
         let thread: ThreadId = made(apply(format!("thread-{n}"), "thread.create", serde_json::json!({ "title": format!("Halted {n}"), "project": project })).await).parse().unwrap();
         hub.transcripts.set(&thread, Meta::Node(server.clone()));
         let gate = dispatch::prep_gate::hold(&thread);
@@ -5472,6 +5669,33 @@ async fn a_compaction_held_on_a_server_its_thread_is_not_noted_on_holds_no_turn(
     studio.started(&thread, 1).await;
     assert!(studio.last_start(&thread).unwrap().compact.is_none(), "its own words");
     assert_eq!(server.starts(&thread).len(), 2, "nothing more is sent to the server");
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAKRY48VDCHVW8H907YX5KS4`: nor does one where the row of the thread
+/// names another machine by now, noted on the server still or on none: the
+/// compaction is let go of with the server, and its next turn runs on that
+/// machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_held_on_a_server_holds_no_turn_of_a_thread_on_another_machine_since() {
+    let (hub, owner, dir) = hub_that_runs_in("server-compaction-elsewhere", "claude-code").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let studio = StandIn::connect(&hub, &owner, 1).await;
+    for noted in [true, false] {
+        let (thread, at) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("Held, noted: {noted}")).await;
+        hub.compact_standalone(&thread, at, None);
+        server.started(&thread, 2).await;
+        left_unheard(&hub, &thread, &other);
+        row_as(&hub, &thread, &other, Some(&studio.node));
+        if !noted {
+            hub.transcripts.set(&thread, Meta::NoNode);
+        }
+        say(&hub, &owner, &thread, "second").await;
+        studio.started(&thread, 1).await;
+        assert!(studio.last_start(&thread).unwrap().compact.is_none(), "noted: {noted}: its own words");
+        assert_eq!(server.starts(&thread).len(), 2, "noted: {noted}: nothing more is sent to the server");
+        assert_eq!(hub.transcripts.view(&thread).unwrap().node.as_ref(), Some(&studio.node), "noted: {noted}");
+    }
     stopped(hub, dir).await;
 }
 

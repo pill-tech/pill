@@ -662,7 +662,8 @@ impl Inner {
 enum Sent {
     /// Handed to the thread's node.
     Said,
-    /// Its node is away, or it has none yet: kept for when it is there.
+    /// Its node is away, or it has none yet, or that is an Agent-Managed
+    /// server that refuses it: kept for when it is there.
     Away,
     /// Never said there: a node connected that does not take entries, or
     /// a cloud sandbox's link (which holds no node of the workspace).
@@ -687,6 +688,12 @@ fn send(wired: &Wired, thread: &ThreadId, key: &str, open: bool, entry: EntryBod
     if !node_says(&wired.nodes, &node, THREAD_ENTRY_FEATURE) {
         let connected = wired.nodes.connected_now().iter().any(|(id, _)| id == &node);
         return if connected { Sent::Never } else { Sent::Away };
+    }
+    // An Agent-Managed server its thread may run on no more (it left that
+    // project) is never told what two threads say: kept as for a node away,
+    // for wherever the thread is placed next.
+    if crate::runner::server_refuses_now(&wired.nodes, &wired.record, thread, &node) {
+        return Sent::Away;
     }
     let id = format!("thread-entry:{thread}:{key}:{}.{}", wired.clock.now(), ENTRY_NEXT.fetch_add(1, Ordering::Relaxed));
     wired.transcripts.send_after(&node, &HubFrame::ThreadEntry(ThreadEntryOrder { id, thread: thread.clone(), key: key.to_owned(), open, entry }));

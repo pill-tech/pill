@@ -12315,6 +12315,37 @@ mod download_pieces_tests {
         assert_eq!(why, super::thread_dir_missing(&path), "refused as a file not there");
         assert!(w.sent[0].try_recv().is_err(), "the machine was never asked for it");
     }
+
+    /// A thread's file read in pieces on its project's Agent-Managed server,
+    /// named by its id: whose thread it is, is asked again before every piece
+    /// the record moved on before. Once the thread is another project's, the
+    /// next piece is refused in the words of a machine not there, the server
+    /// not asked for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_moved_off_its_server_mid_download_reads_no_further_piece_there() {
+        let mut w = World::start("server");
+        let shop = w.made("p1", json!({ "name": "project.create", "args": { "name": "Shop" } })).await;
+        let other = w.made("p2", json!({ "name": "project.create", "args": { "name": "Other" } })).await;
+        let thread = w.made("t", json!({ "name": "thread.create", "args": { "project": shop, "title": "Ship" } })).await;
+        let server = w.ids[0].clone();
+        w.made("n1", json!({ "name": "node.pair", "args": { "id": server, "name": "studio", "public_key": format!("sha256:{}", "1".repeat(64)) } })).await;
+        w.files.note_agent_managed(&server, Some(Some(shop.parse().unwrap())));
+        let actor = Actor::Thread { thread: thread.parse().unwrap() };
+        let files = w.files.clone();
+        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, "/srv/build.bin", Some(server.as_str()), None), answer(&files, &server, &mut w.sent[0], 10, "a")) }).await;
+        let (pieces, _) = made.expect("its project's own server: read");
+        assert_eq!(read.path, "/srv/build.bin");
+
+        // The record moved on, the thread still the server's project's.
+        w.applied("named", json!({ "name": "thread.rename", "args": { "thread": thread, "title": "Ship it" } })).await;
+        let (piece, _) = within(async { tokio::join!(pieces.piece(1, 4), answer(&files, &server, &mut w.sent[0], 10, "bcde")) }).await;
+        assert_eq!(piece.unwrap(), b"bcde");
+
+        w.applied("moved", json!({ "name": "thread.move", "args": { "thread": thread, "project": other } })).await;
+        let why = within(pieces.piece(5, 5)).await.unwrap_err();
+        assert_eq!(why, super::NO_SUCH_MACHINE);
+        assert!(w.sent[0].try_recv().is_err(), "the server was never asked for it");
+    }
 }
 
 /// What waits on a machine that comes back as another process

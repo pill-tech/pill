@@ -2478,75 +2478,209 @@ struct LetGo {
     paths: usize,
 }
 
+/// What `row` is to let go of on the Agent-Managed servers that refuse its
+/// work where it is now ([`server_refuses`]), and the folders it may still
+/// read: the server as the machine it lives on, as its own target, and by a
+/// folder there it was let read. None where it holds nothing of one. A
+/// target that isolates it (a VM, a sandbox) is never one of these.
+fn held_on_servers(ctx: &Ctx, row: &Thread) -> R<Option<(Vec<pill_proto::NodePath>, LetGo)>> {
+    let target = match &row.target {
+        Some(pill_proto::targets::ExecTarget::Node { node }) => Some(node),
+        _ => None,
+    };
+    if row.node.is_none() && target.is_none() && row.node_paths.is_empty() {
+        return Ok(None);
+    }
+    let reaching = super::reach::reaching(ctx, row)?;
+    let refused = |node: &NodeId| server_refuses(ctx, row, &reaching, node);
+    let node = row.node.as_ref().map(refused).transpose()?.unwrap_or(false);
+    let target = target.map(refused).transpose()?.unwrap_or(false);
+    let mut kept = Vec::with_capacity(row.node_paths.len());
+    for grant in &row.node_paths {
+        if !refused(&grant.node)? {
+            kept.push(grant.clone());
+        }
+    }
+    let paths = row.node_paths.len() - kept.len();
+    Ok((node || target || paths > 0).then(|| (kept, LetGo { thread: row.id.clone(), node, target, paths })))
+}
+
+/// `row` lets go of what [`held_on_servers`] says, for the caller to write.
+/// Off its server, it lets go of the member's word as one moved anywhere
+/// less strictly kept does (`direct::moved`); a folder there it may no
+/// longer read moves it nowhere. Work it held in the background there is
+/// heard of no more, so it holds none: left held, it would keep the thread
+/// from settling, and from another harness, for good. Whether it held some,
+/// for [`held_work_gone`] once the row is written.
+fn let_go_of(ctx: &mut Ctx, row: &mut Thread, kept: Vec<pill_proto::NodePath>, let_go: &LetGo) -> R<bool> {
+    let held = super::direct::held(ctx, row)?;
+    row.node_paths = kept;
+    if let_go.target {
+        row.target = None;
+    }
+    let mut held_work = false;
+    if let_go.node {
+        row.node = None;
+        held_work = std::mem::take(&mut row.holds_work);
+        row.holds_work_drains = false;
+        if held_work && row.state != ThreadState::Archived {
+            super::auto_settle::fresh_window(row, ctx.now);
+        }
+    }
+    if let_go.node || let_go.target {
+        super::direct::moved(ctx, held, row)?;
+    }
+    Ok(held_work)
+}
+
+/// `thread`'s work in the background went with the server it let go of
+/// ([`let_go_of`]), its row written: told as the hub's word that it ended is
+/// (`auto_settle::holds_work`).
+fn held_work_gone(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    let row: Thread = ctx.need(thread.as_str())?;
+    if row.state != ThreadState::Archived {
+        crate::check_in_ops::claim_activity(ctx, thread.as_str())?;
+    }
+    ctx.emit(EventKind::ThreadHoldsWorkSet, ctx::row_ref(&row), json!({ "holds_work": false }));
+    if row.state == ThreadState::Queued {
+        ctx.room = true;
+    }
+    Ok(())
+}
+
+/// Tells that `thread` let go of an Agent-Managed server, as one unbound
+/// from what no longer reaches it is told (`reach::settle_strands`): its next
+/// turn is placed afresh. `why` never names the server.
+fn tell_server_left(ctx: &mut Ctx, thread: &ThreadId, why: &str) {
+    ctx.emit(
+        EventKind::ThreadReachMoved,
+        RowRef::new(RowKind::Thread, thread.as_str()),
+        json!({ "why": why, "account": false, "place": false, "integrations": [], "server": true }),
+    );
+}
+
+/// Why a thread no move took off its server let go of it, as its event says.
+const SERVER_REFUSES: &str = "its Agent-Managed server takes its work no more";
+
+/// Each of `freed` lets go of what it says ([`held_on_servers`]), written.
+fn free_of_servers(ctx: &mut Ctx, freed: Vec<(Vec<pill_proto::NodePath>, LetGo)>) -> R<Vec<LetGo>> {
+    let mut said = Vec::with_capacity(freed.len());
+    for (kept, let_go) in freed {
+        // As it is now: one freed before it may have let go of its word.
+        let mut row: Thread = ctx.need(let_go.thread.as_str())?;
+        let held_work = let_go_of(ctx, &mut row, kept, &let_go)?;
+        ctx.put(&mut row)?;
+        if held_work {
+            held_work_gone(ctx, &let_go.thread)?;
+        }
+        said.push(let_go);
+    }
+    Ok(said)
+}
+
 /// After a move, its row written: an Agent-Managed server runs its own
 /// project's work alone, so one that does not admit the moved thread, or a
-/// thread under it, where it is now keeps no hold on it, neither as the
-/// machine it lives on, nor as its own target, nor by a folder there it was
-/// let read, nor the member's word it took while kept there
-/// (`direct::moved`). A target that isolates it (a VM, a sandbox) is never one of
-/// these, and stays. One running there now refuses the move instead (`what`
-/// says which), in the words [`super::reach::settle_strands`] refuses with,
-/// a thread the refusal answers named only those it sees
-/// ([`super::reach::InTheWay`]): its turn would go on there as another
-/// project's.
+/// thread under it, where it is now keeps no hold on it ([`let_go_of`]). One
+/// running there now refuses the move instead (`what` says which), in the
+/// words [`super::reach::settle_strands`] refuses with, a thread the refusal
+/// answers named only those it sees ([`super::reach::InTheWay`]): its turn
+/// would go on there as another project's.
 fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo>> {
     let mut running = super::reach::InTheWay::new(ctx)?;
     let mut freed = Vec::new();
     for id in super::reach::threads_under(ctx, moved)? {
         let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
-        let target = match &row.target {
-            Some(pill_proto::targets::ExecTarget::Node { node }) => Some(node.clone()),
-            _ => None,
-        };
-        if row.node.is_none() && target.is_none() && row.node_paths.is_empty() {
-            continue;
-        }
-        let reaching = super::reach::reaching(ctx, &row)?;
-        let refused = |node: &NodeId| server_refuses(ctx, &row, &reaching, node);
-        let node = row.node.as_ref().map(refused).transpose()?.unwrap_or(false);
-        if node && row.state == ThreadState::Running {
+        let Some(held) = held_on_servers(ctx, &row)? else { continue };
+        if held.1.node && row.state == ThreadState::Running {
             let title = if row.title.is_empty() { row.id.to_string() } else { format!("{} ({})", row.title, row.id) };
             running.thread(ctx, &row, format!("the thread {title} through its Agent-Managed server"))?;
             continue;
         }
-        let target = target.as_ref().map(refused).transpose()?.unwrap_or(false);
-        let mut kept = Vec::with_capacity(row.node_paths.len());
-        for grant in &row.node_paths {
-            if !refused(&grant.node)? {
-                kept.push(grant.clone());
-            }
-        }
-        let paths = row.node_paths.len() - kept.len();
-        if node || target || paths > 0 {
-            freed.push((kept, LetGo { thread: id, node, target, paths }));
-        }
+        freed.push(held);
     }
     let running = running.words();
     if !running.is_empty() {
         return conflict(format!("{what} would leave out {}, running there now: let it finish or move it first", running.join(", ")));
     }
-    let mut said = Vec::with_capacity(freed.len());
-    for (kept, let_go) in freed {
-        // As it is now: one freed before it may have let go of its word.
-        let mut row: Thread = ctx.need(let_go.thread.as_str())?;
-        let held = super::direct::held(ctx, &row)?;
-        if let_go.node {
-            row.node = None;
-        }
-        if let_go.target {
-            row.target = None;
-        }
-        row.node_paths = kept;
-        // Off its server, it lets go of the member's word as one moved
-        // anywhere less strictly kept does. A folder there it may no longer
-        // read moves it nowhere.
-        if let_go.node || let_go.target {
-            super::direct::moved(ctx, held, &mut row)?;
-        }
-        ctx.put(&mut row)?;
-        said.push(let_go);
+    free_of_servers(ctx, freed)
+}
+
+/// Every thread an Agent-Managed server named on its row refuses lets go of
+/// it ([`free_of_servers`]), as each start of the hub asks: a move lets go
+/// of them itself, but not one from before it did, nor is a thread left so
+/// by a server given to another project or by a wall moved ever moved. One
+/// whose turn runs there is left alone: it lets go as that turn ends
+/// ([`leave_servers_as_it_ends`]).
+pub(crate) fn servers_let_go(ctx: &mut Ctx) -> R<Output> {
+    let servers: Vec<NodeId> = ctx.list::<Node>("json_extract(body, '$.agent_managed') IS NOT NULL", &[])?.into_iter().map(|node| node.id).collect();
+    if servers.is_empty() {
+        return Ok(Output::Skipped { reason: "there is no Agent-Managed server".into() });
     }
-    Ok(said)
+    // One list bound once, however many servers there are: a term for each
+    // would pass what a statement may hold.
+    let named = ctx.list::<Thread>("EXISTS (SELECT 1 FROM json_each(?) AS server WHERE instr(body, server.value) > 0)", &[Sql::Text(json!(servers).to_string())])?;
+    let mut freed = Vec::new();
+    for row in named {
+        freed.extend(held_on_servers(ctx, &row)?.filter(|(_, held)| !(held.node && row.state == ThreadState::Running)));
+    }
+    let freed = free_of_servers(ctx, freed)?;
+    if freed.is_empty() {
+        return Ok(Output::Skipped { reason: "no thread is held by a server that refuses it".into() });
+    }
+    for let_go in &freed {
+        tell_server_left(ctx, &let_go.thread, SERVER_REFUSES);
+    }
+    Ok(Output::Done)
+}
+
+/// A turn that ran on an Agent-Managed server which refuses its thread's work
+/// by now is over: the thread, held there only for that turn
+/// ([`servers_let_go`]), lets go of the server with it, so its next turn is
+/// placed elsewhere and it may be moved. On `row` alone, for the caller to
+/// write, and with the turn still on it: the member's word is let go for what
+/// goes on from that turn too. Where it ran is kept for what its end says
+/// (`Thread::turn_tried`). What the caller is to tell once the turn's end is
+/// written and told ([`tell_left_as_it_ended`]).
+fn leave_servers_as_it_ends(ctx: &mut Ctx, row: &mut Thread) -> R<Option<LeftServer>> {
+    // No server, no more is read: as most turns end.
+    let Some(node) = &row.node else { return Ok(None) };
+    if ctx.get::<Node>(node.as_str())?.is_none_or(|node| node.agent_managed.is_none()) {
+        return Ok(None);
+    }
+    let Some((kept, let_go)) = held_on_servers(ctx, row)?.filter(|(_, held)| held.node) else { return Ok(None) };
+    row.turn_tried = super::targets::turn_tried_at(ctx, row)?;
+    let held_work = let_go_of(ctx, row, kept, &let_go)?;
+    Ok(Some(LeftServer { held_work }))
+}
+
+/// [`leave_servers_as_it_ends`] for a thread whose turn [`turn_gone`] is to
+/// take off it: archived, or parked with its project. Asked before that, as it
+/// reads the turn. Nothing for one whose turn does not run: what it holds at
+/// rest is a move's or a start's to let go of ([`let_go_of_servers`],
+/// [`servers_let_go`]).
+pub(crate) fn leave_servers_as_its_turn_goes(ctx: &mut Ctx, row: &mut Thread) -> R<Option<LeftServer>> {
+    if row.state != ThreadState::Running {
+        return Ok(None);
+    }
+    leave_servers_as_it_ends(ctx, row)
+}
+
+/// A thread let go of its server as its turn ended
+/// ([`leave_servers_as_it_ends`]).
+pub(crate) struct LeftServer {
+    /// Work it held in the background there went with it.
+    held_work: bool,
+}
+
+/// Tells what [`leave_servers_as_it_ends`] did, `thread`'s row written and
+/// its turn's end told first: the hub hears of the end as one of that server's.
+pub(crate) fn tell_left_as_it_ended(ctx: &mut Ctx, thread: &ThreadId, left: Option<LeftServer>) -> R<()> {
+    let Some(left) = left else { return Ok(()) };
+    if left.held_work {
+        held_work_gone(ctx, thread)?;
+    }
+    tell_server_left(ctx, thread, SERVER_REFUSES);
+    Ok(())
 }
 
 pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
@@ -2859,13 +2993,7 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
     }
     ctx.emit(EventKind::ThreadMoved, ctx::row_ref(&row), detail);
     for freed in let_go.iter().filter(|freed| freed.thread != row.id) {
-        // Told as a thread unbound from what no longer reaches it is
-        // (`reach::settle_strands`): its next turn is placed afresh.
-        ctx.emit(
-            EventKind::ThreadReachMoved,
-            RowRef::new(RowKind::Thread, freed.thread.as_str()),
-            json!({ "why": format!("it moved to {words}"), "account": false, "place": false, "integrations": [], "server": true }),
-        );
+        tell_server_left(ctx, &freed.thread, &format!("it moved to {words}"));
     }
     if from != row.project {
         // Nor is it put behind one by a thread above it moving there (a
@@ -4847,6 +4975,7 @@ pub(crate) fn thread_archive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
         });
     }
     let_go(ctx, &row.id, "its thread was archived")?;
+    let left = leave_servers_as_its_turn_goes(ctx, &mut row)?;
     let unmarked = unmarked_running_in_vm(ctx, &row)?;
     let marked = turn_gone(ctx, &mut row, "its thread was archived")?;
     row.state = ThreadState::Archived;
@@ -4866,6 +4995,7 @@ pub(crate) fn thread_archive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
         mark_helpers_of_turn(ctx, &row.id, &turn, &host)?;
     }
     ctx.emit(EventKind::ThreadArchived, ctx::row_ref(&row), json!({}));
+    tell_left_as_it_ended(ctx, &row.id, left)?;
     peers_come_back(ctx, &row.id, unanswered, "it was archived")?;
     // Its board watches and schedules end with it, at once (HM-1), as when
     // it is removed. An outcome it kept forgets it: nothing is handed on,
@@ -9694,7 +9824,9 @@ pub(crate) const HELPERS_OF_TURN: &str = "json_extract(body, '$.parent.thread') 
 /// A thread's turn is over without its node saying so: a running turn is
 /// interrupted with the reason, and a turn that only waited is let go. For a
 /// running one, the mark [`unplaced_vm_turn_over`] says it had: the caller
-/// gives it to [`marked_anew`] once `row` is written. None for any other.
+/// gives it to [`marked_anew`] once `row` is written. None for any other. What
+/// a running one lets go of with its turn is the caller's too, before this
+/// ([`leave_servers_as_its_turn_goes`]).
 pub(crate) fn turn_gone(ctx: &Ctx, row: &mut Thread, why: &str) -> R<Option<TurnId>> {
     let mut marked = None;
     if let Some(turn) = row.turn.take() {
@@ -9869,6 +10001,7 @@ pub(crate) fn turn_stranded(ctx: &mut Ctx, a: &TurnStranded) -> R<Output> {
 /// Ends the turn a thread runs now, and says how.
 fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<String>) -> R<()> {
     strand_over(ctx, &row.id)?;
+    let left = leave_servers_as_it_ends(ctx, row)?;
     // A routine's own turn (it took a message the routine sent): how it
     // ends is its run's. Kept on the row for a put-back of its message
     // ([`steer_folded`]) until the next turn is wanted.
@@ -9934,6 +10067,7 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
     }
     ctx.emit(EventKind::TurnEnded, ctx::row_ref(row), detail);
     let id = row.id.clone();
+    tell_left_as_it_ended(ctx, &id, left)?;
     peers_come_back(ctx, &id, unanswered, "its turn ended")?;
     // A helper's answer wakes its parent; a turn cut short goes on and
     // wakes nobody yet.
@@ -10220,6 +10354,7 @@ pub(crate) fn peer_askers_sql() -> String {
 /// ([`check_in_holds`]) and that only the hub wrote what waits in it.
 pub(crate) fn archive_idle_check_in(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     let_go(ctx, &row.id, why)?;
+    let left = leave_servers_as_its_turn_goes(ctx, &mut row)?;
     let marked = turn_gone(ctx, &mut row, why)?;
     let unanswered = take_peer_questions(&mut row, false);
     let waited = std::mem::take(&mut row.queued).len();
@@ -10232,6 +10367,7 @@ pub(crate) fn archive_idle_check_in(ctx: &mut Ctx, mut row: Thread, why: &str) -
         ctx::row_ref(&row),
         json!({ "by": Actor::Hub, "reason": why, "waited": waited }),
     );
+    tell_left_as_it_ended(ctx, &row.id, left)?;
     peers_come_back(ctx, &row.id, unanswered, "it was archived")?;
     super::cascade::end_board_presence(ctx, &row.id, why)?;
     Ok(())
@@ -10253,6 +10389,7 @@ pub(crate) const AUTO_SETTLED_WITH_PARENT: &str = "auto-settled with its parent"
 pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str) -> R<()> {
     let why = "its thread was auto-settled after inactivity";
     let_go(ctx, &row.id, why)?;
+    let left = leave_servers_as_its_turn_goes(ctx, &mut row)?;
     let marked = turn_gone(ctx, &mut row, why)?;
     row.state = ThreadState::Archived;
     row.waiting_on = None;
@@ -10268,6 +10405,7 @@ pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str)
         ctx::row_ref(&row),
         json!({ "by": Actor::Hub, "reason": reason }),
     );
+    tell_left_as_it_ended(ctx, &row.id, left)?;
     peers_come_back(ctx, &row.id, unanswered, why)?;
     super::cascade::end_board_presence(ctx, &row.id, why)?;
     hub::forget_keeper(ctx, &row, "its keeper was auto-settled")?;
@@ -11063,6 +11201,9 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
         Ok(row) => row,
         Err(skipped) => return Ok(skipped),
     };
+    // Before what goes on from it is read: leaving its server may let go of
+    // the member's word, which the carry-on is then not to have.
+    let left = leave_servers_as_it_ends(ctx, &mut row)?;
     // The hub runs the cut turn's message again: the turn wanted again is
     // for whom that one was, with the models a member's tags chose.
     // One that let go of the member's word ([`Thread::let_go_turn`]) is his
@@ -11073,6 +11214,7 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
     let by = if members && row.turn.is_some() && row.let_go_turn == row.turn { Some(Actor::Hub) } else { was_by.clone() };
     let carried: Carried = (by, row.granted_models.clone(), row.turn_routine_run.clone(), row.directed_by.clone());
     end_turn(ctx, &mut row, HowEnded::Interrupted, Some(a.reason.clone()))?;
+    tell_left_as_it_ended(ctx, &a.thread, left)?;
     let raised = ctx.list::<Ask>(
         "thread = ? AND state = 'open'",
         &[Sql::Text(a.thread.to_string())],

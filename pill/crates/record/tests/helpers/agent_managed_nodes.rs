@@ -1271,3 +1271,241 @@ fn a_yes_to_link_a_device_to_a_server_closes_the_ask() {
     let told: Vec<String> = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
     assert!(told.iter().any(|text| text.starts_with("Your change (`device.set_node`) was not made: ") && text.contains("is a server an agent manages")), "{told:?}");
 }
+
+/// A world whose record is a file `name`, to write on past the reducer as a
+/// record from before it did something holds.
+fn world_at(name: &str) -> (World, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("pill-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    (World::with(pill_record::SqliteStore::open(&path).unwrap()), path)
+}
+
+/// `server` is `project`'s from now on, whatever it runs: as no command of
+/// today's leaves it, but a record from before one settled that may.
+fn given_to(path: &std::path::Path, server: &NodeId, project: &ProjectId) {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_node SET body = json_set(body, '$.agent_managed.owner_project', ?1) WHERE id = ?2", [project.as_str(), server.as_str()]).unwrap(), 1);
+}
+
+fn start_sweep(w: &mut World) -> Applied {
+    w.hub(Command::HubServersLetGo(NoArgs {})).unwrap()
+}
+
+fn told_left(applied: &Applied) -> Vec<String> {
+    let mut told: Vec<String> = events_of(&applied.events, EventKind::ThreadReachMoved)
+        .iter()
+        .map(|event| {
+            assert_eq!(event.detail["server"], serde_json::json!(true));
+            event.row.id.clone()
+        })
+        .collect();
+    told.sort();
+    told
+}
+
+fn holds(w: &mut World, thread: &ThreadId) {
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: true, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let row = row_of(w, thread);
+    assert!(row.holds_work && row.holds_work_drains, "the premise");
+}
+
+/// As the hub starts, each thread whose row still names a server that
+/// refuses it lets go of all of it, its background work there too, and is
+/// told, never of which server. One whose turn runs there keeps all of it,
+/// one its server takes is left alone, and so is what is on a machine. Said
+/// again, there is nothing to do.
+#[test]
+fn a_start_frees_every_thread_a_server_refuses_but_one_running_there() {
+    let (mut w, path) = world_at("servers-let-go");
+    let (shop, other) = (w.project("Shop"), w.project("Other"));
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(20) })));
+    assert!(matches!(start_sweep(&mut w).output, Output::Skipped { .. }), "nothing is refused yet");
+
+    let resting = running_on(&mut w, &shop, "Resting", None, &id, &[&id, &studio]);
+    rests(&mut w, &resting);
+    holds(&mut w, &resting);
+    let done = running_on(&mut w, &shop, "Done", None, &id, &[]);
+    rests(&mut w, &done);
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: done.clone() }));
+    let running = running_on(&mut w, &shop, "Running", None, &id, &[&id]);
+    let machine = running_on(&mut w, &shop, "On the studio", None, &studio, &[&studio]);
+    let taken = thread_reading(&mut w, Some(&other), "Taken");
+    given_to(&path, &id, &other);
+    w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: taken.clone(), target: Some(target(&id)), continue_with: None }));
+    begun(&mut w, &taken, &id);
+    rests(&mut w, &taken);
+    let kept = [&running, &machine, &taken].map(|thread| row_of(&w, thread));
+
+    let applied = start_sweep(&mut w);
+    let row = row_of(&w, &resting);
+    assert_eq!((&row.node, &row.target, row.node_paths.len()), (&None, &None, 1), "only the folder on the machine is left");
+    assert!(!row.holds_work && !row.holds_work_drains, "its work there is held no more");
+    assert!(row.settle_after_at.is_some(), "it has a whole window to settle in, as after any background work");
+    assert_eq!(events_of(&applied.events, EventKind::ThreadHoldsWorkSet).len(), 1);
+    let row = row_of(&w, &done);
+    assert_eq!((&row.node, &row.target, row.state), (&None, &None, ThreadState::Archived));
+    assert_eq!([&running, &machine, &taken].map(|thread| row_of(&w, thread)), kept, "nothing of these changed");
+    let mut freed = [resting.to_string(), done.to_string()];
+    freed.sort();
+    assert_eq!(told_left(&applied), freed);
+    assert!(!serde_json::to_string(&applied.events).unwrap().contains(id.as_str()), "never which server");
+
+    assert!(matches!(start_sweep(&mut w).output, Output::Skipped { .. }), "all that there was is let go of");
+}
+
+/// A thread left running on a server that refuses it lets go of the server
+/// as that turn ends, however it does, and may be moved then. Where the turn
+/// ran is kept for its end's words alone.
+#[test]
+fn a_thread_running_on_a_server_that_refuses_it_lets_go_as_its_turn_ends() {
+    let (mut w, path) = world_at("server-left-at-end");
+    let (shop, other) = (w.project("Shop"), w.project("Other"));
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let threads: Vec<ThreadId> = ["Completed", "Failed", "Cut", "Ended"].iter().map(|title| running_on(&mut w, &shop, title, None, &id, &[&id])).collect();
+    // Its own project's: this one keeps it as its turn ends.
+    let own = running_on(&mut w, &shop, "Own", None, &id, &[]);
+    rests(&mut w, &own);
+    assert_eq!(row_of(&w, &own).node.as_ref(), Some(&id));
+    given_to(&path, &id, &other);
+
+    for (n, thread) in threads.iter().enumerate() {
+        holds(&mut w, thread);
+        let turn = row_of(&w, thread).turn.unwrap();
+        assert!(w.refused(w.member(), move_to(thread, None)).to_string().contains("running there now"), "the premise");
+        let applied = w
+            .hub(match n {
+                0 => Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None }),
+                1 => Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn), how: HowEnded::Failed, reason: Some("it broke".into()) }),
+                2 => Command::HubTurnCut(TurnCut { thread: thread.clone(), turn, reason: "its process went".into() }),
+                _ => Command::HubTurnEnded(OnThread { thread: thread.clone() }),
+            })
+            .unwrap();
+        let row = row_of(&w, thread);
+        assert_eq!((&row.node, &row.target, row.node_paths.len()), (&None, &None, 0), "{}", row.title);
+        assert!(!row.holds_work && !row.holds_work_drains, "{}", row.title);
+        assert_eq!(told_left(&applied), [thread.to_string()], "{}", row.title);
+        let order: Vec<EventKind> = applied.events.iter().map(|event| event.kind).filter(|kind| matches!(kind, EventKind::TurnEnded | EventKind::ThreadReachMoved)).collect();
+        assert_eq!(order, [EventKind::TurnEnded, EventKind::ThreadReachMoved], "{}: the end is that server's", row.title);
+        let over = row.last_turn.as_ref().expect("its turn is over");
+        assert_eq!(over.tried.contains(&target(&id)), matches!(n, 1 | 2), "{}: where it ran is kept with words of it alone", row.title);
+        if n != 2 {
+            w.ok(w.member(), move_to(thread, None));
+        }
+    }
+    assert!(matches!(start_sweep(&mut w).output, Output::Done), "the one at rest was never told");
+    assert_eq!(row_of(&w, &own).node, None);
+}
+
+/// `thread`'s turn over with no end of its own said, its server let go of with
+/// it: what `applied` told, `over` the event that says it stopped.
+fn left_as_it_stopped(w: &World, applied: &Applied, thread: &ThreadId, server: &NodeId, over: EventKind) {
+    let row = row_of(w, thread);
+    assert_eq!((&row.node, &row.target, row.node_paths.len()), (&None, &None, 0), "{}", row.title);
+    assert!(!row.holds_work && !row.holds_work_drains, "{}", row.title);
+    let order: Vec<EventKind> = applied.events.iter().filter(|event| event.row.id == thread.as_str()).map(|event| event.kind).filter(|kind| *kind == over || *kind == EventKind::ThreadReachMoved).collect();
+    assert_eq!(order, [over, EventKind::ThreadReachMoved], "{}: the end is that server's", row.title);
+    let last = row.last_turn.as_ref().expect("its turn is over");
+    assert_eq!(last.how, HowEnded::Interrupted, "{}", row.title);
+    assert!(last.tried.contains(&target(server)), "{}: where it ran is kept with the words of its end", row.title);
+}
+
+/// `itm_01MAKRY48VDCHVW8H907YX5KS4`: a thread archived with its turn running
+/// on a server that refuses it lets go of the server with that turn, as at any
+/// other end of one: brought back, it is not bound to a server that takes none
+/// of its turns. One its server takes keeps it.
+#[test]
+fn a_thread_archived_as_it_runs_on_a_server_that_refuses_it_lets_go_of_it() {
+    let (mut w, path) = world_at("server-left-archived");
+    let (shop, other) = (w.project("Shop"), w.project("Other"));
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let own = running_on(&mut w, &shop, "Own", None, &id, &[]);
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: own.clone() }));
+    assert_eq!(row_of(&w, &own).node.as_ref(), Some(&id), "its own project's");
+    let thread = running_on(&mut w, &shop, "Site", None, &id, &[&id]);
+    given_to(&path, &id, &other);
+    holds(&mut w, &thread);
+
+    let applied = w.ok(w.member(), Command::ThreadArchive(OnThread { thread: thread.clone() }));
+    assert_eq!(told_left(&applied), [thread.to_string()]);
+    left_as_it_stopped(&w, &applied, &thread, &id, EventKind::ThreadArchived);
+
+    w.ok(w.member(), Command::ThreadUnarchive(OnThread { thread: thread.clone() }));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let row = row_of(&w, &thread);
+    assert!(row.turn.is_some() && row.node.is_none() && row.target.is_none(), "its next turn is placed afresh: {row:?}");
+}
+
+/// `itm_01MAKRY48VDCHVW8H907YX5KS4`: so does each thread a stopped project
+/// parks as it runs there, told once all are parked. The member's word a
+/// parent's let go took off the thread under it stays off as that one is
+/// parked in turn.
+#[test]
+fn threads_parked_with_their_project_let_go_of_a_server_that_refuses_them() {
+    let (mut w, path) = world_at("server-left-parked");
+    let (shop, other) = (w.project("Shop"), w.project("Other"));
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let parent = running_on(&mut w, &shop, "Parent", None, &id, &[&id]);
+    let helper = running_on(&mut w, &shop, "Helper", Some(&parent), &id, &[&id]);
+    given_to(&path, &id, &other);
+    holds(&mut w, &parent);
+    // What waits for the helper came down to it with his word to the parent.
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "And the footer.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    let word = DirectAuth::of(w.owner.clone(), &parent).down(&parent).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.queued[0].directed_by', json(?1)) WHERE id = ?2", [serde_json::to_string(&word).unwrap().as_str(), helper.as_str()]).unwrap(), 1);
+    assert_eq!(row_of(&w, &helper).queued[0].directed_by.as_ref(), Some(&word), "the premise");
+
+    let applied = w.ok(w.member(), Command::ProjectStop(ProjectPause { project: shop.clone(), reason: "for now".into(), keep: Keep::default() }));
+    let mut both = [parent.to_string(), helper.to_string()];
+    both.sort();
+    assert_eq!(told_left(&applied), both);
+    for thread in [&parent, &helper] {
+        assert_eq!(row_of(&w, thread).state, ThreadState::Parked);
+        left_as_it_stopped(&w, &applied, thread, &id, EventKind::ThreadParked);
+    }
+    assert_eq!(row_of(&w, &helper).queued[0].directed_by, None, "his word to the parent went with its server");
+
+    w.ok(w.member(), Command::ProjectStart(OnProject { project: shop.clone() }));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: parent.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let row = row_of(&w, &parent);
+    assert!(row.turn.is_some() && row.node.is_none() && row.target.is_none(), "its next turn is placed afresh: {row:?}");
+}
+
+/// However many servers there are, the start's look for the threads that
+/// name one is one statement of one size.
+#[test]
+fn a_start_frees_its_threads_among_more_servers_than_a_statement_has_terms() {
+    let (mut w, path) = world_at("many-servers");
+    let (shop, other) = (w.project("Shop"), w.project("Other"));
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let thread = running_on(&mut w, &shop, "Resting", None, &id, &[]);
+    rests(&mut w, &thread);
+    given_to(&path, &id, &other);
+    let mut raw = rusqlite::Connection::open(&path).unwrap();
+    let columns: Vec<String> = raw
+        .prepare("SELECT name FROM pragma_table_info('r_node') WHERE name NOT IN ('id', 'body')")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|name| format!("\"{}\"", name.unwrap()))
+        .collect();
+    let columns = columns.join(", ");
+    let tx = raw.transaction().unwrap();
+    for n in 0..1_500 {
+        let more = format!("nod_01JD{n:022}");
+        assert_eq!(tx.execute(&format!("INSERT INTO r_node (id, body, {columns}) SELECT ?1, json_set(body, '$.id', ?1), {columns} FROM r_node WHERE id = ?2"), [more.as_str(), id.as_str()]).unwrap(), 1);
+    }
+    tx.commit().unwrap();
+    drop(raw);
+
+    assert_eq!(told_left(&start_sweep(&mut w)), [thread.to_string()]);
+    assert_eq!(row_of(&w, &thread).node, None);
+}

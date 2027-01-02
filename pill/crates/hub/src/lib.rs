@@ -745,6 +745,9 @@ impl Hub {
         // the copy) goes now, before the gateway is told of any. Never on a
         // copy a move left, nor a shadow, neither of which runs a turn.
         if !shadow && !record.is_demoted() {
+            // First each thread lets go of the Agent-Managed server that
+            // refuses it, and of its token there.
+            runner::servers_let_go_at_start(&record, &transcripts, &tokens).await;
             let dropped = tokens.drop_left_behind(&record, &transcripts).await?;
             if dropped > 0 {
                 eprintln!("pill-hub: took away {dropped} thread tokens left from machines their threads no longer live on");
