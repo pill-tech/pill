@@ -108,6 +108,16 @@ describe("an open box goes with its paragraph, or its cell", () => {
     assert.deepEqual(bothWays(body, reject, 1, 0), [null, null]);
   });
 
+  // One below comes to say what the box's does: that one is not its place, and its place cannot be told from it.
+  for (const [name, above, its, below] of [
+    ["both blank", "", "", ins("New")],
+    ["both with the same words", marked("ins", ins("Fee")), said("Fee"), del("Fee")],
+  ])
+    test(`words put in then struck above it, rejected, and the one below left saying the same: never on that one, ${name}`, () => {
+      const body = marked("ins", `<w:ins ${by()}>${del("x")}</w:ins>`) + above + para(its) + para(below) + para(said("After"));
+      assert.deepEqual(bothWays(body, reject, above ? 2 : 1, 0), [null, null]);
+    });
+
   // Two changes come as one: a paragraph deleted outright above the box, and the mark of the one below it settled.
   for (const [its, other] of [["del", "ins"], ["ins", "del"]])
     test(`one deleted outright above (${its}) and the mark below settled (${other}), in one step: never on the paragraph below its own`, () => {

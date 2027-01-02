@@ -143,12 +143,18 @@ function movedTo(at: number, was: Listed, now: Listed, ways: readonly Way[]): nu
   const [place] = places;
   if (place !== undefined && !unsure) return place;
   const said = bySaying(at, long, short, fewer);
-  return place === undefined || place === said ? said : null;
+  if (place !== undefined && place !== said) return null;
+  // Another that says the same may be its place, this one being what a changed one became: "New" put in, blank once rejected.
+  return unsure && said !== null && bySaying(at, long, short, fewer, true) !== said ? null : said;
 }
 
-/** The same by what each says alone: null unless only one place fits. */
-function bySaying(at: number, long: Listed, short: Listed, fewer: boolean): number | null {
-  const same = (i: number, j: number) => long.says(i) !== null && long.says(i) === short.says(j);
+/**
+ * The same by what each says alone: null unless only one place fits. `loose`: the others, where a change stands in them,
+ * may have said anything.
+ */
+function bySaying(at: number, long: Listed, short: Listed, fewer: boolean, loose = false): number | null {
+  const other = (i: number, j: number) => loose && (fewer ? i : j) !== at && (long.changed(i) || short.changed(j));
+  const same = (i: number, j: number) => long.says(i) !== null && (long.says(i) === short.says(j) || other(i, j));
   // How many of the longer list the first `j` of the shorter need, and where its last ones from `j` on may start at the latest.
   const head = [0];
   for (let j = 0, i = 0; j < short.count; j++, i++) {
@@ -167,7 +173,7 @@ function bySaying(at: number, long: Listed, short: Listed, fewer: boolean): numb
   for (let k = 0; k < (fewer ? short.count : long.count); k++) if (fewer ? fits(at, k) : fits(k, at)) found.push(k);
   if (found.length !== 1) return null;
   // It may as well be the one that went, another that says the same having stayed.
-  if (fewer) for (let j = 0; j <= short.count; j++) if (head[j]! <= at && tail[j]! > at) return null;
+  if (fewer && !loose) for (let j = 0; j <= short.count; j++) if (head[j]! <= at && tail[j]! > at) return null;
   return found[0]!;
 }
 
