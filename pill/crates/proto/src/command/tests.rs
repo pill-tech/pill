@@ -2328,6 +2328,39 @@ fn a_plugins_add_and_approval_are_as_sent_without_what_the_hub_read() {
     }
 }
 
+/// Where the hub says a write's words may have come from is its own: taken
+/// out as sent (of each post of a `board.post_many`), beside what else it
+/// fills in, so a write told again once its thread called another
+/// integration is still that write. All the caller said stays.
+#[test]
+fn a_writes_retention_sources_are_taken_out_as_sent() {
+    let tags = vec![crate::RetentionSource { integration_id: "dev.pill.google-workspace".into(), profile_id: None, at: 5 }];
+    let item: ItemId = "itm_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    let ask: AskId = "ask_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    let post = |body: &str| BoardPostArgs { body: body.into(), ..BoardPostArgs::default() };
+    let update = |body: &str| Command::ItemUpdate(ItemUpdate { item: item.clone(), title: None, body: Some(body.into()), epoch: Some(2), retention_sources: Vec::new() });
+    for (bare, places) in [
+        (update("The spec"), 1),
+        (Command::WikiWrite(WikiWrite { slug: "plan".into(), body: "The plan".into(), ..WikiWrite::default() }), 1),
+        (Command::BoardPost(post("Moved")), 1),
+        (Command::BoardPostMany(BoardPostMany { project: None, posts: vec![post("One"), post("Two")] }), 2),
+        (Command::AskWithdraw(AskWithdraw { retention_sources: Vec::new(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask, note: "Not now.".into() }), 1),
+    ] {
+        assert!(matches!(bare.as_sent(), std::borrow::Cow::Borrowed(_)), "nothing of the hub's: as it came");
+        assert_eq!((bare.retention_sources().len(), bare.as_sent_with_retention_sources()), (places, None));
+        let mut stamped = bare.clone();
+        for sources in stamped.retention_sources_mut() {
+            sources.clone_from(&tags);
+        }
+        assert_ne!(stamped, bare);
+        assert_eq!(stamped.retention_sources(), vec![&tags; places]);
+        assert_eq!(*stamped.as_sent(), bare);
+        assert_eq!(stamped.as_sent_with_retention_sources(), Some(stamped.clone()), "nothing else of the hub's in it");
+    }
+    assert_ne!(*update("The spec").as_sent(), *update("Another spec").as_sent());
+    assert!(Command::HubIntegrationGrantsExpire(Default::default()).retention_sources().is_empty(), "one that never says");
+}
+
 /// Where the hub pinned a profile's secrets step is its own: taken out as
 /// sent, so a call told again once the profile has moved is still that
 /// call. All the caller said stays.

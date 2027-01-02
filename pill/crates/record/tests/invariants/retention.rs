@@ -1137,6 +1137,12 @@ fn an_items_edited_title_and_body_go_with_it() {
     assert!(!tagged_item(&w, &same), "nothing was written");
     w.ok(w.member(), update(&same, None, Some("")));
     assert!(!tagged_item(&w, &same), "a cleared body has no words");
+    // Words sent as they already were are not this edit's, whatever else it
+    // changes: a title beside a cleared body, a body beside no new title.
+    let beside = filed(&mut w, "Plover seating plan");
+    w.ok(w.member(), update(&beside, Some("Plover seating plan"), Some("")));
+    assert!(!tagged_item(&w, &beside), "its title was there before; clearing its body wrote nothing");
+    assert_eq!(item_events(&w, &beside, EventKind::ItemUpdated)[0].detail["changed"], serde_json::json!(["body"]));
 
     let retitled = filed(&mut w, "Order the paper");
     w.ok(w.member(), update(&retitled, Some("Order the zephyrine paper"), None));
@@ -1157,4 +1163,61 @@ fn an_items_edited_title_and_body_go_with_it() {
         }
     }
     assert_eq!(w.item(&same).title, "Print the flyers", "an untagged item stays");
+    assert_eq!(w.item(&beside).title, "Plover seating plan", "nor does a purge take a title the edit left as it was");
+
+    // Either changed tags it, the other sent as it was.
+    for (title, body) in [("Zephyrine seating plan", "The first draft."), ("Plover seating plan", "Zephyrine sits up front.")] {
+        let edited = filed(&mut w, "Plover seating plan");
+        w.ok(w.member(), update(&edited, Some(title), Some(body)));
+        assert!(tagged_item(&w, &edited), "{title}: {body}");
+    }
+}
+
+/// A command told again under its id is the same command whatever the hub
+/// stamps on it then: its thread called the integration since, called
+/// another, or its session was cleared. It is answered as it was, nothing is
+/// written again, and the row keeps the tags of when it was written. Other
+/// words under that id are still another command.
+#[test]
+fn a_write_told_again_with_other_tags_is_answered_as_it_was() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let worker = w.thread(Some(&p), "Read the docs");
+    let agent = World::agent(&worker);
+    let t0 = w.now;
+    let other = RetentionSource { integration_id: "dev.pill.other".into(), profile_id: None, at: t0 };
+    let stamps = [Vec::new(), vec![source(t0)], vec![source(t0), other]];
+    let many = |body: &str, sources: Vec<RetentionSource>| {
+        let one = |body: String| BoardPostArgs { channel: Some("research/many".into()), body, retention_sources: sources.clone(), ..BoardPostArgs::default() };
+        Command::BoardPostMany(BoardPostMany { project: None, posts: vec![one(format!("{body} one")), one(format!("{body} two"))] })
+    };
+    type Write<'a> = &'a dyn Fn(&str, Vec<RetentionSource>) -> Command;
+    let writes: [(&str, Write); 4] = [
+        ("post", &|body, sources| post("research/docs", body, sources)),
+        ("many", &many),
+        ("page", &|body, sources| page(&p, &format!("page-{}", body.len()), body, None, sources)),
+        ("decide", &|body, sources| decide(body, body, sources)),
+    ];
+    for (name, write) in writes {
+        for (n, first) in stamps.iter().enumerate() {
+            let words = format!("Plover {}", "x".repeat(n));
+            let id = format!("told-{name}-{n}");
+            let sent = Envelope::new(id.clone(), agent.clone(), write(&words, first.clone()));
+            let took = w.store.apply(&sent, w.now).unwrap_or_else(|why| panic!("{id}: {why:?}"));
+            assert!(!took.replayed);
+            let rows = |w: &World| (w.store.all::<BoardPost>().unwrap(), w.store.all::<WikiPage>().unwrap(), w.store.all::<DecisionRow>().unwrap());
+            let before = rows(&w);
+            for again in &stamps {
+                let told = Envelope::new(id.clone(), agent.clone(), write(&words, again.clone()));
+                let answered = w.store.apply(&told, w.now).unwrap_or_else(|why| panic!("{id}, {first:?} then {again:?}: {why:?}"));
+                assert!(answered.replayed, "{id}");
+                assert_eq!((answered.revision, &answered.output), (took.revision, &took.output), "{id}");
+                assert_eq!(rows(&w), before, "{id}: nothing written, its first tags kept");
+            }
+            let reused = w.store.apply(&Envelope::new(id.clone(), agent.clone(), write("Other words entirely", first.clone())), w.now);
+            assert!(matches!(reused, Err(Rejected::IdReused { .. })), "{id}: {reused:?}");
+        }
+    }
+    let tagged = w.store.all::<BoardPost>().unwrap().iter().filter(|post| !post.retention_sources.is_empty()).count();
+    assert_eq!(tagged, 6, "the stamped posts alone are tagged, as they were first written");
 }

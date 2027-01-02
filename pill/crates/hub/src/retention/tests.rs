@@ -188,6 +188,7 @@ fn the_stampable_commands_are_the_record_writes_a_thread_makes() {
     for write in writes {
         assert!(stampable(&write), "{write:?}");
         assert_eq!(sources_in(&write), tag, "{write:?}");
+        assert!(sources_in(&write.as_sent()).is_empty(), "the hub's own, never what was sent: {write:?}");
     }
 }
 

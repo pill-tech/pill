@@ -674,6 +674,34 @@ async fn an_approved_held_write_keeps_its_tags_and_goes_with_its_integration() {
     assert!(back.retention_sources.is_empty() && back.pinned);
 }
 
+/// A call told again under its id (its answer lost) after its thread called
+/// the integration, or after its session was cleared: the same call, answered
+/// as it was and never refused as another under its id. The post is written
+/// once, tagged as it was when written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_told_again_once_its_threads_calls_changed_is_answered_as_it_was() {
+    let mut w = world("retention-e2e-again").await;
+    let thread = w.thread("Read the drive");
+    let before = json!({ "channel": "research", "body": "Plover survey moved." });
+    let after = json!({ "channel": "research", "body": "Zephyrine summary of the inbox." });
+
+    let seq = |posted: &Value| posted["output"]["board"]["seq"].as_u64().unwrap_or_else(|| panic!("{posted}"));
+    let first = call(&w.hub, &thread, 1, "board_post", before.clone()).await.unwrap();
+    w.hub.transcripts.taint(&thread, GWS, None, Some("drive_search"), T0);
+    assert_eq!(seq(&call(&w.hub, &thread, 1, "board_post", before).await.unwrap()), seq(&first), "told again once it called the integration");
+
+    let second = call(&w.hub, &thread, 2, "board_post", after.clone()).await.unwrap();
+    w.hub.transcripts.session_cleared(&thread, T0, false);
+    assert!(w.hub.transcripts.retention_sources(&thread).is_empty());
+    assert_eq!(seq(&call(&w.hub, &thread, 2, "board_post", after).await.unwrap()), seq(&second), "told again once its session was cleared");
+    assert_ne!(seq(&first), seq(&second));
+
+    let posts = posts(&w.hub).await;
+    let tags = |body: &str| posts.iter().filter(|post| post.body == body).map(|post| post.retention_sources.clone()).collect::<Vec<_>>();
+    assert_eq!(tags("Plover survey moved."), vec![Vec::new()], "once, untagged: written before the call");
+    assert_eq!(tags("Zephyrine summary of the inbox."), vec![vec![RetentionSource { integration_id: GWS.into(), profile_id: None, at: T0 }]], "once, its tag kept");
+}
+
 /// P2-6 + P2-2: the way in's own triggers purge. A secondary profile's
 /// removal takes what its thread wrote and leaves its sibling's; the
 /// integration's disconnect takes the rest and lets go of the provider's

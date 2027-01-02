@@ -798,54 +798,10 @@ pub fn sources_of(way: &WayIn, actor: &pill_proto::Actor) -> Vec<RetentionSource
     }
 }
 
-/// Whether `command` is one the hub stamps ([`stamp`]).
+/// Whether `command` is one the hub stamps ([`stamp`]): one that has
+/// `retention_sources` (`Command::retention_sources`, the one list of them).
 pub fn stampable(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::WikiWrite(_)
-            | Command::WikiSplit(_)
-            | Command::BoardPost(_)
-            | Command::BoardReply(_)
-            | Command::BoardPostMany(_)
-            | Command::BoardEdit(_)
-            | Command::BoardTaskCreate(_)
-            | Command::BoardTaskPlan(_)
-            | Command::BoardTaskRenew(_)
-            | Command::BoardTaskComplete(_)
-            | Command::BoardTaskFail(_)
-            | Command::BoardTaskBlock(_)
-            | Command::BoardTaskRelease(_)
-            | Command::BoardTaskMove(_)
-            | Command::BoardTaskUnblock(_)
-            | Command::BoardTaskCancel(_)
-            | Command::BoardTaskReopen(_)
-            | Command::BoardSchedule(_)
-            | Command::DecisionRecord(_)
-            | Command::AskRaise(_)
-            | Command::AskEdit(_)
-            | Command::AskAnswer(_)
-            | Command::AskAnswerMany(_)
-            | Command::AskWithdraw(_)
-            | Command::AskUpdate(_)
-            | Command::ItemFile(_)
-            | Command::ItemHold(_)
-            | Command::ItemStuck(_)
-            | Command::ItemUpdate(_)
-            | Command::ItemClose(_)
-            | Command::ItemReopen(_)
-            | Command::ItemDrop(_)
-            | Command::ItemBatch(_)
-            | Command::PageCreate(_)
-            | Command::PageAddVersion(_)
-            | Command::NoteAdd(_)
-            | Command::NoteAddress(_)
-            | Command::AssistantNoteWrite(_)
-            | Command::SnippetSave(_)
-            | Command::AskCombine(_)
-            | Command::AskEscalate(_)
-            | Command::WaitAdd(_)
-            | Command::HoldSet(_)
-    )
+    !command.retention_sources().is_empty()
 }
 
 /// The sources the hub holds for a held write an owner approved, by the
@@ -854,44 +810,7 @@ static HELD: LazyLock<Mutex<HashMap<String, Vec<RetentionSource>>>> = LazyLock::
 
 /// The sources a write already carries (as the hub stamped it).
 pub fn sources_in(command: &Command) -> Vec<RetentionSource> {
-    let carried: Vec<RetentionSource> = match command {
-        Command::WikiWrite(write) => write.retention_sources.clone(),
-        Command::WikiSplit(split) => split.retention_sources.clone(),
-        Command::BoardPost(post) | Command::BoardReply(post) => post.retention_sources.clone(),
-        Command::BoardPostMany(many) => many.posts.iter().flat_map(|post| post.retention_sources.clone()).collect(),
-        Command::BoardEdit(edit) => edit.retention_sources.clone(),
-        Command::BoardTaskCreate(create) => create.retention_sources.clone(),
-        Command::BoardTaskPlan(plan) => plan.retention_sources.clone(),
-        Command::BoardTaskRenew(fence) | Command::BoardTaskComplete(fence) | Command::BoardTaskFail(fence) | Command::BoardTaskBlock(fence) | Command::BoardTaskRelease(fence) => fence.retention_sources.clone(),
-        Command::BoardTaskMove(task_move) => task_move.retention_sources.clone(),
-        Command::BoardTaskUnblock(settle) | Command::BoardTaskCancel(settle) | Command::BoardTaskReopen(settle) => settle.retention_sources.clone(),
-        Command::BoardSchedule(schedule) => schedule.retention_sources.clone(),
-        Command::DecisionRecord(decision) => decision.retention_sources.clone(),
-        Command::AskRaise(raise) => raise.retention_sources.clone(),
-        Command::AskEdit(edit) => edit.retention_sources.clone(),
-        Command::AskAnswer(answer) => answer.retention_sources.clone(),
-        Command::AskAnswerMany(many) => many.retention_sources.clone(),
-        Command::AskWithdraw(withdraw) => withdraw.retention_sources.clone(),
-        Command::AskUpdate(update) => update.retention_sources.clone(),
-        Command::ItemFile(file) => file.retention_sources.clone(),
-        Command::ItemHold(hold) => hold.retention_sources.clone(),
-        Command::ItemStuck(stuck) => stuck.retention_sources.clone(),
-        Command::ItemUpdate(update) => update.retention_sources.clone(),
-        Command::ItemClose(close) => close.retention_sources.clone(),
-        Command::ItemReopen(note) | Command::ItemDrop(note) => note.retention_sources.clone(),
-        Command::ItemBatch(batch) => batch.retention_sources.clone(),
-        Command::PageCreate(page) => page.retention_sources.clone(),
-        Command::PageAddVersion(page) => page.retention_sources.clone(),
-        Command::NoteAdd(note) => note.retention_sources.clone(),
-        Command::NoteAddress(note) => note.retention_sources.clone(),
-        Command::AssistantNoteWrite(note) => note.retention_sources.clone(),
-        Command::SnippetSave(snippet) => snippet.retention_sources.clone(),
-        Command::AskCombine(combine) => combine.retention_sources.clone(),
-        Command::AskEscalate(escalate) => escalate.retention_sources.clone(),
-        Command::WaitAdd(wait) => wait.retention_sources.clone(),
-        Command::HoldSet(hold) => hold.retention_sources.clone(),
-        _ => Vec::new(),
-    };
+    let carried: Vec<RetentionSource> = command.retention_sources().into_iter().flatten().cloned().collect();
     pill_proto::merge_retention_sources(&[], &carried)
 }
 
@@ -934,43 +853,8 @@ pub fn stamp(way: &WayIn, actor: &pill_proto::Actor, envelope_id: &str, command:
     let approval = matches!(actor, pill_proto::Actor::Member { .. }) && envelope_id.starts_with("setting-approved:");
     let held = if approval { HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(envelope_id) } else { None };
     let sources = held.unwrap_or_else(|| sources_of(way, actor));
-    match command {
-        Command::WikiWrite(write) => write.retention_sources = sources,
-        Command::WikiSplit(split) => split.retention_sources = sources,
-        Command::BoardPost(post) | Command::BoardReply(post) => post.retention_sources = sources,
-        Command::BoardPostMany(many) => many.posts.iter_mut().for_each(|post| post.retention_sources = sources.clone()),
-        Command::BoardEdit(edit) => edit.retention_sources = sources,
-        Command::BoardTaskCreate(create) => create.retention_sources = sources,
-        Command::BoardTaskPlan(plan) => plan.retention_sources = sources,
-        Command::BoardTaskRenew(fence) | Command::BoardTaskComplete(fence) | Command::BoardTaskFail(fence) | Command::BoardTaskBlock(fence) | Command::BoardTaskRelease(fence) => fence.retention_sources = sources,
-        Command::BoardTaskMove(task_move) => task_move.retention_sources = sources,
-        Command::BoardTaskUnblock(settle) | Command::BoardTaskCancel(settle) | Command::BoardTaskReopen(settle) => settle.retention_sources = sources,
-        Command::BoardSchedule(schedule) => schedule.retention_sources = sources,
-        Command::DecisionRecord(decision) => decision.retention_sources = sources,
-        Command::AskRaise(raise) => raise.retention_sources = sources,
-        Command::AskEdit(edit) => edit.retention_sources = sources,
-        Command::AskAnswer(answer) => answer.retention_sources = sources,
-        Command::AskAnswerMany(many) => many.retention_sources = sources,
-        Command::AskWithdraw(withdraw) => withdraw.retention_sources = sources,
-        Command::AskUpdate(update) => update.retention_sources = sources,
-        Command::ItemFile(file) => file.retention_sources = sources,
-        Command::ItemHold(hold) => hold.retention_sources = sources,
-        Command::ItemStuck(stuck) => stuck.retention_sources = sources,
-        Command::ItemUpdate(update) => update.retention_sources = sources,
-        Command::ItemClose(close) => close.retention_sources = sources,
-        Command::ItemReopen(note) | Command::ItemDrop(note) => note.retention_sources = sources,
-        Command::ItemBatch(batch) => batch.retention_sources = sources,
-        Command::PageCreate(page) => page.retention_sources = sources,
-        Command::PageAddVersion(page) => page.retention_sources = sources,
-        Command::NoteAdd(note) => note.retention_sources = sources,
-        Command::NoteAddress(note) => note.retention_sources = sources,
-        Command::AssistantNoteWrite(note) => note.retention_sources = sources,
-        Command::SnippetSave(snippet) => snippet.retention_sources = sources,
-        Command::AskCombine(combine) => combine.retention_sources = sources,
-        Command::AskEscalate(escalate) => escalate.retention_sources = sources,
-        Command::WaitAdd(wait) => wait.retention_sources = sources,
-        Command::HoldSet(hold) => hold.retention_sources = sources,
-        _ => {}
+    for stamped in command.retention_sources_mut() {
+        stamped.clone_from(&sources);
     }
 }
 

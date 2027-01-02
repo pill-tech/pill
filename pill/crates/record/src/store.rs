@@ -810,6 +810,17 @@ fn fnv1a(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Whether `first_hash` is this command's as a record from before
+/// `Command::as_sent` left `retention_sources` out kept it: told again across
+/// that upgrade (a hub stopped before it answered), it is still the same
+/// command.
+fn hashed_with_retention_sources(env: &Envelope, first_hash: &str) -> R<bool> {
+    let Some(sent) = env.command.as_sent_with_retention_sources() else {
+        return Ok(false);
+    };
+    Ok(fnv1a(&serde_json::to_string(&(&env.actor, &sent))?) == first_hash)
+}
+
 /// Every job queued or running on its own thread's machine (no sandbox,
 /// no other machine named): its thread and the thread its end wakes, read
 /// through the job index on [`schema::JOB_ACTIVE`] among the live jobs
@@ -5815,7 +5826,7 @@ impl SqliteStore {
             })
             .optional()?;
         if let Some((first_hash, rev, output)) = before {
-            if first_hash != hash {
+            if first_hash != hash && !hashed_with_retention_sources(env, &first_hash)? {
                 return ctx::no(Rejected::IdReused { id: env.id.clone() });
             }
             let events = read_events(
@@ -10277,6 +10288,39 @@ mod open_threads_tests {
         }
         assert_eq!(store.thread_with_registration(&id(16)).unwrap(), None, "gone");
         assert_eq!(store.thread_with_registration(&id(40)).unwrap(), None, "never held");
+    }
+}
+
+#[cfg(test)]
+mod retention_replay_tests {
+    use pill_proto::command::ProjectCreate;
+    use pill_proto::{Actor, Command, DecisionRecord, Envelope, Output, ProjectId, Rejected, RetentionSource};
+    use rusqlite::params;
+
+    use super::{fnv1a, RecordStore, SqliteStore};
+
+    /// A record from before `retention_sources` were left out of a command
+    /// as sent hashed them: a write it took is still answered as it was when
+    /// told again with those same tags, and never for other words.
+    #[test]
+    fn a_tagged_write_taken_before_tags_were_left_out_is_answered_as_it_was() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1).unwrap() };
+        let create = ProjectCreate { id: None, name: "Launch".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None };
+        let Output::Created { row } = store.apply(&Envelope::new("made", member.clone(), Command::ProjectCreate(create)), 1).unwrap().output else { panic!("no project made") };
+        let project: ProjectId = row.id.parse().unwrap();
+        let decide = |statement: &str| {
+            let tags = vec![RetentionSource { integration_id: "dev.pill.google-workspace".into(), profile_id: None, at: 1 }];
+            Envelope::new("told", member.clone(), Command::DecisionRecord(DecisionRecord { project: Some(project.clone()), title: "The bird".into(), statement: statement.into(), retention_sources: tags, ..DecisionRecord::default() }))
+        };
+        let first = store.apply(&decide("Plover"), 2).unwrap();
+        // As that record hashed it: the command whole, tags and all.
+        let whole = fnv1a(&serde_json::to_string(&(&member, &decide("Plover").command)).unwrap());
+        assert_eq!(store.conn.execute("UPDATE commands SET hash = ? WHERE id = 'told' AND hash != ?", params![whole, whole]).unwrap(), 1, "hashed without them now");
+        let again = store.apply(&decide("Plover"), 3).unwrap();
+        assert!(again.replayed);
+        assert_eq!(again.output, first.output);
+        assert!(matches!(store.apply(&decide("Kestrel"), 4), Err(Rejected::IdReused { .. })));
     }
 }
 

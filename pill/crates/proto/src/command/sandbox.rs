@@ -1599,10 +1599,84 @@ pub struct HubDemoted {
     pub export_id: String,
 }
 
+/// Each `retention_sources` of a command, by reference (`iter`) or to be
+/// written (`iter_mut, mut`): the one list of the commands that have any. The
+/// hub stamps these (`pill_hub::retention::stamp`) and [`Command::as_sent`]
+/// leaves them out, so a command added here is both.
+macro_rules! retention_sources_of {
+    ($command:expr, $iter:ident $(, $mut:tt)?) => {
+        match $command {
+            Command::BoardPostMany(a) => a.posts.$iter().map(|post| &$($mut)? post.retention_sources).collect(),
+            Command::WikiWrite(a) => vec![&$($mut)? a.retention_sources],
+            Command::WikiSplit(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardPost(a) | Command::BoardReply(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardEdit(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardTaskCreate(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardTaskPlan(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardTaskRenew(a) | Command::BoardTaskComplete(a) | Command::BoardTaskFail(a) | Command::BoardTaskBlock(a) | Command::BoardTaskRelease(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardTaskMove(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardTaskUnblock(a) | Command::BoardTaskCancel(a) | Command::BoardTaskReopen(a) => vec![&$($mut)? a.retention_sources],
+            Command::BoardSchedule(a) => vec![&$($mut)? a.retention_sources],
+            Command::DecisionRecord(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskRaise(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskEdit(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskAnswer(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskAnswerMany(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskWithdraw(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskUpdate(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskCombine(a) => vec![&$($mut)? a.retention_sources],
+            Command::AskEscalate(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemFile(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemHold(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemStuck(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemUpdate(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemClose(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemReopen(a) | Command::ItemDrop(a) => vec![&$($mut)? a.retention_sources],
+            Command::ItemBatch(a) => vec![&$($mut)? a.retention_sources],
+            Command::WaitAdd(a) => vec![&$($mut)? a.retention_sources],
+            Command::HoldSet(a) => vec![&$($mut)? a.retention_sources],
+            Command::PageCreate(a) => vec![&$($mut)? a.retention_sources],
+            Command::PageAddVersion(a) => vec![&$($mut)? a.retention_sources],
+            Command::NoteAdd(a) => vec![&$($mut)? a.retention_sources],
+            Command::NoteAddress(a) => vec![&$($mut)? a.retention_sources],
+            Command::AssistantNoteWrite(a) => vec![&$($mut)? a.retention_sources],
+            Command::SnippetSave(a) => vec![&$($mut)? a.retention_sources],
+            _ => Vec::new(),
+        }
+    };
+}
+
 impl Command {
+    /// Where the hub says its words may have come from (`retention_sources`),
+    /// each place it says so (every post of a `board.post_many`); none for a
+    /// command that never says.
+    pub fn retention_sources(&self) -> Vec<&Vec<crate::integrations::RetentionSource>> {
+        retention_sources_of!(self, iter)
+    }
+
+    /// [`Command::retention_sources`], to be written.
+    pub fn retention_sources_mut(&mut self) -> Vec<&mut Vec<crate::integrations::RetentionSource>> {
+        retention_sources_of!(self, iter_mut, mut)
+    }
+
+    /// [`Command::as_sent`] with its `retention_sources` still in, as a record
+    /// from before they were left out hashed it; None when it has none (it is
+    /// then the same either way).
+    pub fn as_sent_with_retention_sources(&self) -> Option<Command> {
+        let had = self.retention_sources();
+        if had.iter().all(|sources| sources.is_empty()) {
+            return None;
+        }
+        let mut sent = self.as_sent().into_owned();
+        for (sources, had) in sent.retention_sources_mut().into_iter().zip(had) {
+            sources.clone_from(had);
+        }
+        Some(sent)
+    }
+
     /// The command as its caller sent it: what the hub fills in before the
     /// record sees it (a token's digest, a plugin's fields and name, what a
-    /// plugin said) left out. A command told again is the same command
+    /// plugin said, where its words may have come from) left out. A command told again is the same command
     /// whether or not the hub filled it in again.
     pub fn as_sent(&self) -> std::borrow::Cow<'_, Command> {
         use std::borrow::Cow;
@@ -1667,8 +1741,13 @@ impl Command {
             // otherwise. Never one in an Isolated VM: what was let start outside
             // one is not the answer to it.
             Command::HubHelperWanted(a) if a.caller_in_vm != Some(true) && (a.caller_in_vm.is_some() || a.caller_node.is_some()) => self.clone(),
+            // Where the hub says its words may have come from: its own, and
+            // another once the thread has called a retention-bound
+            // integration, or its session was cleared, since.
+            _ if self.retention_sources().iter().any(|sources| !sources.is_empty()) => self.clone(),
             _ => return Cow::Borrowed(self),
         };
+        sent.retention_sources_mut().into_iter().for_each(Vec::clear);
         match &mut sent {
             Command::NodeJoinToken(a) => a.digest.clear(),
             Command::DevicePairLink(a) => a.digest.clear(),

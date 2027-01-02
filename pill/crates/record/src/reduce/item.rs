@@ -4098,6 +4098,11 @@ pub(crate) fn update(ctx: &mut Ctx, a: &ItemUpdate) -> R<Output> {
         detail["body_bytes"] = json!(item.body.len());
     }
     ctx.emit(EventKind::ItemUpdated, ctx::row_ref(&item), detail);
+    // Only words this edit wrote tag the item: one sent as it already was
+    // (the title beside a cleared body) is not this thread's.
+    if (title_changed && super::retention::worded(&item.title)) || (body_changed && super::retention::worded(&item.body)) {
+        super::retention::tag_items(ctx, [&a.item], &a.retention_sources)?;
+    }
     Ok(Output::Done)
 }
 

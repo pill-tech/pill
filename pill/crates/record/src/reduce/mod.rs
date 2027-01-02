@@ -356,10 +356,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }),
         C::WaitRemove(a) => wait::remove(ctx, a),
         C::ItemStuck(a) => item::stuck(ctx, a).and_then(|out| retention::tag_items_if(ctx, &out, retention::worded(&a.reason), [&a.item], &a.retention_sources).map(|()| out)),
-        C::ItemUpdate(a) => item::update(ctx, a).and_then(|out| {
-            let worded = retention::worded_opt(a.title.as_deref()) || retention::worded_opt(a.body.as_deref());
-            retention::tag_items_if(ctx, &out, worded, [&a.item], &a.retention_sources).map(|()| out)
-        }),
+        // Tagged as it is written: only what it changed counts.
+        C::ItemUpdate(a) => item::update(ctx, a),
         C::ItemRank(a) => item::rank(ctx, a),
         C::ItemPark(a) => item::park(ctx, a),
         C::ItemResume(a) => item::resume(ctx, a),
