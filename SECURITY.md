@@ -322,12 +322,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
     it. Where the source is pull only it is never sent, so you are asked to settle it. No agent
     can use a login you deleted until you do. Some deletes not sent yet are dropped without asking
     you. If the manager stops taking changes from Pill (Bitwarden switched to `bws`, which only
-    reads), the login is back in use. If Pill's sign-in to the manager no longer opens the login's
-    vault, or you change what the source syncs so that it leaves the login out (by its vault, or by
-    its website under **Only these websites** or **Never these websites**), the login and its delete
-    are dropped once 7 days have passed since you deleted it. If the source syncs that login again
-    later, it is added as a new one, with none of the access you gave before: agents can use it
-    without asking you only where the source gives all its logins out that way.
+    reads), the login is back in use until the next full sync finds it is not in Secrets Manager, and
+    for longer if Pill holds that removal back because most of the source's items are missing. If
+    Pill's sign-in to the manager no longer opens the login's vault, or you change what the source
+    syncs so that it leaves the login out (by its vault, or by its website under **Only these
+    websites** or **Never these websites**), the login and its delete are dropped once 7 days have
+    passed since you deleted it. If the source syncs that login again later, it is added as a new one,
+    with none of the access you gave before: agents can use it without asking you only where the
+    source gives all its logins out that way.
   - A sync still reads the values for a moment. Of these programs only `op` lists usernames and web
     addresses without them; the others give the whole item or nothing. Pill wipes the values from
     memory as soon as the program has answered, and does not store them.
@@ -2275,7 +2277,10 @@ the conflict.
 It also happens if the manager stops taking changes from Pill (Bitwarden switched to `bws`, which only
 reads). Pill then drops a delete not sent yet, and the item is back in use with the access you gave
 before. It shows as synced, not as failed, and Pill does not send that delete again: delete the item in
-the manager instead.
+the manager instead. `bws` lists only what is in Secrets Manager, so the next full sync does not find a
+login that came from `bw`: it is then unusable in Pill again, and removed from it 7 days later. If the
+source has 20 items or more and over 80% of them are missing from that sync, Pill removes none of them
+until you say it may, and the item stays in use until then.
 
 Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
 keeps after a rewrite still hold what they held: items under the master key alone, or a vault key
