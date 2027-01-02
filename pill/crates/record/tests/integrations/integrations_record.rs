@@ -3344,6 +3344,171 @@ fn a_git_account_pins_the_members_own_profile_and_lets_go_of_it_and_says_which()
     assert_eq!((let_go.len(), &let_go[0].detail["profile"], &let_go[0].detail["git_account"]), (1, &serde_json::json!(own), &serde_json::json!(account)));
 }
 
+/// The hub's check of a profile found it good.
+fn passed(w: &mut World, id: &IntegrationProfileId) {
+    w.hub(Command::HubIntegrationProfileChecked(IntegrationProfileChecked::found(id.clone(), ProfileAuthState::Ok, None))).unwrap();
+    w.pass(1_000);
+    assert_eq!(get::<IntegrationProfileRow>(w, id.as_str()).unwrap().auth_state, ProfileAuthState::Ok, "the premise: checked");
+}
+
+/// The hub's check of a profile found it signed out.
+fn failed(w: &mut World, id: &IntegrationProfileId) {
+    w.hub(Command::HubIntegrationProfileChecked(IntegrationProfileChecked::found(id.clone(), ProfileAuthState::Expired, Some("signed out".into())))).unwrap();
+    w.pass(1_000);
+}
+
+/// The machine of its own a profile has, and its state: one not checked yet
+/// keeps nothing of a check before.
+fn stands(w: &World, id: &IntegrationProfileId) -> (Option<NodeId>, ProfileAuthState) {
+    let row: IntegrationProfileRow = get(w, id.as_str()).unwrap();
+    if row.auth_state == ProfileAuthState::Unchecked {
+        assert_eq!((row.auth_reason.as_ref(), row.health_consecutive_failures, row.last_health_error.as_ref()), (None, 0, None), "nothing kept of the place it left");
+    }
+    (row.node_id, row.auth_state)
+}
+
+fn forge_add(forge: Forge, host: &str, base_url: Option<&str>, sign_in: GitSignIn) -> Command {
+    Command::GitAccountAdd(GitAccountAdd { id: None, forge, host: host.into(), base_url: base_url.map(str::to_owned), login: "octo".into(), sign_in, token: None })
+}
+
+fn forge_profile(integration: &str, host: Option<&str>, node: Option<&NodeId>, fields: &[(&str, &str)]) -> Command {
+    let mut add = labeled(integration, "Own", "octo", node);
+    if let Command::IntegrationProfileAdd(a) = &mut add {
+        a.host = host.map(str::to_owned);
+        a.fields = fields.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+    }
+    add
+}
+
+/// The member's own profile a Git account moves onto is not checked yet where
+/// that gives it another machine: what its last check found, good or not, is of
+/// the place it left. (Never another server: an account moves onto one on its
+/// own host alone.) Where it stays (its own machine or its connection's, an
+/// account of no machine, its forge's usual host named), its check is kept.
+#[test]
+fn a_git_account_moving_onto_the_members_own_profile_unchecks_it_only_where_it_moves() {
+    use ProfileAuthState::{Expired, Ok as Good, Unchecked};
+    for (case, good, connection, own, cli, pinned, after) in [
+        ("pinned to the account's machine", true, false, false, true, true, Unchecked),
+        ("pinned, its last check failed", false, false, false, true, true, Unchecked),
+        ("its own machine", true, false, true, true, false, Good),
+        ("its own machine, its last check failed", false, false, true, true, false, Expired),
+        ("its connection's machine", true, true, false, true, false, Good),
+        ("an account of no machine", true, false, false, false, false, Good),
+    ] {
+        let mut w = World::new();
+        let (studio, laptop) = (node(&mut w, "Mac Studio", 1), node(&mut w, "MacBook", 2));
+        connect(&mut w, "gitlab", connection.then_some(&laptop));
+        let id = made::<IntegrationProfileId>(&w.ok(w.member(), forge_profile("gitlab", None, own.then_some(&laptop), &[])));
+        passed(&mut w, &id);
+        if !good {
+            failed(&mut w, &id);
+        }
+        let sign_in = if cli { GitSignIn::Cli { node: studio.clone(), program: String::new() } } else { GitSignIn::App { secret_ref: "git:octo".into(), how: GitAuth::Token } };
+        w.ok(w.member(), forge_add(Forge::Gitlab, "", None, sign_in));
+        let row: IntegrationProfileRow = get(&w, id.as_str()).unwrap();
+        assert!(row.git_config.is_some_and(|git| git.legacy_git_account.is_some()), "the premise: moved onto it; {case}");
+        assert_eq!(row.host.as_deref(), Some("gitlab.com"), "the premise: its host filled in; {case}");
+        let machine = if pinned { Some(studio) } else { own.then_some(laptop) };
+        assert_eq!(stands(&w, &id), (machine, after), "{case}");
+    }
+}
+
+/// Let go of as its Git account is removed, the member's own profile is not
+/// checked yet where that takes it to another machine (its connection's by then,
+/// or none), and the event says so. Where it stays, its check is kept.
+#[test]
+fn a_git_account_letting_go_of_the_members_own_profile_unchecks_it_only_where_it_moves() {
+    use ProfileAuthState::{Expired, Ok as Good, Unchecked};
+    // Where its connection is by then: on no machine, on the account's, on another.
+    enum By {
+        None,
+        Same,
+        Other,
+    }
+    for (case, good, own, by, after) in [
+        ("on no machine", true, false, By::None, Unchecked),
+        ("to its connection's", true, false, By::Other, Unchecked),
+        ("to its connection's, its last check failed", false, false, By::Other, Unchecked),
+        ("to its connection's, the same machine", true, false, By::Same, Good),
+        ("on its own machine", true, true, By::Other, Good),
+        ("on its own machine, its last check failed", false, true, By::Other, Expired),
+    ] {
+        let mut w = World::new();
+        let (studio, laptop) = (node(&mut w, "Mac Studio", 1), node(&mut w, "MacBook", 2));
+        let connection = connect(&mut w, "gitlab", None);
+        let id = made::<IntegrationProfileId>(&w.ok(w.member(), forge_profile("gitlab", None, own.then_some(&studio), &[])));
+        let account: GitAccountId = made(&w.ok(w.member(), forge_add(Forge::Gitlab, "", None, GitSignIn::Cli { node: studio.clone(), program: String::new() })));
+        let default_node = match by {
+            By::None => None,
+            By::Same => Some(studio.clone()),
+            By::Other => Some(laptop.clone()),
+        };
+        if default_node.is_some() {
+            w.ok(w.member(), Command::IntegrationUpdate(IntegrationUpdate { label: None, connection, default_node, way: None, vault: None, enabled: None, proxy_allowed: None, clear: Vec::new(), reset_unchecked: Vec::new() }));
+        }
+        passed(&mut w, &id);
+        if !good {
+            failed(&mut w, &id);
+        }
+        assert_eq!(stands(&w, &id).0.as_ref(), Some(&studio), "the premise: on the account's machine; {case}");
+        let removed = w.ok(w.member(), Command::GitAccountRemove(OnGitAccount { git_account: account.clone() }));
+        assert_eq!(stands(&w, &id), (own.then_some(studio), after), "{case}");
+        let let_go = events_of(&removed.events, EventKind::IntegrationProfileUpdated);
+        let changed = if after == Unchecked { serde_json::json!(["git", "auth_state"]) } else { serde_json::json!(["git"]) };
+        assert_eq!((let_go.len(), &let_go[0].detail["changed"], &let_go[0].detail["git_account"]), (1, &changed, &serde_json::json!(account)), "{case}");
+    }
+}
+
+/// The server a move filled in (`host`, and its Git settings' address) is let go
+/// of with it. Where the profile's own values name the same, its check is kept;
+/// where they name another by then, its token would go there, so it is not
+/// checked yet, though it stays on its machine.
+#[test]
+fn a_git_account_letting_go_of_the_host_it_filled_in_unchecks_the_members_own_profile() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    for (named, base_url, after) in [
+        ("git.example.org", None, ProfileAuthState::Ok),
+        ("git.example.org", Some("https://git.example.org"), ProfileAuthState::Ok),
+        ("code.example.net", None, ProfileAuthState::Unchecked),
+        ("code.example.net", Some("https://git.example.org"), ProfileAuthState::Unchecked),
+    ] {
+        connect(&mut w, "gitlab", None);
+        let id = made::<IntegrationProfileId>(&w.ok(w.member(), forge_profile("gitlab", None, Some(&studio), &[("host", "git.example.org")])));
+        passed(&mut w, &id);
+        let account: GitAccountId = made(&w.ok(w.member(), forge_add(Forge::Gitlab, "git.example.org", base_url, GitSignIn::Cli { node: studio.clone(), program: String::new() })));
+        assert_eq!(stands(&w, &id), (Some(studio.clone()), ProfileAuthState::Ok), "the server it was on already; {named} {base_url:?}");
+        let mut set = update(&id, None, None, Vec::new());
+        if let Command::IntegrationProfileUpdate(a) = &mut set {
+            a.fields = Some([("host".to_owned(), named.to_owned())].into());
+        }
+        w.ok(w.member(), set);
+        passed(&mut w, &id);
+        assert_eq!(get::<IntegrationProfileRow>(&w, id.as_str()).unwrap().host.as_deref(), Some("git.example.org"), "the premise: filled in; {named} {base_url:?}");
+        w.ok(w.member(), Command::GitAccountRemove(OnGitAccount { git_account: account }));
+        assert_eq!(get::<IntegrationProfileRow>(&w, id.as_str()).unwrap().host, None, "{named} {base_url:?}");
+        assert_eq!(stands(&w, &id), (Some(studio.clone()), after), "{named} {base_url:?}");
+        let connection = w.store.integration_connection_of("gitlab").unwrap().unwrap().id;
+        w.ok(w.member(), Command::IntegrationDisconnect(IntegrationDisconnect { connection }));
+    }
+}
+
+/// Another forge's profile (`git`), whose machine keeps no Git token, is left as
+/// it was: no check of its own would find it good again.
+#[test]
+fn a_git_account_of_another_forge_never_unchecks_the_members_own_profile() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    connect(&mut w, "git", None);
+    let id = made::<IntegrationProfileId>(&w.ok(w.member(), forge_profile("git", Some("git.example.org"), None, &[])));
+    passed(&mut w, &id);
+    let account: GitAccountId = made(&w.ok(w.member(), forge_add(Forge::Other, "", Some("https://git.example.org"), GitSignIn::Cli { node: studio.clone(), program: "git".into() })));
+    assert_eq!(stands(&w, &id), (Some(studio), ProfileAuthState::Ok), "pinned");
+    w.ok(w.member(), Command::GitAccountRemove(OnGitAccount { git_account: account }));
+    assert_eq!(stands(&w, &id), (None, ProfileAuthState::Ok), "let go of");
+}
+
 /// An account moves onto a profile with no label only where it is the
 /// one profile on its host not moved from an account; another host, two
 /// such profiles, or another login get a profile of its own. Forgejo's

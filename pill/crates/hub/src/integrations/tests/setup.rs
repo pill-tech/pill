@@ -2935,8 +2935,8 @@ async fn a_git_account_given_a_pasted_token_leaves_nothing_on_its_clis_machine()
 }
 
 /// An owner's own profile that goes to another machine with its Git account
-/// is not checked yet there: a token kept on that one from before is not said
-/// to be its own.
+/// is not checked yet there, nor is one the account pins to its machine or, as
+/// it is removed, lets go of: a token kept on that one from before is not said to be its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_owners_own_profile_moved_with_its_git_account_is_not_checked_yet() {
     use pill_proto::ProfileAuthState::{Ok as Good, Unchecked};
@@ -2947,16 +2947,22 @@ async fn an_owners_own_profile_moved_with_its_git_account_is_not_checked_yet() {
     let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "forgejo", "name": "Own", "account_label": "octo", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } } });
     let pill_proto::Output::Created { row: own } = send_wiped(&hub, &actor, "add-own", add).await else { panic!("no profile") };
     let id: pill_proto::IntegrationProfileId = own.id.parse().unwrap();
-    let add = json!({ "name": "git_account.add", "args": { "forge": "forgejo", "host": "git.example.org", "login": "octo", "sign_in": { "kind": "cli", "node": node } } });
-    let pill_proto::Output::Created { row: account } = send_wiped(&hub, &actor, "git-add", add).await else { panic!("no account") };
-    let passed = json!({ "name": "hub.integration_profile_checked", "args": { "profile": id, "auth_state": "ok" } });
-    hub.record.hub("passed".to_owned(), serde_json::from_value::<Command>(passed).unwrap()).await.unwrap();
+    let passes = async |key: &str| {
+        let passed = json!({ "name": "hub.integration_profile_checked", "args": { "profile": id, "auth_state": "ok" } });
+        hub.record.hub(key.to_owned(), serde_json::from_value::<Command>(passed).unwrap()).await.unwrap();
+    };
     let files = hub.way.files().unwrap().clone();
     let stands = async || {
         let of = id.clone();
         let row = hub.record.read(move |store| store.find::<IntegrationProfileRow>(of.as_str())).await.unwrap().unwrap();
         (row.node_id, row.auth_state, files.git_token_checked(&id, "git.example.org").await)
     };
+    passes("passed-nowhere").await;
+    assert_eq!(stands().await, (None, Good, true), "the premise: on no machine, and checked");
+    let add = json!({ "name": "git_account.add", "args": { "forge": "forgejo", "host": "git.example.org", "login": "octo", "sign_in": { "kind": "cli", "node": node } } });
+    let pill_proto::Output::Created { row: account } = send_wiped(&hub, &actor, "git-add", add).await else { panic!("no account") };
+    assert_eq!(stands().await, (Some(node.clone()), Unchecked, false), "pinned to the account's machine");
+    passes("passed").await;
     assert_eq!(stands().await, (Some(node.clone()), Good, true), "the premise: on the account's machine, and checked there");
     for (id, change, after) in [
         ("git-same", json!({ "sign_in": { "kind": "cli", "node": node } }), (Some(node.clone()), Good, true)),
@@ -2967,6 +2973,10 @@ async fn an_owners_own_profile_moved_with_its_git_account_is_not_checked_yet() {
         on_the_way_in(&hub, &actor, id, json!({ "name": "git_account.update", "args": args })).await;
         assert_eq!(stands().await, after, "{change}");
     }
+    passes("passed-moved").await;
+    assert_eq!(stands().await, (Some(attic.clone()), Good, true), "the premise: checked where it moved to");
+    on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account.id } })).await;
+    assert_eq!(stands().await, (None, Unchecked, false), "let go of");
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
