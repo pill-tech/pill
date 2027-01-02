@@ -261,6 +261,8 @@ pub struct Sessions {
     homes: RwLock<HashMap<String, pill_proto::wire::HarnessSettings>>,
     /// Where the node writes and where it only reads.
     paths: crate::harness_tools::Paths,
+    /// What the harnesses' commands run under, ended as the node stops.
+    probes: Arc<crate::host_probes::Probes>,
     /// The index changed: there may be rows for the hub.
     pub changed: tokio::sync::Notify,
     /// Each session last sent to the hub whole, by source and id: a newer
@@ -426,6 +428,7 @@ impl Sessions {
             setups: RwLock::new(HashMap::new()),
             homes: RwLock::new(HashMap::new()),
             paths: crate::harness_tools::Paths::new(data),
+            probes: crate::host_probes::global().clone(),
             changed: tokio::sync::Notify::new(),
             sent_whole: Mutex::new(HashMap::new()),
             retry: Mutex::new(HashMap::new()),
@@ -433,6 +436,18 @@ impl Sessions {
             usage_sender: crate::usage::Sender::new(usage_epoch),
             unreadable: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// What the harnesses' commands run under.
+    pub(crate) fn probes(&self) -> &crate::host_probes::Probes {
+        &self.probes
+    }
+
+    /// Runs the harnesses' commands under `probes`, not this process's: a
+    /// test that stops them stops no other's.
+    #[cfg(test)]
+    pub(crate) fn set_probes(&mut self, probes: Arc<crate::host_probes::Probes>) {
+        self.probes = probes;
     }
 
     /// Every place a copy of a past session is put for a thread to go on

@@ -939,7 +939,7 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     let stop_why = node.stop_why();
     let mut link = Some(link);
     let restart = update::restart_asked();
-    stop_watchdog::stage(if restart { "jobs, link, routines, computer use" } else { "jobs, routines, computer use" });
+    stop_watchdog::stage(if restart { "jobs, link, routines, computer use, host probes" } else { "jobs, routines, computer use, host probes" });
     tokio::join!(
         async {
             stop_watchdog::within("jobs", JOBS_BOUND, pill_node::jobs::stop_all_because(&stop_why)).await;
@@ -954,6 +954,9 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
         stop_watchdog::within("browsers", CUA_BOUND, async {
             let _ = tokio::task::spawn_blocking(pill_node::integrations::end_held_browsers).await;
         }),
+        // The harness commands that read versions, sessions and usage, each
+        // with all it started: the runtime would only leave them behind.
+        stop_watchdog::within("host probes", PROBES_BOUND, pill_node::host_probes::global().stop_all()),
     );
     // The background work the engine's stop cuts is kept, so each thread is
     // told what was cut, and why: agents (an update's drain waited for them
@@ -1007,14 +1010,17 @@ const FLUSH_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(3);
 const LAST_WORDS_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The bounds of the stop's stages (DUR-1). Jobs, routines and computer use
-/// stop together (on a restart for an update, the link closes after the
+/// The bounds of the stop's stages (DUR-1). Jobs, routines, computer use and
+/// the host probes stop together (on a restart for an update, the link closes after the
 /// jobs, beside the rest); the engine, then the VMs, after them. At most, a
 /// restart for an update: max(3 + 1.5, 5, 3) + 13 + 7 = 25 s; any other
 /// stop: 5 + 13 + 3 + 7 = 28 s; both within [`stop_watchdog::DEADLINE`].
 const JOBS_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 const ROUTINES_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 const CUA_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+/// A probe asked to end has [`pill_node::host_probes::STOP_GRACE`] (2 s),
+/// then is killed and reaped.
+const PROBES_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 /// What the engine is given to stop in ([`engine::Engine::shutdown_within`]):
 /// relaying chats' checkpoint, its stages, saving the docs, the store's
 /// checkpoint. [`ENGINE_BOUND`] is the bound around it.

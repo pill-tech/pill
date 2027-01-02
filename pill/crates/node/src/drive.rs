@@ -859,9 +859,12 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, mut raw: String, sessi
     if let HubFrame::LookAround(order) = frame {
         let node = node.clone();
         tokio::spawn(async move {
-            let found = setup::look_around(&node, &order).await;
-            node.link.send(NodeFrame::Found(found));
-            node.link.send(NodeFrame::Applied(Applied { id: order.id, ok: true, error: None, stopped: false, rotated: false }));
+            let found = setup::look_around_whole(&node, &order).await;
+            let error = found.is_none().then(|| crate::host_probes::Stopped.to_string());
+            if let Some(found) = found {
+                node.link.send(NodeFrame::Found(found));
+            }
+            node.link.send(NodeFrame::Applied(Applied { id: order.id, ok: error.is_none(), error, stopped: false, rotated: false }));
         });
         return;
     }

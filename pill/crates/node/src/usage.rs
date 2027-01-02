@@ -85,6 +85,8 @@ use pill_proto::wire::{NodeFrame, UsageFrame};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::host_probes::Stopped;
+
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS usage_cursor (
     path TEXT PRIMARY KEY,
@@ -2255,7 +2257,8 @@ pub fn import_opencode_cli(db: &Mutex<Connection>, progress: &Progress, scope: &
             Some(listed) => listed,
             None => match opencode_page(run, page.as_deref()) {
                 Ok(listed) => listed,
-                Err(err) if page.is_some() => {
+                // Cut by the node's stop: no failure of the list's.
+                Err(err) if page.is_some() && !err.is::<Stopped>() => {
                     cursor.list_failures += 1;
                     if cursor.list_failures < OPENCODE_TRIES {
                         save(&cursor)?;
@@ -2322,6 +2325,8 @@ pub fn import_opencode_cli(db: &Mutex<Connection>, progress: &Progress, scope: &
             let export = exports.next().unwrap_or_else(|| Err(anyhow::anyhow!("not read")));
             let document = match export {
                 Ok(document) => document,
+                // Cut by the node's stop: no try of the session's.
+                Err(err) if err.is::<Stopped>() => return Err(err),
                 Err(err) => {
                     // Tried again on the next look; passed over after a few.
                     let tries = match &cursor.failing {
@@ -2433,56 +2438,16 @@ fn take_opencode_session(db: &Mutex<Connection>, progress: &Progress, meta_key: 
 
 /// Runs OpenCode's command at `path` with `words`, in `dir`, with `env` on
 /// top of the node's own, for at most [`OPENCODE_WAIT`]: what it printed.
+/// It and all it started are gone when this returns, also when it is late or
+/// the node stops ([`crate::host_probes::Probes::output`]).
 pub fn run_opencode(path: &Path, env: &[(String, Option<String>)], dir: &Path, words: &[String]) -> anyhow::Result<Vec<u8>> {
-    use std::process::{Command, Stdio};
-    let mut command = Command::new(path);
-    for (name, value) in env {
-        match value {
-            Some(value) => command.env(name, value),
-            None => command.env_remove(name),
-        };
-    }
-    command.args(words).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = crate::process::spawn_std(&mut command)
-        .map_err(|err| anyhow::anyhow!("{} could not be run: {err}", path.display()))?;
-    let mut out = child.stdout.take();
-    let mut err = child.stderr.take();
-    let reading = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(out) = out.as_mut() {
-            let _ = out.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let erring = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(err) = err.as_mut() {
-            let _ = err.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let until = std::time::Instant::now() + OPENCODE_WAIT;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if std::time::Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("opencode {} did not finish in {} s", words.join(" "), OPENCODE_WAIT.as_secs());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let bytes = reading.join().unwrap_or_default();
-    let said = erring.join().unwrap_or_default();
-    if !status.success() {
-        let said = String::from_utf8_lossy(&said);
-        let said = said.trim();
-        let start = said.len().saturating_sub(500);
-        let start = (start..said.len()).find(|n| said.is_char_boundary(*n)).unwrap_or(said.len());
-        anyhow::bail!("opencode {} failed ({status}): {}", words.join(" "), &said[start..]);
-    }
-    Ok(bytes)
+    run_opencode_within(crate::host_probes::global(), path, env, dir, words, OPENCODE_WAIT)
+}
+
+/// [`run_opencode`] under `probes`, waited for at most `wait`.
+fn run_opencode_within(probes: &crate::host_probes::Probes, path: &Path, env: &[(String, Option<String>)], dir: &Path, words: &[String], wait: Duration) -> anyhow::Result<Vec<u8>> {
+    let named = format!("opencode {}", words.join(" "));
+    probes.output(&crate::host_probes::Asked { program: path, args: words, env, dir, named: &named, wait, last_words: 500 })
 }
 
 /// Where OpenCode's command is on this machine, as its settings say to
@@ -2751,8 +2716,13 @@ pub fn take_ack_in(sessions: &crate::sessions::Sessions, upto: u64, epoch: &str)
 /// name no home of their own for them; the shipped ones do, with their own
 /// `XDG_DATA_HOME`) are counted already (`crate::run_usage::opencode_keep`):
 /// passed over here.
-/// OpenCode not installed here: nothing, said once.
+/// OpenCode not installed here: nothing, said once. Ends where the node takes
+/// no such look ([`crate::host_probes::SKIP_VAR`]), and when it stops.
 pub async fn poll_opencode(node: Arc<crate::node::Node>) {
+    if node.sessions.probes().skipped() {
+        tracing::info!("the usage of OpenCode's sessions is not read: {} is set", crate::host_probes::SKIP_VAR);
+        return;
+    }
     let mut look = StoreLook::new();
     let mut more = false;
     loop {
@@ -2767,13 +2737,14 @@ pub async fn poll_opencode(node: Arc<crate::node::Node>) {
                 let read = tokio::task::spawn_blocking(move || -> anyhow::Result<OpenCodeRead> {
                     let Some(command) = opencode_command(&inner) else { return Ok(OpenCodeRead::default()) };
                     let home = crate::harness_tools::real_home();
-                    let run = |words: &[String]| run_opencode(&command, &env, &home, words);
+                    let run = |words: &[String]| run_opencode_within(inner.sessions.probes(), &command, &env, &home, words, OPENCODE_WAIT);
                     let mut keep = crate::run_usage::opencode_keep(inner.store())?;
                     import_opencode_cli(inner.sessions.db_mutex(), &inner.sessions.usage_progress, "person", Some(&store), &run, &mut keep, now_ms())
                 })
                 .await;
                 more = match read {
                     Ok(Ok(read)) => read.more,
+                    Ok(Err(err)) if err.is::<Stopped>() => return,
                     Ok(Err(err)) => {
                         tracing::warn!(error = %err, "OpenCode's sessions could not be read for usage");
                         // A walk under way is tried again at the next look.
@@ -4893,6 +4864,69 @@ mod tests {
         assert!(err.contains("no such session"), "{err}");
         assert_eq!(opencode_store_in(&env), PathBuf::from("/data/home/opencode/opencode.db"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_command_that_is_late_ends_with_all_it_started() {
+        use crate::host_probes::{Probes, test_hang};
+        let dir = test_hang::dir("usage-late");
+        let tool = test_hang::hangs(&dir, "");
+        let err = run_opencode_within(&Probes::new(false), &tool, &[], &dir, &["api".into()], test_hang::STARTS_WITHIN).unwrap_err();
+        assert_eq!(err.to_string(), "opencode api did not finish in 3 s");
+        test_hang::all_ended(&dir);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A stop ends OpenCode's command under way with all it started, long
+    /// before its wait is over.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_ends_an_opencode_command_under_way_with_all_it_started() {
+        use crate::host_probes::{Probes, test_hang};
+        let dir = test_hang::dir("usage-stop");
+        let tool = test_hang::hangs(&dir, "");
+        let probes = Arc::new(Probes::new(false));
+        let run = tokio::task::spawn_blocking({
+            let (probes, dir) = (probes.clone(), dir.clone());
+            move || run_opencode_within(&probes, &tool, &[], &dir, &["api".into()], OPENCODE_WAIT)
+        });
+        test_hang::started(&dir);
+        tokio::time::timeout(test_hang::STOPS_WITHIN, probes.stop_all()).await.expect("the stop ends");
+        test_hang::all_ended(&dir);
+        assert!(run.await.unwrap().unwrap_err().is::<Stopped>());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Stops of the node, however many, count against no session and no
+    /// page of a walk: each is read once the node runs on.
+    #[test]
+    fn a_stop_is_no_failed_try_of_an_opencode_session() {
+        let db = Mutex::new(db());
+        let fake = FakeOpenCode::new(100);
+        let now = 1_800_000_000_000;
+        fake.put("ses_1", now - 10, vec![serde_json::json!({ "info": { "id": "msg_1", "role": "assistant", "modelID": "m", "providerID": "p", "time": { "created": now - 1000, "completed": now - 1000 }, "tokens": { "input": 1, "output": 1 } }, "parts": [] })]);
+        for _ in 0..OPENCODE_TRIES + 1 {
+            let cut = |words: &[String]| if words.iter().any(|word| word == "export") { Err(Stopped.into()) } else { fake.run(words) };
+            let err = import_opencode_cli(&db, &Progress::default(), "person", None, &cut, &mut |_, _| true, now).unwrap_err();
+            assert!(err.is::<Stopped>(), "{err}");
+        }
+        let read = import_opencode_cli(&db, &Progress::default(), "person", None, &|words: &[String]| fake.run(words), &mut |_, _| true, now).unwrap();
+        assert_eq!(read, OpenCodeRead { events: 1, more: false });
+    }
+
+    /// Where looks are skipped the person's OpenCode is never polled; else
+    /// it is, for as long as the node runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opencode_is_polled_unless_looks_are_skipped() {
+        for skipped in [true, false] {
+            let place = crate::node::test_node::Place::new("opencode-skipped");
+            let mut node = place.node().await;
+            Arc::get_mut(&mut node).expect("held here alone").sessions.set_probes(Arc::new(crate::host_probes::Probes::new(skipped)));
+            let ended = tokio::time::timeout(Duration::from_secs(1), poll_opencode(node.clone())).await.is_ok();
+            assert_eq!(ended, skipped);
+            node.engine.shutdown().await;
+        }
     }
 
     #[test]

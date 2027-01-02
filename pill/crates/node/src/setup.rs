@@ -15,6 +15,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 use crate::connections::drain;
+use crate::host_probes::{Probes, SKIP_VAR, pipe_file};
 use crate::process::{AsyncProcessTree, LaunchSpec, ProcessTree, StdioSpec};
 use crate::node::{Node, now_ms};
 use crate::sessions::expand;
@@ -44,6 +45,9 @@ const LAST_WORDS: usize = 30;
 /// listed harness's settings say no way to find it, and then once for all of
 /// them. With them, each forge tool and the account it is signed in to, and
 /// the git repositories under the folders the order allows.
+///
+/// Where the node takes no such look ([`SKIP_VAR`]), no harness is looked
+/// for, nor its sessions, and each says so.
 pub async fn look_around(node: &Arc<Node>, order: &LookAround) -> FoundFrame {
     // An install looks again with the folders and forges last asked about.
     *last_look().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(order.clone());
@@ -53,12 +57,18 @@ pub async fn look_around(node: &Arc<Node>, order: &LookAround) -> FoundFrame {
     // `setup` of its own, and then once.
     let mut engine: Option<(Vec<Value>, pill_proto::wire::Carries)> = None;
     let names = harness_names(settings.iter().map(|table| table.harness.as_str()));
+    let skipped = node.sessions.probes().skipped();
     let mut harnesses = Vec::new();
     // Whose sessions are looked for in more folders, when asked.
     let mut more = Vec::new();
     for name in names {
         let table = settings.iter().find(|table| table.harness == name);
         let mut found = HarnessFound { harness: name.clone(), ..HarnessFound::default() };
+        if skipped {
+            found.error = Some(format!("not looked for: {SKIP_VAR} is set on this node"));
+            harnesses.push(found);
+            continue;
+        }
         match table.and_then(|table| table.setup.as_ref()) {
             Some(setup) => {
                 found.can_install = setup.install.is_some();
@@ -107,7 +117,7 @@ pub async fn look_around(node: &Arc<Node>, order: &LookAround) -> FoundFrame {
         harnesses.push(found);
     }
     let mut apps = Vec::new();
-    if order.more_sessions {
+    if order.more_sessions && !skipped {
         let node = node.clone();
         let look = move || crate::session_roots::look(&node.sessions, &crate::session_roots::Machine::here(&node.shared.config.paths().data), &more);
         let mut found = tokio::task::spawn_blocking(look).await.unwrap_or_default();
@@ -478,6 +488,12 @@ fn said_version(path: &Path, setup: &HarnessSetup) -> Option<String> {
 /// [`said_version`], waited for at most `wait`, and not asked again for
 /// `late_kept` when it says nothing by then.
 pub(crate) fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration, late_kept: Duration) -> Option<String> {
+    said_version_under(crate::host_probes::global(), path, setup, wait, late_kept)
+}
+
+/// [`said_version_within`] under `probes`: nothing, and nothing kept, once
+/// the node stops.
+fn said_version_under(probes: &Probes, path: &Path, setup: &HarnessSetup, wait: Duration, late_kept: Duration) -> Option<String> {
     if let Some(version) = crate::harness_install::recorded_as(path) {
         return Some(version);
     }
@@ -490,6 +506,7 @@ pub(crate) fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Durat
     let keep = |version: Option<String>, until: Option<std::time::Instant>| {
         said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, SaidVersion { command: setup.command.clone(), version, until });
     };
+    let _running = probes.begin().ok()?;
     // Before the tree, so dropped after it: nothing runs in them by then.
     let folders = ProbeFolders::new();
     let spec = LaunchSpec::new(path).args(&setup.version).envs(PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).envs(folders.env()).stdin(StdioSpec::Null).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
@@ -500,6 +517,10 @@ pub(crate) fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Durat
     loop {
         match tree.try_exit_status() {
             Ok(Some(_)) => break,
+            Ok(None) if probes.stopping() => {
+                let _ = tree.terminate_after(Duration::ZERO);
+                return None;
+            }
             Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
             waited => {
                 let _ = tree.terminate_after(Duration::ZERO);
@@ -525,17 +546,6 @@ pub(crate) fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Durat
     let version = status.success().then(|| first(&stdout).or_else(|| first(&stderr))).flatten();
     keep(version.clone(), None);
     version
-}
-
-/// A tree's pipe as a plain file, read synchronously.
-#[cfg(unix)]
-fn pipe_file(pipe: impl Into<std::os::fd::OwnedFd>) -> std::fs::File {
-    std::fs::File::from(pipe.into())
-}
-
-#[cfg(windows)]
-fn pipe_file(pipe: std::fs::File) -> std::fs::File {
-    pipe
 }
 
 /// What [`found_version`] heard.
@@ -663,9 +673,17 @@ enum Unsaid {
 /// [`PROBE_OUTPUT_MOST`], no input. It runs in a process group of its own,
 /// ended whichever way the probe ends: once it has ended (so what it left
 /// running cannot hold its pipes open), when it does not end within `wait`,
-/// or when the probe is dropped. A launcher that starts others (one that
+/// when the node stops, or when the probe is dropped. A launcher that starts others (one that
 /// installs its harness on its first `--version`) leaves none running.
 async fn asked(command: LaunchSpec, wait: Duration) -> Result<Said, Unsaid> {
+    asked_under(crate::host_probes::global(), command, wait).await
+}
+
+/// [`asked`] under `probes`.
+async fn asked_under(probes: &Probes, command: LaunchSpec, wait: Duration) -> Result<Said, Unsaid> {
+    let stopped = |why| Unsaid::Failed(std::io::Error::other(why));
+    // Before the tree, so let go after it.
+    let _running = probes.begin().map_err(stopped)?;
     let command = command.stdin(StdioSpec::Null).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
     // A tree of its own. Whatever way this ends, nothing the command
     // started is left running: killed once it has ended, or else when the
@@ -677,7 +695,11 @@ async fn asked(command: LaunchSpec, wait: Duration) -> Result<Said, Unsaid> {
     let stdout = drain(stdout, PROBE_OUTPUT_MOST);
     let stderr = drain(stderr, PROBE_OUTPUT_MOST);
     let ended = child.finish(Duration::ZERO);
-    match tokio::time::timeout(wait, async { tokio::join!(ended, stdout, stderr) }).await {
+    let said = tokio::select! {
+        said = tokio::time::timeout(wait, async { tokio::join!(ended, stdout, stderr) }) => said,
+        () = probes.stopped() => return Err(stopped(crate::host_probes::Stopped)),
+    };
+    match said {
         Ok((Ok(status), stdout, stderr)) => Ok(Said { status, stdout, stderr }),
         Ok((Err(err), ..)) => Err(Unsaid::Failed(err)),
         Err(_) => Err(Unsaid::Late),
@@ -995,7 +1017,16 @@ pub async fn install_with_timeout(node: &Arc<Node>, order: &HarnessOrder, setup:
 pub(crate) async fn tell_found(node: &Arc<Node>, order: &str) {
     let mut again = last_look().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default();
     again.id = order.to_owned();
-    node.link.send(NodeFrame::Found(look_around(node, &again).await));
+    if let Some(found) = look_around_whole(node, &again).await {
+        node.link.send(NodeFrame::Found(found));
+    }
+}
+
+/// [`look_around`]: none when the node's stop cut it, and what it did not
+/// get to would read as not there.
+pub(crate) async fn look_around_whole(node: &Arc<Node>, order: &LookAround) -> Option<FoundFrame> {
+    let found = look_around(node, order).await;
+    (!node.sessions.probes().stopping()).then_some(found)
 }
 
 /// The name the engine knows a harness's command by: its file's, without its
@@ -1518,6 +1549,75 @@ mod tests {
             std::fs::remove_file(dir.join("started")).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stop of the node ends a version probe under way, sync or not, with
+    /// all its launcher started, long before its wait is over. The sync one
+    /// is not kept as late.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_ends_the_version_probes_under_way_with_all_they_started() {
+        use crate::host_probes::test_hang;
+        for sync in [true, false] {
+            let dir = test_hang::dir("version-stop");
+            let tool = test_hang::hangs(&dir, "");
+            let probes = Arc::new(Probes::new(false));
+            let wait = Duration::from_secs(120);
+            let setup = HarnessSetup { command: tool.to_string_lossy().into_owned(), version: vec!["--version".into()], ..Default::default() };
+            let said = tokio::spawn({
+                let (probes, tool, setup) = (probes.clone(), tool.clone(), setup.clone());
+                async move {
+                    if sync {
+                        tokio::task::spawn_blocking(move || said_version_under(&probes, &tool, &setup, wait, LATE_KEPT).is_some()).await.unwrap()
+                    } else {
+                        asked_under(&probes, LaunchSpec::new(&tool), wait).await.is_ok()
+                    }
+                }
+            });
+            test_hang::started(&dir);
+            tokio::time::timeout(test_hang::STOPS_WITHIN, probes.stop_all()).await.expect("the stop ends");
+            test_hang::all_ended(&dir);
+            assert!(!said.await.unwrap(), "it said a version");
+            assert!(!said_versions().lock().unwrap().values().any(|said| said.command == setup.command), "kept as late");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Setup's look runs a harness's command for its version and for its
+    /// sessions, unless looks are skipped: then it runs neither and says why.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_around_runs_no_harness_where_looks_are_skipped() {
+        let place = crate::node::test_node::Place::new("look-skipped");
+        let (tool, ran) = (place.work().join("opencode"), place.work().join("ran"));
+        crate::test_files::write_executable(&tool, format!("#!/bin/sh\necho \"$1\" >> '{}'\n[ \"$1\" = --version ] && echo 'opencode 2.0.0' && exit 0\necho '{{\"data\":[{{\"id\":\"ses_1\",\"time\":{{\"updated\":5}}}}]}}'\n", ran.display()));
+        let mut table: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../harnesses/opencode.json")).unwrap();
+        table.setup = Some(HarnessSetup { command: tool.to_string_lossy().into_owned(), version: vec!["--version".into()], ..Default::default() });
+        let shape = table.sessions.as_mut().unwrap();
+        shape.folder = place.work().to_string_lossy().into_owned();
+        let commands = shape.commands.as_mut().unwrap();
+        commands.list = vec![tool.to_string_lossy().into_owned(), "list".into()];
+        commands.stored = None;
+        let settings = pill_proto::wire::Settings { harnesses: vec![table], ..Default::default() };
+        for skipped in [true, false] {
+            let own = crate::node::test_node::Place::new("look-skipped-node");
+            let mut node = own.node().await;
+            Arc::get_mut(&mut node).expect("held here alone").sessions.set_probes(Arc::new(Probes::new(skipped)));
+            node.shared.set_settings(settings.clone());
+            let found = look_around(&node, &LookAround { id: "1".into(), folders: Vec::new(), forges: Vec::new(), more_sessions: false }).await;
+            let harness = found.harnesses.iter().find(|found| found.harness == "opencode").unwrap();
+            let asked = std::fs::read_to_string(&ran).unwrap_or_default();
+            if skipped {
+                assert_eq!((harness.installed, harness.sessions.as_ref()), (false, None));
+                assert!(harness.error.as_ref().is_some_and(|why| why.contains(SKIP_VAR)), "{:?}", harness.error);
+                assert_eq!(asked, "", "a harness was run");
+            } else {
+                assert_eq!((harness.version.as_deref(), harness.error.as_deref()), (Some("opencode 2.0.0"), None));
+                assert_eq!(harness.sessions.as_ref().map(|sessions| sessions.count), Some(1));
+                assert!(asked.contains("--version") && asked.contains("list"), "{asked:?}");
+            }
+            node.engine.shutdown().await;
+        }
     }
 
     /// Asking whether a harness is signed in never has it update itself

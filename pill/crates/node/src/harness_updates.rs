@@ -268,8 +268,12 @@ pub async fn recorded_installed(settings: &Settings, names: &[String]) -> HashMa
 }
 
 /// The version each of `names` says it is, asked at once, each within
-/// [`PROBE_WAIT`] ([`probe_one`]). One that says none is left out.
+/// [`PROBE_WAIT`] ([`probe_one`]). One that says none is left out; none is
+/// asked where the node takes no such look ([`crate::host_probes::SKIP_VAR`]).
 pub async fn probe_installed(settings: &Settings, names: &[String]) -> HashMap<String, String> {
+    if crate::host_probes::global().skipped() {
+        return HashMap::new();
+    }
     let asks = names.iter().map(|name| async move { Some((name.clone(), probe_one(settings, name).await?)) });
     futures::future::join_all(asks).await.into_iter().flatten().collect()
 }

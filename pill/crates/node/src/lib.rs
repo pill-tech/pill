@@ -96,6 +96,7 @@ pub mod harness_updates;
 mod held_store;
 pub mod helpers;
 pub(crate) mod holds;
+pub mod host_probes;
 pub mod integration_egress;
 pub mod integrations;
 pub mod jobs;

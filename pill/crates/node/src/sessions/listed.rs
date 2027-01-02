@@ -16,9 +16,7 @@
 //! read, never continued.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +25,7 @@ use rusqlite::params;
 use serde_json::Value;
 
 use super::{Continued, Found, Sessions, expand, stored};
+use crate::host_probes::{Asked, SKIP_VAR, Stopped};
 use crate::node::Node;
 use crate::past::{self, Head};
 
@@ -67,7 +66,15 @@ impl Sessions {
     ///
     /// `at_home`: run in the harness's own folder inside the node's (a copy
     /// taken out); else as the person, reading their own store.
+    ///
+    /// It and all it started are gone when this returns, also when it is
+    /// late or the node stops ([`crate::host_probes::Probes::output`]).
     fn command(&self, harness: &str, words: &[String], fill: &[(&str, &str)], dir: &Path, at_home: bool) -> anyhow::Result<Vec<u8>> {
+        self.command_within(harness, words, fill, dir, at_home, COMMAND_WAIT)
+    }
+
+    /// [`Sessions::command`], waited for at most `wait`.
+    fn command_within(&self, harness: &str, words: &[String], fill: &[(&str, &str)], dir: &Path, at_home: bool, wait: Duration) -> anyhow::Result<Vec<u8>> {
         let env = self.command_env(harness, at_home)?;
         let filled: Vec<String> = words
             .iter()
@@ -76,54 +83,8 @@ impl Sessions {
         let (first, rest) = filled.split_first().ok_or_else(|| anyhow::anyhow!("a command of {harness}'s settings is empty"))?;
         let setup = self.setups.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(harness).cloned();
         let path = setup.filter(|setup| setup.command == *first).and_then(|setup| crate::setup::find(&setup)).unwrap_or_else(|| PathBuf::from(first));
-        let mut command = Command::new(&path);
-        for (name, value) in &env {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-        command.args(rest).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = crate::process::spawn_std(&mut command)
-            .map_err(|err| anyhow::anyhow!("{} could not be run: {err}", path.display()))?;
-        let mut out = child.stdout.take();
-        let mut err = child.stderr.take();
-        let reading = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(out) = out.as_mut() {
-                let _ = out.read_to_end(&mut bytes);
-            }
-            bytes
-        });
-        let erring = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(err) = err.as_mut() {
-                let _ = err.read_to_end(&mut bytes);
-            }
-            bytes
-        });
-        let until = Instant::now() + COMMAND_WAIT;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= until {
-                let _ = child.kill();
-                let _ = child.wait();
-                anyhow::bail!("{} {} did not finish in {} s", first, rest.join(" "), COMMAND_WAIT.as_secs());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let bytes = reading.join().unwrap_or_default();
-        let said = erring.join().unwrap_or_default();
-        if !status.success() {
-            let said = String::from_utf8_lossy(&said);
-            let said = said.trim();
-            let start = said.len().saturating_sub(LAST_WORDS);
-            let start = (start..said.len()).find(|n| said.is_char_boundary(*n)).unwrap_or(said.len());
-            anyhow::bail!("{} {} failed ({status}): {}", first, rest.join(" "), &said[start..]);
-        }
-        Ok(bytes)
+        let named = format!("{first} {}", rest.join(" "));
+        self.probes.output(&Asked { program: &path, args: rest, env: &env, dir, named: &named, wait, last_words: LAST_WORDS })
     }
 
     /// The sessions the harness lists, run in the source's folder: the
@@ -238,11 +199,12 @@ impl Sessions {
             .unwrap_or(0)
     }
 
-    /// The sessions the harness lists, counted: what setup offers.
+    /// The sessions the harness lists, counted: what setup offers. None
+    /// where the node takes no such look ([`SKIP_VAR`]).
     pub(super) fn count_listed(&self, harness: &str, shape: &SessionShape, commands: &SessionCommands) -> pill_proto::wire::FolderFound {
         let root = expand(&shape.folder);
         let mut found = pill_proto::wire::FolderFound { folder: shape.folder.clone(), exists: root.is_dir(), ..Default::default() };
-        if !found.exists {
+        if !found.exists || self.probes.skipped() {
             return found;
         }
         let copies = self.copies_of(harness).unwrap_or_default();
@@ -334,7 +296,7 @@ fn index_listed(sessions: &Sessions, source: &str, harness: &str, shape: &Sessio
     let changed: Vec<Listed> = listed.into_iter().filter(|session| known.get(&session.id).is_none_or(|had| had.mtime != session.changed * 1_000_000)).collect();
     let mut done = 0;
     for part in changed.chunks(200) {
-        let read = read_listed(sessions, harness, shape, commands, part);
+        let read = read_listed(sessions, harness, shape, commands, part)?;
         done += sessions.apply(source, read, Vec::new())?;
     }
     done += sessions.apply(source, Vec::new(), gone)?;
@@ -353,7 +315,7 @@ fn index_stored(sessions: &Sessions, source: &str, harness: &str, shape: &Sessio
     let changed: Vec<Listed> = listed.into_iter().filter(|session| known.get(&session.id).is_none_or(|had| had.mtime != session.changed * 1_000_000)).collect();
     let mut done = 0;
     for part in changed.chunks(200) {
-        let read = read_listed(sessions, harness, shape, commands, part);
+        let read = read_listed(sessions, harness, shape, commands, part)?;
         done += sessions.apply(source, read, Vec::new())?;
     }
     Ok(done)
@@ -364,9 +326,14 @@ pub(super) fn index_now(sessions: &Sessions, source: &str, harness: &str, shape:
     index_listed(sessions, source, harness, shape, commands, root, true)
 }
 
-/// Read the sessions that changed, a few at once.
-fn read_listed(sessions: &Sessions, harness: &str, shape: &SessionShape, commands: &SessionCommands, part: &[Listed]) -> Vec<(Found, Result<Head, String>)> {
-    let one = |session: &Listed| -> (Found, Result<Head, String>) {
+/// A session as the index finds it, and what its reading came to.
+type Read = (Found, Result<Head, String>);
+
+/// Read the sessions that changed, a few at once. None of them once the
+/// node stops: one cut short is not one that cannot be read, and is read at
+/// the next start.
+fn read_listed(sessions: &Sessions, harness: &str, shape: &SessionShape, commands: &SessionCommands, part: &[Listed]) -> Result<Vec<Read>, Stopped> {
+    let one = |session: &Listed| -> Read {
         let mut found = Found { path: session.id.clone(), size: 0, mtime: session.changed * 1_000_000, born: session.began.unwrap_or(session.changed), id: Some(session.id.clone()), stamp: None };
         let document = match (&session.stored, &commands.stored) {
             (Some(path), Some(kept)) => stored::document(kept, &session.id, path),
@@ -386,18 +353,24 @@ fn read_listed(sessions: &Sessions, harness: &str, shape: &SessionShape, command
         (found, head)
     };
     let chunk = part.len().div_ceil(READERS).max(1);
-    std::thread::scope(|scope| {
+    let read = std::thread::scope(|scope| {
         let handles: Vec<_> = part.chunks(chunk).map(|some| scope.spawn(move || some.iter().map(one).collect::<Vec<_>>())).collect();
         handles.into_iter().flat_map(|handle| handle.join().unwrap_or_default()).collect()
-    })
+    });
+    if sessions.probes.stopping() { Err(Stopped) } else { Ok(read) }
 }
 
 /// Keep a source's index up to date by running the harness's list at a
-/// bounded rate, for as long as the source is read.
+/// bounded rate, for as long as the source is read and the node runs. Where
+/// the node takes no such look ([`SKIP_VAR`]), the source says so.
 pub(super) async fn follow_listed(node: Arc<Node>, source: String, harness: String, shape: SessionShape, commands: SessionCommands, root: PathBuf) {
     let sessions = &node.sessions;
     let every = Duration::from_secs(commands.every_s.unwrap_or(EVERY).max(1));
     let (shape, commands) = (Arc::new(shape), Arc::new(commands));
+    if sessions.probes.skipped() {
+        sessions.state_now(&node, &source, SourceState::Failed, Some(format!("not read: {SKIP_VAR} is set on this node")));
+        return;
+    }
     sessions.state_now(&node, &source, SourceState::Indexing, None);
     let mut looks: u32 = 0;
     loop {
@@ -419,6 +392,8 @@ pub(super) async fn follow_listed(node: Arc<Node>, source: String, harness: Stri
                     node.link.wake();
                 }
             }
+            // The look was cut, and so is this: the source itself is well.
+            Ok(Err(_)) if sessions.probes.stopping() => return,
             Ok(Err(err)) => sessions.state_now(&node, &source, SourceState::Failed, Some(format!("{err:#}"))),
             Err(_) => return,
         }
@@ -503,6 +478,87 @@ mod tests {
         assert_eq!(rows[0].parent, None);
         // A look at the newest few only says the list failed.
         assert!(index_listed(&sessions, source, "opencode", &shape, &commands, &dir, false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A harness's command that hangs, as the sessions run it.
+    #[cfg(unix)]
+    fn hanging(name: &str) -> (PathBuf, Sessions, Arc<crate::host_probes::Probes>, Vec<String>) {
+        use crate::host_probes::test_hang;
+        let dir = test_hang::dir(name);
+        let tool = test_hang::hangs(&dir, "");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let mut sessions = Sessions::open(&dir.join("data")).unwrap();
+        let probes = Arc::new(crate::host_probes::Probes::new(false));
+        sessions.set_probes(probes.clone());
+        (dir, sessions, probes, vec![tool.to_string_lossy().into_owned(), "list".into()])
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_harness_command_that_is_late_ends_with_all_it_started() {
+        use crate::host_probes::test_hang;
+        let (dir, sessions, _, words) = hanging("sessions-late");
+        let err = sessions.command_within("opencode", &words, &[], &dir, false, test_hang::STARTS_WITHIN).unwrap_err();
+        assert!(err.to_string().ends_with("list did not finish in 3 s"), "{err}");
+        test_hang::all_ended(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stop ends a list under way with all it started, long before its
+    /// wait is over, and the index keeps what it had.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_ends_a_harness_command_under_way_with_all_it_started() {
+        use crate::host_probes::test_hang;
+        let (dir, sessions, probes, words) = hanging("sessions-stop");
+        let sessions = Arc::new(sessions);
+        let run = tokio::task::spawn_blocking({
+            let (sessions, words, dir) = (sessions.clone(), words.clone(), dir.clone());
+            move || sessions.command("opencode", &words, &[], &dir, false)
+        });
+        test_hang::started(&dir);
+        tokio::time::timeout(test_hang::STOPS_WITHIN, probes.stop_all()).await.expect("the stop ends");
+        test_hang::all_ended(&dir);
+        assert!(run.await.unwrap().unwrap_err().is::<Stopped>());
+
+        // A session whose reading the stop refused is not noted as one that
+        // cannot be read.
+        let table: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../../harnesses/opencode.json")).unwrap();
+        let shape = table.sessions.unwrap();
+        let mut commands = shape.commands.clone().unwrap();
+        commands.read = words;
+        let part = [Listed { id: "ses_1".into(), title: None, began: None, changed: 1, folder: None, stored: None }];
+        assert_eq!(read_listed(&sessions, "opencode", &shape, &commands, &part).err(), Some(Stopped));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Counted through the harness's command, unless the node takes no such
+    /// look: then it is not run.
+    #[cfg(unix)]
+    #[test]
+    fn sessions_are_counted_by_the_harnesss_command_unless_looks_are_skipped() {
+        let dir = crate::host_probes::test_hang::dir("sessions-count");
+        let (tool, ran) = (dir.join("opencode"), dir.join("ran"));
+        crate::test_files::write_executable(&tool, format!("#!/bin/sh\necho x >> '{}'\necho '{{\"data\":[{{\"id\":\"ses_1\",\"time\":{{\"updated\":1763500000000}}}}]}}'\n", ran.display()));
+        let table: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../../harnesses/opencode.json")).unwrap();
+        let mut shape = table.sessions.unwrap();
+        shape.folder = dir.to_string_lossy().into_owned();
+        let commands = shape.commands.as_mut().unwrap();
+        commands.list = vec![tool.to_string_lossy().into_owned()];
+        commands.stored = None;
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let mut sessions = Sessions::open(&dir.join("data")).unwrap();
+
+        sessions.set_probes(Arc::new(crate::host_probes::Probes::new(true)));
+        let skipped = sessions.count("opencode", &shape);
+        assert_eq!((skipped.exists, skipped.count), (true, 0));
+        assert!(!ran.exists(), "the harness's command was run");
+
+        sessions.set_probes(Arc::new(crate::host_probes::Probes::new(false)));
+        let counted = sessions.count("opencode", &shape);
+        assert_eq!((counted.count, counted.newest), (1, Some(1_763_500_000_000)));
+        assert!(ran.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
