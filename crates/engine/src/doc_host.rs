@@ -865,7 +865,9 @@ fn clashes_here(
 /// its queue, on its way, or a command it was sent by. `running`: the
 /// command as its host gets to it, for which those queued after it don't
 /// count; `None` before it is queued, behind them all. One still to run
-/// counts: it may wait for its files while this one passes it.
+/// counts: it may wait for its files while this one passes it. One held does
+/// not for what its row came to say, edited there, and failed with
+/// ([`row_failed_with`]): sent again, that is the message's own words.
 fn id_taken(
     handle: &ChatDocHandle,
     under_way: &UnderWay,
@@ -882,17 +884,42 @@ fn id_taken(
     let commands = handle.doc.read_commands()?;
     // Relayed ahead of its row, it is behind every one here.
     let behind = commands.iter().position(|other| running == Some(other.id.as_str())).unwrap_or(commands.len());
+    let failed_with_mine = row_failed_with(&commands, id, &mine);
     Ok(commands.iter().enumerate().any(|(at, other)| {
         let sent = match other.status {
-            SessionCommandStatus::Applied => true,
+            SessionCommandStatus::Applied => !(failed_with_mine && was_held(other.resolution.as_deref())),
             SessionCommandStatus::Pending => at < behind,
             _ => false,
         };
-        // One sent with no message id lands under its command's.
         sent && running != Some(other.id.as_str())
-            && other.payload.message_id().unwrap_or(&other.id) == id
+            && sent_under(other) == id
             && command_said(other).is_some_and(|said| said.clashes(&mine))
     }))
+}
+
+/// The id a command's message goes under: one sent with none lands under its
+/// command's.
+fn sent_under(entry: &SessionCommandEntry) -> &str {
+    entry.payload.message_id().unwrap_or(&entry.id)
+}
+
+/// Whether the row a held send left under `id` failed for want of its files
+/// saying `mine` ([`DocHost::fail_queued_row`]). Such a failure is recorded
+/// after the send, with the row's time, which is never later than the send's:
+/// one sent since that failed by itself, its id never looked at, is not it.
+fn row_failed_with(commands: &[SessionCommandEntry], id: &str, mine: &Said) -> bool {
+    commands.iter().enumerate().any(|(at, failed)| {
+        sent_under(failed) == id
+            && failed.status == SessionCommandStatus::Rejected
+            && failed.resolution.as_deref() == Some(FILES_LOST)
+            && command_said(failed).as_ref() == Some(mine)
+            && commands[..at].iter().any(|held| {
+                sent_under(held) == id
+                    && held.status == SessionCommandStatus::Applied
+                    && was_held(held.resolution.as_deref())
+                    && failed.issued_at <= held.issued_at
+            })
+    })
 }
 
 /// What a Run or Steer says.
@@ -941,6 +968,10 @@ const HELD_FOR_UPDATE: &str = "held until the agent update finishes";
 fn was_held(resolution: Option<&str>) -> bool {
     matches!(resolution, Some(HELD_FOR_TURN | HELD_FOR_UPDATE))
 }
+
+/// What a send fails with whose files aren't coming: a command's, or a queue
+/// row's ([`DocHost::fail_queued_row`]).
+const FILES_LOST: &str = "attachments never arrived";
 
 /// How the outcome begins of a command that nobody saw the end of: cut short
 /// as it ran, or run by relay with its row still to say so.
@@ -7477,7 +7508,9 @@ impl DocHost {
             }
             match latest_dead.entry(mid.to_string()) {
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    if c.issued_at > slot.get().issued_at {
+                    // (A row that failed has the time of the send that left it,
+                    // and was recorded after: it may have been edited since.)
+                    if c.issued_at >= slot.get().issued_at {
                         slot.insert(c);
                     }
                 }
@@ -7982,7 +8015,7 @@ impl DocHost {
                         handle,
                         &entry.id,
                         SessionCommandStatus::Rejected,
-                        Some("attachments never arrived"),
+                        Some(FILES_LOST),
                     );
                     lock(&self.inner.executing).remove(&entry.id);
                     continue;
@@ -14057,6 +14090,118 @@ mod sent_message_tests {
             assert_eq!((rig.was_told("first"), rig.was_told("second")), (0, 0), "{by}: neither began");
             rig.close().await;
         }
+    }
+
+    /// An agent's send held in the queue, which a person then edits and gives
+    /// a file that never comes: sent again, the edited words are told, once,
+    /// under its id, and the first ones never. By relay no outcome says that it
+    /// was held. An agent's other words are refused under that id throughout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_row_edited_by_a_person_is_sent_again_once_its_file_is_lost() {
+        for by_relay in [false, true] {
+            let what = format!("by relay: {by_relay}");
+            let rig = Rig::new();
+            // Sent before the turn began, so held until it ends.
+            let sent = now_ms();
+            rig.send(&SessionCommandEntry { issued_at: sent - 3000, ..Rig::run("c-0", "m-0", "hold: busy") });
+            rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+            let first = SessionCommandEntry { issued_at: sent - 2000, ..Rig::agents(Rig::run("c-1", "m-1", "FIRST")) };
+            if by_relay {
+                assert_eq!(rig.host().ingest_relayed_command(CHAT, first.clone()).await.unwrap(), "executed");
+            }
+            rig.send(&first);
+            let (status, why) = rig.resolved("c-1").await;
+            if by_relay {
+                assert!(status == SessionCommandStatus::Rejected && why.unwrap().starts_with(CUT_SHORT), "the premise");
+            } else {
+                assert_eq!((status, why.as_deref()), (SessionCommandStatus::Applied, Some(HELD_FOR_TURN)), "the premise");
+            }
+            assert!(rig.queued("m-1"), "{what}: the premise");
+
+            let BeginQueueEditOutcome::Acquired { lease_id, base_text_hash, .. } =
+                rig.host().begin_queued_message_edit(CHAT, "m-1", "here", "editor").await.unwrap()
+            else {
+                panic!("{what}: not to be edited");
+            };
+            let commit = FinishQueueEditAction::Commit;
+            let files = [crate::uploads::pending_ref("up-1", "a.png")];
+            let edited = rig
+                .host()
+                .finish_queued_message_edit_with_attachments(
+                    CHAT, "m-1", &lease_id, commit, Some("EDITED"), Some(&base_text_hash), Some(&files),
+                )
+                .await;
+            assert!(matches!(edited.unwrap(), FinishQueueEditOutcome::Committed), "{what}");
+            rig.core.sessions.interrupt(CHAT).await.unwrap();
+            rig.until("idle", || !rig.core.sessions.turn_in_flight(CHAT)).await;
+
+            rig.host().workspace().unwrap().claim_chat(CHAT, Some("/tmp")).unwrap();
+            {
+                let _no_drain = rig.handle.drain_lock.lock().await;
+                let row = rig.handle.doc.read_queue().unwrap().remove(0);
+                assert!(row.id == "m-1" && row.text == "EDITED" && row.by_agent, "{what}: {row:?}");
+                assert!(rig.host().fail_queued_row(&rig.handle, &row), "{what}");
+            }
+            assert!(!rig.queued("m-1") && rig.was_told("EDITED") == 0, "{what}: the premise");
+
+            let refused = (SessionCommandStatus::Rejected, Some(ID_TAKEN.to_owned()));
+            if !by_relay {
+                let other = Rig::agents(Rig::run("c-2", "m-1", "OTHER"));
+                assert!(rig.host().queue_agent_command(CHAT, other.payload.clone()).is_err(), "{what}");
+                // (Older than what failed, for the retry to go by that one.)
+                rig.send(&SessionCommandEntry { issued_at: sent - 2500, ..other });
+                assert_eq!(rig.resolved("c-2").await, refused, "{what}");
+            }
+
+            rig.core.uploads.commit_fetched("up-1", "a.png", b"png").unwrap();
+            rig.host().retry_delivery(CHAT).unwrap();
+            rig.until(&what, || rig.was_told("EDITED") == 1).await;
+            rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
+            assert_eq!(rig.users().iter().filter(|id| *id == "m-1").count(), 1, "{what}");
+
+            // It is there now: nothing is left to send again.
+            rig.host().retry_delivery(CHAT).unwrap();
+            let other = Rig::agents(Rig::run("c-3", "m-1", "OTHER"));
+            assert!(rig.host().queue_agent_command(CHAT, other.payload.clone()).is_err(), "{what}");
+            rig.send(&other);
+            assert_eq!(rig.resolved("c-3").await, refused, "{what}");
+            rig.never_told("OTHER", &what).await;
+            assert_eq!((rig.was_told("FIRST"), rig.was_told("EDITED")), (0, 1), "{what}");
+            rig.close().await;
+        }
+    }
+
+    /// Only the words a held send's row failed with are let by that send.
+    #[tokio::test]
+    async fn a_held_send_lets_by_only_what_its_row_failed_with() {
+        use SessionCommandStatus::{Applied, Rejected};
+        let rig = Rig::new();
+        let held_back = rig.handle.command_drain_lock.lock().await;
+        let was = |id: &str, words: &str, issued_at: i64, status: SessionCommandStatus, why: Option<&str>| {
+            rig.send(&SessionCommandEntry { issued_at, ..Rig::agents(Rig::run(id, "m-1", words)) });
+            rig.handle.doc.set_command_status(id, status, why).unwrap();
+        };
+        let taken = |words: &str| {
+            let sent = Rig::run("c-new", "m-1", words).payload;
+            id_taken(&rig.handle, &lock(&rig.handle.under_way), None, &sent).unwrap()
+        };
+        was("c-1", "first", 100, Applied, Some(HELD_FOR_TURN));
+        assert!(taken("edited"));
+        was("c-2", "refused", 100, Rejected, Some(ID_TAKEN));
+        was("c-3", "by itself", 200, Rejected, Some(FILES_LOST));
+        was("c-4", "edited", 100, Rejected, Some(FILES_LOST));
+        assert!(!taken("edited"), "its row's");
+        assert!(taken("other") && taken("refused") && taken("by itself"));
+        // Sent again, held, edited and failed once more.
+        was("c-5", "edited", 300, Applied, Some(HELD_FOR_UPDATE));
+        assert!(taken("edited again"));
+        was("c-6", "edited again", 300, Rejected, Some(FILES_LOST));
+        assert!(!taken("edited again") && taken("other") && taken("by itself"));
+        // One that ran is no row's.
+        was("c-7", "ran", 400, Applied, None);
+        assert!(taken("edited again") && taken("edited"));
+        drop(held_back);
+        rig.close().await;
     }
 
     /// A row taken out as its own command is still executing leaves the mark

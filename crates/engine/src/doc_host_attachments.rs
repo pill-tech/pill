@@ -883,7 +883,7 @@ impl DocHost {
             based_on: None,
             expires_at: Some(now + CLOUD_COMMAND_TTL_MS),
             status: SessionCommandStatus::Rejected,
-            resolution: Some("attachments never arrived".into()),
+            resolution: Some(super::FILES_LOST.into()),
             by_agent: row.by_agent,
         };
         // The command first: were the take to fail, the row is still queued
@@ -893,7 +893,7 @@ impl DocHost {
             handle.doc.set_command_status(
                 &entry.id,
                 SessionCommandStatus::Rejected,
-                Some("attachments never arrived"),
+                Some(super::FILES_LOST),
             )
         });
         if let Err(err) = recorded {
