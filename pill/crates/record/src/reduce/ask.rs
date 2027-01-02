@@ -3196,8 +3196,7 @@ fn hive_above(ctx: &mut Ctx, thread: &ThreadId, item: Option<&Item>, ask: &AskId
         Some(item) => ctx::row_ref(&item),
         None => ctx::row_ref(&row),
     };
-    let head = crate::hub::tell_hive(ctx, &project, about, &why)?;
-    Ok(Some(head))
+    crate::hub::tell_hive(ctx, &project, about, &why)
 }
 
 /// The item of `project` an ask from `row` is about, for `hive_above` to
@@ -3383,7 +3382,8 @@ fn hive_takes_job(ctx: &Ctx, thread: &ThreadId, across: Option<&ProjectId>, on_m
 /// holds from work (the owner's assistant, a helper of it outside projects,
 /// a contact's; `hive_sees`): that Hive would find no ask there
 /// (`Viewer::ask_seen`), so it is never told of it, and the ask is the
-/// member's. Like `hive_above`, it tells that Hive, so it is called only
+/// member's. `None` as well for a project archived or gone, which has no
+/// Hive to answer. Like `hive_above`, it tells that Hive, so it is called only
 /// for an ask already known to be Hive's.
 fn hive_of_other_project(ctx: &mut Ctx, project: &ProjectId, thread: &ThreadId, item: &Item) -> R<Option<ThreadId>> {
     let asker: Thread = ctx.need(thread.as_str())?;
@@ -3398,13 +3398,12 @@ fn hive_of_other_project(ctx: &mut Ctx, project: &ProjectId, thread: &ThreadId, 
         None => String::new(),
     };
     let title = if asker.title.is_empty() { asker.id.to_string() } else { asker.title.clone() };
-    let head = crate::hub::tell_hive(
+    crate::hub::tell_hive(
         ctx,
         project,
         ctx::row_ref(item),
         &format!("{}{title}{from}", crate::hub::QUESTION_FROM),
-    )?;
-    Ok(Some(head))
+    )
 }
 
 /// Whether `thread` is a Hive thread of the ask's project (`ask.project`:
@@ -5335,19 +5334,22 @@ pub(crate) fn withdraw(ctx: &mut Ctx, a: &AskWithdraw) -> R<Output> {
     // with it, however quiet: each wake on `ask.answered:<ask>` cancelled,
     // each item's wait on it resolved `withdrawn`, and a thread that did not
     // ask it, whose wake was cancelled, told so; the threads that asked are
-    // never told there (`hub::withdraw_ask_explicit`), only by the note below.
+    // told by the note below, and there only the one a blocking ask held,
+    // when another thread withdrew it (`hub::withdraw_ask_explicit`).
     hub::withdraw_ask_explicit(ctx, &mut ask, note, noted)?;
     // A member's dismissal (or the owner's assistant's, for the owner) with
     // a note wakes each thread that asked, with the note: it is what to do
     // instead. Files or references alone are a note. With none it goes
-    // quietly. A thread's own cleanup (the
-    // asker, a starter, its Hive) and the hub's never wake a thread that
-    // asked. What `hub::withdraw_ask_explicit` lets go may still tell others: a
-    // thread that did not ask, whose wake on the answer was cancelled, and
-    // the project's Hive, of an item whose wait on it resolved or that
-    // comes back from a park on it (as any resolved wait or fired park
-    // tells it; that may be the asking check-in itself). Told after the ask
-    // is withdrawn, so a blocking ask no longer holds it.
+    // quietly, blocking or not. A thread's own cleanup (the asker, a
+    // starter, its Hive) and the hub's never wake a thread that asked, but
+    // for one that stopped for the answer (`blocking`) to an ask another
+    // thread withdrew, told once as it goes (`hub::held_asker`). What
+    // `hub::withdraw_ask_explicit` lets go may still tell others: a thread
+    // that did not ask, whose wake on the answer was cancelled, and the
+    // project's Hive, of an item whose wait on it resolved or that comes back
+    // from a park on it (as any resolved wait or fired park tells it; that may
+    // be the asking check-in itself). Told after the ask is withdrawn, so a
+    // blocking ask no longer holds it.
     // The note first: a quiet withdrawal reads nothing more.
     let attached = ask.withdrawn.as_ref().is_some_and(|w| w.note_attached());
     if (!note.is_empty() || attached)
@@ -5630,7 +5632,7 @@ fn hand_on(ctx: &mut Ctx, mut ask: Ask, gone: &ThreadId, why: &str) -> R<()> {
             // Never `gone` itself, though it may be live (one that no
             // longer sees the ask, [`reopened_for_hive`]).
             let told = crate::hub::tell_hive_but(ctx, &project.id, ctx::row_ref(&ask), &format!("{}{from}", crate::hub::QUESTION_FROM), Some(gone))?;
-            (&told != gone).then_some(told)
+            told.filter(|told| told != gone)
         }
         None => None,
     };

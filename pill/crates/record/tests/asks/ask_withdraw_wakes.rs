@@ -7,7 +7,11 @@
 //! Who is told keeps to `ask.withdraw`'s own rule: a quiet withdrawal (the
 //! asker's, its Hive's, the member's with no note) tells no thread that
 //! asked; a member's dismissal with a note tells the asker once, with the
-//! note, and never a second line for its wake. A thread that did not ask,
+//! note, and never a second line for its wake. A thread that stopped for the
+//! answer (`blocking`) is the exception: its ask withdrawn by another thread
+//! (its Hive), it is told once, note or none, as only the answer would have
+//! woken it. The member's dismissal with no note stays quiet there too, as
+//! the app says it is. A thread that did not ask,
 //! whose wake on the answer was cancelled, is told once. Settling a thread
 //! (`thread.archive`) lets go of what waits on the asks it withdraws, its
 //! own wakes included. The record's own withdrawals that tell the asker
@@ -40,6 +44,10 @@ fn text_part() -> serde_json::Value {
 }
 
 fn raise(w: &mut World, asker: &ThreadId, item: Option<&ItemId>, title: &str) -> AskId {
+    raise_as(w, asker, item, title, false)
+}
+
+fn raise_as(w: &mut World, asker: &ThreadId, item: Option<&ItemId>, title: &str, blocking: bool) -> AskId {
     made(&w.ok(
         World::agent(asker),
         Command::AskRaise(AskRaise {
@@ -53,7 +61,7 @@ fn raise(w: &mut World, asker: &ThreadId, item: Option<&ItemId>, title: &str) ->
             to: None,
             title: title.into(),
             attachments: Vec::new(),
-            blocking: false,
+            blocking,
             gate: None,
             gates: Vec::new(),
             parts: vec![serde_json::from_value(text_part()).unwrap()],
@@ -124,6 +132,10 @@ struct Waiting {
 }
 
 fn waiting_on_an_ask() -> Waiting {
+    waiting_on(false)
+}
+
+fn waiting_on(blocking: bool) -> Waiting {
     let mut w = World::new();
     let launch = w.project("Spring launch");
     let outcome = w.outcome(&launch, "The kit ships");
@@ -132,7 +144,7 @@ fn waiting_on_an_ask() -> Waiting {
     let worker = w.thread(Some(&launch), "Write the kit");
     let sibling = w.thread(Some(&launch), "Print the flyers");
     let hive = w.hive(&launch);
-    let ask = raise(&mut w, &worker, Some(&item), "Matte or gloss?");
+    let ask = raise_as(&mut w, &worker, Some(&item), "Matte or gloss?", blocking);
     let event = format!("ask.answered:{ask}");
     w.ok(
         w.member(),
@@ -161,6 +173,35 @@ impl Waiting {
     fn sibling_told_once(&self, what: &str) {
         told_once_of_wake(&self.w, &self.sibling, &self.ask, what);
     }
+}
+
+/// The owner's assistant thread, by an iMessage channel the assistant
+/// answers on: its id.
+fn owners_assistant(w: &mut World) -> ThreadId {
+    const SENDBLUE: &str = "dev.pill.sendblue";
+    let plugin = PluginInstall {
+        id: SENDBLUE.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:9009".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{SENDBLUE}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..PluginOffers::default() },
+    };
+    w.hub(Command::HubPluginBuiltIn(plugin)).unwrap();
+    w.ok(
+        w.member(),
+        Command::ChannelAdd(ChannelAdd {
+            name: "imessage".into(),
+            plugin: Some(SENDBLUE.into()),
+            assistant: true,
+            member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+            ..ChannelAdd::default()
+        }),
+    );
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant thread")
 }
 
 /// `thread` told once that `ask` was withdrawn and its wake on the answer
@@ -246,6 +287,153 @@ fn a_dismissal_with_a_note_tells_the_asker_once() {
     let text = told_to(&s.w, &s.sibling);
     assert!(text.contains("last year.\n  The printer has it. Your wake on"), "{text}");
     assert!(!text.lines().any(|l| l.starts_with("The printer")), "{text}");
+}
+
+// --------------------------------------------- ask.withdraw, blocking
+
+/// A blocking ask its Hive withdraws, with a note or none: the asker, which
+/// stopped for the answer, is told once, of the ask and its own wake
+/// together, with the note if there is one.
+#[test]
+fn a_blocking_ask_its_hive_withdraws_tells_its_asker_once() {
+    for note in ["", "Settled on the call."] {
+        let what = format!("{note:?}");
+        let mut s = waiting_on(true);
+        let applied = s.w.ok(World::agent(&s.hive), withdraw(&s.ask, note));
+        s.let_go(&applied.events, &what);
+        assert_eq!(woke(&applied.events, &s.worker), 1, "{what}: the asker woken once: {:?}", applied.events);
+        told_once_of_wake(&s.w, &s.worker, &s.ask, &what);
+        assert!(told_to(&s.w, &s.worker).contains(note), "{what}: {}", told_to(&s.w, &s.worker));
+        s.sibling_told_once(&what);
+    }
+}
+
+/// With no wake of its own on the answer, it is told of the ask alone.
+#[test]
+fn a_blocking_asker_with_no_wake_is_told_the_ask_went() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Write the kit");
+    let hive = w.hive(&launch);
+    let ask = raise_as(&mut w, &worker, None, "Matte or gloss?", true);
+    let applied = w.ok(World::agent(&hive), withdraw(&ask, ""));
+    assert_eq!(woke(&applied.events, &worker), 1, "{:?}", applied.events);
+    let said = told_of(&w, &worker, &ask);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("was withdrawn") && !said[0].contains("was cancelled"), "{said:?}");
+}
+
+/// The asker withdrawing its own blocking ask is told nothing, nor is it
+/// when the hub takes the ask back (nothing waits for it by then), nor when
+/// the member dismisses it with no note (the app: "leave blank to dismiss
+/// quietly"). What waited on the answer is let go all the same.
+#[test]
+fn a_blocking_ask_its_asker_the_hub_or_the_member_withdraws_quietly_wakes_no_asker() {
+    for who in ["the asker", "the hub", "the member"] {
+        let mut s = waiting_on(true);
+        let by = match who {
+            "the asker" => World::agent(&s.worker),
+            "the hub" => Actor::Hub,
+            _ => s.w.member(),
+        };
+        let applied = s.w.ok(by, withdraw(&s.ask, ""));
+        s.let_go(&applied.events, who);
+        assert_eq!(woke(&applied.events, &s.worker), 0, "{who}: {:?}", applied.events);
+        assert!(told_of(&s.w, &s.worker, &s.ask).is_empty(), "{who}: {:?}", told_of(&s.w, &s.worker, &s.ask));
+        s.sibling_told_once(who);
+    }
+}
+
+/// The owner's assistant dismisses for the owner, so with no note it is as
+/// quiet as the owner's own dismissal, though it is another thread than the
+/// asker and the ask is a blocking one.
+#[test]
+fn a_blocking_ask_the_owners_assistant_dismisses_with_no_note_wakes_no_asker() {
+    let mut s = waiting_on(true);
+    let assistant = owners_assistant(&mut s.w);
+    assert!(![&s.worker, &s.sibling, &s.hive].contains(&&assistant), "the premise: a thread of its own");
+    let applied = s.w.ok(World::agent(&assistant), withdraw(&s.ask, ""));
+    let what = "the owner's assistant";
+    s.let_go(&applied.events, what);
+    assert_eq!(woke(&applied.events, &s.worker), 0, "{what}: {:?}", applied.events);
+    assert!(told_of(&s.w, &s.worker, &s.ask).is_empty(), "{what}: {:?}", told_of(&s.w, &s.worker, &s.ask));
+    s.sibling_told_once(what);
+}
+
+/// The member's note to a blocking ask's asker is all it hears: once, with
+/// no second line for the ask or its wake.
+#[test]
+fn a_blocking_ask_dismissed_with_a_note_is_told_once() {
+    let mut s = waiting_on(true);
+    let applied = s.w.ok(s.w.member(), withdraw(&s.ask, "Use the matte stock."));
+    s.let_go(&applied.events, "dismissed");
+    assert_eq!(woke(&applied.events, &s.worker), 1, "{:?}", applied.events);
+    let said = told_to(&s.w, &s.worker);
+    assert_eq!(said.matches("The member dismissed your ask").count(), 1, "{said}");
+    assert!(!said.contains("was withdrawn") && !said.contains("was cancelled"), "{said}");
+}
+
+/// An item its asker holds, waiting on the answer and on something else:
+/// its Hive withdrawing the ask quietly resolves that wait, and since the
+/// item still waits, an asker that did not stop for the answer is not woken;
+/// one that did is, once.
+#[test]
+fn an_asker_holding_an_item_that_still_waits_is_told_only_of_a_blocking_ask() {
+    for blocking in [false, true] {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let outcome = w.outcome(&launch, "The kit ships");
+        let (item, _) = w.file(w.member(), item_under(&outcome, "Print the kit"));
+        let worker = w.thread(Some(&launch), "Write the kit");
+        let hive = w.hive(&launch);
+        w.ok(World::agent(&worker), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: HOUR }));
+        let other = raise(&mut w, &hive, None, "Which printer?");
+        let ask = raise_as(&mut w, &worker, Some(&item), "Matte or gloss?", blocking);
+        for on in [&ask, &other] {
+            w.ok(
+                w.member(),
+                Command::WaitAdd(WaitAdd { retention_sources: Default::default(), waiter: Waiter::Item { item: item.clone() }, on: WaitOn::Event { pattern: format!("ask.answered:{on}") }, why: "Printed once both are picked.".into(), stuck_after: None }),
+            );
+        }
+
+        let applied = w.ok(World::agent(&hive), withdraw(&ask, ""));
+        let waits = w.item(&item).waits_on;
+        assert_eq!(waits.iter().filter(|wt| wt.resolved.as_ref().is_some_and(|r| r.how == "withdrawn")).count(), 1, "blocking {blocking}: {waits:?}");
+        assert_eq!(waits.iter().filter(|wt| wt.resolved.is_none()).count(), 1, "blocking {blocking}: still waits on the other: {waits:?}");
+        assert_eq!(woke(&applied.events, &worker), usize::from(blocking), "blocking {blocking}: {:?}", applied.events);
+        assert_eq!(told_of(&w, &worker, &ask).len(), usize::from(blocking), "blocking {blocking}: {}", told_to(&w, &worker));
+    }
+}
+
+/// Where the ask was all its claimed item waited on, its Hive's withdrawal
+/// unblocks the item too, and the asker is still told one thing, once: of a
+/// blocking ask, that it went, with no line that its item is unblocked; of
+/// any other, which goes quietly, that line alone.
+#[test]
+fn an_asker_whose_item_the_withdrawal_unblocks_is_told_one_thing_once() {
+    for blocking in [false, true] {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let outcome = w.outcome(&launch, "The kit ships");
+        let (item, _) = w.file(w.member(), item_under(&outcome, "Print the kit"));
+        let worker = w.thread(Some(&launch), "Write the kit");
+        let hive = w.hive(&launch);
+        w.ok(World::agent(&worker), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: HOUR }));
+        let ask = raise_as(&mut w, &worker, Some(&item), "Matte or gloss?", blocking);
+        w.ok(
+            w.member(),
+            Command::WaitAdd(WaitAdd { retention_sources: Default::default(), waiter: Waiter::Item { item: item.clone() }, on: WaitOn::Event { pattern: format!("ask.answered:{ask}") }, why: "Printed once it is picked.".into(), stuck_after: None }),
+        );
+
+        let applied = w.ok(World::agent(&hive), withdraw(&ask, ""));
+        let row = w.item(&item);
+        assert!(row.open_waits().next().is_none(), "blocking {blocking}: the premise: unblocked: {:?}", row.waits_on);
+        assert_eq!(row.claim.as_ref().map(|c| &c.thread), Some(&worker), "blocking {blocking}: the premise: still claimed");
+        assert_eq!(woke(&applied.events, &worker), 1, "blocking {blocking}: {:?}", applied.events);
+        let said = told_to(&w, &worker);
+        assert_eq!(told_of(&w, &worker, &ask).len(), usize::from(blocking), "blocking {blocking}: {said}");
+        assert_eq!(said.matches("Unblocked: ").count(), usize::from(!blocking), "blocking {blocking}: {said}");
+    }
 }
 
 // ---------------------------------------------------- thread.archive

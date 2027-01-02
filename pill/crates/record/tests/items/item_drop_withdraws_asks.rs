@@ -4,10 +4,11 @@
 //! the check-in's open asks. Its answered and withdrawn asks, and another
 //! item's open ask, stay as they were.
 //!
-//! Only an ask wholly the item's goes: one with a draft merged in from
-//! elsewhere, a draft whose sending closes another owed item, or an answer
-//! another owed item closes on stays open until that other work is gone.
-//! And only one the dropper may withdraw (`ask.withdraw`'s rule): a worker
+//! An ask other items still need stays open, and goes with the last of them
+//! dropped, in whichever order: one with another item's draft merged in, a
+//! draft whose sending closes another owed item, or an answer another owed
+//! item closes on. An item closed is not dropped: its draft is still the
+//! member's to send, so an ask it is named on stays open. And only one the dropper may withdraw (`ask.withdraw`'s rule): a worker
 //! takes its own and its helpers' asks, Hive its project's threads', the
 //! member every one. What waited on a withdrawn ask's answer is let go:
 //! wakes cancelled, waits resolved `withdrawn`, the asker and each woken
@@ -410,6 +411,145 @@ fn an_answer_another_owed_item_closes_on_keeps_the_ask_open() {
     let me = w.member();
     let applied = drop_by(&mut w, me, &item2);
     assert_eq!(withdrawn_in(&applied), ids(&[&ask2]), "nothing owed closes on it now");
+}
+
+// ------------------------------------ shared asks go with the last
+
+/// Two owner's items whose drafts merged into one open ask: the item the
+/// ask is on, the one merged in, and the ask.
+fn merged_drafts(w: &mut World) -> (ItemId, ItemId, AskId) {
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The press kit");
+    let hive = w.hive(&launch);
+    let file = for_owner(w, &outcome, "Reply to the printer");
+    let (first, _) = w.file(World::agent(&hive), file);
+    let file = for_owner(w, &outcome, "Reply to the venue");
+    let (second, _) = w.file(World::agent(&hive), file);
+    let me = w.member();
+    let ask = raise_by(w, me.clone(), None, &first, "Send to the supplier", draft("the supplier's account manager", None));
+    raise_by(w, me, None, &second, "Send to the supplier too", draft("the supplier's account manager", None));
+    let merged = w.ask(&ask);
+    assert!(merged.item.as_ref() == Some(&first) && merged.merged.iter().any(|m| m.item.as_ref() == Some(&second)), "the premise: merged: {merged:?}");
+    (first, second, ask)
+}
+
+fn close(w: &mut World, item: &ItemId) {
+    let me = w.member();
+    let close = ItemClose { retention_sources: Default::default(), item: item.clone(), proof: ProofOf::Manual { note: "Done on the phone.".into() }, version: None, epoch: None, result: None, tags: Vec::new() };
+    w.ok(me, Command::ItemClose(close));
+    assert_eq!(w.item(item).state, ItemState::Closed);
+}
+
+/// A merged ask stays open while either item is there, and goes with the
+/// second of them dropped, whichever that is: never left in Needs you with
+/// nothing behind it.
+#[test]
+fn a_merged_ask_goes_with_the_last_of_its_items_dropped_in_either_order() {
+    for merged_first in [false, true] {
+        let mut w = World::new();
+        let (first, second, ask) = merged_drafts(&mut w);
+        let (one, last) = if merged_first { (&second, &first) } else { (&first, &second) };
+        let me = w.member();
+        let applied = drop_by(&mut w, me.clone(), one);
+        assert!(withdrawn_in(&applied).is_empty() && open(&w, &ask), "merged first {merged_first}: the other still needs it");
+        let applied = drop_by(&mut w, me, last);
+        assert_eq!(withdrawn_in(&applied), ids(&[&ask]), "merged first {merged_first}");
+        assert_eq!(w.ask(&ask).state, AskState::Withdrawn, "merged first {merged_first}");
+        assert!(!needs(&w).contains(&ask), "merged first {merged_first}");
+    }
+}
+
+/// Closing an item leaves its draft for the member to send, so the other
+/// item dropped never takes a merged ask with it: the ask's own item closed
+/// and the merged one dropped, or the other way round, and whether the close
+/// came before the drop or after.
+#[test]
+fn a_merged_ask_with_a_closed_item_stays_open_when_the_other_is_dropped() {
+    for closed_primary in [true, false] {
+        for close_first in [true, false] {
+            let what = format!("closed primary {closed_primary}, close first {close_first}");
+            let mut w = World::new();
+            let (first, second, ask) = merged_drafts(&mut w);
+            let (closed, dropped) = if closed_primary { (&first, &second) } else { (&second, &first) };
+            if close_first {
+                close(&mut w, closed);
+                assert!(open(&w, &ask), "{what}: the premise: a close leaves the draft to send");
+            }
+            let me = w.member();
+            let applied = drop_by(&mut w, me, dropped);
+            assert!(withdrawn_in(&applied).is_empty(), "{what}: {:?}", applied.events);
+            if !close_first {
+                close(&mut w, closed);
+            }
+            assert_eq!(w.ask(&ask).state, AskState::Open, "{what}");
+            assert!(needs(&w).contains(&ask), "{what}: still the member's to send");
+        }
+    }
+}
+
+/// The ask's own item dropped first, the draft whose sending closes another
+/// item goes as that other item is dropped.
+#[test]
+fn a_draft_goes_with_its_then_item_dropped_last() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The press kit");
+    let hive = w.hive(&launch);
+    let file = for_owner(&w, &outcome, "Reply to the printer");
+    let (first, _) = w.file(World::agent(&hive), file);
+    let file = for_owner(&w, &outcome, "Thank the caterer");
+    let (third, _) = w.file(World::agent(&hive), file);
+    let me = w.member();
+    let then = raise_by(&mut w, me.clone(), None, &first, "Send the thanks", draft("the caterer", Some(&third)));
+    let applied = drop_by(&mut w, me.clone(), &first);
+    assert!(withdrawn_in(&applied).is_empty() && open(&w, &then), "its sending still closes the third");
+    let applied = drop_by(&mut w, me, &third);
+    assert_eq!(withdrawn_in(&applied), ids(&[&then]));
+}
+
+/// The ask's own item dropped first, the ask another item closes on goes
+/// as that item is dropped. With the ask's own item closed instead, it
+/// stays.
+#[test]
+fn an_answer_an_item_closes_on_goes_with_that_item_dropped_last() {
+    for own_closed in [false, true] {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let outcome = w.outcome(&launch, "The kit ships");
+        let hive = w.hive(&launch);
+        let (item, _) = w.file(w.member(), item_under(&outcome, "Print the kit"));
+        let ask = raise_by(&mut w, World::agent(&hive), Some(&hive), &item, "Which printer?", text_part("p1"));
+        let mut closing = item_under(&outcome, "Book the printer");
+        closing.closes_on = ClosesOn::Answer { ask: Some(ask.clone()) };
+        let (other, _) = w.file(w.member(), closing);
+        let me = w.member();
+        if own_closed {
+            close(&mut w, &item);
+        } else {
+            drop_by(&mut w, me.clone(), &item);
+        }
+        assert!(open(&w, &ask), "own closed {own_closed}: the other item still closes on its answer");
+        let applied = drop_by(&mut w, me, &other);
+        if own_closed {
+            assert!(withdrawn_in(&applied).is_empty() && open(&w, &ask), "a closed item's ask stays: {:?}", applied.events);
+        } else {
+            assert_eq!(withdrawn_in(&applied), ids(&[&ask]));
+        }
+    }
+}
+
+/// The last item dropped by one who may not withdraw the ask leaves it
+/// open, as any drop does.
+#[test]
+fn the_last_drop_takes_only_an_ask_the_dropper_may_withdraw() {
+    let mut w = World::new();
+    let (first, second, ask) = merged_drafts(&mut w);
+    let me = w.member();
+    drop_by(&mut w, me, &second);
+    let project = w.item(&first).project.clone().expect("its project");
+    let hive = w.hive(&project);
+    let applied = drop_by(&mut w, World::agent(&hive), &first);
+    assert!(withdrawn_in(&applied).is_empty() && open(&w, &ask), "the member raised it: {:?}", applied.events);
 }
 
 // ------------------------------------- what waited on the answer

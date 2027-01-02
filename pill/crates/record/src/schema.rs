@@ -305,9 +305,19 @@ pub(crate) const ASK_PROJECT_STATE_REV: &str = "json_extract(body, '$.project'),
 /// statistics (every live one) ties the asks' `item` index with their
 /// `state, gate` one and takes the later, reading every open ask of the
 /// hub; this way it reads the item's asks alone. Every read of an item's
-/// open asks writes it so (`hub::item_has_blocking_ask`, an item skipped
-/// or dropped, the answers that reach it).
+/// open asks writes it so (`hub::item_has_blocking_ask`, the answers that
+/// reach it).
 pub(crate) const OPEN_ASKS_OF_ITEM: &str = "item = ? AND +state = 'open'";
+
+/// The open asks whose body names an item anywhere, as a query's filter (one
+/// parameter: the item): the one each is on, a merged draft's, or one a
+/// draft of it closes once sent (`Draft.then`), which no column holds. Read
+/// only as an item is dropped or skipped (`item::asks_released_by`): the
+/// open asks alone are read, through the asks' index on their state, and
+/// only those that name it are decoded. What it finds may name the item in
+/// passing: the caller reads which item each ask is about
+/// (`setting::ask_items`).
+pub(crate) const OPEN_ASKS_NAMING_ITEM: &str = "state = 'open' AND instr(body, ?) > 0";
 
 /// A thread's answered asks with a part answered at or after a time, read
 /// through the asks' index on their thread and state
@@ -2198,8 +2208,13 @@ mod tests {
         let open = format!("SELECT body FROM {name} WHERE gone = 0 AND (state = 'open' AND json_extract(body, '$.project') = 'prj_x')");
         let read = plan(&conn, &open);
         assert!(read.contains(&format!("USING INDEX {name}_j0")), "{open}: {read}");
+        // The open asks that name an item dropped or skipped
+        // (`OPEN_ASKS_NAMING_ITEM`): never the settled ones.
+        let naming = format!("SELECT body FROM {name} WHERE gone = 0 AND ({OPEN_ASKS_NAMING_ITEM})");
+        let read = plan(&conn, &naming);
+        assert!(read.contains(&format!("SEARCH {name} USING INDEX")) && read.contains("state=?"), "{naming}: {read}");
         // One item's open asks (`OPEN_ASKS_OF_ITEM`: `hub::item_has_blocking_ask`,
-        // an item skipped or dropped, `reduce::item::answers_reaching`),
+        // `reduce::item::answers_reaching`),
         // through the `item` index, never every open ask (`state, gate`
         // ties without stats, so `+state` keeps it off).
         let n = indexes(RowKind::Ask).iter().position(|i| *i == "item").expect("an index on the ask's item");

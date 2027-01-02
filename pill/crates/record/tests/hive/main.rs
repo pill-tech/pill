@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod archived_project_told;
 mod auto_dispatch;
 mod coordinator_reachability;
 mod dispatch_lock;

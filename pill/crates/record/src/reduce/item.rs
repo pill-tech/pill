@@ -3640,8 +3640,8 @@ pub(crate) fn drop(ctx: &mut Ctx, a: &ItemNote) -> R<Output> {
 }
 
 /// [`drop`] once its checks pass: the owed `item` dropped with `note`, its
-/// claim handed back, its wakes cancelled and the asks wholly its own
-/// withdrawn. `item.decide_overlap`'s `yield` drops alike.
+/// claim handed back, its wakes cancelled and the asks it releases
+/// ([`asks_released_by`]) withdrawn. `item.decide_overlap`'s `yield` drops alike.
 fn drop_owed(ctx: &mut Ctx, mut item: Item, note: &str) -> R<Output> {
     // A drop is never the task done: whoever drops it (its holder, a
     // helper of it, Hive or a member), the claim reads handed back.
@@ -3655,14 +3655,16 @@ fn drop_owed(ctx: &mut Ctx, mut item: Item, note: &str) -> R<Output> {
     // Its open asks go with it, as a thread's do when it settles
     // (`thread.archive`): nobody acts on an answer about dropped work, and
     // one left open lingers in Needs you or with a Hive thread for good.
-    // Only an ask wholly its own ([`ask_wholly_of`]), and only one the
-    // dropper may withdraw ([`super::ask::actor_may_withdraw`]): a drop never
-    // withdraws what `ask.withdraw` would refuse it. Answered and withdrawn
-    // asks, and every other, stay as they are; reopening brings none back.
+    // Only an ask no other item it names still needs ([`asks_released_by`]:
+    // one shared goes with the last of them, in whatever order they are
+    // dropped), and only one the dropper may withdraw
+    // ([`super::ask::actor_may_withdraw`]): a drop never withdraws what
+    // `ask.withdraw` would refuse it. Answered and withdrawn asks, and every
+    // other, stay as they are; reopening brings none back.
     let why = format!("its item was dropped: {}", note.trim());
     let mut going = Vec::new();
-    for ask in ctx.list::<Ask>(crate::schema::OPEN_ASKS_OF_ITEM, &[Sql::Text(item.id.to_string())])? {
-        if !ask_wholly_of(ctx, &ask, &item.id)? || !super::ask::actor_may_withdraw(ctx, &ask)? {
+    for ask in asks_released_by(ctx, &item)? {
+        if !super::ask::actor_may_withdraw(ctx, &ask)? {
             continue;
         }
         if item.limit_ask.as_ref() == Some(&ask.id) {
@@ -3686,14 +3688,38 @@ fn drop_owed(ctx: &mut Ctx, mut item: Item, note: &str) -> R<Output> {
     Ok(Output::Done)
 }
 
-/// Whether `ask` is wholly `item`'s, so dropping the item may take it: no
-/// draft merged into it came from elsewhere (another item's, or none), no
-/// draft of it closes another owed item once sent (`Draft.then`), and no
-/// other owed item closes on its answer (`closes_on: answer`). An ask other
-/// live work still needs stays open.
-pub(crate) fn ask_wholly_of(ctx: &Ctx, ask: &Ask, item: &ItemId) -> R<bool> {
-    if ask.merged.iter().any(|m| m.item.as_ref() != Some(item)) {
-        return Ok(false);
+/// The open asks that go with `item` as it is dropped or skipped: each that
+/// names it ([`super::setting::ask_items`]) or whose answer it closes on,
+/// once no other item still needs it ([`ask_released_by`]).
+pub(crate) fn asks_released_by(ctx: &Ctx, item: &Item) -> R<Vec<Ask>> {
+    let mut asks = ctx.list::<Ask>(crate::schema::OPEN_ASKS_NAMING_ITEM, &[Sql::Text(item.id.to_string())])?;
+    asks.retain(|ask| super::setting::ask_items(ask).any(|named| *named == item.id));
+    if let ClosesOn::Answer { ask: Some(closing) } = &item.closes_on {
+        if !asks.iter().any(|ask| ask.id == *closing) {
+            asks.extend(ctx.get::<Ask>(closing.as_str())?.filter(|ask| ask.state == AskState::Open));
+        }
+    }
+    let mut released = Vec::new();
+    for ask in asks {
+        if ask_released_by(ctx, &ask, &item.id)? {
+            released.push(ask);
+        }
+    }
+    Ok(released)
+}
+
+/// Whether nothing but `item`, going now, still needs `ask`. The items it is
+/// about (its own, and each merged draft's) must each be `item`, dropped or
+/// gone. One closed still needs it: closing an item leaves its open drafts
+/// for the member to send (`item.close`). A draft about no item is nobody's
+/// to let go here. An item it would only close (`Draft.then`, or one that
+/// closes on its answer) needs it while it is owed, and no longer.
+fn ask_released_by(ctx: &Ctx, ask: &Ask, item: &ItemId) -> R<bool> {
+    for about in std::iter::once(ask.item.as_ref()).chain(ask.merged.iter().map(|m| m.item.as_ref())) {
+        let Some(about) = about else { return Ok(false) };
+        if about != item && ctx.get::<Item>(about.as_str())?.is_some_and(|other| other.state != ItemState::Dropped) {
+            return Ok(false);
+        }
     }
     for then in ask.parts.iter().filter_map(|p| super::setting::draft_then(&p.spec)) {
         if then != item && ctx.get::<Item>(then.as_str())?.is_some_and(|other| other.state.owed()) {

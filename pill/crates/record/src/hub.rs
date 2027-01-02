@@ -153,18 +153,43 @@ fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, expli
         tells_actor: false,
     };
     let own_words = asker_told_apart(ctx, ask, explicit)?;
+    let asker = if tell_asker { ask.thread.as_ref() } else { held_asker(ctx, ask, explicit)? };
     let told = |ctx: &Ctx, thread: &ThreadId, woken: bool| -> R<Option<ToldOf>> {
         if ctx.actor.thread() == Some(thread) || !may_hear_of_cancelled(ctx, thread)? {
             return Ok(None);
         }
+        if asker == Some(thread) {
+            return Ok(Some(ToldOf::Gone));
+        }
         Ok(match (tell_asker, withdrawal_spoken_for(ask, thread, explicit)) {
-            (true, _) => (woken || ask.thread.as_ref() == Some(thread)).then_some(ToldOf::Gone),
             (false, true) => (own_words && ask.thread.is_some()).then_some(ToldOf::Answered),
-            (false, false) => woken.then_some(ToldOf::Gone),
+            _ => woken.then_some(ToldOf::Gone),
         })
     };
     let woken = let_go_of_event(ctx, &gone, &|ctx, target| ask_reaches(ctx, ask, true, target), &told)?;
-    tell_ask_withdrawn(ctx, ask, why, &woken, tell_asker, explicit)
+    tell_ask_withdrawn(ctx, ask, why, &woken, asker, tell_asker, explicit)
+}
+
+/// The asking thread of a blocking ask that another thread withdrew by the
+/// ask's own command (`explicit`; its Hive, a starter): it stopped for the
+/// answer and only that would have woken it, so it is told, once. Not one
+/// dismissed for the member ([`dismisses`]), who chooses by the note whether
+/// it is woken: with one it is told in the note's words, with none the
+/// dismissal is quiet, as the app says it is. Nor one the hub takes back,
+/// whose asker no longer waits for it (its turn ended, its harness stopped
+/// waiting) or hears of it in place. The one acting is told nothing of its
+/// own doing ([`queue_told`]).
+fn held_asker<'a>(ctx: &Ctx, ask: &'a Ask, explicit: bool) -> R<Option<&'a ThreadId>> {
+    if !explicit || !ask.blocking || matches!(ctx.actor, Actor::Hub) || dismisses(ctx, ask)? {
+        return Ok(None);
+    }
+    Ok(ask.thread.as_ref())
+}
+
+/// Whether the one acting dismisses `ask` in withdrawing it, its note told to
+/// each thread that asked: a member, or the owner's assistant for the owner.
+fn dismisses(ctx: &Ctx, ask: &Ask) -> R<bool> {
+    Ok(matches!(ctx.actor, Actor::Member { .. }) || crate::reduce::ask::owners_assistant_member(ctx, Some(ask))?.is_some())
 }
 
 /// Whether the threads that asked are told in the withdrawal's own words, by
@@ -180,7 +205,7 @@ fn asker_told_apart(ctx: &Ctx, ask: &Ask, explicit: bool) -> R<bool> {
         return Ok(true);
     }
     let noted = explicit && (!withdrawn.note.is_empty() || !withdrawn.note_files.is_empty());
-    Ok(noted && (matches!(ctx.actor, Actor::Member { .. }) || crate::reduce::ask::owners_assistant_member(ctx, Some(ask))?.is_some()))
+    Ok(noted && dismisses(ctx, ask)?)
 }
 
 /// What a change tells an item's claimer itself of what resolves the item's
@@ -393,17 +418,19 @@ fn claimer_reached(ctx: &Ctx, item: &ItemId, reaches: &dyn Fn(&Ctx, &WakeTarget)
 /// or gone project, which has nobody to run a turn for:
 /// [`may_hear_of_cancelled`]). Each thread whose wake on the answer was
 /// cancelled (`woken`) is told, so a thread waiting on the ask is never
-/// left asleep for good, but for the threads its caller tells itself
-/// (`asker`, below). With `askers`, the record's withdrawals that explain
-/// themselves to the asker ([`withdraw_ask_telling_asker`]), the asking
-/// thread is told too, once, of the ask and of its own wake together.
-/// Without, what the asking thread hears is its caller's to say (a rule's
-/// answer, a lapse) or nothing (a thread settled, a turn cut). An ask's own
-/// command (`explicit`, `ask.withdraw`) speaks for every thread that asked,
-/// merged ones too (a dismissal's note, or nothing: a quiet withdrawal
-/// wakes none of them); the record's withdrawals speak for the asking
-/// thread alone, so a merged asker whose wake was cancelled is told here.
-fn tell_ask_withdrawn(ctx: &mut Ctx, ask: &Ask, why: &str, woken: &[ThreadId], askers: bool, explicit: bool) -> R<()> {
+/// left asleep for good, but for the threads its caller tells itself. The
+/// `asker` named is told too, once, of the ask and of its own wake together:
+/// the asking thread, on the record's withdrawals that explain themselves to
+/// it (`askers`, [`withdraw_ask_telling_asker`]) and where it stopped for a
+/// blocking ask another thread withdrew ([`held_asker`]). With none named, what
+/// the asking thread hears is its caller's to say (a rule's answer, a lapse)
+/// or nothing (a thread settled, a turn cut). An ask's own command
+/// (`explicit`, `ask.withdraw`) speaks for every thread that asked, merged
+/// ones too (a dismissal's note, or nothing: any other quiet withdrawal
+/// wakes none of them); the record's withdrawals speak
+/// for the asking thread alone, so a merged asker whose wake was cancelled
+/// is told here.
+fn tell_ask_withdrawn(ctx: &mut Ctx, ask: &Ask, why: &str, woken: &[ThreadId], asker: Option<&ThreadId>, askers: bool, explicit: bool) -> R<()> {
     let name = format!("{ASK_ANSWERED}:{}", ask.id);
     let title = ask.title.trim();
     // A note of several lines stays one line of what the thread is told.
@@ -416,21 +443,13 @@ fn tell_ask_withdrawn(ctx: &mut Ctx, ask: &Ask, why: &str, woken: &[ThreadId], a
     // A note that ends a sentence itself gets no second stop.
     let said = if said.ends_with(['.', '!', '?']) { said } else { format!("{said}.") };
     let cancelled = format!("{said} Your wake on `{name}` was cancelled.");
-    if askers {
-        if let Some(asker) = &ask.thread {
-            let line = if woken.contains(asker) { cancelled.clone() } else { said.clone() };
-            if may_hear_of_cancelled(ctx, asker)? {
-                queue_told(ctx, asker, &line)?;
-            }
+    if let Some(asker) = asker {
+        let line = if woken.contains(asker) { &cancelled } else { &said };
+        if may_hear_of_cancelled(ctx, asker)? {
+            queue_told(ctx, asker, line)?;
         }
-        for thread in woken.iter().filter(|thread| Some(*thread) != ask.thread.as_ref()) {
-            if may_hear_of_cancelled(ctx, thread)? {
-                queue_told(ctx, thread, &cancelled)?;
-            }
-        }
-        return Ok(());
     }
-    for thread in woken.iter().filter(|thread| !withdrawal_spoken_for(ask, thread, explicit)) {
+    for thread in woken.iter().filter(|thread| Some(*thread) != asker && (askers || !withdrawal_spoken_for(ask, thread, explicit))) {
         if may_hear_of_cancelled(ctx, thread)? {
             queue_told(ctx, thread, &cancelled)?;
         }
@@ -1665,8 +1684,9 @@ pub(crate) struct WithdrawnNoted {
 /// `explicit` and kept with what is attached to its note, rather than by
 /// the record as a side effect. Every withdrawal lets go of what waited on
 /// its answer ([`cancel_ask_wakes`]): telling only the threads whose wake
-/// on it was cancelled, so a quiet withdrawal stays quiet and a caller that
-/// tells the asker in its own words is not doubled.
+/// on it was cancelled, and the asker of a blocking ask another thread
+/// withdrew ([`held_asker`]), so any other quiet withdrawal stays
+/// quiet and a caller that tells the asker in its own words is not doubled.
 pub(crate) fn withdraw_ask_explicit(ctx: &mut Ctx, ask: &mut Ask, note: &str, noted: WithdrawnNoted) -> R<()> {
     withdrawn(ctx, ask, note, None, Some(noted), false, false)
 }
@@ -2412,9 +2432,9 @@ fn skip_words(upstream: &Item, closed: bool) -> String {
 
 /// Skips an owed item by rule: dropped by the hub, as `item.drop` would
 /// drop it, with no Hive told. Its claim is handed back, its wakes
-/// cancelled, the open asks wholly its own withdrawn, and `ItemDropped`
-/// says `skipped`, so what waits on it goes on by its own skip rules
-/// ([`item_done`]).
+/// cancelled, its open asks that no other item still needs withdrawn, and
+/// `ItemDropped` says `skipped`, so what waits on it goes on by its own
+/// skip rules ([`item_done`]).
 pub(crate) fn auto_skip_item(ctx: &mut Ctx, id: &str, why: &str) -> R<()> {
     // The hub skips it, by rule: what the skip withdraws, cancels and says
     // is the hub's, never whoever closed what it waited on. Read before the
@@ -2448,11 +2468,8 @@ fn skip_as_hub(ctx: &mut Ctx, id: &str, why: &str, mark: Option<RoutineId>, by_k
     // A dropped item is handed on with no note (`Item::held_note`).
     item.held_note = None;
     let mut going = Vec::new();
-    // `+state`: through the asks' `item` index (`schema::OPEN_ASKS_OF_ITEM`).
-    for ask in ctx.list::<Ask>(crate::schema::OPEN_ASKS_OF_ITEM, &[Sql::Text(item.id.to_string())])? {
-        if !crate::reduce::item::ask_wholly_of(ctx, &ask, &item.id)? {
-            continue;
-        }
+    // Those no other item still needs, as a drop takes them.
+    for ask in crate::reduce::item::asks_released_by(ctx, &item)? {
         if item.limit_ask.as_ref() == Some(&ask.id) {
             item.limit_ask = None;
         }
@@ -9703,7 +9720,11 @@ fn age_notices(ctx: &mut Ctx) -> R<()> {
 /// it to find on the board (coalesced); taken over by a member, or failed
 /// last, told nothing (coalesced). `hive.told` says which thread heard of
 /// it, `coalesced` when it was not told it word for word.
-pub(crate) fn tell_hive(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str) -> R<ThreadId> {
+///
+/// A project archived, or gone, has no Hive to run a turn for it: nothing is
+/// opened, queued nor marked there, and no thread is answered, whoever calls
+/// (every teller of a Hive comes through [`tell_hive_lines_in`]).
+pub(crate) fn tell_hive(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str) -> R<Option<ThreadId>> {
     tell_hive_but(ctx, project, about, why, None)
 }
 
@@ -9714,7 +9735,7 @@ pub(crate) fn tell_hive(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: 
 /// it names alone ([`tell_beside`]): never a second sweeping worker beside
 /// it, and never left for the check-in after it, which would not hear of an
 /// item that is not ready to place (one held outside that `but` woke).
-pub(crate) fn tell_hive_but(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str, but: Option<&ThreadId>) -> R<ThreadId> {
+pub(crate) fn tell_hive_but(ctx: &mut Ctx, project: &ProjectId, about: RowRef, why: &str, but: Option<&ThreadId>) -> R<Option<ThreadId>> {
     let scope = reaction_scope(ctx, project, &about)?;
     tell_hive_in_scope(ctx, project, about, scope, why, but)
 }
@@ -9724,8 +9745,8 @@ pub(crate) fn tell_hive_but(ctx: &mut Ctx, project: &ProjectId, about: RowRef, w
 /// (stalled claims taken back) folds into the project's check-in, never a
 /// cold worker per item racing it, while `hive.told` still names the row
 /// it is about.
-pub(crate) fn tell_hive_in_scope(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: ReactionScope, why: &str, but: Option<&ThreadId>) -> R<ThreadId> {
-    Ok(tell_hive_lines_in(ctx, project, about, scope, &[why], but)?.0)
+pub(crate) fn tell_hive_in_scope(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: ReactionScope, why: &str, but: Option<&ThreadId>) -> R<Option<ThreadId>> {
+    Ok(tell_hive_lines_in(ctx, project, about, scope, &[why], but)?.map(|(thread, _)| thread))
 }
 
 /// [`tell_hive_but`] with `lines` told together, as one: the first says why
@@ -9747,8 +9768,9 @@ pub(crate) fn tell_hive_in_scope(ctx: &mut Ctx, project: &ProjectId, about: RowR
 /// or outcome with no room for one more side by side ([`scoped_room_for`]),
 /// the project's check-in hears them (full too, as [`tell_hive`] has it).
 /// Every line waiting there already: nothing is told again. The thread
-/// told, and whether lines were left out for want of room.
-fn tell_hive_lines(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str], but: Option<&ThreadId>) -> R<(ThreadId, bool)> {
+/// told, and whether lines were left out for want of room; none for a
+/// project archived or gone ([`tell_hive`]).
+fn tell_hive_lines(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&str], but: Option<&ThreadId>) -> R<Option<(ThreadId, bool)>> {
     let scope = reaction_scope(ctx, project, &about)?;
     tell_hive_lines_in(ctx, project, about, scope, lines, but)
 }
@@ -9756,7 +9778,16 @@ fn tell_hive_lines(ctx: &mut Ctx, project: &ProjectId, about: RowRef, lines: &[&
 /// [`tell_hive_lines`] in a `scope` its caller names ([`tell_hive_in_scope`]).
 /// Who hears it is read ahead by [`item_heard_by`], in this same order: keep
 /// the two in step.
-fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: ReactionScope, lines: &[&str], but: Option<&ThreadId>) -> R<(ThreadId, bool)> {
+fn tell_hive_lines_in(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: ReactionScope, lines: &[&str], but: Option<&ThreadId>) -> R<Option<(ThreadId, bool)>> {
+    if ctx.get::<Project>(project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived) {
+        return Ok(None);
+    }
+    tell_live_hive(ctx, project, about, scope, lines, but).map(Some)
+}
+
+/// [`tell_hive_lines_in`] once the project is known to be there and not
+/// archived.
+fn tell_live_hive(ctx: &mut Ctx, project: &ProjectId, about: RowRef, scope: ReactionScope, lines: &[&str], but: Option<&ThreadId>) -> R<(ThreadId, bool)> {
     let why = lines.first().copied().unwrap_or_default();
     let mut lines: Vec<&str> = lines.to_vec();
     let mut scope = scope;
@@ -13098,7 +13129,10 @@ fn flush_unblock_group(ctx: &mut Ctx, project: &ProjectId, marked: bool, items: 
             let capped = told.iter().map(|(_, lines)| lines.len()).sum::<usize>() > MAX_FOLDED_LINES;
             let lines = capped_lines(told);
             let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-            let (thread, left_out) = tell_hive_lines(ctx, project, about, &line_refs, None)?;
+            // A project archived or gone has nobody to place any of it.
+            let Some((thread, left_out)) = tell_hive_lines(ctx, project, about, &line_refs, None)? else {
+                return Ok(());
+            };
             // That turn acts only on what it is told by name: what was summed
             // up or left out for want of room is the project's own check-in's
             // to place, at once, never at the next beat.
@@ -16825,7 +16859,9 @@ fn hive_turn_left_unplaced(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, 
                 lines.push(format!("And {} more unplaced items", group.len() - named));
             }
             let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-            let (_, left_out) = tell_hive_lines(ctx, project, about, &line_refs, None)?;
+            let Some((_, left_out)) = tell_hive_lines(ctx, project, about, &line_refs, None)? else {
+                return Ok(());
+            };
             // That turn acts only on what it is told by name: the rest is
             // the project's own check-in's to place.
             if capped || left_out {
@@ -24466,14 +24502,14 @@ mod unblock_flush_tests {
             .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
                 let whole = RowRef { kind: RowKind::Project, id: project.to_string() };
                 let scope = ReactionScope::Project { project: project.clone() };
-                let asker = super::tell_hive_in_scope(ctx, &project, whole.clone(), scope.clone(), "Earlier word", None)?;
+                let asker = super::tell_hive_in_scope(ctx, &project, whole.clone(), scope.clone(), "Earlier word", None)?.expect("a live project");
                 ctx.acting_for = Some(routine.clone());
                 super::tell_ask_thread(ctx, &asker, &["Ship it?"], &["The member took back an answer to your ask \u{201c}Ship it?\u{201d}, which is open again:"], &[], "", false)?;
                 ctx.acting_for = None;
                 super::tell_ask_thread(ctx, &asker, &["Ship it?"], &["The member answered your ask \u{201c}Ship it?\u{201d}:\n  - Go: yes"], &[], "", false)?;
                 let before = ctx.need::<Thread>(asker.as_str())?.queued;
                 for why in ["Closed: Print the flyers", "Closed: Book the venue"] {
-                    assert_eq!(super::tell_hive_in_scope(ctx, &project, whole.clone(), scope.clone(), why, None)?, asker, "the premise: the same check-in");
+                    assert_eq!(super::tell_hive_in_scope(ctx, &project, whole.clone(), scope.clone(), why, None)?.expect("a live project"), asker, "the premise: the same check-in");
                 }
                 Ok((before, ctx.need::<Thread>(asker.as_str())?.queued))
             })
@@ -25277,14 +25313,14 @@ mod unblock_flush_tests {
                 let mut sides = Vec::new();
                 for (n, words) in WORDS.iter().enumerate() {
                     ctx.acting_for = (n == 1).then(|| routine.clone());
-                    let side = super::tell_hive_but(ctx, &project, about.clone(), words, Some(&first))?;
+                    let side = super::tell_hive_but(ctx, &project, about.clone(), words, Some(&first))?.expect("a live project");
                     ctx.acting_for = None;
                     assert!(side != first && !sides.contains(&side), "the premise: {words} has a side worker of its own");
                     fails_on_its_head(ctx, &side, false)?;
                     sides.push(side);
                 }
                 let asking = format!("{}Print quotes", super::QUESTION_FROM);
-                let live = super::tell_hive_but(ctx, &project, about, &asking, Some(&first))?;
+                let live = super::tell_hive_but(ctx, &project, about, &asking, Some(&first))?.expect("a live project");
                 let lives = queue(ctx, &live)?;
                 assert!(!sides.contains(&live), "the premise: the question's is another");
 
@@ -25324,13 +25360,13 @@ mod unblock_flush_tests {
             .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
                 let first = full_check_in(ctx, &project)?;
                 let about = crate::ctx::row_ref(&ctx.need::<Project>(project.as_str())?);
-                let side = super::tell_hive_but(ctx, &project, about.clone(), "Woken: The caterer's quote", Some(&first))?;
+                let side = super::tell_hive_but(ctx, &project, about.clone(), "Woken: The caterer's quote", Some(&first))?.expect("a live project");
                 let waits = queue(ctx, &side)?;
                 ctx.actor = Actor::Thread { thread: side.clone() };
                 let words = "Woken: The florist's quote";
                 let other = super::tell_hive_but(ctx, &project, about, words, Some(&first));
                 ctx.actor = Actor::Hub;
-                let other = other?;
+                let other = other?.expect("a live project");
                 assert!(other != side && other != first);
                 assert!(queue(ctx, &other)?.iter().any(|m| m.text.contains(words)), "told there");
                 assert_eq!(queue(ctx, &side)?, waits, "told nothing of its own doing");
@@ -25371,10 +25407,10 @@ mod unblock_flush_tests {
                 let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
                 let (early, late) = lines.split_at(super::MAX_FOLDED_LINES - 3);
                 ctx.acting_for = Some(routine.clone());
-                let (side, _) = super::tell_hive_lines(ctx, &project, about.clone(), early, None)?;
+                let (side, _) = super::tell_hive_lines(ctx, &project, about.clone(), early, None)?.expect("a live project");
                 assert_ne!(side, first, "the premise");
                 let at = ctx.events.len();
-                let (told, left_out) = super::tell_hive_lines(ctx, &project, about, late, None)?;
+                let (told, left_out) = super::tell_hive_lines(ctx, &project, about, late, None)?.expect("a live project");
                 assert_eq!((&told, left_out), (&side, false), "the first told, and none left out");
                 let heard: Vec<&Event> = ctx.events[at..].iter().filter(|e| e.kind == EventKind::HiveTold).collect();
                 assert_eq!((heard.len(), &heard[0].detail["opened"]), (1, &json!(false)));
@@ -26344,7 +26380,7 @@ mod one_check_in_tests {
 
                 // A question handed on from it: a side worker of its own.
                 let why = format!("{QUESTION_FROM}Print quotes");
-                let side = tell_hive_but(ctx, &project, ctx::row_ref(&row), &why, Some(&c1))?;
+                let side = tell_hive_but(ctx, &project, ctx::row_ref(&row), &why, Some(&c1))?.expect("a live project");
                 assert_ne!(side, c1, "never told back to `but`");
                 let worker: Thread = ctx.need(side.as_str())?;
                 assert!(worker.origin.is_hidden_hub());
@@ -26368,7 +26404,7 @@ mod one_check_in_tests {
                 let whys = ["Woken: The caterer's quote", "Woken: The florist's quote"];
                 let mut heard = Vec::new();
                 for why in whys {
-                    heard.push(tell_hive_but(ctx, &project, ctx::row_ref(&row), why, Some(&c1))?);
+                    heard.push(tell_hive_but(ctx, &project, ctx::row_ref(&row), why, Some(&c1))?.expect("a live project"));
                 }
                 assert!(heard[0] != c1 && heard[0] != side, "one of its own, not the question's");
                 assert_eq!(heard[0], heard[1], "a burst goes to one");
@@ -26434,7 +26470,7 @@ mod one_check_in_tests {
                 for round in 0..2 {
                     ctx.acting_for = Some(routine.clone());
                     let at = ctx.events.len();
-                    let (told, left_out) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), &["Ready: Print the invites", "Ready: Book the venue"], None)?;
+                    let (told, left_out) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), &["Ready: Print the invites", "Ready: Book the venue"], None)?.expect("a live project");
                     ctx.acting_for = None;
                     assert_eq!(told, c1, "round {round}");
                     assert!(left_out, "round {round}: the project's own check-in places them");
@@ -26454,7 +26490,7 @@ mod one_check_in_tests {
                 // Nobody's word: told once that more came, in nobody's
                 // message, which says what to do already.
                 for round in 0..2 {
-                    let (told, _) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), &["Stuck: Print the banners"], None)?;
+                    let (told, _) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), &["Stuck: Print the banners"], None)?.expect("a live project");
                     assert_eq!(told, c1, "round {round}");
                     let now: Thread = ctx.need(c1.as_str())?;
                     let mut expected = nobodys.clone();
@@ -26508,7 +26544,7 @@ mod one_check_in_tests {
                 for (round, said) in [["Ready: Print the invites", "Ready: Book the venue"], ["Ready: Order the badges", "Ready: Print the invites"]].iter().enumerate() {
                     ctx.acting_for = Some(routine.clone());
                     let at = ctx.events.len();
-                    let (told, left_out) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), said, None)?;
+                    let (told, left_out) = tell_hive_lines(ctx, &project, ctx::row_ref(&row), said, None)?.expect("a live project");
                     ctx.acting_for = None;
                     assert!(told != c1 && !left_out, "round {round}: told word for word, beside it");
                     assert!(side.as_ref().is_none_or(|had| *had == told), "round {round}: the same side worker");

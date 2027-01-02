@@ -4802,7 +4802,12 @@ fn raise_failing(ctx: &mut Ctx, row: &Routine, what: &str, error: Option<&str>) 
         _ if row.assistant.is_some() => super::assistant::ensure_assistant_thread(ctx, None)?,
         // In a hidden check-in of the project's Hive (HM-1), never the
         // discussion the routine was proposed in.
-        Scope::Project { project } => Some(crate::hub::tell_hive(ctx, project, ctx::row_ref(row), &title)?),
+        // An archived project's routines are off for good: nobody is asked to
+        // turn one on again.
+        Scope::Project { project } => match crate::hub::tell_hive(ctx, project, ctx::row_ref(row), &title)? {
+            Some(thread) => Some(thread),
+            None => return Ok(()),
+        },
         Scope::Workspace => match &row.proposed_in {
             Some(thread) => ctx
                 .get::<Thread>(thread.as_str())?
