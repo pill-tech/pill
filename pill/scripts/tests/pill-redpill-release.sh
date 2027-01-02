@@ -436,13 +436,16 @@ cat >"$bin/aws" <<'EOF'
 echo "aws $*" >>"$CALLS"
 EOF
 
-# gh, for the harness smoke gate: `run list` and `run download` alone (any
-# other call fails loudly, exit 99). run list prints FAKE_GH_RUNS (a file)
+# gh, for the harness smoke gate: `run list`, a run's artifact list and an
+# artifact's zip alone (any other call fails loudly, exit 99). run list prints FAKE_GH_RUNS (a file)
 # when set, else one passing run on the --commit asked for (FAKE_GH_LIST_RC
-# fails it). run download copies FAKE_GH_REPORT_DIR (a folder) when set, else
-# writes a passing report for the commit last listed: its pins (and their
-# sha256) read from PILL_HARNESS_SMOKE_GIT (else this checkout) at that
-# commit, every harness passing; FAKE_GH_DOWNLOAD_RC fails it.
+# fails it). The artifact list is FAKE_GH_ARTIFACTS (a file) when set, else
+# one page with one artifact, 9000 + the run's id (FAKE_GH_ARTIFACTS_RC fails
+# it). An artifact's zip is FAKE_GH_ZIPS/<its id>.zip when that folder is set,
+# else FAKE_GH_REPORT_DIR (a folder) zipped when set, else a passing report
+# for the commit last listed: its pins (and their sha256) read from
+# PILL_HARNESS_SMOKE_GIT (else this checkout) at that commit, every harness
+# passing; FAKE_GH_DOWNLOAD_RC fails it.
 cat >"$bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -459,18 +462,30 @@ case "${1:-} ${2:-}" in
     if [ -n "${FAKE_GH_RUNS:-}" ]; then cat "$FAKE_GH_RUNS"; exit 0; fi
     printf '[{"databaseId":101,"headSha":"%s","status":"completed","conclusion":"success","event":"push","url":"https://github.com/pill-tech/pill/actions/runs/101"}]\n' "$c"
     ;;
-  "run download")
-    [ "${FAKE_GH_DOWNLOAD_RC:-0}" = 0 ] || { echo "gh: no artifact matches harness-smoke-report" >&2; exit "$FAKE_GH_DOWNLOAD_RC"; }
-    [ "$(opt --name "$@")" = harness-smoke-report ] || { echo "gh stand-in: unexpected artifact $*" >&2; exit 99; }
-    d="$(opt --dir "$@")"
-    mkdir -p "$d"
-    if [ -n "${FAKE_GH_REPORT_DIR:-}" ]; then cp "$FAKE_GH_REPORT_DIR"/* "$d/"; exit 0; fi
-    c="$(cat "$state")"
-    git -C "${PILL_HARNESS_SMOKE_GIT:-$FAKE_GH_REPO}" show "$c:pill/packaging/harness-pins.json" >"$d/pins.json"
-    jq --arg c "$c" --arg s "$(sha "$d/pins.json")" \
-      '{schema: 1, commit: $c, mode: "pinned", pins_sha256: $s, contracts: "pass", overall_status: "pass", harnesses: (.harnesses | map_values({status: "pass"}))}' "$d/pins.json" >"$d/report.json"
-    printf '| harness | status |\n| --- | --- |\n| fake | pass |\n' >"$d/pass-table.md"
-    rm -f "$d/pins.json"
+  "api --paginate")
+    [[ "$#" = 4 && "$3" = --slurp && "$4" =~ ^repos/pill-tech/pill/actions/runs/([0-9]+)/artifacts\?name=harness-smoke-report\&per_page=100$ ]] \
+      || { echo "gh stand-in: unexpected call: gh $*" >&2; exit 99; }
+    [ "${FAKE_GH_ARTIFACTS_RC:-0}" = 0 ] || { echo "gh: HTTP 502: Bad Gateway" >&2; exit "$FAKE_GH_ARTIFACTS_RC"; }
+    if [ -n "${FAKE_GH_ARTIFACTS:-}" ]; then cat "$FAKE_GH_ARTIFACTS"; exit 0; fi
+    printf '[{"total_count":1,"artifacts":[{"id":%s,"name":"harness-smoke-report","expired":false,"created_at":"2027-01-02T10:00:00Z","updated_at":"2027-01-02T10:00:00Z"}]}]\n' "$((9000 + BASH_REMATCH[1]))"
+    ;;
+  "api repos/"*)
+    [[ "$#" = 2 && "$2" =~ ^repos/pill-tech/pill/actions/artifacts/([0-9]+)/zip$ ]] || { echo "gh stand-in: unexpected call: gh $*" >&2; exit 99; }
+    [ "${FAKE_GH_DOWNLOAD_RC:-0}" = 0 ] || { echo "gh: HTTP 410: Artifact has expired" >&2; exit "$FAKE_GH_DOWNLOAD_RC"; }
+    if [ -n "${FAKE_GH_ZIPS:-}" ]; then cat "$FAKE_GH_ZIPS/${BASH_REMATCH[1]}.zip"; exit 0; fi
+    d="$(mktemp -d "${TMPDIR:-/tmp}/fake-gh-report.XXXXXX")"
+    trap 'rm -rf "$d"' EXIT
+    mkdir "$d/report"
+    if [ -n "${FAKE_GH_REPORT_DIR:-}" ]; then cp "$FAKE_GH_REPORT_DIR"/* "$d/report/"
+    else
+      c="$(cat "$state")"
+      git -C "${PILL_HARNESS_SMOKE_GIT:-$FAKE_GH_REPO}" show "$c:pill/packaging/harness-pins.json" >"$d/pins.json"
+      jq --arg c "$c" --arg s "$(sha "$d/pins.json")" \
+        '{schema: 1, commit: $c, mode: "pinned", pins_sha256: $s, contracts: "pass", overall_status: "pass", harnesses: (.harnesses | map_values({status: "pass"}))}' "$d/pins.json" >"$d/report/report.json"
+      printf '| harness | status |\n| --- | --- |\n| fake | pass |\n' >"$d/report/pass-table.md"
+    fi
+    python3 -I -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2])' "$d/artifact" "$d/report"
+    cat "$d/artifact.zip"
     ;;
   *) echo "gh stand-in: unexpected call: gh $*" >&2; exit 99 ;;
 esac
@@ -3524,13 +3539,13 @@ table="$tmp/smoke-tables/v0.1.1-redpill.2-$(printf '%s' "$smoke_sha" | cut -c1-1
 : >"$log"; rm -rf "$tmp/smoke-tables"
 exits "harness smoke: a passing pinned run on the exact commit, its pins' digest" 0 sg -- "$smoke_sha"
 says "  ... asked for that commit's runs" "$log" "gh run list --repo pill-tech/pill --workflow harness-smoke.yml --commit $smoke_sha"
-says "  ... downloaded its report" "$log" "gh run download 101 --repo pill-tech/pill --name harness-smoke-report"
+says "  ... downloaded its report" "$log" "gh api repos/pill-tech/pill/actions/artifacts/9101/zip"
 says "  ... says where the pass table is kept" "$tmp/out" "pass table kept at $table"
 says "  ... printed for ops/releases" "$tmp/out" "----- ops/releases: v0.1.1-redpill.2 harness smoke -----"
 says "  ... the table in it" "$tmp/out" "| fake | pass |"
 check "  ... and kept it there" grep -qF "| fake | pass |" "$table"
 exits "harness smoke: a passing run beside a newer failed one" 0 sg FAKE_GH_RUNS="$(printf '[{"databaseId":9,"headSha":"%s","status":"completed","conclusion":"failure"},{"databaseId":8,"headSha":"%s","status":"completed","conclusion":"success"}]\n' "$smoke_sha" "$smoke_sha" >"$tmp/two.json"; echo "$tmp/two.json")" -- "$smoke_sha"
-says "  ... the passing one's report" "$log" "gh run download 8 "
+says "  ... the passing one's report" "$log" "gh api repos/pill-tech/pill/actions/artifacts/9008/zip"
 says "  ... warning of the newer failed run" "$tmp/err" "warning: a newer harness-smoke.yml run on $smoke_sha12 did not pass: run 9 (failure)"
 : >"$log"
 exits "harness smoke: no setting points the gate at another repository or workflow" 0 sg PILL_HARNESS_SMOKE_REPO=someone/else PILL_HARNESS_SMOKE_WORKFLOW=other.yml -- "$smoke_sha"
@@ -3539,7 +3554,7 @@ says_not "  ... never the other" "$log" "someone/else"
 : >"$log"
 exits "harness smoke: no run on the commit fails closed" 1 sg FAKE_GH_RUNS="$(printf '[]\n' >"$tmp/none.json"; echo "$tmp/none.json")" -- "$smoke_sha"
 says "  ... saying how to get one" "$tmp/err" "no harness-smoke.yml run on $smoke_sha: run .github/workflows/harness-smoke.yml"
-says_not "  ... nothing downloaded" "$log" "gh run download"
+says_not "  ... nothing downloaded" "$log" "gh api"
 exits "harness smoke: a failed run fails closed" 1 sg FAKE_GH_RUNS="$(runs_file failed completed failure)" -- "$smoke_sha"
 says "  ... saying it failed" "$tmp/err" "run on $smoke_sha failed (failure)"
 exits "harness smoke: an unfinished run fails closed" 1 sg FAKE_GH_RUNS="$(runs_file pending in_progress "")" -- "$smoke_sha"
@@ -3587,8 +3602,146 @@ exits "harness smoke: a harness the pins do not list fails closed" 1 sg FAKE_GH_
 says "  ... naming it" "$tmp/err" "it reports harnesses the pins do not list (bogus)"
 exits "harness smoke: a report with no pass table fails closed" 1 sg FAKE_GH_REPORT_DIR="$(d="$(report_dir notable '.')"; rm -f "$d/pass-table.md"; echo "$d")" -- "$smoke_sha"
 says "  ... saying so" "$tmp/err" "holds no report.json and pass-table.md"
-exits "harness smoke: a run with no report artifact fails closed" 1 sg FAKE_GH_DOWNLOAD_RC=1 -- "$smoke_sha"
+artifacts() { # name [id created_at expired]...: a run's artifact list, each its own page
+  local f="$tmp/artifacts-$1.json"; shift
+  while [ $# -gt 0 ]; do
+    jq -n --argjson id "$1" --arg at "$2" --argjson expired "$3" \
+      '{total_count: 1, artifacts: [{id: $id, name: "harness-smoke-report", expired: $expired, created_at: $at, updated_at: $at}]}'
+    shift 3
+  done | jq -s . >"$f"
+  echo "$f"
+}
+zip_dir() { # report-dir zip: that folder, zipped
+  python3 -I -c 'import shutil, sys; shutil.make_archive(sys.argv[2][:-4], "zip", sys.argv[1])' "$1" "$2"
+}
+exits "harness smoke: a run with no report artifact fails closed" 1 sg FAKE_GH_ARTIFACTS="$(artifacts none)" -- "$smoke_sha"
+says "  ... an answer with no page is no list" "$tmp/err" "run 101's artifact list cannot be read"
+printf '[{"total_count":1,"artifacts":[{"id":5,"name":"another-report","expired":false,"created_at":"2027-01-02T10:00:00Z"}]}]\n' >"$tmp/artifacts-other.json"
+exits "  ... nor does one of another name pass" 1 sg FAKE_GH_ARTIFACTS="$tmp/artifacts-other.json" -- "$smoke_sha"
 says "  ... saying so" "$tmp/err" "run 101 has no harness-smoke-report artifact"
+exits "harness smoke: an artifact list GitHub does not give fails closed" 1 sg FAKE_GH_ARTIFACTS_RC=1 -- "$smoke_sha"
+says "  ... saying why" "$tmp/err" "run 101's artifacts could not be listed (gh: HTTP 502: Bad Gateway)"
+exits "harness smoke: an artifact that does not download fails closed" 1 sg FAKE_GH_DOWNLOAD_RC=1 -- "$smoke_sha"
+says "  ... saying why" "$tmp/err" "run 101's harness-smoke-report artifact 9101 could not be downloaded (gh: HTTP 410: Artifact has expired)"
+# A run rerun in place keeps each attempt's artifact under the one name, ids
+# in no order: the newest by created_at is read, and no other ever is.
+zips="$tmp/smoke-zips"; rm -rf "$zips"; mkdir -p "$zips"
+zip_dir "$(report_dir attemptpass '.')" "$zips/18460109984.zip"
+zip_dir "$(report_dir attemptfail '.overall_status = "fail"')" "$zips/18461077335.zip"
+t1=2027-01-02T10:48:09Z t2=2027-01-02T10:56:48Z
+for order in "18461077335 $t1 false 18460109984 $t2 false" "18460109984 $t2 false 18461077335 $t1 false"; do
+  : >"$log"
+  # shellcheck disable=SC2086 # the list's words
+  exits "harness smoke: a rerun that passed, its failed first attempt's artifact of a higher id" 0 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$(artifacts rerun $order)" -- "$smoke_sha"
+  says "  ... the newest's report read" "$log" "actions/artifacts/18460109984/zip"
+  says_not "  ... never the first's" "$log" "actions/artifacts/18461077335/zip"
+done
+jq '{total_count: 2, artifacts: map(.artifacts[])}' "$tmp/artifacts-rerun.json" >"$tmp/artifacts-onepage.json"
+exits "  ... the same from one page, not an array of them" 0 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$tmp/artifacts-onepage.json" -- "$smoke_sha"
+: >"$log"
+exits "harness smoke: a rerun whose newest attempt failed fails closed" 1 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$(artifacts newfail 18460109984 $t1 false 18461077335 $t2 false)" -- "$smoke_sha"
+says "  ... saying so" "$tmp/err" "run 101: its overall_status is fail"
+says_not "  ... the older passing one never read" "$log" "actions/artifacts/18460109984/zip"
+exits "  ... of one created_at, the higher id is the newest" 1 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$(artifacts tie 18461077335 $t1 false 18460109984 $t1 false)" -- "$smoke_sha"
+says "  ... the failed one" "$tmp/err" "run 101: its overall_status is fail"
+exits "harness smoke: an older expired artifact beside a live newest one" 0 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$(artifacts oldexp 18461077335 $t1 true 18460109984 $t2 false)" -- "$smoke_sha"
+: >"$log"
+exits "harness smoke: an expired newest artifact beside an older live one fails closed" 1 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$(artifacts newexp 18460109984 $t1 false 18461077335 $t2 true)" -- "$smoke_sha"
+says "  ... saying so" "$tmp/err" "run 101's newest harness-smoke-report artifact (18461077335) has expired"
+says_not "  ... nothing downloaded" "$log" "/zip"
+exits "harness smoke: artifacts all expired fail closed" 1 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$(artifacts allexp 18461077335 $t1 true 18460109984 $t2 true)" -- "$smoke_sha"
+says "  ... saying so" "$tmp/err" "(18460109984) has expired"
+for bad in 'not json {' '[]' '{"message":"Not Found"}' '[{"artifacts":[{"id":5,"name":"harness-smoke-report","expired":false}]}]' '[{"artifacts":[{"id":"../5","name":"harness-smoke-report","expired":false,"created_at":"2027-01-02T10:00:00Z"}]}]'; do
+  printf '%s\n' "$bad" >"$tmp/artifacts-bad.json"
+  : >"$log"
+  exits "harness smoke: an artifact list of another shape fails closed" 1 sg FAKE_GH_ARTIFACTS="$tmp/artifacts-bad.json" -- "$smoke_sha"
+  says "  ... saying so" "$tmp/err" "run 101's artifact list cannot be read"
+  says_not "  ... nothing downloaded" "$log" "/zip"
+done
+printf '[{"artifacts":[{"id":5.5,"name":"harness-smoke-report","expired":false,"created_at":"2027-01-02T10:00:00Z"}]}]\n' >"$tmp/artifacts-bad.json"
+exits "harness smoke: an artifact id that is not digits alone fails closed" 1 sg FAKE_GH_ARTIFACTS="$tmp/artifacts-bad.json" -- "$smoke_sha"
+says "  ... saying so" "$tmp/err" "has no numeric id"
+# An artifact's zip is not trusted: each of these has the passing report in
+# it too, and one entry that stops it.
+cat >"$tmp/badzip.py" <<'PY'
+import stat, sys, warnings, zipfile
+
+kind, report, out = sys.argv[1:]
+warnings.simplefilter("ignore")
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for name in ("report.json", "pass-table.md"):
+        if not (kind == "symlink" and name == "pass-table.md"):
+            z.write(report + "/" + name, name)
+    if kind in ("symlink", "fifo"):
+        e = zipfile.ZipInfo("pass-table.md" if kind == "symlink" else "pipe")
+        e.create_system = 3
+        e.external_attr = ((stat.S_IFLNK if kind == "symlink" else stat.S_IFIFO) | 0o644) << 16
+        z.writestr(e, "/etc/passwd")
+    elif kind == "bomb":
+        z.writestr("contracts.log", b"\0" * (16 * 1024 * 1024))
+    elif kind == "twice":
+        z.writestr("report.json", "{}")
+    elif kind == "plain":
+        z.writestr("logs/", "")
+        z.writestr("logs/contracts.log", "ok")
+    else:
+        z.writestr({"traversal": "../escaped", "nested": "logs/../../escaped", "absolute": "/escaped", "drive": "C:escaped", "backslash": "..\\escaped"}[kind], "x")
+PY
+passing="$(report_dir zipped '.')"
+one="$(artifacts one 5 $t1 false)"
+unpacks() { # words kind rc: the gate on badzip.py's zip of that kind
+  rm -f "$zips/5.zip"
+  python3 -I "$tmp/badzip.py" "$2" "$passing" "$zips/5.zip"
+  exits "$1" "$3" sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$one" -- "$smoke_sha"
+}
+unpacks "harness smoke: an artifact with other plain files and a folder" plain 0
+holds "  ... only the report and the table taken out" test "$(cd "$tmp/sgw/smoke/run-101" && echo *)" = "artifact.zip artifacts.json pass-table.md report.json"
+while read -r kind why; do
+  unpacks "harness smoke: an artifact zip with a bad entry ($kind) fails closed" "$kind" 1
+  says "  ... saying why" "$tmp/err" "run 101's harness-smoke-report artifact 5 cannot be unpacked ($why"
+  holds "  ... nothing taken out of it" test ! -e "$tmp/sgw/smoke/run-101/report.json"
+  holds "  ... nor put beside it" test -z "$(find "$tmp/sgw" -name '*escaped*')"
+done <<'EOF'
+traversal unsafe path '../escaped'
+nested unsafe path 'logs/../../escaped'
+absolute unsafe path '/escaped'
+drive unsafe path 'C:escaped'
+backslash unsafe path
+symlink 'pass-table.md' is not a plain file
+fifo 'pipe' is not a plain file
+twice 'report.json' is in it twice
+bomb it unpacks to over 16 MiB
+EOF
+head -c 200 "$zips/18460109984.zip" >"$zips/5.zip"
+exits "harness smoke: an artifact cut short fails closed" 1 sg FAKE_GH_ZIPS="$zips" FAKE_GH_ARTIFACTS="$one" -- "$smoke_sha"
+says "  ... saying so" "$tmp/err" "cannot be unpacked (not a readable zip archive"
+# The exit trap deletes the sandbox the global id names, and sees a
+# function's own locals when it stops inside one: none may be called id.
+# The script's own cleanup and traps, with no sandbox made, then with one.
+trapped() { # sandbox-id command [VAR=value...]: command, sourced, under them
+  local box="$1" cmd="$2"; shift 2
+  env "$@" HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" FAKE_BOX="$tmp/box" PILL_HARNESS_SMOKE_GIT="$smokegit" \
+    bash -c ". '$script'; work='$tmp/trapw'; mkdir -p \"\$work\"; id='$box' cli='$bin/home-rust'; stop_legs() { :; }; $(sed -n "/^cleanup() {/,/^)' HUP/p" "$script")
+$cmd"
+}
+holds "the script's own cleanup and traps are found" sh -c "sed -n \"/^cleanup() {/,/^)' HUP/p\" '$script' | grep -q '^trap cleanup EXIT'"
+tg_stopped="jq() { kill -TERM \$\$; cat; }; telegram_app_env"
+for box in "" box-1; do
+  : >"$log"
+  exits "a smoke gate that fails${box:+, a sandbox made}" 1 trapped "$box" "harness_smoke_gate $smoke_sha 0.1.1-redpill.2 \"\$work\"" FAKE_GH_REPORT_DIR="$(report_dir trapfail '.overall_status = "fail"')"
+  says "  ... by the gate" "$tmp/err" "run 101: its overall_status is fail"
+  says_not "  ... deletes no sandbox named after the run" "$log" "delete 101"
+  says_not "  ... nor says it did" "$tmp/err" "sandbox 101"
+  holds "  ... only the run's own, if any" test "$(grep ' delete ' "$log")" = "${box:+home-rust delete $box}"
+  : >"$log"
+  exits "a run stopped while it reads Pill's Telegram app${box:+, a sandbox made}" 143 trapped "$box" "$tg_stopped" TELEGRAM_APP_CREDS_IN="$TG_JSON" PILL_TELEGRAM_API_ID="$TG_ID" PILL_TELEGRAM_API_HASH="$TG_HASH"
+  says_not "  ... deletes no sandbox named after its api_id" "$log" "$TG_ID"
+  says_not "  ... nor says it did" "$tmp/err" "$TG_ID"
+  : >"$log"
+  exits "Pill's Telegram app given by half${box:+, a sandbox made}" 1 trapped "$box" 'telegram_app_env || fail "not read"' PILL_TELEGRAM_API_ID="$TG_ID"
+  says_not "  ... deletes no sandbox named after its api_id" "$log" "$TG_ID"
+done
+holds "no function's local is called id" sh -c '! grep -nE "^[[:space:]]*local ([^#]*[[:space:]])?id(=|[[:space:]]|\$)" "$1"' _ "$script"
 exits "harness smoke: GitHub not answering fails closed" 1 sg FAKE_GH_LIST_RC=4 -- "$smoke_sha"
 says "  ... saying so" "$tmp/err" "could not ask GitHub"
 exits "harness smoke: a short commit is refused" 1 sg -- "$(printf '%s' "$smoke_sha" | cut -c1-12)"
@@ -3598,7 +3751,10 @@ nopins_sha="$(git -C "$smokegit" rev-parse HEAD)"
 git -C "$smokegit" checkout -q "$smoke_sha"
 exits "harness smoke: a commit with no harness pins fails closed" 1 sg -- "$nopins_sha"
 says "  ... saying so" "$tmp/err" "has no pill/packaging/harness-pins.json"
-exits "the gh stand-in fails loudly on any other call" 99 env CALLS="$log" "$bin/gh" api repos/pill-tech/pill
+for call in "api repos/pill-tech/pill" "api repos/someone/else/actions/artifacts/5/zip" "api --paginate repos/pill-tech/pill/actions/runs/5/artifacts" "run download 5"; do
+  # shellcheck disable=SC2086 # the call's words
+  exits "the gh stand-in fails loudly on any other call ($call)" 99 env CALLS="$log" "$bin/gh" $call
+done
 
 # The gate in a release: before anything is signed or published.
 pub_env=(env R2_ACCESS_KEY_ID=R2KEY R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HARNESS_SMOKE_GIT="$smokegit"

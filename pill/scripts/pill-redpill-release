@@ -1222,11 +1222,81 @@ smoke_report_problem() { # report.json sha pins-file
   [ -z "$extra" ] || echo "it reports harnesses the pins do not list ($(paste -sd, - <<<"$extra"))"
 }
 
+# The newest smoke report artifact in a run's artifact list (gh api's answer:
+# one page, or --slurp's array of them), as "<id> live" or "<id> expired";
+# nothing when it has none. A run rerun in place keeps each attempt's artifact
+# under the one name, and their ids do not follow their age, so the newest is
+# by created_at. Only ever that one: an older attempt's never stands in for
+# it, expired or not. Fails on a list that is not that shape.
+smoke_newest_artifact() { # artifacts.json
+  jq -r --arg n "$smoke_artifact" '
+    (if type == "array" then . else [.] end)
+    | if length > 0 and all(.[]; type == "object" and (.artifacts | type) == "array") then . else error("not an artifact list") end
+    | [.[].artifacts[] | select(.name == $n)]
+    | if all(.[]; (.id | type) == "number" and (.created_at | type) == "string"
+        and (.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))) then . else error("an artifact with no id or created_at") end
+    | sort_by(.created_at, .updated_at // "", .id)
+    | last // empty
+    | "\(.id) \(if .expired == false then "live" else "expired" end)"
+  ' "$1" 2>/dev/null
+}
+
+# Takes report.json and pass-table.md, where it has them, out of an artifact's
+# zip into <dir>; nothing else in it is written. Refuses, saying why, an
+# archive with any entry that is not a plain file or folder at a path inside
+# it, one named twice, or more than 16 MiB, packed or not.
+smoke_unpack() { # artifact.zip dir
+  python3 -I - "$1" "$2" <<'PY'
+import os, re, stat, sys, zipfile
+
+LIMIT = 16 * 1024 * 1024
+WANTED = ("report.json", "pass-table.md")
+
+
+def refuse(why):
+    sys.stderr.write(why + "\n")
+    sys.exit(1)
+
+
+src, dest = sys.argv[1:]
+try:
+    if os.path.getsize(src) > LIMIT:
+        refuse("the archive is over 16 MiB")
+    with zipfile.ZipFile(src) as z:
+        seen, total = set(), 0
+        for e in z.infolist():
+            name = e.orig_filename
+            path = name[:-1] if name.endswith("/") else name
+            if "\\" in name or "\0" in name or re.match("[A-Za-z]:", name) or any(p in ("", ".", "..") for p in path.split("/")):
+                refuse("unsafe path %a" % name)
+            kind = stat.S_IFMT(e.external_attr >> 16)
+            if kind not in (0, stat.S_IFDIR if name.endswith("/") else stat.S_IFREG):
+                refuse("%a is not a plain file" % name)
+            if path in seen:
+                refuse("%a is in it twice" % path)
+            seen.add(path)
+            total += e.file_size
+            if total > LIMIT:
+                refuse("it unpacks to over 16 MiB")
+        for name in WANTED:
+            if name not in seen:
+                continue
+            with z.open(name) as f:
+                data = f.read(LIMIT + 1)
+            if len(data) > LIMIT:
+                refuse("it unpacks to over 16 MiB")
+            with open(os.path.join(dest, name), "xb") as out:
+                out.write(data)
+except Exception as err:
+    refuse("not a readable zip archive: %a" % str(err))
+PY
+}
+
 # Checks the gate for <sha> (a full commit of $smoke_git) and keeps the
 # run's pass table as <dir>/v<version>-<sha12>.md, printing where. Exits 1,
 # saying how to get a green run, when there is none.
 harness_smoke_gate() { # sha version work-dir
-  local sha="$1" version="$2" work="$3" pins runs n id url problem="" first_problem="" d table out newer
+  local sha="$1" version="$2" work="$3" pins runs n run_id url problem="" first_problem="" d table out newer art art_id
   local fix="run .github/workflows/harness-smoke.yml (mode pinned) on $sha and wait for it to pass: gh workflow run $smoke_workflow --repo $smoke_repo --ref <the branch at $sha> -f mode=pinned"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "harness smoke gate: $sha is not a full commit"
   mkdir -p "$work/smoke"
@@ -1241,28 +1311,41 @@ harness_smoke_gate() { # sha version work-dir
   jq -e 'type == "array"' "$runs" >/dev/null 2>&1 || fail "harness smoke gate: GitHub's run list is not a JSON array"
   n="$(jq --arg s "$sha" '[.[] | select(.headSha == $s)] | length' "$runs")"
   [ "$n" -gt 0 ] || fail "harness smoke gate: no $smoke_workflow run on $sha: $fix"
-  for id in $(jq -r --arg s "$sha" '[.[] | select(.headSha == $s and .status == "completed" and .conclusion == "success")] | sort_by(-.databaseId) | .[].databaseId' "$runs"); do
-    [[ "$id" =~ ^[0-9]+$ ]] || continue
-    d="$work/smoke/run-$id"
+  for run_id in $(jq -r --arg s "$sha" '[.[] | select(.headSha == $s and .status == "completed" and .conclusion == "success")] | sort_by(-.databaseId) | .[].databaseId' "$runs"); do
+    [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+    d="$work/smoke/run-$run_id"
     rm -rf "$d"
     mkdir -p "$d"
-    if ! "$gh_bin" run download "$id" --repo "$smoke_repo" --name "$smoke_artifact" --dir "$d" >/dev/null 2>"$work/smoke/gh.err"; then
-      problem="run $id has no $smoke_artifact artifact"
+    art="" art_id=""
+    if ! "$gh_bin" api --paginate --slurp "repos/$smoke_repo/actions/runs/$run_id/artifacts?name=$smoke_artifact&per_page=100" >"$d/artifacts.json" 2>"$work/smoke/gh.err"; then
+      problem="run $run_id's artifacts could not be listed ($(tail -n 1 "$work/smoke/gh.err"))"
+    elif ! art="$(smoke_newest_artifact "$d/artifacts.json")"; then
+      problem="run $run_id's artifact list cannot be read"
+    elif [ -z "$art" ]; then
+      problem="run $run_id has no $smoke_artifact artifact"
+    elif art_id="${art%% *}"; [[ ! "$art_id" =~ ^[0-9]+$ ]]; then
+      problem="run $run_id's newest $smoke_artifact artifact has no numeric id"
+    elif [ "${art#* }" != live ]; then
+      problem="run $run_id's newest $smoke_artifact artifact ($art_id) has expired"
+    elif ! "$gh_bin" api "repos/$smoke_repo/actions/artifacts/$art_id/zip" >"$d/artifact.zip" 2>"$work/smoke/gh.err"; then
+      problem="run $run_id's $smoke_artifact artifact $art_id could not be downloaded ($(tail -n 1 "$work/smoke/gh.err"))"
+    elif ! smoke_unpack "$d/artifact.zip" "$d" 2>"$work/smoke/unpack.err"; then
+      problem="run $run_id's $smoke_artifact artifact $art_id cannot be unpacked ($(tail -n 1 "$work/smoke/unpack.err"))"
     elif [ ! -f "$d/report.json" ] || [ ! -f "$d/pass-table.md" ]; then
-      problem="run $id's $smoke_artifact holds no report.json and pass-table.md"
+      problem="run $run_id's $smoke_artifact holds no report.json and pass-table.md"
     else
       problem="$(smoke_report_problem "$d/report.json" "$sha" "$pins")"
-      [ -z "$problem" ] || problem="run $id: $problem"
+      [ -z "$problem" ] || problem="run $run_id: $problem"
     fi
     if [ -z "$problem" ]; then
-      url="$(jq -r --argjson i "$id" '.[] | select(.databaseId == $i) | .url // empty' "$runs")"
+      url="$(jq -r --argjson i "$run_id" '.[] | select(.databaseId == $i) | .url // empty' "$runs")"
       mkdir -p "$smoke_dir"
       out="$smoke_dir/v$version-${sha:0:12}.md"
       table="$d/pass-table.md"
       cp "$table" "$out"
-      echo "harness smoke: passed on ${sha:0:12} (run $id${url:+, $url}), pins sha256 $(sha256_of "$pins" | cut -c1-12), $(jq '.harnesses | length' "$pins") harnesses"
-      newer="$(jq -r --arg s "$sha" --argjson i "$id" '[.[] | select(.headSha == $s and .databaseId > $i and .status == "completed" and .conclusion != "success") | "run \(.databaseId) (\(.conclusion // "unknown"))"] | join(", ")' "$runs")" || newer="unknown (the run list cannot be read)"
-      [ -z "$newer" ] || echo "harness smoke: warning: a newer $smoke_workflow run on ${sha:0:12} did not pass: $newer; run $id, the newest passing one, is the one accepted" >&2
+      echo "harness smoke: passed on ${sha:0:12} (run $run_id${url:+, $url}), pins sha256 $(sha256_of "$pins" | cut -c1-12), $(jq '.harnesses | length' "$pins") harnesses"
+      newer="$(jq -r --arg s "$sha" --argjson i "$run_id" '[.[] | select(.headSha == $s and .databaseId > $i and .status == "completed" and .conclusion != "success") | "run \(.databaseId) (\(.conclusion // "unknown"))"] | join(", ")' "$runs")" || newer="unknown (the run list cannot be read)"
+      [ -z "$newer" ] || echo "harness smoke: warning: a newer $smoke_workflow run on ${sha:0:12} did not pass: $newer; run $run_id, the newest passing one, is the one accepted" >&2
       echo "harness smoke: pass table kept at $out; post it on ops/releases with v$version:"
       echo "----- ops/releases: v$version harness smoke -----"
       cat "$out"
@@ -1292,7 +1375,7 @@ harness_smoke_gate() { # sha version work-dir
 # is, which home-rust passes to `bash -c`, so both are in that script's
 # arguments on this machine and the builder while it runs.
 telegram_app_env() {
-  local creds="${TELEGRAM_APP_CREDS_IN:-}" id="${PILL_TELEGRAM_API_ID:-}" hash="${PILL_TELEGRAM_API_HASH:-}" pair="" from="PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH"
+  local creds="${TELEGRAM_APP_CREDS_IN:-}" tg_id="${PILL_TELEGRAM_API_ID:-}" hash="${PILL_TELEGRAM_API_HASH:-}" pair="" from="PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH"
   local id_in="${TG_API_ID_IN:-}" hash_in="${TG_API_HASH_IN:-}"
   unset TELEGRAM_APP_CREDS_IN TG_API_ID_IN TG_API_HASH_IN PILL_TELEGRAM_API_ID PILL_TELEGRAM_API_HASH
   if [ -n "$creds" ]; then
@@ -1302,17 +1385,17 @@ telegram_app_env() {
     else
       pair="$(printf '%s' "$creds" | python3 -I -c 'import json, sys; f = json.load(sys.stdin)["fields"]; print(f["api_id"], f["api_hash"])' 2>/dev/null)" || pair=""
     fi
-    id="${pair%% *}" hash="${pair#* }"
+    tg_id="${pair%% *}" hash="${pair#* }"
   elif [ -n "$id_in$hash_in" ]; then
-    from="TG_API_ID_IN and TG_API_HASH_IN" id="$id_in" hash="$hash_in"
-  elif [ -z "$id$hash" ]; then
+    from="TG_API_ID_IN and TG_API_HASH_IN" tg_id="$id_in" hash="$hash_in"
+  elif [ -z "$tg_id$hash" ]; then
     return 0
   fi
-  if [[ ! "$id" =~ ^[0-9]{3,12}$ || ! "$hash" =~ ^[0-9a-f]{32}$ ]]; then
+  if [[ ! "$tg_id" =~ ^[0-9]{3,12}$ || ! "$hash" =~ ^[0-9a-f]{32}$ ]]; then
     echo "pill-redpill-release: Pill's Telegram app is not whole in $from: an api_id of 3 to 12 digits and an api_hash of 32 lower-case hex digits; nothing was built" >&2
     return 1
   fi
-  export PILL_TELEGRAM_API_ID="$id" PILL_TELEGRAM_API_HASH="$hash"
+  export PILL_TELEGRAM_API_ID="$tg_id" PILL_TELEGRAM_API_HASH="$hash"
 }
 
 # What runs in pill/ on the builder, which has no git (the commit is the one
