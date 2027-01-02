@@ -1569,6 +1569,12 @@ pub const TAR_FILE_CHANGED: &str = ": file changed as we read it$";
 /// own, a folder, a pipe, a name that is empty or has a control character, any
 /// `includeIf`, more than 10 deep as Git has it, or more than 32 in all (a
 /// character each in `includes` in `gp`, as they are followed in subshells).
+/// So does a listing of more than 4 MiB, of one file or of all together (the
+/// bytes so far are in `listed` in `gp`, a number alone): Git says a section's
+/// whole name again for each key in it, so a config of 1 MiB may list as more
+/// than 100 GiB, and the shell holds it. It is cut off as it is read, three
+/// bytes past that, as the shell drops the line breaks at its end (two at
+/// most): one cut off is always over, and never taken for a whole one.
 ///
 /// `gread` leaves that in `gy`, or says why not: `g3` is then the common
 /// config, and `g4` the worktree's own over it, where it has one
@@ -1641,7 +1647,10 @@ gno() { printf 'unread\001%s\n' "$1"; exit 1; }
 gnone() { gy=$1; while :; do case "$gy" in */*) gy=${gy%/*};; *) return 1;; esac; [ -n "$gy" ] || gy=/
 [ -d "$gy" ] || { [ ! -L "$gy" ] && { [ ! -e "$gy" ] || [ -f "$gy" ]; } && continue; return 1; }
 gz=$(cd -P "$gy/" 2>/dev/null && rp && printf x) || return 1; gz=${gz%x}; case "${gz%/}/" in "$gx"/*|"$gq"/*|"${gw%/}"/*) return 0;; esac; return 1; done; }
-gflat() ( s=$( { gg "$1" --null --list || printf '\000unread\000'; } | LC_ALL=C tr '\001\n\000' '\002\001\n'); i=0
+gflat() ( k=$(cat "$gp/listed") && [ -n "$k" ] || gno "cannot be read"
+s=$( { gg "$1" --null --list || printf '\000unread\000' 2>/dev/null; } | head -c "$((4194307 - k))" | LC_ALL=C tr '\001\n\000' '\002\001\n'); i=0
+n=$(printf '%s' "$s" | wc -c | tr -d ' '); [ -n "$n" ] && k=$((k + n)) && [ "$k" -le 4194304 ] || gno "comes to more than 4 MiB of settings, with all it includes (each key is counted with its section's whole name)"
+printf '%s' "$k" > "$gp/listed" || gno "cannot be read"
 while :; do v=$(printf '%s\n' "$s" | LC_ALL=C awk -v i="$i" 'r != "" || NR <= i { next }
 $0 == "unread" { r = NR " unread" }
 /^includeif[.]/ { r = NR " if" }
@@ -1681,7 +1690,7 @@ gwhole "$gq" && { [ "$gx" = "$gq" ] || gwhole "$gx"; } || { gn "a part of which 
 ga || { gn "that borrows objects from another folder"; return 2; }
 gp=$(mktemp -d "${TMPDIR:-/tmp}/pill-git-XXXXXXXXXX") && gp=$(cd "$gp" && rp) && [ -n "$gp" ] || { gn "and this machine's temporary folder cannot be written"; return 2; }
 case "$gp/" in "${gw%/}"/*|"$gq"/*) gn "that holds this machine's temporary folder"; return 2;; esac
-g3=; g4=; gread "$gq/config" || return 2; g3=$gy
+g3=; g4=; printf 0 > "$gp/listed"; gread "$gq/config" || return 2; g3=$gy
 gsaid extensions.worktreeconfig --type=bool || { gn "whose config cannot be read"; return 2; }
 if [ "$gy" = true ]; then gread "$gx/config.worktree" || return 2; g4=$gy; fi
 if [ "$gx" = "$gq" ]; then
@@ -5387,6 +5396,65 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         symlink(&outside, git.join("out")).unwrap();
         std::fs::write(git.join("config"), format!("{plain}{}", include("out"))).unwrap();
         pack_refused(&dir, &repo, "a part of which is a link that leads out of it");
+    }
+
+    /// Git says a section's whole name again for each key in it, so a small
+    /// config may list as far more than a machine holds: one is refused past
+    /// 4 MiB, whether its own, one it includes, or all of them together.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_refuses_a_config_that_lists_as_far_more_than_it_is() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("config-listed");
+        let repo = dir.0.join("repo");
+        dir.write("repo/a.txt", b"a");
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        let git = repo.join(".git");
+        let plain = std::fs::read_to_string(git.join("config")).unwrap();
+        let config = |said: &str| std::fs::write(git.join("config"), format!("{plain}{said}")).unwrap();
+        // Each key lists as `a.<name>.k` and the NUL that ends it.
+        let keys = |name: usize, keys: usize| format!("[a \"{}\"]\n{}", "x".repeat(name), "k\n".repeat(keys));
+        let include = |path: &str| format!("[include]\n\tpath = {path}\n");
+        let over = "comes to more than 4 MiB of settings";
+        // 48 KiB, which lists as 256 MiB.
+        let hostile = keys(32 << 10, 8 << 10);
+        config(&hostile);
+        pack_refused(&dir, &repo, over);
+        dir.write("repo/.git/hostile", hostile.as_bytes());
+        dir.write("repo/.git/further", include("hostile").as_bytes());
+        for path in ["hostile", "further"] {
+            config(&include(path));
+            pack_refused(&dir, &repo, over);
+        }
+        config("");
+        std::fs::write(git.join("config.worktree"), &hostile).unwrap();
+        pack_refused(&dir, &repo, over);
+        std::fs::remove_file(git.join("config.worktree")).unwrap();
+        // None of these is over alone: 1 MiB each, the last of them in the
+        // worktree's own config.
+        dir.write("repo/.git/part", keys((8 << 10) - 5, 128).as_bytes());
+        config(&include("part").repeat(3));
+        pack_sent(&dir, &repo, &["a.txt"]);
+        config(&include("part").repeat(4));
+        pack_refused(&dir, &repo, over);
+        config(&include("part").repeat(3));
+        std::fs::write(git.join("config.worktree"), include("part")).unwrap();
+        pack_refused(&dir, &repo, over);
+        std::fs::remove_file(git.join("config.worktree")).unwrap();
+        // To the byte: the NUL at the end of a listing is not counted.
+        config("");
+        let listed = git_in(&repo, &["config", "--file", ".git/config", "--null", "--list"]).len();
+        let last = |over: usize| format!("{}[b \"{}\"]\nk\n", keys((8 << 10) - 5, 511), "y".repeat((8 << 10) - 4 - listed + over));
+        config(&last(0));
+        assert_eq!(git_in(&repo, &["config", "--file", ".git/config", "--null", "--list"]).len(), (4 << 20) + 1);
+        pack_sent(&dir, &repo, &["a.txt"]);
+        for more in 1..=4 {
+            config(&last(more));
+            pack_refused(&dir, &repo, over);
+        }
     }
 
     /// Another repository's commit is never read through a list of packs that
