@@ -808,6 +808,21 @@ struct ClaimedSend {
     command: String,
     message_id: String,
     said: Said,
+    /// A Stop sent after it has cancelled it ([`UnderWay::send_stopped`]).
+    stopped: bool,
+}
+
+impl UnderWay {
+    /// Whether a Stop sent after the Run or Steer being executed has cancelled
+    /// it: what that Stop froze is not this send's to thaw. Kept here once it
+    /// is so, apart from the Stop's mark, which goes by the message's id: a
+    /// dispatch of the same message that crosses with this one may take it.
+    /// The lock is to be held until the queue is thawed: a Stop says so under
+    /// it ([`DocHost::cancel_pending_prompts`]) and freezes the queue after, so
+    /// it is seen here, or its freeze comes last.
+    fn send_stopped(&self) -> bool {
+        self.send.as_ref().is_some_and(|send| send.stopped)
+    }
 }
 
 /// Holds what [`DocHost::claim_id`] claimed, until the message is in the chat
@@ -969,6 +984,8 @@ impl Drop for TakenRow<'_> {
 /// there ([`DocHost::hold_until_turn_end`]).
 const HELD_FOR_TURN: &str = "held until the turn ends";
 const HELD_FOR_UPDATE: &str = "held until the agent update finishes";
+/// What a prompt sent before a Stop that came first is resolved with.
+const CANCELLED_BY_STOP: &str = "cancelled by the Stop sent after it";
 
 /// Whether a command so resolved left its message in the queue.
 fn was_held(resolution: Option<&str>) -> bool {
@@ -6344,29 +6361,25 @@ impl DocHost {
     }
 
     /// The row `item`, taken because someone said now, goes out, which thaws
-    /// the queue as any explicit send does. Where no run took it (a Stop
-    /// cancelled it) nothing was sent, and the queue is left as it was: frozen
-    /// if it was, and the turn now running still its own if it was. Under
-    /// `drain_lock`.
+    /// the queue as any explicit send does, once a run has taken it. Where none
+    /// did (a Stop cancelled it, or it failed) nothing was sent, and nothing
+    /// here touches the freeze or whose turn is running: another send may have
+    /// thawed the queue meanwhile. Under `drain_lock`, which a Stop's freeze
+    /// waits for.
     async fn send_taken_now(
         &self,
         handle: &Arc<ChatDocHandle>,
         item: &QueuedMessage,
         send: QueueSend,
     ) -> Result<(), EngineError> {
-        let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
-        let turn_since = handle.queue_turn_since.swap(0, Ordering::AcqRel);
         handle.publish_queue();
-        let sent = self.dispatch_queued(handle, item, send).await;
-        if was_paused && !matches!(sent, Ok(true)) {
-            handle.queue_paused.store(true, Ordering::Release);
-        }
-        match sent {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                handle.queue_turn_since.store(turn_since, Ordering::Release);
+        match self.dispatch_queued(handle, item, send).await {
+            Ok(true) => {
+                handle.queue_turn_since.store(0, Ordering::Release);
+                handle.queue_paused.store(false, Ordering::Release);
                 Ok(())
             }
+            Ok(false) => Ok(()),
             Err(err) => {
                 // Put it back rather than swallowing what the user typed — at the
                 // head, because the user just said this one was the urgent one.
@@ -6561,13 +6574,18 @@ impl DocHost {
             handle.publish_queue();
             let since = if explicit { 0 } else { now_ms() };
             handle.queue_turn_since.store(since, Ordering::Release);
-            if let Err(err) = self.dispatch_queued(handle, &item, send).await {
-                tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
-                handle.queue_turn_since.store(0, Ordering::Release);
-                handle.queue_paused.store(true, Ordering::Release);
-                let _ = handle.doc.insert_queued(0, &item);
-                handle.publish_queue();
-                return;
+            match self.dispatch_queued(handle, &item, send).await {
+                Ok(true) => {}
+                // No turn began, for a later one to be taken for.
+                Ok(false) => handle.queue_turn_since.store(0, Ordering::Release),
+                Err(err) => {
+                    tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
+                    handle.queue_turn_since.store(0, Ordering::Release);
+                    handle.queue_paused.store(true, Ordering::Release);
+                    let _ = handle.doc.insert_queued(0, &item);
+                    handle.publish_queue();
+                    return;
+                }
             }
         }
     }
@@ -7098,7 +7116,9 @@ impl DocHost {
         }
         #[cfg(test)]
         self.at_seam(CancelSeam::Looked);
-        under_way.send = Some(ClaimedSend { command: entry.id.clone(), message_id, said });
+        let stopped =
+            self.sessions().is_some_and(|sessions| sessions.cancelled_with_command(&handle.chat_id, &entry.id).is_some());
+        under_way.send = Some(ClaimedSend { command: entry.id.clone(), message_id, said, stopped });
         Ok(Some((Some(ClaimedId(handle)), entry)))
     }
 
@@ -7161,12 +7181,14 @@ impl DocHost {
             queued_message_prompt(&item.text, &attachments)
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
-        // A Stop cancelled it, marked while its command was pending and held
-        // only after that Stop had cleared the held ones
-        // ([`Self::cancel_held_sends`]). Out of the queue, and no dispatch
-        // writes it: still the user's message, it stays in the transcript,
-        // unrun. (Written already, this changes nothing. Never an error, which
-        // would put the row back with its mark spent, to run.)
+        // A Stop cancelled it, marked in the queue already with its command yet
+        // to be resolved, and not cleared from there
+        // ([`Self::cancel_held_sends`]): a host's own stop clears none. (Marked
+        // before, it is never held: [`Self::hold_until_turn_end`].) Out of the
+        // queue, and no dispatch writes it: still the user's message, it stays
+        // in the transcript, unrun. (Written already, this changes nothing.
+        // Never an error, which would put the row back with its mark spent, to
+        // run.)
         let show_unrun = |whole: &str| {
             if let Err(err) = handle.write_user_message(&message_id, whole, item.issued_at.min(now_ms())) {
                 tracing::warn!(chat = %chat_id, error = %err, "cancelled queued message write failed");
@@ -7251,26 +7273,16 @@ impl DocHost {
     /// The Run or Steer being executed has been taken by a run: the deliberate
     /// action that thaws a queue frozen by Cancel, and makes the turn now
     /// running no longer the queue's own: how it ends never pauses it (B75).
-    /// Not where a Stop has marked the send meanwhile
-    /// ([`Self::send_stopped`]).
+    /// Not where a Stop has cancelled the send meanwhile
+    /// ([`UnderWay::send_stopped`]).
     fn thaw_after_send(&self, handle: &ChatDocHandle) {
         #[cfg(test)]
         self.at_seam(CancelSeam::Thawing);
         let under_way = lock(&handle.under_way);
-        if !self.send_stopped(handle, under_way.send.as_ref()) {
+        if !under_way.send_stopped() {
             handle.queue_turn_since.store(0, Ordering::Release);
             handle.queue_paused.store(false, Ordering::Release);
         }
-    }
-
-    /// Whether a Stop sent after `send` has marked it: what that Stop froze is
-    /// not this send's to thaw. Under `under_way`, to be held until the queue
-    /// is thawed: a Stop marks the sends before it there
-    /// ([`Self::cancel_pending_prompts`]) and freezes the queue after, so its
-    /// mark is seen here, or its freeze comes last.
-    fn send_stopped(&self, handle: &ChatDocHandle, send: Option<&ClaimedSend>) -> bool {
-        send.zip(self.sessions())
-            .is_some_and(|(send, sessions)| sessions.cancelled_with_command(&handle.chat_id, &send.command).is_some())
     }
 
     /// Persist remote host discovery separately from the outgoing room rows.
@@ -8364,7 +8376,7 @@ impl DocHost {
     /// ([`Self::may_have_left`]). Another message's row under the same id is no
     /// reason to: nobody stopped it, and the mark would drop it. A send
     /// held for the turn's end ([`Self::hold_until_turn_end`]) goes from
-    /// there, and one queued only after the Stop had cleared the held ones
+    /// there, and where the Stop clears no held ones
     /// ([`Self::cancel_held_sends`]) has nothing but its mark to stop it. A
     /// row taken out unsent takes its mark with it. One being delivered now is
     /// in the queue no longer ([`UnderWay`]), its dispatch perhaps yet to
@@ -8428,7 +8440,7 @@ impl DocHost {
         #[cfg(test)]
         self.at_seam(CancelSeam::FoundPending);
         {
-            let under_way = lock(&handle.under_way);
+            let mut under_way = lock(&handle.under_way);
             let commands = handle.doc.read_commands().unwrap_or_default();
             let queue = handle.doc.read_queue();
             let renamed = lock(&handle.renamed_sends);
@@ -8441,6 +8453,11 @@ impl DocHost {
                 };
                 if self.command_over(&commands, command_id) && !to_go() {
                     continue;
+                }
+                // Being executed, it is told apart from its mark, which may be
+                // taken before it has looked ([`UnderWay::send_stopped`]).
+                if let Some(send) = under_way.send.as_mut().filter(|send| send.command == *command_id) {
+                    send.stopped = true;
                 }
                 // Another message that has that id would be dropped for this
                 // one. This one has yet to claim the id: its mark is back
@@ -8569,7 +8586,7 @@ impl DocHost {
                 tracing::info!(chat = %chat_id, "steer only for the running turn sent before a Stop that has acted: refused");
                 return Ok((
                     SessionCommandStatus::Rejected,
-                    Some("cancelled by the Stop sent after it".into()),
+                    Some(CANCELLED_BY_STOP.into()),
                 ));
             }
             // Still the user's message: it stays in the transcript, unrun.
@@ -8582,7 +8599,7 @@ impl DocHost {
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
             return Ok((
                 SessionCommandStatus::Applied,
-                Some("cancelled by the Stop sent after it".into()),
+                Some(CANCELLED_BY_STOP.into()),
             ));
         }
         #[cfg(test)]
@@ -8705,7 +8722,7 @@ impl DocHost {
                     || sent_before_turn
                     || sessions.defers_to_turn_end(chat_id, Some((harness, &request)))
                 {
-                    self.hold_until_turn_end(
+                    let held = self.hold_until_turn_end(
                         handle,
                         message_id,
                         &request.combined_prompt(),
@@ -8716,7 +8733,7 @@ impl DocHost {
                     )?;
                     return Ok((
                         SessionCommandStatus::Applied,
-                        Some(HELD_FOR_TURN.into()),
+                        Some(if held { HELD_FOR_TURN } else { CANCELLED_BY_STOP }.into()),
                     ));
                 }
                 // Timestamp canonicalization: the user message lands in
@@ -8926,6 +8943,14 @@ impl DocHost {
         })
     }
 
+    /// The message of the command being executed waits in the queue for the
+    /// turn now running to end: a Run with the `request` it was sent with, a
+    /// steer ahead of what is merely queued. `false`: it does not, for a Stop
+    /// sent after it has cancelled it ([`UnderWay::send_stopped`]). It is in the
+    /// transcript, unrun: that Stop may have cleared the held ones already
+    /// ([`Self::cancel_held_sends`]), and as a row it would wait in the queue
+    /// that Stop froze, to be edited and sent for nothing, or to run after all
+    /// once a restart has forgotten the mark.
     #[allow(clippy::too_many_arguments)]
     fn hold_until_turn_end(
         &self,
@@ -8936,7 +8961,7 @@ impl DocHost {
         steer: bool,
         request: Option<&zeron_proto::RunRequest>,
         attachments: &[String],
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         // A held run's files are its request's; a held steer's, its own
         // (`Steer::attachments`): the drain gives them to the run it starts.
         let mut item = QueuedMessage {
@@ -8953,9 +8978,8 @@ impl DocHost {
         // Until the row is in, so that its id is the send's or the row's
         // throughout, and never both's.
         let mut under_way = lock(&handle.under_way);
-        let send = under_way.send.take_if(|send| send.message_id == item.id);
+        let mut send = under_way.send.take_if(|send| send.message_id == item.id);
         item.by_agent = send.as_ref().is_some_and(|send| send.said.by_agent);
-        let stopped = self.send_stopped(handle, send.as_ref());
         let queue = handle.doc.read_queue()?;
         let there: Vec<&QueuedMessage> = queue.iter().filter(|row| row.id == item.id).collect();
         // (Both as sent, not as shown: this one is no row yet.)
@@ -8964,11 +8988,25 @@ impl DocHost {
         if clash {
             // It synced since this one's id was found free.
             item.id = new_id();
-        }
-        if let Some(send) = send {
-            if clash {
+            if let Some(send) = &send {
                 self.rename_send(handle, &send.command, &item.id);
             }
+        }
+        let waits = !there.is_empty() && !clash; // a redelivered command: already held
+        if !waits && let Some(send) = send.take_if(|send| send.stopped) {
+            // (Under way till its command is over, which spends the mark.)
+            under_way.send = Some(ClaimedSend { message_id: item.id.clone(), ..send });
+            drop(under_way);
+            tracing::info!(chat = %handle.chat_id, "send cancelled by a later Stop: not held for the turn's end");
+            // As the queue would have sent it.
+            let whole =
+                if request.is_some() { item.text } else { queued_message_prompt(&item.text, &item.attachments) };
+            if let Err(err) = handle.write_user_message(&item.id, &whole, item.issued_at) {
+                tracing::warn!(chat = %handle.chat_id, error = %err, "cancelled send write failed");
+            }
+            return Ok(false);
+        }
+        if let Some(send) = send {
             let mut left = lock(&handle.left_rows);
             left.retain(|row, _| {
                 *row == item.id
@@ -8978,8 +9016,8 @@ impl DocHost {
             let by = LeftBy { command: send.command, row };
             left.entry(item.id.clone()).or_default().push(by);
         }
-        if !there.is_empty() && !clash {
-            return Ok(()); // a redelivered command: already held
+        if waits {
+            return Ok(true);
         }
         if let Some(request) = request {
             lock(&handle.held_sends).insert(item.key(), request.clone());
@@ -8993,15 +9031,13 @@ impl DocHost {
         }
         // Sending is the deliberate action that thaws a queue frozen by Cancel,
         // and makes the turn now running no longer the queue's own: how it
-        // ends never holds this send back (B75). Not a send that Cancel came
-        // after: it only waits here to be dropped, and the rest stay frozen.
-        if !stopped {
-            handle.queue_turn_since.store(0, Ordering::Release);
-            handle.queue_paused.store(false, Ordering::Release);
-        }
+        // ends never holds this send back (B75). (A Cancel sent after it that
+        // comes now freezes the queue after this, and takes the row out.)
+        handle.queue_turn_since.store(0, Ordering::Release);
+        handle.queue_paused.store(false, Ordering::Release);
         drop(under_way);
         handle.publish_queue();
-        Ok(())
+        Ok(true)
     }
 
     /// [`Self::deliver_prompt`]'s steer only into the turn running now
@@ -9058,7 +9094,7 @@ impl DocHost {
                 #[cfg(test)]
                 self.at_seam(CancelSeam::Thawing);
                 let under_way = lock(&handle.under_way);
-                if !self.send_stopped(handle, under_way.send.as_ref()) {
+                if !under_way.send_stopped() {
                     handle.queue_paused.store(false, Ordering::Release);
                 }
                 Ok((SessionCommandStatus::Applied, None))
@@ -9141,10 +9177,10 @@ impl DocHost {
             && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
         {
             let id = message_id.unwrap_or_else(new_id);
-            self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
+            let held = self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
             return Ok((
                 SessionCommandStatus::Applied,
-                Some(HELD_FOR_TURN.into()),
+                Some(if held { HELD_FOR_TURN } else { CANCELLED_BY_STOP }.into()),
             ));
         }
         // The transcript shows the send while mailbox backpressure holds it.
@@ -9204,13 +9240,13 @@ impl DocHost {
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = message_id.unwrap_or_else(new_id);
-                self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
+                let held = self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
                 // The completed turn's status publication normally re-drains
                 // this queue. Also cover completion racing the enqueue itself.
                 self.drain_queue(handle).await;
                 Ok((
                     SessionCommandStatus::Applied,
-                    Some(HELD_FOR_UPDATE.into()),
+                    Some(if held { HELD_FOR_UPDATE } else { CANCELLED_BY_STOP }.into()),
                 ))
             }
         }
@@ -14222,13 +14258,14 @@ mod sent_message_tests {
         rig.close().await;
     }
 
-    /// A send a Stop marks while it is pending, and that is held for the turn's
-    /// end only after the Stop cleared the held ones, is shown once and never
-    /// runs, however its row then leaves the queue: a run or a steer, a
-    /// person's or an agent's, with files or without.
+    /// A send a Stop marks while it is pending is shown once and never runs: a
+    /// run or a steer, a person's or an agent's, with files or without. Marked
+    /// before it is held for the turn's end, it never is. Marked in the queue,
+    /// by a Stop that clears none of the held ones, it is so however its row
+    /// then leaves.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_send_held_after_the_stop_that_cancelled_it_is_shown_once_unrun() {
-        for way in ["the drain", "sent now", "steered now"] {
+        for way in ["never held", "the drain", "sent now", "steered now"] {
             for (kind, by_agent, file) in
                 [("run", false, false), ("run", true, false), ("steer", false, false), ("steer", true, false), ("steer", false, true)]
             {
@@ -14249,17 +14286,25 @@ mod sent_message_tests {
                 if file && let SessionCommandPayload::Steer { attachments, .. } = &mut second.payload {
                     attachments.push("/tmp/a.png".into());
                 }
+                let held = way != "never held";
+                if held {
+                    rig.as_the_next_executes(|host| assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap()));
+                }
                 rig.send(&second);
-                // The Stop, which finds it pending, and none held yet.
-                assert!(rig.host().cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap(), "{what}");
-                {
+                if !held {
+                    // The Stop, which finds it pending, and none held yet.
+                    assert!(rig.host().cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap(), "{what}");
                     let _no_drain = rig.handle.drain_lock.lock().await;
                     rig.host().cancel_held_sends(&rig.handle);
                 }
                 drop(held_back);
                 rig.host().drain_commands(&rig.handle).await;
-                assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(HELD_FOR_TURN), "{what}");
-                assert!(rig.queued("m-2") && rig.marked("c-2") && rig.users() == ["m-1"], "{what}: the premise");
+                let why = if held { HELD_FOR_TURN } else { CANCELLED_BY_STOP };
+                assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(why), "{what}");
+                // Its outcome is written, and what is done after that with it.
+                drop(rig.handle.command_drain_lock.lock().await);
+                assert_eq!((rig.queued("m-2"), rig.marked("c-2")), (held, held), "{what}: the premise");
+                assert_eq!(rig.users().len(), if held { 1 } else { 2 }, "{what}: shown at once where it is not held");
 
                 if way != "the drain" {
                     rig.pause().await;
@@ -14287,10 +14332,12 @@ mod sent_message_tests {
         }
     }
 
-    /// A send a Stop marks while it is pending, and that is held for the turn's
-    /// end only once the Stop has frozen the queue, leaves it frozen: what else
-    /// waits there goes out with the next send someone makes, and not before.
-    /// One made after the Stop thaws it, held or not.
+    /// A send a Stop marks while it is pending, and that comes to be held for
+    /// the turn's end only once the Stop has frozen the queue, leaves it frozen:
+    /// what else waits there goes out with the next send someone makes, and not
+    /// before. It is no row of that queue itself, to be edited there in vain or
+    /// to run once a restart has forgotten the Stop: it is shown unrun, and
+    /// said again it runs. One made after the Stop thaws the queue.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_send_held_after_the_stop_that_cancelled_it_leaves_the_queue_frozen() {
         for (kind, stopped) in [("run", true), ("steer", true), ("run", false), ("steer", false)] {
@@ -14309,9 +14356,20 @@ mod sent_message_tests {
             rig.pause().await;
             drop(held_back);
             rig.host().drain_commands(&rig.handle).await;
-            assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(HELD_FOR_TURN), "{what}");
-            assert_eq!(rig.marked("c-2"), stopped, "{what}: the premise");
+            let why = if stopped { CANCELLED_BY_STOP } else { HELD_FOR_TURN };
+            assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(why), "{what}");
+            // Its outcome is written, and what is done after that with it.
+            drop(rig.handle.command_drain_lock.lock().await);
+            assert!(rig.core.sessions.turn_in_flight(CHAT), "{what}: the premise");
             assert_eq!(rig.paused(), stopped, "{what}");
+            assert_eq!(rig.queued("m-2"), !stopped, "{what}");
+            assert!(!rig.marked("c-2"), "{what}: the mark is spent");
+            if stopped {
+                assert_eq!(rig.users(), ["m-1", "m-2"], "{what}: shown at once, unrun");
+                assert!(!rig.host().update_queued_message(CHAT, "m-2", "reworded").unwrap(), "{what}: no row to edit");
+                let edit = rig.host().begin_queued_message_edit(CHAT, "m-2", "here", "editor").await.unwrap();
+                assert!(matches!(edit, BeginQueueEditOutcome::Missing), "{what}: nor to hold for an edit");
+            }
 
             assert!(rig.core.sessions.interrupt(CHAT).await.unwrap(), "{what}");
             rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
@@ -14319,7 +14377,7 @@ mod sent_message_tests {
                 rig.stays_frozen(&other, &what).await;
                 rig.a_new_send_thaws(&what).await;
                 assert_eq!(rig.was_told("second"), 0, "{what}: stopped before it began");
-                rig.until(&what, || rig.users().iter().any(|id| id == "m-2")).await;
+                rig.runs_again("m-2", "again").await;
             } else {
                 rig.until(&what, || rig.was_told("second") == 1 && rig.was_told("other") == 1).await;
             }
@@ -14387,6 +14445,236 @@ mod sent_message_tests {
             rig.a_new_send_thaws(kind).await;
             rig.close().await;
         }
+    }
+
+    /// Nor where the Stop's mark is gone by the time it would thaw the queue:
+    /// the mark goes by the message's id, and a steer taken into a turn whose
+    /// tool is stopped goes again meanwhile under that id, taking it
+    /// ([`SessionsEngine::steer_now_into`]). That the Stop came is not forgotten
+    /// with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_whose_mark_is_taken_meanwhile_keeps_the_queue_frozen() {
+        for (kind, stopped) in [
+            ("run", true),
+            ("steer", true),
+            ("taken steer", true),
+            ("steer for the running turn", true),
+            ("run", false),
+            ("taken steer", false),
+        ] {
+            let what = format!("{kind}, stopped: {stopped}");
+            let taken = kind != "run" && kind != "steer";
+            let rig = Rig::on(CHAT, taken.then(|| Arc::new(tokio::sync::Notify::new())));
+            if taken {
+                rig.works().await;
+            } else {
+                rig.says("by row", "c-1", "m-1", "first").await;
+            }
+            rig.pause().await;
+            let other = rig.host().queue_message(CHAT, "other", Vec::new()).unwrap();
+            let (host, handle, once) = (rig.host().clone(), rig.handle.clone(), AtomicBool::new(false));
+            let sessions = rig.core.sessions.clone();
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam == CancelSeam::Thawing && !once.swap(true, Ordering::AcqRel) {
+                    if stopped {
+                        assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap(), "still pending");
+                        assert!(sessions.take_cancelled_message(CHAT, "m-2"), "as the steer sent again takes it");
+                    }
+                    handle.queue_paused.store(true, Ordering::Release);
+                }
+            }));
+            let mut second = Rig::prompt(if kind == "run" { "run" } else { "steer" }, "c-2", "m-2", "hold: second");
+            if kind == "steer for the running turn"
+                && let SessionCommandPayload::Steer { only_if_running, .. } = &mut second.payload
+            {
+                *only_if_running = true;
+            }
+            rig.send(&second);
+            assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied, "{what}");
+            assert!(!rig.marked("c-2"), "{what}: the premise");
+            assert_eq!(rig.paused(), stopped, "{what}");
+            // (A taken steer is the turn's: with no mark, its end may send it.)
+            if !taken {
+                assert!(rig.core.sessions.interrupt(CHAT).await.unwrap(), "{what}");
+                rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
+                if stopped {
+                    rig.stays_frozen(&other, &what).await;
+                    rig.a_new_send_thaws(&what).await;
+                } else {
+                    rig.until(&what, || rig.was_told("other") == 1).await;
+                }
+            }
+            rig.close().await;
+        }
+    }
+
+    /// The Stop as its sender sends it, a command of its own, whichever step of
+    /// a send before it it comes at: still to be looked at, about to be held or
+    /// dispatched, or taken by a run and about to thaw the queue. The turn is
+    /// stopped, the send leaves no row behind, and the queue stays frozen until
+    /// someone's next send.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_command_keeps_the_queue_frozen_whenever_the_send_before_it_acts() {
+        for (kind, at) in [
+            ("run", None),
+            ("steer", None),
+            ("steer", Some(CancelSeam::Allowed)),
+            ("run", Some(CancelSeam::Thawing)),
+            ("steer", Some(CancelSeam::Thawing)),
+        ] {
+            let what = format!("{kind}, the Stop at {at:?}");
+            let rig = Rig::new();
+            if at == Some(CancelSeam::Thawing) {
+                rig.says("by row", "c-1", "m-1", "first").await;
+            } else {
+                rig.works().await;
+            }
+            rig.pause().await;
+            let other = rig.host().queue_message(CHAT, "other", Vec::new()).unwrap();
+            let stop = SessionCommandEntry { payload: SessionCommandPayload::Interrupt {}, ..pending_steer("c-3", "c-3", false) };
+            let mut second = Rig::prompt(kind, "c-2", "m-2", "hold: second");
+            // (Only an agent's send has that step.)
+            second.by_agent = at == Some(CancelSeam::Allowed);
+            if let Some(at) = at {
+                let (handle, stop, once) = (rig.handle.clone(), stop.clone(), AtomicBool::new(false));
+                *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                    if seam != at || once.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    // Thawed by another send, say, with the turn still running.
+                    handle.queue_paused.store(false, Ordering::Release);
+                    handle.doc.queue_command(&stop).unwrap();
+                    tokio::task::block_in_place(|| {
+                        let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                        while !handle.queue_paused.load(Ordering::Acquire) {
+                            assert!(std::time::Instant::now() < by, "the Stop never froze the queue");
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                    });
+                }));
+                rig.send(&second);
+            } else {
+                // The Stop gives up waiting for it.
+                let held_back = rig.handle.command_drain_lock.lock().await;
+                rig.send(&second);
+                rig.send(&stop);
+                assert_eq!(rig.resolved("c-3").await.0, SessionCommandStatus::Applied, "{what}");
+                assert!(rig.paused() && rig.marked("c-2"), "{what}: the premise");
+                drop(held_back);
+                rig.host().drain_commands(&rig.handle).await;
+            }
+            assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied, "{what}");
+            assert_eq!(rig.resolved("c-3").await.0, SessionCommandStatus::Applied, "{what}");
+            rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT) && !rig.marked("c-2")).await;
+            assert!(!rig.queued("m-2"), "{what}");
+            assert_eq!(rig.users(), ["m-1", "m-2"], "{what}: shown once");
+            rig.stays_frozen(&other, &what).await;
+            rig.a_new_send_thaws(&what).await;
+            if at != Some(CancelSeam::Thawing) {
+                assert_eq!(rig.was_told("second"), 0, "{what}: stopped before it began");
+            }
+            rig.close().await;
+        }
+    }
+
+    /// The row `m-2` its `c-2` left in the frozen queue, cancelled by a host's
+    /// own stop, which clears none of the held ones.
+    async fn leaves_a_cancelled_row(rig: &Rig) {
+        let held_back = rig.handle.command_drain_lock.lock().await;
+        rig.pause().await;
+        let second = Rig::steer("c-2", "m-2", "second");
+        rig.send(&second);
+        rig.handle.doc.push_queued(&rig.held(&second)).unwrap();
+        assert!(rig.host().cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap());
+        rig.host().resolve_command(&rig.handle, "c-2", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+        drop(held_back);
+        assert!(rig.paused() && rig.queued("m-2") && rig.marked("c-2"), "the premise");
+    }
+
+    /// A send someone makes as a cancelled row is sent or steered now thaws the
+    /// queue, and it stays thawed: that row, which no run took, puts back
+    /// neither the freeze nor whose turn is running. Until then the freeze
+    /// holds: it is not lifted for a row that may yet go nowhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_send_made_as_a_cancelled_row_is_sent_now_thaws_the_queue_for_good() {
+        for way in ["sent now", "steered now"] {
+            let rig = Rig::new();
+            rig.works().await;
+            leaves_a_cancelled_row(&rig).await;
+            rig.host().queue_message(CHAT, "other", Vec::new()).unwrap();
+            rig.handle.queue_turn_since.store(now_ms(), Ordering::Release);
+            let (host, handle, once) = (rig.host().clone(), rig.handle.clone(), AtomicBool::new(false));
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam != CancelSeam::Delivering || once.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                assert!(handle.queue_paused.load(Ordering::Acquire), "frozen for as long as nothing is sent");
+                handle.doc.queue_command(&Rig::steer("c-3", "m-3", "third")).unwrap();
+                // (The chat's own task may be waiting for the queue, which the
+                // row now going out holds: another drain takes the send.)
+                let (host, sent_to) = (host.clone(), handle.clone());
+                tokio::spawn(async move { host.drain_commands(&sent_to).await });
+                tokio::task::block_in_place(|| {
+                    let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while handle.queue_paused.load(Ordering::Acquire) {
+                        assert!(std::time::Instant::now() < by, "the new send never thawed the queue");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                });
+            }));
+            let went = match way {
+                "sent now" => rig.host().send_queued_now(CHAT, "m-2").await,
+                _ => rig.host().steer_queued_now(CHAT, "m-2").await,
+            };
+            assert!(went.unwrap(), "{way}");
+            assert!(!rig.paused(), "{way}: the new send's thaw holds");
+            assert_eq!(rig.handle.queue_turn_since.load(Ordering::Acquire), 0, "{way}: nor is the turn the queue's own again");
+            assert!(rig.core.sessions.turn_in_flight(CHAT), "{way}: the turn goes on");
+            assert_eq!(rig.resolved("c-3").await.1.as_deref(), Some(HELD_FOR_TURN), "{way}");
+            assert!(rig.core.sessions.interrupt(CHAT).await.unwrap(), "{way}");
+            rig.until(way, || rig.was_told("third") == 1 && rig.was_told("other") == 1).await;
+            assert_eq!(rig.was_told("second"), 0, "{way}: never run");
+            rig.close().await;
+        }
+    }
+
+    /// A row that can't be sent now goes back to the head of the queue, which
+    /// stays as it was: frozen, and the turn now running still its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_row_that_fails_to_be_sent_now_leaves_the_queue_as_it_was() {
+        let rig = Rig::new();
+        rig.works().await;
+        rig.pause().await;
+        rig.host().queue_message(CHAT, "other", Vec::new()).unwrap();
+        // (Its file is on no device.)
+        let row = Rig::row("m-2", "second", &["pending://11111111-aaaa/a.png"]);
+        rig.handle.doc.push_queued(&row).unwrap();
+        let since = now_ms();
+        rig.handle.queue_turn_since.store(since, Ordering::Release);
+        assert!(rig.host().send_queued_now(CHAT, "m-2").await.is_err());
+        assert_eq!(rig.handle.doc.read_queue().unwrap()[0].id, "m-2", "back, and first");
+        assert!(rig.paused(), "still frozen");
+        assert_eq!(rig.handle.queue_turn_since.load(Ordering::Acquire), since, "still the queue's turn");
+        assert!(rig.core.sessions.turn_in_flight(CHAT), "the turn goes on");
+        rig.close().await;
+    }
+
+    /// A cancelled row the queue comes to is dropped, and no turn of the
+    /// queue's own began with it: the next turn, someone's, is not taken for
+    /// one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cancelled_row_the_queue_drops_begins_no_turn_of_its_own() {
+        let rig = Rig::new();
+        rig.says("by row", "c-1", "m-1", "first").await;
+        leaves_a_cancelled_row(&rig).await;
+        rig.the_queue_goes_out().await;
+        // (Nor is another drain at it.)
+        drop(rig.handle.drain_lock.lock().await);
+        assert_eq!(rig.users(), ["m-1", "m-2"], "shown, unrun");
+        assert_eq!(rig.handle.queue_turn_since.load(Ordering::Acquire), 0);
+        assert!(!rig.paused() && rig.handle.queue_idle());
+        rig.never_told("second", "dropped").await;
+        rig.close().await;
     }
 
     /// A row a Stop cancelled, sent or steered now while another turn runs, is
