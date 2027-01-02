@@ -910,7 +910,7 @@ impl Notifications {
     /// record is told: the receiver hears when it got there, and the
     /// sender lets it go on.
     #[cfg(test)]
-    fn pause_next_register(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(crate) fn pause_next_register(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         let (reached, at) = tokio::sync::oneshot::channel();
         let (go, resume) = tokio::sync::oneshot::channel();
         *self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RegisterPause { reached, resume });

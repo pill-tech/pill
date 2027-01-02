@@ -517,6 +517,159 @@ mod tests {
         assert_eq!(takeovers.desktops().weigh(&human, now + 2 * GRACE), [one]);
     }
 
+    /// The same on a hub with a real screen's line, and its own list of those
+    /// open ([`crate::clients::Lines::line_open`]): the line is stuck in a
+    /// frame of its client's as its device is revoked, so the hub aborts its
+    /// task, and a takeover of its carried out after that leaves no hand on
+    /// the desktop, which the machine is told to hand back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_line_the_hub_aborts_keeps_no_hand_on_a_desktop_it_takes_over_late() {
+        use base64::engine::{general_purpose::URL_SAFE_NO_PAD, Engine};
+        use futures_util::{SinkExt, StreamExt};
+        use pill_proto::client::{ClientFrame, CommandFrame, FeedFrame};
+        use pill_proto::command::{DevicePair, NodePair};
+        use pill_proto::cua::{ComputerUseStatus, CUA_FEATURE};
+        use pill_proto::notifications::{PushProvider, PushSecret, RegisterPush, NOTIFICATIONS_FEATURE};
+        use pill_proto::wire::{EntryFrame, NodeFrame, TurnMark, WIRE_MIN_VERSION, WIRE_VERSION};
+        use pill_proto::{Command, Envelope};
+        use serde_json::json;
+        use tokio_tungstenite::tungstenite::Message;
+        const LONG: Duration = Duration::from_secs(30);
+
+        let dir = std::env::temp_dir().join(format!("pill-hub-cua-aborted-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let mut config = crate::Config::at(&dir);
+        config.clients = Some("127.0.0.1:0".into());
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner.clone() };
+        let pair = async |name: &str, command: Command| match hub.record.apply(Envelope::new(format!("pair-{name}"), me.clone(), command)).await.unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{name}: {other:?}"),
+        };
+        let node = pair("studio", Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: crate::keys::digest("the-studios-key") })).await;
+        let node = NodeId::parse(&node).unwrap();
+        // Another device too: the last that stands for a workspace is never revoked.
+        let device = |name: &str| Command::DevicePair(DevicePair { id: None, name: name.into(), public_key: crate::keys::digest(name), node: None });
+        pair("desk", device("the-desks-token")).await;
+        let phone = pair("phone", device("the-phones-token")).await;
+        crate::mirror(&hub.record, &hub.keys).await.unwrap();
+        hub.way.send(me.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), Vec::new()).await.unwrap();
+        let Output::Created { row } = hub.way.send(me.clone(), None, "thread.create", json!({ "title": "Drives a desktop", "harness": "a-harness" }), Vec::new()).await.unwrap().output else { panic!("a thread") };
+        let thread = ThreadId::parse(&row.id).unwrap();
+        // It runs on the machine, which begins it.
+        let begins = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+        let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1_900_000_000_000, block: 0, open: false, entry: None, detail: None, turn: Some(begins), ask: None, retract: false };
+        assert!(matches!(hub.transcripts.take(&node, &piece), crate::transcripts::Taken::Next));
+
+        // The machine, and whom it is told drives.
+        let (mut machine, _) = tokio_tungstenite::connect_async(format!("ws://{}/", hub.node_address())).await.unwrap();
+        let hello = json!({
+            "frame": "hello", "wire": WIRE_VERSION, "min_version": WIRE_MIN_VERSION, "max_version": WIRE_VERSION,
+            "node": node, "key": "the-studios-key", "engine": "stand-in", "version": crate::config::VERSION,
+            "features": [CUA_FEATURE, CUA_TAKEOVER_FEATURE],
+        });
+        machine.send(Message::Text(hello.to_string())).await.unwrap();
+        let (mut says, mut hears) = machine.split();
+        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let (up, welcomed) = tokio::sync::oneshot::channel();
+        let of = thread.clone();
+        let hearing = tokio::spawn(async move {
+            let mut up = Some(up);
+            while let Some(Ok(message)) = hears.next().await {
+                let Message::Text(text) = message else { continue };
+                match serde_json::from_str(&text) {
+                    Ok(HubFrame::Welcome(_)) => {
+                        let _ = up.take().map(|up| up.send(()));
+                    }
+                    Ok(HubFrame::Cua(CuaOrder { control: CuaControl::Takeover { thread, controller }, .. })) if thread == of => {
+                        let _ = tell.send(controller);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        tokio::time::timeout(LONG, welcomed).await.expect("in time").expect("the machine is welcomed");
+        let drives = |controller: CuaController| {
+            let lease = CuaLeaseSummary { holder: Some(thread.clone()), since: Some(1), controller, ..Default::default() };
+            let status = ComputerUseStatus { available: true, running: true, generation: 1, takeover_supported: true, lease, ..Default::default() };
+            Message::Text(serde_json::to_string(&NodeFrame::Cua(status)).unwrap())
+        };
+        says.send(drives(CuaController::Agent)).await.unwrap();
+        let until = Instant::now() + LONG;
+        while hub.nodes.inner.remote_cua_lease(&node).is_none_or(|lease| lease.holder.as_ref() != Some(&thread)) {
+            assert!(Instant::now() < until, "the hub hears who holds the desktop");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // The phone takes the desktop over, and drives it.
+        let (mut screen, _) = tokio_tungstenite::connect_async(format!("ws://{}", hub.clients.as_ref().unwrap().address())).await.unwrap();
+        let message = |frame: &ClientFrame| Message::Binary(pill_sync::codec::encode(frame, pill_sync::Packing::default()).to_vec());
+        let hello = pill_proto::client::Hello { token: "the-phones-token".into(), features: vec![NOTIFICATIONS_FEATURE.into()], ..Default::default() };
+        screen.send(message(&ClientFrame::Hello(hello))).await.unwrap();
+        let args = json!({ "thread": thread, "mode": "human" });
+        let take = CommandFrame { id: "take".into(), name: CUA_TAKEOVER_COMMAND.into(), args: args.clone(), expect: Vec::new(), raw: None };
+        screen.send(message(&ClientFrame::Cmd(take))).await.unwrap();
+        let answered = async {
+            loop {
+                let Some(Ok(frame)) = screen.next().await else { panic!("the phone's line closed") };
+                let Message::Binary(bytes) = frame else { continue };
+                match pill_sync::codec::decode::<FeedFrame>(&bytes, 64 << 20).unwrap() {
+                    FeedFrame::Done(done) if done.id == "take" => return,
+                    FeedFrame::Refused(refused) if refused.id == "take" => panic!("{}", refused.reason),
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(LONG, answered).await.expect("taken over in time");
+        assert_eq!(tokio::time::timeout(LONG, told.recv()).await.unwrap(), Some(CuaController::Human));
+        says.send(drives(CuaController::Human)).await.unwrap();
+        let line = *hub.nodes.inner.cua_takeovers.desktops().0[&(node.clone(), thread.clone())].hands.keys().next().expect("the phone's line");
+        let (mut seq, until) = (0, Instant::now() + LONG);
+        let mut input = || {
+            seq += 1;
+            hub.nodes.cua_input(line, &thread, None, seq, &CuaHumanInput::FocusTarget)
+        };
+        while let Err(why) = input() {
+            assert_eq!(why, NOT_IN_CONTROL);
+            assert!(Instant::now() < until, "the hub hears that a person drives");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(hub.way.lines.line_open(line));
+
+        // Its line waits on a push registration that does not end, which sees
+        // no cut, as the phone is revoked: dropped unfinished, its task was
+        // aborted.
+        let (stuck, mut go_on) = hub.way.lines.notifications().expect("started").pause_next_register();
+        let register = RegisterPush { provider: PushProvider::Apns, environment: None, device_token: PushSecret("ab".repeat(32)), push_public_key: PushSecret(URL_SAFE_NO_PAD.encode([3u8; 32])), topic: None };
+        screen.send(message(&ClientFrame::RegisterPush(register))).await.unwrap();
+        tokio::time::timeout(LONG, stuck).await.expect("in time").expect("the registration is under way");
+        hub.way.send(me, None, "device.revoke", json!({ "device": phone }), Vec::new()).await.unwrap();
+        tokio::time::timeout(LONG, go_on.closed()).await.expect("the hub aborts the line");
+        let until = Instant::now() + LONG;
+        while input() != Err(NOT_DRIVING.into()) {
+            assert!(Instant::now() < until, "the line is said to have closed");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!hub.way.lines.line_open(line));
+
+        // A takeover of the line's, carried out only now: the machine hears of
+        // it, and nobody will ever say again that the line closed.
+        let late = Instant::now();
+        let taken = hub.needs().commands.send_unrecorded_on(line, owner, "late".into(), CUA_TAKEOVER_COMMAND.into(), args, Vec::new()).await;
+        taken.expect("the hub's own").expect("carried out");
+        assert_eq!(input(), Err(NOT_DRIVING.into()), "no hand is left on the desktop");
+        assert_eq!(tokio::time::timeout(LONG, told.recv()).await.unwrap(), Some(CuaController::Human));
+        assert_eq!(tokio::time::timeout(LONG, told.recv()).await.expect("handed back in time"), Some(CuaController::Agent));
+        assert!(late.elapsed() >= GRACE, "after the while any line that left has: {:?}", late.elapsed());
+
+        hearing.abort();
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Taken over before the hub started: nobody it knows holds it.
     #[test]
     fn a_desktop_no_line_is_known_to_hold_is_handed_back_too() {

@@ -1,5 +1,6 @@
 //! Nothing a revoked device sent is begun once its line is cut, and its
-//! client is told why the line ends, whatever its commands are doing.
+//! client is told why the line ends, whatever its commands and its reads are
+//! doing.
 //!
 //! The line goes on for up to a second after it takes the cut up, for its
 //! goodbye to leave: a command still waiting its turn then, on a lane or for
@@ -8,6 +9,10 @@
 //! lane takes the cut up all the same, however long the command under way
 //! takes. And a lane that sees the cut first ends under a command being queued
 //! on it: the line ends by that, with the same goodbye.
+//!
+//! No read holds the line up either, a page or an action's detail as little as
+//! any other: each waits its turn off the line, so many at most. And a hub that
+//! stops or updates is heard by a line that waits for room on a full lane.
 //!
 //! Run with `cargo test -p pill-sync --test revoked_commands`.
 
@@ -19,9 +24,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
-use pill_proto::client::{ByeWhy, ClientFrame, CommandFrame, Failed, FeedFrame, GetRequest, Ping, Wanted};
-use pill_proto::{Applied, Envelope, Expect, MemberId, ProjectId, Rejected, Revision, SyncCollection};
-use pill_sync::{Commands, Config, Devices, Feed, Fut, Needs, Rows, Since, Who, Whole};
+use pill_proto::client::{ByeWhy, ClientFrame, CommandFrame, DetailRequest, Failed, FeedFrame, GetRequest, PageRequest, Ping, Wanted};
+use pill_proto::wire::{ActionDetail, EntryFrame};
+use pill_proto::{Applied, Envelope, Expect, MemberId, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
+use pill_sync::{Commands, Config, Devices, Feed, Fut, Listening, Needs, Pieces, Rows, Since, Who, Whole};
 use tokio::net::TcpSocket;
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::JoinHandle;
@@ -29,6 +35,8 @@ use tokio::task::JoinHandle;
 const REASON: &str = "the device was signed out";
 /// How many setup steps of a line go at once (`feed::SETUP_AT_ONCE`).
 const AT_ONCE: usize = 8;
+/// How many reads of a line may go or wait at once (`feed::READS_QUEUED_MOST`).
+const READS_MOST: u64 = 256;
 
 /// The hub's devices: one can be revoked as a frame of its line is read,
 /// before the frame is acted on.
@@ -81,13 +89,26 @@ impl Commands for Steps {
     }
 }
 
-/// The record's rows, and reads that each wait for a permit before they end,
-/// noted as they begin.
+/// The record's rows, and reads (of rows, pages and details) that each wait for
+/// a permit before they end, noted as they begin.
 struct Reads {
     record: Record,
+    store: Store,
     begun: Mutex<Vec<u64>>,
     ended: AtomicU64,
     turns: Semaphore,
+}
+
+impl Reads {
+    async fn read<T>(&self, n: u64) -> Result<T, String> {
+        self.begun.lock().unwrap().push(n);
+        self.turns.acquire().await.expect("never closed").forget();
+        self.ended.fetch_add(1, Ordering::SeqCst);
+        Err("nothing is read here".into())
+    }
+    fn begun(&self) -> Vec<u64> {
+        self.begun.lock().unwrap().clone()
+    }
 }
 
 impl Rows for Reads {
@@ -104,12 +125,23 @@ impl Rows for Reads {
         self.record.closed_items(project, since)
     }
     fn ask(&self, _: MemberId, req: u64, _: Wanted) -> Fut<'_, Result<FeedFrame, String>> {
-        Box::pin(async move {
-            self.begun.lock().unwrap().push(req);
-            self.turns.acquire().await.expect("never closed").forget();
-            self.ended.fetch_add(1, Ordering::SeqCst);
-            Err("nothing is read here".into())
-        })
+        Box::pin(self.read(req))
+    }
+}
+
+/// A page or a detail is known by the piece it is asked from ([`read`]).
+impl Pieces for Reads {
+    fn after(&self, _: ThreadId, after: u64, _: usize) -> Fut<'_, Result<Vec<EntryFrame>, String>> {
+        Box::pin(self.read(after))
+    }
+    fn before(&self, _: ThreadId, before: u64, _: usize) -> Fut<'_, Result<Vec<EntryFrame>, String>> {
+        Box::pin(self.read(before))
+    }
+    fn detail(&self, _: ThreadId, seq: u64) -> Fut<'_, Result<Option<ActionDetail>, String>> {
+        Box::pin(self.read(seq))
+    }
+    fn live(&self, thread: &ThreadId) -> Listening {
+        self.store.live(thread)
     }
 }
 
@@ -129,8 +161,8 @@ impl Bench {
         let (record, door) = (Record::in_memory(), Arc::new(Door::default()));
         door.tokens.pair("phone", &record.owner);
         let steps = Arc::new(Steps { begun: Mutex::default(), ended: AtomicU64::new(0), turns: Semaphore::new(0) });
-        let reads = Arc::new(Reads { record: record.clone(), begun: Mutex::default(), ended: AtomicU64::new(0), turns: Semaphore::new(0) });
-        let needs = Needs { rows: reads.clone(), pieces: Arc::new(Store::default()), devices: door.clone(), commands: steps.clone() };
+        let reads = Arc::new(Reads { record: record.clone(), store: Store::default(), begun: Mutex::default(), ended: AtomicU64::new(0), turns: Semaphore::new(0) });
+        let needs = Needs { rows: reads.clone(), pieces: reads.clone(), devices: door.clone(), commands: steps.clone() };
         // Every frame read is said to the door.
         let feed = Feed::start(Config { seen_every: Duration::ZERO, ..config }, needs).await.expect("the feed starts");
         assert!(door.feed.set(feed.clone()).is_ok());
@@ -169,6 +201,20 @@ async fn soon(what: &str, mut done: impl FnMut() -> bool) {
 
 async fn send(client: &mut Client, id: &str, name: &str, args: serde_json::Value) {
     client.send(ClientFrame::Cmd(CommandFrame { id: id.into(), name: name.into(), args, expect: Vec::new(), raw: None })).await;
+}
+
+/// What a client reads that waits its turn among its line's reads.
+const READS: [&str; 3] = ["get", "page", "detail"];
+
+/// The read `n` of `kind`, begun as `n`.
+fn read(kind: &str, n: u64) -> ClientFrame {
+    let thread: ThreadId = "thr_01JD0000000000000000000011".parse().unwrap();
+    match kind {
+        "get" => ClientFrame::Get(GetRequest { req: n, what: Wanted::Read { name: "memory.ask".into(), args: serde_json::json!({}) } }),
+        "page" => ClientFrame::Page(PageRequest { req: n, thread, before: Some(n), after: None, around: None, limit: None }),
+        "detail" => ClientFrame::Detail(DetailRequest { req: n, thread, seq: n }),
+        other => panic!("no read: {other}"),
+    }
 }
 
 fn rename() -> serde_json::Value {
@@ -259,28 +305,83 @@ async fn a_setup_step_whose_turn_comes_as_the_goodbye_leaves_is_not_begun() {
 /// free as the goodbye leaves: none of those waiting is begun.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_whose_turn_comes_as_the_goodbye_leaves_is_not_begun() {
-    let mut bench = Bench::start(Config { reads_at_once: 2, ..quick() }).await;
-    let (mut phone, serving) = bench.dial().await;
-    for req in 1..=6 {
-        phone.send(ClientFrame::Get(GetRequest { req, what: Wanted::Read { name: "memory.ask".into(), args: serde_json::json!({}) } })).await;
-    }
-    soon("each place is taken", || bench.reads.begun.lock().unwrap().len() == 2).await;
-    // Read after them, so they are waiting by then.
-    phone.send(ClientFrame::Ping(Ping { n: 1 })).await;
-    soon("all of it is read", || bench.door.read.load(Ordering::SeqCst) == 7).await;
-    let going = bench.reads.begun.lock().unwrap().clone();
+    for kind in READS {
+        let mut bench = Bench::start(Config { reads_at_once: 2, ..quick() }).await;
+        let (mut phone, serving) = bench.dial().await;
+        for n in 1..=6 {
+            phone.send(read(kind, n)).await;
+        }
+        soon("each place is taken", || bench.reads.begun().len() == 2).await;
+        // Read after them, so they are waiting by then.
+        phone.send(ClientFrame::Ping(Ping { n: 1 })).await;
+        soon("all of it is read", || bench.door.read.load(Ordering::SeqCst) == 7).await;
+        let going = bench.reads.begun();
 
-    hold_up(&bench).await;
-    assert_eq!(bench.feed.revoke(&Tokens::device("phone"), REASON), 1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    // Room for every one of them, those going and those waiting.
-    bench.reads.turns.add_permits(64);
-    soon("the reads going end", || bench.reads.ended.load(Ordering::SeqCst) >= 2).await;
-    assert_eq!(bench.feed.stats().connected, 1, "the premise: its goodbye still waits");
-    serving.await.unwrap();
-    assert_eq!(*bench.reads.begun.lock().unwrap(), going, "begun for a revoked device");
-    drop(phone);
-    bench.feed.stop();
+        hold_up(&bench).await;
+        assert_eq!(bench.feed.revoke(&Tokens::device("phone"), REASON), 1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Room for every one of them, those going and those waiting.
+        bench.reads.turns.add_permits(64);
+        soon("the reads going end", || bench.reads.ended.load(Ordering::SeqCst) >= 2).await;
+        assert_eq!(bench.feed.stats().connected, 1, "{kind}: the premise: its goodbye still waits");
+        serving.await.unwrap();
+        assert_eq!(bench.reads.begun(), going, "{kind}: begun for a revoked device");
+        drop(phone);
+        bench.feed.stop();
+    }
+}
+
+/// Every place among its reads taken by one that does not end, and one more
+/// waiting: the line goes on, and its device revoked, its client is told why at
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_whose_reads_wait_their_turn_is_told_goodbye_at_once() {
+    for kind in READS {
+        let mut bench = Bench::start(Config { reads_at_once: 2, ..quick() }).await;
+        let (mut phone, serving) = bench.dial().await;
+        for n in 1..=3 {
+            phone.send(read(kind, n)).await;
+        }
+        soon("each place is taken", || bench.reads.begun().len() == 2).await;
+        soon("all of it is read", || bench.door.read.load(Ordering::SeqCst) == 3).await;
+        let going = bench.reads.begun();
+        assert_eq!(bench.feed.revoke(&Tokens::device("phone"), REASON), 1);
+        assert_told_why(&mut phone).await;
+        tokio::time::timeout(Duration::from_secs(10), serving).await.expect("the line ends").unwrap();
+        assert_eq!(bench.reads.ended.load(Ordering::SeqCst), 0, "{kind}: the premise: the reads going never ended");
+        assert_eq!(bench.reads.begun(), going, "{kind}: begun for a revoked device");
+        bench.feed.stop();
+    }
+}
+
+/// Reads wait off the line, so many at most whatever they read: one more is
+/// refused at once under its own number, and asked again once there is room it
+/// is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_reads_than_may_wait_are_refused_at_once() {
+    for kind in READS {
+        let mut bench = Bench::start(Config { reads_at_once: 2, ..quick() }).await;
+        let (mut phone, _serving) = bench.dial().await;
+        // Of every kind: they wait in the one line.
+        for n in 1..=READS_MOST {
+            phone.send(read(READS[n as usize % READS.len()], n)).await;
+        }
+        let more = READS_MOST + 1;
+        phone.send(read(kind, more)).await;
+        assert!(phone.until(Duration::from_secs(10), |client| !client.failed.is_empty()).await, "{kind}: not answered");
+        assert_eq!(phone.failed.len(), 1);
+        assert_eq!(phone.failed[0].req, more);
+        assert!(phone.failed[0].reason.contains("try again"), "{kind}: {}", phone.failed[0].reason);
+        soon("each place is taken", || bench.reads.begun().len() == 2).await;
+
+        bench.reads.turns.add_permits(READS_MOST as usize);
+        assert!(phone.until(Duration::from_secs(10), |client| client.failed.len() as u64 == READS_MOST + 1).await, "{kind}: {} answers", phone.failed.len());
+        assert!(!bench.reads.begun().contains(&more), "{kind}: the one refused was begun");
+        bench.reads.turns.add_permits(1);
+        phone.send(read(kind, more)).await;
+        soon("it is taken", || bench.reads.begun().contains(&more)).await;
+        bench.feed.stop();
+    }
 }
 
 /// Fills the ordered or the held lane behind a command that does not end, the
@@ -309,6 +410,36 @@ async fn a_line_that_waits_for_room_on_a_lane_is_told_goodbye_at_once() {
         assert_eq!(bench.steps.begun(), ["going"], "{name}: begun for a revoked device");
         assert_eq!(bench.feed.stats().connected, 0);
         bench.feed.stop();
+    }
+}
+
+/// A full lane behind a command that never ends, and the line waiting for room
+/// on it: the hub stops, or updates, and its client is told which at once, as
+/// any other is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_that_waits_for_room_on_a_lane_hears_the_hub_stop_at_once() {
+    let version = "9.9.9";
+    for (name, args) in [("thread.rename", rename()), ("integration.extension_pair", serde_json::Value::Null)] {
+        for updating in [false, true] {
+            let mut bench = Bench::start(Config { commands_waiting: 1, ..quick() }).await;
+            let (mut phone, serving) = bench.dial().await;
+            fill_a_lane(&bench, &mut phone, name, &args).await;
+            let (why, reason, code, to) = if updating {
+                bench.feed.stop_for_update(version);
+                (ByeWhy::Updating, format!("the hub is updating to {version}"), 1012, Some(version.to_owned()))
+            } else {
+                bench.feed.stop();
+                (ByeWhy::Stopping, "the hub is stopping".to_owned(), 1001, None)
+            };
+            phone.until(Duration::from_secs(10), |client| client.closed).await;
+            let bye = phone.bye.clone().unwrap_or_else(|| panic!("{name}, {why:?}: no goodbye"));
+            assert_eq!((bye.why, &bye.reason, bye.to), (why, &reason, to), "{name}");
+            assert_eq!(phone.close, Some((code, reason)), "{name}");
+            tokio::time::timeout(Duration::from_secs(10), serving).await.expect("the line ends").unwrap();
+            assert_eq!(bench.steps.ended.load(Ordering::SeqCst), 0, "{name}: the premise: the command under way never ended");
+            assert_eq!(bench.steps.begun(), ["going"], "{name}: begun as the hub stops");
+            assert_eq!(bench.feed.stats().connected, 0);
+        }
     }
 }
 

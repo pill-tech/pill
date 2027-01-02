@@ -3323,9 +3323,13 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
                                     inner.needs.devices.seen(device);
                                 }
                                 if !handle(&inner, &conn, &mut session, &commands, &mut tasks, frame).await {
-                                    // A lane ends as soon as it sees the cut, maybe before this task does:
-                                    // the client is told why all the same.
-                                    bye = conn.take_cut().map(|reason| (ByeWhy::Token, reason));
+                                    // A lane ends as soon as it sees the cut, maybe before this task does,
+                                    // and a stop ends the wait for room on one: the client is told why all
+                                    // the same.
+                                    bye = match conn.take_cut() {
+                                        Some(reason) => Some((ByeWhy::Token, reason)),
+                                        None => inner.stopped().then(|| goodbye(&inner)),
+                                    };
                                     break;
                                 }
                             }
@@ -3695,25 +3699,33 @@ async fn handle(
             }
         }
         ClientFrame::Page(page) => {
-            let Ok(leave) = session.reads.clone().acquire_owned().await else {
-                return false;
-            };
-            let (inner, conn) = (inner.clone(), conn.clone());
+            let Some(queued) = queue_read(inner, conn, session, tasks, page.req) else { return true };
+            let (inner, conn, reads) = (inner.clone(), conn.clone(), session.reads.clone());
             tasks.spawn(async move {
+                let Ok(leave) = reads.acquire_owned().await else { return };
+                // A device whose access was taken away has nothing more read.
+                if conn.is_cut() || conn.is_closed() {
+                    return;
+                }
                 let bytes = read_page(&inner, page, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
+                drop(queued);
             });
         }
         ClientFrame::Detail(detail) => {
-            let Ok(leave) = session.reads.clone().acquire_owned().await else {
-                return false;
-            };
-            let (inner, conn) = (inner.clone(), conn.clone());
+            let Some(queued) = queue_read(inner, conn, session, tasks, detail.req) else { return true };
+            let (inner, conn, reads) = (inner.clone(), conn.clone(), session.reads.clone());
             tasks.spawn(async move {
+                let Ok(leave) = reads.acquire_owned().await else { return };
+                // A device whose access was taken away has nothing more read.
+                if conn.is_cut() || conn.is_closed() {
+                    return;
+                }
                 let bytes = read_detail(&inner, detail, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
+                drop(queued);
             });
         }
         ClientFrame::Board(watch) => {
@@ -3752,19 +3764,8 @@ async fn handle(
                     return true;
                 }
             }
-            // The client's line is never held up by its own reads: a read
-            // waits for its turn in a task of its own (a Memory answer may
-            // take minutes), and a client with too many waiting already is
-            // told so at once.
+            let Some(queued) = queue_read(inner, conn, session, tasks, get.req) else { return true };
             let (inner, conn) = (inner.clone(), conn.clone());
-            let Ok(queued) = session.queued.clone().try_acquire_owned() else {
-                let busy = FeedFrame::Failed(Failed { req: get.req, thread: None, reason: format!("{READS_QUEUED_MOST} reads wait on this connection already: try again when some are answered") });
-                let bytes = encode(&busy, inner.config.packing);
-                tasks.spawn(async move {
-                    conn.push_wait(bytes).await;
-                });
-                return true;
-            };
             // Told as it comes, in the line's order, before it waits its
             // turn among the line's reads: a terminal's subscribe is stamped
             // here, so an unsubscribe that follows it (answered at once,
@@ -3827,7 +3828,7 @@ async fn handle(
             // Waits when too many wait already, which holds up only this
             // client's own line, and never its end.
             let lane = if held_lane(&command.name) { &commands.held } else { &commands.ordered };
-            if !queue_command(conn, lane, command).await {
+            if !queue_command(conn, inner.stopping.subscribe(), lane, command).await {
                 return false;
             }
         }
@@ -3937,6 +3938,22 @@ async fn answer_packed(inner: &Inner, slow: Option<Packing>, frame: &FeedFrame) 
         }
     }
     encode(frame, inner.config.packing)
+}
+
+/// A place among the line's reads for `req`, going or waiting its turn. The
+/// client's line is never held up by its own reads: a read waits for its turn
+/// in a task of its own (a Memory answer may take minutes). None: too many
+/// wait already, and the client is told so at once.
+fn queue_read(inner: &Inner, conn: &Arc<Conn>, session: &Session, tasks: &mut JoinSet<()>, req: u64) -> Option<OwnedSemaphorePermit> {
+    if let Ok(queued) = session.queued.clone().try_acquire_owned() {
+        return Some(queued);
+    }
+    let busy = FeedFrame::Failed(Failed { req, thread: None, reason: format!("{READS_QUEUED_MOST} reads wait on this connection already: try again when some are answered") });
+    let (conn, bytes) = (conn.clone(), encode(&busy, inner.config.packing));
+    tasks.spawn(async move {
+        conn.push_wait(bytes).await;
+    });
+    None
 }
 
 async fn read_page(inner: &Inner, page: PageRequest, slow: Option<Packing>) -> Bytes {
@@ -4574,11 +4591,17 @@ fn kept_for_replay(name: &str, output: &pill_proto::Output) -> bool {
 }
 
 /// Puts `command` on `lane`, once it has room: false where the line is to end
-/// instead. A line cut or closed meanwhile waits no longer, however long the
-/// command under way takes, so its client is told why at once.
-async fn queue_command(conn: &Conn, lane: &mpsc::Sender<Waiting>, command: CommandFrame) -> bool {
+/// instead. A line cut or closed meanwhile, or whose hub is `stopping`, waits
+/// no longer, however long the command under way takes, so its client is told
+/// why at once. The command not put on it is let go of here, what it holds of
+/// Vault's wiped ([`Waiting`]).
+async fn queue_command(conn: &Conn, mut stopping: watch::Receiver<bool>, lane: &mpsc::Sender<Waiting>, command: CommandFrame) -> bool {
     let sending = lane.send(Waiting(command));
-    tokio::pin!(sending);
+    // A stop made already counts too: the line's own loop has yet to hear it.
+    let stopped = async {
+        let _ = stopping.wait_for(|stopped| *stopped).await;
+    };
+    tokio::pin!(sending, stopped);
     let mut nudged = false;
     let queued = loop {
         tokio::select! {
@@ -4590,6 +4613,7 @@ async fn queue_command(conn: &Conn, lane: &mpsc::Sender<Waiting>, command: Comma
                 }
                 nudged = true;
             }
+            () = &mut stopped => break false,
         }
     };
     // Nudged for something else (to catch its client up): the line's own loop
@@ -4892,20 +4916,22 @@ mod held_aside_tests {
 
     /// A line nudged as it waits for room on a lane, for anything but its
     /// end: it waits on, and the nudge is there still for its own loop. One
-    /// not nudged is not nudged by it, and one cut waits no longer.
+    /// not nudged is not nudged by it, and one cut, or whose hub stops, waits
+    /// no longer.
     #[tokio::test]
     async fn a_nudge_taken_as_a_command_waits_for_room_is_given_back() {
         let command = |id: &str| CommandFrame { id: id.into(), name: "thread.rename".into(), args: serde_json::Value::Null, expect: Vec::new(), raw: None };
-        let conn = || Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 16, bytes: 1 << 20, held: 16, low: 0 });
+        let a_line = || Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 16, bytes: 1 << 20, held: 16, low: 0 });
         let nudged = |conn: &Conn| futures_util::FutureExt::now_or_never(conn.nudged()).is_some();
         fn waits(queueing: impl std::future::Future<Output = bool> + Unpin) -> bool {
             futures_util::FutureExt::now_or_never(queueing).is_none()
         }
+        let hub = watch::channel(false).0;
         for nudge in [false, true] {
-            let conn = conn();
+            let conn = a_line();
             let (lane, mut waiting) = mpsc::channel(1);
-            assert!(queue_command(&conn, &lane, command("one")).await, "there is room");
-            let mut queueing = Box::pin(queue_command(&conn, &lane, command("two")));
+            assert!(queue_command(&conn, hub.subscribe(), &lane, command("one")).await, "there is room");
+            let mut queueing = Box::pin(queue_command(&conn, hub.subscribe(), &lane, command("two")));
             assert!(waits(&mut queueing));
             if nudge {
                 conn.nudge();
@@ -4917,15 +4943,38 @@ mod held_aside_tests {
             assert_eq!(waiting.recv().await.unwrap().0.id, "two");
             assert_eq!(nudged(&conn), nudge);
         }
-        let conn = conn();
+        let conn = a_line();
         let (lane, mut waiting) = mpsc::channel(1);
-        assert!(queue_command(&conn, &lane, command("one")).await);
-        let mut queueing = Box::pin(queue_command(&conn, &lane, command("two")));
+        assert!(queue_command(&conn, hub.subscribe(), &lane, command("one")).await);
+        let mut queueing = Box::pin(queue_command(&conn, hub.subscribe(), &lane, command("two")));
         assert!(waits(&mut queueing));
         conn.cut("signed out");
         assert!(!queueing.await, "the line is to end");
         assert_eq!(waiting.recv().await.unwrap().0.id, "one");
         assert!(waiting.try_recv().is_err(), "and the command is on no lane");
+
+        // A stop heard as it waits, a nudge taken before it given back, and
+        // one made before it began to.
+        for before in [false, true] {
+            let conn = a_line();
+            let (hub, (lane, mut waiting)) = (watch::channel(false).0, mpsc::channel(1));
+            assert!(queue_command(&conn, hub.subscribe(), &lane, command("one")).await);
+            if before {
+                hub.send_replace(true);
+            }
+            let mut queueing = Box::pin(queue_command(&conn, hub.subscribe(), &lane, command("two")));
+            if !before {
+                conn.nudge();
+                assert!(waits(&mut queueing));
+                hub.send_replace(true);
+            }
+            assert!(!queueing.await, "the line is to end");
+            assert_eq!(nudged(&conn), !before);
+            assert_eq!(waiting.recv().await.unwrap().0.id, "one");
+            assert!(waiting.try_recv().is_err(), "and the command is on no lane");
+            // With room, a stop the line has yet to hear takes nothing back.
+            assert!(queue_command(&conn, hub.subscribe(), &lane, command("three")).await);
+        }
     }
 
     /// Says it is dropped, as the bytes a wiped answer holds are.
