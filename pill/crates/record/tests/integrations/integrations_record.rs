@@ -3318,6 +3318,32 @@ fn a_git_account_moves_onto_the_members_own_profile_of_the_same_account_and_leav
     assert_eq!(profiles_of(&w, "github").len(), 1);
 }
 
+/// The member's own profile, on no machine where its connection names none, is
+/// pinned to the account's as it moves onto it, and let go of as the account is
+/// removed: on the machine its connection names by then. Both say which profile
+/// it was, by which the hub finds what it left on a machine it is on no more.
+#[test]
+fn a_git_account_pins_the_members_own_profile_and_lets_go_of_it_and_says_which() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    let laptop = node(&mut w, "MacBook", 2);
+    connect(&mut w, "github", None);
+    let own = made::<IntegrationProfileId>(&w.ok(w.member(), labeled("github", "Personal", "sam-okafor", None)));
+    let added = w.ok(w.member(), git_account(Forge::Github, "sam-okafor", GitSignIn::Cli { node: studio.clone(), program: String::new() }));
+    let account: GitAccountId = made(&added);
+    assert_eq!(get::<IntegrationProfileRow>(&w, own.as_str()).unwrap().node_id.as_ref(), Some(&studio), "pinned");
+    let tied = events_of(&added.events, EventKind::IntegrationGitMigrated);
+    assert_eq!((tied.len(), &tied[0].detail["profile"], &tied[0].detail["onto_existing"]), (1, &serde_json::json!(own), &serde_json::json!(true)));
+
+    let connection = w.store.integration_connection_of("github").unwrap().unwrap().id;
+    w.ok(w.member(), Command::IntegrationUpdate(IntegrationUpdate { label: None, connection, default_node: Some(laptop), way: None, vault: None, enabled: None, proxy_allowed: None, clear: Vec::new(), reset_unchecked: Vec::new() }));
+    let removed = w.ok(w.member(), Command::GitAccountRemove(OnGitAccount { git_account: account.clone() }));
+    assert_eq!(get::<IntegrationProfileRow>(&w, own.as_str()).expect("the member's own stays").node_id, None, "on its connection's");
+    assert!(events_of(&removed.events, EventKind::IntegrationProfileRemoved).is_empty());
+    let let_go = events_of(&removed.events, EventKind::IntegrationProfileUpdated);
+    assert_eq!((let_go.len(), &let_go[0].detail["profile"], &let_go[0].detail["git_account"]), (1, &serde_json::json!(own), &serde_json::json!(account)));
+}
+
 /// An account moves onto a profile with no label only where it is the
 /// one profile on its host not moved from an account; another host, two
 /// such profiles, or another login get a profile of its own. Forgejo's

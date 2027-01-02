@@ -8,7 +8,9 @@
 //! machine says that what it kept is gone. It holds no secret. So:
 //!
 //! - a profile moved to another machine and then removed is wiped off both (a
-//!   forge's, off the one it left as it moves: [`super::wipe_targets`]);
+//!   forge's, off the one it left as it moves: [`super::wipe_targets`], and as
+//!   a Git account tied to it or removed moves it:
+//!   [`super::spawn_git_account_wipes`]);
 //! - what a machine away kept of a removed profile is still known to be there
 //!   after the hub starts again ([`crate::files::Files::settle_used`]), and it
 //!   is asked for it as it is back ([`super::wipes_node_back`]).

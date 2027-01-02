@@ -3905,6 +3905,166 @@ async fn a_profile_that_outlives_its_git_account_is_not_wiped() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// GitHub's connection names no machine: it and its profiles are used on any.
+async fn on_any_machine(hub: &crate::Hub, actor: &Actor) {
+    let connection = connection_of(hub).await;
+    on_the_way_in(hub, actor, "any-machine", json!({ "name": "integration.update", "args": { "connection": connection, "clear": ["default_node"] } })).await;
+}
+
+/// GitHub's account `octo`, signed in on `node`, added as its owner does, on the
+/// way in: onto `own`, the one profile there.
+async fn tied_on_the_way_in(hub: &crate::Hub, actor: &Actor, node: &NodeId, own: &IntegrationProfileRow) -> String {
+    let add: Command = serde_json::from_value(json!({ "name": "git_account.add", "args": { "forge": "github", "login": "octo", "sign_in": { "kind": "cli", "node": node } } })).unwrap();
+    let applied = hub.way.apply(pill_proto::Envelope::new("git-add", actor.clone(), add)).await.unwrap();
+    let pill_proto::Output::Created { row: account } = applied.output else { panic!("no account") };
+    let row = profile_now(hub, own).await;
+    assert_eq!(row.git_config.and_then(|git| git.legacy_git_account).map(|id| id.to_string()), Some(account.id.clone()), "the premise: onto its owner's own");
+    account.id
+}
+
+/// `of`, as the record has it now.
+async fn profile_now(hub: &crate::Hub, of: &IntegrationProfileRow) -> IntegrationProfileRow {
+    let id = of.id.to_string();
+    hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().expect("its owner's own, which stays")
+}
+
+/// A forge's profile used on any machine, pinned to a Git account's as that is
+/// tied to it: what it left on any other is wiped at once, with no hub started
+/// again and nobody using its name there. What it keeps where it is stays. One
+/// away then is known to be owed it from then on, and is asked as it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_profile_left_elsewhere_is_wiped_as_a_git_account_pins_it() {
+    for away in [false, true] {
+        let (dir, hub, actor, node, row) = wiped_hub(&format!("git-account-pins-{away}")).await;
+        let attic = another_machine(&hub, &actor).await;
+        let (now, left) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+        on_any_machine(&hub, &actor).await;
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        signs_in(&hub, &attic, &row, "secret-P2").await.unwrap();
+        let files = hub.way.files().unwrap().clone();
+        assert!(!files.wipes_pending_of(&node, "github") && !files.wipes_pending_of(&attic, "github"), "the premise");
+        if away {
+            assert!(hub.way.outbox.take(&attic, 1));
+        }
+
+        tied_on_the_way_in(&hub, &actor, &node, &row).await;
+        assert_eq!(profile_now(&hub, &row).await.node_id.as_ref(), Some(&node), "the premise: pinned");
+        if away {
+            until_so("its wipe, known to be owed", || files.unwiped_since(&work_on(&attic)).is_some()).await;
+            assert_eq!(left.kept("github", "work").as_deref(), Some("secret-P2"), "away");
+            left.back(&hub, &attic, 2);
+            wipes_node_back(&hub.way, &attic);
+        }
+        until_so("the wipe where it was", || left.kept("github", "work").is_none()).await;
+        until_so("its end", || !files.wipe_pending(&work_on(&attic))).await;
+        assert!(!files.wipe_pending(&work_on(&node)));
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
+        assert_eq!((now.wiped(), left.wiped()), (0, 1), "away: {away}");
+        assert_eq!(files.used_places(), [used_places::Used::of(&work_on(&node), row.id.as_str())]);
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        drop(files);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A profile a Git account is tied to where its connection names a machine is
+/// pinned to none, and stays there: nothing it keeps is wiped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_a_git_account_does_not_move_keeps_its_sign_in() {
+    let (dir, hub, actor, node, row) = wiped_hub("git-account-pins-none").await;
+    let attic = another_machine(&hub, &actor).await;
+    let machine = Machine::connect(&hub, &node, 1);
+    signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+    tied_on_the_way_in(&hub, &actor, &attic, &row).await;
+    assert_eq!(profile_now(&hub, &row).await.node_id, None, "the premise: on its connection's machine");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+    assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
+    assert_eq!(machine.wiped(), 0);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A profile of its owner's own let go of by a Git account that is removed, by
+/// its owner or by his yes to a thread's ask, is on its connection's machine
+/// again: what it left on the account's is wiped at once, with no hub started
+/// again. Where its connection names none it is used on any, and where the one
+/// it names is the account's it never left: nothing is wiped then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_profile_left_on_its_git_accounts_machine_is_wiped_as_the_account_goes() {
+    for (by_ask, to) in [(false, "another"), (true, "another"), (false, "any"), (false, "same")] {
+        let (dir, hub, actor, node, row) = wiped_hub(&format!("git-account-lets-go-{by_ask}-{to}")).await;
+        let attic = another_machine(&hub, &actor).await;
+        let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+        on_any_machine(&hub, &actor).await;
+        let account = tied_on_the_way_in(&hub, &actor, &node, &row).await;
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        let named = match to {
+            "another" => Some(&attic),
+            "same" => Some(&node),
+            _ => None,
+        };
+        if let Some(named) = named {
+            on_the_way_in(&hub, &actor, "name-machine", json!({ "name": "integration.update", "args": { "connection": connection_of(&hub).await, "default_node": named } })).await;
+        }
+        let files = hub.way.files().unwrap().clone();
+        assert!(!files.wipe_pending(&work_on(&node)) && profile_now(&hub, &row).await.node_id.as_ref() == Some(&node), "the premise: pinned");
+
+        if by_ask {
+            let thread = asking_thread(&hub, &actor, &node).await;
+            let yes = asked_for(&hub, &thread, "git_account.remove", json!({ "git_account": account })).await;
+            assert!(!files.wipe_pending(&work_on(&node)), "only asked for");
+            hub.way.send(actor.clone(), None, "ask.answer", yes, vec![]).await.unwrap();
+        } else {
+            on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+        }
+        assert_eq!(profile_now(&hub, &row).await.node_id, None, "the premise: let go of");
+        if to == "another" {
+            until_so("the wipe where it was", || left.kept("github", "work").is_none()).await;
+            until_so("its end", || !files.wipe_pending(&work_on(&node))).await;
+            assert_eq!((left.wiped(), now.wiped()), (1, 0), "by ask: {by_ask}");
+            assert!(files.used_places().is_empty());
+        } else {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!files.wipe_pending(&work_on(&node)), "{to}");
+            assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"), "{to}");
+            assert_eq!((left.wiped(), now.wiped()), (0, 0), "{to}");
+        }
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        drop(files);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A profile let go of by its Git account, and back on that machine and signed in
+/// there before its wipe is begun, keeps its sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_back_where_its_git_account_had_it_keeps_its_sign_in() {
+    let (dir, hub, actor, node, row) = wiped_hub("git-account-lets-go-back").await;
+    let attic = another_machine(&hub, &actor).await;
+    let machine = Machine::connect(&hub, &node, 1);
+    on_any_machine(&hub, &actor).await;
+    let account = tied_on_the_way_in(&hub, &actor, &node, &row).await;
+    signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+    on_the_way_in(&hub, &actor, "name-attic", json!({ "name": "integration.update", "args": { "connection": connection_of(&hub).await, "default_node": attic } })).await;
+    let remove: Command = serde_json::from_value(json!({ "name": "git_account.remove", "args": { "git_account": account } })).unwrap();
+    let leaving = leaving_with_git_account(&hub.way, &remove).await;
+    // Straight to the record, so that nothing is wiped before it is back.
+    let applied = hub.record.apply(pill_proto::Envelope::new("git-remove", actor.clone(), remove)).await.unwrap();
+    send_wiped(&hub, &actor, "back", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } })).await;
+    signs_in(&hub, &node, &row, "secret-Q").await.unwrap();
+
+    spawn_git_account_wipes(&hub.way, &applied, leaving);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+    assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-Q"));
+    assert_eq!(machine.wiped(), 0);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Where its machine could not wipe what a removed Git account's profile
 /// kept, that is told, and is still to be done though the account is added
 /// and found good again, and the hub starts again, before the new profile

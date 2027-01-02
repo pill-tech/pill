@@ -4723,7 +4723,8 @@ impl WayIn {
         }
         // A Git account removed, by whatever command did it, takes the
         // profile made for it: what that left on its machines is wiped, as
-        // any removed profile's is.
+        // any removed profile's is. So is what its owner's own profile left on
+        // a machine it is moved off, as an account is tied to it or removed.
         if let Ok(done) = &applied {
             crate::integrations::spawn_git_account_wipes(self, done, leaving);
         }
