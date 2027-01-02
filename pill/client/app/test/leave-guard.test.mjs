@@ -1205,6 +1205,8 @@ async function clocked(kind, seed, body) {
   }
 }
 const thread = (id) => P("prj_1", { kind: "thread", id: `thr_${id}` });
+/** The longest a slow guard of a random run takes to answer: well past a way back given up (1.4 s) and a step lapsed (1.5 s). */
+const SLOW = 4000;
 /** The browser opened anew at Home, over the route already loaded: its stack a new one. */
 function reopened() {
   stack = [{ state: null, url: "#/" }];
@@ -1615,7 +1617,7 @@ test("#56669: any run of the browser's traversals, however they and their hashch
           if (how === 0) return word;
           if (how === 1) return Promise.resolve(word);
           if (how === 2 && !word) return Promise.reject(new Error("save refused"));
-          return new Promise((r) => clock.later(() => r(word), clock.upTo(clock.rand() < 0.2 ? 600 : 12)));
+          return new Promise((r) => clock.later(() => r(word), clock.upTo(clock.rand() < 0.2 ? SLOW : 12)));
         });
         const moves = [];
         let t = 0;
@@ -2351,6 +2353,86 @@ test("#107097: what waited for a step of the app's that was dropped runs in the 
   }
 });
 
+// The follow-ups of #107299.
+
+test("#107299: a Back then a Forward of the browser's while the Back is asked, then a late no: the file keeps what it was opened under", async () => {
+  const R = await routeAt("#/");
+  R.registerStructure({ above: (_p, under) => (under ? [under.at] : []), under: (_to, { from }) => ({ at: from }) });
+  for (const kind of ENGINES) for (let seed = 1; seed <= 5; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, seed ${seed}`;
+      const { D, urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);
+      assert.deepEqual(R.currentUnder(), { at: thread("t") });
+      const off = R.beforeLeave(() => new Promise((r) => clock.later(() => r(false), 400)));
+      history.back();
+      await clock.run(50);
+      assert.equal(location.hash, R.hashOf(thread("t")), `${said}: the browser on the thread, the guard asking`);
+      history.forward();
+      await clock.run();
+      off();
+      assert.deepEqual(R.place(), D, `${said}: the file stays`);
+      assert.deepEqual(R.currentUnder(), { at: thread("t") }, `${said}: under what it was`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
+test("#107299: a press that waits for the app's step, then the browser's Back overtaking it, answered yes late: the press is dropped, and what waits for the step runs once the browser is there", async () => {
+  const R = await routeAt("#/");
+  const back = R.hashOf(thread("s"));
+  // `crossed` by itself too: there the step lands while the Back is asked, and the browser is off the entry the yes is for.
+  for (const [kind, lost] of [["crossed", 0], ...OVERTAKEN]) for (const wait of [50, 700, 2500]) {
+    let overtook = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      reopened();
+      await clocked(kind, seed, async (clock) => {
+        const { D, urls } = await beforeFile(R, clock);
+        const g = fileGuard(R, D, () => new Promise((r) => clock.later(() => r(true), wait)));
+        const ran = [];
+        clock.lost = lost;
+        R.goForward();
+        R.go(thread("new"));
+        R.afterStep(() => ran.push(location.hash));
+        history.back();
+        await clock.run();
+        g.off();
+        // The step landed first: the press went ahead, in its turn.
+        if (g.asked[0] !== back) return;
+        overtook++;
+        const said = `${kind}, ${lost} lost, answered after ${wait}, seed ${seed}`;
+        assert.deepEqual(g.asked, [back], `${said}: asked once`);
+        // The step landing late from where the Back went comes to the entry it started from: Forward, then Back.
+        const short = kind === "crossed" && !lost && location.hash === R.hashOf(thread("t"));
+        assert.deepEqual(R.place(), thread(short ? "t" : "s"), `${said}: where the browser went, never the press`);
+        assert.deepEqual(ran, [location.hash], `${said}: run once, the browser on that screen's entry`);
+        agrees(R, urls, said);
+      });
+    }
+    assert.ok(overtook > 0, `${kind}, ${lost} lost: the Back overtook the step`);
+  }
+});
+
+test("#107299: the browser's Back then its Forward, hard on a step of the app's the Back overtook: the Forward is the member's own, never undone", async () => {
+  const R = await routeAt("#/");
+  for (const [kind, lost] of OVERTAKEN) for (const gap of [10, 40, 80, 120, 190, 260]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, ${lost} lost, ${gap} ms between, seed ${seed}`;
+      const { urls } = await beforeFile(R, clock);
+      clock.lost = lost;
+      R.goForward();
+      history.back();
+      await clock.run(gap);
+      assert.deepEqual(R.place(), thread("s"), `${said}: the Back went`);
+      history.forward();
+      await clock.run();
+      assert.deepEqual([R.place(), location.hash], [thread("t"), R.hashOf(thread("t"))], `${said}: and the Forward after it`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
 /**
  * One run of moves picked by `seed`, and all that must hold of it after. `rich` (#107097): several entries of the file, at one
  * address and at others, the app's own Back and Forward among the moves, started from any entry, and a guard of the file's alone,
@@ -2399,7 +2481,7 @@ const anyRun = (R, kind, seed, rich) => (reopened(), clocked(kind, seed, async (
       if (gone.has(to) && !expected.includes(to) && !overtaken) expected = [...expected.slice(0, at + 1), to];
       return word;
     };
-    return open || clock.rand() < 0.5 ? answer() : new Promise((r) => clock.later(() => r(answer()), clock.upTo(clock.rand() < 0.2 ? 600 : 12)));
+    return open || clock.rand() < 0.5 ? answer() : new Promise((r) => clock.later(() => r(answer()), clock.upTo(clock.rand() < 0.2 ? SLOW : 12)));
   });
   const did = [];
   const pick = (extra) => {

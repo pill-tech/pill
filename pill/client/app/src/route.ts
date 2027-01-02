@@ -1360,7 +1360,7 @@ function stepBy(by: number, left = false): void {
 function lapsed(): void {
   if (stepping?.reset) {
     // A root is all there is wherever the history stands. Landing after all, it is told by the entry it lands on (`late`).
-    late = stepping.on!;
+    late = stepping.on;
     freshStack(stepping.then!);
     return landed();
   }
@@ -1486,7 +1486,7 @@ interface Return {
   /**
    * The steps asked of the browser and not seen to land, oldest first: how far each goes, and the entries the browser
    * stood on since it was asked, any of which it may be taken from. `app`: the app's own step, overtaken (`overtaken`),
-   * never one to `home`, so none waits for it.
+   * never one to `home`, so none waits for it, and not always told from the member's own (`ownStep`).
    */
   steps: Array<{ by: number; from: number[]; app?: boolean }>;
   /** Runs while a step may still land; undefined once it is given up. */
@@ -1588,12 +1588,20 @@ function cameBack(): void {
 /**
  * A popstate while on the way back, the browser having stood on `before`: whether it is a step of ours that landed (or no
  * step at all), which asks nothing, or the member's own traversal.
+ *
+ * The app's own step, overtaken by a Back, lands on the entry it was asked for, or short of it, where the member's Forward
+ * after that Back lands too. Short of it, it is taken for the step only while the screen that step put up is the one to
+ * stay. That screen left, or still asked about, it is the member's latest: undone, a press would be lost, while the step
+ * followed there only leaves the screen where its Forward and that Back come to.
  */
 function ownStep(r: Return, before: number): boolean {
   if (cursor === before) return true;
   const i = r.steps.findIndex((s) => s.from.includes(cursor - s.by));
+  const found = r.steps[i];
+  const members = found?.app === true && cursor - found.by !== found.from[0] && (asking || r.home !== found.from[0]! + found.by);
+  if (members) r.steps.splice(i, 1);
   for (const s of r.steps) s.from.push(cursor);
-  if (i < 0) return false;
+  if (i < 0 || members) return false;
   // One asked before it is taken as lost: it would have landed first. (Landing yet, on a browser held up, it asks.)
   r.steps.splice(0, i + 1);
   return true;
@@ -1642,7 +1650,7 @@ function applyLocation(pop: boolean, e?: Event): void {
     // The browser is where its latest popstate left it, and that popstate did all there was to do, whichever traversal this
     // is of: it neither asks again on the way back (`restoring`), nor ends a step of the app's still to land (`stepping`).
     // A step's screen is up before it lands, and the cursor with it (`stepBy`): the browser is on the entry it left.
-    if ((restoring || stepping) && norm(location.hash) === entryAt(stepping?.on !== undefined ? stepping.on - (stepping.by ?? 0) : cursor)) return;
+    if ((restoring || stepping) && norm(location.hash) === entryAt(stepping ? stepping.on - stepping.by : cursor)) return;
     // The entry the browser left: the popstate's (an address typed, or set by `location.hash`, brings one too in
     // Chromium, WebKit and Firefox), else the one shown now.
     was = traversedFrom ?? cursor;
@@ -1762,17 +1770,19 @@ function held(was: number, pick: Place | null): void {
 
 /**
  * The screen held by a leave guard stays: the history is stepped back to its entry (`was`, the entry the browser left),
- * however many traversals land before it is there (`restoring`). An entry of no stack of this load (an address typed) is
+ * however many traversals land before it is there (`restoring`). Already there (a Back, then a Forward before the answer):
+ * the entry is as it was, what it was opened under included. An entry of no stack of this load (an address typed) is
  * written over with the screen shown instead.
  */
 function revertTo(was: number): void {
-  if (was !== cursor && was >= base && entryAt(was) === shown) {
+  const own = was >= base && entryAt(was) === shown;
+  if (own && was !== cursor) {
     restoring ??= { home: was, went: cursor, steps: [], wait: RETURN_MS, then: [] };
     restoring.wait = RETURN_MS;
     return comeBack();
   }
   entries[cursor - base] = shown;
-  setBeneath(cursor, letGoUnder?.at === shown ? letGoUnder.under : null);
+  if (!own) setBeneath(cursor, letGoUnder?.at === shown ? letGoUnder.under : null);
   letGoUnder = null;
   history.replaceState(stamp(shown), "", shown);
   lapsedOn = null;
@@ -1782,8 +1792,10 @@ function revertTo(was: number): void {
 
 /**
  * The guards said go on to the browser's own traversal, which left the entry `was`: the screen it went to put up. While
- * an earlier no is still on its way back, that screen's entry is the one to come back to, and the moves that waited for
- * the screen left are dropped (the latest thing the member did wins).
+ * an earlier no is still on its way back, or a step of the app's was overtaken, that screen's entry is the one to come back
+ * to, and the moves that waited for the screen left, or for that step, are dropped (the latest thing the member did wins).
+ * What only waits for the browser to be on the shown screen's entry (`afterStep`) runs once it is there, not as this one
+ * is put up.
  */
 function accepted(was: number): void {
   const r = restoring;
@@ -1792,10 +1804,19 @@ function accepted(was: number): void {
   r.home = r.went;
   r.wait = RETURN_MS;
   r.then = [];
-  arrive(parse(entryAt(r.home)!), r.home - was, was);
-  if (restoring !== r) return;
-  if (cursor !== r.home) comeBack();
-  else if (r.timer === undefined || r.steps.length === 0) cameBack();
+  waiting = [];
+  const running = resuming;
+  resuming = true;
+  try {
+    arrive(parse(entryAt(r.home)!), r.home - was, was);
+  } finally {
+    resuming = running;
+  }
+  if (restoring === r) {
+    if (cursor !== r.home) comeBack();
+    else if (r.timer === undefined || r.steps.length === 0) cameBack();
+  }
+  resume();
 }
 
 /** The screen a step through the history goes to, put up: the one shown, on the entry `at`, left, its way said (`navigated`). */
