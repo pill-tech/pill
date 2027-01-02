@@ -183,6 +183,8 @@ for (const [name, width, tall, height, finger] of [["short", 1000, 900, 480, fal
             if (SHOTS) await app.shot(join(SHOTS, `${name.replace(/\W+/g, "-")}-${dir}-${high}-${what.replace(" ", "-")}.png`));
             const say = `${name} ${dir} at ${high}, ${what} ${J(m)}`;
             assert.deepEqual([!!m.words, !!m.pill], [words, pill && !phone], `what is said ${say}`);
+            // A phone keeps its own header: only the composition's title is centred.
+            if (!phone) assert.ok(Math.abs((m.title.left + m.title.right) / 2 - (m.pane.left + m.pane.right) / 2) <= 1.5, `the title centred ${say}`);
             for (const k of ["words", "pill"]) {
               if (!m[k]) continue;
               const end = dir === "rtl" ? m[k].left - m.pane.left : m.pane.right - m[k].right;
@@ -252,6 +254,7 @@ for (const [name, width, height, finger, tall = height] of [["desktop", 1440, 90
         assert.ok(m.title.bottom <= m.comp.top + 0.5 && m.comp.top - m.title.bottom <= 40, `the title right over the box ${say}`);
         assert.ok(m.title.top >= m.bar.bottom - 0.5 && m.comp.bottom <= m.pane.bottom + 0.5, `the composition under the bar, in the pane ${say}`);
         for (const k of ["title", "comp"]) assert.ok(Math.abs(m[k].top - on[k].top) <= 1.5, `the ${k} where it stood ${say}`);
+        if (folded) assert.ok(m.trail, `its trail, the sidebar folded ${say}`);
         for (const k of ["pill", "trail"]) assert.ok(apart(m[k], m.bar) && apart(m[k], m.title), `the ${k} clear ${say}`);
         for (const k of ["bar", "title", "comp", "pill"]) assert.ok(apart(m.toast, m[k]), `the toast clear of the ${k} ${say}`);
         if (m.pill) {
