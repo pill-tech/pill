@@ -723,6 +723,65 @@ mod tests {
         drop(record);
     }
 
+    /// Wave 29A: a page holding the most sources a page keeps, sent back as
+    /// a thread was given it, loses none; a source added, or a writer it did
+    /// not name yet, rolls off the oldest one alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_pages_provenance_sent_back_loses_only_the_oldest_to_a_new_one() {
+        use pill_proto::WIKI_LIST_MOST;
+        let (record, me, project, now, _transcripts) = a_wiki("provenance-full", "# Guide\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        let other = done(&record, "writer".into(), &me, "thread.create", json!({ "project": project, "title": "Writes" })).await;
+        let Actor::Thread { thread: writer } = &agent else { unreachable!() };
+        // The writer is a source of its own, and the last one.
+        let mut threads: Vec<String> = (1..WIKI_LIST_MOST).map(|n| format!("thr_01JD{n:022}")).collect();
+        let mut commits: Vec<String> = (0..WIKI_LIST_MOST).map(|n| format!("{n:040x}")).collect();
+        done(&record, "full".into(), &agent, "wiki.write", json!({ "project": project, "slug": "full", "title": "A page", "summary": "How it is run", "body": "# Full\n", "change_summary": "Written", "source_threads": threads, "source_commits": commits })).await;
+        threads.push(writer.to_string());
+        let stored = || async {
+            let page = read(&record, &me, "wiki.read", json!({ "project": project, "slug": "full" }), now).await.unwrap()["page"].take();
+            (page["source_threads"].clone(), page["source_commits"].clone())
+        };
+        assert_eq!(stored().await, (json!(threads), json!(commits)), "the premise");
+        assert_eq!((threads.len(), commits.len()), (WIKI_LIST_MOST, WIKI_LIST_MOST), "the premise");
+
+        // What `who` is given of it, sent back with `more` and a new body.
+        let echo = |id: &'static str, who: Actor, more: Option<(String, String)>| {
+            let record = &record;
+            async move {
+                let mut page = read(record, &who, "wiki.read", json!({ "slug": "full" }), now).await.unwrap()["page"].take();
+                for key in ["source_threads", "source_commits"] {
+                    assert_eq!((page[key].as_array().unwrap().len(), &page[format!("{key}_omitted")]), (3, &json!(WIKI_LIST_MOST - 3)), "{id}: {page}");
+                }
+                if let Some((thread, commit)) = more {
+                    page["source_threads"].as_array_mut().unwrap().push(json!(thread));
+                    page["source_commits"].as_array_mut().unwrap().push(json!(commit));
+                }
+                page["body"] = json!(format!("# Full\n{id}"));
+                page["expected_version"] = page["version"].clone();
+                page["change_summary"] = json!("Said more");
+                let write: pill_proto::WikiWrite = crate::tool_args::from_args(page).unwrap();
+                record.apply(pill_proto::Envelope::new(id, who, pill_proto::Command::WikiWrite(write))).await.unwrap();
+            }
+        };
+        echo("same", agent.clone(), None).await;
+        assert_eq!(stored().await, (json!(threads), json!(commits)), "nothing new: all kept, in order");
+
+        let (thread, commit) = (format!("thr_01JD{:022}", 99), "a".repeat(40));
+        echo("more", agent.clone(), Some((thread.clone(), commit.clone()))).await;
+        threads.remove(0);
+        threads.insert(WIKI_LIST_MOST - 2, thread);
+        commits.remove(0);
+        commits.push(commit);
+        assert_eq!(stored().await, (json!(threads), json!(commits)), "one of each added: the oldest alone is gone");
+
+        echo("other", Actor::Thread { thread: other.parse().unwrap() }, None).await;
+        threads.remove(0);
+        threads.push(other);
+        assert_eq!(stored().await, (json!(threads), json!(commits)), "a writer not named yet: the oldest thread alone is gone");
+        drop(record);
+    }
+
     /// Applies `command` as `who`; the id of the row it made, if any.
     async fn done(record: &Record, id: String, who: &Actor, name: &str, args: Value) -> String {
         let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));

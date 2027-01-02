@@ -975,11 +975,12 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value, held: bool) {
     }
     let page = &mut answer["page"];
     bound_text(page, "stale_reason");
-    for key in ["watch_paths", "review_paths", "review_commits", "retention_sources"] {
+    for key in ["watch_paths", "review_paths", "retention_sources"] {
         bound_names(page, key);
     }
     // The newest, and as many of them as fit: a commit is of any length.
-    for key in WIKI_PROVENANCE {
+    // The commits that flagged it are newest last too.
+    for key in WIKI_PROVENANCE.into_iter().chain(["review_commits"]) {
         for keep in (0..=WIKI_PROVENANCE_TAIL).rev() {
             bound_tail(page, key, keep);
             if json_bytes(&page[key]) <= ENTRY_TEXT_BYTES {
@@ -1555,6 +1556,32 @@ mod tests {
             assert_eq!((&page["source_commits"], &page["source_commits_omitted"]), (&json!(commits(long).as_array().unwrap()[10 - kept..]), &json!(10 - kept)));
             assert!(json_bytes(&held) <= AGENT_READ_ESCAPED && !page["headings"].as_array().unwrap().is_empty(), "{} B", json_bytes(&held));
         }
+    }
+
+    /// Wave 29A: an outline over its size keeps the newest of the commits
+    /// that flagged its page, and the first of its paths and retention
+    /// sources; one asked for keeps every one of them.
+    #[test]
+    fn an_outline_keeps_the_newest_review_commits_and_the_first_paths() {
+        let names = |of: &str| (0..32).map(|n| format!("{of}{n:038}")).collect::<Vec<_>>();
+        let page = |heading: &str| {
+            let body: String = (0..60).map(|n| format!("## Part {n:02}{heading}\n{}\n", "w".repeat(400))).collect();
+            json!({ "page": { "slug": "big", "body": body, "watch_paths": names("w/"), "review_paths": names("r/"), "review_commits": names("c0"), "retention_sources": names("s/") }, "rev": 1 })
+        };
+        let mut over = page(&" of a long heading".repeat(16));
+        brief_wiki_page_for_a_thread(&mut over, true);
+        let cut = &over["page"];
+        assert_eq!((&cut["review_commits"], &cut["review_commits_omitted"]), (&json!(names("c0")[29..]), &json!(29)));
+        for (key, of) in [("watch_paths", "w/"), ("review_paths", "r/"), ("retention_sources", "s/")] {
+            let kept = cut[key].as_array().unwrap().len();
+            assert!(kept > 0 && kept < 32, "{key}: {cut}");
+            assert_eq!((&cut[key], &cut[format!("{key}_omitted")]), (&json!(names(of)[..kept]), &json!(32 - kept)), "{key}");
+        }
+        assert!(json_bytes(&over) <= AGENT_READ_ESCAPED, "{} B", json_bytes(&over));
+        // One asked for is not held.
+        let mut asked = page("");
+        brief_wiki_page_for_a_thread(&mut asked, false);
+        assert_eq!((&asked["page"]["review_commits"], asked["page"].get("review_commits_omitted")), (&json!(names("c0")), None));
     }
 
     /// Wave 23B: a list that fits, to the last byte, is left as it is; one
