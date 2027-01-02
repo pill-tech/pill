@@ -2497,53 +2497,12 @@ mod tests {
     /// says each as it ended; one never asked is none at all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_question_settled_before_this_hub_kept_it_is_read_from_the_transcript() {
-        use pill_proto::transcript::PeerArrival;
-        use pill_proto::wire::EntryFrame;
-        use pill_proto::{IdGen, NodeId};
-        let dir = std::env::temp_dir().join(format!("pill-hub-ops-earlier-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut ids = IdGen::new();
-        let node: NodeId = ids.id(1);
-        let (asker, peer): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
-        let outbox = crate::outbox::Outbox::with_bound(16);
-        let (line, _out) = outbox.line();
-        outbox.put(&node, 1, line);
-        let (marks, _marks) = tokio::sync::mpsc::unbounded_channel();
-        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
-        let transcripts = Transcripts::open(&dir.join("transcripts.db"), grouping, outbox, marks).unwrap();
-        let ask = |id: &str, state: PeerAskState| EntryBody::PeerAsk {
-            ask_id: id.into(),
-            direction: PeerDirection::Outgoing,
-            peer_thread: peer.clone(),
-            peer_label: "Peer".into(),
-            peer_role: None,
-            question: format!("Question {id}?"),
-            blocking: false,
-            asked_at: Some(5),
-            wait_ms: None,
-            woke: false,
-            state,
-            answer: None,
-            answered_at: None,
-        };
-        let answer = EntryBody::PeerAnswer { ask_id: "q1".into(), peer_thread: peer.clone(), peer_label: "Peer".into(), arrival: PeerArrival::Async, answer: "release/2.4".into() };
-        let ended = |id: &str, why: String| {
-            let mut entry = ask(id, PeerAskState::Ended);
-            if let EntryBody::PeerAsk { answer, .. } = &mut entry {
-                *answer = Some(why);
-            }
-            entry
-        };
+        let (asker, peer) = asker_and_peer();
+        let ask = |id: &str, state: PeerAskState| peer_ask(&peer, id, state, None);
+        let ended = |id: &str, why: String| peer_ask(&peer, id, PeerAskState::Ended, Some(why));
         let most = crate::peer_entries::ENTRY_TEXT_MOST;
-        let entries = [ask("q1", PeerAskState::Sent), answer, ask("q2", PeerAskState::TimedOut), ended("q3", "é".repeat(most - 1)), ended("q4", "é".repeat(most))];
-        for (seq, block, entry) in (1u64..).zip(20u64..).zip(entries).map(|((seq, block), entry)| (seq, block, entry)) {
-            let piece = EntryFrame { thread: asker.clone(), seq, at: 1_000 + seq as i64, block, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
-            transcripts.take(&node, &piece);
-            transcripts.write(&node, piece).await;
-        }
-        transcripts.flush().await;
-        let ops = HubOps { transcripts: Some(transcripts), ..HubOps::new(Arc::default()) };
+        let entries = vec![ask("q1", PeerAskState::Sent), peer_answer(&peer, "q1", "release/2.4"), ask("q2", PeerAskState::TimedOut), ended("q3", "é".repeat(most - 1)), ended("q4", "é".repeat(most))];
+        let (ops, dir) = ops_reading("earlier", &asker, entries).await;
         let asked = std::time::Instant::now();
         let (said, error) = ops.call(&asker, "c1", WAIT, &AssistantCaller::Work, &json!({ "ids": ["pa_q1", "pa_q2"], "mode": "all", "wait_ms": 300_000 })).await;
         assert_eq!(error, None);
@@ -2571,6 +2530,127 @@ mod tests {
         let (_, error) = ops.call(&asker, "c4", WAIT, &AssistantCaller::Work, &json!({ "id": "pa_q9" })).await;
         assert_eq!(error.as_deref(), Some("there is no operation pa_q9 of this thread"), "never asked");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MANPJ7DAHDJ5J4EZS9QHHM9S: a question this hub knows was asked,
+    /// its transcript still saying it is open, is on its way: waited on past
+    /// the moment it is given, and answered as it settles, never said settled
+    /// before this hub kept it. Once its thread was archived nothing is on
+    /// its way: said settled before, at once or after that moment, by
+    /// `op_wait` and `op_cancel` alike; one with no entry is none at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_known_question_its_transcript_says_open_is_waited_on_until_its_thread_is_archived() {
+        let (asker, peer) = asker_and_peer();
+        let entries = ["q1", "q2"].map(|id| peer_ask(&peer, id, PeerAskState::Waiting, None)).to_vec();
+        let (ops, dir) = ops_reading("known-open", &asker, entries).await;
+        for question in ["q1", "q2", "q3"] {
+            ops.peer_waits.note_asked(&asker, question);
+        }
+        assert!(matches!(ops.attach_peer(&asker, "pa_q1").await, Ok(Handle::Peer(_))), "still to come");
+        let (settling, of) = (ops.peer_waits.clone(), asker.clone());
+        let settles = tokio::spawn(async move {
+            tokio::time::sleep(SETTLE_GRACE * 2).await;
+            settling.settle_op(&of, "q1", yes(), None);
+        });
+        let (said, error) = ops.call(&asker, "c1", WAIT, &AssistantCaller::Work, &json!({ "id": "pa_q1", "wait_ms": 60_000 })).await;
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("yes")), "{said}");
+        settles.await.unwrap();
+
+        // Archived with both still asked, and restored: what came back
+        // meanwhile was told nobody.
+        ops.peer_waits.turn_ended(&asker, None);
+        let asked = std::time::Instant::now();
+        for (tool, arguments) in [(WAIT, json!({ "id": "pa_q2", "wait_ms": 300_000 })), (CANCEL, json!({ "id": "pa_q2" }))] {
+            let (said, error) = ops.call(&asker, "c2", tool, &AssistantCaller::Work, &arguments).await;
+            assert_eq!(error, None, "{tool}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!((said["status"].as_str(), said["why"].as_str()), (Some("unanswered"), Some(PEER_SETTLED_BEFORE)), "{tool}: {said}");
+            let (_, error) = ops.call(&asker, "c3", tool, &AssistantCaller::Work, &json!({ "id": "pa_q3" })).await;
+            assert_eq!(error.as_deref(), Some("there is no operation pa_q3 of this thread"), "{tool}: no entry of it");
+        }
+        assert!(asked.elapsed() < Duration::from_secs(60), "never waits out its wait: {:?}", asked.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MANPJ7DAHDJ5J4EZS9QHHM9S: a question this hub knows was asked
+    /// and never settled here, whose transcript says how it came back, is
+    /// said as the transcript has it: its outcome wins over one still to
+    /// come.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_known_question_its_transcript_says_came_back_is_said_as_it_did() {
+        let (asker, peer) = asker_and_peer();
+        let entries = vec![
+            peer_ask(&peer, "q1", PeerAskState::Sent, None),
+            peer_answer(&peer, "q1", "release/2.4"),
+            peer_ask(&peer, "q2", PeerAskState::Answered, Some("8443".into())),
+            peer_ask(&peer, "q3", PeerAskState::Ended, Some("its turn ended".into())),
+        ];
+        let (ops, dir) = ops_reading("known-came-back", &asker, entries).await;
+        let asked = std::time::Instant::now();
+        for (question, status, key, text) in [("q1", "answered", "answer", "release/2.4"), ("q2", "answered", "answer", "8443"), ("q3", "unanswered", "why", "its turn ended")] {
+            ops.peer_waits.note_asked(&asker, question);
+            for (tool, arguments) in [(WAIT, json!({ "id": format!("pa_{question}"), "wait_ms": 300_000 })), (CANCEL, json!({ "id": format!("pa_{question}") }))] {
+                let (said, error) = ops.call(&asker, "c1", tool, &AssistantCaller::Work, &arguments).await;
+                assert_eq!(error, None, "{tool} {question}");
+                let said: Value = serde_json::from_str(&said).unwrap();
+                assert_eq!((said["status"].as_str(), said[key].as_str(), said["by"].as_str()), (Some(status), Some(text), Some(peer.as_str())), "{tool} {question}: {said}");
+            }
+        }
+        assert_eq!(ops.peer_waits.asked_kept(), 3, "the premise: none settled here");
+        assert!(asked.elapsed() < Duration::from_secs(60), "never waits out its wait: {:?}", asked.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn asker_and_peer() -> (ThreadId, ThreadId) {
+        (ThreadId::parse("thr_01JD0000000000000000000041").unwrap(), ThreadId::parse("thr_01JD0000000000000000000042").unwrap())
+    }
+
+    /// The asker's own entry of question `id`, asked of `peer`.
+    fn peer_ask(peer: &ThreadId, id: &str, state: PeerAskState, answer: Option<String>) -> EntryBody {
+        EntryBody::PeerAsk {
+            ask_id: id.into(),
+            direction: PeerDirection::Outgoing,
+            peer_thread: peer.clone(),
+            peer_label: "Peer".into(),
+            peer_role: None,
+            question: format!("Question {id}?"),
+            blocking: false,
+            asked_at: Some(5),
+            wait_ms: None,
+            woke: false,
+            state,
+            answer,
+            answered_at: None,
+        }
+    }
+
+    /// An answer of `peer`'s to question `id` that came with no turn waiting.
+    fn peer_answer(peer: &ThreadId, id: &str, answer: &str) -> EntryBody {
+        EntryBody::PeerAnswer { ask_id: id.into(), peer_thread: peer.clone(), peer_label: "Peer".into(), arrival: pill_proto::transcript::PeerArrival::Async, answer: answer.into() }
+    }
+
+    /// The tools over a transcript of `asker`'s that holds `entries`, and
+    /// the folder it is in.
+    async fn ops_reading(name: &str, asker: &ThreadId, entries: Vec<EntryBody>) -> (HubOps, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("pill-hub-ops-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node: pill_proto::NodeId = pill_proto::IdGen::new().id(1);
+        let outbox = crate::outbox::Outbox::with_bound(16);
+        let (line, _out) = outbox.line();
+        outbox.put(&node, 1, line);
+        let (marks, _marks) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = Transcripts::open(&dir.join("transcripts.db"), grouping, outbox, marks).unwrap();
+        for ((seq, block), entry) in (1u64..).zip(20u64..).zip(entries) {
+            let piece = pill_proto::wire::EntryFrame { thread: asker.clone(), seq, at: 1_000 + seq as i64, block, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+            transcripts.take(&node, &piece);
+            transcripts.write(&node, piece).await;
+        }
+        transcripts.flush().await;
+        (HubOps { transcripts: Some(transcripts), ..HubOps::new(Arc::default()) }, dir)
     }
 
     /// itm_01MAKYG3YXTHEA4PNWHCNDEAEQ: a question whose thread could not

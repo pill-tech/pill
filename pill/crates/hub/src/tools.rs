@@ -9899,9 +9899,14 @@ impl Tools {
         let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id.clone()), command, arguments, Vec::new())).await;
         // Known for this thread's own before its call answers with its
         // handle, blocking or not: an `op_wait` finds it even between the
-        // record closing it and the runner settling it.
-        if let Ok(pill_proto::Applied { output: pill_proto::Output::PeerAsked { question }, .. }) = &sent {
-            self.peer_waits.note_asked(&frame.thread, question);
+        // record closing it and the runner settling it. The first result
+        // again (the same call or key sent again, maybe to the hub after the
+        // one that asked) may be of a question long closed, which would never
+        // settle here: known only while it is still open.
+        if let Ok(pill_proto::Applied { output: pill_proto::Output::PeerAsked { question }, replayed, .. }) = &sent {
+            if !*replayed || Box::pin(self.still_asked(&frame.thread, question)).await {
+                self.peer_waits.note_asked(&frame.thread, question);
+            }
         }
         if let Some(kept) = &kept_from_sandbox {
             // Sent again meanwhile: what the first try registered, this
@@ -10169,6 +10174,13 @@ impl Tools {
     async fn thread_row(&self, thread: &ThreadId) -> Option<pill_proto::Thread> {
         let id = thread.clone();
         self.way.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.ok().flatten()
+    }
+
+    /// Whether the record holds `question`, asked by `thread`, open still;
+    /// not where it could not be read.
+    async fn still_asked(&self, thread: &ThreadId, question: &str) -> bool {
+        let (asked, by) = (question.to_owned(), thread.clone());
+        self.way.record.read(move |store| store.open_peer_question(&asked, &by)).await.ok().flatten().is_some()
     }
 
     /// [`larger_jobs_note`] of `provider` as `thread` may read it: nothing
@@ -19064,26 +19076,7 @@ pub(crate) mod tests {
     /// it, on a hub whose nodes keep no entry of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_question_asked_is_known_until_it_settles() {
-        use pill_proto::{Command, Envelope, Output};
-        use std::time::Duration;
-
-        let dir = std::env::temp_dir().join(format!("pill-hub-tools-peer-asked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
-        let config = crate::Config::at(&dir);
-        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-        let hub = crate::Hub::start(config, clock).await.unwrap();
-        let me = Actor::Member { member: owner };
-        let mut threads = Vec::new();
-        for title in ["Asker", "Peer"] {
-            let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": title })).unwrap());
-            match hub.record.apply(Envelope::new(format!("peer-asked-{title}"), me.clone(), create)).await.unwrap().output {
-                Output::Created { row } => threads.push(ThreadId::parse(&row.id).unwrap()),
-                other => panic!("{other:?}"),
-            }
-        }
-        let (asker, peer) = (threads[0].clone(), threads[1].clone());
+        let (hub, asker, peer, dir) = hub_with_peers("peer-asked").await;
         let (asked, error) = hub.tools.run_for_socket(&asker, false, "thread.ask_peer", json!({ "thread": peer, "text": "Which port?" }), "c1".into()).await;
         assert_eq!(error, None);
         let asked: Value = serde_json::from_str(&asked).unwrap();
@@ -19097,13 +19090,112 @@ pub(crate) mod tests {
         assert_eq!(error, None, "found straight after the answer");
         let said: Value = serde_json::from_str(&said).unwrap();
         assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("8443")), "{said}");
+        none_kept_as_asked(&hub).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MANPJ7DAHDJ5J4EZS9QHHM9S: a blocking question is known for its
+    /// asker's own while its call is still held, and let go as it settles.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_blocking_question_is_known_while_its_call_is_held() {
+        use std::time::Duration;
+
+        let (hub, asker, peer, dir) = hub_with_peers("peer-asked-blocking").await;
+        // Only a running turn waits for an answer.
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        let set = "UPDATE r_thread SET state = 'running', body = json_set(body, '$.state', 'running', '$.turn', 'trn_01JD0000000000000000000001') WHERE id = ?1";
+        assert_eq!(raw.execute(set, [asker.as_str()]).unwrap(), 1);
+
+        let asks = hub.tools.run_for_socket(&asker, false, "thread.ask_peer", json!({ "thread": peer, "text": "Which port?", "blocking": true, "wait": 60_000 }), "c1".into());
+        let answers = async {
+            let asked = async {
+                while hub.tools.peer_waits().asked_kept() == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), asked).await.expect("known while its call is held");
+            let of = peer.clone();
+            let row = hub.record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.unwrap().unwrap();
+            let question = row.peer_questions.first().expect("open on the peer").id.clone();
+            assert!(hub.tools.peer_waits().watch_op(&asker, &question).asked() && !hub.tools.peer_waits().watch_op(&peer, &question).asked(), "its asker's alone");
+            let (_, error) = hub.tools.run_for_socket(&peer, false, "thread.answer_peer", json!({ "question": question, "text": "8443" }), "c2".into()).await;
+            assert_eq!(error, None);
+        };
+        let ((said, error), ()) = tokio::join!(asks, answers);
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("8443")), "{said}");
+        none_kept_as_asked(&hub).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// itm_01MANPJ7DAHDJ5J4EZS9QHHM9S: an ask sent again to a hub that knows
+    /// nothing of it (one started since) is given its first result again. Its
+    /// question is known there while it is still open, and never once it has
+    /// closed: it would not settle again, and an `op_wait` on it would wait
+    /// out its time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ask_sent_again_is_known_only_while_its_question_is_open() {
+        let (hub, asker, peer, dir) = hub_with_peers("peer-asked-again").await;
+        let waits = hub.tools.peer_waits();
+        let ask = async || {
+            let (said, error) = hub.tools.run_for_socket(&asker, false, "thread.ask_peer", json!({ "thread": peer, "text": "Which port?" }), "c1".into()).await;
+            assert_eq!(error, None);
+            serde_json::from_str::<Value>(&said).unwrap()
+        };
+        let first = ask().await;
+        let question = first["output"]["question"].as_str().expect("the question's id").to_owned();
+
+        // As a hub started since: nothing kept of it.
+        waits.turn_ended(&asker, None);
+        assert_eq!(waits.asked_kept(), 0);
+        let again = ask().await;
+        assert_eq!((&again["replayed"], &again["output"]["question"]), (&json!(true), &json!(question)), "the premise: its first result again: {again}");
+        assert!(waits.watch_op(&asker, &question).asked(), "still open: known");
+
+        let (_, error) = hub.tools.run_for_socket(&peer, false, "thread.answer_peer", json!({ "question": question, "text": "8443" }), "c2".into()).await;
+        assert_eq!(error, None);
+        none_kept_as_asked(&hub).await;
+        waits.clear_settled_for_tests();
+        let again = ask().await;
+        assert_eq!((&again["replayed"], &again["output"]["question"]), (&json!(true), &json!(question)), "the premise: its first result again: {again}");
+        assert_eq!(waits.asked_kept(), 0, "closed: not known again");
+        let (said, error) = hub.tools.ops.call(&asker, "c3", crate::ops::WAIT, &AssistantCaller::Work, &json!({ "id": again["op"], "wait_ms": 5_000 })).await;
+        assert_eq!(error, Some(format!("there is no operation pa_{question} of this thread")), "never said to be on its way: {said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub with two threads at rest in it, the first to ask the second.
+    async fn hub_with_peers(name: &str) -> (crate::Hub, ThreadId, ThreadId, std::path::PathBuf) {
+        use pill_proto::{Command, Envelope, Output};
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let mut threads = Vec::new();
+        for title in ["Asker", "Peer"] {
+            let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": title })).unwrap());
+            match hub.record.apply(Envelope::new(format!("{name}-{title}"), Actor::Member { member: owner.clone() }, create)).await.unwrap().output {
+                Output::Created { row } => threads.push(ThreadId::parse(&row.id).unwrap()),
+                other => panic!("{other:?}"),
+            }
+        }
+        let peer = threads.pop().unwrap();
+        (hub, threads.pop().unwrap(), peer, dir)
+    }
+
+    /// Waits for the runner to settle every question `hub` keeps as asked.
+    async fn none_kept_as_asked(hub: &crate::Hub) {
         let settled = async {
             while hub.tools.peer_waits().asked_kept() != 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), settled).await.expect("let go as it settles");
-        let _ = std::fs::remove_dir_all(&dir);
+        tokio::time::timeout(std::time::Duration::from_secs(10), settled).await.expect("let go as it settles");
     }
 
     /// A call held from a thread that only reads, made while the record

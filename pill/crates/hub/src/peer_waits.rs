@@ -45,7 +45,9 @@
 //! questions asked through this hub and not settled yet are kept too
 //! ([`PeerWaits::note_asked`], at most [`ASKED_KEPT`]): an `op_wait` that
 //! comes in between knows the question for its thread's own, its outcome on
-//! its way, whatever its transcript says of it.
+//! its way, whatever its transcript says of it. A thread archived, removed
+//! or parked keeps none of them ([`PeerWaits::turn_ended`]): an archived
+//! one's are told no outcome.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -313,8 +315,17 @@ impl PeerWaits {
     /// of that turn's still waiting stops waiting (the record ended its
     /// wait with the turn), and what the record queued for the thread is
     /// news to no turn of its any more: its message brings it.
+    ///
+    /// `None` is a thread archived, removed or parked: its questions are
+    /// kept as asked no longer. The record tells an archived asker nothing
+    /// of what comes back, so one answered meanwhile would never settle
+    /// here, and would read as still on its way once the thread is
+    /// restored. One still open is found in the record all the same.
     pub fn turn_ended(&self, thread: &ThreadId, turn: Option<&str>) {
         let mut inner = self.inner();
+        if turn.is_none() {
+            inner.asked.retain(|(of, _)| of != thread);
+        }
         for (_, settled) in inner.settled.iter_mut().filter(|((of, _), _)| of == thread) {
             if turn.is_none() || settled.asking_turn.as_deref() == turn {
                 settled.asking_turn = None;
@@ -378,7 +389,9 @@ impl PeerWaits {
 
     /// The record took question `question` of `thread`: known for its own
     /// from before its call answers (so before any `op_wait` can name it)
-    /// until it settles. One settled already is not kept: its outcome is.
+    /// until it settles, or the thread is archived, removed or parked
+    /// ([`PeerWaits::turn_ended`]). One settled already is not kept: its
+    /// outcome is.
     /// One asked again (the record gave the same question back) is kept
     /// once, as the newest.
     pub fn note_asked(&self, thread: &ThreadId, question: &str) {
@@ -1327,6 +1340,26 @@ mod tests {
         assert_eq!(waits.asked_kept(), ASKED_KEPT);
         let known = |question: &str| waits.watch_op(&thread(3), question).asked();
         assert!(known("n0") && !known("n1") && known("n2") && known("one more"));
+    }
+
+    /// itm_01MANPJ7DAHDJ5J4EZS9QHHM9S: a thread archived, removed or parked
+    /// keeps none of its questions as asked (the record tells an archived
+    /// asker no outcome, so they would never settle); another thread's stay,
+    /// and so do its own as a turn of its ends.
+    #[test]
+    fn a_thread_put_away_keeps_no_question_as_asked() {
+        let waits = Arc::new(PeerWaits::default());
+        for (asker, question) in [(1, "q1"), (2, "q2"), (1, "q3")] {
+            waits.note_asked(&thread(asker), question);
+        }
+        let known = |asker, question: &str| waits.watch_op(&thread(asker), question).asked();
+        waits.turn_ended(&thread(1), Some("t1"));
+        assert!(known(1, "q1") && known(2, "q2") && known(1, "q3"), "a turn's end lets none go");
+        waits.turn_ended(&thread(1), None);
+        assert!(!known(1, "q1") && !known(1, "q3"), "put away: all its own go");
+        assert!(known(2, "q2"), "another thread's stays");
+        waits.note_asked(&thread(1), "q4");
+        assert!(known(1, "q4"), "restored, it asks as before");
     }
 
     /// Phase 3a: an `op_wait` watching a question takes the outcome the
