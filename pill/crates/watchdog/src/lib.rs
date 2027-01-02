@@ -146,8 +146,12 @@
 //!   of the databases (what a swap and its rollback write where the disk
 //!   makes no clones): the oldest go first, down to the newest of each and
 //!   those a probation or a rollback still needs. Old ones are deleted once
-//!   a swap or a rollback is through; ahead of a copy only where it would
-//!   not fit otherwise.
+//!   a swap or a rollback is through, and as the watchdog starts with none
+//!   under way (the hub's warm snapshots left behind first); ahead of a copy
+//!   only where it would not fit otherwise (the hub's own ahead of a swap:
+//!   [`make_room_for_warm`]). The hub and the watchdog delete there one at a
+//!   time (`backups/.prune.lock`); the hub waits for its turn no longer than
+//!   [`PRUNE_WAIT`].
 //! - It holds `<data>/watchdog.lock` while it runs, so a second one for the
 //!   same folder refuses to start, and says where it is in
 //!   `<data>/watchdog.json`.
@@ -1894,7 +1898,7 @@ pub fn database_files(data: &Path) -> Vec<PathBuf> {
 /// ([`copy_file_cow_or_regular`]), else a plain copy.
 pub fn snapshot(data: &Path, version: &str) -> std::io::Result<PathBuf> {
     let made = snapshot_with(data, version, None, reflink_allowed())?;
-    prune_snapshots(data, std::slice::from_ref(&made.dir), SystemTime::now(), &free_bytes);
+    prune_snapshots(data, std::slice::from_ref(&made.dir), &stale_warm(data), &free_bytes);
     Ok(made.dir)
 }
 
@@ -2086,8 +2090,138 @@ fn build_snapshot(data: &Path, dir: &Path, warm: Option<(PathBuf, WarmManifest)>
     Ok(SnapshotReport { dir, method, copied_bytes: copied, reused_bytes: reused })
 }
 
-/// One prune at a time: a background one and [`snapshot`]'s never race.
+/// One prune at a time in this process: a background one and [`snapshot`]'s
+/// never race. One that deletes takes [`Pruning`], other processes' kept out
+/// too.
 static PRUNING: Mutex<()> = Mutex::new(());
+
+/// The file in `<data>/backups` that whoever deletes there holds locked, so
+/// the hub's prunes and the watchdog's run one at a time. Empty, its owner's
+/// alone, and left there: a lock on a file deleted and made anew would keep
+/// nobody out. No backup's name, nor one a sweep takes.
+pub const PRUNE_LOCK: &str = ".prune.lock";
+
+/// The longest the hub waits for another prune to end ([`PRUNE_LOCK`]), which
+/// it can do without: it then deletes nothing.
+pub const PRUNE_WAIT: Duration = Duration::from_secs(60);
+
+/// How often who waits for another prune to end looks again.
+const PRUNE_POLL: Duration = Duration::from_millis(50);
+
+/// The right to delete in a `backups` folder, for as long as it is held:
+/// [`PRUNING`] first, then the lock on its [`PRUNE_LOCK`], always in that
+/// order. Neither is held while the other is waited for, so nothing else that
+/// takes [`PRUNING`] alone (the backups' keys written anew:
+/// [`refresh_key_backups`]) ever waits for another process.
+struct Pruning {
+    /// None where it could not be had, or there is no `backups` yet. Let go
+    /// before `_one`.
+    file: Option<fs::File>,
+    _one: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Pruning {
+    /// Waits for every other prune to end, however long it takes. A lock file
+    /// that cannot be had is said, and this process's own prunes alone are
+    /// then kept out: the disk may be too full to make it, which is when the
+    /// watchdog has to delete. Who can do without asks [`Pruning::alone`].
+    fn enter(data: &Path) -> Pruning {
+        loop {
+            if let Some(one) = Pruning::unless(data, &|| false) {
+                return one;
+            }
+        }
+    }
+
+    /// [`Pruning::enter`], given up (None) once `over` says so.
+    fn unless(data: &Path, over: &dyn Fn() -> bool) -> Option<Pruning> {
+        let backups = data.join("backups");
+        let path = backups.join(PRUNE_LOCK);
+        let mut said = false;
+        while !over() {
+            let one = match PRUNING.try_lock() {
+                Ok(one) => Some(one),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(one) = one {
+                match lock_prunes(&backups) {
+                    Ok(Turn::Ours(file)) => return Some(Pruning { file: Some(file), _one: one }),
+                    Ok(Turn::NoBackups) => return Some(Pruning { file: None, _one: one }),
+                    Ok(Turn::Anothers) => {
+                        if !std::mem::replace(&mut said, true) {
+                            eprintln!("pill-watchdog: another process deletes old backups ({} is locked): waiting for it", path.display());
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("pill-watchdog: {} cannot be locked against another process's prune: {err}", path.display());
+                        return Some(Pruning { file: None, _one: one });
+                    }
+                }
+                // Let go before the next look.
+                drop(one);
+            }
+            std::thread::sleep(PRUNE_POLL);
+        }
+        None
+    }
+
+    /// Whether other processes' prunes are kept out too.
+    fn alone(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+/// Whose turn it is to delete in a `backups` folder ([`lock_prunes`]).
+enum Turn {
+    /// This process's, for as long as the file is open.
+    Ours(fs::File),
+    /// Another's, which has the lock.
+    Anothers,
+    /// There is no such folder.
+    NoBackups,
+}
+
+/// Locks `backups`' [`PRUNE_LOCK`], made where it is not there, unless another
+/// process has it; the system lets go of a dead one's. Never waits for it.
+/// Never through a link, nor a file with a second name.
+fn lock_prunes(backups: &Path) -> std::io::Result<Turn> {
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    let path = backups.join(PRUNE_LOCK);
+    // Made, deleted or replaced by another meanwhile: looked at again.
+    for _ in 0..10 {
+        let file = match open_own_file(&path, true, |_| true) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(invalid("not a file of its own".into())),
+            Err(err) if err.kind() == NotFound => match private::new_file(&path) {
+                Ok(_) => continue,
+                Err(err) if err.kind() == AlreadyExists => continue,
+                Err(err) if err.kind() == NotFound && !backups.exists() => return Ok(Turn::NoBackups),
+                Err(err) => return Err(err),
+            },
+            // Windows, while another process makes it: shared with nobody
+            // until it is closed (`ERROR_SHARING_VIOLATION`).
+            Err(err) if cfg!(windows) && err.raw_os_error() == Some(32) => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        // The file opened, whatever is at its name by now.
+        private::tighten_open(&file, &path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(Turn::Anothers),
+            Err(fs::TryLockError::Error(err)) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        }
+        let held = info_of_file(&file)?;
+        if info_of_path(&path, false).is_ok_and(|there| same_file(&there, &held)) {
+            return Ok(Turn::Ours(file));
+        }
+    }
+    Err(std::io::Error::other("replaced each time it was opened"))
+}
 
 /// The snapshot folders being made now: a prune running beside one never
 /// takes it for an old one cut off before it was whole.
@@ -2123,10 +2257,11 @@ pub fn prune_in_background(data: &Path, kept: &Path) -> std::thread::JoinHandle<
 type Free = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 /// [`prune_in_background`], never deleting any of `kept`, on a disk with
-/// `free` bytes free.
+/// `free` bytes free. The warm snapshots it deletes are those there as it is
+/// called, before the thread begins: never one the hub makes meanwhile.
 fn prune_keeping(data: &Path, kept: Vec<PathBuf>, free: Free) -> std::thread::JoinHandle<()> {
-    let (data, started) = (data.to_path_buf(), SystemTime::now());
-    std::thread::spawn(move || prune_snapshots(&data, &kept, started, &*free))
+    let (data, stale) = (data.to_path_buf(), stale_warm(data));
+    std::thread::spawn(move || prune_snapshots(&data, &kept, &stale, &*free))
 }
 
 /// Deletes a snapshot folder cut off halfway (`dir`, named `name` in
@@ -2286,7 +2421,7 @@ fn sweep_aside(data: &Path, stale: impl Fn(&fs::DirEntry) -> bool) {
 /// folders alike, the oldest first and no more than it takes. Always left:
 /// the newest of each, and the protected ones ([`backups_in`]); of the failed
 /// runs', the protected alone once a rollback is about to leave a newer
-/// (`superseded`). The caller holds [`PRUNING`].
+/// (`superseded`). The caller holds [`Pruning`].
 fn make_room(data: &Path, kept: &[PathBuf], superseded: bool, want: u64, free: &dyn Fn(&Path) -> Option<u64>) {
     let backups = data.join("backups");
     let short = || free(&backups).filter(|free| *free < want);
@@ -2305,6 +2440,62 @@ fn make_room(data: &Path, kept: &[PathBuf], superseded: bool, want: u64, free: &
     }
 }
 
+/// Makes room for the hub's warm snapshot, while it is still up: where the
+/// disk `backups` is on has less than `want` bytes free, what was put aside
+/// goes, then old backups, the oldest first and no more than it takes
+/// ([`make_room`]: never the newest of each kind, nor one still needed). The
+/// hub's own warm folders are left to [`clean_stale_warm`].
+///
+/// The hub can do without, so nothing at all is deleted unless it is sure to
+/// be safe: not while an update is on probation or being rolled back
+/// (`upgrade/pending.json` is there, whatever it says), nor where
+/// `upgrade/last.json` cannot be read, nor where the watchdog's prunes cannot
+/// be kept out ([`PRUNE_LOCK`]), or are not through within [`PRUNE_WAIT`].
+/// Once the update is `called_off`, it waits no longer and deletes no more.
+pub fn make_room_for_warm(data: &Path, want: u64, called_off: &dyn Fn() -> bool) {
+    make_room_for_warm_with(data, want, &free_bytes, called_off, PRUNE_WAIT);
+}
+
+/// [`make_room_for_warm`], on a disk with `free` bytes free, waiting for
+/// another prune no longer than `wait`: tests say what theirs has.
+pub fn make_room_for_warm_with(data: &Path, want: u64, free: &dyn Fn(&Path) -> Option<u64>, called_off: &dyn Fn() -> bool, wait: Duration) {
+    let backups = data.join("backups");
+    let roomy = || free(&backups).is_none_or(|free| free >= want);
+    if called_off() || roomy() {
+        return;
+    }
+    let Some(one) = prune_within(data, wait, called_off) else { return };
+    // The prune waited for may have made the room.
+    if !one.alone() || roomy() {
+        return;
+    }
+    let pending = upgrade_dir(data).join("pending.json");
+    let settled = match fs::symlink_metadata(&pending) {
+        Ok(_) => Err(format!("{}: an update is not through", pending.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => said_in(data, "last.json").map(drop),
+        Err(err) => Err(format!("{}: {err}", pending.display())),
+    };
+    if let Err(why) = settled {
+        eprintln!("pill-watchdog: no old backup is deleted for a warm snapshot: {why}");
+        return;
+    }
+    sweep_aside(data, |_| false);
+    // Asked before each backup it deletes: called off, no more go.
+    make_room(data, &[], false, want, &|dir| if called_off() { None } else { free(dir) });
+}
+
+/// [`Pruning`], once every other prune ended; None, said, where one has not
+/// within `wait`, or once it is `called_off`.
+fn prune_within(data: &Path, wait: Duration, called_off: &dyn Fn() -> bool) -> Option<Pruning> {
+    let began = Instant::now();
+    let one = Pruning::unless(data, &|| called_off() || began.elapsed() >= wait);
+    if one.is_none() {
+        let why = if called_off() { "the update was called off" } else { "another prune is still not through" };
+        eprintln!("pill-watchdog: nothing is deleted in {}: {why}", data.join("backups").display());
+    }
+    one
+}
+
 /// Makes room, while no hub runs, for a copy of `bytes` bytes that would not
 /// fit (with a tenth of it to spare): what was put aside goes, with every
 /// warm snapshot but the one it is made from (no hub is there to be making
@@ -2316,7 +2507,7 @@ fn room_for_copy(data: &Path, kept: &[PathBuf], copying: Copying, bytes: u64, al
     if free(&data.join("backups")).is_none_or(|free| free >= want) || (allow_reflink && reflink_supported(data)) {
         return;
     }
-    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = Pruning::enter(data);
     let (used, superseded) = match copying {
         Copying::Snapshot { warm } => (warm.and_then(Path::file_name), false),
         Copying::Restore => (None, true),
@@ -2381,12 +2572,12 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 /// [`KEEP_FAILED`], never a protected one ([`backups_in`]: `kept`, and what
 /// a probation or a rollback needs) nor one being made now: every reload
 /// into a new build makes a snapshot. What was put aside before goes too, and
-/// warm snapshots older than `started` (a swap made since has renamed its own
-/// into place: [`sweep_aside`]); then, while the disk has no room
-/// for [`ROOM_COPIES`] more copies of the databases, more of the old ones
+/// the `stale` warm snapshots ([`stale_warm`]), none made since
+/// ([`sweep_aside`]); only then is the room looked at: while the disk has none
+/// for [`ROOM_COPIES`] more copies of the databases, more of the old ones go
 /// ([`make_room`]).
-fn prune_snapshots(data: &Path, kept: &[PathBuf], started: SystemTime, free: &dyn Fn(&Path) -> Option<u64>) {
-    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+fn prune_snapshots(data: &Path, kept: &[PathBuf], stale: &[WarmFolder], free: &dyn Fn(&Path) -> Option<u64>) {
+    let _one = Pruning::enter(data);
     if let Some((snapshots, left)) = backups_in(data, kept, false) {
         // The protected ones count toward what is kept.
         let room = KEEP_SNAPSHOTS.saturating_sub(snapshots.iter().filter(|backup| backup.protected).count());
@@ -2397,7 +2588,7 @@ fn prune_snapshots(data: &Path, kept: &[PathBuf], started: SystemTime, free: &dy
             discard(data, old);
         }
     }
-    sweep_aside(data, |warm| warm.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < started));
+    sweep_aside(data, |warm| is_one_of(stale, warm));
     make_room(data, kept, false, bytes_to_copy(data, None).saturating_mul(ROOM_COPIES), free);
 }
 
@@ -2916,17 +3107,65 @@ pub fn write_warm_manifest(dir: &Path, manifest: &WarmManifest) -> std::io::Resu
 /// is left as it is, with a word, never deleted through: as is one that
 /// cannot be renamed aside (`EBUSY`: a mount point on the same disk), never
 /// deleted where it is instead ([`remove_folder_aside`]).
-pub fn clean_stale_warm(data: &Path) {
+///
+/// It waits for a prune under way ([`PRUNE_LOCK`]), no longer than
+/// [`PRUNE_WAIT`] nor once it is `called_off`: none is deleted then. One on a
+/// thread of its own is to be [`clean_these_warm`].
+pub fn clean_stale_warm(data: &Path, called_off: &dyn Fn() -> bool) {
+    sweep_warm(data, |_| true, called_off, PRUNE_WAIT);
+}
+
+/// A warm snapshot's folder as it was found ([`stale_warm`]): its name and
+/// what tells it from another made there since, whatever the clock said
+/// then. One written to since (a file made or deleted in it) is another too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarmFolder {
+    name: std::ffi::OsString,
+    info: FileInfo,
+}
+
+impl WarmFolder {
+    /// The folder `entry` is, if it has a warm snapshot's name.
+    fn of(entry: &fs::DirEntry) -> Option<WarmFolder> {
+        let name = entry.file_name();
+        is_warm_name(&name.to_string_lossy()).then(|| info_of_path(&entry.path(), false).ok()).flatten().map(|info| WarmFolder { name, info })
+    }
+}
+
+/// The warm snapshots there now (`backups/.pre-*.warm`): what a sweep on a
+/// thread of its own is to delete, looked up before the thread begins, so it
+/// never takes one begun meanwhile.
+pub fn stale_warm(data: &Path) -> Vec<WarmFolder> {
+    fs::read_dir(data.join("backups")).into_iter().flatten().flatten().filter_map(|entry| WarmFolder::of(&entry)).collect()
+}
+
+/// [`clean_stale_warm`], of `these` alone, each only while it is still the
+/// very folder found.
+pub fn clean_these_warm(data: &Path, these: &[WarmFolder]) {
+    sweep_warm(data, |warm| is_one_of(these, warm), &|| false, PRUNE_WAIT);
+}
+
+/// Whether `entry` is still one of the folders `these` were.
+fn is_one_of(these: &[WarmFolder], entry: &fs::DirEntry) -> bool {
+    !these.is_empty() && WarmFolder::of(entry).is_some_and(|now| these.contains(&now))
+}
+
+/// Deletes the warm snapshots that are `stale` ([`clean_stale_warm`]),
+/// waiting for another prune no longer than `wait`.
+fn sweep_warm(data: &Path, stale: impl Fn(&fs::DirEntry) -> bool, called_off: &dyn Fn() -> bool, wait: Duration) {
     let backups = data.join("backups");
+    let found = || -> Vec<fs::DirEntry> { fs::read_dir(&backups).into_iter().flatten().flatten().filter(|entry| is_warm_name(&entry.file_name().to_string_lossy()) && stale(entry)).collect() };
+    // Most often there is none, and nothing to wait for.
+    if found().is_empty() {
+        return;
+    }
+    let Some(_one) = prune_within(data, wait, called_off) else { return };
     let mut aside = Vec::new();
-    for entry in fs::read_dir(&backups).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_warm_name(&name) {
-            match put_aside(&entry.path(), &[data], |from, to| fs::rename(from, to)) {
-                Ok(Some(at)) => aside.push(at),
-                Ok(None) => {}
-                Err(err) => eprintln!("pill-watchdog: a stale warm snapshot: {err}"),
-            }
+    for entry in found() {
+        match put_aside(&entry.path(), &[data], |from, to| fs::rename(from, to)) {
+            Ok(Some(at)) => aside.push(at),
+            Ok(None) => {}
+            Err(err) => eprintln!("pill-watchdog: a stale warm snapshot: {err}"),
         }
     }
     for path in aside {
@@ -4483,6 +4722,34 @@ impl Watchdog {
         None
     }
 
+    /// What is on probation as the watchdog starts, before any hub runs and
+    /// with none held: what was when it stopped (`pending`, as `pending.json`
+    /// says), else the build on disk where it is not the one last known good
+    /// ([`Watchdog::probation_for_new_bundle`]). Only once that is known, and
+    /// where it is nothing, are old backups deleted
+    /// ([`Watchdog::prune_at_start`]): never beside the snapshot a probation
+    /// begins with, whose own prune follows it.
+    fn begin_run(&self, running: &str, pending: Option<Pending>, free: Free) -> (Option<Pending>, Option<std::thread::JoinHandle<()>>) {
+        let pending = pending.or_else(|| self.probation_for_new_bundle(running, false));
+        let prune = pending.is_none().then(|| self.prune_at_start(free));
+        (pending, prune)
+    }
+
+    /// Deletes the old backups the disk has no room for as the watchdog
+    /// starts, in the background: an update from before this one's rules, or
+    /// databases grown since, may have left it nearly full, and the next
+    /// prune comes only once another update is through. Not while an update is
+    /// on probation or one rolled back is held: what they need is theirs to
+    /// say, and theirs prune once they are through.
+    ///
+    /// The hub's warm snapshots there by now go first, before the room is
+    /// looked at, so no backup makes way for one: no hub runs yet, and a swap
+    /// is only asked for by one started after this, which makes its own anew.
+    /// That one is never taken: what goes is known before the thread begins.
+    fn prune_at_start(&self, free: Free) -> std::thread::JoinHandle<()> {
+        prune_keeping(&self.options.data, Vec::new(), free)
+    }
+
     /// Writes `last.json`. The snapshots the one before it said are needed
     /// ([`rollback_last`]) are named on, until an update went through: one
     /// not made, or rolled back, leaves the databases as they were, still
@@ -4983,8 +5250,9 @@ impl Watchdog {
                 return self.finish(0);
             }
             self.after_reload(&mut running, &mut running_file, &mut pending, &mut reload_origin);
-        } else if pending.is_none() {
-            pending = self.probation_for_new_bundle(&running, false);
+        } else {
+            // The prune runs on by itself.
+            (pending, _) = self.begin_run(&running, pending, Arc::new(free_bytes));
         }
         let mut crashes = 0u32;
         // The file of the build seen healthy in this run, as read before it
@@ -6978,15 +7246,13 @@ mod tests {
         // The oldest is the one a probation would put back.
         write_json(&upgrade_dir(&dir).join("pending.json"), &json!({ "snapshot": dir.join("backups/pre-a") })).unwrap();
         let made = snapshot(&dir, "f").unwrap();
-        let mut left: Vec<String> = fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
+        let left = names_in(&dir.join("backups"));
         assert_eq!(left, ["failed-x-1", "pre-a", "pre-e", "pre-f"]);
         assert_eq!(fs::read_to_string(made.join("record.db")).unwrap(), "v1");
         // With nothing on probation: the newest 3.
         fs::remove_file(upgrade_dir(&dir).join("pending.json")).unwrap();
         snapshot(&dir, "g").unwrap();
-        let mut left: Vec<String> = fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
+        let left = names_in(&dir.join("backups"));
         assert_eq!(left, ["failed-x-1", "pre-e", "pre-f", "pre-g"]);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -7003,8 +7269,8 @@ mod tests {
         write_json(&upgrade_dir(&dir).join("pending.json"), &json!({ "kept": [dir.join("backups").join(of(1))] })).unwrap();
         snapshot(&dir, "f").unwrap();
         let left = || {
-            let mut left: Vec<String> = fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "pre-f").collect();
-            left.sort();
+            let mut left: Vec<String> = names_in(&dir.join("backups"));
+            left.retain(|name| name != "pre-f");
             left
         };
         let now = left();
@@ -7015,6 +7281,24 @@ mod tests {
         assert!(!left().contains(&of(1)));
         assert_eq!((failed_at("failed-x-1"), failed_at("failed-x"), failed_at("pre-x")), (Some(1), Some(0), None));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// [`make_room_for_warm_with`], never called off.
+    fn room_for_warm(data: &Path, want: u64, free: &dyn Fn(&Path) -> Option<u64>) {
+        make_room_for_warm_with(data, want, free, &|| false, PRUNE_WAIT);
+    }
+
+    /// [`clean_stale_warm`], never called off.
+    fn clean_all_warm(data: &Path) {
+        clean_stale_warm(data, &|| false);
+    }
+
+    /// The prune lock of `data`, held as another process would: a lock is of
+    /// the handle that took it, and this one is no [`Pruning`]'s.
+    fn locked_by_another(data: &Path) -> fs::File {
+        let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data.join("backups").join(PRUNE_LOCK)).unwrap();
+        file.try_lock().unwrap();
+        file
     }
 
     /// The bytes of a database, and so of each copy of it, on [`disk`].
@@ -7067,7 +7351,7 @@ mod tests {
         for (name, size) in [("room-ample", Some(1_000 * DB)), ("room-unknown", None)] {
             let dir = backups_of(name, &[1, 3, 5, 7, 9], &[2, 4, 6, 8, 10]);
             let ample = size.map(|size| disk(&dir, size));
-            prune_snapshots(&dir, &[dir.join("backups/pre-9")], SystemTime::now(), &|at| ample.as_ref().and_then(|free| free(at)));
+            prune_snapshots(&dir, &[dir.join("backups/pre-9")], &stale_warm(&dir), &|at| ample.as_ref().and_then(|free| free(at)));
             assert_eq!(names_in(&dir.join("backups")), [failed_of(6).as_str(), failed_of(8).as_str(), failed_of(10).as_str(), "pre-5", "pre-7", "pre-9"], "{name}");
             let _ = fs::remove_dir_all(&dir);
         }
@@ -7079,7 +7363,7 @@ mod tests {
         // is wanted.
         for (size, gone) in [(9, 0), (8, 1), (7, 2), (6, 3), (5, 4), (4, 4), (0, 4)] {
             let dir = backups_of(&format!("room-short-{size}"), &[2, 3, 6], &[1, 4, 5]);
-            prune_snapshots(&dir, &[dir.join("backups/pre-6")], SystemTime::now(), &disk(&dir, size * DB));
+            prune_snapshots(&dir, &[dir.join("backups/pre-6")], &stale_warm(&dir), &disk(&dir, size * DB));
             let mut left: Vec<String> = [failed_of(1), "pre-2".into(), "pre-3".into(), failed_of(4), failed_of(5), "pre-6".into()].into_iter().skip(gone).collect();
             left.sort();
             assert_eq!(names_in(&dir.join("backups")), left, "a disk of {size} copies");
@@ -7090,7 +7374,7 @@ mod tests {
     #[test]
     fn short_of_room_nothing_a_probation_or_a_rollback_needs_is_deleted() {
         let full = |_: &Path| Some(0);
-        let prune = |dir: &Path, kept: &str| prune_snapshots(dir, &[dir.join("backups").join(kept)], SystemTime::now(), &full);
+        let prune = |dir: &Path, kept: &str| prune_snapshots(dir, &[dir.join("backups").join(kept)], &stale_warm(dir), &full);
         // On probation: the oldest snapshot would be put back, and the
         // rollback under way began to fill the oldest folder.
         let dir = backups_of("room-pending", &[1, 3, 5], &[2, 4, 6]);
@@ -7172,7 +7456,7 @@ mod tests {
             fs::write(elsewhere.join("keep"), "kept").unwrap();
             std::os::unix::fs::symlink(&elsewhere, outer.join("pre-link")).unwrap();
 
-            prune_snapshots(&data, &[], SystemTime::now(), &|_| Some(0));
+            prune_snapshots(&data, &[], &stale_warm(&data), &|_| Some(0));
             assert_eq!(fs::read_to_string(data.join("record.db")).unwrap(), "live", "{holds}");
             let mut left = vec!["failed-4", "pre-d", holds];
             left.sort();
@@ -7180,6 +7464,390 @@ mod tests {
             assert_eq!(fs::read_to_string(elsewhere.join("keep")).unwrap(), "kept", "a link goes, not what it names");
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn room_for_a_warm_snapshot_is_made_of_the_oldest_backups_and_no_more_than_it_takes() {
+        // Live and six copies: 7 of the disk's; two more are wanted.
+        for (size, gone) in [(9, 0), (8, 1), (7, 2), (6, 3), (5, 4), (0, 4)] {
+            let dir = backups_of(&format!("warm-room-{size}"), &[1, 3, 5], &[2, 4, 6]);
+            let backups = dir.join("backups");
+            fs::create_dir_all(backups.join(".trash-pre-x-1")).unwrap();
+            let warm = backups.join(".pre-0.9.0.warm");
+            fs::create_dir_all(&warm).unwrap();
+            room_for_warm(&dir, 2 * DB, &disk(&dir, size * DB));
+            let mut left: Vec<String> = ["pre-1".to_owned(), failed_of(2), "pre-3".into(), failed_of(4), "pre-5".into(), failed_of(6)].into_iter().skip(gone).collect();
+            left.push(".pre-0.9.0.warm".into());
+            if gone == 0 {
+                left.push(".trash-pre-x-1".into());
+            }
+            left.sort();
+            assert_eq!(names_in(&backups), left, "a disk of {size} copies");
+            assert_eq!(fs::metadata(dir.join("record.db")).unwrap().len(), DB);
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // Not known: none.
+        let dir = backups_of("warm-room-unknown", &[1, 3], &[2, 4]);
+        room_for_warm(&dir, u64::MAX, &|_| None);
+        assert_eq!(names_in(&dir.join("backups")).len(), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn room_for_a_warm_snapshot_is_never_made_of_what_an_update_may_need() {
+        let dir = backups_of("warm-room-closed", &[1, 3, 5], &[2, 4, 6]);
+        let backups = dir.join("backups");
+        fs::create_dir_all(backups.join(".trash-pre-x-1")).unwrap();
+        let had = names_in(&backups);
+        fs::create_dir_all(upgrade_dir(&dir)).unwrap();
+        let (pending, last) = (upgrade_dir(&dir).join("pending.json"), upgrade_dir(&dir).join("last.json"));
+        for (path, said) in [(&pending, "{}"), (&pending, "null"), (&pending, "{ cut sh"), (&last, "{ cut sh"), (&last, "")] {
+            fs::write(path, said).unwrap();
+            room_for_warm(&dir, u64::MAX, &|_| Some(0));
+            assert_eq!(names_in(&backups), had, "{} says {said:?}", path.display());
+            fs::remove_file(path).unwrap();
+        }
+        // There, and not to be read.
+        for path in [&pending, &last] {
+            fs::create_dir(path).unwrap();
+            room_for_warm(&dir, u64::MAX, &|_| Some(0));
+            assert_eq!(names_in(&backups), had, "{}", path.display());
+            fs::remove_dir(path).unwrap();
+        }
+        // What the last rollback named stays, with the newest of each.
+        write_json(&last, &json!({ "result": "rolled_back", "kept_folders": [backups.join(failed_of(2))], "snapshots": [backups.join("pre-1")] })).unwrap();
+        room_for_warm(&dir, u64::MAX, &|_| Some(0));
+        assert_eq!(names_in(&backups), [failed_of(2).as_str(), failed_of(6).as_str(), "pre-1", "pre-5"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn room_for_a_warm_snapshot_is_never_made_through_a_link_or_a_folder_holding_data() {
+        let root = scratch("warm-room-holds");
+        let outer = root.join("outer");
+        let data = outer.join("pre-0/data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("record.db"), "live").unwrap();
+        std::os::unix::fs::symlink(&outer, data.join("backups")).unwrap();
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep"), "kept").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, outer.join("pre-link")).unwrap();
+        for (at, name) in [(1, "pre-a"), (2, "pre-b")] {
+            fs::create_dir_all(outer.join(name)).unwrap();
+            fs::write(outer.join(name).join("snapshot.json"), json!({ "files": [], "at": at }).to_string()).unwrap();
+        }
+        room_for_warm(&data, u64::MAX, &|_| Some(0));
+        assert_eq!(fs::read_to_string(data.join("record.db")).unwrap(), "live");
+        assert_eq!(fs::read_to_string(elsewhere.join("keep")).unwrap(), "kept");
+        assert_eq!(names_in(&outer), ["pre-0", "pre-b"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_prune_lock_is_its_owners_alone_and_no_prune_takes_it() {
+        let dir = backups_of("lock-kept", &[1, 2, 3, 4, 5], &[6, 7]);
+        let backups = dir.join("backups");
+        fs::create_dir_all(backups.join(".pre-0.1.0.warm")).unwrap();
+        clean_all_warm(&dir);
+        let lock = backups.join(PRUNE_LOCK);
+        let made = info_of_path(&lock, false).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o666)).unwrap();
+        }
+        prune_snapshots(&dir, &[], &stale_warm(&dir), &|_| Some(0));
+        room_for_copy(&dir, &[], Copying::Restore, DB, false, &|_| Some(0));
+        room_for_warm(&dir, u64::MAX, &|_| Some(0));
+        assert!(same_file(&info_of_path(&lock, false).unwrap(), &made), "the one file all along");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600, "tightened");
+        }
+        let (snapshots, failed) = backups_in(&dir, &[], false).unwrap();
+        assert!(snapshots.iter().chain(&failed).all(|backup| backup.dir != lock), "no backup");
+        // No folder to lock: none is made for it.
+        let bare = scratch("lock-bare");
+        assert!(!Pruning::enter(&bare).alone());
+        assert!(names_in(&bare).is_empty());
+        for dir in [dir, bare] {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A lock file that is a link, or another file's second name, locks
+    /// nothing: the hub, which can do without, then deletes nothing, and the
+    /// watchdog goes on with its own prunes alone kept out.
+    #[cfg(unix)]
+    #[test]
+    fn a_prune_lock_that_is_a_link_is_never_followed_and_the_hub_deletes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        for how in ["symlink", "dangling", "second-name", "folder"] {
+            let dir = backups_of(&format!("lock-{how}"), &[1, 2, 3], &[]);
+            let (lock, other) = (dir.join("backups").join(PRUNE_LOCK), dir.join("other"));
+            if how != "dangling" {
+                fs::write(&other, "another's").unwrap();
+                fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            match how {
+                "second-name" => fs::hard_link(&other, &lock).unwrap(),
+                "folder" => fs::create_dir(&lock).unwrap(),
+                _ => std::os::unix::fs::symlink(&other, &lock).unwrap(),
+            }
+            room_for_warm(&dir, u64::MAX, &|_| Some(0));
+            assert_eq!(names_in(&dir.join("backups")), ["pre-1", "pre-2", "pre-3"], "{how}");
+            prune_snapshots(&dir, &[], &stale_warm(&dir), &|_| Some(0));
+            assert_eq!(names_in(&dir.join("backups")), ["pre-3"], "{how}");
+            if how == "dangling" {
+                assert!(!other.exists(), "not made through the link");
+            } else {
+                assert_eq!(fs::read_to_string(&other).unwrap(), "another's", "{how}");
+                assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o644, "{how}");
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    const HOLD_LOCK_OF: &str = "PILL_TEST_HOLD_PRUNE_LOCK_OF";
+
+    /// Run by [`prunes_of_two_processes_run_one_at_a_time`] in a process of
+    /// its own: holds the lock until it is killed. Nothing otherwise.
+    #[test]
+    fn holds_the_prune_lock_for_another_process() {
+        let Some(data) = std::env::var_os(HOLD_LOCK_OF).map(PathBuf::from) else { return };
+        let held = Pruning::enter(&data);
+        assert!(held.alone());
+        fs::write(data.join("locked"), "").unwrap();
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    #[test]
+    fn prunes_of_two_processes_run_one_at_a_time() {
+        type Prune = fn(&Path);
+        let prunes: [(&str, Prune, &[&str]); 4] = [
+            ("warm-room", |data| room_for_warm(data, u64::MAX, &|_| Some(0)), &[".pre-0.1.0.warm", "pre-3"]),
+            ("prune", |data| prune_snapshots(data, &[], &stale_warm(data), &|_| Some(0)), &["pre-3"]),
+            ("copy", |data| room_for_copy(data, &[], Copying::Snapshot { warm: None }, DB, false, &|_| Some(0)), &["pre-3"]),
+            ("warm-sweep", clean_all_warm, &["pre-1", "pre-2", "pre-3"]),
+        ];
+        for (name, prune, left) in prunes {
+            let dir = backups_of(&format!("lock-two-{name}"), &[1, 2, 3], &[]);
+            let backups = dir.join("backups");
+            fs::create_dir_all(backups.join(".pre-0.1.0.warm")).unwrap();
+            let had = names_in(&backups);
+            let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::holds_the_prune_lock_for_another_process"])
+                .env(HOLD_LOCK_OF, &dir)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !dir.join("locked").exists() {
+                assert!(Instant::now() < deadline, "{name}: the other process never had the lock");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let waits = {
+                let dir = dir.clone();
+                std::thread::spawn(move || prune(&dir))
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            let (waited, meanwhile) = (!waits.is_finished(), names_in(&backups));
+            // Killed, as a hub may be: the system lets go of its lock.
+            other.kill().unwrap();
+            other.wait().unwrap();
+            waits.join().unwrap();
+            assert!(waited, "{name}");
+            assert_eq!(meanwhile, had, "{name}: nothing deleted under the other's lock");
+            assert_eq!(names_in(&backups), left, "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// By which folder it is, never by when: one made since is another though
+    /// the clock went back, and though it has the name of one that was there.
+    #[test]
+    fn a_warm_sweep_that_waited_leaves_the_warm_snapshots_begun_meanwhile() {
+        let dir = scratch("warm-sweep-late");
+        let (old, again, new) = (warm_dir(&dir, "0.1.0"), warm_dir(&dir, "0.2.0"), warm_dir(&dir, "0.3.0"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&again).unwrap();
+        let held = locked_by_another(&dir);
+        let these = stale_warm(&dir);
+        assert_eq!(these.len(), 2);
+        let sweep = {
+            let (dir, these) = (dir.clone(), these.clone());
+            std::thread::spawn(move || clean_these_warm(&dir, &these))
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        fs::remove_dir(&again).unwrap();
+        for made in [&again, &new] {
+            fs::create_dir(made).unwrap();
+            // As made by a clock an hour behind.
+            #[cfg(unix)]
+            fs::File::open(made).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        }
+        assert!(!sweep.is_finished() && old.exists());
+        drop(held);
+        sweep.join().unwrap();
+        assert_eq!(names_in(&dir.join("backups")), [".pre-0.2.0.warm", ".pre-0.3.0.warm"]);
+        clean_these_warm(&dir, &these);
+        assert_eq!(names_in(&dir.join("backups")), [".pre-0.2.0.warm", ".pre-0.3.0.warm"], "nor asked again");
+        clean_all_warm(&dir);
+        assert!(names_in(&dir.join("backups")).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The hub, which can do without, waits for another's prune only so long,
+    /// and not at all once its update is called off: nothing is deleted then.
+    #[test]
+    fn the_hub_gives_up_on_a_prune_that_does_not_end_and_deletes_nothing() {
+        let dir = backups_of("lock-past", &[1, 2, 3], &[4, 5]);
+        let backups = dir.join("backups");
+        fs::create_dir_all(backups.join(".trash-pre-x-1")).unwrap();
+        fs::create_dir_all(backups.join(".pre-0.1.0.warm")).unwrap();
+        let had = names_in(&backups);
+        let held = locked_by_another(&dir);
+        let wait = Duration::from_millis(200);
+        let began = Instant::now();
+        make_room_for_warm_with(&dir, u64::MAX, &|_| Some(0), &|| false, wait);
+        assert!(began.elapsed() >= wait && began.elapsed() < PRUNE_WAIT, "{:?}", began.elapsed());
+        assert_eq!(names_in(&backups), had);
+        let began = Instant::now();
+        sweep_warm(&dir, |_| true, &|| false, wait);
+        assert!(began.elapsed() >= wait && began.elapsed() < PRUNE_WAIT, "{:?}", began.elapsed());
+        assert_eq!(names_in(&backups), had);
+        // Called off while it waits.
+        let began = Instant::now();
+        let called_off = || began.elapsed() >= wait;
+        make_room_for_warm_with(&dir, u64::MAX, &|_| Some(0), &called_off, PRUNE_WAIT);
+        clean_stale_warm(&dir, &called_off);
+        assert!(began.elapsed() < PRUNE_WAIT, "{:?}", began.elapsed());
+        assert_eq!(names_in(&backups), had);
+        // And before it does, with nobody there to wait for.
+        drop(held);
+        make_room_for_warm_with(&dir, u64::MAX, &|_| Some(0), &|| true, PRUNE_WAIT);
+        clean_stale_warm(&dir, &|| true);
+        assert_eq!(names_in(&backups), had);
+        // While it deletes: no more go.
+        make_room_for_warm_with(&dir, u64::MAX, &|_| Some(0), &|| !backups.join("pre-1").exists(), PRUNE_WAIT);
+        assert_eq!(names_in(&backups), [".pre-0.1.0.warm", failed_of(4).as_str(), failed_of(5).as_str(), "pre-2", "pre-3"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Who waits for another process's prune keeps nothing of this one's
+    /// waiting: the Vault's password is changed in the backups meanwhile.
+    #[test]
+    fn a_prune_that_waits_for_another_process_never_holds_up_the_backups_keys() {
+        let dir = backups_of("lock-keys", &[], &[1, 2]);
+        let backups = dir.join("backups");
+        fs::write(backups.join(failed_of(1)).join(private::KEYS_DB), "old keys").unwrap();
+        fs::create_dir_all(backups.join(".pre-0.1.0.warm")).unwrap();
+        let held = locked_by_another(&dir);
+        let prunes: [fn(&Path); 2] = [clean_all_warm, |data| prune_snapshots(data, &[], &stale_warm(data), &|_| None)];
+        let waits: Vec<_> = prunes
+            .into_iter()
+            .map(|prune| {
+                let dir = dir.clone();
+                std::thread::spawn(move || prune(&dir))
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let (done, said) = std::sync::mpsc::channel();
+        {
+            let dir = dir.clone();
+            std::thread::spawn(move || done.send(private::refresh_key_backups(&dir, &dir.join("none")).map_err(|err| err.to_string())));
+        }
+        let refreshed = said.recv_timeout(Duration::from_secs(20));
+        assert!(waits.iter().all(|wait| !wait.is_finished()), "both still wait");
+        drop(held);
+        for wait in waits {
+            wait.join().unwrap();
+        }
+        refreshed.expect("the keys were not waited for").unwrap();
+        assert!(!backups.join(failed_of(1)).join(private::KEYS_DB).exists());
+        assert!(!backups.join(".pre-0.1.0.warm").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The prune lock is made its owner's alone by the file opened, not by its
+    /// name: another put there meanwhile is left as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_tightened_by_its_descriptor_whatever_is_at_its_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("tighten-open");
+        let (path, moved) = (dir.join("lock"), dir.join("moved"));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let open_to_all = |path: &Path| {
+            fs::write(path, "").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap();
+        };
+        open_to_all(&path);
+        let file = open_own_file(&path, true, |_| true).unwrap().unwrap();
+        fs::rename(&path, &moved).unwrap();
+        // Nothing there, then another.
+        private::tighten_open(&file, &path).unwrap();
+        assert_eq!(mode(&moved), 0o600);
+        fs::set_permissions(&moved, fs::Permissions::from_mode(0o666)).unwrap();
+        open_to_all(&path);
+        private::tighten_open(&file, &path).unwrap();
+        assert_eq!((mode(&moved), mode(&path)), (0o600, 0o666));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_watchdog_starting_makes_room_unless_an_update_is_under_way() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for (name, running) in [("clean", "0.1.0"), ("pending", "0.1.0"), ("new-build", "0.2.0")] {
+            let dir = backups_of(&format!("start-{name}"), &[1, 2, 3], &[4, 5]);
+            write_json(&upgrade_dir(&dir).join("healthy.json"), &json!({ "version": "0.1.0" })).unwrap();
+            let pending = (name == "pending").then(|| on_probation(&dir, "3"));
+            let (disk, counted) = (disk(&dir, 6 * DB), asked.clone());
+            let free: Free = Arc::new(move |at| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                disk(at)
+            });
+            asked.store(0, std::sync::atomic::Ordering::SeqCst);
+            let (pending, prune) = watchdog_on(&dir).begin_run(running, pending, free);
+            assert_eq!((pending.is_none(), prune.is_some()), (name == "clean", name == "clean"), "{name}");
+            if let Some(prune) = prune {
+                prune.join().unwrap();
+                // Live and five copies fill it; room for two is wanted.
+                assert_eq!(names_in(&dir.join("backups")), [failed_of(4).as_str(), failed_of(5).as_str(), "pre-3"]);
+            } else {
+                // The build on disk is on probation before anything else: the
+                // prune beside it is its own, which knows its snapshot.
+                assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "{name}: no prune of the start's");
+                assert!(pending.unwrap().snapshot.join("record.db").exists(), "{name}");
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A warm snapshot left behind goes before the room is looked at, so the
+    /// backups that fit once it is gone stay; one the hub makes while the
+    /// prune still waits is not it.
+    #[test]
+    fn a_watchdog_starting_deletes_the_warm_snapshots_left_before_any_backup() {
+        let dir = backups_of("start-warm", &[1, 2, 3], &[]);
+        let backups = dir.join("backups");
+        let left = backups.join(".pre-0.2.0.warm");
+        fs::create_dir(&left).unwrap();
+        fs::write(left.join("record.db"), vec![0; DB as usize]).unwrap();
+        write_json(&upgrade_dir(&dir).join("healthy.json"), &json!({ "version": "0.1.0" })).unwrap();
+        // Live, three copies and the warm one leave room for one; two wanted.
+        let held = locked_by_another(&dir);
+        let (pending, prune) = watchdog_on(&dir).begin_run("0.1.0", None, Arc::new(disk(&dir, 6 * DB)));
+        assert!(pending.is_none());
+        fs::create_dir(backups.join(".pre-0.3.0.warm")).unwrap();
+        drop(held);
+        prune.unwrap().join().unwrap();
+        assert_eq!(names_in(&backups), [".pre-0.3.0.warm", "pre-1", "pre-2", "pre-3"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Copies as [`copy_file_with`] does, failing as a full disk would, and
@@ -7251,7 +7919,7 @@ mod tests {
         // the oldest, and nothing on disk says it is needed.
         let folder = backups.join("failed-0.2.0-1");
         fs::rename(&left, &folder).unwrap();
-        prune_snapshots(&dir, &[folder.clone(), snap.clone()], SystemTime::now(), &|_| Some(0));
+        prune_snapshots(&dir, &[folder.clone(), snap.clone()], &stale_warm(&dir), &|_| Some(0));
         assert_eq!(names_in(&backups), ["failed-0.2.0-1", failed_of(4).as_str(), "pre-3"]);
         assert_eq!(fs::read(folder.join("record.db")).unwrap(), vec![1; DB as usize], "the failed run's, whole");
         assert_eq!(fs::read(dir.join("record.db")).unwrap(), vec![0; DB as usize], "the snapshot's, put back");
@@ -7340,7 +8008,7 @@ mod tests {
             write_json(&upgrade_dir(&dir).join("last.json"), &json!({ "result": result, "kept_folders": [backups.join(failed_of(1))] })).unwrap();
             // Neither a swap's snapshot nor a prune may take it.
             snapshot_using(&dir, "3", None, false, &copy_file_with, &|_| Some(0)).unwrap();
-            prune_snapshots(&dir, &[backups.join("pre-2"), backups.join("pre-3")], SystemTime::now(), &|_| Some(0));
+            prune_snapshots(&dir, &[backups.join("pre-2"), backups.join("pre-3")], &stale_warm(&dir), &|_| Some(0));
             assert_eq!(names_in(&backups), [failed_of(1).as_str(), "pre-2", "pre-3"], "{result}");
             fs::remove_dir_all(backups.join("pre-3")).unwrap();
 
@@ -7407,7 +8075,7 @@ mod tests {
         let full = |_: &Path| Some(0);
         // A swap to another version, and its prune, with nothing free.
         let made = snapshot_using(&dir, "0.3.0", None, false, &copy_file_with, &full).unwrap();
-        prune_snapshots(&dir, std::slice::from_ref(&made.dir), SystemTime::now(), &full);
+        prune_snapshots(&dir, std::slice::from_ref(&made.dir), &stale_warm(&dir), &full);
         assert!(whole(), "{:?}", names_in(&backups));
         // Rolled back whole, the databases are as before that swap: still
         // without what the first restore failed to put back.
@@ -7417,7 +8085,7 @@ mod tests {
         assert!(whole(), "{:?}", names_in(&backups));
         // An update went through: it goes as any old one does.
         watchdog.last(json!({ "result": "done" }), None);
-        prune_snapshots(&dir, &[made.dir], SystemTime::now(), &full);
+        prune_snapshots(&dir, &[made.dir], &stale_warm(&dir), &full);
         assert!(!clean.exists());
         drop(watchdog);
         let _ = fs::remove_dir_all(&dir);
@@ -7437,7 +8105,7 @@ mod tests {
             snapshot_using(&dir, "0.2.0", None, false, &copy_onto(&dir, &full, &before), &full).unwrap_err();
             assert!(before.into_inner().contains(&"pre-0.2.0".to_owned()), "there under its name all along");
             watchdog.last(json!({ "result": "refused", "to": "0.2.0", "problems": [] }), None);
-            prune_snapshots(&dir, &[], SystemTime::now(), &full);
+            prune_snapshots(&dir, &[], &stale_warm(&dir), &full);
             assert!(whole(), "{:?}", names_in(&backups));
         }
         // Made at last, beside it; and the next one in place of that.
@@ -7840,7 +8508,7 @@ mod tests {
                 if !folder {
                     fs::write(&path, "{\"snapshot\": ").unwrap();
                 }
-                prune_snapshots(&dir, &[], SystemTime::now(), &|_| Some(0));
+                prune_snapshots(&dir, &[], &stale_warm(&dir), &|_| Some(0));
                 assert_eq!(names_in(&backups), had, "{name}");
                 snapshot_using(&dir, "6", None, false, &copy_file_with, &|_| Some(0)).unwrap();
                 assert!(had.iter().all(|name| backups.join(name).exists()), "{name}");
@@ -7939,8 +8607,7 @@ mod tests {
         fs::create_dir_all(&partial).unwrap();
         fs::write(partial.join("record.db"), "half copied").unwrap();
         snapshot(&dir, "c").unwrap();
-        let mut left: Vec<String> = fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
+        let left = names_in(&dir.join("backups"));
         assert_eq!(left, ["pre-a", "pre-b", "pre-c"]);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -8207,8 +8874,9 @@ mod tests {
         (0..n).map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[i % 4] ^ seed).collect()
     }
 
+    /// What is in `dir`, but for the lock a prune leaves there.
     fn names_in(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|name| name != PRUNE_LOCK).collect();
         names.sort();
         names
     }
@@ -8766,7 +9434,7 @@ mod tests {
         let snap = snapshot(&dir, "0.1.0").unwrap();
         let warm = warm_for(&dir, "0.2.0", &["record.db"], false);
         fs::create_dir_all(dir.join("backups/.trash-pre-0.0.9-5")).unwrap();
-        clean_stale_warm(&dir);
+        clean_all_warm(&dir);
         assert!(!warm.exists());
         assert_eq!(names_in(&dir.join("backups")), [".trash-pre-0.0.9-5", "pre-0.1.0"], "what the watchdog put aside is its own");
         assert!(snap.join("record.db").exists());
@@ -8796,7 +9464,7 @@ mod tests {
             fs::write(elsewhere.join("keep"), "kept").unwrap();
             std::os::unix::fs::symlink(&elsewhere, outer.join(".pre-0.4.0.warm")).unwrap();
 
-            clean_stale_warm(&data);
+            clean_all_warm(&data);
             assert_eq!(fs::read_to_string(data.join("record.db")).unwrap(), "live", "the live database is untouched ({n})");
             assert_eq!(names_in(&outer), [".pre-0.2.0.warm"], "only the folder holding data is left, under its own name ({n})");
             assert_eq!(fs::read_to_string(elsewhere.join("keep")).unwrap(), "kept", "a link goes, not what it names");

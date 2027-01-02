@@ -1309,6 +1309,15 @@ pub fn set_hub_progress(book: &mut Book, rollout: &FleetRollout, progress: Updat
     !counter_alone
 }
 
+/// The hub's own update for `rollout` is still at it, with nothing new to say
+/// of where it is: its deadline is put off, as [`set_hub_progress`] does and
+/// only where it would. Nothing to write down.
+pub fn put_off_hub_deadline(book: &mut Book, rollout: &FleetRollout, at: Millis) {
+    if book_matches(book, rollout) && busy(book.hub.state) {
+        book.hub.at = at;
+    }
+}
+
 /// The hub's own update failed for `rollout`: its part settles `failed`
 /// (`skipped` when the desktop app or no watchdog runs it), only while the
 /// book is still of that rollout. A late failure of a rollout replaced
@@ -2912,7 +2921,9 @@ impl Fleet {
     /// clones them in a moment), where no database is big enough to be
     /// worth it ([`WARM_SNAPSHOT_MIN_BYTES`]), when the update is called
     /// off meanwhile, or on any trouble: the watchdog then copies them as
-    /// before. Its progress keeps the hub's part from timing out.
+    /// before. Old backups make way for it first ([`plan_warm`]), never for an
+    /// update called off ([`Fleet::ahead_of_swap`]). Its progress keeps the
+    /// hub's part from timing out.
     async fn warm_snapshot(&self, rollout: &FleetRollout, version: &str) -> Option<WarmSnapshotPins> {
         // One of an update before, never asked: let go first.
         drop(self.take_warm_pins());
@@ -2926,38 +2937,14 @@ impl Fleet {
         let version = version.trim_start_matches('v').to_owned();
         let planned = {
             let version = version.clone();
-            tokio::task::spawn_blocking(move || -> Option<(PathBuf, Vec<(PathBuf, u64)>)> {
+            self.ahead_of_swap(rollout, WARM_PROGRESS_EVERY, move |called_off| -> Option<(PathBuf, Vec<(PathBuf, u64)>)> {
                 if pill_watchdog::reflink_supported(&data) {
                     eprintln!("pill-hub: the databases' disk makes copy-on-write clones; no warm snapshot is needed");
                     return None;
                 }
-                pill_watchdog::clean_stale_warm(&data);
-                let dir = warm_dir_free(&data, &version)?;
-                let files = warm_candidates(&data, warm_snapshot_min_bytes());
-                if files.is_empty() {
-                    return None;
-                }
-                let total: u64 = files.iter().map(|(_, len)| len).sum();
-                let backups = data.join("backups");
-                pill_watchdog::make_private_dir(&backups).ok()?;
-                let free = crate::places::free_bytes(&backups);
-                if !warm_space_ok(free, total) {
-                    eprintln!(
-                        "pill-hub: no warm snapshot: {total} bytes of databases, {} free on {}, and a margin is kept",
-                        free.map(|f| format!("{f} bytes")).unwrap_or_else(|| "unknown space".into()),
-                        backups.display()
-                    );
-                    return None;
-                }
-                if let Err(err) = pill_watchdog::make_new_private_dir(&dir) {
-                    eprintln!("pill-hub: no warm snapshot: {}: {err}", dir.display());
-                    return None;
-                }
-                Some((dir, files))
+                plan_warm(&data, &version, warm_snapshot_min_bytes(), &crate::places::free_bytes, called_off, &|data, want| pill_watchdog::make_room_for_warm(data, want, called_off))
             })
             .await
-            .ok()
-            .flatten()
         };
         let (dir, files) = planned?;
         let began = std::time::Instant::now();
@@ -3015,6 +3002,37 @@ impl Fleet {
         }
     }
 
+    /// Runs `work`, which may wait for a prune of the watchdog's and delete
+    /// old backups, for the hub's own update for `rollout`, on a thread that
+    /// may block. Never begun once that update was called off or replaced
+    /// (None); called off meanwhile, `work` is told so by what it is handed.
+    /// Looked at `every` so often, and the hub's part kept from timing out as
+    /// long as it is not.
+    async fn ahead_of_swap<T: Send + 'static>(&self, rollout: &FleetRollout, every: Duration, work: impl FnOnce(&dyn Fn() -> bool) -> Option<T> + Send + 'static) -> Option<T> {
+        if self.hub_update_stopped(rollout).await {
+            return None;
+        }
+        self.hub_progress(rollout, UpdateProgress::at(UpdateStage::Verifying));
+        let called_off = Arc::new(AtomicBool::new(false));
+        let mut work = {
+            let called_off = called_off.clone();
+            tokio::task::spawn_blocking(move || work(&|| called_off.load(Ordering::Relaxed)))
+        };
+        let mut every = tokio::time::interval(every);
+        loop {
+            tokio::select! {
+                done = &mut work => return done.ok().flatten(),
+                _ = every.tick() => {
+                    if self.hub_update_stopped(rollout).await {
+                        called_off.store(true, Ordering::Relaxed);
+                    } else {
+                        put_off_hub_deadline(&mut self.lock(), rollout, crate::now_ms());
+                    }
+                }
+            }
+        }
+    }
+
     /// Where the hub's own update for `rollout` is: kept, and its deadline
     /// put off, only while its part is under way in that rollout's book. The
     /// book is written when the stage moves, not for each word of a download.
@@ -3037,8 +3055,10 @@ impl Fleet {
     pub fn settle_hub(&self) {
         // A warm snapshot left by an update cut short, or by a swap a
         // watchdog too old to take it made: deleted, off the start's path.
-        let data = self.data.clone();
-        std::thread::spawn(move || pill_watchdog::clean_stale_warm(&data));
+        // Only the very folders there by now: it may wait for a prune of the
+        // watchdog's, and an update begun meanwhile makes one of its own.
+        let (data, stale) = (self.data.clone(), pill_watchdog::stale_warm(&self.data));
+        std::thread::spawn(move || pill_watchdog::clean_these_warm(&data, &stale));
         let mut book = self.lock();
         if book.target.is_empty() {
             return;
@@ -3859,6 +3879,52 @@ const WARM_PROGRESS_EVERY: Duration = Duration::from_secs(2);
 /// copies. Not known: no warm snapshot.
 pub fn warm_space_ok(free: Option<u64>, total: u64) -> bool {
     free.is_some_and(|free| free >= total.saturating_add((total / 10).max(1 << 30)))
+}
+
+/// The bytes to have free before a warm snapshot of `total` bytes is made:
+/// what the watchdog's own prune keeps free ([`pill_watchdog::ROOM_COPIES`]
+/// copies), so the disk is not left nearly full by it, and never less than
+/// [`warm_space_ok`] asks.
+fn warm_room_wanted(total: u64) -> u64 {
+    total.saturating_mul(pill_watchdog::ROOM_COPIES).max(total.saturating_add((total / 10).max(1 << 30)))
+}
+
+/// Where the warm snapshot for `version` goes (made here, empty) and the
+/// databases it copies. Stale warm folders are deleted first, and old
+/// backups where the disk has less than [`warm_room_wanted`] `free`
+/// (`make_room`: [`pill_watchdog::make_room_for_warm`]). None, said, where
+/// there is still no room, or nothing worth copying; nor once the update is
+/// `called_off`.
+fn plan_warm(data: &Path, version: &str, min_bytes: u64, free: &dyn Fn(&Path) -> Option<u64>, called_off: &dyn Fn() -> bool, make_room: &dyn Fn(&Path, u64)) -> Option<(PathBuf, Vec<(PathBuf, u64)>)> {
+    pill_watchdog::clean_stale_warm(data, called_off);
+    let dir = warm_dir_free(data, version)?;
+    let files = warm_candidates(data, min_bytes);
+    if files.is_empty() {
+        return None;
+    }
+    let total: u64 = files.iter().map(|(_, len)| len).sum();
+    let backups = data.join("backups");
+    pill_watchdog::make_private_dir(&backups).ok()?;
+    let said = |free: Option<u64>| free.map_or_else(|| "unknown space".into(), |free| format!("{free} bytes"));
+    let (had, want) = (free(&backups), warm_room_wanted(total));
+    let mut now = had;
+    if had.is_some_and(|had| had < want) {
+        make_room(data, want);
+        now = free(&backups);
+        eprintln!("pill-hub: making room for the warm snapshot: {} free before, {} after, {want} bytes wanted", said(had), said(now));
+    }
+    if called_off() {
+        return None;
+    }
+    if !warm_space_ok(now, total) {
+        eprintln!("pill-hub: no warm snapshot: {total} bytes of databases, {} free on {}, and a margin is kept", said(now), backups.display());
+        return None;
+    }
+    if let Err(err) = pill_watchdog::make_new_private_dir(&dir) {
+        eprintln!("pill-hub: no warm snapshot: {}: {err}", dir.display());
+        return None;
+    }
+    Some((dir, files))
 }
 
 fn warm_snapshot_min_bytes() -> u64 {
@@ -5555,13 +5621,16 @@ pub(crate) mod tests {
         assert_eq!((book.hub.progress.clone(), book.hub.at), (Some(UpdateProgress::downloading(50, Some(100))), 2_600), "but kept, the deadline put off");
         assert!(!set_hub_progress(&mut book, &rollout, UpdateProgress::downloading(50, Some(100)), 2_700), "the same word twice");
         assert_eq!(book.hub.at, 2_600);
+        put_off_hub_deadline(&mut book, &rollout, 2_800);
+        assert_eq!((book.hub.progress.clone(), book.hub.at), (Some(UpdateProgress::downloading(50, Some(100))), 2_800), "still at it: the deadline alone");
         assert!(set_hub_progress(&mut book, &rollout, UpdateProgress::at(UpdateStage::Verifying), 3_000));
         assert!(set_hub_progress(&mut book, &rollout, UpdateProgress::at(UpdateStage::Unpacking), 3_100));
 
         // A rollout started again meanwhile: its book is another's.
         let replaced = FleetRollout { started_at: rollout.started_at + 1, ..rollout.clone() };
         assert!(!set_hub_progress(&mut book, &replaced, UpdateProgress::at(UpdateStage::Verifying), 3_200));
-        assert_eq!(book.hub.progress, Some(UpdateProgress::at(UpdateStage::Unpacking)));
+        put_off_hub_deadline(&mut book, &replaced, 3_200);
+        assert_eq!((book.hub.progress.clone(), book.hub.at), (Some(UpdateProgress::at(UpdateStage::Unpacking)), 3_100));
 
         // The swap is asked: restarting.
         assert_eq!(stop_before_swap(&mut book, Some(&rollout), &rollout, 3_300), None);
@@ -5576,7 +5645,8 @@ pub(crate) mod tests {
         assert!(!serde_json::to_string(&book.hub).unwrap().contains("progress"));
         // A word that comes after it settled changes nothing.
         assert!(!set_hub_progress(&mut book, &rollout, UpdateProgress::at(UpdateStage::Verifying), 5_000));
-        assert_eq!(book.hub.progress, None);
+        put_off_hub_deadline(&mut book, &rollout, 5_000);
+        assert_eq!((book.hub.progress.clone(), book.hub.at), (None, 4_000));
 
         // A book kept by an older hub reads with none.
         let old: HubEntry = serde_json::from_str(r#"{"state":"staging","at":1}"#).unwrap();
@@ -9284,6 +9354,174 @@ pub(crate) mod tests {
         assert!(!warm_space_ok(Some(u64::MAX - 1), u64::MAX), "no overflow");
     }
 
+    #[test]
+    fn a_warm_snapshot_wants_the_room_the_watchdogs_prune_keeps_free() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(warm_room_wanted(161 * GIB), 322 * GIB);
+        assert_eq!(warm_room_wanted(100), 100 + GIB, "small databases: the margin decides");
+        assert_eq!(warm_room_wanted(u64::MAX), u64::MAX, "no overflow");
+        for total in [0, 100, GIB, 50 * GIB] {
+            assert!(warm_space_ok(Some(warm_room_wanted(total)), total), "{total}");
+        }
+    }
+
+    /// Old backups in `backups`, the oldest first, and a disk they alone
+    /// leave short of room: as if each held 1 GiB of 4.5.
+    #[cfg(unix)]
+    fn tight_disk(backups: &Path) -> ([&'static str; 4], impl Fn(&Path) -> Option<u64> + Send) {
+        const GIB: u64 = 1 << 30;
+        let names = ["pre-0.1.1", "pre-0.1.2", "pre-0.1.3", "pre-0.1.4"];
+        for (n, name) in names.into_iter().enumerate() {
+            std::fs::create_dir_all(backups.join(name)).unwrap();
+            std::fs::write(backups.join(name).join("snapshot.json"), json!({ "files": [], "at": 1_790_000_000_000i64 + n as i64 }).to_string()).unwrap();
+        }
+        let backups = backups.to_path_buf();
+        let free = move |_: &Path| {
+            let held = std::fs::read_dir(&backups).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("pre-")).count() as u64;
+            Some((9 * GIB / 2).saturating_sub(held * GIB))
+        };
+        (names, free)
+    }
+
+    /// A disk short of room by old backups alone: the oldest make way before
+    /// the warm snapshot is given up, and it is made whole. What a rollback
+    /// still needs never goes for it, nor anything while one may come.
+    #[cfg(unix)]
+    #[test]
+    fn old_backups_make_way_for_a_warm_snapshot_that_would_not_fit() {
+        let data = scratch("warm-room");
+        let conn = wal_db(&data.join("record.db"));
+        insert(&conn, 0, 50);
+        let backups = data.join("backups");
+        let had = |names: &[&str]| -> Vec<bool> { names.iter().map(|name| backups.join(name).exists()).collect() };
+        let (names, free) = tight_disk(&backups);
+        let room = |data: &Path, want: u64| pill_watchdog::make_room_for_warm_with(data, want, &free, &|| false, pill_watchdog::PRUNE_WAIT);
+        let total: u64 = warm_candidates(&data, 0).iter().map(|(_, len)| len).sum();
+        assert!(!warm_space_ok(free(&backups), total), "the premise: no room as it is");
+
+        // An update not through yet: nothing goes, and no warm snapshot.
+        let upgrade = data.join("upgrade");
+        std::fs::create_dir_all(&upgrade).unwrap();
+        std::fs::write(upgrade.join("pending.json"), "{}").unwrap();
+        assert!(plan_warm(&data, "0.2.0", 0, &free, &|| false, &room).is_none());
+        assert_eq!(had(&names), [true; 4]);
+        std::fs::remove_file(upgrade.join("pending.json")).unwrap();
+
+        // The oldest is one a rollback still needs: the next goes, no more.
+        std::fs::write(upgrade.join("last.json"), json!({ "result": "rolled_back", "snapshots": [backups.join("pre-0.1.1")] }).to_string()).unwrap();
+        let (dir, files) = plan_warm(&data, "0.2.0", 0, &free, &|| false, &room).expect("room was made");
+        assert_eq!(had(&names), [true, false, true, true]);
+        assert!(free(&backups).unwrap() >= warm_room_wanted(total), "with room to spare");
+        assert_eq!(dir, pill_watchdog::warm_dir(&data, "0.2.0"));
+        let done = std::sync::atomic::AtomicU64::new(0);
+        let files: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
+        for src in &files {
+            warm_copy(src, &dir.join(src.file_name().unwrap()), &done).unwrap();
+        }
+        let pins = pin_warm_snapshot(&dir, "0.2.0", &files).unwrap();
+        assert!(dir.join("warm.json").exists(), "made whole");
+        drop(pins);
+
+        // With room enough, none goes.
+        plan_warm(&data, "0.3.0", 0, &free, &|| false, &|_, _| panic!("there is room")).expect("there is room");
+        assert_eq!(had(&names), [true, false, true, true]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A hub whose own update is under way: its rollout, in the record and in
+    /// its book, last heard of at 0.
+    async fn hub_updating(name: &str) -> (PathBuf, Arc<Fleet>, Record, pill_proto::MemberId, FleetRollout, crate::transcripts::Transcripts) {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch(name);
+        let (record, owner, _node, transcripts) = with_a_node(&dir).await;
+        let data = dir.join("fleet");
+        std::fs::create_dir_all(&data).unwrap();
+        let fleet = Fleet::new(&data, FROM);
+        let _ = fleet.record.set(record.clone());
+        let start = Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some(TO.into()), include_hub: true });
+        record.apply(pill_proto::Envelope::new("start", Actor::Member { member: owner.clone() }, start)).await.unwrap();
+        let rollout = row(&record).await.fleet.unwrap();
+        *fleet.lock() = Book {
+            target: TO.into(),
+            started_at: rollout.started_at,
+            hub: HubEntry { state: NodeUpdateState::Staging, code: None, at: 0, halted: false, progress: None, detail: None },
+            ..Book::default()
+        };
+        (dir, fleet, record, owner, rollout, transcripts)
+    }
+
+    async fn call_off(record: &Record, owner: &pill_proto::MemberId) {
+        let cancel = Command::FleetUpdateCancel(pill_proto::command::NoArgs::default());
+        record.apply(pill_proto::Envelope::new("call-off", Actor::Member { member: owner.clone() }, cancel)).await.unwrap();
+    }
+
+    /// An update called off before its warm snapshot is planned: no old
+    /// backup makes way for it, though one would for the same update still
+    /// under way.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_called_off_deletes_no_backup_for_its_warm_snapshot() {
+        for off in [true, false] {
+            let (dir, fleet, record, owner, rollout, _transcripts) = hub_updating(&format!("warm-called-off-{off}")).await;
+            let data = fleet.data.clone();
+            let conn = wal_db(&data.join("record.db"));
+            insert(&conn, 0, 50);
+            let backups = data.join("backups");
+            let (names, free) = tight_disk(&backups);
+            if off {
+                call_off(&record, &owner).await;
+            }
+            let planned = fleet
+                .ahead_of_swap(&rollout, Duration::from_secs(5), move |called_off| {
+                    plan_warm(&data, TO, 0, &free, called_off, &|data, want| pill_watchdog::make_room_for_warm_with(data, want, &free, called_off, pill_watchdog::PRUNE_WAIT))
+                })
+                .await;
+            let left = names.iter().filter(|name| backups.join(name).exists()).count();
+            assert_eq!((planned.is_some(), left == names.len()), (!off, off), "{left} of {} left", names.len());
+            drop((conn, record));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// While the hub waits to plan its warm snapshot, its part's deadline is
+    /// put off, and a word that the update was called off reaches the wait.
+    #[tokio::test]
+    async fn the_hubs_part_is_kept_alive_while_it_waits_and_told_when_called_off() {
+        let (dir, fleet, record, owner, rollout, _transcripts) = hub_updating("warm-waits").await;
+        let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let waiting = {
+            let (fleet, rollout) = (fleet.clone(), rollout.clone());
+            tokio::spawn(async move {
+                fleet
+                    .ahead_of_swap(&rollout, Duration::from_millis(10), move |called_off| {
+                        heard.send(()).unwrap();
+                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                        while !called_off() && std::time::Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Some(called_off())
+                    })
+                    .await
+            })
+        };
+        hears.recv().await.expect("under way");
+        assert_eq!(fleet.lock().hub.progress, Some(UpdateProgress::at(UpdateStage::Verifying)));
+        for _ in 0..2 {
+            // Each time as if it was last heard of long ago.
+            fleet.lock().hub.at = 0;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while fleet.lock().hub.at == 0 {
+                assert!(std::time::Instant::now() < deadline, "its deadline is not put off");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        call_off(&record, &owner).await;
+        assert_eq!(waiting.await.unwrap(), Some(true), "told that it was called off");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_warm_copy_keeps_the_databases_permissions_and_never_writes_over_a_file() {
@@ -9332,11 +9570,35 @@ pub(crate) mod tests {
         let fleet = Fleet::new(&data, "0.1.0");
         fleet.settle_hub();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while left.exists() || std::fs::read_dir(data.join("backups")).unwrap().next().is_some() {
+        // All but the lock its sweep held, which stays.
+        while std::fs::read_dir(data.join("backups")).unwrap().flatten().any(|entry| entry.file_name() != pill_watchdog::PRUNE_LOCK) {
             assert!(std::time::Instant::now() < deadline, "the warm snapshot is still there");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(fleet.take_warm_pins().is_none());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The sweep of a hub starting waits for another process's prune: a warm
+    /// snapshot begun meanwhile is not one left behind, whatever the clock
+    /// says of when it was made.
+    #[test]
+    fn a_hub_starting_leaves_a_warm_snapshot_begun_after_it() {
+        let data = scratch("warm-left-later");
+        let (left, begun) = (pill_watchdog::warm_dir(&data, "0.2.0"), pill_watchdog::warm_dir(&data, "0.3.0"));
+        std::fs::create_dir_all(&left).unwrap();
+        // A lock is per open file: this one is as another process's.
+        let another = std::fs::File::create(data.join("backups").join(pill_watchdog::PRUNE_LOCK)).unwrap();
+        another.lock().unwrap();
+        Fleet::new(&data, "0.1.0").settle_hub();
+        std::fs::create_dir_all(&begun).unwrap();
+        another.unlock().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while left.exists() {
+            assert!(std::time::Instant::now() < deadline, "the one left behind is still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(begun.exists(), "the one begun after");
         let _ = std::fs::remove_dir_all(&data);
     }
 }

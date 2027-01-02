@@ -93,7 +93,7 @@ pub(crate) fn owner_only(mode: u32) -> u32 {
 }
 
 /// A new file only its owner may open, for writing. Nothing may be there.
-fn new_file(path: &Path) -> io::Result<File> {
+pub(crate) fn new_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -126,13 +126,9 @@ pub(crate) fn copy_file(src: &Path, dst: &Path) -> io::Result<u64> {
 pub(crate) fn tighten_file(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-        let mode = file.metadata()?.permissions().mode() & 0o7777;
-        if mode != owner_only(mode) {
-            file.set_permissions(fs::Permissions::from_mode(owner_only(mode)))?;
-        }
-        Ok(())
+        tighten_open(&file, path)
     }
     #[cfg(windows)]
     {
@@ -141,6 +137,31 @@ pub(crate) fn tighten_file(path: &Path) -> io::Result<()> {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
+        Ok(())
+    }
+}
+
+/// [`tighten_file`] of `file`, opened at `path` (named in an error alone),
+/// through its own descriptor or handle: whatever became of that name since,
+/// nothing else is touched.
+pub(crate) fn tighten_open(file: &fs::File, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = path;
+        let mode = file.metadata()?.permissions().mode() & 0o7777;
+        if mode != owner_only(mode) {
+            file.set_permissions(fs::Permissions::from_mode(owner_only(mode)))?;
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        pill_platform::storage::windows::protect_open(file, path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, path);
         Ok(())
     }
 }

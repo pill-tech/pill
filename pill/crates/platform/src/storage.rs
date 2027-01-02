@@ -466,7 +466,7 @@ pub mod windows {
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateDirectoryW, CreateFileW, FileStandardInfo, GetFileInformationByHandleEx, MoveFileExW, ReplaceFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        CreateDirectoryW, CreateFileW, FileStandardInfo, GetFileInformationByHandleEx, MoveFileExW, ReOpenFile, ReplaceFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -844,6 +844,38 @@ pub mod windows {
     /// it, and passed down to what is there that inherits.
     pub fn protect_dir(path: &Path) -> io::Result<()> {
         set_named(path, true)
+    }
+
+    /// [`protect`] for the file `file` is open on, through its own handle:
+    /// whatever is at `path` by now (named in an error alone), nothing else is
+    /// touched. One that is this user's alone already is left as it is.
+    /// `file` needs no more than to be open for reading or writing: what it
+    /// may not do itself is asked for on a second handle to the same file.
+    /// Not for a folder, whose handle cannot be opened again so.
+    pub fn protect_open(file: &File, path: &Path) -> io::Result<()> {
+        // SAFETY: the handle is the open file's, alive for the call; the
+        // flags are among those ReOpenFile takes.
+        let handle = unsafe { ReOpenFile(file.as_raw_handle(), READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_OPEN_REPARSE_POINT) };
+        if handle == INVALID_HANDLE_VALUE {
+            // SAFETY: GetLastError only reads this thread's last error code.
+            let code = unsafe { GetLastError() };
+            return Err(os_error(code, format!("{}: it could not be opened again for its access list (Windows error {code})", path.display())));
+        }
+        // SAFETY: the handle was just opened here and is owned by nothing else.
+        let own = unsafe { File::from_raw_handle(handle) };
+        if check_handle(&own, path).is_ok() {
+            return Ok(());
+        }
+        let acl = owner_only_acl(path, &User::current()?, false)?;
+        // SAFETY: the handle is the open file's, opened with WRITE_DAC; the
+        // list is the one made above, alive for the call.
+        let error = unsafe {
+            SetSecurityInfo(own.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), acl.0 as *const ACL, null())
+        };
+        if error != ERROR_SUCCESS {
+            return Err(os_error(error, format!("{}: its access list could not be set (Windows error {error})", path.display())));
+        }
+        Ok(())
     }
 
     fn set_named(path: &Path, inherit: bool) -> io::Result<()> {
@@ -1385,6 +1417,26 @@ mod tests {
         assert!(err.to_string().contains("a master key file must be readable by its owner only"), "{err}");
         windows::protect(&path).unwrap();
         windows::check_owner_only(&path, "a master key file").unwrap();
+    }
+
+    /// By its handle: the file opened is made its owner's alone though another
+    /// took its name meanwhile, and that one is left as it is.
+    #[test]
+    fn a_file_is_protected_by_its_handle_whatever_is_at_its_name() {
+        let scratch = Scratch::new("by-handle");
+        let (path, moved) = (scratch.0.join("lock"), scratch.0.join("moved"));
+        std::fs::write(&path, b"ours").unwrap();
+        let_everyone_read(&path);
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, b"another").unwrap();
+        let_everyone_read(&path);
+        windows::protect_open(&file, &path).unwrap();
+        windows::check_owner_only(&moved, "the lock").unwrap();
+        windows::check_owner_only(&path, "the lock").unwrap_err();
+        // Once it is, again changes nothing.
+        windows::protect_open(&file, &moved).unwrap();
+        windows::check_owner_only(&moved, "the lock").unwrap();
     }
 }
 

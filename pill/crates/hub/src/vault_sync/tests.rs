@@ -7815,7 +7815,7 @@ async fn a_value_let_go_is_in_the_file_no_more() {
 /// Which of `seals` are in a copy of `keys.db` an update made.
 fn seals_in_backups(h: &Hub, seals: &[Vec<u8>]) -> Vec<bool> {
     let backups = h.hub.config.keys_path().with_file_name("backups");
-    let files: Vec<Vec<u8>> = std::fs::read_dir(backups).unwrap().flatten().flat_map(|dir| std::fs::read_dir(dir.path()).unwrap().flatten()).map(|file| std::fs::read(file.path()).unwrap()).collect();
+    let files: Vec<Vec<u8>> = std::fs::read_dir(backups).unwrap().flatten().filter(|dir| dir.path().is_dir()).flat_map(|dir| std::fs::read_dir(dir.path()).unwrap().flatten()).map(|file| std::fs::read(file.path()).unwrap()).collect();
     seals.iter().map(|seal| files.iter().any(|file| file.windows(48).any(|w| w == &seal[..48]))).collect()
 }
 

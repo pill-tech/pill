@@ -859,6 +859,48 @@ fn reloads_into_new_builds_keep_only_the_newest_3_snapshots() {
     lane.stop();
 }
 
+/// Four old snapshots, more than are kept whatever room the disk has, and a
+/// warm one left behind: a watchdog starting with no update under way deletes
+/// the oldest and the warm one, and one holding after a rollback leaves them
+/// all.
+#[test]
+fn a_watchdog_starting_prunes_old_backups_unless_it_holds() {
+    let old = [".pre-0.0.9.warm", "pre-0.0.1", "pre-0.0.2", "pre-0.0.3", "pre-0.0.4"];
+    let fill = |lane: &Lane| {
+        for (at, name) in old.iter().enumerate() {
+            let dir = lane.data.join("backups").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("snapshot.json"), serde_json::json!({ "files": [], "at": at + 1 }).to_string()).unwrap();
+        }
+    };
+    let there = |lane: &Lane| old.map(|name| lane.data.join("backups").join(name).exists());
+
+    let mut lane = Lane::new("start-prune", Hub::good("0.1.0"));
+    lane.spawn(&[]);
+    lane.wait_for("the first hub", Duration::from_secs(20), |b| b == "hub 0.1.0");
+    assert_eq!(lane.healthy_version("0.1.0"), "0.1.0");
+    lane.stop();
+    fill(&lane);
+    lane.spawn(&[]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while there(&lane) != [false, false, true, true, true] {
+        assert!(Instant::now() < deadline, "{:?}\n{}", there(&lane), lane.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    lane.wait_for("the same hub", Duration::from_secs(20), |b| b == "hub 0.1.0");
+    lane.stop();
+
+    let mut lane = Lane::new("start-prune-held", Hub::good("0.1.0"));
+    lane.hold_on_a_broken_reload();
+    lane.stop();
+    fill(&lane);
+    lane.spawn(&[]);
+    lane.wait_log("did not come up after a reload and is still in place", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(there(&lane), [true; 5], "{}", lane.log());
+    lane.stop();
+}
+
 #[test]
 fn a_hub_that_crashes_while_it_drains_for_a_reload_makes_way_for_the_build_on_disk() {
     let mut lane = Lane::new("crashdrain", Hub::good("0.1.0").mode("crashdrain"));

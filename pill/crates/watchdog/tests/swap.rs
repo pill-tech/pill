@@ -335,19 +335,20 @@ fn a_release_that_migrates_longer_than_the_stall_window_is_given_the_time_and_th
 #[test]
 fn a_warm_snapshot_the_hub_made_is_used_and_the_swap_says_how_long_each_phase_took() {
     let mut lane = Lane::new("warm", "good", "good", 0.0);
-    // The hub's warm copy of its database, made while it was up and moved
-    // on since (not pinned): patched where it differs. A stale log in it
-    // never goes back.
     let warm = lane.data.join("backups/.pre-0.2.0.warm");
+    lane.env.push(("WARM_SNAPSHOT".into(), warm.display().to_string()));
+    lane.env.push(("PILL_WATCHDOG_NO_REFLINK".into(), "1".into()));
+    lane.spawn(2_000, &[]);
+    lane.wait_for("the old hub", Duration::from_secs(20), |body| body == "hub 0.1.0");
+    // The hub's warm copy of its database, made while it was up (one there
+    // as the watchdog starts is a leftover, and deleted) and moved on since
+    // (not pinned): patched where it differs. A stale log in it never goes
+    // back.
     std::fs::create_dir_all(&warm).unwrap();
     std::fs::write(warm.join("record.db"), "v0 recorX").unwrap();
     std::fs::write(warm.join("record.db-wal"), "stale").unwrap();
     let manifest = serde_json::json!({ "version": "0.2.0", "at": 1, "files": { "record.db": { "len": 9, "header_100b_hex": "00", "pinned": false } } });
     std::fs::write(warm.join("warm.json"), manifest.to_string()).unwrap();
-    lane.env.push(("WARM_SNAPSHOT".into(), warm.display().to_string()));
-    lane.env.push(("PILL_WATCHDOG_NO_REFLINK".into(), "1".into()));
-    lane.spawn(2_000, &[]);
-    lane.wait_for("the old hub", Duration::from_secs(20), |body| body == "hub 0.1.0");
     // The watchdog says it takes a warm snapshot: to the hub it runs, and
     // in `watchdog.json`.
     assert_eq!(std::fs::read_to_string(lane.data.join("hub.features")).unwrap(), "warm_snapshot,node_app");
