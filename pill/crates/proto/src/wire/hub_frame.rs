@@ -1359,6 +1359,11 @@ pub struct VaultSyncBatch {
     /// (then it is never `complete`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The ids of those read and not kept (a login with no password or TOTP
+    /// key): there all the same. Absent from an older node, which left them
+    /// out untold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<Vec<String>>,
     /// A fixed short code (`provider_locked`), never a value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

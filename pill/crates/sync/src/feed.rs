@@ -5012,6 +5012,7 @@ mod held_aside_tests {
             ("vault.source_delete", json!({ "id": "vs_a" }), &["settings_token"]),
             ("vault.source_sync", json!({ "id": "vs_a" }), &["settings_token"]),
             ("vault.conflict_resolve", json!({ "name": "1p/a", "resolution": "keep_upstream" }), &["settings_token"]),
+            ("vault.item_retake", json!({ "name": "1p/a" }), &["settings_token"]),
             ("secret.save", json!({ "name": "A" }), &["value", "settings_token"]),
             ("secret.delete", json!({ "name": "A" }), &["settings_token"]),
             ("secret.set_policy", json!({ "secret": "A" }), &["settings_token"]),

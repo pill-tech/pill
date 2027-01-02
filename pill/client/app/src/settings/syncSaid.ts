@@ -87,6 +87,7 @@ export const SYNC_SAYS = {
   "Website addresses can't contain commas": "settingsInline.sync.err.commas",
   "Vault access changed": "settingsInline.sync.err.access",
   "Duplicate login ID": "settingsInline.sync.err.duplicate",
+  "Not every login could be read": "settingsInline.sync.err.incomplete",
   "Sync error": "settingsInline.sync.err.other",
   "Only syncs in the cloud": "settingsInline.sync.err.cloudOnly",
   "Only syncs on a Mac": "settingsInline.sync.err.macOnly",

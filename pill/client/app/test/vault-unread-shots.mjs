@@ -4,10 +4,11 @@
 // the hub's tests do (`vault_sync/tests.rs`). In the table, on its own page with its source known and not, as it is
 // deleted, what its source says of them once synced (the strip, the Sources tab, its page and its list of them, Sync now), alone and beside a change its manager refused, still tried again and then given up on, and
 // the composer's `/vault` picker, which leaves both out, and with nothing else kept says so, at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), Dark (ink) and Light
-// (paper). What each page says and offers is checked against what the hub takes; any that is wrong fails the run.
+// (paper). With `--retake`, each of them taken again from its manager (`vault.item_retake`): its page, its source's, the two
+// questions, what the hub then keeps of it, and why a Disconnect that keeps its logins is refused meanwhile. What each page says and offers is checked against what the hub takes; any that is wrong fails the run.
 //
-//   CHROME=… node test/vault-unread-shots.mjs --out /tmp/vault-unread [--tag before-] [--no-check] [--refused]
-//   (`--refused`: only what is said beside a change its manager refused)
+//   CHROME=… node test/vault-unread-shots.mjs --out /tmp/vault-unread [--tag before-] [--no-check] [--refused | --retake]
+//   (`--refused`: only what is said beside a change its manager refused; `--retake`: only a login taken again)
 //   (needs target/release/pill-hub, stand_in_node and a vite build)
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -23,6 +24,7 @@ const OUT = flag("out", "/tmp/vault-unread");
 const TAG = flag("tag", "");
 const CHECK = !argv.includes("--no-check");
 const REFUSED = argv.includes("--refused");
+const RETAKE = argv.includes("--retake");
 const FRAMES = [
   { name: "desktop", width: 1440, height: 900, finger: false },
   { name: "tablet", width: 834, height: 1194, finger: true },
@@ -78,12 +80,147 @@ function checks(app, f, mode, at) {
   };
   return { is, snap };
 }
+/** How far the words of the button at `sel` stand off its own fill: a contrast ratio. */
+const inkOn = (sel) => `(() => { const c = getComputedStyle(document.querySelector(${J(sel)})), lum = (v) => { const [r, g, b] = v.match(/[\\d.]+/g).map((n) => ((n /= 255) <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }, [hi, lo] = [lum(c.color), lum(c.backgroundColor)].sort((a, b) => b - a); return (hi + 0.05) / (lo + 0.05); })()`;
+/** The app opened anew at `f` in `mode`. */
+async function drawn(app, f, mode) {
+  await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
+  if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: mode === "paper" ? "light" : "dark" }] });
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
+  await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
+}
+
+/** What the hub notes of a login in its own `keys.db`, each column with what it is stored as; nothing where it has none. */
+function noted({ hub }, name) {
+  const db = new DatabaseSync(join(hub, "keys.db"), { readOnly: true });
+  try {
+    return db.prepare("SELECT typeof(source_id) source_kind, typeof(read_only) read_only_kind, typeof(sync_state) state_kind, CASE WHEN typeof(sync_state) = 'text' THEN sync_state END state, external_id FROM secret_meta WHERE name = ?").get(name) ?? null;
+  } finally {
+    db.close();
+  }
+}
+/** Sets columns of what is noted of a login. */
+function note({ hub }, name, columns) {
+  const db = new DatabaseSync(join(hub, "keys.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 10000");
+    db.prepare(`UPDATE secret_meta SET ${Object.keys(columns).map((c) => `${c} = ?`).join(", ")} WHERE name = ?`).run(...Object.values(columns), name);
+  } finally {
+    db.close();
+  }
+}
+/** Each of the two taken again, at each of `frames`. */
+async function retaken(app, frames, source) {
+  const broken = new Uint8Array(40).fill(255);
+  const policy = (name) => J(rows(app.hub, "workspace")[0].vault_policies?.[name] ?? null);
+  const press = (within, words) => app.run(`(() => { const b = [...document.querySelectorAll(${J(`${within} button`)})].find((x) => x.textContent.trim() === ${J(words)}); b?.click(); return !!b; })()`);
+  const title = (words) => `document.querySelector('.u-confirm h2')?.textContent.trim().startsWith(${J(words)})`;
+  const toast = (words) => `[...document.querySelectorAll('.u-toast, [class*=toast]')].some((x) => x.textContent.includes(${J(words)}))`;
+  const open = async (...path) => {
+    await openVault(app, ...path);
+    await app.run(`(() => { for (let s = document.querySelector(".vt-area"); s; s = s.parentElement) s.scrollTop = 0; return true; })()`);
+  };
+  const STRIP = '[data-vault="unread"]';
+  for (const f of frames) for (const mode of ["ink", "paper"]) {
+    const at = `${f.name} ${mode === "ink" ? "dark" : "light"}, retake`;
+    const { is, snap } = checks(app, f, mode, at);
+    const wait = (what, expr, ms = 20_000) => app.until(expr, ms).catch(() => failed.push(`${at}: ${what}`));
+    // No toast of what was just done is left in the next picture, nor taken for the next one's.
+    const quiet = () => wait("a toast or a question is still there", "!document.querySelector('.u-toast-item, .u-confirm')");
+    const { known, lost } = unread(app);
+    // Whether a change made here is still owed is not known either: that is asked about first.
+    note(app, known, { sync_state: broken });
+    const had = policy(known);
+    cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
+    await drawn(app, f, mode);
+
+    // Why its source is not disconnected with its logins kept.
+    await goTo(app, vaultAt("sources", source));
+    await app.until("!!document.querySelector('.vt-sync-b')", 20_000);
+    await wait("its source's page has a button for each", "document.querySelectorAll('[data-vault=source-unread] [data-unread] .vt-retake').length === 2");
+    await is("each button is in its row, one line high", `[...document.querySelectorAll('[data-unread]')].every((li) => { const a = li.querySelector("button").getBoundingClientRect(), b = li.querySelector(".vt-retake"), r = b.getBoundingClientRect(); return r.left >= a.right - 1 && r.right <= li.getBoundingClientRect().right + 1 && b.scrollWidth <= b.clientWidth + 1; })`);
+    await app.run("(document.querySelector('[data-vault=source-unread]').scrollIntoView({ block: 'center' }), true)");
+    await snap("retake-source-page");
+    await press(".vt-area", "Disconnect");
+    await app.until("!!document.querySelector('.u-confirm')", 5_000);
+    await press(".u-confirm", "Disconnect");
+    await wait("Disconnect says why it is refused", "document.querySelector('.u-confirm [role=alert]')?.textContent.trim() === \"Part of a login can't be read, so Pill can't tell if it was already deleted. Nothing was changed. Turn off “Keep its logins in the vault” to disconnect anyway.\"");
+    await snap("retake-disconnect-refused");
+    await press(".u-confirm", "Cancel");
+    await quiet();
+
+    // From its source's page, the change that may be lost agreed to.
+    await app.run(`(document.querySelector('[data-unread=${J(known)}] .vt-retake').click(), true)`);
+    await wait("asks about a change made here first", title("Sync "));
+    if (noted(app, known)?.state_kind !== "blob") failed.push(`${at}: written over before it was agreed to`);
+    await snap("retake-change");
+    await press(".u-confirm", "Sync again");
+    await wait("says it is synced again", toast("synced again"), 30_000);
+    await snap("retake-synced");
+    const now = noted(app, known);
+    if (now?.state !== "synced" || now.read_only_kind !== "integer" || now.source_kind !== "text") failed.push(`${at}: what the hub keeps of it after: ${J(now)}`);
+    if (policy(known) !== had) failed.push(`${at}: its access was ${had}, and is ${policy(known)}`);
+    await wait("no longer on its source's list", `!document.querySelector('[data-unread=${J(known)}]')`);
+    await quiet();
+
+    // From its own page, its source not known: nothing to ask.
+    await open(lost);
+    await wait("its page offers it", `!!document.querySelector('${STRIP} .vt-retake')`);
+    await is("its button's words stand off its fill", `${inkOn(`${STRIP} .vt-retake`)} >= 4.5`);
+    await snap("retake-login");
+    await app.run(`(document.querySelector('${STRIP} .vt-retake').click(), true)`);
+    await wait("its page says it is synced again", toast("synced again"), 30_000);
+    await wait("and offers it no more", `!document.querySelector('${STRIP}')`);
+    await quiet();
+    await wait("its page says Synced", "document.querySelector('.vt-detail').innerText.includes('Synced')");
+    await snap("retake-login-synced");
+    if (noted(app, lost)?.source_kind !== "text") failed.push(`${at}: its source is still not known: ${J(noted(app, lost))}`);
+
+    // The strip of one changed in both places, beside it: the same place, the same button.
+    note(app, lost, { sync_state: "conflict" });
+    await drawn(app, f, mode);
+    await open(lost);
+    await wait("its page says it was changed in both", "!!document.querySelector('[data-vault=\"conflict\"] .vt-resolve')");
+    await is("no toast is over it", "!document.querySelector('.u-toast-item')");
+    await snap("conflict-login");
+    note(app, lost, { sync_state: "synced" });
+
+    // One its manager has no more: removed from Pill only once agreed to.
+    const { external_id } = noted(app, known);
+    note(app, known, { read_only: broken, external_id: "opgone000001", synced_hash: "gone" });
+    await drawn(app, f, mode);
+    await open(known);
+    await wait("its page offers it, gone from its manager", `!!document.querySelector('${STRIP} .vt-retake')`);
+    await app.run(`(document.querySelector('${STRIP} .vt-retake').click(), true)`);
+    await wait("asks before it is removed from Pill", title("Remove "), 30_000);
+    await snap("retake-not-found");
+    if (f === frames.at(-1) && mode === "paper") {
+      await press(".u-confirm", "Remove from Pill");
+      await wait("says it is removed", toast("removed from Pill"), 30_000);
+      await snap("retake-removed");
+      if (noted(app, known)) failed.push(`${at}: still kept after it was removed`);
+      if (policy(known) !== "null") failed.push(`${at}: its access is still kept after it was removed`);
+    } else {
+      await press(".u-confirm", "Cancel");
+      await quiet();
+      if (!noted(app, known)) failed.push(`${at}: removed though it was not agreed to`);
+      note(app, known, { external_id });
+      const out = cmd(app.hub, "vault.item_retake", { name: known });
+      if (!J(out).includes('"outcome":"taken"')) failed.push(`${at}: its id put back, the hub answers ${J(out)}`);
+    }
+  }
+}
 for (const finger of [false, true]) {
   const frames = FRAMES.filter((f) => f.finger === finger);
-  const app = await agentVaultApp({ width: frames[0].width, height: frames[0].height, webgl: true, threads: 1, synced: MORE, features: `${FEATURES},composer_superpowers`, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await agentVaultApp({ width: frames[0].width, height: frames[0].height, webgl: true, threads: 1, synced: MORE, features: `${FEATURES},composer_superpowers${RETAKE ? ",vault_item_retake" : ""}`, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
     await app.listen();
     const { source } = await stockAgents(app, MORE.length);
+    if (RETAKE) {
+      await retaken(app, frames, source);
+      continue;
+    }
     const { known, lost } = unread(app);
     // The hub's own word for it, by a real pull: it went well, but for what it could not read.
     cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
@@ -140,7 +277,7 @@ for (const finger of [false, true]) {
       await app.until(`[...document.querySelectorAll('.u-toast, [class*=toast]')].some((x) => x.textContent.includes(${J(SAYS)}))`, 20_000).catch(() => failed.push(`${at}: Sync now does not say how many`));
       await snap("source-synced");
       // Gone before the next picture.
-      await app.until("!document.querySelector('.u-toast')", 15_000).catch(() => {});
+      await app.until("!document.querySelector('.u-toast-item')", 15_000).catch(() => failed.push(`${at}: a toast is still there`));
       await openVault(app);
       await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
       for (const name of [known, lost]) await is(`${name}'s row says its status`, `document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st.fault')?.textContent === "Can't be read"`);
@@ -223,13 +360,6 @@ for (const finger of [false, true]) {
     const both = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
     if (both.last_error_code !== "store_failed" || !both.unread || both.pending_writebacks !== 1 || both.failed_writebacks) failed.push(`the hub's status after a change was refused: ${J(both)}`);
     const SAYS = "2 logins can't be read";
-    const drawn = async (f, mode) => {
-      await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
-      if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: mode === "paper" ? "light" : "dark" }] });
-      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
-      await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
-    };
     // The source's page: how many are not read in its head, and nothing else at fault there; under it, what else is wrong.
     const page = async ({ is, snap }, name, beside, figures) => {
       await goTo(app, vaultAt("sources", source));
@@ -242,7 +372,7 @@ for (const finger of [false, true]) {
     };
     for (const f of frames) for (const mode of ["ink", "paper"]) {
       const { is, snap } = checks(app, f, mode, `${f.name} ${mode === "ink" ? "dark" : "light"}, refused`);
-      await drawn(f, mode);
+      await drawn(app, f, mode);
       await openVault(app);
       await app.until("!!document.querySelector('[data-vault=attention]')", 20_000);
       // How many is known once the list is in: until then its place is held, with nothing said.
@@ -263,7 +393,7 @@ for (const finger of [false, true]) {
     const over = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
     if (over.last_error_code !== "needs_permission" || !over.unread || over.failed_writebacks !== 1) failed.push(`the hub's status after a change was given up on: ${J(over)}`);
     for (const f of frames) for (const mode of ["ink", "paper"]) {
-      await drawn(f, mode);
+      await drawn(app, f, mode);
       await page(checks(app, f, mode, `${f.name} ${mode === "ink" ? "dark" : "light"}, given up on`), "given-up-source-page", ["1 change not sent", "Permission needed"], ["Not sent1"]);
     }
     // The way out it offers is one the hub takes.

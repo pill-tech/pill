@@ -2995,11 +2995,14 @@ fn vault_sync_and_login_frames_round_trip_and_never_print_values() {
     assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), pull);
     assert!(!format!("{pull:?}").contains("db-password") && !format!("{pull:?}").contains("abcd"));
     let item = crate::vault::ExternalItem::new("e1", "GitHub").with(|i| i.password = "upstream-secret".into());
-    let batch = NodeFrame::VaultSyncBatch(VaultSyncBatch { id: "vp1".into(), ok: true, items: vec![item.clone()], complete: true, supports_writeback: true, truncated: false, error: None, detail: None });
+    let batch = NodeFrame::VaultSyncBatch(VaultSyncBatch { id: "vp1".into(), ok: true, items: vec![item.clone()], complete: true, supports_writeback: true, truncated: false, not_kept: Some(vec!["e2".into()]), error: None, detail: None });
     let text = serde_json::to_string(&batch).unwrap();
     assert!(text.starts_with(r#"{"frame":"vault_sync_batch","#), "{text}");
     assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), batch);
     assert!(!format!("{batch:?}").contains("upstream-secret"));
+    // An older node's does not say what it left out: that is not none.
+    let older: NodeFrame = serde_json::from_str(r#"{"frame":"vault_sync_batch","id":"vp1","ok":true,"complete":true}"#).unwrap();
+    assert!(matches!(older, NodeFrame::VaultSyncBatch(VaultSyncBatch { not_kept: None, .. })));
     let push = HubFrame::VaultSyncPush(VaultSyncPush { id: "vq".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::Bitwarden, op: WritebackOp::Upsert, item, base_revision: Some("r1".into()), changed: vec![crate::vault::ItemField::Password], urls_given: None, salt: String::new(), credential: None, settings: Default::default() });
     assert!(!format!("{push:?}").contains("upstream-secret"));
     // What it had of the item's urls rides along where it was noted; an

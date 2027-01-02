@@ -77,10 +77,10 @@ fn adapters() -> &'static Adapters {
             apple: pill_vault_sync::memory::MemoryAdapter::new(VaultProvider::ApplePasswords).runs_only_at(SyncLocality::MachinePool),
         };
         let mut registry = pill_vault_sync::ProviderRegistry::with_defaults();
-        for adapter in [&made.bitwarden, &made.keeper, &made.onepassword, &made.apple] {
+        for adapter in [&made.bitwarden, &made.keeper, &made.apple] {
             registry.register(Box::new(adapter.clone()));
         }
-        for adapter in [&made.proton, &made.dashlane] {
+        for adapter in [&made.proton, &made.dashlane, &made.onepassword] {
             registry.register(Box::new(StandIn(adapter.clone())));
         }
         set_hub_registry_for_tests(registry);
@@ -92,6 +92,9 @@ type Later<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send
 
 /// How often Dashlane was looked for.
 static DASHLANE_PROBES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The sources whose pulls are never of every login there.
+static IN_PART: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// The vaults Proton Pass's stand-in lists, where a test says
 /// ([`proton_lists`]): the items of no other are pulled.
@@ -113,7 +116,8 @@ impl Drop for ListsAll {
 }
 
 /// The Proton Pass stand-in, refusing a change before it is kept as the real
-/// adapter does, and Dashlane's, counting how often it is looked for.
+/// adapter does, Dashlane's, counting how often it is looked for, and
+/// 1Password's, whose pulls are of a part where a test says ([`IN_PART`]).
 /// (`async_trait`'s own signatures: no dependency here.)
 struct StandIn(pill_vault_sync::memory::MemoryAdapter);
 
@@ -174,6 +178,7 @@ impl vs::VaultSyncAdapter for StandIn {
     {
         Box::pin(async move {
             let mut batch = self.0.pull(req).await?;
+            batch.complete &= !IN_PART.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&req.source_id);
             let listed = PROTON_LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             if let Some(listed) = listed.filter(|_| self.0.provider == VaultProvider::ProtonPass) {
                 batch.items.retain(|item| item.external_id.split_once(':').is_some_and(|(vault, _)| listed.contains(vault)));
@@ -191,6 +196,16 @@ impl vs::VaultSyncAdapter for StandIn {
         Self: 'c,
     {
         self.0.push(req)
+    }
+
+    fn push_batch<'a, 'b, 'c, 'd>(&'a self, reqs: &'b [vs::PushRequest], answers: &'c vs::PushAnswers) -> Later<'d, Result<(), vs::SyncError>>
+    where
+        'a: 'd,
+        'b: 'd,
+        'c: 'd,
+        Self: 'd,
+    {
+        self.0.push_batch(reqs, answers)
     }
 
     fn jit_fetch<'a, 'b, 'c>(&'a self, req: &'b vs::JitFetchRequest) -> Later<'c, Result<Zeroizing<ExternalItem>, vs::SyncError>>
@@ -2246,7 +2261,7 @@ async fn an_item_that_may_be_deleted_is_not_kept_unread() {
     let gone = |keep: bool| h.owner("vault.source_delete", json!({ "id": id, "keep_items": keep }));
     set("tombstoned_at", "x'ff'");
     let refused = gone(true).await.expect_err("it may be deleted").to_string();
-    assert!(refused.contains("without keeping its items"), "{refused}");
+    assert_eq!(refused, v::KEEP_LOGINS_UNREAD);
     h.hub.way.vault_source(&id).await.expect("still there");
     assert!(names.iter().all(|name| keys.secret_kept(name)));
     gone(false).await.unwrap();
@@ -9107,4 +9122,396 @@ fn urls_noted_beside_the_fields_change_none_of_them() {
     assert_eq!((urls_given(before.as_deref()), urls_given(None)), (None, None));
     assert!(all_noted(before.as_deref()) && changed_fields(SALT, &item, before.as_deref()).is_empty());
     assert!(!noted.contains("github.com"), "no url in the clear");
+}
+
+/// Asks for `name` again of its manager, the owner agreeing to `agreed`: what
+/// came of it, and the error's code.
+async fn retake(h: &Hub, name: &str, agreed: Option<&str>) -> (v::RetakeOutcome, Option<String>) {
+    match h.owner("vault.item_retake", json!({ "name": name, "agreed": agreed })).await.unwrap().output {
+        Output::VaultItemRetaken { name: told, outcome, error } => {
+            assert_eq!(told, name);
+            (outcome, error)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Has the manager hold `label` of `vault` with another password.
+fn changed_upstream(h: &Hub, id: &str, vault: &str, label: &str, password: &str) {
+    let salt = open_source(&h.hub.way.keys, id).unwrap().salt.clone();
+    adapters().onepassword.put_upstream(&salt, login(&format!("{vault}-{label}"), label, password).with(|i| i.vault = Some(vault.to_owned())));
+}
+
+/// Makes `column` of `name`'s provenance hold what it never does.
+fn lost(h: &Hub, name: &str, column: &str) {
+    assert_eq!(h.hub.way.keys.test_conn().execute(&format!("UPDATE secret_meta SET {column} = x'ff' WHERE name = ?1"), [name]).unwrap(), 1);
+    assert!(h.hub.way.keys.try_provenance(name).is_err(), "the premise");
+}
+
+/// A login that can't be read is taken again from its manager, by its id, as
+/// it is there now: under its own name, with the access the owner gave it, and
+/// synced from then on. Done too where what source it is of is not read, and
+/// its source's status says no more that one can't be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_that_cannot_be_read_is_taken_again_with_its_access() {
+    let h = Hub::start("retake").await;
+    let keys = &h.hub.way.keys;
+    // Another source of the same manager, which does not have it.
+    synced_vault(&h, "RetakeBeside", &["Lost"]).await;
+    for (vault, columns) in [("RetakeKnown", &["read_only"][..]), ("RetakeUnknown", &["source_id"][..]), ("RetakeBoth", &["source_id", "field_hashes"][..])] {
+        let (id, names) = synced_vault(&h, vault, &["Lost", "Other"]).await;
+        granted(&h, &names[0]).await;
+        let access = policy_of(&h, &names[0]).await;
+        for column in columns {
+            lost(&h, &names[0], column);
+        }
+        changed_upstream(&h, &id, vault, "Lost", "theirs");
+        assert_eq!(sync(&h, &id, "pull").await["error"], STORE_FAILED, "{vault}: no sync mends it");
+        assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some(STORE_FAILED), "{vault}");
+
+        assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::Taken, None), "{vault}");
+        let prov = keys.try_provenance(&names[0]).unwrap().unwrap();
+        assert_eq!((&prov.source_id, &prov.external_id, prov.sync_state, prov.read_only), (&id, &format!("{vault}-Lost"), SyncState::Synced, false));
+        assert!(keys.try_secret_raw(&names[0]).unwrap().unwrap().0.contains("theirs"), "{vault}");
+        assert_eq!(policy_of(&h, &names[0]).await, access, "{vault}");
+        assert_eq!(status(&h, &id).await.last_error_code, None, "{vault}");
+
+        edit(&h, &names[0], "mine").await.unwrap();
+        let ran = sync(&h, &id, "both").await;
+        assert_eq!((ran["pushed"].as_u64(), ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(1), Some(0), None), "{vault}: {ran}");
+        assert_eq!(upstream_password(vault, "Lost"), "mine", "{vault}");
+        assert_eq!(keys.synced_names(&id).unwrap().len(), 2, "{vault}: none twice");
+    }
+}
+
+/// Its manager's id for it not read either, it is told by what it held at its
+/// last sync, else by the name it would be kept under: neither where the pull
+/// is not of every login, as another left out of it may be as like.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_whose_id_is_lost_is_told_by_what_it_is() {
+    let h = Hub::start("retake-no-id").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "RetakeNoId", &["Same", "Changed", "Gone"]).await;
+    for name in &names {
+        lost(&h, name, "external_id");
+    }
+    changed_upstream(&h, &id, "RetakeNoId", "Changed", "theirs");
+    adapters().onepassword.remove_upstream("RetakeNoId-Gone");
+
+    IN_PART.lock().unwrap().insert(id.clone());
+    for name in &names {
+        for agreed in [None, Some("not_found")] {
+            assert_eq!(retake(&h, name, agreed).await, (v::RetakeOutcome::Failed, Some("pull_incomplete".into())));
+        }
+        assert!(keys.secret_kept(name) && keys.try_provenance(name).is_err(), "left as it was");
+    }
+    IN_PART.lock().unwrap().remove(&id);
+    assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::Taken, None), "as it was at its last sync");
+    assert_eq!(retake(&h, &names[1], None).await, (v::RetakeOutcome::Taken, None), "by its name");
+    assert!(keys.try_secret_raw(&names[1]).unwrap().unwrap().0.contains("theirs"));
+    assert_eq!(retake(&h, &names[2], None).await, (v::RetakeOutcome::NotFound, None));
+    for (name, label) in names.iter().zip(["Same", "Changed"]) {
+        assert_eq!(keys.try_provenance(name).unwrap().unwrap().external_id, format!("RetakeNoId-{label}"));
+    }
+}
+
+/// Its manager's id for it known, and no more there, another login is never
+/// taken for it, however like it, nor where the pull is of a part: fetched
+/// live, two are alike as soon as their name, username and websites are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_gone_by_its_id_is_no_other_like_it() {
+    for mode in ["mirror", "jit_metadata"] {
+        let h = Hub::start(&format!("retake-twin-{mode}")).await;
+        let keys = &h.hub.way.keys;
+        let vault = &format!("RetakeTwin{mode}");
+        let (id, names) = synced_vault(&h, vault, &["Lost"]).await;
+        h.owner("vault.source_update", json!({ "id": id, "mode": mode })).await.unwrap();
+        sync(&h, &id, "pull").await;
+        granted(&h, &names[0]).await;
+        let (value, access) = (keys.try_secret_raw(&names[0]).unwrap().unwrap().0, policy_of(&h, &names[0]).await);
+        lost(&h, &names[0], "read_only");
+        // Another, with all it held.
+        let salt = open_source(keys, &id).unwrap().salt.clone();
+        adapters().onepassword.remove_upstream(&format!("{vault}-Lost"));
+        adapters().onepassword.put_upstream(&salt, in_vault(vault, &format!("{vault}-Twin"), "Lost", "upstream"));
+
+        IN_PART.lock().unwrap().insert(id.clone());
+        for agreed in [None, Some("change"), Some("not_found")] {
+            assert_eq!(retake(&h, &names[0], agreed).await, (v::RetakeOutcome::Failed, Some("pull_incomplete".into())), "{mode}");
+        }
+        IN_PART.lock().unwrap().remove(&id);
+        assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::NotFound, None), "{mode}");
+        assert_eq!((keys.try_secret_raw(&names[0]).unwrap().unwrap().0, policy_of(&h, &names[0]).await), (value, access), "{mode}: as it was");
+        assert!(keys.try_provenance(&names[0]).is_err(), "{mode}");
+
+        // Let go, its name is the other's from then on, its access not.
+        assert_eq!(retake(&h, &names[0], Some("not_found")).await, (v::RetakeOutcome::Removed, None), "{mode}");
+        sync(&h, &id, "pull").await;
+        assert_eq!(keys.synced_name_of(&id, &format!("{vault}-Twin")).as_ref(), Some(&names[0]), "{mode}");
+        assert!(!has_policy(&h, &names[0]).await, "{mode}");
+    }
+}
+
+/// Asks for `name` again whatever the owner agreed to: `code` each time, and
+/// neither its value, its access nor anything else kept is touched.
+async fn not_retaken(h: &Hub, name: &str, code: &str, case: &str) {
+    let now = || (h.hub.way.keys.try_secret_raw(name).unwrap().map(|(value, _)| value.to_string()), vault_now(h));
+    let was = (now(), policy_of(h, name).await);
+    for agreed in [None, Some("change"), Some("not_found")] {
+        assert_eq!(retake(h, name, agreed).await, (v::RetakeOutcome::Failed, Some(code.to_owned())), "{case}, {agreed:?}");
+        assert_eq!((now(), policy_of(h, name).await), was, "{case}, {agreed:?}");
+    }
+}
+
+/// One of a vault its credential opens no more is not known to be gone: it is
+/// never let go of, whatever the owner agreed to, and is taken again once the
+/// vault is back. With no id to say which vault it was in, any lost may be it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_of_a_lost_vault_is_never_said_to_be_gone() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let h = Hub::start("retake-lost-vault").await;
+    let keys = &h.hub.way.keys;
+    let both = ["vRetakeA", "vRetakeB"];
+    let b = |id: &str, label: &str| in_vault("RetakeB", &format!("vRetakeB:{id}"), label, "one");
+    let id = proton_of_every_vault(&h, "mirror", &both, vec![in_vault("RetakeA", "vRetakeA:1", "Mail", "one"), b("1", "Bank"), b("2", "Shop")]).await;
+    granted(&h, "pp/bank").await;
+    lost(&h, "pp/bank", "read_only");
+    proton_lists(Some(&both[..1]));
+    not_retaken(&h, "pp/bank", SHARE_NOT_FOUND, "by the vault its id names").await;
+    lost(&h, "pp/bank", "external_id");
+    not_retaken(&h, "pp/bank", SHARE_NOT_FOUND, "by another of that vault").await;
+    sync(&h, &id, "pull").await;
+    assert!(tells_lost(&status(&h, &id).await), "the premise");
+    keys.drop_secret("pp/shop").unwrap();
+    not_retaken(&h, "pp/bank", SHARE_NOT_FOUND, "by what its source says").await;
+
+    proton_lists(Some(&both));
+    assert_eq!(retake(&h, "pp/bank", None).await, (v::RetakeOutcome::Taken, None));
+    assert_eq!(keys.try_provenance("pp/bank").unwrap().unwrap().external_id, "vRetakeB:1");
+    // Gone from a vault that is open, it is.
+    lost(&h, "pp/bank", "read_only");
+    adapters().proton.remove_upstream("vRetakeB:1");
+    assert_eq!(retake(&h, "pp/bank", None).await, (v::RetakeOutcome::NotFound, None));
+}
+
+/// One its manager has, but as nothing Pill keeps (its password taken off for
+/// a passkey), is not gone: it is said to be not supported, and left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_there_but_not_kept_is_never_said_to_be_gone() {
+    let h = Hub::start("retake-passkey").await;
+    let keys = &h.hub.way.keys;
+    for mode in ["mirror", "jit_metadata"] {
+        let vault = &format!("RetakePasskey{mode}");
+        let (id, names) = synced_vault(&h, vault, &["Passkey"]).await;
+        h.owner("vault.source_update", json!({ "id": id, "mode": mode })).await.unwrap();
+        sync(&h, &id, "pull").await;
+        granted(&h, &names[0]).await;
+        let salt = open_source(keys, &id).unwrap().salt.clone();
+        let there = |password: &str, with: &dyn Fn(&mut ExternalItem)| {
+            adapters().onepassword.put_upstream(&salt, in_vault(vault, &format!("{vault}-Passkey"), "Passkey", password).with(|item| with(item)));
+        };
+        // Left out of the pull: a mirror has no password to keep, and a vault
+        // read for its names alone keeps only logins.
+        lost(&h, &names[0], "read_only");
+        there("", &|item| item.kind = SecretKind::Generic);
+        not_retaken(&h, &names[0], "not_yet_implemented", &format!("{mode}, left out")).await;
+        if mode == "mirror" {
+            there("", &|_| ());
+            not_retaken(&h, &names[0], "not_yet_implemented", "a login with no password").await;
+        }
+        // In the pull, but refused: told by its id, or its name.
+        there("upstream", &|item| item.username = "u".repeat(300));
+        not_retaken(&h, &names[0], "not_yet_implemented", &format!("{mode}, by its id")).await;
+        lost(&h, &names[0], "external_id");
+        not_retaken(&h, &names[0], "not_yet_implemented", &format!("{mode}, by its name")).await;
+        // As one Pill keeps again, it is taken.
+        there("theirs", &|_| ());
+        assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::Taken, None), "{mode}");
+        assert_eq!(keys.try_provenance(&names[0]).unwrap().unwrap().source_id, id, "{mode}");
+    }
+}
+
+/// An older machine's pull leaves out what Pill does not keep and does not say
+/// so: one it does not have is not known to be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_that_does_not_tell_what_it_left_out_says_none_is_gone() {
+    use super::retake::{found_in, Answer};
+    let h = Hub::start("retake-untold").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "RetakeUntold", &["Lost"]).await;
+    lost(&h, &names[0], "read_only");
+    let source = h.hub.way.vault_sources().await.unwrap().into_iter().find(|source| source.id == id).unwrap();
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let pulled = |not_kept| Pulled { items: Vec::new(), complete: true, truncated: false, writeback: true, vaults_listed: None, vaults_open: None, not_kept, ran: Ran::Hub };
+    let code = |not_kept| match found_in(keys, &source, &salt, &pulled(not_kept), &names[0], crate::now_ms()).unwrap() {
+        Answer::Unsure(why) => Some(why.0),
+        Answer::Gone => None,
+        Answer::Found(_) => panic!("nothing is there"),
+    };
+    assert_eq!(code(None), Some("pull_incomplete"));
+    assert_eq!(code(Some(Vec::new())), None, "told of none");
+    assert_eq!(code(Some(vec!["RetakeUntold-Lost".into()])), Some("not_yet_implemented"));
+}
+
+/// Of a login whose source is not known, each it may be of is asked: two that
+/// have it by one id are a tie, whichever is asked first, unless one keeps it
+/// under another name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_two_sources_have_by_one_id_is_taken_from_neither() {
+    let h = Hub::start("retake-tie").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "RetakeTie", &["Lost"]).await;
+    granted(&h, &names[0]).await;
+    lost(&h, &names[0], "source_id");
+    let add = json!({ "provider": "onepassword", "label": "Too", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "scope": { "vaults": ["RetakeTie"] } });
+    let Output::VaultSourceKept { id: too } = h.owner("vault.source_add", add).await.unwrap().output else { panic!() };
+    not_retaken(&h, &names[0], "ambiguous_item_id", "a tie").await;
+    h.owner("vault.source_delete", json!({ "id": too, "keep_items": false })).await.unwrap();
+    assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::Taken, None));
+    assert_eq!(keys.try_provenance(&names[0]).unwrap().unwrap().source_id, id);
+
+    // The other keeps its own of it: this one is the first's.
+    let (_, twin) = synced_vault(&h, "RetakeTie", &["Lost"]).await;
+    assert_ne!(twin, names, "the premise");
+    lost(&h, &names[0], "source_id");
+    assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::Taken, None));
+    assert_eq!(keys.try_provenance(&names[0]).unwrap().unwrap().source_id, id);
+}
+
+/// Every source a login not read may have been of said so: once it is taken
+/// again none does, nor that it is tried again after failures that are over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_source_a_login_may_be_of_is_well_once_it_is_taken_again() {
+    let h = Hub::start("retake-sibling").await;
+    let (id, names) = synced_vault(&h, "RetakeSibling", &["Lost"]).await;
+    let (beside, _) = synced_vault(&h, "RetakeSiblingToo", &["Other"]).await;
+    lost(&h, &names[0], "source_id");
+    for id in [&id, &beside] {
+        sync(&h, id, "pull").await;
+        seed(&h, id, |status| status.consecutive_failures = 2).await;
+        assert_eq!(status(&h, id).await.last_error_code.as_deref(), Some(STORE_FAILED), "the premise");
+    }
+    assert_eq!(retake(&h, &names[0], None).await, (v::RetakeOutcome::Taken, None));
+    for id in [&id, &beside] {
+        let now = status(&h, id).await;
+        assert_eq!((now.last_error_code.as_deref(), now.consecutive_failures, now.unread), (None, 0, false), "{now:?}");
+    }
+}
+
+/// A change made in Pill that did not reach the manager is lost with Pill's
+/// copy: the owner is asked first, and nothing is changed until they agree.
+/// Then neither it nor a delete still owed is sent any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_that_may_be_lost_is_asked_about_first() {
+    let h = Hub::start("retake-change").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "RetakeChange", &["Edited", "Deleted", "Unsure"]).await;
+    edit(&h, &names[0], "mine").await.unwrap();
+    deleted_and_found_again(&h, &id, &names[1]).await;
+    for name in &names[..2] {
+        lost(&h, name, "read_only");
+    }
+    // Whether it holds a change is itself not read.
+    lost(&h, &names[2], "sync_state");
+    for name in &names {
+        let was = vault_now(&h);
+        assert_eq!(retake(&h, name, None).await, (v::RetakeOutcome::ChangeMayBeLost, None), "{name}");
+        assert_eq!(vault_now(&h), was, "{name}");
+        assert_eq!(retake(&h, name, Some("change")).await, (v::RetakeOutcome::Taken, None), "{name}");
+        assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("upstream"), "{name}");
+    }
+    assert_eq!(owed(&h, &id), []);
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(0), None), "{ran}");
+    for label in ["Edited", "Deleted", "Unsure"] {
+        assert_eq!(upstream_password("RetakeChange", label), "upstream", "{label}");
+    }
+}
+
+/// One its manager does not have is let go only once the owner agrees, its
+/// access with it: a login that comes under its name later is given none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_its_manager_does_not_have_goes_once_the_owner_agrees() {
+    let h = Hub::start("retake-gone").await;
+    let keys = &h.hub.way.keys;
+    for (vault, column) in [("RetakeGone", "read_only"), ("RetakeGoneUnknown", "source_id")] {
+        let (id, names) = synced_vault(&h, vault, &["Gone", "Live"]).await;
+        for name in &names {
+            granted(&h, name).await;
+        }
+        lost(&h, &names[0], column);
+        adapters().onepassword.remove_upstream(&format!("{vault}-Gone"));
+        for agreed in [None, Some("change")] {
+            let was = vault_now(&h);
+            assert_eq!(retake(&h, &names[0], agreed).await, (v::RetakeOutcome::NotFound, None), "{vault}");
+            assert_eq!(vault_now(&h), was, "{vault}");
+        }
+        all_granted(&h, &names).await;
+        assert_eq!(retake(&h, &names[0], Some("not_found")).await, (v::RetakeOutcome::Removed, None), "{vault}");
+        assert!(!keys.secret_kept(&names[0]) && !has_policy(&h, &names[0]).await, "{vault}");
+        all_granted(&h, &names[1..]).await;
+        assert_eq!(sync(&h, &id, "pull").await["error"].as_str(), None, "{vault}");
+    }
+}
+
+/// A manager that can't be asked changes nothing, whatever the owner agreed
+/// to. Of a login whose source is not known, one that does not answer may be
+/// the one that has it, though another that does has it by its id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manager_that_cannot_be_asked_changes_no_login() {
+    let h = Hub::start("retake-away").await;
+    let keys = &h.hub.way.keys;
+    let (away, mut names) = synced_vault(&h, "RetakeAway", &["Lost", "Unknown"]).await;
+    names.extend(synced_vault(&h, "RetakeThere", &["There"]).await.1);
+    lost(&h, &names[0], "read_only");
+    lost(&h, &names[1], "source_id");
+    lost(&h, &names[2], "source_id");
+    keys.drop_secret(&v::source_secret_name(&away)).unwrap();
+    let was = vault_now(&h);
+    for name in &names {
+        for agreed in [None, Some("change"), Some("not_found")] {
+            assert_eq!(retake(&h, name, agreed).await, (v::RetakeOutcome::Failed, Some("source_key_missing".into())), "{name}");
+        }
+    }
+    assert_eq!(vault_now(&h), was);
+}
+
+/// Only a synced login that can't be read is taken again, and by the owner
+/// alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_login_that_cannot_be_read_is_taken_again() {
+    let h = Hub::start("retake-refused").await;
+    let (id, names) = synced_vault(&h, "RetakeRefused", &["Read", "Lost"]).await;
+    h.owner("secret.save", json!({ "name": "mine", "kind": "password", "value": json!({ "username": "a", "password": "b" }).to_string() })).await.unwrap();
+    lost(&h, &names[1], "read_only");
+    let was = vault_now(&h);
+    for (name, why) in [(names[0].as_str(), "can be read"), ("mine", "no password manager"), ("1p/nowhere", "no password manager")] {
+        let refused = h.owner("vault.item_retake", json!({ "name": name, "agreed": "not_found" })).await.expect_err(name);
+        assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains(why)), "{name}: {refused:?}");
+    }
+    let (_, thread) = project_and_thread(&h, "Retake").await;
+    h.send(&Actor::Thread { thread }, "vault.item_retake", json!({ "name": names[1], "agreed": "not_found" })).await.expect_err("never a thread");
+    assert_eq!(vault_now(&h), was);
+
+    // Its source disconnected with what source it is of not read, it is left.
+    lost(&h, &names[1], "source_id");
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": false })).await.unwrap();
+    let refused = h.owner("vault.item_retake", json!({ "name": names[1] })).await.expect_err("nowhere to ask");
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("not connected")), "{refused:?}");
+}
+
+/// A disconnect that keeps the logins, refused as one of them can't be read,
+/// says so in words the app shows, and what lets it through does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disconnect_refused_for_an_unread_login_says_what_to_do() {
+    let h = Hub::start("keep-unread").await;
+    let (id, names) = synced_vault(&h, "KeepUnread", &["Lost", "Live"]).await;
+    lost(&h, &names[0], "sync_state");
+    let refused = h.owner("vault.source_delete", json!({ "id": id, "keep_items": true })).await.expect_err("one may have been deleted");
+    // As it is sent: the app knows it by these words alone.
+    assert_eq!(refused.to_string(), v::KEEP_LOGINS_UNREAD);
+    h.owner("vault.source_delete", json!({ "id": id, "keep_items": false })).await.unwrap();
+    nothing_left(&h, &id);
+    assert!(names.iter().all(|name| !h.hub.way.keys.secret_kept(name)));
 }

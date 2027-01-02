@@ -2280,6 +2280,53 @@ pub struct VaultConflictResolve {
     pub settings_token: Option<crate::dictation::PastedKey>,
 }
 
+/// Why a source is not disconnected with its logins kept, as the owner reads
+/// it: no name and no path in it, which a screen would leave out with the rest.
+/// The app says it in its own words (`@pill/sync` `KEEP_LOGINS_UNREAD`).
+pub const KEEP_LOGINS_UNREAD: &str = "Part of a login can't be read, so Pill can't tell if it was already deleted. Nothing was changed. Turn off Keep its logins to disconnect anyway.";
+
+/// What the owner agrees to lose as an item is taken again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetakeAgreed {
+    /// A change made here that its manager may not have.
+    Change,
+    /// Pill's copy, and any change to it: its manager has no such item.
+    NotFound,
+}
+
+/// What came of `vault.item_retake`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetakeOutcome {
+    /// Taken again, under the same name, with the access it had.
+    Taken,
+    /// Nothing changed: a change made here may be lost. Done once agreed to
+    /// ([`RetakeAgreed::Change`]).
+    ChangeMayBeLost,
+    /// Nothing changed: no item there was matched to it. Pill's copy is let
+    /// go once agreed to ([`RetakeAgreed::NotFound`]).
+    NotFound,
+    /// Pill's copy let go, with its access.
+    Removed,
+    /// Nothing changed: its manager could not be asked.
+    Failed,
+}
+
+/// `vault.item_retake`: a synced item whose provenance can't be read
+/// (`provenance_unread`), taken again from its manager.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VaultItemRetake {
+    /// The synced item's vault name (`1p/github`).
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<RetakeAgreed>,
+    /// Settings' unlock, needed while a Vault password is on.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub settings_token: Option<crate::dictation::PastedKey>,
+}
+
 /// `hub.vault_source_status`: the hub notes how a source's sync stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultSourceStatusSet {
@@ -2670,6 +2717,7 @@ mod tests {
             ("vault.source_delete", serde_json::json!({ "id": "vs_a", "settings_token": typed }), &["settings_token"]),
             ("vault.source_sync", serde_json::json!({ "id": "vs_a", "settings_token": typed }), &["settings_token"]),
             ("vault.conflict_resolve", serde_json::json!({ "name": "1p/a", "resolution": "keep_upstream", "settings_token": typed }), &["settings_token"]),
+            ("vault.item_retake", serde_json::json!({ "name": "1p/a", "settings_token": typed }), &["settings_token"]),
             ("secret.save", serde_json::json!({ "name": "A", "settings_token": typed }), &["settings_token"]),
             ("secret.delete", serde_json::json!({ "name": "A", "settings_token": typed }), &["settings_token"]),
             ("secret.set_policy", serde_json::json!({ "secret": "A", "settings_token": typed }), &["settings_token"]),

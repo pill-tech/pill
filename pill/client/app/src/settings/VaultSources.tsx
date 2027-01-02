@@ -12,7 +12,7 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
-  CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryFacts, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
+  CREDENTIAL_FIELDS, HEALTH_WORDS, KEEP_LOGINS_UNREAD, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryFacts, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
   faultBesideUnread, loginsWords, lostVaults, massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, unreadBySource, unreadMayBeOf, wayHasCredential, wayOfSource, websiteFilterWords, withoutVault,
 } from "@pill/sync";
 import type { ConnectWay, LostVaultRow, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
@@ -39,6 +39,7 @@ import type { ListEdit } from "./vaultForm";
 import { ACCESS } from "./VaultAccess";
 import { PausedRow } from "./VaultLockParts";
 import { VaultConflictSheet } from "./VaultConflictSheet";
+import { retakeOffered, useRetake } from "./VaultRetake";
 import { showSourceItems } from "./vaultPlace";
 import { editSource, revOf, sourceAhead, sourceComing } from "./vaultWrites";
 import type { RowAt, SourceEdit } from "./vaultWrites";
@@ -662,6 +663,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const [delWhy, setDelWhy] = createSignal("");
   const conflicts = createMemo(() => (vaultEntries() ?? []).filter((e) => e.source_id === props.id && e.sync_state === "conflict"));
   const unreadLogins = createMemo(() => ((s) => (s ? (vaultEntries() ?? []).filter((e) => unreadMayBeOf(e, s)) : []))(source()));
+  const retake = useRetake();
   const lineOf = (e: VaultEntry) => (e.kind === "password" || (e.kind === "totp" && entryFacts(e).account) ? entryLine(e) : syncSaid(entryLine(e))) || undefined;
   // A sync that would let a held mass removal through is asked about first, with what goes.
   const [removing, setRemoving] = createSignal(false);
@@ -748,7 +750,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
         props.go("vault");
         return;
       }
-      no = reason(a, no);
+      no = str((a as { reason?: unknown }).reason) === KEEP_LOGINS_UNREAD ? t("settings.vaultSources.keepLoginsUnread", { keep: t("settings.vaultSources.keepLoginsVault") }) : reason(a, no);
     } catch {
       /* said below */
     }
@@ -948,14 +950,28 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                 </LSection>
               </Show>
 
-              {/* What the head counts, by name: each opens its own page, which says what can be done with it. */}
+              {/* What the head counts, by name: each opens its own page, and is taken again from here where it can be. */}
               <Show when={unreadLogins()[0]}>
                 {(first) => (
                   <LSection find="Can't be read" name={syncStateWords(first())} class="vt-sec" data={{ "data-vault": "source-unread" }}>
                     <LRows label={syncStateWords(first())} class="vt-rows">
                       <For each={unreadLogins()} keyed={(e) => e.name}>
                         {(e) => (
-                          <LRow name={entryTitle(e())} line={lineOf(e())} lead={<EntryMark entry={e()} size={32} />} onOpen={() => props.go("vault", [e().name])} detailKey={`vault:${e().name}`} data={{ "data-unread": e().name }} />
+                          <LRow
+                            name={entryTitle(e())}
+                            line={lineOf(e())}
+                            lead={<EntryMark entry={e()} size={32} />}
+                            onOpen={() => props.go("vault", [e().name])}
+                            detailKey={`vault:${e().name}`}
+                            data={{ "data-unread": e().name }}
+                            press={
+                              retakeOffered(e(), vaultSourcesOf(m.workspace())) ? (
+                                <Btn class="vt-retake" aria-label={t("settings.vaultRetake.syncOneAgain", { entryTitle: entryTitle(e()) })} aria-busy={retake.at() === e().name ? "true" : undefined} aria-disabled={retake.at() ? "true" : undefined} onClick={() => retake.start(e())}>
+                                  {t(retake.at() === e().name ? "settings.vaultRetake.syncing" : "settings.vaultRetake.syncAgain")}
+                                </Btn>
+                              ) : undefined
+                            }
+                          />
                         )}
                       </For>
                     </LRows>
@@ -1052,7 +1068,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                     <span class="vt-set-n" id="vt-keep-n">
                       {t("settings.vaultSources.keepLoginsVault")}
                     </span>
-                    <SwitchIn id="vt-keep-n" checked={keepItems()} onChange={setKeepItems} />
+                    <SwitchIn id="vt-keep-n" checked={keepItems()} onChange={(on) => (setKeepItems(on), setDelWhy(""))} />
                   </div>
                 </Show>
               </Confirm>
@@ -1060,6 +1076,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
               <CredentialSheet source={cred() ? s() : null} onClose={() => setCred(false)} onSaved={() => s().status.last_error_code === "share_not_found" && !s().paused && void run("both")} />
               <MoveSheet source={moving() ? s() : null} onClose={() => setMoving(false)} go={props.go} />
               <VaultConflictSheet entry={resolving()} onClose={() => setResolving(null)} />
+              <retake.Ask />
             </>
           )}
         </Show>

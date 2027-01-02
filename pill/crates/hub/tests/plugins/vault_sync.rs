@@ -367,7 +367,7 @@ async fn a_pool_passes_over_a_machine_that_went_away() {
         i.password = "db-entry-0123".into();
         i.urls = vec!["https://bank.example.com".into()];
     });
-    second.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+    second.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, not_kept: None, error: None, detail: None })).await;
     let synced = syncing.await.unwrap().expect("synced");
     let output = serde_json::to_value(&synced.output).unwrap();
     assert_eq!((output["pulled"].as_u64(), output.get("error")), (Some(1), None), "{output}");
@@ -742,7 +742,7 @@ async fn a_machines_timed_out_writeback_is_counted_and_backed_off() {
         i.urls = vec!["https://bank.example.com".into()];
         i.external_hash = "rev-1".into();
     });
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, not_kept: None, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
     let local = json!({ "username": "me", "password": "local-0123", "urls": ["https://bank.example.com", "https://pay.example.com"] }).to_string();
     h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");
@@ -1019,7 +1019,7 @@ async fn a_pools_live_fetch_goes_to_its_machine_and_fails_closed() {
         i.kind = pill_proto::vault::SecretKind::Totp;
         i.vault = Some("Personal".into());
     });
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![listed_item], complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![listed_item], complete: true, supports_writeback: false, truncated: false, not_kept: None, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
     assert_eq!(listed(&mut member, "dl/codes")["kind"], "totp");
     let fetching = tokio::spawn({
@@ -1102,7 +1102,7 @@ async fn a_thread_in_a_vm_has_nothing_fetched_live_from_a_machine() {
     });
     let pull_id = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
     let pooled = ExternalItem::new("d1", "Codes").with(|i| i.kind = SecretKind::Totp);
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![pooled], complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![pooled], complete: true, supports_writeback: false, truncated: false, not_kept: None, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
     let added = h.send("vault.source_add", json!({ "provider": "proton_pass", "label": "Proton", "locality": "hub", "mode": "jit_metadata", "schedule": { "every": "manual" }, "scope": { "vaults": ["Fetched"] }, "credential": "pp-0123456789" })).await.expect("added");
     proton.put_upstream(b"any", ExternalItem::new("vm1", "Hub codes").with(|i| {
@@ -1188,7 +1188,7 @@ async fn a_permanent_refusal_fails_at_once_and_says_its_detail() {
         i.urls = vec!["https://bank.example.com".into()];
         i.external_hash = "rev-1".into();
     });
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, not_kept: None, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
     let local = json!({ "password": "local-0123", "urls": ["https://bank.example.com"] }).to_string();
     h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");
@@ -1208,7 +1208,7 @@ async fn a_permanent_refusal_fails_at_once_and_says_its_detail() {
     // A pull refused for good halts the source, its detail told.
     let pulling = sync("pull");
     let pull_id = mac.until("the second pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error: Some("invalid".into()), detail: Some("service_device_unsupported_on_macos".into()) })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, not_kept: None, error: Some("invalid".into()), detail: Some("service_device_unsupported_on_macos".into()) })).await;
     let ran = serde_json::to_value(&pulling.await.unwrap().expect("ran").output).unwrap();
     assert_eq!(ran["error"], "service_device_unsupported_on_macos", "{ran}");
     let status = workspace_source(&mut member, &source)["status"].clone();
@@ -1280,7 +1280,7 @@ async fn a_machine_is_sent_no_write_back_its_manager_never_takes() {
         i.urls = vec!["https://bank.example.com".into()];
         i.external_hash = "rev-1".into();
     });
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, not_kept: None, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
     let local = json!({ "password": "local-0123", "urls": ["https://bank.example.com"] }).to_string();
     h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");

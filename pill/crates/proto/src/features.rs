@@ -451,6 +451,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // (`ComputerUseStatus::takeover_supported`). Unsaid, computer use's preview
     // is watched and stopped as it was.
     redpill("cua_takeover", "Computer use taken over: the agent held back while a person drives its desktop from any device, then handed back"),
+    // The hub takes `vault.item_retake`. Unsaid, a login that can't be read is
+    // only said to be one, as before.
+    hidden("vault_item_retake", "One synced login that can't be read, taken again from its password manager with the access it has"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -801,6 +804,17 @@ mod tests {
     #[test]
     fn hub_tts_is_offered_only_where_told() {
         let id = "hub_tts";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        for channel in [Stable, Redpill] {
+            let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+            assert!(!says(None) && says(Some(id)), "{channel:?}");
+        }
+    }
+
+    /// Hidden until the owner has signed its screens off.
+    #[test]
+    fn vault_item_retake_is_offered_only_where_told() {
+        let id = "vault_item_retake";
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
         for channel in [Stable, Redpill] {
             let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));

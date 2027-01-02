@@ -504,6 +504,8 @@ export function LRow(props: {
    * row's own press (or, with `help`, its chevron button) still does. A screen passes it on the phone.
    */
   more?: LMoreProps;
+  /** One press of its own beside that of a row that opens its page, where a More would stand, and in the chevron's place as it is. */
+  press?: JSX.Element;
   /** A grip its row is put in order by (`useRowOrder`, whose `cls` makes room for it), before the row's own press and never inside it. */
   grip?: JSX.Element;
 }): JSX.Element {
@@ -517,7 +519,7 @@ export function LRow(props: {
       <span class="us-row-e">
         {value()}
         {props.end}
-        <Show when={withChev && !props.more}>
+        <Show when={withChev && !props.more && !props.press}>
           <Ic i="i-chev" class="ic s" />
         </Show>
         <Show when={!props.onOpen && props.more}>{(mo) => <LMore {...mo()} />}</Show>
@@ -528,7 +530,7 @@ export function LRow(props: {
   // on the row but the mark, or its chevron, which the keyboard reaches by the row's name.
   const both = () => !!props.onOpen && !!props.help;
   // A row that opens its page and has a More: the row's press and the More side by side, never one inside the other.
-  const cls = () => [props.class, props.onOpen && !props.help && props.more ? "us-more-r" : ""].filter(Boolean).join(" ") || undefined;
+  const cls = () => [props.class, props.onOpen && !props.help && (props.more || props.press) ? "us-more-r" : ""].filter(Boolean).join(" ") || undefined;
   return (
     <li {...(props.data ?? {})} class={cls()} data-find={findOf(props)}>
       {props.grip}
@@ -549,6 +551,7 @@ export function LRow(props: {
         <button type="button" class="us-row" aria-label={props.label} data-detail-key={props.detailKey} onClick={() => props.onOpen!()}>
           {inner(true)}
         </button>
+        {props.press}
         <Show when={props.more}>{(mo) => <LMore {...mo()} />}</Show>
       </Show>
     </li>

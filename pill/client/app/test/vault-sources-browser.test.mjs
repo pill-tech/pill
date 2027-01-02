@@ -39,6 +39,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1395,6 +1396,160 @@ test("a source's page lists the logins it counts as not read, one of no known so
   assert.deepEqual(order.slice(0, 3), ["source-conflicts", "source-unread", "source-sync"]);
 });
 
+const RETAKE = "vault.item_retake";
+const STRIP_UNREAD = '[data-vault="unread"]';
+/** What the lab's hub answers the next ones with, in order; the last stands. */
+const retakes = (...outs) => run(`(() => { const outs = ${J(outs)}; globalThis.__vault.outputs[${J(RETAKE)}] = ({ name }) => { const out = outs.length > 1 ? outs.shift() : outs[0]; if (out.outcome === "removed") (globalThis.__vault.deleted ??= []).push(name); return { kind: "vault_item_retaken", name, ...out }; }; return true; })()`);
+/** The names of Work 1Password's logins the lab cannot read. */
+const unreadNames = async () => {
+  await open({ src: "vs_1p01", unread: "2", retake: "1" });
+  assert.ok(await until(`document.querySelectorAll("[data-unread]").length === 2`));
+  return run(`[...document.querySelectorAll("[data-unread]")].map((x) => x.dataset.unread)`);
+};
+
+test("a login that can't be read is synced again from its page and its source's, and its access stays", async () => {
+  const [first, second] = await unreadNames();
+  for (const width of [1440, 834, 390]) {
+    // From its source's page: its row's own button, beside the press that opens it, and it alone is taken.
+    await open({ src: "vs_1p01", unread: "2", retake: "1", delay: "3000" }, width); // out for longer than the presses below take on a slow machine
+    assert.ok(await until(`document.querySelectorAll("[data-unread] .vt-retake").length === 2`), `${width}: a button each`);
+    const row = `[data-unread=${J(first)}]`;
+    const seen = await run(`(() => { const li = document.querySelector(${J(row)}), [open, again] = li.querySelectorAll("button"), a = open.getBoundingClientRect(), b = again.getBoundingClientRect(); return { key: open.dataset.detailKey, label: /^Sync .+ again$/.test(again.getAttribute("aria-label")), apart: b.left >= a.right - 1, inside: b.right <= li.getBoundingClientRect().right + 1, one: b.height < 48 && again.scrollWidth <= again.clientWidth + 1, chevron: !!open.querySelector(".us-row-e .ic") }; })()`);
+    assert.deepEqual(seen, { key: `vault:${first}`, label: true, apart: true, inside: true, one: true, chevron: false }, `${width}`);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth + 1"), `${width}: nothing runs off the page`);
+    await click(`${row} .vt-retake`);
+    assert.equal(await words(`${row} .vt-retake`), "Syncing", `${width}: while it is out`);
+    assert.equal(await run(`(() => { const b = document.querySelector('[data-unread=${J(second)}] .vt-retake'); b.click(); return b.getAttribute("aria-disabled"); })()`), "true", `${width}: still out`);
+    assert.ok(await toastSays("synced again"), `${width}: said`);
+    assert.ok(await gone(row), `${width}: no longer among them`);
+    assert.ok(await has(`[data-unread=${J(second)}]`), `${width}: the other still is`);
+    assert.deepEqual(await sent(RETAKE), [{ name: first }], `${width}: one at a time, and nothing agreed to unasked`);
+    assert.deepEqual(await wentTo(), [], `${width}: the page stays`);
+    // From its own page.
+    await open({ path: first, unread: "2", retake: "1" }, width);
+    assert.ok(await until(`!!document.querySelector(${J(STRIP_UNREAD)})`), `${width}: its strip`);
+    assert.deepEqual(await run(`[...document.querySelectorAll(${J(`${STRIP_UNREAD} .vt-strip-t > span, ${STRIP_UNREAD} button`)})].map((x) => x.textContent.trim())`), ["Can't be read", "Sync it again from 1Password", "Sync again"], `${width}`);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth + 1"), `${width}: nothing runs off its page`);
+    await click(`${STRIP_UNREAD} .vt-retake`);
+    assert.ok(await gone(STRIP_UNREAD), `${width}: read again`);
+    assert.ok(await toastSays("synced again"), `${width}`);
+    assert.deepEqual(await sent("secret.set_policy"), [], `${width}: its access is not touched`);
+  }
+});
+
+test("a login's strip stands as far from its head as its facts from it, its main button read on its own fill, in Dark and in Light", async () => {
+  const [first] = await unreadNames();
+  for (const mode of ["ink", "paper"]) for (const width of [1440, 834, 390]) for (const [query, sel] of [[{ path: first, unread: "2", retake: "1" }, `${STRIP_UNREAD} .vt-retake`], [{ path: "1p/github" }, '[data-vault="conflict"] .vt-resolve']]) {
+    await open({ ...query, mode }, width);
+    assert.ok(await until(`!!document.querySelector(${J(sel)})`), `${mode} ${width}: ${sel}`);
+    const ratio = await run(`(() => { const c = getComputedStyle(document.querySelector(${J(sel)})), lum = (v) => { const [r, g, b] = v.match(/[\\d.]+/g).map((n) => ((n /= 255) <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }, [hi, lo] = [lum(c.color), lum(c.backgroundColor)].sort((a, b) => b - a); return (hi + 0.05) / (lo + 0.05); })()`);
+    assert.ok(ratio >= 4.5, `${mode} ${width}: ${sel} at ${ratio.toFixed(2)}:1`);
+    const [above, below] = await run(`(() => { const at = (s) => document.querySelector(s).getBoundingClientRect(), strip = document.querySelector(${J(sel)}).closest(".vt-strip").getBoundingClientRect(); return [strip.top - at('[data-vault="entry-head"]').bottom, at('[data-vault="facts"]').top - strip.bottom]; })()`);
+    assert.ok(Math.abs(above - below) <= 1, `${mode} ${width}: ${sel}, ${above} above and ${below} below`);
+  }
+});
+
+test("syncing a login again asks first where a change or the login itself may be lost, and says why where it could not", async () => {
+  const [name] = await unreadNames();
+  const title = () => words(".u-confirm h2");
+  const start = async (...outs) => {
+    await open({ path: name, unread: "2", retake: "1", delay: LATE });
+    await retakes(...outs);
+    await click(`${STRIP_UNREAD} .vt-retake`);
+  };
+  // A change made here, then no login there: two questions, each agreed to by its own press.
+  await start({ outcome: "change_may_be_lost" }, { outcome: "not_found" }, { outcome: "removed" });
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  assert.match(await title(), /^Sync .+ again\?$/);
+  assert.match(await words(".u-confirm .u-sheet-d"), /^A change made in Pill may not have reached 1Password\. .*may be lost\.$/);
+  assert.deepEqual(await sent(RETAKE), [{ name }], "nothing agreed to yet");
+  assert.ok(await pressWords(".u-confirm", "Sync again"));
+  assert.ok(await until(`document.querySelector(".u-confirm h2")?.textContent.startsWith("Remove ")`), await title());
+  assert.match(await words(".u-confirm .u-sheet-d"), /couldn't match it to a login in 1Password\. .*permissions.*Nothing changes in 1Password\.$/);
+  assert.ok(await pressWords(".u-confirm", "Remove from Pill"));
+  assert.ok(await toastSays("removed from Pill"));
+  assert.deepEqual(await sent(RETAKE), [{ name }, { name, agreed: "change" }, { name, agreed: "not_found" }]);
+  assert.deepEqual((await wentTo())[0], ["vault", []], "its page is gone with it");
+  // Not agreed to: nothing more is sent, and it can be asked for again.
+  await start({ outcome: "change_may_be_lost" });
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  assert.ok(await pressWords(".u-confirm", "Cancel"));
+  assert.ok(await gone(".u-confirm"));
+  assert.equal((await sent(RETAKE)).length, 1);
+  assert.equal(await run(`document.querySelector(${J(`${STRIP_UNREAD} .vt-retake`)}).getAttribute("aria-disabled")`), null);
+  // Cancelled once agreed to, while that is out: its dialog goes, and no second press goes beside the first.
+  await start({ outcome: "change_may_be_lost" }, { outcome: "taken" });
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  await run("void (globalThis.__vault.delay = 3000)"); // out for longer than the presses below take on a slow machine
+  assert.ok(await pressWords(".u-confirm", "Sync again"));
+  assert.ok(await pressWords(".u-confirm", "Cancel"));
+  assert.equal(await run(`(() => { const b = document.querySelector(${J(`${STRIP_UNREAD} .vt-retake`)}); b.click(); return b.getAttribute("aria-disabled"); })()`), "true", "still out");
+  assert.ok(await toastSays("synced again"), "said all the same");
+  assert.ok(await gone(".u-confirm"));
+  assert.deepEqual(await sent(RETAKE), [{ name }, { name, agreed: "change" }], "one at a time");
+  // Its manager not reached: why, in words, and nothing asked. In the dialog where one is open.
+  await start({ outcome: "failed", error: "machine_away" });
+  assert.ok(await toastSays("Machine offline"));
+  assert.ok(!(await has(".u-confirm")) && (await has(STRIP_UNREAD)));
+  await start({ outcome: "change_may_be_lost" }, { outcome: "failed", error: "pull_incomplete" });
+  assert.ok(await until(`!!document.querySelector(".u-confirm")`));
+  assert.ok(await pressWords(".u-confirm", "Sync again"));
+  assert.ok(await until(`document.querySelector(".u-confirm [role=alert]")?.textContent.trim() === "Not every login could be read"`), await words(".u-confirm"));
+  // The hub's own fault: its words, less what it puts before them for its logs.
+  await open({ path: name, unread: "2", retake: "1" });
+  await run(`globalThis.__vault.refuse[${J(RETAKE)}] = () => "the store failed: the vault is busy", true`);
+  await click(`${STRIP_UNREAD} .vt-retake`);
+  assert.ok(await toastSays("The vault is busy"));
+  // Left while it is out: said, and the person stays where they went.
+  await open({ path: name, unread: "2", retake: "1", delay: "600" });
+  await retakes({ outcome: "change_may_be_lost" });
+  await click(`${STRIP_UNREAD} .vt-retake`);
+  await leave("TRAVEL_CARD");
+  assert.ok(await toastSays("not synced"));
+  assert.ok(!(await has(".u-confirm")));
+  assert.deepEqual(await wentTo(), []);
+});
+
+test("Sync again is offered only on a hub that has it, and only where a source is left to ask", async () => {
+  const [name] = await unreadNames();
+  await open({ path: name, unread: "2" });
+  assert.ok(await has('[data-vault="entry-head"]'));
+  assert.ok(!(await has(STRIP_UNREAD)), "the hub does not say it has it: its page");
+  await open({ src: "vs_1p01", unread: "2" });
+  assert.ok(await until(`document.querySelectorAll("[data-unread]").length === 2`));
+  assert.ok(!(await has(".vt-retake")), "nor its source's");
+  // One that is read has none.
+  await open({ path: "1p/github", unread: "0", retake: "1" });
+  assert.ok((await has('[data-vault="entry-head"]')) && !(await has(STRIP_UNREAD)), "read well");
+  // Its source gone: nowhere to ask. Its source not known, one of its manager's is enough.
+  const sources = (keep) => run(`void globalThis.__vaultSet({ workspace: { ...globalThis.__vault.workspace, vault_sources: globalThis.__vault.workspace.vault_sources.filter((s) => ${keep}) } })`);
+  await open({ path: name, unread: "2", retake: "1" });
+  assert.ok(await until(`!!document.querySelector(${J(STRIP_UNREAD)})`));
+  await sources(`s.id !== "vs_1p01"`);
+  assert.ok(await gone(STRIP_UNREAD), "its source disconnected");
+  await open({ path: name, unread: "2", retake: "1" });
+  await run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => { const { source_id, ...rest } = e; return e.name === ${J(name)} ? rest : e; }) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+  assert.ok(await until(`!!document.querySelector(${J(STRIP_UNREAD)})`), "its source not known");
+  await sources(`s.provider !== "onepassword"`);
+  assert.ok(await gone(STRIP_UNREAD), "and none of its manager's connected");
+});
+
+test("a Disconnect refused for a login that can't be read says why and what lets it through", async () => {
+  const hub = readFileSync(new URL("../../../crates/proto/src/vault.rs", import.meta.url), "utf8").match(/KEEP_LOGINS_UNREAD: &str = "([^"]+)"/)[1];
+  await open({ src: "vs_1p01", disconnect: "1" });
+  await run(`globalThis.__vault.refuse["vault.source_delete"] = (a) => a.keep_items && ${J(hub)}, true`);
+  assert.ok(await pressWords(".u-confirm", "Disconnect"));
+  const WHY = ".u-confirm [role=alert]";
+  assert.ok(await until(`!!document.querySelector(${J(WHY)})`));
+  assert.equal(await words(WHY), "Part of a login can't be read, so Pill can't tell if it was already deleted. Nothing was changed. Turn off “Keep its logins in the vault” to disconnect anyway.");
+  assert.ok((await words(".u-confirm .vt-keep")).includes("Keep its logins in the vault"), "the switch by its own name");
+  await run(`(document.querySelector('.u-confirm .vt-keep [role="switch"], .u-confirm .vt-keep input').click(), true)`);
+  assert.ok(await gone(WHY), "done as it says: no longer said");
+  assert.ok(await pressWords(".u-confirm", "Disconnect"));
+  assert.ok(await until("globalThis.__vault.went.length > 0"));
+  assert.deepEqual(await sent("vault.source_delete"), [{ id: "vs_1p01", keep_items: true }, { id: "vs_1p01", keep_items: false }]);
+});
+
 test("a source kept where its manager does not run says where it does, and one press moves it there", async () => {
   // Bitwarden runs on the hub alone: from its page.
   await open({ src: "vs_bw01", mis: "vs_bw01", delay: LATE });
@@ -2223,7 +2378,7 @@ test("a card's limit is one pill on its choice's edges: 36 in 44 on a phone or u
 
 // ---- The feature-stage gate: a hub that does not say `feat:vault_sync_ui` ----
 
-const FORBIDDEN = /^vault\.(source_|conflict_resolve)/;
+const FORBIDDEN = /^vault\.(source_|conflict_resolve|item_retake)/;
 const sentNames = async () => JSON.parse(await run("JSON.stringify(globalThis.__vault.sent.map(([c]) => c))"));
 
 test("sync off: no source, state, strip or sheet is drawn, and none of its commands can be reached", async () => {

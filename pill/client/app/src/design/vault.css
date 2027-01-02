@@ -629,6 +629,9 @@ html .vt-strip .um-int-ic.vt-mk {
 }
 .vt-strip-b.u-btn {
   flex: none;
+}
+/* A main one keeps its own fill: its words are in the ink that goes on it. */
+.vt-strip-b.u-btn:where(:not(.pri)) {
   background: var(--u-control);
 }
 /* The search's Clear is a finger's 44 without the field growing. */
@@ -647,6 +650,10 @@ html .vt-strip .um-int-ic.vt-mk {
 }
 html[data-u-at="phone"] .vt-strip {
   margin-top: 12px;
+}
+/* On a login's own page it stands as far from the head as the facts stand from it. */
+html .vt-strip:is([data-vault="conflict"], [data-vault="unread"]) {
+  margin-top: 16px;
 }
 html[data-u-at="phone"] .vt-strip-t {
   flex-direction: column;

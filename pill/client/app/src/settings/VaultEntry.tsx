@@ -15,7 +15,7 @@
 // to guess: no time, no direction. In their place it says that agents can't use it: the hub gives it to none till it is read,
 // whatever Access under it is set to. Where neither its source nor a policy of its own is known, Access is Unknown, and nothing
 // is set there (`accessUnknown`). It is never changed here; it is deleted here only where no source the hub has would hold it,
-// and then its manager keeps it.
+// and then its manager keeps it. Where a source it may be of is connected, it is synced again from there (`VaultRetake.tsx`).
 //
 // On a hub whose agents keep secrets (`agentWritesOn`, AVW-2), one an agent made says so, and who wrote it last; a login
 // and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
@@ -49,6 +49,7 @@ import { CopyBtn, VaultItem } from "./vaultItem";
 import { AccessSection, accessUnknown, hasGrants } from "./VaultAccess";
 import { AuthorFacts, HistorySection, ScopeSection } from "./VaultAuthor";
 import { VaultConflictSheet } from "./VaultConflictSheet";
+import { retakeOffered, retakenFrom, useRetake } from "./VaultRetake";
 import { notFound } from "./shared";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
@@ -325,6 +326,9 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   const unread = () => entry().provenance_unread === true;
   const gone = () => entry().sync_state === "tombstoned" || entry().upstream_deleted === true;
   const conflict = () => vaultSyncEnabled() && entry().sync_state === "conflict";
+  // Taken again from its manager where it can be; gone from there, its page goes with it, the address first (as `del`).
+  const retakes = createMemo(() => unread() && retakeOffered(entry(), vaultSourcesOf(m.workspace())));
+  const retake = useRetake(() => props.go("vault", [], { replace: !phone() }));
   const sourcesIn = useSourcesIn();
   // A synced login whose source is gone is the owner's own again (gone, never only not read yet); one its manager will not
   // take a delete of (pull only, Apple Passwords) is deleted there alone.
@@ -435,6 +439,18 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
           </span>
           <Btn kind="pri" class="vt-strip-b vt-resolve" onClick={() => setSheet("resolve")}>
             {t("settings.vaultSources.resolve2")}
+          </Btn>
+        </section>
+      </Show>
+
+      <Show when={retakes()}>
+        <section class="vt-strip" data-vault="unread" aria-label={syncStateWords(entry())}>
+          <span class="vt-strip-t">
+            <span class="vt-strip-n fault">{syncStateWords(entry())}</span>
+            <span class="vt-strip-s">{t("settings.vaultRetake.syncFrom", { manager: retakenFrom(entry()) })}</span>
+          </span>
+          <Btn kind="pri" class="vt-strip-b vt-retake" aria-busy={retake.at() ? "true" : undefined} aria-disabled={retake.at() ? "true" : undefined} onClick={() => retake.start(entry())}>
+            {t(retake.at() ? "settings.vaultRetake.syncing" : "settings.vaultRetake.syncAgain")}
           </Btn>
         </section>
       </Show>
@@ -583,6 +599,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       <EditLoginSheet entry={changing()?.kind === "password" ? changing() : null} passwordOnly={synced() && loginEdits(source()) === "password"} onClose={() => setChanging(null)} />
       <ReplaceSheet entry={changing() && changing()!.kind !== "password" ? changing() : null} onClose={() => setChanging(null)} />
       <VaultConflictSheet entry={sheet() === "resolve" ? entry() : null} onClose={() => setSheet("")} />
+      <retake.Ask />
     </div>
   );
 }

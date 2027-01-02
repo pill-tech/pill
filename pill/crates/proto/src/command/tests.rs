@@ -1652,7 +1652,7 @@ fn record_md() -> Vec<(&'static str, Vec<&'static str>)> {
         // one-use secret forms.
         ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
         // Password manager sync (VS-1): the owner's sources.
-        ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask", "replace_secret_for_ask"]),
+        ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "item_retake", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask", "replace_secret_for_ask"]),
         ("notifications", vec!["test"]),
         (
             "node",
@@ -1810,6 +1810,7 @@ fn the_list_holds_every_command_in_the_record_and_no_other() {
     // `secret.login_fill` and `vault.source_probe`, `.source_add`,
     // `.source_update`, `.source_delete`, `.source_sync` and
     // `.conflict_resolve` (+7, VS-1 password manager sync).
+    // `vault.item_retake` (+1, a login that can't be read taken again).
     // `assistant.note.write` and `assistant.note.resolve` (+2, Assistant
     // Hive Mind S1: shared assistant notes).
     // `card.set_public_links` (+1, PC-2 pill.link cards).
@@ -1851,7 +1852,7 @@ fn the_list_holds_every_command_in_the_record_and_no_other() {
     // restarted into and held back from another device).
     // `tts.set_config`, `tts.local_model_download` and
     // `tts.local_model_remove` (+3, Hub-Served TTS Wave TTS-1).
-    assert_eq!(wanted.len(), 496);
+    assert_eq!(wanted.len(), 497);
     let have: Vec<String> = registry()
         .iter()
         .filter(|spec| !spec.name.starts_with("hub."))

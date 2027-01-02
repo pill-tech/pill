@@ -1140,6 +1140,7 @@ export const settingsInline: Translated<typeof en> = {
   "sync.err.commas": "网站地址不能包含逗号",
   "sync.err.access": "保险库访问权限已更改",
   "sync.err.duplicate": "登录项 ID 重复",
+  "sync.err.incomplete": "未能读取全部登录项",
   "sync.err.other": "同步出错",
   "sync.err.cloudOnly": "仅可在云端同步",
   "sync.err.macOnly": "仅可在 Mac 上同步",

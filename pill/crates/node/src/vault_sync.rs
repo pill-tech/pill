@@ -73,7 +73,7 @@ pub fn refusal(frame: &HubFrame, code: &str) -> Option<NodeFrame> {
     let error = Some(code.to_owned());
     match frame {
         HubFrame::VaultSyncProbe(order) => Some(NodeFrame::VaultSyncProbed(VaultSyncProbed { id: order.id.clone(), ok: false, found: Vec::new(), error })),
-        HubFrame::VaultSyncPull(order) => Some(NodeFrame::VaultSyncBatch(VaultSyncBatch { id: order.id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error, detail: None })),
+        HubFrame::VaultSyncPull(order) => Some(NodeFrame::VaultSyncBatch(VaultSyncBatch { id: order.id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, not_kept: None, error, detail: None })),
         HubFrame::VaultSyncPush(order) => Some(NodeFrame::VaultSyncPushed(VaultSyncPushed { id: order.id.clone(), ok: false, result: None, error, detail: None })),
         HubFrame::VaultSyncJitFetch(order) => Some(NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id: order.id.clone(), ok: false, item: None, error, detail: None })),
         _ => None,
@@ -155,7 +155,7 @@ fn said(error: &SyncError) -> (&'static str, Option<String>) {
 /// A source's items read from its manager on this machine.
 pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> VaultSyncBatch {
     let id = std::mem::take(&mut order.id);
-    let refused = |code: &str, detail: Option<String>| VaultSyncBatch { id: id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error: Some(code.to_owned()), detail };
+    let refused = |code: &str, detail: Option<String>| VaultSyncBatch { id: id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, not_kept: None, error: Some(code.to_owned()), detail };
     let secrets = match secrets_of(&mut order.salt, &mut order.credential) {
         Ok(secrets) => secrets,
         Err(code) => return refused(code, None),
@@ -179,9 +179,9 @@ pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> Vaul
         Ok(batch) => {
             tracing::info!(id = %id, provider = provider.as_str(), items = batch.items.len(), complete = batch.complete, "a password manager was read");
             // Held to its bounds already (`ProviderRegistry::pull`).
-            let pill_vault_sync::PullBatch { items, complete, truncated, supports_writeback, .. } = batch;
+            let pill_vault_sync::PullBatch { items, complete, truncated, supports_writeback, not_kept, .. } = batch;
             let supports_writeback = supports_writeback.unwrap_or(writes_back);
-            VaultSyncBatch { id: id.clone(), ok: true, items, complete, supports_writeback, truncated, error: None, detail: None }
+            VaultSyncBatch { id: id.clone(), ok: true, items, complete, supports_writeback, truncated, not_kept: Some(not_kept), error: None, detail: None }
         }
         Err((code, detail)) => {
             tracing::info!(id = %id, provider = provider.as_str(), error = code, detail = detail.as_deref().unwrap_or(""), "a password manager was not read");
@@ -325,6 +325,7 @@ mod tests {
         assert!(batch.ok && batch.complete && batch.supports_writeback, "{batch:?}");
         assert_eq!(batch.items.len(), 1);
         assert!(!format!("{batch:?}").contains(PASSWORD), "never printed");
+        assert_eq!(batch.not_kept, Some(Vec::new()), "told to be none");
         let base = batch.items[0].external_hash.clone();
         let push_order = |base: &str, password: &str| VaultSyncPush {
             id: "w1".into(),
@@ -362,6 +363,17 @@ mod tests {
         order.settings = [(MEMORY_FILE.to_owned(), "read_only".to_owned())].into();
         let batch = pull(order, &registry).await;
         assert!(batch.ok && batch.items.len() == 1 && !batch.supports_writeback, "{batch:?}");
+    }
+
+    /// One with no password is not kept, and told to be there.
+    #[tokio::test]
+    async fn a_pull_tells_what_it_read_and_did_not_keep() {
+        let (adapter, registry) = memory();
+        adapter.put_upstream(&[0xab], item("e1", "Bank", PASSWORD, &[]));
+        adapter.put_upstream(&[0xab], item("e2", "Passkey", "", &[]));
+        let batch = pull(pull_order("ab"), &registry).await;
+        assert!(batch.ok && batch.complete && batch.items.len() == 1, "{batch:?}");
+        assert_eq!(batch.not_kept, Some(vec!["e2".to_owned()]));
     }
 
     /// A hub-only manager (`bw`) is never run on this machine, whatever an

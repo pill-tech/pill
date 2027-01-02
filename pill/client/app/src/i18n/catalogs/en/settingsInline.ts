@@ -1142,6 +1142,7 @@ export const settingsInline = english("settingsInline", {
   "sync.err.commas": "Website addresses can't contain commas",
   "sync.err.access": "Vault access changed",
   "sync.err.duplicate": "Duplicate login ID",
+  "sync.err.incomplete": "Not every login could be read",
   "sync.err.other": "Sync error",
   "sync.err.cloudOnly": "Only syncs in the cloud",
   "sync.err.macOnly": "Only syncs on a Mac",

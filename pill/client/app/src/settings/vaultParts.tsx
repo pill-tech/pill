@@ -6,7 +6,7 @@
 import { Show, createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { BRAND_NAMES, SYNC_STATE_WORDS, SYNC_UNREAD_WORDS, authorshipOf, isVaultProvider, kindOf, sourcesOf, unreadBySource } from "@pill/sync";
-import type { CardMeta, Row, SecretAuthor, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
+import type { CardMeta, Row, SecretAuthor, SecretKind, SyncState, VaultEntry, VaultProvider, VaultSource } from "@pill/sync";
 import { lineDown, link, status, useRow, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
 import { Ic } from "../ui";
@@ -62,10 +62,12 @@ export function useNow(every = 30_000): () => number {
 /**
  * Whether the hub says password manager sync is on for this app (`feat:vault_sync_ui` in its welcome's features): off for
  * a hub that is older, or has not turned it on. The hub's word alone: nothing in the address or on the device turns it
- * on. Off, no source is drawn and none of `vault.source_*` or `vault.conflict_resolve` can be sent; what the vault held
- * before it (cards, secrets, one-time codes) stays as it was.
+ * on. Off, no source is drawn and none of `vault.source_*`, `vault.conflict_resolve` or `vault.item_retake` can be sent;
+ * what the vault held before it (cards, secrets, one-time codes) stays as it was.
  */
 export const vaultSyncEnabled = (): boolean => hasFeature("vault_sync_ui");
+/** Whether the hub syncs no source of `p`, as it says itself (`withheld`): Apple Passwords never, Dashlane until its feature. */
+export const providerHidden = (p: VaultProvider): boolean => p === "apple_passwords" || (p === "dashlane" && !hasFeature("vault_sync_dashlane"));
 /**
  * Whether the hub says agents may keep secrets of their own (`feat:agent_vault_writes`): off, nothing here says who made
  * an entry, and neither its earlier versions nor whose it is are asked for or changed.

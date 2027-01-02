@@ -1,6 +1,7 @@
 //! Password manager sync (VS-1): the owner's sources (`vault.source_*`),
 //! the hub's scheduler and reconciler, write-backs to two-way sources, and
-//! settling a conflict (`vault.conflict_resolve`).
+//! settling a conflict (`vault.conflict_resolve`) and taking a login that
+//! can't be read again (`vault.item_retake`).
 //!
 //! A source's credential and fingerprint key are sealed in `keys.db` under
 //! `pill.vault_source.<id>` (never listed, never handed on); its metadata
@@ -75,7 +76,7 @@ const APPLE_PASSWORDS_OFF: &str = "Apple Passwords is not offered for Vault sync
 pub(crate) fn is_vault_sync_command(command: &Command) -> bool {
     matches!(
         command,
-        Command::VaultSourceProbe(_) | Command::VaultSourceAdd(_) | Command::VaultSourceUpdate(_) | Command::VaultSourceDelete(_) | Command::VaultSourceSync(_) | Command::VaultConflictResolve(_)
+        Command::VaultSourceProbe(_) | Command::VaultSourceAdd(_) | Command::VaultSourceUpdate(_) | Command::VaultSourceDelete(_) | Command::VaultSourceSync(_) | Command::VaultConflictResolve(_) | Command::VaultItemRetake(_)
     )
 }
 
@@ -1222,6 +1223,25 @@ fn revision_of(upstream: &ExternalItem, hash: &str) -> String {
     if upstream.external_hash.is_empty() { hash.to_owned() } else { upstream.external_hash.clone() }
 }
 
+/// The provenance of `upstream` as `source` just read it: `hash` and `fields`
+/// are the fingerprints of what is kept of it.
+fn synced_from(source: &VaultSource, upstream: &ExternalItem, hash: &str, fields: &str, read_only: bool, sync_state: SyncState, now: Millis) -> Provenance {
+    Provenance {
+        source_id: source.id.clone(),
+        external_id: upstream.external_id.clone(),
+        external_hash: Some(revision_of(upstream, hash)),
+        synced_hash: Some(hash.to_owned()),
+        external_updated_at: upstream.external_updated_at,
+        synced_at: Some(now),
+        read_only,
+        sync_state,
+        tombstoned_at: None,
+        field_hashes: Some(fields.to_owned()),
+        vault: vault_of(upstream),
+        upstream_meta: None,
+    }
+}
+
 /// Whether what is kept as `name` is not what a source of `mode` keeps: a
 /// value where it is fetched live, or no value where it is mirrored. One that
 /// cannot be opened is not said to be.
@@ -1403,20 +1423,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         let upstream_hash = vs::item_hash(salt, &normal.item);
         let upstream_fields = field_hashes(salt, &normal.item);
         let revision = revision_of(upstream, &upstream_hash);
-        let fresh = |state: SyncState| Provenance {
-            source_id: source.id.clone(),
-            external_id: upstream.external_id.clone(),
-            external_hash: Some(revision.clone()),
-            synced_hash: Some(upstream_hash.clone()),
-            external_updated_at: upstream.external_updated_at,
-            synced_at: Some(now),
-            read_only,
-            sync_state: state,
-            tombstoned_at: None,
-            field_hashes: Some(upstream_fields.clone()),
-            vault: vault_of(upstream),
-            upstream_meta: None,
-        };
+        let fresh = |state: SyncState| synced_from(source, upstream, &upstream_hash, &upstream_fields, read_only, state, now);
         let Some(name) = keys.try_synced_name_of(&source.id, &upstream.external_id)? else {
             if is_unread(&upstream.external_id) || unplaced.ids.contains(upstream.external_id.as_str()) {
                 done.skipped += 1;
@@ -1864,7 +1871,7 @@ pub(crate) struct RunReport {
 
 impl WayIn {
     /// The owner's source commands (`vault.source_*`,
-    /// `vault.conflict_resolve`), owner-only checked first.
+    /// `vault.conflict_resolve`, `vault.item_retake`), owner-only checked first.
     pub(crate) async fn vault_sync_command(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
         self.vault_sources_owner_only(&envelope.actor).await?;
         // A credential is taken out before anything is copied.
@@ -1884,6 +1891,7 @@ impl WayIn {
             Command::VaultSourceUpdate(update) => (update.settings_token.take(), true),
             Command::VaultSourceDelete(delete) => (delete.settings_token.take(), true),
             Command::VaultConflictResolve(resolve) => (resolve.settings_token.take(), true),
+            Command::VaultItemRetake(retake) => (retake.settings_token.take(), true),
             Command::VaultSourceSync(sync) => (sync.settings_token.take(), sync.allow_mass || !sync.gone_vaults.is_empty()),
             _ => (None, false),
         };
@@ -1900,6 +1908,7 @@ impl WayIn {
             Command::VaultSourceDelete(delete) => self.vault_source_delete(envelope, delete, key).await,
             Command::VaultSourceSync(sync) => self.vault_source_sync(sync, key.as_deref()).await,
             Command::VaultConflictResolve(resolve) => self.vault_conflict_resolve(resolve, key.as_deref()).await,
+            Command::VaultItemRetake(retake) => self.vault_item_retake(retake).await,
             _ => Err(Rejected::invalid("not a vault source command")),
         }
     }
@@ -2323,7 +2332,12 @@ impl WayIn {
         let names = self.keys.synced_names(&source.id).map_err(unread)?;
         let mut disposition = if delete.keep_items { Disposition::Keep { valueless: Vec::new() } } else { Disposition::Drop };
         if let Disposition::Keep { valueless } = &mut disposition {
-            let deleted = deleted_already(&self.keys, &source.id, &names).map_err(|why| unread(format!("{why}. Nothing was changed: disconnect without keeping its items to let them all go")))?;
+            let deleted = deleted_already(&self.keys, &source.id, &names).map_err(|why| {
+                eprintln!("pill-hub: source `{}` was not disconnected, its items kept: {why}", source.id);
+                // Never `Failed`: that is sent as the store's fault, its words
+                // behind a prefix the app would not know them by.
+                Rejected::conflict(v::KEEP_LOGINS_UNREAD)
+            })?;
             for name in &names {
                 if deleted.contains(name) {
                     valueless.push(name.clone());
@@ -3217,7 +3231,7 @@ impl WayIn {
                 match tokio::time::timeout(hub_adapter_wait(), registry.pull(SyncLocality::Hub, source.provider, &req)).await {
                     Ok(Ok(batch)) => {
                         let writeback = batch.supports_writeback.unwrap_or_else(|| registry.writes_back(source.provider, &req.settings));
-                        Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, vaults_listed: batch.vaults_listed, vaults_open: batch.vaults_open, ran: Ran::Hub })
+                        Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, vaults_listed: batch.vaults_listed, vaults_open: batch.vaults_open, not_kept: Some(batch.not_kept), ran: Ran::Hub })
                     }
                     Ok(Err(err)) => Err(NotRun::of(err)),
                     Err(_) => Err(NotRun::new("timed_out")),
@@ -3248,9 +3262,10 @@ impl WayIn {
                     };
                     match files.vault_sync_pull(&node, order).await {
                         Ok(mut batch) if batch.ok => {
+                            let told_not_kept = batch.not_kept.is_some();
                             // Held to the same bounds here as on the node.
-                            let held = vs::bounded_for(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated, supports_writeback: Some(batch.supports_writeback), vaults_listed: None, vaults_open: None }, source.mode);
-                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, vaults_listed: held.vaults_listed, vaults_open: held.vaults_open, ran: Ran::Node(node) });
+                            let held = vs::bounded_for(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated, supports_writeback: Some(batch.supports_writeback), vaults_listed: None, vaults_open: None, not_kept: batch.not_kept.take().unwrap_or_default() }, source.mode);
+                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, vaults_listed: held.vaults_listed, vaults_open: held.vaults_open, not_kept: told_not_kept.then_some(held.not_kept), ran: Ran::Node(node) });
                         }
                         Ok(batch) => return Err(NotRun::said(batch.error.as_deref(), batch.detail.as_deref())),
                         Err(error) if error == crate::files::MACHINE_WENT_AWAY => continue,
@@ -4298,6 +4313,9 @@ struct Pulled {
     vaults_listed: Option<BTreeSet<String>>,
     /// Every vault the credential opens ([`vs::PullBatch::vaults_open`]).
     vaults_open: Option<BTreeSet<String>>,
+    /// The ids of those read and not kept ([`vs::PullBatch::not_kept`]); none
+    /// where an older machine's pull left them out untold.
+    not_kept: Option<Vec<String>>,
     ran: Ran,
 }
 
@@ -4532,5 +4550,6 @@ pub(crate) fn push_due(status: &VaultSourceStatus, owed: &[(u32, Millis)], runs:
 }
 
 
+mod retake;
 #[cfg(test)]
 mod tests;

@@ -147,6 +147,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Command, "vault.source_delete", AntiSelfForgery, VAULT_SOURCE, &[]),
     entry(Surface::Command, "vault.source_sync", AntiSelfForgery, VAULT_SOURCE, &[]),
     entry(Surface::Command, "vault.conflict_resolve", AntiSelfForgery, VAULT_SOURCE, &[]),
+    entry(Surface::Command, "vault.item_retake", AntiSelfForgery, VAULT_SOURCE, &[]),
     entry(Surface::Command, "vault.lock_status", RawSecret, VAULT_PASSWORD, &["secrets_list"]),
     entry(Surface::Command, "vault.password_enable", RawSecret, VAULT_PASSWORD, &[]),
     entry(Surface::Command, "vault.password_change", RawSecret, VAULT_PASSWORD, &[]),
@@ -691,12 +692,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 140 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 18
+        // 141 exactly: 49 record commands (`HUMAN_ONLY_COMMANDS`), 18
         // unrecorded commands, 36 app reads, 21 `Wanted` frames, 15 client
         // frames that are a screen's own transport or its own sign-in and 2
         // kinds of row. An entry added or dropped changes this, reviewed
         // against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 140, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 141, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);

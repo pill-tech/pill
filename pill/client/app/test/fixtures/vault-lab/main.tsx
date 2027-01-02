@@ -20,6 +20,7 @@
 //                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
 //                    `unread=<n>` the hub could not read n of Work 1Password's logins, `unread=0` what else it keeps; `unread=late&n=<n>` those n
 //                    only from its next sync on; `beside=<code>` with them a change its manager refused with it, given up on, or (`tried=1`) tried again.
+//                    `retake=1` a hub that takes one of those again (`__vault.outputs["vault.item_retake"]` for what else it may answer).
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
 //                    source was disconnected, and one of KeePassXC's on this machine's own address. `gate=off` a hub with password
 //                    manager sync off, `gate=wait` one that has not said yet; `dashlane=1` one that syncs Dashlane too, as `provider=dashlane`
@@ -286,8 +287,9 @@ Object.assign(globalThis, {
 const UNREAD = new Set(SYNCED.filter((e) => e.source_id === "vs_1p01" && e.sync_state === "synced").slice(0, unreadMany).map((e) => e.name));
 const asRead = <E extends { name?: unknown }>(all: E[]): E[] => {
   const sent = (globalThis as { __vault?: { sent?: unknown[][] } }).__vault?.sent ?? [];
+  const again = (globalThis as { __vault?: { retaken?: unknown[] } }).__vault?.retaken ?? [];
   if (!UNREAD.size || (unreadLate && !sent.some(([c]) => c === "vault.source_sync"))) return all;
-  return all.map((e) => (UNREAD.has(e.name as string) ? { ...e, sync_state: undefined, synced_at: undefined, provenance_unread: true, read_only: true } : e));
+  return all.map((e) => (UNREAD.has(e.name as string) && !again.includes(e.name) ? { ...e, sync_state: undefined, synced_at: undefined, provenance_unread: true, read_only: true } : e));
 };
 /** What is still kept, as the hub lists it after a delete. */
 const left = <E extends { name?: unknown }>(all: E[]): E[] => {
@@ -324,6 +326,7 @@ const left = <E extends { name?: unknown }>(all: E[]): E[] => {
       ],
     },
     "vault.source_add": { kind: "vault_source_kept", id: "vs_new01" },
+    "vault.item_retake": ({ name }: { name: string }) => (((globalThis as { __vault?: { retaken?: unknown[] } }).__vault!.retaken ??= []).push(name), { kind: "vault_item_retaken", name, outcome: "taken" }),
     "vault.settings_unlock": { settings_token: "vsu_lab" },
     "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : lost === "two" ? 0 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : lost ? 2 : 0, pushed: 0, failed: 0, ...(lost === "1" || lost === "two" ? { error: "share_not_found" } : {}), ...(q.has("unread") ? { error: "store_failed" } : {}) },
   },
@@ -351,7 +354,7 @@ const left = <E extends { name?: unknown }>(all: E[]): E[] => {
   line: q.get("line") ?? "open",
   delay: Number(q.get("delay") ?? 0),
   echo: Number(q.get("echo") ?? 0),
-  features: gate === "off" ? ["terminal_pty"] : gate === "wait" ? null : ["feat:vault_sync_ui", ...(dashlane ? ["feat:vault_sync_dashlane"] : [])],
+  features: gate === "off" ? ["terminal_pty"] : gate === "wait" ? null : ["feat:vault_sync_ui", ...(dashlane ? ["feat:vault_sync_dashlane"] : []), ...(q.get("retake") === "1" ? ["feat:vault_item_retake"] : [])],
 };
 
 const holder = document.createElement("div");

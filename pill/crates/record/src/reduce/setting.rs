@@ -1448,6 +1448,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::VaultSourceDelete(_)
         | Command::VaultSourceSync(_)
         | Command::VaultConflictResolve(_)
+        | Command::VaultItemRetake(_)
         | Command::HubVaultSourceStatus(_)
         // VP-1: the password and what it unlocks are the hub's alone.
         | Command::VaultLockStatus(_)

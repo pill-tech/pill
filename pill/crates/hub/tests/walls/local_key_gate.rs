@@ -2044,6 +2044,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
         // Done by the phone too, but for what is not there to do it to.
         ("vault.source_sync", json!({ "id": from })),
         ("vault.conflict_resolve", json!({ "name": "DEPLOY_KEY", "resolution": "keep_upstream" })),
+        ("vault.item_retake", json!({ "name": "DEPLOY_KEY" })),
         ("secret.card_fill", fill("card", "TRAVEL_CARD", "card_number")),
         ("secret.login_fill", fill("login", "SITE_LOGIN", "password")),
         ("vault.password_change", json!({ "current_password": VAULT_PASSWORD, "new_password": "another long password" })),
@@ -2058,7 +2059,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     let mut names: Vec<&str> = held.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 22, "every one of the Vault's that is held: {names:?}");
+    assert_eq!(names.len(), 23, "every one of the Vault's that is held: {names:?}");
 
     // An outside caller has the same key, and is no owner: none of it is its.
     let mut outside = Client::connect(&hub.config.socket, json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() }));
@@ -2109,7 +2110,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     for (name, args) in &held[..12] {
         phone.done(name, args.clone()).await;
     }
-    for (name, args) in &held[12..23] {
+    for (name, args) in &held[12..24] {
         let why = phone.cmd(name, args.clone()).await.expect_err(name);
         assert!(!why.contains(PAIRED), "`{name}` from a paired device: {why}");
     }
@@ -2126,7 +2127,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
         output(agent.done("ask.raise", json!({ "title": format!("Unlock {secret}"), "context": "The booking needs an item the owner keeps locked in the vault.", "parts": [part] })))["ask"]["id"].as_str().expect("the ask").to_owned()
     };
     let (given, denied) = (unlock("OPS_TOTP", "totp"), unlock("SITE_LOGIN", "login_fill"));
-    let mut locked: Vec<(&str, Value)> = held[..20].to_vec();
+    let mut locked: Vec<(&str, Value)> = held[..21].to_vec();
     locked.extend([
         ("vault.unlock_for_ask", json!({ "ask": given, "part": "u", "password": VAULT_PASSWORD })),
         ("vault.unlock_for_ask", json!({ "ask": denied, "part": "u", "deny": true })),
@@ -2146,7 +2147,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     assert!(!told.to_string().contains("TRAVEL_CARD"), "{told}");
     let told = phone.read("secrets.list", pick).await.unwrap();
     assert!(told.to_string().contains("TRAVEL_CARD"), "{told}");
-    for (name, args) in &locked[20..] {
+    for (name, args) in &locked[21..] {
         phone.done(name, args.clone()).await;
     }
     assert_eq!(output(agent.done("secret.totp_code", json!({ "name": "OPS_TOTP", "ask": given })))["code"].as_str().map(str::len), Some(6), "on the phone's yes");

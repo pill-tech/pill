@@ -286,7 +286,7 @@ test("the Vault password's commands, and all that may carry Settings' unlock, ar
   const each = [
     "vault.lock_status", "vault.password_enable", "vault.password_change", "vault.password_disable", "vault.password_set_options",
     "vault.settings_unlock", "vault.settings_lock", "vault.unlock_for_ask", "vault.replace_secret_for_ask", "vault.source_add", "vault.source_update",
-    "vault.source_delete", "vault.source_sync", "vault.conflict_resolve", "secret.save", "secret.delete", "secret.set_policy",
+    "vault.source_delete", "vault.source_sync", "vault.conflict_resolve", "vault.item_retake", "secret.save", "secret.delete", "secret.set_policy",
   ];
   for (const name of each) {
     assert.ok(ALWAYS_SECRET.includes(name), name);

@@ -16,7 +16,6 @@ import type { JSX } from "@solidjs/web";
 import { BITWARDEN_SERVERS, CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, SCOPE_FIELDS, VAULT_PROVIDERS, buildSourceAdd, machineTakes, probeOn, probesOf, readyWords, scopeNameProblem, wayOnHub, wayWritesBack } from "@pill/sync";
 import type { ConnectWay, PolicyMode, ProbeSeen, SourceDraft, SyncDirectionKind, SyncEvery, SyncModeKind, VaultProvider } from "@pill/sync";
 import { send } from "../sync";
-import { hasFeature } from "../features";
 import { Ic, str } from "../ui";
 import { Seg } from "../kit/Field";
 import { Sheet } from "../kit/Sheet";
@@ -25,7 +24,7 @@ import { SealedSecretField } from "../kit/SealedSecretField";
 import type { SealedSecretFieldHandle } from "../kit/SealedSecretField";
 import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
-import { noLine, lineUp, refreshVault } from "./vaultParts";
+import { noLine, lineUp, providerHidden, refreshVault } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, TokenField } from "./vaultForm";
@@ -105,7 +104,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   let session = 0;
 
   // Apple Passwords never; Dashlane only where the hub says it syncs it: any other refuses it.
-  const managers = createMemo(() => VAULT_PROVIDERS.filter((p): p is Offered => p !== "apple_passwords" && (p !== "dashlane" || hasFeature("vault_sync_dashlane"))));
+  const managers = createMemo(() => VAULT_PROVIDERS.filter((p): p is Offered => !providerHidden(p)));
   const info = () => (provider() ? PROVIDER_INFO[provider()!] : null);
   const onHub = () => wayOnHub(way());
   const macOnly = () => !machineTakes(way(), false);

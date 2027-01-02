@@ -469,6 +469,7 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     "vault.source_delete",
     "vault.source_sync",
     "vault.conflict_resolve",
+    "vault.item_retake",
 ];
 
 pub(crate) struct Socket {

@@ -627,7 +627,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::VaultSourceUpdate(a) => vault::source_update(ctx, a),
         C::VaultSourceDelete(a) => vault::source_delete(ctx, a),
         C::HubVaultSourceStatus(a) => vault::source_status(ctx, a),
-        C::VaultSourceProbe(_) | C::VaultSourceSync(_) | C::VaultConflictResolve(_) => ctx::invalid("the vault is the hub's"),
+        C::VaultSourceProbe(_) | C::VaultSourceSync(_) | C::VaultConflictResolve(_) | C::VaultItemRetake(_) => ctx::invalid("the vault is the hub's"),
         // The Vault password (VP-1) is the hub's, which holds the key store:
         // the record is told only whether it is on.
         C::HubVaultLock(a) => vault::lock_set(ctx, a),

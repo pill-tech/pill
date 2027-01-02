@@ -268,7 +268,7 @@ test("a row's actions on the phone are behind a quiet More; the desktop keeps it
   const parts = read("settings/DetailParts.tsx");
   assert.match(parts, /triggerClass="u-ib us-more" trigger=\{<Ic i="i-more" class="u-ic" \/>\}/);
   assert.match(parts, /align="end"/);
-  assert.match(parts, /<Show when=\{withChev && !props\.more\}>/, "a More stands in for a row's chevron");
+  assert.match(parts, /<Show when=\{withChev && !props\.more && !props\.press\}>/, "a More, or a press of its own, stands in for a row's chevron");
   assert.match(parts, /more=\{r\(\)\.more\}/, "the phone's rows of a table carry it; the desktop's table never draws it");
   const places = read("settings/Places.tsx");
   // Machines: Pause or Resume or Turn on, then Turn off in the fault colour; none offline or with the hub paused.

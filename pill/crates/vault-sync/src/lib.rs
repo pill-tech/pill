@@ -163,6 +163,10 @@ pub struct PullBatch {
     /// not, by the same ids, where the manager tells: one among them is never
     /// one lost. None: not told. Never on the wire.
     pub vaults_open: Option<BTreeSet<String>>,
+    /// The ids of those read and not kept ([`bounded_for`]: no password or
+    /// TOTP key, or one too long to be one): there all the same, never ones
+    /// deleted.
+    pub not_kept: Vec<String>,
 }
 
 /// A manager's vault the credential opens.
@@ -764,12 +768,18 @@ pub fn item_wire_bytes(item: &ExternalItem) -> usize {
     }
 }
 
+/// An id's size as it goes on the wire, in a list of them.
+fn id_wire_bytes(id: &str) -> usize {
+    serde_json::to_string(id).map_or(usize::MAX, |json| json.len() + 1)
+}
+
 /// A batch held to its bounds: items with neither a password nor a TOTP
 /// key dropped; each field cut or refused past its most (an item whose
 /// password or TOTP key is too long to be one is dropped, an over-long url
 /// left out, a long note cut); at most [`PULL_ITEMS_MOST`] items and
 /// [`PULL_BYTES_MOST`] bytes, the rest left out and the batch marked
-/// `truncated` and never `complete`.
+/// `truncated` and never `complete`. What is dropped is told by its id
+/// ([`PullBatch::not_kept`]).
 pub fn bounded(batch: PullBatch) -> PullBatch {
     bounded_for(batch, SyncMode::Mirror)
 }
@@ -824,10 +834,19 @@ pub fn bounded_for(mut batch: PullBatch, mode: SyncMode) -> PullBatch {
     let mut kept = Vec::with_capacity(items.len().min(PULL_ITEMS_MOST));
     let mut bytes = 0usize;
     for mut item in items {
-        if !keeps(&item, mode) {
+        // No id this long is ever kept, so none is looked for.
+        if item.external_id.len() > LABEL_BYTES_MOST {
             continue;
         }
-        if item.password.len() > PASSWORD_BYTES_MOST || item.totp_uri.as_ref().is_some_and(|uri| uri.len() > TOTP_BYTES_MOST) || item.external_id.len() > LABEL_BYTES_MOST {
+        if !keeps(&item, mode) || item.password.len() > PASSWORD_BYTES_MOST || item.totp_uri.as_ref().is_some_and(|uri| uri.len() > TOTP_BYTES_MOST) {
+            let size = id_wire_bytes(&item.external_id);
+            if bytes.saturating_add(size) > PULL_BYTES_MOST {
+                batch.truncated = true;
+                batch.complete = false;
+                break;
+            }
+            bytes += size;
+            batch.not_kept.push(std::mem::take(&mut item.external_id));
             continue;
         }
         cut(&mut item.label, LABEL_BYTES_MOST);
@@ -962,11 +981,13 @@ mod tests {
             })
         };
         let items = || vec![listed("login", pill_proto::vault::SecretKind::Password), listed("totp", pill_proto::vault::SecretKind::Totp), listed("note", pill_proto::vault::SecretKind::Generic)];
-        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None }, SyncMode::JitMetadata);
+        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() }, SyncMode::JitMetadata);
         assert_eq!(jit.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), ["login", "totp"], "no placeholder value needed; a note is still no login");
         assert!(jit.complete);
-        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
+        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() });
         assert!(mirror.items.is_empty(), "a mirror keeps values: none read is nothing to keep");
+        // What is not kept is told by its id: it is there, not deleted.
+        assert_eq!((jit.not_kept, mirror.not_kept), (vec!["note".to_owned()], vec!["login".to_owned(), "totp".to_owned(), "note".to_owned()]));
         // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
         let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
         assert!(keeps(&with_totp, SyncMode::JitMetadata) && keeps(&with_totp, SyncMode::Mirror));
@@ -987,7 +1008,7 @@ mod tests {
                 i.external_hash = "rev-1".into();
             })
         };
-        let batch = |items| PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None };
+        let batch = |items| PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() };
         let once = bounded_for(batch(vec![item("both", "hunter2", Some(TOTP)), item("password", "hunter2", None), item("code", "", Some(TOTP))]), SyncMode::JitMetadata);
         let seen = |batch: &PullBatch| batch.items.iter().map(|i| (i.external_id.clone(), i.kind, i.password.clone(), i.totp_uri.clone(), i.notes.clone(), i.external_hash.clone())).collect::<Vec<_>>();
         let there = JIT_PLACEHOLDER.to_owned();
@@ -1144,20 +1165,31 @@ mod tests {
             i.notes = Some("é".repeat(20_000));
             i.urls = vec!["https://a.example".into(), format!("https://b.example/{}", "x".repeat(3000))];
         });
-        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
+        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() });
         assert_eq!(batch.items.len(), 2, "a note with no password or TOTP key is left out");
         assert!(batch.complete && !batch.truncated);
+        assert_eq!(batch.not_kept, ["n"], "but told to be there");
         let cut = &batch.items[1];
         assert!(cut.notes.as_ref().unwrap().len() <= NOTES_BYTES_MOST && cut.urls.len() == 1);
+        // So is one with a password too long to be one; an id too long is not.
+        let over = |id: &str| ExternalItem::new(id, "L").with(|i| i.password = "x".repeat(PASSWORD_BYTES_MOST + 1));
+        let batch = bounded(PullBatch { items: vec![over("over"), over(&"x".repeat(LABEL_BYTES_MOST + 1))], complete: true, ..Default::default() });
+        assert!(batch.items.is_empty() && batch.complete);
+        assert_eq!(batch.not_kept, ["over"]);
+        // Their ids are within the batch's bytes too.
+        let bare = (0..20_000).map(|n| ExternalItem::new(format!("{n:0>500}"), "Bare")).collect();
+        let batch = bounded(PullBatch { items: bare, complete: true, ..Default::default() });
+        assert!(batch.truncated && !batch.complete);
+        assert!(batch.not_kept.iter().map(|id| id_wire_bytes(id)).sum::<usize>() <= PULL_BYTES_MOST);
         let many: Vec<ExternalItem> = (0..2000).map(|n| login(&n.to_string()).with(|i| i.notes = Some("x".repeat(4000)))).collect();
-        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
+        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() });
         assert!(batch.truncated && !batch.complete, "past its bytes, the rest left out and never complete");
         assert!(batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST);
         // Control characters escape to six bytes each on the wire: counted so.
         let noisy: Vec<ExternalItem> = (0..200).map(|n| login(&n.to_string()).with(|i| i.notes = Some("\u{1}".repeat(NOTES_BYTES_MOST)))).collect();
         let raw: usize = noisy.iter().map(item_bytes).sum();
         assert!(raw < PULL_BYTES_MOST, "the raw bytes alone fit");
-        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
+        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() });
         assert!(batch.truncated && batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST, "on the wire they do not");
     }
 

@@ -1848,7 +1848,7 @@ these from a caller that shows the local key alone, and takes them only from a s
     `vault.replace_secret_for_ask`).
     Knowing the password is not enough, and saying no to an unlock is held too;
   - a password manager's sync (`vault.source_probe`, `vault.source_add`, `vault.source_update`,
-    `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`);
+    `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`, `vault.item_retake`);
 - handing a secret you keep to something else, where its value could be read. That is naming a kept one in any of
   these, or sending one that is already in use to another address or program (a model provider, an account, a Git
   account and an integration's profile are held whatever they say, above):

@@ -1140,6 +1140,7 @@ export const settingsInline: Translated<typeof en> = {
   "sync.err.commas": "網站位址不能包含逗號",
   "sync.err.access": "保險庫存取權限已變更",
   "sync.err.duplicate": "登入資訊 ID 重複",
+  "sync.err.incomplete": "未能讀取全部登入資訊",
   "sync.err.other": "同步發生錯誤",
   "sync.err.cloudOnly": "僅可在雲端同步",
   "sync.err.macOnly": "僅可在 Mac 上同步",

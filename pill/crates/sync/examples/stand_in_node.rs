@@ -806,7 +806,7 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
             }
             HubFrame::VaultSyncPull(order) if logins().is_some() => {
                 let items = logins().and_then(|mut all| all.remove(&order.provider)).unwrap_or_default();
-                let _ = node.send(&NodeFrame::VaultSyncBatch(pill_proto::wire::VaultSyncBatch { id: order.id.clone(), ok: true, items, complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+                let _ = node.send(&NodeFrame::VaultSyncBatch(pill_proto::wire::VaultSyncBatch { id: order.id.clone(), ok: true, items, complete: true, supports_writeback: true, truncated: false, error: None, detail: None, not_kept: None })).await;
                 continue;
             }
             HubFrame::ToolResult(result) => {

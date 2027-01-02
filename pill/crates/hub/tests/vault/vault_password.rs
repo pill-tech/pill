@@ -1295,6 +1295,7 @@ async fn a_managers_sync_goes_on_while_locked_and_loses_nothing() {
         ("vault.source_delete", json!({ "id": source, "keep_items": true })),
         ("vault.source_delete", json!({ "id": source, "keep_items": false })),
         ("vault.conflict_resolve", resolve.clone()),
+        ("vault.item_retake", json!({ "name": "bw/bank" })),
     ] {
         for given in [None, Some("vsu_nope")] {
             let mut args = args.clone();
@@ -2018,7 +2019,7 @@ async fn pooled_live_source(h: &Hubbed, mac: &mut StandIn, items: Vec<ExternalIt
     let added = h.output("vault.source_add", json!({ "provider": "onepassword", "label": "1Password", "mode": "jit_metadata", "locality": "machine_pool", "machine_pool": [MACHINE], "schedule": { "every": "manual" }, "credential": "op-0123456789" })).await;
     let pulling = h.sending("vault.source_sync", json!({ "id": added["id"], "mode": "pull" }));
     let pull = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull, ok: true, items, complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull, ok: true, items, complete: true, supports_writeback: false, truncated: false, not_kept: None, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
 }
 

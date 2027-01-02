@@ -218,7 +218,7 @@ impl ProtonPassAdapter {
             }
             complete &= whole;
         }
-        Ok(PullBatch { items, complete, truncated: false, supports_writeback: None, vaults_listed: Some(listed), vaults_open: Some(open.into_iter().flat_map(|vault| vault.ids).collect()) })
+        Ok(PullBatch { items, complete, truncated: false, supports_writeback: None, vaults_listed: Some(listed), vaults_open: Some(open.into_iter().flat_map(|vault| vault.ids).collect()), not_kept: Vec::new() })
     }
 
     /// The item an external id names: its share now, its id and what

@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { keptOffDevice } from "../src/disk.js";
 import {
@@ -15,7 +16,7 @@ import {
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
   sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
-  HEALTH_WORDS, addressFromInput, faultBesideUnread, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
+  HEALTH_WORDS, KEEP_LOGINS_UNREAD, addressFromInput, faultBesideUnread, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
   loginsWords, lostVaults, withoutVault,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
@@ -622,8 +623,13 @@ test("Keeper and Dashlane: the credential and the folder each takes, checked bef
   assert.ok(machineTakes("keepass_file", false) && machineTakes("op_desktop", true));
 });
 
+test("why a source is not disconnected with its logins kept is known by the hub's very words", () => {
+  const hub = readFileSync(new URL("../../../../crates/proto/src/vault.rs", import.meta.url), "utf8");
+  assert.ok(hub.includes(`pub const KEEP_LOGINS_UNREAD: &str = ${JSON.stringify(KEEP_LOGINS_UNREAD)};`));
+});
+
 test("the adapters' own error codes and the hub's missing CLI are said in words", () => {
-  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "apple_passwords_removed", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes", "pass_cli_cannot_update_secret_fields", "pass_cli_cannot_remove_urls", "server_unreachable", "share_not_found", "ambiguous_item_id", "unknown_vault", "url_with_comma"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
+  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "apple_passwords_removed", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes", "pass_cli_cannot_update_secret_fields", "pass_cli_cannot_remove_urls", "server_unreachable", "share_not_found", "ambiguous_item_id", "unknown_vault", "url_with_comma", "pull_incomplete"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
   assert.equal(syncErrorWords("server_unreachable"), "Server not reachable");
   assert.equal(syncErrorWords("pass_cli_cannot_update_secret_fields"), "Passwords and notes can't sync back");
   assert.equal(syncErrorWords("pass_cli_cannot_remove_urls"), "Removing websites can't sync back");

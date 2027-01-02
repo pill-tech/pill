@@ -1094,7 +1094,14 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
   // The one vault its settings name is none of the token's.
   unknown_vault: "Vault access changed",
   ambiguous_item_id: "Duplicate login ID",
+  // Its manager answered, but not with every login it has: one not among them may be there all the same.
+  pull_incomplete: "Not every login could be read",
 };
+/**
+ * The hub's words for why a source is not disconnected with its logins kept (`KEEP_LOGINS_UNREAD`, `pill-proto`): known by
+ * them, so a screen says it in its own language.
+ */
+export const KEEP_LOGINS_UNREAD = "Part of a login can't be read, so Pill can't tell if it was already deleted. Nothing was changed. Turn off Keep its logins to disconnect anyway.";
 export function syncErrorWords(code: string | undefined): string {
   if (!code) return "";
   return Object.hasOwn(SYNC_ERROR_WORDS, code) ? SYNC_ERROR_WORDS[code]! : "Sync error";

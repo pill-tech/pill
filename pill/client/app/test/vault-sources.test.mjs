@@ -17,7 +17,7 @@ const SRC = resolve(HERE, "../src");
 const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
-const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/vaultItem.tsx", "settings/vaultFind.ts", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
+const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/VaultRetake.tsx", "settings/vaultItem.tsx", "settings/vaultFind.ts", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
 const ALL = [...NEW, "settings/VaultSection.tsx", "settings/vaultParts.tsx"];
 
 test("a source's command never reaches the device's outbox (VS-3 security mandate)", () => {
@@ -69,6 +69,7 @@ test("every owner-only command is sent as the wiki names it", () => {
   assert.match(c, /vaultSend\("vault\.conflict_resolve", \{ name: e\.name, resolution \}\)/);
   assert.match(c, /"keep_upstream"/);
   assert.match(c, /"push_local"/);
+  assert.match(code("settings/VaultRetake.tsx"), /vaultSend\("vault\.item_retake", \{ name: e\.name, \.\.\.\(agreed \? \{ agreed \} : \{\}\) \}\)/, "what may be lost goes only when it was said");
   assert.match(v, /vaultSend\("secret\.save", \{ name: e\.name, kind: "password",[\s\S]*?replace: true \}\)/, "Edit password replaces, never adds");
 });
 
@@ -358,7 +359,8 @@ test("Add source asks each manager for what its adapter takes (VS-2E, 2F)", () =
 
 test("Apple Passwords is offered nowhere: not in Connect, nor beside its button, nor in a search of Settings", () => {
   const w = code("settings/VaultSourceWizard.tsx");
-  assert.match(w, /VAULT_PROVIDERS\.filter\(\(p\): p is Offered => p !== "apple_passwords" && /);
+  assert.match(w, /VAULT_PROVIDERS\.filter\(\(p\): p is Offered => !providerHidden\(p\)\)/);
+  assert.match(code("settings/vaultParts.tsx"), /export const providerHidden = \(p: VaultProvider\): boolean => p === "apple_passwords" \|\| /, "always left out, whatever the hub offers");
   assert.ok(!/apple_(bridge|export)|Passwords on your Mac/.test(w), "no way to connect it is left");
   assert.ok(!/apple_passwords/.test(code("settings/VaultList.tsx")), "no mark of it where none is connected");
   assert.ok(!/apple/i.test(code("settings/VaultSection.tsx")), "nor a word of it in a search");
@@ -385,7 +387,7 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   for (const f of ALL) assert.ok(!/feat:|import\.meta\.env|location\.(search|hash)/.test(code(f)), `${f}: no other way to turn it on`);
   // Each file that sends one of its commands, and the one guard all of them are drawn behind.
   const sends = ALL.filter((f) => /vaultSend\("vault\./.test(code(f))).sort();
-  assert.deepEqual(sends, ["settings/VaultConflictSheet.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultSources.tsx", "settings/vaultWrites.ts"]);
+  assert.deepEqual(sends, ["settings/VaultConflictSheet.tsx", "settings/VaultRetake.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultSources.tsx", "settings/vaultWrites.ts"]);
   const l = code("settings/VaultList.tsx");
   assert.match(l, /const columns = createMemo\(\(\) => all\(\)\.some\(\(x\) => agentMade\(x\.e\) \|\| \(vaultSyncEnabled\(\) && fromManager\(x\.e\)\)\)\);/, "nor a column of where each came from");
   assert.match(l, /<Show when=\{vaultSyncEnabled\(\)\}>\s*<VaultSourceWizard[\s\S]*?<VaultConflictSheet[\s\S]*?<CredentialSheet[\s\S]*?<\/Show>/);

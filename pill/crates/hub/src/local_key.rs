@@ -92,6 +92,7 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("thread.rotate", DeviceOnly),
     ("tts.set_config", DeviceOnly),
     ("vault.conflict_resolve", DeviceOnly),
+    ("vault.item_retake", DeviceOnly),
     ("vault.password_change", DeviceOnly),
     ("vault.password_disable", DeviceOnly),
     ("vault.password_enable", DeviceOnly),
@@ -543,7 +544,7 @@ fn whatever_no_record_command_is_and_is_held_is_held_by_name() {
 #[test]
 fn whatever_of_the_vaults_is_held_is_held_by_name() {
     let vaults: Vec<&str> = commands_held().into_iter().map(|(name, _)| name).filter(|name| name.starts_with("secret.") || name.starts_with("vault.")).collect();
-    assert_eq!(vaults.len(), 22, "{vaults:?}");
+    assert_eq!(vaults.len(), 23, "{vaults:?}");
     for name in vaults {
         assert!(crate::socket::HELD_BY_NAME.contains(&name), "`{name}` is the Vault's and said to be held: add it to the socket's `HELD_BY_NAME`");
     }

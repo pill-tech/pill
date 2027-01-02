@@ -299,6 +299,19 @@ impl Keys {
     /// provenance, in one write, for the workspace. Its version. With a
     /// Vault password on, sealed to the vault's key, nothing opened.
     pub(crate) fn put_synced_secret(&self, name: &str, value: &str, now: Millis, typed: &Typed, prov: &Provenance) -> Result<u64, String> {
+        self.keep_synced(name, value, now, typed, prov, false)
+    }
+
+    /// An item whose provenance could not be read, taken again from its
+    /// manager under the name it has: kept as [`Keys::put_synced_secret`]
+    /// does, over every part of it, with whatever was owed for it let go in
+    /// the same write. One owed a deletion would otherwise be deleted in the
+    /// manager by the next sync.
+    pub(crate) fn retake_synced_secret(&self, name: &str, value: &str, now: Millis, typed: &Typed, prov: &Provenance) -> Result<u64, String> {
+        self.keep_synced(name, value, now, typed, prov, true)
+    }
+
+    fn keep_synced(&self, name: &str, value: &str, now: Millis, typed: &Typed, prov: &Provenance, forget_owed: bool) -> Result<u64, String> {
         if name.trim().is_empty() || value.is_empty() {
             return Err("a synced item needs a name and a value".into());
         }
@@ -326,6 +339,9 @@ impl Keys {
             tx.execute("INSERT INTO secret_meta (name, owner) VALUES (?1, 'workspace') ON CONFLICT(name) DO UPDATE SET owner = excluded.owner", [name]).map_err(|err| err.to_string())?;
         }
         note_provenance(&tx, name, prov)?;
+        if forget_owed {
+            forget_writebacks(&tx, name)?;
+        }
         if !crate::vault::is_jit(value) {
             tx.execute("DELETE FROM meta WHERE name = ?1", [format!("{HOLDS_NO_VALUE}{}", prov.source_id)]).map_err(|err| err.to_string())?;
         }
@@ -716,6 +732,19 @@ impl Keys {
             .map_err(|err| format!("keys.db: {err}"))
     }
 
+    /// Whether taking `name` again from its manager may lose a change made
+    /// here: one is owed to anybody, or its sync state says so, or cannot be
+    /// read and so cannot say otherwise.
+    pub(crate) fn may_hold_a_change(&self, name: &str) -> Result<bool, String> {
+        let conn = self.conn();
+        let owed: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM vault_sync_queue WHERE name = ?1)", [name], |row| row.get(0)).map_err(|err| format!("keys.db: {err}"))?;
+        if owed {
+            return Ok(true);
+        }
+        let state = conn.query_row("SELECT sync_state FROM secret_meta WHERE name = ?1", [name], |row| Ok(sync_state_of(row, 0))).optional().map_err(|err| format!("keys.db: {err}"))?;
+        Ok(!matches!(state, None | Some(Ok(SyncState::Synced | SyncState::Tombstoned))))
+    }
+
     /// A write-back's attempts started again (the owner's own sync).
     pub(crate) fn writeback_retry(&self, source_id: &str, name: &str) -> Result<(), String> {
         self.conn_to_write()?.execute("UPDATE vault_sync_queue SET attempts = 0, last_error = NULL WHERE source_id = ?1 AND name = ?2", params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
@@ -942,6 +971,30 @@ mod tests {
             assert!(drop_it().unwrap());
             assert_eq!((keys.secret_kept("1p/one"), owed()), (false, vec!["1p/other".to_owned()]));
         }
+    }
+
+    /// A secret taken again owes nothing of before, in one write with it, and
+    /// holds no change; another's owed is left.
+    #[test]
+    fn a_secret_taken_again_owes_nothing() {
+        let dir = scratch("retaken");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let prov = Provenance { source_id: "vs_a".into(), external_id: "ext".into(), ..Default::default() };
+        keys.put_synced_secret("1p/one", r#"{"v":2}"#, 5, &Typed::default(), &prov).unwrap();
+        assert!(!keys.may_hold_a_change("1p/one").unwrap() && !keys.may_hold_a_change("1p/none").unwrap());
+        for state in ["x'ff'", "'pending'", "'conflict'", "'failed'"] {
+            keys.file().execute(&format!("UPDATE secret_meta SET sync_state = {state} WHERE name = '1p/one'"), []).unwrap();
+            assert!(keys.may_hold_a_change("1p/one").unwrap(), "{state}");
+        }
+        keys.queue_writeback("vs_a", "1p/other", "upsert", None, 9).unwrap();
+        keys.queue_writeback("vs_a", "1p/one", "delete", None, 10).unwrap();
+        keys.file().execute_batch("CREATE TRIGGER stuck BEFORE DELETE ON vault_sync_queue BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
+        assert!(keys.retake_synced_secret("1p/one", r#"{"v":3}"#, 11, &Typed::default(), &prov).is_err());
+        assert!(keys.try_secret_raw("1p/one").unwrap().unwrap().0.contains('2') && keys.may_hold_a_change("1p/one").unwrap(), "as it was");
+        keys.file().execute_batch("DROP TRIGGER stuck;").unwrap();
+        keys.retake_synced_secret("1p/one", r#"{"v":3}"#, 11, &Typed::default(), &prov).unwrap();
+        assert!(keys.try_secret_raw("1p/one").unwrap().unwrap().0.contains('3') && !keys.may_hold_a_change("1p/one").unwrap());
+        assert_eq!(keys.writebacks("vs_a").into_iter().map(|queued| queued.name).collect::<Vec<_>>(), ["1p/other"]);
     }
 
     /// The migration runs again on a store that has it, adding nothing.

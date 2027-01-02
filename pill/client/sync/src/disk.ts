@@ -210,6 +210,7 @@ export const ALWAYS_SECRET: readonly string[] = [
   "vault.source_delete",
   "vault.source_sync",
   "vault.conflict_resolve",
+  "vault.item_retake",
   "vault.lock_status",
   "vault.password_enable",
   "vault.password_change",

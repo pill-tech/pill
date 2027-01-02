@@ -977,6 +977,7 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("vault.source_delete", "disconnects a password manager and lets its items go: the owner's alone"),
     ("vault.source_sync", "syncs a password manager now: the owner's alone"),
     ("vault.conflict_resolve", "settles a synced login changed on both sides: the owner's alone"),
+    ("vault.item_retake", "takes a synced login that can't be read again from its manager: the owner's alone"),
     // The Vault password (VP-1): typed by the owner alone, on his own
     // screen or a one-use link's; a thread asks with a `vault_unlock` part
     // or a `spend`, and sees `vault_locked` in `secrets_list`.

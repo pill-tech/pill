@@ -251,7 +251,7 @@ impl VaultSyncAdapter for OnePasswordAdapter {
         };
         items.retain(|item| scope_takes(&req.scope, item));
         let truncated = list_cut || cut;
-        Ok(PullBatch { items, complete: complete && !truncated, truncated, supports_writeback: None, vaults_listed: None, vaults_open: None })
+        Ok(PullBatch { items, complete: complete && !truncated, truncated, supports_writeback: None, vaults_listed: None, vaults_open: None, not_kept: Vec::new() })
     }
 
     async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {

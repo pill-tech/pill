@@ -2234,6 +2234,16 @@ pub enum Output {
         name: String,
         resolution: crate::vault::ConflictResolution,
     },
+    /// What came of taking an item again from its manager
+    /// (`vault.item_retake`).
+    VaultItemRetaken {
+        name: String,
+        outcome: crate::vault::RetakeOutcome,
+        /// A fixed short code, as `vault_synced` has, when the manager could
+        /// not be asked (`failed`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// How the Vault password stands (`vault.lock_status`).
     VaultLock {
         enabled: bool,
