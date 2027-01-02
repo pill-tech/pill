@@ -929,7 +929,7 @@ export function run(cmd, args, { cwd, input, env, replaceEnv = false, timeoutMs,
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-const VERIFY_ENV_EXACT = new Set(["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "LANG", "TZ", "CI", "RUSTFLAGS", "RUSTC_WRAPPER", "CC", "CXX", "AR"]);
+const VERIFY_ENV_EXACT = new Set(["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "LANG", "TZ", "CI", "RUSTFLAGS", "RUSTC_WRAPPER", "CC", "CXX", "AR", "PILL_E2E_BUILD_NODE"]);
 const VERIFY_ENV_PREFIXES = ["LC_", "CARGO_", "RUSTUP_", "SCCACHE_", "PKG_CONFIG_", "NODE_", "NPM_CONFIG_", "npm_config_", "XDG_"];
 // Even under an allowed prefix (CARGO_REGISTRY_TOKEN, NODE_AUTH_TOKEN, npm_config__authToken...).
 const VERIFY_ENV_DENY = /TOKEN|SECRET|PASSW|CREDENTIAL|_AUTH|AUTH_|ASKPASS|API_KEY|PRIVATE_KEY/i;

@@ -108,8 +108,10 @@
 // --step-timeout) + doc tests, `rust-node` pill-node's workspace nextest,
 // `windows-msvc` the Windows compile and clippy ratchet cross-checked from Linux
 // (pill/scripts/ci/check-windows-msvc.sh, which sets itself up: root or
-// passwordless sudo, for Clang 19), `e2e: build` (the release pill-hub and
-// clients, via pill/e2e/scripts/offbox-verify.sh), `app` the boot gate's tests
+// passwordless sudo, for Clang 19), `e2e: build` (the release pill-hub,
+// pill-node and clients, via pill/e2e/scripts/offbox-verify.sh, 1.5 times
+// --step-timeout; with PILL_E2E_BUILD_NODE=0 no pill-node, and the browser
+// tests that start a real one skip), `app` the boot gate's tests
 // on the built client/app/dist
 // (pill/scripts/tests/app-boot-gate.sh, Chrome required:
 // its negative controls and the real app), pill/client/app `npm test`
@@ -350,6 +352,11 @@ const APP_CHROME = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh ../sync/bench/chro
 /** The boot gate's own tests in Chrome (a missing Chrome a failure, not a skip) and on the app `e2e: build` built (run from the root). */
 const APP_BOOT_GATE = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh pill/client/sync/bench/chrome.sh)}}" && export CHROME && APP_BOOT_GATE_REQUIRED=1 APP_BOOT_GATE_DIST=pill/client/app/dist bash pill/scripts/tests/app-boot-gate.sh';
 
+/** The release build, pill-node with it unless the box says PILL_E2E_BUILD_NODE=0: without one, the tests on a real node skip and say nothing. */
+const E2E_BUILD = 'PILL_E2E_BUILD_NODE="${PILL_E2E_BUILD_NODE:-1}" bash pill/e2e/scripts/offbox-verify.sh build';
+/** With pill-node it took 63 minutes on one large box and over the default 90 on a slower one, where the rest alone took 78. */
+const E2E_BUILD_TIMEOUT_FACTOR = 1.5;
+
 /**
  * The environment the suite's steps run in: the merge train's buildVerifyEnv
  * (toolchain variables only, never the board token or git credentials), CI's
@@ -365,8 +372,8 @@ export function suiteEnv(baseEnv = process.env, { tip = "", lastGreen = "" } = {
  * The full post-merge suite for a tree (`fs.exists`), in order: cheap and
  * broad first. Each: { name, suite, cwd, cmd, pkg?, needs?, timeoutFactor? }
  * (that many times --step-timeout). `e2e: build`
- * builds the release pill-hub and the clients the app's browser tests and
- * pill-e2e drive, so it runs before both and each `needs` it.
+ * builds the release pill-hub, pill-node and the clients the app's browser
+ * tests and pill-e2e drive, so it runs before both and each `needs` it.
  */
 export function fullSuite(fs, { suite = null, browserShard = null, extra = [], verifyCmd = null } = {}) {
   if (verifyCmd) return [{ name: "verify-cmd", suite: "custom", cwd: ".", cmd: verifyCmd }];
@@ -417,7 +424,7 @@ export function fullSuite(fs, { suite = null, browserShard = null, extra = [], v
     steps.push({ name: "rust: Windows check and clippy (MSVC)", suite: "windows-msvc", cwd: ".", cmd: "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 bash pill/scripts/ci/check-windows-msvc.sh --clippy" });
   }
   const e2eBuild = (appOrUnit || want("app-browser") || want("e2e")) && fs.exists("pill/e2e/scripts/offbox-verify.sh");
-  if (e2eBuild) steps.push({ name: "e2e: build", suite: "e2e", cwd: ".", cmd: "bash pill/e2e/scripts/offbox-verify.sh build" });
+  if (e2eBuild) steps.push({ name: "e2e: build", suite: "e2e", cwd: ".", timeoutFactor: E2E_BUILD_TIMEOUT_FACTOR, cmd: E2E_BUILD });
   // The release's boot gate, kept honest on main: its negative controls (a TDZ, the init listener, the reload counter,
   // the watchdog) still fail what they should, and the app the build just made still boots.
   if (appOrUnit && e2eBuild && fs.exists("pill/scripts/tests/app-boot-gate.sh")) {

@@ -1438,6 +1438,27 @@ test("P1-2 the app step gets Chrome, CI's env and no tokens; e2e: build runs bef
   assert.deepEqual(order.map((o) => o[0]), ["e2e: build", "client/app: npm test (Chrome)"], "a bisect probe builds the release hub first");
 });
 
+test("e2e: build makes the real pill-node the browser tests start, unless the box says PILL_E2E_BUILD_NODE=0", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "gmw-e2e-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "pill/e2e/scripts"), { recursive: true });
+  writeFileSync(join(root, "pill/e2e/scripts/offbox-verify.sh"), 'echo "$1 node=${PILL_E2E_BUILD_NODE:-unset}"\n');
+  const fs = { exists: (p) => ["pill/client/app/package.json", "pill/client/app/tools/run-tests.mjs", "pill/e2e/scripts/offbox-verify.sh"].includes(p) };
+  // Through the watcher's own environment, as a step runs: what the box says must get past the allowlist.
+  const built = (suite, box = {}) => {
+    const { cmd } = fullSuite(fs, { suite: [suite] }).find((s) => s.name === "e2e: build");
+    return execFileSync("/bin/sh", ["-c", cmd], { cwd: root, encoding: "utf8", env: suiteEnv({ PATH: process.env.PATH, ...box }) }).trim();
+  };
+  for (const suite of ["app", "app-browser", "e2e"]) assert.equal(built(suite), "build node=1", suite);
+  assert.equal(built("app", { PILL_E2E_BUILD_NODE: "" }), "build node=1", "empty is not set");
+  assert.equal(built("app", { PILL_E2E_BUILD_NODE: "0" }), "build node=0", "the box's own");
+  // Two release builds: longer than another step may take, and still under the watcher's lock, refreshed only around a step.
+  const { stepTimeoutMs, breakStaleLockMin } = parseArgs(["--dry-run"], {});
+  const limit = stepTimeoutMs * fullSuite(fs, { suite: ["e2e"] }).find((s) => s.name === "e2e: build").timeoutFactor;
+  assert.equal(limit, 135 * 60_000);
+  assert.ok(limit < breakStaleLockMin * 60_000);
+});
+
 test("P2-5 FileState fenced: a stolen lock refuses heartbeat and write; a watcher whose lock was stolen posts nothing", (t) => {
   const fx = fixture(t);
   const file = join(fx.root, "state.json");
@@ -2078,7 +2099,7 @@ test("rust-pill: a gateway broken in a merge is that merge's, though each probe 
   assert.ok(bad.sha.startsWith(incident.labels.culprit), `${incident.labels.culprit} is the merge that broke the gateway`);
   assert.match(incident.body, /the gateway beside the hub is broken/);
 
-  // The hub step alone gets a longer limit, and one the watcher's lock outlives: it is refreshed only around a step.
+  // The hub step gets a longer limit than the workspace's, and one the watcher's lock outlives: it is refreshed only around a step.
   assert.equal(limits["rust: pill workspace nextest"], stepTimeoutMs);
   assert.equal(limits["rust: pill-hub nextest"], stepTimeoutMs * 1.5);
   assert.ok(limits["rust: pill-hub nextest"] < breakStaleLockMin * 60_000);

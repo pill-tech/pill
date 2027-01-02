@@ -3416,7 +3416,7 @@ test("P2-4 node_modules: a warm link is removed before npm ci, which never touch
 
 test("P2-5 / M5 verify env: allowlisted toolchain vars and the train's own, never tokens or git credentials", (t) => {
   const secrets = { PILL_THREAD_TOKEN: "tok", GH_TOKEN: "ghp", GITHUB_TOKEN: "ghs", GIT_ASKPASS: "/askpass", SSH_AUTH_SOCK: "/agent", PILL_HUB_BIN: "/hub", AWS_SECRET_ACCESS_KEY: "aws", ANTHROPIC_API_KEY: "sk", CARGO_REGISTRY_TOKEN: "crates", NODE_AUTH_TOKEN: "npm" };
-  const kept = { CARGO_HOME: "/x/cargo", RUSTUP_HOME: "/x/rustup", LC_ALL: "C", npm_config_cache: "/x/npm" };
+  const kept = { CARGO_HOME: "/x/cargo", RUSTUP_HOME: "/x/rustup", LC_ALL: "C", npm_config_cache: "/x/npm", PILL_E2E_BUILD_NODE: "0" };
   const env = buildVerifyEnv({ PATH: "/bin", HOME: "/h", ...secrets, ...kept }, { CI: "1", PILL_MERGE_TRAIN_TIP: "abc" });
   for (const k of Object.keys(secrets)) assert.equal(env[k], undefined, k);
   assert.deepEqual(env, { PATH: "/bin", HOME: "/h", ...kept, CI: "1", PILL_MERGE_TRAIN_TIP: "abc" });

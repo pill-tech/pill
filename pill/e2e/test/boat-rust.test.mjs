@@ -1260,7 +1260,7 @@ test("pill-hub's generated code names no path of the checkout, which sccache wou
 // offbox-verify.sh and boat-rust-env.sh in a tree of their own, run as `build`
 // on a fake 15.6 GiB, 8 CPU box: cargo and npm are fakes, cargo logging the
 // CARGO_BUILD_JOBS and arguments of each call.
-function verifyBuild({ uname = "Linux", disk = 100 * GiB, fails = false, env: extra = {} } = {}) {
+function verifyBuild({ uname = "Linux", disk = 100 * GiB, fails = false, node = false, env: extra = {} } = {}) {
   const run = mkdtempSync(join(dir, "verify-"));
   const put = (rel, body, mode = 0o644) => {
     mkdirSync(dirname(join(run, rel)), { recursive: true });
@@ -1275,7 +1275,9 @@ function verifyBuild({ uname = "Linux", disk = 100 * GiB, fails = false, env: ex
   put("shims/nproc", "#!/bin/sh\necho 8\n", 0o755);
   put("shims/npm", "#!/bin/sh\n", 0o755);
   put("shims/df", `#!/bin/sh\necho head; echo "none 0 0 ${disk} 0% /"\n`, 0o755);
-  put("shims/cargo", '#!/bin/sh\necho "jobs=${CARGO_BUILD_JOBS-unset} $*" >> "$HOME/cargo.log"\n', 0o755);
+  // pill-node is a workspace of its own: cargo leaves it in that one's target folder.
+  put("pill/crates/node/Cargo.toml", "");
+  put("shims/cargo", '#!/bin/sh\necho "jobs=${CARGO_BUILD_JOBS-unset} $*" >> "$HOME/cargo.log"\ncase "$*" in *"--bin pill-node"*) mkdir -p target/release && echo real > target/release/pill-node ;; esac\n', 0o755);
   const none = join(run, "none");
   const r = spawnSync(BASH, [join(run, "pill/e2e/scripts/offbox-verify.sh"), "build"], {
     encoding: "utf8",
@@ -1288,7 +1290,8 @@ function verifyBuild({ uname = "Linux", disk = 100 * GiB, fails = false, env: ex
   }
   assert.equal(r.status, 0, r.stderr);
   const builds = readFileSync(join(run, "cargo.log"), "utf8").split("\n").filter((l) => / build /.test(l));
-  assert.equal(builds.length, 3, "every release build ran");
+  assert.equal(builds.length, node ? 4 : 3, "every release build ran");
+  assert.equal(existsSync(join(run, "pill/target/release/pill-node")), node, "pill-node beside pill-hub, only when asked for");
   assert.ok(builds.every((l) => / build --release /.test(l)), builds.join("\n"));
   return { out: r.stdout, jobs: [...new Set(builds.map((l) => l.split(" ")[0]))] };
 }
@@ -1306,6 +1309,11 @@ test("offbox-verify.sh build holds cargo's jobs to the memory on Linux, a caller
   assert.deepEqual(verifyBuild({ disk: 5 * GiB - 1, env: { PILL_PREFLIGHT: "0" } }).jobs, ["jobs=2"]);
   // Not Linux: cargo's own default.
   assert.deepEqual(verifyBuild({ uname: "Darwin" }).jobs, ["jobs=unset"], "a Mac");
+});
+
+test("offbox-verify.sh build with PILL_E2E_BUILD_NODE=1 puts pill-node beside pill-hub", { skip: !BASH && "bash is not installed" }, () => {
+  assert.deepEqual(verifyBuild({ node: true, env: { PILL_E2E_BUILD_NODE: "1" } }).jobs, ["jobs=2"], "held to the memory too");
+  verifyBuild({ env: { PILL_E2E_BUILD_NODE: "0" } });
 });
 
 // --- home-rust run ---
