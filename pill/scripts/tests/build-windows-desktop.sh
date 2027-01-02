@@ -43,7 +43,7 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f id kept deep share at data key token others held had
+  local hooks n old links f id kept deep share at data key token connected others held had
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
@@ -52,7 +52,8 @@ hooks_tests() {
   # Its names for what is kept apart from the data are Pill's own, each written once more here.
   holds "  ... name the hub's master key as the hub does" grep -qF 'SERVICE: &str = "pill-hub-master-key";' "$pill/crates/hub/src/keys/os_store.rs"
   holds "  ... and this computer's sign-in as the app does" grep -qF '"pill-desktop-device-token"' "$pill/desktop/src/device_token.rs"
-  holds "  ... both of them" test "$(grep -cE '"pill-(hub-master-key|desktop-device-token):\$R1' "$hooks")" = 2
+  holds "  ... and its sign-in to another device" grep -qF '"pill-desktop-connected-token"' "$pill/desktop/src/device_token.rs"
+  holds "  ... all three of them" test "$(grep -cE '"pill-(hub-master-key|desktop-device-token|desktop-connected-token):\$R1' "$hooks")" = 3
   if command -v makensis >/dev/null 2>&1; then
     n="$tmp/nsis"
     mkdir -p "$n/windows" "$n/resources"
@@ -389,14 +390,14 @@ NSI
       fi
       # And what Pill keeps of it elsewhere: its secrets, and the folder of its VMs' sockets.
       data="$(sed -n 1p "$n/places.txt" | tr -d '\r')\\$id"
-      key="pill-hub-master-key:$data\\hub" token="pill-desktop-device-token:$data"
+      key="pill-hub-master-key:$data\\hub" token="pill-desktop-device-token:$data" connected="pill-desktop-connected-token:$data"
       # Other data folders', whose names begin or end as this one's do.
-      others=("pill-hub-master-key:$data-2\\hub" "pill-desktop-device-token:$data-2" "pill-hub-master-key:$data")
+      others=("pill-hub-master-key:$data-2\\hub" "pill-desktop-device-token:$data-2" "pill-desktop-connected-token:$data-2" "pill-hub-master-key:$data")
       at="$data\\hub\\local-node\\data"
       at="$(printf %s "${at,,}" | sha256sum | cut -c1-12)"
       f="$(dirname "$local_")/Pill"
       had=0; [ ! -e "$f" ] || had=1
-      sockets="$f/s/$at" secrets=("$key" "$token" "${others[@]}")
+      sockets="$f/s/$at" secrets=("$key" "$token" "$connected" "${others[@]}")
       apart() {
         local secret
         mkdir -p "$sockets/e" "$sockets/g/vm-000000000001" "$sockets/n" "$sockets-2"
@@ -418,12 +419,14 @@ NSI
       holds "  ... which stays" test -f "$roaming/hub/record" -a -f "$local_/EBWebView/b"
       holds "  ... with the hub's master key" has "$key"
       holds "  ... this computer's sign-in" has "$token"
+      holds "  ... its sign-in to another device" has "$connected"
       holds "  ... and the sockets' folder" test -n "$(find "$sockets" -name x.s)" -a -d "$sockets/g/vm-000000000001"
       holds "  ... and the key that says where it was" run reg query "HKCU\\Software\\$id"
       holds "an update's uninstaller" uninstall_it /UPDATE /DELETEAPPDATA
       holds "  ... leaves it too" test -f "$roaming/hub/record" -a -f "$local_/EBWebView/b"
       holds "  ... with the hub's master key" has "$key"
       holds "  ... this computer's sign-in" has "$token"
+      holds "  ... its sign-in to another device" has "$connected"
       holds "  ... and the sockets' folder" test -d "$sockets/g/vm-000000000001"
       holds "it is uninstalled with its data" uninstall_it /DELETEAPPDATA
       holds "  ... which is gone" test ! -e "$roaming" -a ! -e "$local_"
@@ -431,6 +434,7 @@ NSI
       [ "$links" = 0 ] || holds "  ... and nothing the links in it led to" test -f "$kept"
       holds "  ... nor the hub's master key left" gone "$key"
       holds "  ... nor this computer's sign-in" gone "$token"
+      holds "  ... nor its sign-in to another device" gone "$connected"
       holds "  ... nor the sockets' folder" test ! -e "$sockets"
       holds "  ... and nothing of another data folder's" others_stay
 
@@ -446,18 +450,21 @@ NSI
       holds "  ... but for that file" test -f "$roaming/hub/record" -a ! -e "$roaming/hub/node"
       holds "  ... and the hub's master key" has "$key"
       holds "  ... and this computer's sign-in to it" has "$token"
+      holds "  ... and its sign-in to another device" has "$connected"
       holds "  ... with the sockets' folder gone" test ! -e "$sockets"
       rm -f "$n/hold"; wait "$held"
       holds "  ... and uninstalled again, the file in use no more" uninstall_it /DELETEAPPDATA
       holds "  ... nothing of it is left" test ! -e "$roaming"
       holds "  ... nor the hub's master key" gone "$key"
       holds "  ... nor this computer's sign-in" gone "$token"
+      holds "  ... nor its sign-in to another device" gone "$connected"
 
       # Removed by hand before, folder and all.
       holds "secrets of data that is there no more" apart
       holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
       holds "  ... go: the hub's master key" gone "$key"
       holds "  ... this computer's sign-in" gone "$token"
+      holds "  ... its sign-in to another device" gone "$connected"
       holds "  ... and the sockets' folder" test ! -e "$sockets"
       holds "  ... and nothing of another data folder's" others_stay
       if [ "$links" = 1 ]; then
@@ -469,6 +476,7 @@ NSI
         holds "  ... and not what it leads to" test -f "$kept"
         holds "  ... and keeps the hub's master key" has "$key"
         holds "  ... and this computer's sign-in to it" has "$token"
+        holds "  ... and its sign-in to another device" has "$connected"
 
         mkdir -p "$n/kept-sockets"; echo x >"$n/kept-sockets/file"
         holds "a sockets' folder that is a link" link /J "$(win "$sockets")" "$(win "$n/kept-sockets")"
@@ -481,6 +489,7 @@ NSI
         holds "  ... is not gone into" test -f "$kept"
         holds "  ... and keeps the hub's master key" has "$key"
         holds "  ... this computer's sign-in" has "$token"
+        holds "  ... its sign-in to another device" has "$connected"
         holds "  ... and the sockets' folder" test -d "$sockets"
         # The uninstaller has words of its own, and its other folder is gone already.
         mkdir -p "$local_/a"

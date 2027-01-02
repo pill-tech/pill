@@ -176,9 +176,10 @@ FunctionEnd
 
 ; What Pill keeps for a data folder outside of it, which goes when that does:
 ;
-; - Two secrets in the Credential Manager, each with the folder it is for in its
-;   name: the hub's master key (pill/crates/hub/src/keys/os_store.rs) and this
-;   computer's own sign-in to the hub (pill/desktop/src/device_token.rs).
+; - Three secrets in the Credential Manager, each with the folder it is for in its
+;   name: the hub's master key (pill/crates/hub/src/keys/os_store.rs), this
+;   computer's own sign-in to the hub, and its sign-in to another device whose
+;   Pill it shows (both pill/desktop/src/device_token.rs).
 ; - The folder of its VMs' sockets, %LOCALAPPDATA%\Pill\s\<12 hex>, named by the
 ;   node's data folder (pill/crates/node/src/vm/sockets.rs).
 ;
@@ -252,9 +253,9 @@ Function un.PillRemoveKeptApart
   ${EndIf}
   ; What is sealed with the master key cannot be read again without it, and a hub
   ; that still has its record takes this computer by its sign-in alone: it would
-  ; not pair it anew. So both go only once Windows says there is no such folder as
+  ; not pair it anew. So they go only once Windows says there is no such folder as
   ; the hub's: not where a file in use has kept part of it, nor where it was a
-  ; link, and is elsewhere.
+  ; link, and is elsewhere. The sign-in to another device goes, or stays, with them.
   ${If} $R6 = 0
     StrCpy $R2 "$R0\hub"
     System::Call 'kernel32::GetFileAttributesW(w R2) i .R3 ?e'
@@ -265,6 +266,8 @@ Function un.PillRemoveKeptApart
         StrCpy $R2 "pill-hub-master-key:$R1\hub"
         System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)' ; CRED_TYPE_GENERIC
         StrCpy $R2 "pill-desktop-device-token:$R1"
+        System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)'
+        StrCpy $R2 "pill-desktop-connected-token:$R1"
         System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)'
       ${EndIf}
     ${EndIf}
