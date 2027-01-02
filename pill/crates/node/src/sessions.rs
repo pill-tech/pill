@@ -744,6 +744,20 @@ impl Sessions {
         Ok((expand(source).join(&path), path, format))
     }
 
+    /// Whether the file of a session, at `path`, may be opened now. In a
+    /// folder a look offered, a link is followed by [`Extra`]'s rules each
+    /// time, as it may lead elsewhere than when the index read it: into a
+    /// folder macOS asks about, say. Asked before anything looks at the file.
+    /// Any other source's links are followed as they always were.
+    fn may_open(&self, source: &str, path: &Path) -> anyhow::Result<()> {
+        let Some(extra) = self.extra_of(source)? else { return Ok(()) };
+        match extra.reached(&expand(source), path) {
+            Taken::Yes => Ok(()),
+            Taken::No => anyhow::bail!("{}: its link leads nowhere, or to a folder this node does not open unasked", path.display()),
+            Taken::Unread(err) => anyhow::bail!("{}: {err}", path.display()),
+        }
+    }
+
     /// How the sessions of `source` are read: by its format, and for a
     /// harness's archive by where it is ([`shape_in`]).
     fn kind_for(&self, source: &str, format: &SourceFormat) -> Result<KindOwned, String> {
@@ -780,6 +794,8 @@ impl Sessions {
         let (size, mtime) = match &listed {
             Some(_) => (0, self.changed_of(source, &relative)),
             None => {
+                // Before the entries kept of it are looked up, too.
+                self.may_open(source, &path).map_err(|err| format!("{err:#}"))?;
                 let meta = std::fs::metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?;
                 size_and_time(kind.kind(), &path, &meta)
             }
@@ -1827,6 +1843,12 @@ impl Extra {
         let mut parts = relative.split('/').peekable();
         while let Some(part) = parts.next() {
             at.push(part);
+            // Also where a folder of its own cannot be entered just now
+            // (`EACCES` on `own/-work`), and meant so: whether the file is
+            // there cannot be told, and a session is better listed twice than
+            // not at all. Its own folder keeps the rows it has from there, so
+            // the offered copy is listed beside them until the folder can be
+            // read again; the next whole look then drops the offered one.
             let Ok(meta) = std::fs::symlink_metadata(&at) else { return Ok(false) };
             if parts.peek().is_none() {
                 if !meta.file_type().is_symlink() {
@@ -3519,6 +3541,89 @@ pub(crate) mod tests {
         symlink(dir.join("Documents/a.jsonl"), &link).unwrap();
         assert_eq!(whole(), (0, 1, 0));
         assert!(!has(), "a guarded target is not followed");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = None);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session in an offered folder whose link was led elsewhere since it
+    /// was indexed is opened only where the guard lets it be reached: not from a
+    /// folder macOS asks about, be the link the file or a folder on the way,
+    /// nor from what was read of it before. Any other source's links are
+    /// followed as they always were.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_in_an_offered_folder_is_opened_through_no_guarded_link() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("extra-open");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = Some(dir.clone()));
+        let sessions = Sessions::open(&dir).unwrap();
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({
+            "folder": "~/own", "files": "*/{id}.jsonl", "place_in": "{home}/projects",
+            "lines": [{ "when": { "/type": "user" }, "entry": { "from": "person", "text": "/text" } }]
+        }))
+        .unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "claude-code".into(), sessions: Some(shape.clone()), ..Default::default() }]);
+        let id = |n: u32| format!("0199a213-81a0-7800-8aa0-00000000000{n}");
+        // All one size and one time: a file led elsewhere is not told from
+        // the one read before by either.
+        let at_once = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+        let put = |path: &str, text: &str| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, format!("{{\"type\":\"user\",\"text\":\"{text}\"}}\n")).unwrap();
+            std::fs::File::options().write(true).open(&at).unwrap().set_modified(at_once).unwrap();
+            at
+        };
+        let lead = |target: &Path, path: &str| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&at);
+            symlink(target, &at).unwrap();
+        };
+        let text = |source: &str, n: u32| sessions.read(source, &id(n), 0, None).map(|(page, _)| page[0].text.clone().unwrap());
+
+        // The first is a link itself, the second behind a folder that is one.
+        for n in [1, 2] {
+            put(&format!("Documents/{}.jsonl", id(n)), "guard");
+        }
+        let disk = put(&format!("disk/{}.jsonl", id(1)), "first");
+        sessions.offered(&dir.join("other")).unwrap();
+        for (source, folder) in [("~/other", "other"), ("~/always", "always")] {
+            lead(&disk, &format!("{folder}/-work/{}.jsonl", id(1)));
+            lead(&dir.join("disk"), &format!("{folder}/-linked"));
+            put(&format!("{folder}/-work/{}.jsonl", id(2)), "first");
+            sessions.add_source(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap();
+            index_all(&sessions, source, Kind::Shape(&shape), &dir.join(folder)).unwrap();
+        }
+        // No walk goes through a folder that is a link: a session behind one
+        // has its row from when the folder was none.
+        for source in ["~/other", "~/always"] {
+            sessions.db().execute("UPDATE rows SET path = ?1 WHERE source = ?2 AND id = ?3", params![format!("-linked/{}.jsonl", id(2)), source, id(2)]).unwrap();
+        }
+        std::fs::copy(&disk, dir.join(format!("disk/{}.jsonl", id(2)))).unwrap();
+        for source in ["~/other", "~/always"] {
+            for n in [1, 2] {
+                assert_eq!(text(source, n).unwrap(), "first", "{source} {n}");
+            }
+        }
+
+        // Led into Documents: the one read last, whose entries are kept, too.
+        assert_eq!(text("~/other", 1).unwrap(), "first");
+        for folder in ["other", "always"] {
+            lead(&dir.join(format!("Documents/{}.jsonl", id(1))), &format!("{folder}/-work/{}.jsonl", id(1)));
+            lead(&dir.join("Documents"), &format!("{folder}/-linked"));
+        }
+        for n in [1, 2] {
+            let refused = text("~/other", n).unwrap_err();
+            assert!(refused.contains("does not open unasked"), "{n}: {refused}");
+            assert!(sessions.prepare("~/other", &id(n)).is_err(), "nor sent to the hub");
+            assert_eq!(text("~/always", n).unwrap(), "guard", "{n}: the person's own source is read as ever");
+        }
+
+        // Led back: opened again.
+        lead(&disk, &format!("other/-work/{}.jsonl", id(1)));
+        assert_eq!(text("~/other", 1).unwrap(), "first");
         crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = None);
         drop(sessions);
         let _ = std::fs::remove_dir_all(dir);

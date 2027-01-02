@@ -270,7 +270,11 @@ impl Guard {
                     // More than a system follows: links that go round, which
                     // open at no later look either. So out, not unread: a row
                     // of it is not kept, and a harness's own copy that does so
-                    // never holds back another that can be read.
+                    // never holds back another that can be read. The price:
+                    // an own copy indexed before it became such a link is not
+                    // gone to its own folder's walk (`ELOOP`), which keeps its
+                    // row, so the session is listed twice, there and in the
+                    // offered folder, for as long as the links go round.
                     if links > LINKS_MOST {
                         return Err(Lost::Out);
                     }
