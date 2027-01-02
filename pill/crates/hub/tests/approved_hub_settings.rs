@@ -595,6 +595,105 @@ async fn a_yes_to_a_removal_refused_names_what_needs_it_to_the_member_alone() {
     h.hub.stop().await;
 }
 
+/// What the Inbox's notices say as an open thread lists them
+/// (`record_rows` of `notices`).
+fn notices_listed(worker: &mut Client) -> String {
+    let listed = worker.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "notices" } }));
+    assert_eq!(listed["ok"], true, "the thread lists the Inbox's notices: {listed}");
+    listed.to_string()
+}
+
+/// What a notice of a refused `account.update` says, as every open thread
+/// lists it: that it was refused, never why.
+const UPDATE_REFUSED_NOTICE: &str = "could not be done: it was refused. Try it again from Settings to see why.";
+
+/// A yes the owner's assistant gives to a thread's change of an account's
+/// models, refused as the hub finishes it (its sign-in has listed its own
+/// models since it was asked, and takes none named by hand): the notice
+/// every open thread lists, the thread that asked and the assistant are told
+/// only that it was refused. The member, sending the same change himself, is
+/// told why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistants_yes_refused_tells_no_thread_why() {
+    let mut h = started("approved-assistant-refused").await;
+    h.claude("Claude Max").await;
+    let (_thread, mut worker) = h.worker();
+    h.member.done("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }));
+    let workspace = h.member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }));
+    let assistant = workspace["row"]["assistant_thread"].as_str().unwrap_or_else(|| panic!("no assistant thread: {workspace}")).to_owned();
+    let mut assistant = connect_thread(&h.hub, &ThreadId::parse(&assistant).unwrap(), T0);
+
+    // Its models alone: an account added, or its key or address changed, is
+    // never finished on the assistant's own yes.
+    let change = json!({ "account": "Claude Max", "models": { "claude-x": "", "claude-y": "" } });
+    let (ask, part) = asked(&mut worker, "account.update", change.clone());
+    // Not an account gone: the record refuses that yes itself, and the hub
+    // never finishes it.
+    let listed: Command = serde_json::from_value(json!({ "name": "hub.models_discovered", "args": { "account": "Claude Max", "models": [{ "name": "claude-x" }] } })).unwrap();
+    h.hub.record.hub("listed", listed).await.unwrap();
+    let told = assistant.cmd("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } })).expect_err("done on the assistant's yes").to_string();
+    let answer = h.answer(&ask);
+    assert_eq!(answer["through"], "assistant", "{answer}");
+    assert!(!answer["used"].is_null(), "the yes is spent: {answer}");
+
+    // Why, as the member alone reads it: his own call.
+    let why = "runs only the models its harness lists";
+    let direct = h.member.cmd("account.update", change).expect_err("a model named by hand was added").to_string();
+    assert!(direct.contains(why), "the member's own call is told why: {direct}");
+
+    assert!(told.contains("could not be done: it was refused; the member can try it again from Settings to see why."), "the assistant: {told}");
+    assert!(!told.contains(why), "the assistant was told why: {told}");
+    let unapplied = h.unapplied(&ask).expect("the yes was used as done");
+    assert_eq!(unapplied, "could not be done: it was refused", "the thread that asked");
+    for (who, lister) in [("the thread that asked", &mut worker), ("the assistant", &mut assistant)] {
+        let listed = notices_listed(lister);
+        assert_eq!(listed.matches(UPDATE_REFUSED_NOTICE).count(), 1, "{who} lists the one notice: {listed}");
+        assert!(!listed.contains(why), "{who} lists why: {listed}");
+    }
+    drop((worker, assistant));
+    h.hub.stop().await;
+}
+
+/// A yes to a thread's change of an account's key, the key moved out of the
+/// thread's reach since it asked (a sealed project's account holds it now),
+/// is refused as the key is checked again: the member, answering himself, is
+/// told why, and the thread that asked and the notice every open thread
+/// lists say only that it was refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_no_longer_reached_is_told_to_the_member_alone() {
+    let mut h = started("approved-key-recheck").await;
+    for key in ["team-key", "next-key"] {
+        h.hub.keys.put_secret(key, &format!("{key}-value-0123456789"), T0).unwrap();
+    }
+    let account = |name: &str, key: &str| json!({ "name": name, "kind": "key", "provider": "custom", "format": "messages", "address": "https://models.example/v1", "credential": key, "models": { "claude-x": "" } });
+    h.member.done("account.add", account("Team Key", "team-key"));
+    let (_thread, mut worker) = h.worker();
+    let (ask, part) = asked(&mut worker, "account.update", json!({ "account": "Team Key", "credential": "next-key" }));
+
+    // Since it asked, the key is a sealed project's account's alone.
+    let vault = h.member.created("project.create", json!({ "name": "Vault" }));
+    let sealed = h.member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    h.member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    h.member.done("account.add", account("Vault Key", "next-key"));
+    h.member.done("reach.set", json!({ "target": { "kind": "account", "account": "Vault Key" }, "reach": { "projects": { "kind": "only", "projects": [vault] }, "threads": { "kind": "none" } } }));
+
+    let why = "no longer one the thread that asked reaches";
+    let said = h.member.cmd("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } })).expect_err("a key out of reach was set").to_string();
+    assert!(said.contains(why), "the member, answering himself, is told why: {said}");
+    assert!(!h.answer(&ask)["used"].is_null(), "the yes is spent");
+    assert_eq!(h.account("Team Key").await.expect("the account").credential, "team-key", "its key is as it was");
+
+    let unapplied = h.unapplied(&ask).expect("the yes was used as done");
+    assert_eq!(unapplied, "could not be done: it was refused", "the thread that asked");
+    let listed = notices_listed(&mut worker);
+    assert_eq!(listed.matches(UPDATE_REFUSED_NOTICE).count(), 1, "the thread lists the one notice: {listed}");
+    for leak in [why, "next-key", "Vault Key"] {
+        assert!(!listed.contains(leak), "a notice the thread lists names {leak:?}: {listed}");
+    }
+    drop(worker);
+    h.hub.stop().await;
+}
+
 /// A sign-in told again under the id the record took it by (its answer
 /// lost as the hub stopped) is answered by the record's first result, even
 /// when the hub would refuse it if it were new: its account now points at

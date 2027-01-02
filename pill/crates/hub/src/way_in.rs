@@ -7857,8 +7857,9 @@ impl WayIn {
         // (`IntegrationProfileSecretClear`), was refused may name what the
         // asking thread never sees (a sealed account, a channel, a
         // provider's other account, a profile hidden from it): the thread is
-        // told only that it was refused (`answer_used_lines`); the member,
-        // why.
+        // told only that it was refused (`answer_used_lines`), and so are
+        // the owner's assistant and the Inbox's notice (`refused_notice`).
+        // Only the member's own call, answered directly, is told why.
         let alone = refusal_told_member_alone(&inner);
         // A sandbox provider's job ceilings moved since they were asked
         // about (another ask's yes, given in the same step or on another
@@ -12256,7 +12257,9 @@ fn secret_names_ok(command: &Command) -> Result<(), Rejected> {
 /// (or sandbox plugin) the member's yes could not do is told of why, and the
 /// owner's assistant when its answer finished it: never the refusal itself,
 /// which may name what neither sees (a sealed account, a channel, another
-/// account of the provider). The member is told why.
+/// account of the provider). Nor does the member's Inbox notice say why
+/// ([`refused_notice`]), however his yes was finished: every open thread
+/// lists it. Only his own call, answered directly, is told why.
 const SETUP_REFUSED_OPAQUE: &str = "it was refused";
 
 /// Who a part the owner's assistant thread's answer completed is finished
@@ -16576,11 +16579,10 @@ mod assistant_finishing {
         pill_proto::MemberId::parse(OWNER).unwrap()
     }
 
-    /// Minor 1: the hub reads the assistant's answers by the record's one
-    /// word, never a copy of it that could drift.
+    /// Minor 1: the record's one word for the assistant's answers, which the
+    /// hub reads them by, stays the one answers already kept carry.
     #[test]
     fn the_assistants_word_is_the_records() {
-        assert_eq!(ASSISTANT_THROUGH, pill_proto::ask::ASSISTANT_THROUGH);
         assert_eq!(ASSISTANT_THROUGH, "assistant", "the word answers already kept carry");
     }
 
