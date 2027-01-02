@@ -4,6 +4,7 @@
 // (`chunks.ts`). Until it is in, and for an integration a newer hub has that this app does not know, the manifest's stand.
 
 import { createSignal } from "solid-js";
+import { fetching } from "../../i18n/catalogs";
 import { localeNow } from "../../i18n/current";
 import type { LazyLocale, SupportedLocale } from "../../i18n/types";
 
@@ -22,7 +23,7 @@ export function loadIntegrationsSaid(locale: SupportedLocale): Promise<void> {
   if (locale === "en" || held()[locale]) return Promise.resolve();
   let on = coming.get(locale);
   if (!on) {
-    on = FETCH[locale]()
+    on = fetching(FETCH[locale]())
       .then((m) => void setHeld((was) => ({ ...was, [locale]: m.said })))
       .catch((e: unknown) => console.warn("The integrations' names did not load", e))
       .finally(() => coming.delete(locale));

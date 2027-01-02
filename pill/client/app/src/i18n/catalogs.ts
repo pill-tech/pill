@@ -12,6 +12,14 @@ export const LAZY_LOCALES = Object.keys(FETCH) as readonly LazyLocale[];
 
 const held = new Map<SupportedLocale, Words>();
 const coming = new Map<SupportedLocale, Promise<void>>();
+/** How many files in Chinese are on their way: these, and the integrations' names (`integrationSaid.ts`). */
+let onTheWay = 0;
+
+/** A file in Chinese as it is fetched, counted until it is in or has failed (`catalogFailed`). */
+export function fetching<T>(file: Promise<T>): Promise<T> {
+  onTheWay++;
+  return file.finally(() => void onTheWay--);
+}
 
 /** Whether a language's words are here. English always is: it comes with the screens that say it. */
 export const catalogIn = (locale: SupportedLocale): boolean => locale === "en" || held.has(locale);
@@ -22,7 +30,7 @@ export function loadCatalog(locale: SupportedLocale): Promise<void> {
   if (locale === "en" || held.has(locale)) return Promise.resolve();
   let on = coming.get(locale);
   if (!on) {
-    on = FETCH[locale]()
+    on = fetching(FETCH[locale]())
       .then((m) => void held.set(locale, m.words))
       .finally(() => coming.delete(locale));
     coming.set(locale, on);
@@ -31,11 +39,12 @@ export function loadCatalog(locale: SupportedLocale): Promise<void> {
 }
 
 /**
- * Whether `error` is a catalog's chunk that would not load. It is no reason to load the page again, as another chunk's is
- * (`main.tsx`): one asked for ahead by a pointer passing over the row would take the page away, and one that was chosen
- * says so and changes nothing. WebKit names no file, so there it is one while any is on its way.
+ * Whether `error` is a chunk in Chinese that would not load: a catalog's, or the integrations' names. It is no reason to
+ * load the page again, as another chunk's is (`main.tsx`): one asked for ahead by a pointer passing over the row would
+ * take the page away, one that was chosen says so and changes nothing, and names that do not come stay in English. WebKit
+ * names no file, so there it is one while any is on its way.
  */
 export function catalogFailed(error: unknown): boolean {
   const said = String((error as { message?: unknown } | null)?.message ?? error);
-  return /\.js\b/.test(said) ? /\/i18n-zh-(?:CN|TW)-[\w-]*\.js/.test(said) : coming.size > 0;
+  return /\.js\b/.test(said) ? /\/i18n-zh-(?:CN|TW)-[\w-]*\.js/.test(said) : onTheWay > 0;
 }

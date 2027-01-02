@@ -14,8 +14,9 @@ const SELECT = `${ROW}.querySelector('select')`;
 const general = (app) => app.run(`(location.hash = '#/settings/general', true)`).then(() => app.until(`${NAMES}.length > 3`, 30_000));
 const choose = (app, value) => app.run(`(() => { const s = ${SELECT}; s.focus(); s.value = ${J(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
 const lang = `document.documentElement.lang`;
-// Each language once: its words' file may have one of a line in front of it, by the same name (`chunkFileNames`, chunks.ts).
-const chunks = `[...new Set(performance.getEntriesByType('resource').map((e) => /\\/assets\\/i18n-(zh-\\w+)-/.exec(e.name)?.[1]).filter(Boolean))].sort()`;
+// Each language's words once (`zh-CN`), and its integrations' names (`zh-CN-integrations`): a file may have one of a line in
+// front of it, by the same name (`chunkFileNames`, chunks.ts).
+const chunks = `[...new Set(performance.getEntriesByType('resource').map((e) => /\\/assets\\/i18n-(zh-(?:CN|TW)(?:-integrations)?)-/.exec(e.name)?.[1]).filter(Boolean))].sort()`;
 const kept = (app) => rows(app.hub, "member")[0].ui_prefs?.locale ?? null;
 async function hubHas(app, want) {
   for (let i = 0; i < 80; i++) {

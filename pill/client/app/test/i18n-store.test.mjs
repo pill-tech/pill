@@ -30,11 +30,14 @@ Object.assign(globalThis, {
 });
 globalThis.window = { addEventListener: (k, f) => (heard[k] ??= []).push(f) };
 
+/** The integrations' names, fetched as they are unless the test says otherwise. */
+globalThis.__said = (file) => file();
 /** The Chinese chunks, each let in or failed by the test. */
 globalThis.__chunks = { asked: [], fail: new Set(), gate: null };
 registerHooks({
   load: (url, ctx, next) => {
     const got = next(url, ctx);
+    if (url.endsWith("/settings/integrations/integrationSaid.ts")) return { ...got, source: String(got.source).replace(/\(\) => (import\("\.\/said\/zh-\w+"\))/g, "() => __said(() => $1)") };
     if (!url.endsWith("/i18n/catalogs.ts")) return got;
     // As written, but the fetch itself goes by the test's word first.
     const source = String(got.source).replace(/\(\) => import\("(\.\/catalogs\/(zh-\w+)\/index)"\)/g, (_, spec, l) => `() => { __chunks.asked.push("${l}"); return Promise.resolve(__chunks.gate).then(() => { if (__chunks.fail.has("${l}")) throw new TypeError("Failed to fetch dynamically imported module: https://x.test/assets/i18n-${l}-AbCd1234.js"); return import("${spec}"); }); }`);
@@ -358,4 +361,40 @@ test("a failure of a catalog's chunk is told from any other's", () => {
   assert.equal(C.catalogFailed(new TypeError("Failed to fetch dynamically imported module: https://app.pill.link/assets/i18n-zh-CN-Ab_d12-4.js")), true);
   assert.equal(C.catalogFailed(new TypeError("Failed to fetch dynamically imported module: https://app.pill.link/assets/thread-AbCd1234.js")), false);
   assert.equal(C.catalogFailed(new TypeError("Importing a module script failed.")), false, "no name, and none on its way");
+});
+
+test("where the browser names no file, as WebKit: the integrations' names that do not come never load the page again", async () => {
+  const I = await load("settings/integrations/integrationSaid.ts");
+  const { chunkReload } = await load("shell/freshReload.ts");
+  const { isChunkLoadError } = await load("shell/chunkLoadError.ts");
+  const unnamed = () => new TypeError("Importing a module script failed.");
+  const tab = new Map();
+  let reloads = 0;
+  const chunkFailed = chunkReload({
+    notLoaded: isChunkLoadError,
+    catalog: C.catalogFailed,
+    bundled: () => false,
+    held: () => false,
+    offer: () => assert.fail("nothing is offered"),
+    store: () => ({ getItem: (k) => tab.get(k) ?? null, setItem: (k, v) => void tab.set(k, String(v)), removeItem: (k) => void tab.delete(k) }),
+    address: () => "https://hub.test/healthz",
+    probe: async () => "ok",
+    reload: () => void reloads++,
+  });
+  // As Vite imports one: the page hears of a failure (`vite:preloadError`) before whoever asked for the file does.
+  const heardOf = [];
+  const was = [globalThis.__said, console.warn];
+  globalThis.__said = () => Promise.reject(unnamed()).catch((e) => { heardOf.push(chunkFailed(e)); throw e; });
+  console.warn = () => {};
+  try {
+    for (const l of ["zh-CN", "zh-TW", "zh-CN"]) await I.loadIntegrationsSaid(l);
+  } finally {
+    [globalThis.__said, console.warn] = was;
+  }
+  await Promise.all(heardOf);
+  assert.deepEqual([heardOf.length, reloads, tab.size], [3, 0, 0], "each is asked for anew, and the page stays");
+  // None is on its way any more: the same words are another chunk's, which the page loads again for.
+  assert.equal(C.catalogFailed(unnamed()), false);
+  await chunkFailed(unnamed());
+  assert.equal(reloads, 1);
 });
