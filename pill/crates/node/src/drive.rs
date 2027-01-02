@@ -11444,6 +11444,9 @@ mod tests {
         let mut rows = Vec::new();
         for _ in 0..2 {
             let (row, tree) = at.thread(&repo, "").await;
+            // (Its own commit: the branch stays as its worktree goes.)
+            std::fs::write(tree.join("page.ts"), "the thread's\n").unwrap();
+            git(&tree, &["commit", "-q", "-am", "the thread's own"]);
             at.reap(&row, &tree);
             rows.push(row);
         }
@@ -11457,7 +11460,7 @@ mod tests {
         for row in &rows {
             assert!(remove_own_worktree(&node, &row.thread).await);
         }
-        assert_eq!([branch_there(&rows[0]), branch_there(&rows[1])], [true, false]);
+        assert_eq!([branch_there(&rows[0]), branch_there(&rows[1])], [true, false], "git ran for the one a VM of its is here");
         node.engine.shutdown().await;
     }
 
