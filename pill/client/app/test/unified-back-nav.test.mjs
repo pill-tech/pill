@@ -1523,16 +1523,25 @@ test("after a Back the browser dropped, a press is made from the screen shown: l
 test("after a Back the browser dropped, the screen shown keeps what it was opened under: pressed again, or its address said better", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const BETTER = P("prj_1", { ...TA.screen, lineage: true });
-  for (const [how, move, to] of [["pressed", (R) => R.go(TA), TA], ["said better", (R) => R.replacePlace(BETTER), BETTER]]) {
+  // Said better, the address is the screen's own entry's: written once the browser is there, never where it stands (#107097).
+  for (const [how, move, to, home] of [["pressed", (R) => R.go(TA), TA], ["said better", (R) => R.replacePlace(BETTER), BETTER, true]]) {
     const { R } = await at_("#/");
     nested(R);
     for (const p of [N, TA, TB]) R.go(p);
     flush();
-    await slowly((asked) => {
+    await slowly((asked, land) => {
       dropped(t, R, asked);
+      const urls = stack.map((e) => e.url);
       move(R);
       flush();
-      assert.deepEqual([location.hash, R.currentUnder()], [R.hashOf(to), { at: N }], how);
+      assert.deepEqual([R.place(), R.currentUnder()], [to, { at: N }], how);
+      if (home) {
+        assert.deepEqual(stack.map((e) => e.url), urls, `${how}: the entry the browser never left is not written over`);
+        assert.equal(R.back(), true);
+        land();
+        assert.deepEqual(stack.map((e) => e.url), urls.with(-2, R.hashOf(to)), `${how}: written on the screen's own`);
+      }
+      assert.deepEqual([R.place(), location.hash, R.currentUnder()], [to, R.hashOf(to), { at: N }], how);
     });
   }
 });
