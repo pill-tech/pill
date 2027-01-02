@@ -296,6 +296,9 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "a position before equals signs": "<script>position=a" + fill("=") + "</script>",
     "positions before comments": "<script>" + fill("position=//\n") + "</script>",
     "positions by name": "<script>" + fill("'position', ") + "</script>",
+    "positions by name, of choices": "<script>" + fill("'position',a?b:") + "</script>",
+    "positions by name before spaces": "<script>" + fill("'position',a" + " ".repeat(1000)) + "</script>",
+    "positions set when nothing else is": "<script>" + fill("position||=a||") + "</script>",
     // Elements whose body is words: many, and one that holds the rest of the page.
     "words in elements": fill("<xmp><script></xmp><noscript><style></noscript>"),
     "words with no end": fill("<xmp><script></xmpx>"),

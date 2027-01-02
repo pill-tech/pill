@@ -189,19 +189,22 @@ export interface LintOpts {
 
 /**
  * A script that sets `position` to `fixed`, its comments blanked: in the CSS it writes, by a style's `position`, or by
- * `setProperty`; at once or as one side of a `?`, `||` or `??` within 40 characters, spaces not counted, over however many
- * lines. One that only compares (`position === 'fixed'`) sets nothing, nor does a word `fixed` starts (`'fixed-top'`). Each
- * run of spaces, and of `=`, is matched one way alone, so a page is read in linear time. The hub's `SETS_FIXED`, kept the same.
+ * `setProperty`; at once or as one side of a `?`, `||`, `??` or `&&` within 40 characters, spaces not counted, over however
+ * many lines. One that only compares (`position === 'fixed'`) sets nothing, nor does a word `fixed` starts (`'fixed-top'`).
+ * Missed, and left so: a choice past a comma (`position = f(a, b) ? 'fixed' : ''`), which could as well be the next key's;
+ * a `('fixed')` in brackets; and CSS joined from parts (`'position:' + 'fixed'`). Each run of spaces, and of `=`, is matched
+ * one way alone, so a page is read in linear time. The hub's `SETS_FIXED`, kept the same.
  */
 const SETS_FIXED = (() => {
   const space = "[\\s\\uFEFF]*";
   const not = "\\s\\uFEFF;,{}=";
   const quote = "[\"'`]";
   const whole = `${quote}${space}fixed${space}${quote}`;
-  const side = `(?:[^>${not}]|\\$\\{)(?:${space}(?:[^${not}]|\\$\\{|===?(?!=)|[<>]=(?!=))){0,40}${space}[?:|&]${space}${whole}`;
+  const side = `(?:[^>${not}]|\\$\\{)(?:${space}(?:[^${not}]|\\$\\{|===?(?!=)|[!<>]=(?!=))){0,40}${space}[?:|&]${space}${whole}`;
   const plain = `(?:${quote}${space})?fixed(?:[^0-9A-Za-z_-]|$)`;
-  const set = `${quote}?${space}(?:\\]${space})?[:=]${space}(?:${side}|${plain})`;
-  return new RegExp(`position(?:${set}|${quote}${space},${space}${whole})`, "gi");
+  const sets = "(?:[:=]|\\|\\|=|\\?\\?=|&&=)";
+  const set = `${quote}?${space}(?:\\]${space})?${sets}${space}(?:${side}|${plain})`;
+  return new RegExp(`position(?:${set}|${quote}${space},${space}(?:${side}|${whole}))`, "gi");
 })();
 
 /** `navigator.clipboard`'s own methods, reached through the global `navigator` (`window.navigator` too, `?.` or not). */

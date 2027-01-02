@@ -3767,6 +3767,70 @@
       "name": "set to something else beside a `fixed`",
       "html": "<script>show({ position: 'absolute', kind: 'fixed' });</script>",
       "lines": []
+    },
+    {
+      "name": "set by name to one side of a choice",
+      "html": "<script>el.style.setProperty('position', open ? 'fixed' : 'absolute');</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set by name to the other side of a choice, over lines",
+      "html": "<script>el.style.setProperty('position', // on top\n  open !== 1\n    ? 'absolute'\n    : 'fixed');</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set by name when something else is",
+      "html": "<script>el.style.setProperty('position', open && 'fixed');</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set with `||=`",
+      "html": "<script>el.style.position ||= 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set with `??=`, by a key in brackets",
+      "html": "<script>el.style['position'] ??=\n  'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set with `&&=`, to one side of a choice",
+      "html": "<script>el.style.position &&= open ? 'fixed' : 'absolute';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set as one side of a choice made with `!=`",
+      "html": "<script>el.style.position = a != b ? 'fixed' : '';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "only compared with `!=`, and beside another `=`",
+      "html": "<script>if (a.position != 'fixed' || b.position != c) kind = 'fixed';</script>",
+      "lines": []
+    },
+    {
+      "name": "said by name beside a `fixed` only compared",
+      "html": "<script>el.style.setProperty('position', kind === 'fixed' ? 'sticky' : 'absolute');</script>",
+      "lines": []
+    },
+    {
+      "name": "said by name beside a `fixed` of its own",
+      "html": "<script>show('position', 'absolute', open ? 'fixed' : '');</script>",
+      "lines": []
     }
   ],
   "fonts": [

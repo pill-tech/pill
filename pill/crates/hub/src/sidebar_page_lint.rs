@@ -2718,20 +2718,24 @@ fn joined_lines(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// A script that sets `position` to `fixed`, its comments blanked: in the CSS
 /// it writes, by a style's `position`, or by `setProperty`; at once or as one
-/// side of a `?`, `||` or `??` within 40 characters, spaces not counted, over
-/// however many lines. One that only compares (`position === 'fixed'`) sets
-/// nothing, nor does a word `fixed` starts (`'fixed-top'`). Each run of spaces
-/// is matched one way alone, so a page is read in linear time. The app's
-/// `SETS_FIXED`, kept the same.
+/// side of a `?`, `||`, `??` or `&&` within 40 characters, spaces not counted,
+/// over however many lines. One that only compares (`position === 'fixed'`)
+/// sets nothing, nor does a word `fixed` starts (`'fixed-top'`). Missed, and
+/// left so: a choice past a comma (`position = f(a, b) ? 'fixed' : ''`), which
+/// could as well be the next key's; a `('fixed')` in brackets; and CSS joined
+/// from parts (`'position:' + 'fixed'`). Each run of spaces is matched one way
+/// alone, so a page is read in linear time. The app's `SETS_FIXED`, kept the
+/// same.
 static SETS_FIXED: LazyLock<Regex> = LazyLock::new(|| {
     const SPACE: &str = r"[\s\u{FEFF}]*";
     const NOT: &str = r"\s\u{FEFF};,{}=";
     let (quote, fixed) = (r#"["'`]"#, "(?-u:fixed)");
     let whole = format!("{quote}{SPACE}{fixed}{SPACE}{quote}");
-    let side = format!(r"(?:[^>{NOT}]|\$\{{)(?:{SPACE}(?:[^{NOT}]|\$\{{|===?|[<>]=)){{0,40}}{SPACE}[?:|&]{SPACE}{whole}");
+    let side = format!(r"(?:[^>{NOT}]|\$\{{)(?:{SPACE}(?:[^{NOT}]|\$\{{|===?|[!<>]=)){{0,40}}{SPACE}[?:|&]{SPACE}{whole}");
     let plain = format!(r"(?:{quote}{SPACE})?{fixed}(?:[^0-9A-Za-z_-]|$)");
-    let set = format!(r"{quote}?{SPACE}(?:\]{SPACE})?[:=]{SPACE}(?:{side}|{plain})");
-    Regex::new(&format!("(?i)(?-u:position)(?:{set}|{quote}{SPACE},{SPACE}{whole})")).expect("the fixed position pattern")
+    let sets = r"(?:[:=]|\|\|=|\?\?=|&&=)";
+    let set = format!(r"{quote}?{SPACE}(?:\]{SPACE})?{sets}{SPACE}(?:{side}|{plain})");
+    Regex::new(&format!("(?i)(?-u:position)(?:{set}|{quote}{SPACE},{SPACE}(?:{side}|{whole}))")).expect("the fixed position pattern")
 });
 
 /// The text just before an offset on its line, lowercase, at most `most`
@@ -5324,6 +5328,9 @@ mod tests {
             ("a position before equals signs", format!("<script>position=a{}</script>", "=".repeat(most - 32))),
             ("positions before comments", script("position=//\n")),
             ("positions by name", script("'position', ")),
+            ("positions by name, of choices", script("'position',a?b:")),
+            ("positions by name before spaces", script(&format!("'position',a{}", " ".repeat(1000)))),
+            ("positions set when nothing else is", script("position||=a||")),
             ("words in elements", "<xmp><script></xmp><noscript><style></noscript>".repeat(most / 47)),
             ("words with no end", "<xmp><script></xmpx>".repeat(most / 20)),
         ];
