@@ -1124,9 +1124,9 @@ tells the machine to close it: its process is ended, and the turn can't call it 
 still allowed, at the lower level, is given to the thread's next turn through the hub. A machine that is
 away is told when it is back, before it is sent anything new.
 
-A turn that is being started as the access comes down is held to the same. The machine keeps a close
-that arrives ahead of the turn it is for, and the hub sends it again once the machine has answered for
-that turn.
+A turn that is being started as the access comes down, or as its sign-in is found ended, is held to the
+same. Once the turn's start has reached the machine, a close that arrives before the turn runs is kept
+for it, and the hub sends the close again once the machine has answered for that turn.
 
 **What is left.** Said plainly:
 
@@ -1139,8 +1139,11 @@ that turn.
   is not sent again: that server may go on until the thread's next turn.
 - A hub that restarts while a turn runs forgets what the turn was given, so access lowered from then on
   may not close what it already runs until the thread's next turn.
-- A machine whose Pill is from before this keeps no close that arrives ahead of its turn. It has the
-  hub's second one alone, so the server may run for the moment between the turn's start and its answer.
+- A close sent while the hub is still putting a turn's start together goes ahead of that start, and the
+  machine, with no start yet to keep it for, drops it. The hub's second close alone ends the server
+  then, so it may run for the moment between the turn's start and the machine's answer. This is so on
+  any machine. One whose Pill is from before this keeps no early close at all, so there it is so of
+  every close sent before the turn runs.
 - What makes a thread read-only without changing its access to the integration (its role or routine made
   read-only, or a move to a Hive that only reads) does not close what its running turn has.
 

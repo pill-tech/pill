@@ -2384,8 +2384,8 @@ impl McpHub {
             // it is worked out again.
             //
             // So is it where a thread's place, or what may be used from
-            // one, changed, whoever wrote it: a thread moved or walled off
-            // mid-turn may no longer use what it runs in place.
+            // one, changed, whoever wrote it: a thread moved, walled off or
+            // put away mid-turn may no longer use what it runs in place.
             if events.iter().any(|event| moves_sound(event.kind, &event.detail) || moves_access(event.kind)) {
                 if let Some(hub) = me.upgrade() {
                     hub.refresh_soon();
@@ -4823,9 +4823,11 @@ impl McpHub {
     /// One signed out stays given (a call to it is answered
     /// [`SIGNED_OUT`], and it goes on once signed in again), but no process
     /// started under its last sign-in does: its sessions are closed on its
-    /// host, on one that came back, or that runs the thread itself and so may
-    /// run it in place, whether or not the hub still holds any. A hosted
-    /// one's are ended on its server, and what is under way in them is
+    /// host, on one that came back, or that was given it to run in place,
+    /// whether or not the hub still holds any. What ran in place is then no
+    /// longer given so: it is closed once, and once more behind the start of
+    /// its turn where that is still on its way ([`McpHub::start_taken`]). A
+    /// hosted one's are ended on its server, and what is under way in them is
     /// stopped and told so.
     ///
     /// One given to be run in place that the hub must hold now (its level
@@ -4853,8 +4855,8 @@ impl McpHub {
                 let mut lost: Vec<(NodeId, ThreadId, McpServerId, u64)> = Vec::new();
                 // When what each giving has in place runs out next.
                 let mut lapses: Vec<((NodeId, ThreadId), u64, Option<Millis>)> = Vec::new();
-                // With whether the thread's own place may run it in place,
-                // where no session of it is the hub's to know of.
+                // With whether the thread's own place was given it to run in
+                // place, where no session of it is the hub's to know of.
                 let mut signed_out: Vec<(NodeId, ThreadId, McpServerId, NodeId, bool, u64)> = Vec::new();
                 let mut remote_out: HashSet<(ThreadId, McpServerId)> = HashSet::new();
                 // What each thread may use where it runs, worked out once
@@ -4875,8 +4877,10 @@ impl McpHub {
                             Some(admit) if server.in_place && (admit.held || admit.reach != Reach::Host(node.clone())) => {
                                 lost.push((node.clone(), thread.clone(), server.id.clone(), given.number));
                             }
-                            Some(Admit { signed_in: false, reach: Reach::Host(host), held, .. }) => {
-                                let in_place = !held && host == *node && given.runtime == EffectiveRuntime::Node { node: host.clone() };
+                            // In place only on its own host and never held:
+                            // any other is taken away above.
+                            Some(Admit { signed_in: false, reach: Reach::Host(host), .. }) => {
+                                let in_place = server.in_place && given.runtime == EffectiveRuntime::Node { node: host.clone() };
                                 signed_out.push((node.clone(), thread.clone(), server.id.clone(), host, in_place, given.number));
                             }
                             Some(Admit { signed_in: false, reach: Reach::Remote(_), .. }) => {
@@ -4926,7 +4930,16 @@ impl McpHub {
                     continue;
                 }
                 let mut hosts: HashSet<NodeId> = only.map(|(only, _)| only).filter(|only| **only == host).cloned().into_iter().collect();
-                hosts.extend(in_place.then(|| host.clone()));
+                if in_place {
+                    // Still given, so a call to it is told why, and no longer
+                    // in place: a start that has yet to reach its node has it
+                    // closed again behind it, and no later look does.
+                    let held = state.given.get_mut(&(node.clone(), thread.clone())).and_then(|given| given.servers.iter_mut().find(|held| held.id == server));
+                    if let Some(held) = held {
+                        held.in_place = false;
+                    }
+                    hosts.insert(host.clone());
+                }
                 let keys: Vec<SessionKey> = state.sessions.keys().filter(|(t, s, _)| *t == thread && *s == server).cloned().collect();
                 hosts.extend(keys.iter().filter_map(|key| state.sessions.remove(key)).map(|bound| bound.host));
                 to.extend(hosts.into_iter().map(|host| (host, thread.clone(), server.clone())));
@@ -8835,8 +8848,10 @@ fn moves_sound(kind: pill_proto::EventKind, detail: &Value) -> bool {
 }
 
 /// Whether an event may change which servers a thread may use, or at what
-/// level: where the thread is, what its place is walled off from, or what may
-/// be used there. A profile found good or not is told apart
+/// level: where the thread is, or that it is put away or gone, what its place
+/// is walled off from, what may be used there, or a server added by hand
+/// changed or removed (one tried says so too, which a look costs little). A
+/// profile found good or not is told apart
 /// ([`McpHub::found_changed`]): most checks of one change nothing.
 fn moves_access(kind: pill_proto::EventKind) -> bool {
     use pill_proto::EventKind as K;
@@ -8844,6 +8859,10 @@ fn moves_access(kind: pill_proto::EventKind) -> bool {
         kind,
         K::ThreadMoved
             | K::ThreadReachMoved
+            | K::ThreadArchived
+            | K::ThreadRemoved
+            | K::McpServerUpdated
+            | K::McpServerRemoved
             | K::ProjectCompartmentSet
             | K::CompartmentUpdated
             | K::CompartmentRemoved
@@ -25449,6 +25468,7 @@ mod tests {
         node: NodeId,
         sent: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
         server: McpServerId,
+        profile: IntegrationProfileId,
         dir: std::path::PathBuf,
     }
 
@@ -25456,10 +25476,10 @@ mod tests {
         async fn new(name: &str) -> InPlace {
             let (hub, record, me, project, thread, node, sent, dir) = a_hub_with_a_thread(name).await;
             connected(&record, &me, &project, &node, "buildkite", "standard").await;
-            let mut at = InPlace { hub, record, me, project, thread, node, sent, server: id("mcp_", 1), dir };
+            let mut at = InPlace { hub, record, me, project, thread, node, sent, server: id("mcp_", 1), profile: id("ipf_", 1), dir };
             let profile = at.does("integration.profile_add", serde_json::json!({ "integration_id": "buildkite", "name": "Work", "slug": "work", "node": at.node, "capability_tier": "standard" })).await.expect("made");
-            let found = pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), pill_proto::ProfileAuthState::Ok, None);
-            at.record.hub(at.hub.id("found"), pill_proto::Command::HubIntegrationProfileChecked(found)).await.unwrap();
+            at.profile = profile.parse().unwrap();
+            at.found(pill_proto::ProfileAuthState::Ok).await;
             let (servers, _) = at.worked_out().await;
             let given = servers.iter().find(|server| server.integration.as_deref() == Some("buildkite")).unwrap_or_else(|| panic!("given: {servers:?}"));
             assert!(given.local, "the premise: {given:?}");
@@ -25473,6 +25493,29 @@ mod tests {
             let command: pill_proto::Command = serde_json::from_value(serde_json::json!({ "name": what, "args": args })).unwrap();
             let done = self.record.apply(pill_proto::Envelope::new(self.hub.id(what), self.me.clone(), command)).await.unwrap_or_else(|why| panic!("{what}: {why:?}"));
             if let pill_proto::Output::Created { row } = done.output { Some(row.id) } else { None }
+        }
+
+        /// Its profile's sign-in is found `state`.
+        async fn found(&self, state: pill_proto::ProfileAuthState) {
+            let checked = pill_proto::IntegrationProfileChecked::found(self.profile.clone(), state, None);
+            self.record.hub(self.hub.id("found"), pill_proto::Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+        }
+
+        /// The time what its turn has in place runs out by has come: the
+        /// hub's own task, which alone looks at the time, closes it.
+        async fn closed_as_it_lapses(&mut self, over: Millis) {
+            for given in self.hub.state().given.values_mut() {
+                given.lapses = Some(over);
+            }
+            self.settled();
+            assert!(self.hub.given_lapsed());
+            self.hub.run();
+            let until = Instant::now() + Duration::from_secs(30);
+            while self.closes() == 0 {
+                assert!(Instant::now() < until, "closed by the hub's own task");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(!self.hub.given_lapsed(), "looked for once");
         }
 
         /// The thread's project may use the server at `tier` from now on, or
@@ -25616,6 +25659,55 @@ mod tests {
             assert_eq!(at.closes(), 1, "{drop:?}: behind the start");
             at.settled();
         }
+        at.over();
+    }
+
+    /// So it is with a sign-in found ended as its turn is sent, seen before
+    /// the turn is noted or after: closed at once, maybe ahead of the start,
+    /// and once more as its node answers it. It stays the thread's, and a
+    /// call to it is told why, but no later look closes it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_whose_sign_in_ends_as_its_turn_is_sent_is_closed_once_it_is_there() {
+        use pill_proto::ProfileAuthState::{Expired, Ok as Good, PermissionRevoked};
+        let mut at = InPlace::new("mcp-proxy-ended-as-sent").await;
+        for (n, (ended, noted)) in [(Expired, false), (Expired, true), (PermissionRevoked, false), (PermissionRevoked, true)].into_iter().enumerate() {
+            let frame = format!("turn-{n}");
+            let what = format!("{ended:?}, found once the turn is noted: {noted}");
+            at.found(Good).await;
+            at.settled();
+            let worked = at.worked_out().await;
+            assert_eq!(at.gives(&worked), Some(true), "the premise: {what}");
+            if noted {
+                at.start(&frame, &worked);
+                assert!(!at.rechecks(), "the premise: {what}");
+                at.found(ended).await;
+            } else {
+                at.found(ended).await;
+                at.settled();
+                at.start(&frame, &worked);
+            }
+            assert!(at.rechecks(), "{what}: looked at again");
+            assert_eq!(at.revoked().await, 1, "{what}: maybe ahead of the start");
+            assert_eq!(at.revoked().await, 0, "{what}: once");
+            at.taken(&frame);
+            assert_eq!(at.closes(), 1, "{what}: behind the start");
+            assert_eq!(at.revoked().await, 0, "{what}: and no more");
+            assert!(at.hub.given(&at.node, &at.thread).is_some_and(|given| given.name_of(&at.server).is_some() && !given.in_place(&at.server)), "{what}: the thread's still");
+            let message = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+            at.hub.take_req(&at.node, McpProxyReq { call_id: frame.clone(), thread: at.thread.clone(), server: at.server.clone(), session_id: Some("s".into()), message, expects_reply: true });
+            assert_eq!(reply_to(&mut at.sent, &frame).await.error.as_deref(), Some(SIGNED_OUT), "{what}");
+        }
+
+        // Given through the hub, there is nothing in place to close.
+        at.found(Good).await;
+        let row = thread_row(&at.record, &at.thread).await;
+        let worked = at.hub.resolve_start(&row, Some(&at.runtime()), &at.node, false).await.unwrap();
+        assert_eq!(at.gives(&worked), Some(false), "the premise");
+        at.start("held", &worked);
+        at.found(Expired).await;
+        assert_eq!(at.revoked().await, 0, "through the hub");
+        at.taken("held");
+        assert_eq!(at.closes(), 0, "through the hub");
         at.over();
     }
 
@@ -25767,6 +25859,55 @@ mod tests {
         at.over();
     }
 
+    /// A server added by hand, run in place on its own machine, is looked for
+    /// and closed as it is turned off, kept from the thread or removed mid-
+    /// turn, whoever writes it; renamed, it is looked for and let be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_added_by_hand_is_closed_as_it_is_changed_or_removed() {
+        let mut at = InPlace::new("mcp-proxy-by-hand").await;
+        let elsewhere = at.does("project.create", serde_json::json!({ "name": "Other" })).await.expect("made");
+        let made = at.does("mcp_server.add", serde_json::json!({ "name": "docs", "host_node": at.node, "transport": { "kind": "stdio", "command": "docs-mcp" } })).await.expect("made");
+        at.server = made.parse().unwrap();
+        let here = serde_json::json!({ "kind": "scoped", "nodes": { "kind": "specific", "nodes": [at.node] } });
+        let (open, kept_from_it) = (serde_json::json!({ "audience": { "kind": "all" }, "runtime": here }), serde_json::json!({ "audience": { "kind": "scoped", "projects": [elsewhere] }, "runtime": here }));
+        let steps = [
+            ("mcp_server.update", serde_json::json!({ "id": made, "name": "papers" }), 0),
+            ("mcp_server.update", serde_json::json!({ "id": made, "on": false }), 1),
+            ("mcp_server.set_access", serde_json::json!({ "id": made, "access": kept_from_it }), 1),
+            ("mcp_server.remove", serde_json::json!({ "id": made }), 1),
+        ];
+        for (n, (command, args, closes)) in steps.into_iter().enumerate() {
+            let what = format!("{command} {args}");
+            if n > 1 {
+                at.does("mcp_server.set_access", serde_json::json!({ "id": made, "access": open, "on": true })).await;
+            }
+            at.settled();
+            let worked = at.worked_out().await;
+            at.start(&format!("turn-{n}"), &worked);
+            assert_eq!((at.gives(&worked), at.revoked().await, at.rechecks()), (Some(true), 0, false), "the premise: {what}");
+            at.does(command, args).await;
+            assert!(at.rechecks(), "{what}: looked at");
+            assert_eq!(at.revoked().await, closes, "{what}");
+        }
+        at.over();
+    }
+
+    /// A thread archived or removed mid-turn has what it runs in place looked
+    /// for and closed, whoever does it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_archived_or_removed_mid_turn_loses_what_it_runs_in_place() {
+        for command in ["thread.archive", "thread.remove"] {
+            let mut at = InPlace::new(&format!("mcp-proxy-{}", command.replace('.', "-"))).await;
+            let worked = at.worked_out().await;
+            at.start("turn", &worked);
+            assert_eq!((at.gives(&worked), at.revoked().await, at.rechecks()), (Some(true), 0, false), "{command}: the premise");
+            at.does(command, serde_json::json!({ "thread": at.thread })).await;
+            assert!(at.rechecks(), "{command}: looked at");
+            assert_eq!(at.revoked().await, 1, "{command}");
+            at.over();
+        }
+    }
+
     /// A server run in place by an Allow once is closed as it runs out, which
     /// nothing in the record says: the hub's own task looks at the time.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -25794,18 +25935,31 @@ mod tests {
         // Its time comes.
         let over = now_ms() - 1;
         ends_at(&at, over);
-        for given in at.hub.state().given.values_mut() {
-            given.lapses = Some(over);
-        }
-        at.settled();
-        assert!(at.hub.given_lapsed());
-        at.hub.run();
-        let until = Instant::now() + Duration::from_secs(30);
-        while at.closes() == 0 {
-            assert!(Instant::now() < until, "closed by the hub's own task");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(!at.hub.given_lapsed(), "looked for once");
+        at.closed_as_it_lapses(over).await;
+        at.over();
+    }
+
+    /// So is one run in place while its integration's vault is open for a
+    /// while, as that time ends with nothing said of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_run_in_place_from_an_open_vault_is_closed_as_it_locks() {
+        let mut at = InPlace::new("mcp-proxy-vault-open").await;
+        let open_until = |at: &InPlace, when: Millis| {
+            let sql = format!("UPDATE r_integration_connection SET body = json_set(body, '$.vault_state', json('{{\"state\":\"unlocked\",\"until_ms\":{when}}}')) WHERE integration_id = 'buildkite'");
+            crate::remote_mcp_oauth::tests::in_one_row(&at.dir.join("record.db"), &sql);
+        };
+        let ends = now_ms() + 600_000;
+        open_until(&at, ends);
+        let worked = at.worked_out().await;
+        assert_eq!((at.gives(&worked), worked.1.lapses), (Some(true), Some(ends)), "the premise: its vault is open");
+        at.start("turn", &worked);
+        assert_eq!(at.revoked().await, 0, "it holds still");
+        assert_eq!(at.hub.given(&at.node, &at.thread).unwrap().lapses, Some(ends));
+        assert!(!at.hub.given_lapsed());
+
+        let over = now_ms() - 1;
+        open_until(&at, over);
+        at.closed_as_it_lapses(over).await;
         at.over();
     }
 
