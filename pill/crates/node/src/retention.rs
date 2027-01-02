@@ -2349,13 +2349,13 @@ fn nodes_own_time(at: &Path, meta: &std::fs::Metadata) -> bool {
 }
 
 /// [`measure_at`] of a harness's home apart: its bytes, and the newest time
-/// that is the thread's ([`nodes_own_time`]).
-fn measure_overlay_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64, SystemTime) {
+/// that is the thread's ([`nodes_own_time`]). None as there.
+fn measure_overlay_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> Option<(u64, SystemTime)> {
     use crate::harness_tools::at;
     let noted = std::ffi::OsStr::new(crate::settings::LINK_NOTES);
     let own = if at::stat(dir, noted).is_ok() { None } else { at::fstat(dir).ok().and_then(|now| now.modified) };
     let mut found = (0u64, own.unwrap_or(SystemTime::UNIX_EPOCH));
-    for name in at::names(dir).unwrap_or_default() {
+    for name in at::names(dir).ok()? {
         let Ok(now) = at::stat(dir, &name) else { continue };
         match now.kind {
             at::Kind::File => {
@@ -2366,14 +2366,14 @@ fn measure_overlay_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64
             }
             at::Kind::Dir if depth > 0 => {
                 if let Ok(inner) = at::open_dir(dir, &name) {
-                    let (bytes, newest) = measure_overlay_at(&inner, depth - 1);
+                    let (bytes, newest) = measure_overlay_at(&inner, depth - 1)?;
                     found = (found.0 + bytes, found.1.max(newest));
                 }
             }
             _ => {}
         }
     }
-    found
+    Some(found)
 }
 
 /// How many names the file at `at` has (its hard links), `meta` being its own.
@@ -2780,7 +2780,7 @@ fn sweep_overlay_brains(host: &impl Host, config: &Config, now: SystemTime, mode
                 continue;
             }
             let Ok(inside) = at::open_dir(&brains, &session) else { continue };
-            let (bytes, newest, linked) = measure_at(&inside, MEASURE_DEPTH);
+            let Some((bytes, newest, linked)) = measure_at(&inside, MEASURE_DEPTH) else { continue };
             if linked || age(now, newest) < config.harness_keep.max(config.active_grace) {
                 continue;
             }
@@ -2899,7 +2899,8 @@ fn sweep_overlays_apart(host: &impl Host, config: &Config, now: SystemTime, mode
         // Written lately: its own times, never through a link.
         let (bytes, newest) = if here.kind == at::Kind::Dir {
             let Ok(inside) = at::open_dir(&held, &name) else { continue };
-            measure_overlay_at(&inside, MEASURE_DEPTH)
+            let Some(measured) = measure_overlay_at(&inside, MEASURE_DEPTH) else { continue };
+            measured
         } else {
             (here.len, here.modified.unwrap_or(SystemTime::UNIX_EPOCH))
         };
@@ -2951,13 +2952,14 @@ const MEASURE_DEPTH: usize = 32;
 /// What the folder held open as `dir` holds, at most `depth` folders deep,
 /// never through a link: its files' bytes, the newest time one of them or
 /// a folder in it was written, and whether a file in it has other names.
+/// None where a folder in it could not be listed: what is in that one may be
+/// in use, so nothing is taken for unused by what was seen.
 /// Through the sealed walker (`harness_tools::at`): `openat` on Unix,
 /// handle-relative `NtCreateFile` on Windows.
-fn measure_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64, SystemTime, bool) {
+fn measure_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> Option<(u64, SystemTime, bool)> {
     use crate::harness_tools::at;
     let mut found = (0u64, at::fstat(dir).ok().and_then(|now| now.modified).unwrap_or(SystemTime::UNIX_EPOCH), false);
-    let Ok(names) = at::names(dir) else { return found };
-    for name in names {
+    for name in at::names(dir).ok()? {
         let Ok(now) = at::stat(dir, &name) else { continue };
         match now.kind {
             at::Kind::File => {
@@ -2967,14 +2969,14 @@ fn measure_at(dir: &crate::harness_tools::at::Dir, depth: usize) -> (u64, System
             }
             at::Kind::Dir if depth > 0 => {
                 if let Ok(inner) = at::open_dir(dir, &name) {
-                    let (bytes, newest, linked) = measure_at(&inner, depth - 1);
+                    let (bytes, newest, linked) = measure_at(&inner, depth - 1)?;
                     found = (found.0 + bytes, found.1.max(newest), found.2 || linked);
                 }
             }
             _ => {}
         }
     }
-    found
+    Some(found)
 }
 
 /// A session's own files in its harness's store, looked up by its id: the

@@ -5769,9 +5769,6 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
     // A folder the node laid out became the member's, or is gone: git's
     // excludes are to name it no more, for one the member makes there later.
     let mut handed = false;
-    // What the record names in the running harness's folder, where that one
-    // could not be listed: not said laid out, but still named to git.
-    let mut unlisted: BTreeSet<String> = BTreeSet::new();
     for dir in &dirs {
         let active = dir.as_path() == layout.active;
         let mine = recorded.entry(dir.clone()).or_default();
@@ -5804,9 +5801,6 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             Err(err) => {
                 // What is there is not known: nothing the record names is
                 // forgotten, and git's excludes name it still.
-                if active {
-                    unlisted.extend(mine.keys().cloned());
-                }
                 if warn_anew(&format!("hub skills dir:{}", shown.display()), err.to_string()) {
                     tracing::warn!(at = %shown.display(), "the hub's skills there are left as they are (the folder could not be listed): {err}");
                 }
@@ -5930,8 +5924,11 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             let mut seen = EXCLUDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             seen.get_or_insert_with(HashSet::new).insert(owned.folder_real.clone())
         };
-        if (changed || handed || (first && !laid.is_empty()))
-            && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.made, layout.active, &laid.union(&unlisted).cloned().collect())
+        // All still on record, in any harness's folder: not those laid out
+        // now alone, as one that could not be looked in, or taken away, is
+        // there yet.
+        if (changed || handed || (first && recorded.values().any(|names| !names.is_empty())))
+            && let Err(why) = keep_hub_skills_out_of_git(folder, &owned, layout.made, &recorded)
             && warn_anew(&format!("hub skills exclude:{}", folder.display()), why.clone())
         {
             tracing::warn!(folder = %folder.display(), "the hub's skills may show in git status: {why}");
@@ -5945,20 +5942,21 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
 const HUB_EXCLUDE_START: &str = "# pill: the hub's skills, laid out by the node";
 const HUB_EXCLUDE_END: &str = "# pill: end of the hub's skills";
 
-/// Name each skill folder laid out (`laid`, in `dir` of `folder`) in the
-/// `info/exclude` of the git checkout `folder` is in, in a block of the
-/// node's own beside whatever else the file holds, so `git status` never
-/// shows them; the member's own lines are never changed. An exclude file
-/// in the thread's own folder is the thread's alone: its block names what
-/// is laid out now, and goes with the last. One elsewhere (the checkout a
-/// worktree was made from, as this worktree was: [`exclude_dir`]) is shared
-/// with other threads' worktrees, which may lay out what this one does
-/// not: names are only added there. Outside a checkout, nothing. Read and
-/// written only through folders held open, never through a link
-/// ([`exclude_dir`], [`read_exclude`]).
-fn keep_hub_skills_out_of_git(folder: &Path, owned: &Owned, made: Option<&MadeWorktree>, dir: &Path, laid: &BTreeSet<String>) -> Result<(), String> {
+/// Name each skill folder the node has on record (`recorded`: by the folder
+/// of skills in `folder` it is in, any harness's) in the `info/exclude` of
+/// the git checkout `folder` is in, in a block of the node's own beside
+/// whatever else the file holds, so `git status` never shows them; the
+/// member's own lines are never changed. An exclude file in the thread's own
+/// folder is the thread's alone: its block names what is on record now, and
+/// goes with the last. One elsewhere (the checkout a worktree was made from,
+/// as this worktree was: [`exclude_dir`]) is shared with other threads'
+/// worktrees, which may lay out what this one does not: names are only added
+/// there. Outside a checkout, nothing. Read and written only through folders
+/// held open, never through a link ([`exclude_dir`], [`read_exclude`]).
+fn keep_hub_skills_out_of_git(folder: &Path, owned: &Owned, made: Option<&MadeWorktree>, recorded: &BTreeMap<PathBuf, BTreeMap<String, CopyId>>) -> Result<(), String> {
     let Some((exclude, prefix)) = exclude_of(folder)? else { return Ok(()) };
-    let lines: BTreeSet<String> = laid.iter().map(|slug| format!("/{}{}/{}", gitignore_escaped(&prefix), gitignore_escaped(&dir.to_string_lossy()), gitignore_escaped(slug))).collect();
+    let line = |dir: &Path, slug: &str| format!("/{}{}/{}", gitignore_escaped(&prefix), gitignore_escaped(&dir.to_string_lossy()), gitignore_escaped(slug));
+    let lines: BTreeSet<String> = recorded.iter().flat_map(|(dir, names)| names.keys().map(move |slug| (dir, slug))).map(|(dir, slug)| line(dir, slug)).collect();
     if lines.iter().any(|line| line.chars().any(char::is_control)) {
         return Err("a folder or skill name with a control character in it is never written in a git exclude file".into());
     }
@@ -10823,6 +10821,58 @@ pub(crate) mod tests {
         assert_eq!(put(&claude, &known), LaidOut { slugs: vec!["kit".into(), "notes".into()], changed: false }, "as they were");
         assert_eq!((ours(), excluded()), (record, exclude));
         assert_eq!(git(&folder, &["status", "--porcelain", "--untracked-files=all"]), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On the turn a thread's harness changes, the one before's folder of
+    /// skills that cannot be listed, or opened, keeps its copies: git's
+    /// excludes name them still beside those laid out now, and no more once
+    /// they are taken away.
+    #[cfg(unix)]
+    #[test]
+    fn hub_skills_left_in_another_harnesss_folder_stay_in_gits_excludes() {
+        let dir = scratch("hub-skills-left");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (known, claude, agents) = (shipped_dirs(), PathBuf::from(".claude/skills"), PathBuf::from(".agents/skills"));
+        let given = [hub_skill(&dir, "notes", "v1")];
+        for what in ["unlisted", "unopened"] {
+            let thread = format!("thr_{what}");
+            let folder = thread_folder(&paths, &thread).join("repo");
+            std::fs::create_dir_all(&folder).unwrap();
+            git(&folder, &["init", "--quiet"]);
+            let put = |active: &Path| put_hub_skills(&layout(&given, active, &known), &folder, &[&thread], false, &paths).unwrap();
+            let named = || {
+                let text = std::fs::read_to_string(folder.join(".git/info/exclude")).unwrap();
+                text.lines().filter(|line| line.ends_with("/notes")).map(str::to_owned).collect::<Vec<_>>()
+            };
+            let status = || git(&folder, &["status", "--porcelain", "--untracked-files=all"]);
+            assert_eq!(put(&claude).slugs, ["notes"], "{what}");
+            assert_eq!(named(), ["/.claude/skills/notes"], "{what}");
+
+            let (skills, aside) = (folder.join(&claude), dir.join(format!("aside-{what}")));
+            let extra = |n: usize| skills.join(format!("extra-{n}"));
+            if what == "unlisted" {
+                (0..=at::MAX_NAMES).for_each(|n| drop(std::fs::File::create(extra(n)).unwrap()));
+            } else {
+                std::fs::rename(&skills, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, &skills).unwrap();
+            }
+            assert_eq!(put(&agents), LaidOut { slugs: vec!["notes".into()], changed: true }, "{what}");
+            assert!(skills.join("notes/SKILL.md").exists(), "{what}: left there");
+            assert_eq!(named(), ["/.agents/skills/notes", "/.claude/skills/notes"], "{what}");
+            assert!(!status().contains("/notes/"), "{what}");
+
+            if what == "unlisted" {
+                (0..=at::MAX_NAMES).for_each(|n| std::fs::remove_file(extra(n)).unwrap());
+            } else {
+                std::fs::remove_file(&skills).unwrap();
+                std::fs::rename(&aside, &skills).unwrap();
+            }
+            assert_eq!(put(&agents), LaidOut { slugs: vec!["notes".into()], changed: true }, "{what}");
+            assert!(!skills.join("notes").exists(), "{what}: taken away");
+            assert_eq!(named(), ["/.agents/skills/notes"], "{what}");
+            assert_eq!(status(), "", "{what}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

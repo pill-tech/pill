@@ -873,6 +873,36 @@ fn muse_folders_apart_of_threads_gone_are_swept() {
     assert!(fake.data.join("away/auth.json").is_file(), "nor what a link inside led to");
 }
 
+/// What is in a folder that could not be listed may be in use: neither a
+/// session's brain nor a folder apart with such a one in it is taken for
+/// unused. Listed again, both go.
+#[cfg(unix)]
+#[test]
+fn what_could_not_be_listed_whole_is_not_taken_for_unused() {
+    use crate::harness_tools::at;
+    let mut ids = IdGen::new();
+    let fake = Fake::new("unlisted-kept");
+    let row = fake.thread(&mut ids, "antigravity");
+    let brain = fake.data.join("threads").join(row.thread.as_str()).join(crate::harness_tools::overlay_brains()).join(S3);
+    let apart = fake.data.join(crate::harness_tools::MUSE_OVERLAYS).join("thr_01JD00000000000000000000ZZ");
+    let inside = [brain.join("artifacts"), apart.join("muse")];
+    for dir in &inside {
+        std::fs::create_dir_all(dir).unwrap();
+        (0..=at::MAX_NAMES).for_each(|n| drop(std::fs::File::create(dir.join(n.to_string())).unwrap()));
+    }
+    let past = later(config().harness_keep + DAY);
+    let swept = sweep(&fake, &config(), past);
+    assert_eq!((swept.sessions, swept.errors), (0, 0), "{swept:?}");
+    assert!(inside.iter().all(|dir| dir.join("0").exists()), "left where they are");
+
+    for dir in &inside {
+        std::fs::remove_file(dir.join("0")).unwrap();
+    }
+    let swept = sweep(&fake, &config(), past);
+    assert_eq!((swept.sessions, swept.errors), (1, 0), "{swept:?}");
+    assert!(!brain.exists() && !apart.exists());
+}
+
 /// Codex's homes apart the node made for threads (`codex-overlays/<thread>`)
 /// go once the thread's folder is gone, the links to their mode home's
 /// sessions taken away themselves, never followed; one of a thread here

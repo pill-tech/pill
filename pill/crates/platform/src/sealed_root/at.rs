@@ -734,12 +734,34 @@ mod unix {
             None
         }
     }
+
+    /// No error, for a call that says one by `errno` alone. (Where it is not
+    /// known how, one from before is taken for that call's.)
+    fn no_error() {
+        // SAFETY: this thread's own `errno`.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *libc::__errno_location() = 0;
+        }
+        // SAFETY: as above.
+        #[cfg(any(target_os = "android", target_os = "netbsd", target_os = "openbsd"))]
+        unsafe {
+            *libc::__errno() = 0;
+        }
+        // SAFETY: as above.
+        #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+        unsafe {
+            *libc::__error() = 0;
+        }
+    }
+
     /// The names in `dir`, `.` and `..` aside: at most [`super::MAX_NAMES`].
     pub fn names(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
         super::every_name(some_names(dir, super::MAX_NAMES)?)
     }
 
-    /// The first `most` names in `dir`, and whether it has more.
+    /// The first `most` names in `dir`, and whether it has more. An error where
+    /// not all could be read, never those read until then as if they were all.
     pub(in crate::sealed_root) fn some_names(dir: &OwnedFd, most: usize) -> io::Result<(Vec<OsString>, bool)> {
         let own = dir.try_clone()?;
         // SAFETY: a descriptor of a folder; on success the stream owns it.
@@ -754,10 +776,17 @@ mod unix {
             // copy of a descriptor shares its offset, so it starts over.
             unsafe { libc::rewinddir(stream) };
             loop {
+                no_error();
                 // SAFETY: as above; the entry is read before the next call.
                 let entry = unsafe { libc::readdir(stream) };
                 if entry.is_null() {
-                    return Ok(false);
+                    // Its end, or an error: `errno` alone says which.
+                    let err = io::Error::last_os_error();
+                    return match err.raw_os_error() {
+                        // (A folder taken away meanwhile has no more in it.)
+                        Some(0 | libc::ENOENT) => Ok(false),
+                        _ => Err(err),
+                    };
                 }
                 // SAFETY: an entry's name is NUL-terminated.
                 let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
@@ -811,6 +840,38 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// A folder the system stops listing with an error is not taken for one
+    /// with nothing more in it; one that is gone is. The system is made to say
+    /// so to this test's thread alone, by a filter of its calls.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_fails_to_be_listed_is_an_error() {
+        /// What `names` says of `dir` where listing any folder ends in `errno`.
+        fn names_failing(dir: &Dir, errno: libc::c_int) -> io::Result<Vec<std::ffi::OsString>> {
+            let op = |code: u32, jf: u8, k: u32| libc::sock_filter { code: code as u16, jt: 0, jf, k };
+            let mut filter = [
+                // The call's number, the first of `seccomp_data`.
+                op(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+                op(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, libc::SYS_getdents64 as u32),
+                op(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | errno as u32),
+                op(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+            let (one, none): (libc::c_ulong, libc::c_ulong) = (1, 0);
+            // SAFETY: a program that outlives the calls, for this thread alone.
+            let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, one, none, none, none) == 0 && libc::prctl(libc::PR_SET_SECCOMP, libc::c_ulong::from(libc::SECCOMP_MODE_FILTER), &program) == 0 };
+            assert!(set, "{}", io::Error::last_os_error());
+            names(dir)
+        }
+        let world = World::new("names-fail");
+        std::fs::write(world.tree().join("there"), "").unwrap();
+        let dir = open_path(&world.tree()).unwrap();
+        let failing = |errno| std::thread::scope(|scope| scope.spawn(|| names_failing(&dir, errno)).join().unwrap());
+        assert_eq!(failing(libc::EIO).unwrap_err().raw_os_error(), Some(libc::EIO));
+        assert!(failing(libc::ENOENT).unwrap().is_empty());
+        assert!(names(&dir).unwrap().contains(&"there".into()));
+    }
 
     /// A socket is made in the folder held, not where a link put in its place leads,
     /// and the caller's own working folder is as it was.
