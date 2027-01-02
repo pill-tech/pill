@@ -4771,7 +4771,7 @@ impl SandboxLinks {
     }
 
     /// The id of the thread's wake under way ([`SandboxLinks::wake`]).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn wake_under_way(&self, thread: &ThreadId) -> Option<u64> {
         self.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).under_way.get(thread).map(|wake| wake.id)
     }

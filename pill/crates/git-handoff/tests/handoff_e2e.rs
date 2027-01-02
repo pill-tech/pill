@@ -4318,6 +4318,7 @@ fn known_commits_are_not_counted_on_with_a_capped_boundary_or_against_what_is_la
 
 /// `main` in `bare` gone on by a merge of each of `others` in turn, whose
 /// tree is the one `main` had: its tip.
+#[cfg(unix)]
 fn merge_each(tmp: &Dir, bare: &Path, others: &[String]) -> String {
     let mut tip = sh(bare, &["rev-parse", "refs/heads/main"]);
     let tree = sh(bare, &["rev-parse", "refs/heads/main^{tree}"]);

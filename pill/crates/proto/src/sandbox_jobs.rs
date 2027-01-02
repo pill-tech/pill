@@ -6756,6 +6756,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         /// The archive of `src` unpacked with no folder named, by a line
         /// that runs in `cwd`, the thread let write in `roots` and a member
         /// having let it land in `let_in`.
+        #[cfg(unix)]
         fn unpack_in(&self, cwd: &std::path::Path, let_in: Option<&str>, roots: &[String]) -> (Option<i32>, String, String) {
             let (size, sha) = self.archive("src", 1);
             run_pack_with("sh", &pull_unpack_line(None, let_in, SELF, "sandbox-job_P.pull.tgz", 1, size, &sha, roots), cwd, &self.home, Some(&self.state), Some(&self.packs))
