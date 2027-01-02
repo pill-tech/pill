@@ -964,23 +964,28 @@ const OUTLINE_PREVIEW_BYTES: usize = 2 * 1024;
 /// it is not given whole when it leaves `view` out, the note never says to
 /// leave it out: that would answer the same outline again.
 ///
-/// The outline itself is held to [`AGENT_READ_ESCAPED`] bytes when it is
-/// the default (`held`): headings, a flag's reason and watched paths are of
-/// any length. Its provenance goes first, then its last headings, counted
-/// in `headings_more`; those listed stay whole, so `section` can name them,
+/// The outline itself, a page's or an earlier version's (`revision`), is
+/// held to [`AGENT_READ_ESCAPED`] bytes, asked or not, so `brief` never
+/// lists less than leaving `view` out does: headings, a flag's reason,
+/// watched paths and what a version says it changed are of any length. Its
+/// provenance goes first, then its last headings, counted in
+/// `headings_more`; those listed stay whole, so `section` can name them,
 /// but for one past [`ENTRY_TEXT_BYTES`].
-pub fn brief_wiki_page_for_a_thread(answer: &mut Value, held: bool) {
+pub fn brief_wiki_page_for_a_thread(answer: &mut Value) {
     let long = answer["page"].get("body").and_then(Value::as_str).filter(|body| escaped_over(body)).map(str::len);
     brief_wiki_page(answer);
     answer["view"] = json!(ReadView::Brief);
     if let Some(bytes) = long {
         answer["note"] = json!(format!("an outline and preview of a {bytes}-byte page, not its body: pass section=\"<heading>\" (shown in headings) for one section, or view=\"full\" for the whole body"));
     }
-    if !held || json_bytes(answer) <= AGENT_READ_ESCAPED {
+    if json_bytes(answer) <= AGENT_READ_ESCAPED {
         return;
     }
-    let page = &mut answer["page"];
-    bound_text(page, "stale_reason");
+    let key = if answer.get("page").is_some() { "page" } else { "revision" };
+    let Some(page) = answer.get_mut(key).filter(|page| page["headings"].is_array()) else { return };
+    for text in ["stale_reason", "change_summary", "superseded"] {
+        bound_text(page, text);
+    }
     for key in ["watch_paths", "review_paths", "retention_sources"] {
         bound_names(page, key);
     }
@@ -1009,7 +1014,7 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value, held: bool) {
     page["headings_more"] = json!(more + headings.len());
     let overhead = json_bytes(answer);
     let (kept, dropped) = cap_json_array(headings, AGENT_READ_ESCAPED, overhead);
-    let page = &mut answer["page"];
+    let page = &mut answer[key];
     page["headings"] = json!(kept);
     page["headings_more"] = json!(more + dropped);
     if more + dropped == 0 {
@@ -1552,10 +1557,10 @@ mod tests {
         };
         for (long, kept) in [(39, 3), (300, 1), (20_000, 0)] {
             let mut direct = page(long);
-            brief_wiki_page_for_a_thread(&mut direct, true);
+            brief_wiki_page_for_a_thread(&mut direct);
             let mut held = page(long);
             cap_wiki_read_provenance(&mut held);
-            brief_wiki_page_for_a_thread(&mut held, true);
+            brief_wiki_page_for_a_thread(&mut held);
             assert_eq!(direct, held, "{long}");
             let page = &held["page"];
             assert_eq!((&page["source_threads"], &page["source_threads_omitted"]), (&json!(["thr_7", "thr_8", "thr_9"]), &json!(7)));
@@ -1566,7 +1571,7 @@ mod tests {
 
     /// Wave 29A: an outline over its size keeps the newest of the commits
     /// that flagged its page, and the first of its paths and retention
-    /// sources; one asked for keeps every one of them.
+    /// sources; one that fits keeps every one of them.
     #[test]
     fn an_outline_keeps_the_newest_review_commits_and_the_first_paths() {
         let names = |of: &str| (0..32).map(|n| format!("{of}{n:038}")).collect::<Vec<_>>();
@@ -1575,7 +1580,7 @@ mod tests {
             json!({ "page": { "slug": "big", "body": body, "watch_paths": names("w/"), "review_paths": names("r/"), "review_commits": names("c0"), "retention_sources": names("s/") }, "rev": 1 })
         };
         let mut over = page(&" of a long heading".repeat(16));
-        brief_wiki_page_for_a_thread(&mut over, true);
+        brief_wiki_page_for_a_thread(&mut over);
         let cut = &over["page"];
         assert_eq!((&cut["review_commits"], &cut["review_commits_omitted"]), (&json!(names("c0")[29..]), &json!(29)));
         for (key, of) in [("watch_paths", "w/"), ("review_paths", "r/"), ("retention_sources", "s/")] {
@@ -1584,10 +1589,52 @@ mod tests {
             assert_eq!((&cut[key], &cut[format!("{key}_omitted")]), (&json!(names(of)[..kept]), &json!(32 - kept)), "{key}");
         }
         assert!(json_bytes(&over) <= AGENT_READ_ESCAPED, "{} B", json_bytes(&over));
-        // One asked for is not held.
-        let mut asked = page("");
-        brief_wiki_page_for_a_thread(&mut asked, false);
-        assert_eq!((&asked["page"]["review_commits"], asked["page"].get("review_commits_omitted")), (&json!(names("c0")), None));
+        // One that fits is left as it is.
+        let mut fits = page("");
+        brief_wiki_page_for_a_thread(&mut fits);
+        assert!(json_bytes(&fits) <= AGENT_READ_ESCAPED, "the premise: {} B", json_bytes(&fits));
+        assert_eq!((&fits["page"]["review_commits"], fits["page"].get("review_commits_omitted")), (&json!(names("c0")), None));
+    }
+
+    /// Wave 23C follow-up: an earlier version's outline is held as a page's
+    /// is, its `revision` alone changed: what it says it changed and
+    /// replaced cut as sent, its last headings counted, no `page` made up.
+    #[test]
+    fn an_earlier_versions_outline_is_held_as_a_pages_is() {
+        let version = |heading: &str, said: &str| {
+            let body: String = (0..70).map(|n| format!("## Part {n:02}{heading}\n{}\n", "w".repeat(400))).collect();
+            json!({ "revision": { "slug": "big", "version": 3, "body": body, "change_summary": said, "superseded": said }, "current_version": 9, "rev": 1 })
+        };
+        for said in ["x", "é", "\"", "\u{1}"] {
+            let mut over = version(&" of a long heading".repeat(16), &said.repeat(20_000));
+            brief_wiki_page_for_a_thread(&mut over);
+            assert!(json_bytes(&over) <= AGENT_READ_ESCAPED && over.get("page").is_none(), "{said:?}: {} B", json_bytes(&over));
+            assert_eq!((&over["view"], &over["current_version"]), (&json!("brief"), &json!(9)));
+            assert!(over["note"].as_str().unwrap().contains("pass version=3 with section="), "{over}");
+            let one = &over["revision"];
+            for key in ["change_summary", "superseded"] {
+                let text = one[key].as_str().unwrap();
+                assert!(text.ends_with('…') && json_bytes(&one[key]) - 2 <= ENTRY_TEXT_BYTES, "{said:?} {key}: {text}");
+            }
+            let listed = one["headings"].as_array().unwrap();
+            assert!(!listed.is_empty() && listed.len() < WIKI_HEADINGS_LISTED, "{one}");
+            assert_eq!(one["headings_more"], json!(70 - listed.len()), "those past the sixty listed are counted too");
+            assert_eq!(listed[0], json!(format!("## Part 00{}", " of a long heading".repeat(16))), "whole, so `section` can name it");
+        }
+        // Headings alone over it, each past what one text may take.
+        let mut long = version(&"h".repeat(9_000), "Written");
+        brief_wiki_page_for_a_thread(&mut long);
+        let one = &long["revision"];
+        assert!(json_bytes(&long) <= AGENT_READ_ESCAPED && one["change_summary"] == "Written", "{} B", json_bytes(&long));
+        assert!(one["headings"].as_array().unwrap().iter().all(|heading| heading.as_str().unwrap().ends_with('…') && json_bytes(heading) - 2 <= ENTRY_TEXT_BYTES), "{one}");
+        // One that fits says its own words whole.
+        let mut fits = version("", &"y".repeat(2 * ENTRY_TEXT_BYTES));
+        brief_wiki_page_for_a_thread(&mut fits);
+        assert_eq!((&fits["revision"]["change_summary"], &fits["revision"]["headings_more"]), (&json!("y".repeat(2 * ENTRY_TEXT_BYTES)), &json!(10)));
+        // Neither a page nor a version: nothing to hold.
+        let mut none = json!({ "rows": "z".repeat(AGENT_READ_ESCAPED) });
+        brief_wiki_page_for_a_thread(&mut none);
+        assert!(none.get("page").is_none() && none.get("revision").is_none());
     }
 
     /// Wave 23B: a list that fits, to the last byte, is left as it is; one
@@ -2099,7 +2146,7 @@ mod tests {
             page.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             let mut answer = json!({ "page": page, "freshness": "fresh", "body_over_soft_limit": true, "rev": 1 });
             assert!(outlined_for_a_thread(&answer));
-            brief_wiki_page_for_a_thread(&mut answer, true);
+            brief_wiki_page_for_a_thread(&mut answer);
             assert!(json_bytes(&answer) <= AGENT_READ_ESCAPED && json_bytes(&answer) < 10_000, "{} B", json_bytes(&answer));
             assert!(answer["page"].get("body").is_none() && !answer["note"].as_str().unwrap().contains("omit view"), "{answer}");
             (answer, body)

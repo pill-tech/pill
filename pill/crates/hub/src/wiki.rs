@@ -86,7 +86,7 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
     // Never cut unseen: an outline has no `body`, and says how to read on.
     let outlined = name == "wiki.read" && agent && page_view.is_none() && page_section.is_none() && crate::projection::outlined_for_a_thread(&answer);
     if agent && (outlined || page_view == Some(ReadView::Brief)) {
-        crate::projection::brief_wiki_page_for_a_thread(&mut answer, outlined);
+        crate::projection::brief_wiki_page_for_a_thread(&mut answer);
     } else if page_view == Some(ReadView::Brief) {
         crate::projection::brief_wiki_page(&mut answer);
         answer["view"] = json!(ReadView::Brief);
@@ -164,6 +164,8 @@ fn assets_for_a_thread(answer: &mut Value) {
 const BODIES_OMITTED_NOTE: &str = "bodies omitted; pass `bodies: true`";
 /// What a thread's cut history says: the way to the versions left off it.
 const HISTORY_CUT_NOTE: &str = "Older ones left off to stay near 4 KB: pass `before` = `next_before` for them, or read one with `wiki_read` and its `version`.";
+/// What a thread's history says when its `limit` alone left older versions.
+const HISTORY_MORE_NOTE: &str = "Older versions remain: pass `before` = `next_before`.";
 
 /// `wiki.history` as a thread reads it (Hill-Climb Wave 23C): a note when
 /// its bodies were left out by default (`defaulted_off`), and its revisions
@@ -171,9 +173,12 @@ const HISTORY_CUT_NOTE: &str = "Older ones left off to stay near 4 KB: pass `bef
 /// one kept whole: a body cut short would be compared or restored as the
 /// page's own words. So the newest alone may be over the cap. With older
 /// versions still to read, left off here or past the `limit`, its
-/// `next_before` is the last one kept, so reading on skips none.
+/// `next_before` is the last one kept, so reading on skips none, and its
+/// note says to pass it as `before`.
 fn history_for_a_thread(answer: &mut Value, defaulted_off: bool) {
     use crate::projection;
+    // What was left out by default, before what there is to read on.
+    let noted = |note: &str| if defaulted_off { format!("{BODIES_OMITTED_NOTE}. {note}") } else { note.to_owned() };
     if defaulted_off {
         answer["note"] = json!(BODIES_OMITTED_NOTE);
     }
@@ -184,11 +189,11 @@ fn history_for_a_thread(answer: &mut Value, defaulted_off: bool) {
     // answer is measured: no version kept is longer written out.
     if oldest > 1 {
         answer["next_before"] = json!(newest);
+        answer["note"] = json!(noted(HISTORY_MORE_NOTE));
     }
     // One revision is never cut, so it never says it was.
     if many {
-        let cut = if defaulted_off { format!("{BODIES_OMITTED_NOTE}. {HISTORY_CUT_NOTE}") } else { HISTORY_CUT_NOTE.to_owned() };
-        projection::hold_list(answer, "revisions", projection::Keep::First, NEXT_BEFORE_BYTES, &cut);
+        projection::hold_list(answer, "revisions", projection::Keep::First, NEXT_BEFORE_BYTES, &noted(HISTORY_CUT_NOTE));
     }
     let last = version(answer["revisions"].as_array().and_then(|kept| kept.last()));
     if last > 1 {
@@ -1029,7 +1034,22 @@ mod tests {
         assert_eq!((revisions(&one).len(), &one["revisions"][0]["body"]), (1, &json!(giant)));
         assert_eq!((&one["truncated"], &one["remaining"], &one["note"], &one["next_before"]), (&json!(true), &json!(19), &json!(HISTORY_CUT_NOTE), &json!(21)));
         let alone = history(&agent, json!({ "bodies": true, "limit": 1 })).await;
-        assert_eq!((revisions(&alone).len(), &alone["revisions"][0]["body"], uncut(&alone), &alone["next_before"]), (1, &json!(giant), true, &json!(21)));
+        assert_eq!((revisions(&alone).len(), &alone["revisions"][0]["body"], &alone["note"], &alone["next_before"]), (1, &json!(giant), &json!(HISTORY_MORE_NOTE), &json!(21)));
+        assert!(alone.get("truncated").is_none() && alone.get("remaining").is_none());
+
+        // Held by `limit` alone: how to read on is said, after what was
+        // left out by default, and never of the last page.
+        for (asked, before) in [(json!({}), format!("{BODIES_OMITTED_NOTE}. ")), (json!({ "bodies": false }), String::new())] {
+            let mut args = asked.clone();
+            args["limit"] = json!(2);
+            let some = history(&agent, args.clone()).await;
+            assert_eq!((revisions(&some).len(), &some["next_before"], &some["note"]), (2, &json!(20), &json!(format!("{before}{HISTORY_MORE_NOTE}"))), "{asked}");
+            assert!(some.get("truncated").is_none() && some.get("remaining").is_none(), "{some}");
+            args["before"] = json!(3);
+            let last = history(&agent, args).await;
+            assert_eq!((revisions(&last).len(), last.get("next_before")), (2, None), "{asked}");
+            assert_eq!(last.get("note"), (!before.is_empty()).then(|| json!(BODIES_OMITTED_NOTE)).as_ref(), "{asked}");
+        }
 
         // A member's pages are the record's own: older than `before`, with
         // no `next_before`; nothing is older than the first.
