@@ -1127,24 +1127,21 @@ fn putting_a_profile_back_may_itself_be_cut_short() {
 
 /// A folder a run shut its owner out of (`chmod 000`) goes with what an
 /// adoption keeps, as it is cleared and as the profile is put back, and what a
-/// link in it leads to stays. As root nothing is shut, so this tells only where
-/// it runs as another user.
+/// link in it leads to stays. As root nothing is shut, and this would tell
+/// nothing: it fails there, so run it as another user.
 #[test]
 fn what_an_adoption_keeps_goes_with_a_folder_a_run_made_unreadable() {
     let set_mode = |folder: &Path, mode| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
     let outside = scratch("adoption-shut-outside");
     put(&outside, "keep", "x");
     set_mode(&outside, 0o500);
-    // SAFETY: geteuid takes no arguments and never fails.
-    let root = unsafe { libc::geteuid() } == 0;
     let shut_in = |folder: &Path| {
         let shut = folder.join("made/shut");
         put(&shut, "f", "x");
         symlink(&outside, shut.join("link")).unwrap();
         set_mode(&shut, 0o000);
-        if !root {
-            assert_eq!(std::fs::read_dir(&shut).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "the premise: it is shut");
-        }
+        let listed = std::fs::read_dir(&shut).map(drop).map_err(|err| err.kind());
+        assert_eq!(listed, Err(std::io::ErrorKind::PermissionDenied), "the premise: chmod 000 shuts this user out. It never does root: run this as another user");
     };
 
     // Done but for the cleaning: what was before goes.

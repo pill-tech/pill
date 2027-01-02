@@ -2253,3 +2253,7 @@ fn is_staging(slug: &str) -> bool {
 
 #[cfg(all(test, unix))]
 pub(super) mod tests;
+
+/// The module above is Unix's alone.
+#[cfg(all(test, windows))]
+mod windows_tests;
