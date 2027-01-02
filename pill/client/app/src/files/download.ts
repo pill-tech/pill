@@ -95,6 +95,28 @@ export interface DocumentLike {
   body?: { append(el: AnchorLike): void } | null;
 }
 
+type Toasts = typeof import("../kit/Toast");
+let toasts: Toasts | null = null;
+/** What was asked of the toasts and waits for them to load. */
+let waiting = 0;
+
+/**
+ * Runs `run` with the toasts: at once when they are loaded, so a transfer's bar is down before whoever it failed for
+ * says so in a toast of their own. Until then, and behind anything still waiting, in the order it was asked.
+ */
+function withToasts(run: (m: Toasts) => void): void {
+  if (toasts && !waiting) return run(toasts);
+  waiting++;
+  void import("../kit/Toast").then(
+    (m) => {
+      toasts = m;
+      waiting--;
+      run(m);
+    },
+    () => void waiting--,
+  );
+}
+
 function defaultEnv(): DownloadEnv {
   const g = globalThis as unknown as {
     navigator?: NavigatorLike;
@@ -113,10 +135,9 @@ function defaultEnv(): DownloadEnv {
     clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
     createObjectURL: (b) => URL.createObjectURL(b),
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
-    // Already loaded by the app by the time anything is saved; each runs in the order it was asked.
-    toast: (opts) => void import("../kit/Toast").then((m) => void m.toast(opts), () => {}),
-    updateToast: (id, patch) => void import("../kit/Toast").then((m) => void m.updateToast(id, patch), () => {}),
-    dismissToast: (id) => void import("../kit/Toast").then((m) => m.dismissToast(id), () => {}),
+    toast: (opts) => withToasts((m) => void m.toast(opts)),
+    updateToast: (id, patch) => withToasts((m) => void m.updateToast(id, patch)),
+    dismissToast: (id) => withToasts((m) => m.dismissToast(id)),
   };
 }
 

@@ -7,11 +7,15 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { loadMany } from "../../test/ts.mjs";
 
 const STUBS = {
   "../sync": "const read = (...a) => globalThis.__dl.read(...a), the = () => globalThis.__dl.the();",
 };
+/** The app's toasts (`kit/Toast`), which `download.ts` loads when one is first shown: stand-ins that keep what they did. */
+const KIT = `data:text/javascript,${encodeURIComponent("const did = (...a) => void globalThis.__kit.push(a); export const toast = (t) => did('up', t.id), updateToast = (id) => did('moved', id), dismissToast = (id) => did('down', id);")}`;
+registerHooks({ resolve: (spec, ctx, next) => (spec === "../kit/Toast" ? { url: KIT, shortCircuit: true } : next(spec, ctx)) });
 const [D0, N, W, SS, L, I] = await loadMany(["files/download", "platform/native", "platform/web", "files/streamSave", "deliverables/localBytes", "md/imageRef"], STUBS);
 // Saving by a ticket is `streamSave.ts`'s; everything else here is `download.ts`'s (one copy of each, shared).
 const D = { ...D0, saveStreamTarget: SS.saveStreamTarget };
@@ -31,9 +35,10 @@ const hubFile = (body = "", extra = {}) => new Response(body, { status: 200, hea
 
 /**
  * A page for a save to run in: its device (`nav`, `platform`), its links (`clicked`, `appended`), its timers (run by
- * hand), its fetches, and the hub's reads (`tickets`: what `files.stream_ticket` answers).
+ * hand), its fetches, and the hub's reads (`tickets`: what `files.stream_ticket` answers). `kit`: its toasts are the
+ * app's own (`KIT`), not the page's lists.
  */
-function page({ nav = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131" }, platform, fetched = () => hubFile("x"), ticket = { size: 1234, media_type: "video/mp4", name: "clip.mp4" }, media } = {}) {
+function page({ nav = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131" }, platform, fetched = () => hubFile("x"), ticket = { size: 1234, media_type: "video/mp4", name: "clip.mp4" }, media, kit = false } = {}) {
   const s = { clicked: [], appended: [], removed: 0, fetches: [], timers: [], revoked: [], asked: [], toasts: [], updates: [], dismissed: [], now: 1_000_000 };
   globalThis.__dl = {
     toasts: s.toasts,
@@ -45,6 +50,7 @@ function page({ nav = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131" 
   // `answers` (the HEAD check) reads the page's own `fetch`.
   globalThis.fetch = async (url, init = {}) => (s.fetches.push([init.method ?? "GET", String(url)]), fetched(String(url), init));
   let blobs = 0;
+  if (kit) D.setDownloadEnv({})();
   D.setDownloadEnv({
     platform: () => platform ?? W.createWebBridge({}),
     navigator: () => nav,
@@ -70,9 +76,7 @@ function page({ nav = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131" 
     clearTimeout: (id) => s.timers[id - 1] && (s.timers[id - 1].done = true),
     createObjectURL: (b) => ((s.lastBlob = b), `blob:${ORIGIN}/${++blobs}`),
     revokeObjectURL: (u) => s.revoked.push(u),
-    toast: (t) => s.toasts.push(t),
-    updateToast: (id, patch) => s.updates.push([id, patch]),
-    dismissToast: (id) => s.dismissed.push(id),
+    ...(kit ? {} : { toast: (t) => s.toasts.push(t), updateToast: (id, patch) => s.updates.push([id, patch]), dismissToast: (id) => s.dismissed.push(id) }),
   });
   /** Runs every timer set for `ms`, as if that long went by. */
   s.run = (ms) => {
@@ -684,6 +688,29 @@ test("Download pressed twice in its first moment brings no toast before its time
   quick.done();
   s.run(1000);
   assert.equal(s.toasts.length, 1, "over in its first moment: never one");
+});
+
+test("a download's bar is down the moment its read ends, before anything else is said; what is asked as the toasts load is done in order", async () => {
+  const did = (globalThis.__kit = []);
+  const s = page({ kit: true });
+  const start = () => {
+    const via = D.transfer("page.html");
+    via.onProgress({ loaded: 1 * MiB, total: 13 * MiB });
+    s.run(150);
+    return via;
+  };
+  const first = start();
+  first.done();
+  assert.deepEqual(did, [], "the toasts are loaded when one is first shown");
+  await new Promise((r) => setTimeout(r, 50));
+  const [[, one]] = did;
+  assert.deepEqual(did, [["up", one], ["down", one]], "never left up by a read that ended as they loaded");
+  did.length = 0;
+  const second = start();
+  const [[, two]] = did;
+  assert.notEqual(two, one);
+  second.done();
+  assert.deepEqual(did, [["up", two], ["down", two]], "at once: a failure said next finds no bar");
 });
 
 test("Cancel on a download stops its read: nothing saved, nothing handed to Safari, no failure said", async () => {

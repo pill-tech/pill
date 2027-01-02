@@ -389,9 +389,20 @@ test("P2-4: a Download that fails once its view is closed says so", async () => 
   await go({ kind: "none" });
   await app.until(`!document.querySelector(${J(DLV)})`, 10_000);
   assert.ok(await app.run(`!!document.querySelector(${J(BAR)})`), "it reads on");
-  await app.run(`(Object.assign(__lg, { dropAt: 5 * 1048576, holdAt: 0 }), true)`);
-  await app.until(`${toasts}.some((t) => t.startsWith("Report.html did not download."))`, 15_000);
-  assert.equal(await app.run(`!!document.querySelector(${J(BAR)})`), false, "its bar goes");
+  // Looked at as the page first says so, not some time after: the bar is down by then, never beside the words.
+  const said = `${toasts}.some((t) => t.startsWith("Report.html did not download."))`;
+  await app.run(`(() => {
+    const look = new MutationObserver(() => {
+      if (!${said}) return;
+      look.disconnect();
+      __lg.barAsSaid = !!document.querySelector(${J(BAR)});
+    });
+    look.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-leaving"] });
+    return Object.assign(__lg, { dropAt: 5 * 1048576, holdAt: 0 }), true;
+  })()`);
+  await app.until(`__lg.barAsSaid !== undefined`, 15_000);
+  assert.equal(await app.run(`__lg.barAsSaid`), false, "its bar goes before its failure is said");
+  assert.equal(await app.run(`!!document.querySelector(${J(BAR)})`), false, "and stays down");
 });
 
 test("a Download whose toast was put away brings it back when pressed again; its own Cancel says nothing went wrong", async () => {
