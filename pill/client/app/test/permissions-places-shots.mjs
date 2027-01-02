@@ -132,7 +132,8 @@ for (const [view, width, height, finger] of VIEWS) {
       pictures.push(["drive-needs-access", STATES[0][1], ...drives], ["drive-needs-access-27-3", STATES[2][1], ...drives]);
       if (view !== "narrow") pictures.push(["27-3-first", STATES[2][1], "places-top", PLACES[1], ".pcu .us-row-v", ".us-lead"]);
       for (const [state, row, name, screen, there, el] of pictures) {
-        // Files on a page of its own each time: opened a second time on one page, it is drawn without the drives stood in.
+        // Files on a page of its own each time: the demo's machine is from before `files.recent`, which is not stood in, so
+        // once Files has asked it the page takes the machine as older and asks it for no drives again.
         if (name === "files") await fresh();
         if (RTL) await app.run(`(document.documentElement.dir = "rtl", true)`);
         await app.run(`window.__mac.set({ row: ${J(row)} })`);
