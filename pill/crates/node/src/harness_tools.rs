@@ -12546,6 +12546,24 @@ NOTES = "1"
         }
     }
 
+    /// Whether `at` is the node's link to `to`, as [`overlay_link`] makes one
+    /// here: a symbolic link; on Windows a junction to a folder, and a second
+    /// name of a file.
+    fn links_to(at: &Path, to: &Path) -> bool {
+        #[cfg(not(windows))]
+        {
+            std::fs::read_link(at).is_ok_and(|now| now == to)
+        }
+        #[cfg(windows)]
+        {
+            if to.is_dir() {
+                return std::fs::read_link(at).is_ok_and(|now| sealed_root::windows_absolute(&now).unwrap() == sealed_root::windows_absolute(to).unwrap());
+            }
+            let file = |at: &Path| sealed_root::FileIdentity::of_path_unless_link(at).ok().flatten();
+            file(to).is_some() && file(at) == file(to)
+        }
+    }
+
     /// B126-FU2: Muse's own configuration folder for a thread whose working
     /// folder is shared reads its run's mode's home (`XDG_CONFIG_HOME`,
     /// `.modes/<mode>/xdg/config`), never the shared one's straight. On its
@@ -12565,6 +12583,10 @@ NOTES = "1"
         let shipped = crate::test_files::source("../../harnesses/muse.json");
         let table: HarnessSettings = serde_json::from_str(&std::fs::read_to_string(&shipped).unwrap()).unwrap();
         let settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![table.clone()], ..Default::default() };
+        // The person's own git settings, so `git` leads somewhere.
+        let git = dir.join("home/.config/git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("config"), "theirs").unwrap();
         crate::settings::prepare_home(&table, &paths).unwrap();
         let canonical = paths.harness_home("muse").unwrap().join("xdg/config/muse");
         std::fs::write(canonical.join("auth.json"), "granted").unwrap();
@@ -12576,19 +12598,22 @@ NOTES = "1"
         let own = thread_own(&paths, "thr_mu");
         std::fs::create_dir_all(&own).unwrap();
         let active = Path::new(".pill-overlays/xdg-config/muse/skills");
-        let config = own.join(".pill-overlays/xdg-config");
+        let config = own.join(HUB_OVERLAYS).join(XDG_OVERLAY);
         let run = |mode: RunAuth| {
             let given = hub_skills_env("muse", &paths, "thr_mu", active, &env_of(mode), &[], mode).unwrap();
             assert_eq!(given, vec![("XDG_CONFIG_HOME".to_owned(), config.to_string_lossy().into_owned())]);
         };
         let read = |at: &Path| std::fs::read_to_string(at).unwrap();
-        let is_link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink());
+        let (token, lock) = (canonical.join("auth.json"), canonical.join(".auth.json.lock"));
+        // A mode's home's link to the `shared` file is relative; on Windows
+        // it is that file's second name.
+        let is_link = |at: &Path, shared: &Path| if cfg!(windows) { links_to(at, shared) } else { std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink()) };
         let older = |at: &Path| std::fs::File::options().write(true).open(at).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(600)).unwrap();
 
         // On its own account: every link its mode's home's.
         run(RunAuth::Account);
         for link in [MUSE_TOKEN, MUSE_LOCK, MUSE_SETTINGS, "git"] {
-            assert_eq!(std::fs::read_link(config.join(link)).unwrap(), account.join(link), "{link}");
+            assert!(links_to(&config.join(link), &account.join(link)), "{link}");
         }
         assert_eq!(read(&config.join(MUSE_TOKEN)), "granted");
         // Muse mints a sign-in over the link: promoted to the shared one,
@@ -12598,31 +12623,33 @@ NOTES = "1"
         std::fs::write(config.join(MUSE_TOKEN), "minted").unwrap();
         run(RunAuth::Account);
         assert_eq!(read(&canonical.join("auth.json")), "minted");
-        assert!(is_link(&account.join(MUSE_TOKEN)), "the mode's home's link never written over");
+        assert!(is_link(&account.join(MUSE_TOKEN), &token), "the mode's home's link never written over");
         assert_eq!(read(&account.join(MUSE_TOKEN)), "minted");
-        assert_eq!(std::fs::read_link(config.join(MUSE_TOKEN)).unwrap(), account.join(MUSE_TOKEN));
+        assert!(links_to(&config.join(MUSE_TOKEN), &account.join(MUSE_TOKEN)));
         // An older one: let go, the shared one kept.
         std::fs::remove_file(config.join(MUSE_TOKEN)).unwrap();
         std::fs::write(config.join(MUSE_TOKEN), "stale").unwrap();
         older(&config.join(MUSE_TOKEN));
         run(RunAuth::Account);
         assert_eq!(read(&canonical.join("auth.json")), "minted");
-        assert!(is_link(&config.join(MUSE_TOKEN)));
+        assert!(is_link(&config.join(MUSE_TOKEN), &token));
         // A lock Muse made in the thread's folder: let go and linked again,
-        // the shared home still with none.
-        let lock = canonical.join(".auth.json.lock");
+        // the shared home still with none (on Windows, where a link needs a
+        // file to lead to, with the empty one the node made).
         std::fs::remove_file(config.join(MUSE_LOCK)).unwrap();
-        std::fs::write(config.join(MUSE_LOCK), "").unwrap();
+        std::fs::write(config.join(MUSE_LOCK), "the thread's").unwrap();
         run(RunAuth::Account);
-        assert!(!lock.exists() && is_link(&account.join(MUSE_LOCK)));
-        assert_eq!(std::fs::read_link(config.join(MUSE_LOCK)).unwrap(), account.join(MUSE_LOCK));
-        // Both links lead nowhere yet: Muse taking its lock through them
-        // makes the shared one, the one every other run of the account takes,
-        // and the next run leaves it and the links as they are.
+        assert!(if cfg!(windows) { read(&lock).is_empty() } else { !lock.exists() }, "the thread's lock moved to the shared home");
+        assert!(is_link(&account.join(MUSE_LOCK), &lock));
+        assert!(links_to(&config.join(MUSE_LOCK), &account.join(MUSE_LOCK)));
+        // Both links lead nowhere yet (but on Windows): Muse taking its lock
+        // through them makes the shared one, the one every other run of the
+        // account takes, and the next run leaves it and the links as they are.
         let open = |at: &Path| std::fs::File::options().read(true).write(true).create(true).truncate(false).open(at).unwrap();
         let held = open(&config.join(MUSE_LOCK));
         held.lock().unwrap();
-        assert!(is_link(&config.join(MUSE_LOCK)) && is_link(&account.join(MUSE_LOCK)) && lock.is_file() && !is_link(&lock));
+        assert!(is_link(&config.join(MUSE_LOCK), &lock) && is_link(&account.join(MUSE_LOCK), &lock));
+        assert!(std::fs::symlink_metadata(&lock).is_ok_and(|meta| meta.is_file()), "the shared one is a file, never a link");
         run(RunAuth::Account);
         for at in [&lock, &account.join(MUSE_LOCK), &config.join(MUSE_LOCK)] {
             assert!(matches!(open(at).try_lock(), Err(std::fs::TryLockError::WouldBlock)), "{}: another lock", at.display());
@@ -12635,7 +12662,7 @@ NOTES = "1"
         std::fs::remove_file(config.join(MUSE_SETTINGS)).unwrap();
         std::fs::write(config.join(MUSE_SETTINGS), "{\"schema_version\":1,\"leaked\":true}").unwrap();
         run(RunAuth::Api);
-        assert_eq!(std::fs::read_link(config.join(MUSE_SETTINGS)).unwrap(), api.join(MUSE_SETTINGS));
+        assert!(links_to(&config.join(MUSE_SETTINGS), &api.join(MUSE_SETTINGS)));
         assert_eq!(read(&api.join(MUSE_SETTINGS)), api_body);
         assert_eq!(read(&account.join(MUSE_SETTINGS)), account_body);
         assert!(!canonical.join("settings.json").exists(), "nor the shared home's");
@@ -12643,7 +12670,7 @@ NOTES = "1"
         for link in [MUSE_TOKEN, MUSE_LOCK] {
             assert!(std::fs::symlink_metadata(config.join(link)).is_err(), "{link}");
         }
-        assert_eq!(std::fs::read_link(config.join("git")).unwrap(), api.join("git"));
+        assert!(links_to(&config.join("git"), &api.join("git")));
         // One put there: taken away, never moved anywhere.
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(config.join(MUSE_TOKEN), "stray").unwrap();
@@ -12658,7 +12685,7 @@ NOTES = "1"
         // Back on its own account: linked again.
         run(RunAuth::Account);
         assert_eq!(read(&config.join(MUSE_TOKEN)), "minted");
-        assert_eq!(std::fs::read_link(config.join(MUSE_SETTINGS)).unwrap(), account.join(MUSE_SETTINGS));
+        assert!(links_to(&config.join(MUSE_SETTINGS), &account.join(MUSE_SETTINGS)));
 
         // A thread whose folder is its own, its run's session server named
         // as one of its mode's settings' (#25933): a folder apart over its
@@ -12674,7 +12701,7 @@ NOTES = "1"
         for link in [MUSE_TOKEN, MUSE_LOCK] {
             assert!(std::fs::symlink_metadata(apart.join(link)).is_err(), "{link}: no sign-in through the gateway");
         }
-        assert_eq!(std::fs::read_link(apart.join("muse/skills")).unwrap(), api.join("muse/skills"));
+        assert!(links_to(&apart.join("muse/skills"), &api.join("muse/skills")));
         // A sign-in put in it through the gateway: taken away, never moved.
         std::fs::write(apart.join(MUSE_TOKEN), "stray").unwrap();
         assert_eq!(filtered(RunAuth::Api, &api), apart);
@@ -12684,13 +12711,13 @@ NOTES = "1"
         // there promoted to the shared one, the mode's home's link kept.
         clash(&account);
         assert_eq!(filtered(RunAuth::Account, &account), apart);
-        assert_eq!(std::fs::read_link(apart.join(MUSE_TOKEN)).unwrap(), account.join(MUSE_TOKEN));
+        assert!(links_to(&apart.join(MUSE_TOKEN), &account.join(MUSE_TOKEN)));
         std::fs::remove_file(apart.join(MUSE_TOKEN)).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(apart.join(MUSE_TOKEN), "minted apart").unwrap();
         assert_eq!(filtered(RunAuth::Account, &account), apart);
         assert_eq!(read(&canonical.join("auth.json")), "minted apart");
-        assert!(is_link(&account.join(MUSE_TOKEN)) && read(&account.join(MUSE_TOKEN)) == "minted apart");
+        assert!(is_link(&account.join(MUSE_TOKEN), &token) && read(&account.join(MUSE_TOKEN)) == "minted apart");
         // Once the clash is gone: the folder apart taken away, a sign-in
         // minted in it kept as the shared one first, never onto the link.
         std::fs::remove_file(apart.join(MUSE_TOKEN)).unwrap();
@@ -12700,7 +12727,8 @@ NOTES = "1"
         assert_eq!(filtered(RunAuth::Account, &account), account);
         assert!(!apart.exists());
         assert_eq!(read(&canonical.join("auth.json")), "minted last");
-        assert!(is_link(&account.join(MUSE_TOKEN)));
+        assert!(is_link(&account.join(MUSE_TOKEN), &token));
+        assert_eq!(read(&git.join("config")), "theirs", "nothing taken away through a link");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
