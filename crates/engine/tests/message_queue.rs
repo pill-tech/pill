@@ -104,8 +104,11 @@ impl Harness for HeldHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.prompts.lock().unwrap().push(request.prompt.clone());
+        // A recorded prompt is the tests' sign that this turn is running, so it
+        // comes last: by then `finish` reaches the turn and its request is in.
+        let finish = self.finish.subscribe();
         self.requests.lock().unwrap().push(request.clone());
+        self.prompts.lock().unwrap().push(request.prompt.clone());
         let answer = self.asks.then(|| {
             // Only the engine can mint a request id it will honour, so the
             // question has to go through controls rather than the stream.
@@ -120,7 +123,6 @@ impl Harness for HeldHarness {
                 multi_select: false,
             }])
         });
-        let finish = self.finish.subscribe();
         let steering = controls.steering;
         let prompts = self.prompts.clone();
         let gate = self.mailbox_gate.lock().unwrap().take();
@@ -815,6 +817,12 @@ async fn queued_text_waits_for_a_steerable_turn_even_with_legacy_policy() {
     wait_for(
         || user_messages(&core).iter().any(|m| m == "first queued"),
         "first queued turn",
+    )
+    .await;
+    // The transcript has the message before the agent has the turn.
+    wait_for(
+        || prompts.lock().unwrap().iter().any(|p| p == "first queued"),
+        "the agent to start the first queued turn",
     )
     .await;
     assert_eq!(queue_texts(&core), vec!["second queued"]);
