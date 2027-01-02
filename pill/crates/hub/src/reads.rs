@@ -11652,7 +11652,7 @@ mod held_from_threads {
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
         let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", "tts.status", pill_proto::reads::DOWNLOAD_LINK_READ, pill_proto::reads::NODE_DIAGNOSTICS_READ] {
+        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "node.telemetry", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", "tts.status", pill_proto::reads::DOWNLOAD_LINK_READ, pill_proto::reads::NODE_DIAGNOSTICS_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
         }
@@ -11666,7 +11666,7 @@ mod held_from_threads {
         // F3): refused across a sealed wall by its handler, tried here, or
         // answered of what the caller itself may see, as said of each. One it
         // gains later fails until its handler was read and it is said here.
-        const REFUSED_SEALED: [&str; 8] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "models.search", "node.detect_local_skills", "pill_router.probe", "tts.status"];
+        const REFUSED_SEALED: [&str; 9] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "models.search", "node.detect_local_skills", "node.telemetry", "pill_router.probe", "tts.status"];
         const HELD_TO_ITS_SIGHT: [(&str, &str); 12] = [
             ("channel.in_app_feed", "the member's, or his assistant thread's alone"),
             ("hub.reset_plan", "the accounts its work reaches (`reach::reaching`)"),

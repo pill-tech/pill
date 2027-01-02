@@ -2010,6 +2010,8 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         // node's own skill folders, the workspace's (lazy tools since TP-2).
         "skill.get_file" => built_on_heap(|| answer_skill_get_file(record, with, actor, name, args)),
         "node.detect_local_skills" => built_on_heap(|| answer_node_detect_local_skills(record, with, actor, name, args)),
+        // A machine's live telemetry, asked of the machine itself.
+        "node.telemetry" => built_on_heap(|| answer_node_telemetry(record, with, actor, name, args)),
         // What the machines are signed in to on forges, and a Git account
         // checked before it is added: the workspace's, never across a
         // sealed wall. A thread never sends a token: it names a kept
@@ -2850,6 +2852,14 @@ async fn answer_node_detect_local_skills(record: &Record, with: &crate::registry
     crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
     crate::reads::held_from_vm(record, actor, name).await?;
     crate::skills::detect_local_skills(with.way, record, actor, &with.owners_machines(record, actor).await?, args).await
+}
+
+/// `node.telemetry`, for [`read_here`]: what runs on a machine, held as what
+/// is found on its disk is ([`answer_node_detect_local_skills`]).
+async fn answer_node_telemetry(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
+    crate::reads::held_from_vm(record, actor, name).await?;
+    crate::files::machine_telemetry(with.way, record, actor, &with.owners_machines(record, actor).await?, args).await
 }
 
 /// `git.detect` and `git.verify`, for [`read_here`].

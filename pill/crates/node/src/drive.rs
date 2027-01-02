@@ -106,6 +106,8 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // So does a piece of a skill's file or bundle; a look at the node's
         // own skill folders is answered under its own id.
         HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => None,
+        // A read of the machine's telemetry is answered under its own id.
+        HubFrame::ReadMachineTelemetry(_) => None,
         // The hub's MCP servers' frames are taken beside the line
         // (`crate::mcp_proxy`), never as orders.
         HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_) => None,
@@ -176,6 +178,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::SkillBlobPiece(_)
         | HubFrame::SkillBundlePiece(_)
         | HubFrame::DetectLocalSkills(_)
+        | HubFrame::ReadMachineTelemetry(_)
         | HubFrame::McpHostCatalog(_)
         | HubFrame::McpProxyReq(_)
         | HubFrame::McpProxyReply(_)
@@ -404,6 +407,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::SkillBlobPiece(_) => "SkillBlobPiece",
         HubFrame::SkillBundlePiece(_) => "SkillBundlePiece",
         HubFrame::DetectLocalSkills(_) => "DetectLocalSkills",
+        HubFrame::ReadMachineTelemetry(_) => "ReadMachineTelemetry",
         HubFrame::McpHostCatalog(_) => "McpHostCatalog",
         HubFrame::McpProxyReq(_) => "McpProxyReq",
         HubFrame::McpProxyReply(_) => "McpProxyReply",
@@ -552,6 +556,13 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, mut raw: String, sessi
     }
     if let HubFrame::ReadSession(order) = frame {
         sessions::read_page(node, order);
+        return;
+    }
+    // The machine's telemetry, read off the line (the link takes it beside
+    // the orders; one that came this way anyway is answered too, or refused
+    // where this node is a sandbox).
+    if let HubFrame::ReadMachineTelemetry(order) = frame {
+        crate::telemetry::take(node, order, node.shared.in_sandbox());
         return;
     }
     // Files are read and searched off the line of orders.
@@ -1368,7 +1379,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::ToolCatalog(_) => Ok(()),
         // Taken by the line itself (`link`), never an order.
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => Ok(()),
-        HubFrame::AskerChecked(_) | HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
+        HubFrame::AskerChecked(_) | HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) | HubFrame::ReadMachineTelemetry(_) => Ok(()),
         // Taken beside the line (`crate::mcp_proxy`); one that came this
         // way anyway goes to it still.
         frame @ (HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_)) => {

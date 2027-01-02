@@ -70,6 +70,8 @@ pub struct Seen {
     pub bundle_reads: Vec<pill_proto::ReadSkillBundle>,
     /// What the node said of its own skill folders, in order.
     pub local_skills: Vec<pill_proto::LocalSkillsDetected>,
+    /// What the node said of its machine's telemetry, in order.
+    pub telemetry: Vec<pill_proto::wire::MachineTelemetryFrame>,
     /// What jobs the hub ran printed and how they ended, in order.
     pub job_out: Vec<pill_proto::wire::JobOut>,
     /// Routines' frames (watch events and states, script results), in order.
@@ -1226,6 +1228,7 @@ impl Shared {
                 seen.bundle_reads.push(read);
             }
             NodeFrame::LocalSkillsDetected(found) => seen.local_skills.push(found),
+            NodeFrame::MachineTelemetry(said) => seen.telemetry.push(said),
             // The hub's MCP servers: nothing a stand-in hub carries.
             NodeFrame::McpProxyReq(_) | NodeFrame::McpProxyReply(_) | NodeFrame::McpProxyCancel(_) | NodeFrame::McpProxyClose(_) | NodeFrame::McpProxyServerNotice(_) | NodeFrame::McpTestResult(_) => {}
             NodeFrame::Quiet(quiet) => seen.quiets.push(quiet),
@@ -1516,6 +1519,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::ReadSkillBlob(read) => format!("read skill file {} at {}", &read.sha256[..read.sha256.len().min(12)], read.offset),
         NodeFrame::ReadSkillBundle(read) => format!("read skill bundle {} at {}", read.bundle_hash, read.offset),
         NodeFrame::LocalSkillsDetected(found) => format!("local skills {}: {} found", found.id, found.skills.len()),
+        NodeFrame::MachineTelemetry(said) => format!("telemetry {}: {}", said.id, if said.telemetry.is_some() { "sampled" } else { "none" }),
         NodeFrame::McpProxyReq(req) => format!("mcp call {} of {}", req.call_id, req.server),
         NodeFrame::McpProxyReply(reply) => format!("mcp answer {}", reply.call_id),
         NodeFrame::McpProxyCancel(cancel) => format!("mcp cancel {}", cancel.call_id),

@@ -247,6 +247,9 @@ pub enum NodeFrame {
     ReadSkillBundle(crate::ReadSkillBundle),
     /// The answer to [`HubFrame::DetectLocalSkills`], under its id.
     LocalSkillsDetected(crate::LocalSkillsDetected),
+    /// The answer to [`HubFrame::ReadMachineTelemetry`], under its id.
+    /// Sent only by a node that says [`MACHINE_TELEMETRY_FEATURE`].
+    MachineTelemetry(MachineTelemetryFrame),
     /// One message of a thread's harness to a hub MCP server hosted
     /// elsewhere, from the calling node (`StartTurn.mcp_servers`, `local`
     /// false); from a host, never. Answered by [`HubFrame::McpProxyReply`]

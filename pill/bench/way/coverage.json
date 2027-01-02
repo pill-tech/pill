@@ -2804,6 +2804,12 @@
       "flat": false,
       "exempt": "Asks the member to have a machine measure its Pill folder again; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
     },
+    "node_telemetry": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads what a machine's memory, power and apps use right now; it came after WayBench v1.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
     "node_turn_off": {
       "kind": "command",
       "core": null,

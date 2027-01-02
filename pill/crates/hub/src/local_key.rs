@@ -128,6 +128,7 @@ const READS_HELD: &[(&str, LocalKeyHold)] = &[
     ("integration_session.vnc_ticket", DeviceOnly),
     ("memory.detect", HubsMachineOnly),
     ("node.detect_local_skills", HubsMachineOnly),
+    ("node.telemetry", HubsMachineOnly),
     ("plugin.validate", DeviceOnly),
     ("sidebar_page.action_preflight", HubsMachineOnly),
     ("sidebar_page.action_run", HubsMachineOnly),

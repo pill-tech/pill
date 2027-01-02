@@ -296,6 +296,8 @@ export const AFTER: readonly string[] = [
   "project/overview.css",
   // The `pill.link/secret` form's own page.
   "secret-form/standalone.css",
+  // A machine's Resource usage page.
+  "settings/machineTelemetry.css",
   "shell/DesktopCountdown.css",
   "shell/MobileOtaModal.css",
   "shell/MobilePushPrompt.css",

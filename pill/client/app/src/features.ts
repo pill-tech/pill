@@ -119,6 +119,7 @@ export const PRODUCT_FEATURE_IDS = [
   "hub_tts",
   "cua_takeover",
   "vault_item_retake",
+  "machine_resource_usage",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

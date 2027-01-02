@@ -1737,7 +1737,7 @@ these from a caller that shows the local key alone, and takes them only from a s
   `files.recent`, `files.reveal`, `files.stream_ticket`, `files.download_link`), a deliverable whose file is on
   that machine, a thread's changed files there (`thread.changes`, `thread.rewind_preview`), and what is
   installed, signed in or kept there (`node.detect_local_skills`, `git.verify`, and the socket's own `found`
-  and `session`). Such a read is answered only from the hub's own machine, or from the files the hub keeps
+  and `session`), or what it is running and how much each app uses (`node.telemetry`). Such a read is answered only from the hub's own machine, or from the files the hub keeps
   itself, uploads included. One that names no machine is refused if it would go to another, or be looked for
   on several. If the hub runs no node of its own, only the files it keeps can be read. `git.detect` and
   `memory.detect` tell of the hub's own machine alone;

@@ -1377,6 +1377,17 @@ fn every_frame_goes_out_and_comes_back_the_same() {
             failure: ReadFailure { status: Some(crate::node_files::VolumeStatus::NeedsPermission), ..ReadFailure::default() },
             ..FolderPage::default()
         }),
+        NodeFrame::MachineTelemetry(MachineTelemetryFrame {
+            id: "t".into(),
+            telemetry: Some(crate::telemetry::MachineTelemetry {
+                os: "linux".into(),
+                cpu: Some(crate::telemetry::CpuTelemetry { usage_pct: 12.5, cores: 8, history_pct: vec![3, 12], ..Default::default() }),
+                memory_by_app: vec![crate::telemetry::AppUsageRow { app_name: "Google Chrome".into(), bytes: 9, pct: 1.5, process_count: 4 }],
+                ..Default::default()
+            }),
+            error: None,
+        }),
+        NodeFrame::MachineTelemetry(MachineTelemetryFrame { id: "t2".into(), telemetry: None, error: Some("the machine could not be sampled".into()) }),
         NodeFrame::VolumesPage(VolumesPage {
             id: "v".into(),
             os: "linux".into(),
@@ -1825,6 +1836,7 @@ fn every_frame_goes_out_and_comes_back_the_same() {
         }),
         HubFrame::StopSearch(StopSearch { id: "s".into() }),
         HubFrame::ListVolumes(ListVolumes { id: "v".into(), fresh: true }),
+        HubFrame::ReadMachineTelemetry(ReadMachineTelemetry { id: "t".into() }),
         HubFrame::FindFiles(FindFiles { id: "f".into(), query: "side".into(), kind: crate::node_files::FindKind::File, limit: Some(5), roots: vec!["/srv/app".into()], ..FindFiles::default() }),
         HubFrame::RecentFiles(RecentFiles { id: "r".into(), scope: crate::node_files::RecentScope::Threads, threads: Some(vec!["thr_x".into()]), ..RecentFiles::default() }),
         HubFrame::SignIn(SignInOrder { id: "sign-in:a".into(), account: "gemini".into(), harness: "p".into() }),
@@ -2152,6 +2164,16 @@ fn a_card_fill_is_said_only_where_it_can_be_and_a_hub_keeps_it() {
     assert!(HOST_FEATURES.contains(&vault));
     let kept = crate::version::intersect_features(&known_features(), &[vault, "from_the_future"]);
     assert_eq!(kept, vec![vault.to_owned()]);
+}
+
+/// `machine_telemetry` is said by a node only on a machine of the owner's
+/// (never always: a cloud sandbox says none), and a hub keeps it from that
+/// node's hello.
+#[test]
+fn machine_telemetry_is_said_only_where_it_can_be_and_a_hub_keeps_it() {
+    assert!(!WIRE_FEATURES.contains(&MACHINE_TELEMETRY_FEATURE) && HOST_FEATURES.contains(&MACHINE_TELEMETRY_FEATURE));
+    let kept = crate::version::intersect_features(&known_features(), &[MACHINE_TELEMETRY_FEATURE, "from_the_future"]);
+    assert_eq!(kept, vec![MACHINE_TELEMETRY_FEATURE.to_owned()]);
 }
 
 /// A save's orders and answers keep their shape and read back as they

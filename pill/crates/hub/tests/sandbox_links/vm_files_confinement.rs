@@ -162,6 +162,7 @@ fn of_files(frame: &HubFrame) -> bool {
             | HubFrame::ReadChanges(_)
             | HubFrame::ReadRewind(_)
             | HubFrame::DetectLocalSkills(_)
+            | HubFrame::ReadMachineTelemetry(_)
             | HubFrame::GitBundleExport(_)
             | HubFrame::GitBundleCheckBase(_)
             | HubFrame::GitBundleApply(_)
@@ -362,6 +363,7 @@ async fn a_thread_in_a_vm_has_no_machine_run_anything_for_it() {
         ("thread.changes", json!({ "thread": w.home })),
         ("thread.rewind_preview", json!({ "thread": w.home, "message_seq": 1 })),
         ("node.detect_local_skills", json!({ "node": w.node_id })),
+        ("node.telemetry", json!({ "node": w.node_id })),
         ("git.detect", json!({})),
         ("git.verify", json!({ "forge": "github", "login": "octo", "sign_in": { "kind": "cli", "node": w.node_id, "program": "gh" } })),
         ("sidebar_page.action_preflight", json!({ "page": page })),

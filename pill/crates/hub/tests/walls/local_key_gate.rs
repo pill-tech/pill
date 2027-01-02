@@ -724,7 +724,7 @@ impl Drop for Machine {
 impl Machine {
     async fn start(hub: &Hub, node: &str, key: &str) -> Machine {
         use pill_proto::wire::*;
-        let features = [WIRE_FEATURES, &[FILES_REVEAL_FEATURE]].concat();
+        let features = [WIRE_FEATURES, &[FILES_REVEAL_FEATURE, MACHINE_TELEMETRY_FEATURE]].concat();
         let Greeted::Welcomed(mut line, _) = StandIn::hello_full(&format!("ws://{}", hub.node_address()), node, key, None, false, &features).await else { panic!("not welcomed") };
         let asked = Arc::new(Mutex::new(Vec::new()));
         let kept = asked.clone();
@@ -768,6 +768,10 @@ impl Machine {
                     HubFrame::DetectLocalSkills(order) => {
                         note("skills");
                         NodeFrame::LocalSkillsDetected(pill_proto::LocalSkillsDetected { id: order.id, ..Default::default() })
+                    }
+                    HubFrame::ReadMachineTelemetry(order) => {
+                        note("telemetry");
+                        NodeFrame::MachineTelemetry(pill_proto::wire::MachineTelemetryFrame { id: order.id, telemetry: Some(Default::default()), error: None })
                     }
                     // Asked by the hub of its own accord too, as a machine
                     // connects: not kept.
@@ -931,6 +935,7 @@ async fn once_a_device_is_paired_the_local_key_reads_on_the_hubs_own_machine_alo
             ("files.stream_ticket", json!({ "target": { "kind": "node", "node": node, "path": "/srv/a.txt" } })),
             ("files.stream_ticket", json!({ "target": { "kind": "node", "place": place, "path": "/srv/a.txt" } })),
             ("node.detect_local_skills", json!({ "node": node })),
+            ("node.telemetry", json!({ "node": node })),
         ]
     };
     let mut elsewhere = [on("Studio"), on(&studio), by_id(&studio, &studio_place)].concat();

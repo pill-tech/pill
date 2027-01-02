@@ -915,6 +915,7 @@ export const actions: Translated<typeof en> = {
   "tool.sidebarPageActionRun": "运行视图的操作",
   "tool.skillGetFile": "读取技能的文件",
   "tool.nodeDetectLocalSkills": "查找机器自带的技能",
+  "tool.nodeTelemetry": "读取机器的实时用量",
   "tool.gitDetect": "查找机器上的 Git 登录",
   "tool.gitVerify": "检查 Git 账号",
   "tool.hubMovePreflight": "检查中枢迁移",

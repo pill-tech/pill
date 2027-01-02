@@ -497,6 +497,16 @@ pub const TOOL_RESULT_IMAGES_FEATURE: &str = "tool_result_images";
 /// once, saying to update that machine's Pill.
 pub const REMOTE_JOB_FEATURE: &str = "remote_job";
 
+/// `machine_telemetry`: the node answers [`HubFrame::ReadMachineTelemetry`]
+/// with [`NodeFrame::MachineTelemetry`] under its id: its own machine's
+/// CPU, memory, GPU, disk, network and battery, and the apps holding its
+/// memory and spending its power (`crate::telemetry`), sampled only while
+/// someone reads it. Never in [`WIRE_FEATURES`]: a node says it only on a
+/// machine of the owner's, never in a cloud sandbox, which refuses the read
+/// too ([`HOST_FEATURES`]). A node without it is never sent one:
+/// `node.telemetry` says the machine cannot say it yet.
+pub const MACHINE_TELEMETRY_FEATURE: &str = "machine_telemetry";
+
 /// `create_base`: the node keeps [`CreateThread::base`] before it makes the
 /// thread, and numbers what it says of it after that. A hub never makes a
 /// fork (`thread.fork`, its conversation copied in) on a node without it:
@@ -866,8 +876,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`],
 /// [`crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE`] and
 /// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
-/// [`crate::vault::VAULT_SYNC_FEATURE`] on a machine of the owner's, never
-/// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A
+/// [`crate::vault::VAULT_SYNC_FEATURE`] and [`MACHINE_TELEMETRY_FEATURE`] on
+/// a machine of the owner's, never in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A
 /// hub knows both: it takes
 /// either from a node's hello ([`known_features`]); one left out here is
 /// dropped from every hello, and the hub tells a machine that says it to
@@ -898,6 +908,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::vault::VAULT_LOGIN_ANYWHERE_FEATURE,
     crate::vault::VAULT_FILL_FRAME_HOST_FEATURE,
     crate::vault::VAULT_SYNC_JIT_FEATURE,
+    MACHINE_TELEMETRY_FEATURE,
 ];
 
 /// Every feature a hub takes from a node's hello: [`WIRE_FEATURES`] and

@@ -501,6 +501,25 @@ pub struct StopSearch {
     pub id: String,
 }
 
+// --- machine telemetry --------------------------------------------------------
+
+/// Say this machine's telemetry now. Each read keeps the node's sampler
+/// going a while longer ([`crate::telemetry::TELEMETRY_IDLE_MS`]); with no
+/// read it stops.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReadMachineTelemetry {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MachineTelemetryFrame {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<crate::telemetry::MachineTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 // --- volumes, Quick Go-To and recent files ----------------------------------
 
 /// Say the node's volumes. `fresh` looks again now; otherwise what the

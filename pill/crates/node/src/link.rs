@@ -2487,8 +2487,9 @@ fn home() -> Option<String> {
 /// (`sandbox`: a sandbox server's link, or [`crate::node::Shared::in_sandbox`]);
 /// `vault_card_fill`, `vault_login_fill`, `vault_login_anywhere`, `vault_fill_frame_host` and
 /// `oauth_capture` likewise, only
-/// where it has a desktop and is no cloud sandbox; `vault_sync` on any machine that is no
-/// cloud sandbox (a headless one syncs a local password file too).
+/// where it has a desktop and is no cloud sandbox; `vault_sync` and `machine_telemetry` on any
+/// machine that is no cloud sandbox (a headless one syncs a local password file, and says what it
+/// is busy with, too).
 /// Where it holds a call from elsewhere (`confines`), the sandbox, egress
 /// confinement, helper programs and the one tier it holds the network in;
 /// on Windows without its administrator setup, the last two alone
@@ -2525,6 +2526,11 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
         // And one item's values fetched when used, for a live-fetch source
         // of its pool (VS-1R3).
         features.push(pill_proto::vault::VAULT_SYNC_JIT_FEATURE.to_owned());
+    }
+    // What the machine is busy with (`crate::telemetry`): a machine of the
+    // owner's alone, desktop or not. A cloud sandbox refuses the read too.
+    if !sandbox {
+        features.push(pill_proto::wire::MACHINE_TELEMETRY_FEATURE.to_owned());
     }
     // An owner's sign-in at a terminal: wherever one can be opened.
     if cfg!(unix) {
@@ -2947,6 +2953,14 @@ where
                     Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_))) => {
                         if !node.closing.load(Ordering::Acquire) || !matches!(frame, HubFrame::DetectLocalSkills(_)) {
                             crate::skill_sync::take(&node, &frame);
+                        }
+                    }
+                    // A read of the machine's telemetry is answered off the
+                    // line, never behind the orders; a sandbox's refused
+                    // (`crate::telemetry`).
+                    Ok(HubFrame::ReadMachineTelemetry(order)) => {
+                        if !node.closing.load(Ordering::Acquire) {
+                            crate::telemetry::take(&node, order, sandbox || node.shared.in_sandbox());
                         }
                     }
                     // The hub's MCP servers: a host's catalog and orders, and
@@ -4084,14 +4098,15 @@ mod tests {
         assert_eq!(hello_features(true, true, None, false), always);
         // Any machine that is no sandbox says `vault_sync` (VS-1); a desktop
         // `vault_login_fill` too.
-        // And `vault_sync_jit` beside it (VS-1R3).
+        // And `vault_sync_jit` beside it (VS-1R3), then `machine_telemetry`.
         let sync = pill_proto::vault::VAULT_SYNC_FEATURE.to_owned();
         let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE.to_owned();
-        let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
+        let telemetry = pill_proto::wire::MACHINE_TELEMETRY_FEATURE.to_owned();
+        let headless = with_terminal([wire, vec![sync.clone(), jit.clone(), telemetry.clone()]].concat());
         assert_eq!(hello_features(false, false, None, false), headless);
         let desktop = hello_features(false, true, None, false);
-        assert_eq!(desktop.len(), always.len() + 8);
-        assert!(desktop.contains(&jit));
+        assert_eq!(desktop.len(), always.len() + 9);
+        assert!(desktop.contains(&jit) && desktop.contains(&telemetry));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
         assert!(desktop.contains(&reveal) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_CARD_FILL_FEATURE) && always.iter().all(|f| desktop.contains(f)));
     }
@@ -4141,6 +4156,21 @@ mod tests {
         let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE;
         assert!(!WIRE_FEATURES.contains(&jit));
         assert!(says(false, true, jit) && says(false, false, jit) && !says(true, true, jit) && !says(true, false, jit));
+    }
+
+    /// `machine_telemetry` is said by any machine that is no sandbox,
+    /// headless too, and by no cloud sandbox: what runs in one is no machine
+    /// of the owner's to look at.
+    #[test]
+    fn machine_telemetry_is_said_on_a_hosts_link_and_never_on_a_sandboxs() {
+        let telemetry = pill_proto::wire::MACHINE_TELEMETRY_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&telemetry), "never said by every node");
+        for reveal in [false, true] {
+            for confines in [None, whole(crate::integration_egress::Net::Seatbelt)] {
+                let says = |sandbox| hello_features(sandbox, reveal, confines, true).iter().filter(|f| *f == telemetry).count();
+                assert_eq!((says(false), says(true)), (1, 0), "{reveal} {confines:?}");
+            }
+        }
     }
 
     /// Every feature a hello can say is one the hub takes

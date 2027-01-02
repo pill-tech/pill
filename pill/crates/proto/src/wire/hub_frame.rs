@@ -337,6 +337,11 @@ pub enum HubFrame {
     /// changed, answered by [`NodeFrame::LocalSkillsDetected`] under its id.
     /// Only to a node that says [`HUB_SKILLS_FEATURE`].
     DetectLocalSkills(crate::DetectLocalSkills),
+    /// Say the node's own machine's telemetry (`crate::telemetry`),
+    /// answered by [`NodeFrame::MachineTelemetry`] under its id. Only to a
+    /// node that says [`MACHINE_TELEMETRY_FEATURE`]; an older node reads it
+    /// as [`HubFrame::Unknown`] and passes it over.
+    ReadMachineTelemetry(ReadMachineTelemetry),
     /// Every hub MCP server this node hosts, whole, secrets included: to
     /// the server's host node alone, never to another node, a sandbox or a
     /// VM. Held in its memory only; what is not in it is stopped. Sent only

@@ -46,6 +46,7 @@ import { keptNumber, type LateRelease, PlaceAtOnceSends, stepOf, steppedFrom, St
 import { runningOnPlace, waitingOnPlace } from "../queue/placeLoad";
 import { IsolatedVmsRow } from "./IsolatedVms";
 import { LActs, LDanger, LEmpty, LMore, LPage, LRow, LRows, LSection } from "./DetailParts";
+import { MachineTelemetry } from "./MachineTelemetry";
 import type { LMoreProps } from "./DetailParts";
 import { phone } from "../kit/frame";
 import { HUB_LABEL, awaySaid, awayWord as awayWordOf, hubLabel, machineHealth, placeState, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
@@ -872,6 +873,10 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             <Show when={nodeVersion(str(n().id))}>
               <LRow find="Version" name={t("settingsInline.updates.version")} value={<span class="num">{iso(nodeVersion(str(n().id)))}</span>} />
             </Show>
+            {/* Its live usage on a page of its own (read only while that page is open), so this page stays compact. */}
+            <Show when={usageOffered()}>
+              <LRow find="Resource usage" name={t("settings.machineTelemetry.resourceUsage")} value={online(n()) ? undefined : awaySaid(awayWord(n()))} onOpen={() => props.go("places", [str(n().id), "resource-usage"])} detailKey="resource-usage" />
+            </Show>
             <IsolatedVmsRow node={n()} go={props.go} />
           </LRows>
           <Why why={row.why()} />
@@ -1288,6 +1293,13 @@ export function PlacesArea(props: AreaProps): JSX.Element {
               <LPage>
                 <RemoteCommandsMachine n={n()} name={machineName(n())} online={() => online(n())} connection={remoteFacts(n()).connection} rules={() => remote().filter((r) => r.node === str(n().id))} />
               </LPage>
+            ) : b === "resource-usage" && !rest.length ? (
+              // Opened by its address too, and its reader's row may be read only after it is: shown as soon as it is the owner.
+              <Show when={usageOffered()}>
+                <LPage lead={t("settings.places.on2", { machineName: machineName(n()) })}>
+                  <MachineTelemetry nodeId={str(n().id)} online={online(n())} />
+                </LPage>
+              </Show>
             ) : null
           }
         </Show>
@@ -1363,13 +1375,21 @@ export function PlacesArea(props: AreaProps): JSX.Element {
 
 // ------------------------------------------------------------ Places as U5-A's shell mounts it
 
-/** The machines and places the shell titles Places' pages by, read whether or not the area is open (P1-1). */
+/** The machines and places the shell titles Places' pages by, and who reads them, whether or not the area is open (P1-1). */
 const placeRows = shared(() => {
   const n = useRowsLoaded("node", () => ({ kind: "node", order: [{ field: "name" }] }));
   const p = useRowsLoaded("place", () => ({ kind: "place", order: [{ field: "name" }] }));
   const w = useRows("workspace", () => ({ kind: "workspace" }));
-  return { nodes: () => n.rows().filter(isMachine), places: () => p.rows().filter((x) => kindOf(x) !== "hub"), loaded: () => n.loaded() && p.loaded(), localId: () => str(w()[0]?.local_node) };
+  const mine = useRow("member", () => status()?.member ?? null);
+  return { mine, nodes: () => n.rows().filter(isMachine), places: () => p.rows().filter((x) => kindOf(x) !== "hub"), loaded: () => n.loaded() && p.loaded(), localId: () => str(w()[0]?.local_node) };
 });
+/**
+ * Whether Resource usage is offered: where the hub has it, and to the owner alone. What a machine's apps use is the
+ * owner's alone to read, as the hub holds it: nobody else is led to a page it refuses, nor finds one at its address.
+ */
+const usageOffered = (): boolean => hasFeature("machine_resource_usage") && placeRows().mine()?.role === "owner";
+/** Resource usage's title: the area's own word while who reads it is still being read, as a machine's is (`titleOf`). */
+const usageTitle = (): string => (usageOffered() ? t("settings.machineTelemetry.resourceUsage") : hasFeature("machine_resource_usage") && placeRows().mine() === undefined ? t("settingsInline.places.places") : notFound());
 /** What the area says of itself on the list of areas, as the area last read it. */
 const [placesNow, setPlacesNow] = createSignal({ waits: 0, first: "", moving: false, paused: false, places: -1 }, { ownedWrite: true });
 
@@ -1385,7 +1405,7 @@ export function placesTitle(path: string[]): string {
   const named = titleOf([...r.nodes(), ...r.places()], r.loaded(), a, t("settingsInline.places.places"), (x) => (str(x.id) === r.localId() ? hubLabel(str(x.name)) : str(x.name)) || t("settingsInline.projectPage.machine"));
   if (named === notFound() || !b) return named;
   if (rest.length) return notFound();
-  return b === "computer-use" ? t("settings.places.computerUse") : b === "file-access" ? t("settings.places.fileAccess") : b === "remote-commands" ? t("settings.places.remoteCommands") : notFound();
+  return b === "computer-use" ? t("settings.places.computerUse") : b === "file-access" ? t("settings.places.fileAccess") : b === "remote-commands" ? t("settings.places.remoteCommands") : b === "resource-usage" ? usageTitle() : notFound();
 }
 
 /** Places (Settings 9, Delta 2) with its Cloud sandboxes (Settings 14). */

@@ -1,7 +1,8 @@
 //! The machine reads a thread makes since 100% MCP tool parity (TP-2):
-//! `git.detect`, `memory.detect` and `node.detect_local_skills` name only
-//! the machines a place the thread may see runs on (a machine whose place
-//! is kept for a sealed compartment is never named outside it), and
+//! `git.detect`, `memory.detect`, `node.detect_local_skills` and
+//! `node.telemetry` name only the machines a place the thread may see runs
+//! on (a machine whose place is kept for a sealed compartment is never
+//! named outside it), and
 //! `git.verify` from a thread sends a kept secret only for a Git account
 //! already bound to it that the thread reaches, on that account's own
 //! forge, address and login: never an unbound `git:` secret, never to an
@@ -94,8 +95,10 @@ async fn a_threads_machine_reads_and_git_checks_stay_within_what_it_reaches() {
     let memory = read_off(&mut thread, "memory.detect", json!({})).expect("memory.detect");
     assert_eq!(machines(&memory), 0, "{memory}");
     assert!(!memory.to_string().contains("the client's box"), "{memory}");
-    let refused = read_off(&mut thread, "node.detect_local_skills", json!({ "node": node_id })).expect_err("not told of it");
-    assert!(refused.to_string().contains(&format!("no node {node_id}")), "{refused}");
+    for name in ["node.detect_local_skills", "node.telemetry"] {
+        let refused = read_off(&mut thread, name, json!({ "node": node_id })).expect_err("not told of it");
+        assert!(refused.to_string().contains(&format!("no node {node_id}")), "{name}: {refused}");
+    }
     assert_eq!(machines(&read_off(&mut member, "git.detect", json!({})).expect("the member's git.detect")), 1);
 
     // `git.verify`: a kept `git:` secret no account binds yet, asked to go

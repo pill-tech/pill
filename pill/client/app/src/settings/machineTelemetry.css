@@ -1,0 +1,387 @@
+/* A machine's live telemetry (MachineTelemetry.tsx) on its page: cards on flat tone steps (the panel on the ground, never a
+   border or a shadow), a big tabular figure each, a minute of history as one path of bars, and three facts as labeled
+   pairs. High load is the fault tone on the figure and on its mark and word ("High"), never a dot or a fill. Memory by
+   type is one stacked bar in steps of the text's own tone (no hue); the apps' bars are pill tracks whose fill is clipped
+   square, so no small fill ever reads as a dot. Two cards a row on the desktop and a tablet, one on a phone. */
+
+.us-col > * + .mtl {
+  margin-top: 32px;
+}
+/* On its own page the cards come first, under the page's lead. */
+.us-col > .us-lead + .mtl {
+  margin-top: 20px;
+}
+.mtl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  min-width: 0;
+}
+
+/* ── the cards ─────────────────────────────────────────────────────────────────────────────────────────────── */
+.mtl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.mtl-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+}
+.mtl-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+.mtl-n {
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.mtl-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+.mtl-flag > .ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-fault);
+}
+.mtl-fig {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+}
+.mtl-v {
+  color: var(--u-text);
+  font: 600 32px/36px var(--u-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.mtl-u {
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+}
+.mtl-card[data-flag] .mtl-v {
+  color: var(--u-fault);
+}
+
+/* A minute of history: one path of square bars on a hairline base. */
+.mtl-spark {
+  display: block;
+  width: 100%;
+  height: 32px;
+  overflow: visible;
+}
+.mtl-spark-base {
+  fill: var(--u-rule);
+}
+.mtl-spark-bars {
+  fill: var(--u-text-2);
+}
+
+/* A share of a whole (Disk, Battery): a pill track, its fill clipped square. */
+.mtl-meter {
+  position: relative;
+  height: 8px;
+  margin: 12px 0;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  background: var(--u-control);
+}
+.mtl-meter > i {
+  display: block;
+  height: 100%;
+  background: var(--u-text-2);
+}
+
+/* Up to three facts: a name over its value, side by side, a column each (two facts share the width, never a dead third). */
+.mtl-kv {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+  margin: 0;
+}
+.mtl-kv > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.mtl-kv dt {
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mtl-kv dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-val);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── memory by type ────────────────────────────────────────────────────────────────────────────────────────── */
+.mtl-stack {
+  display: flex;
+  height: 12px;
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  background: var(--u-control);
+}
+.mtl-part {
+  display: block;
+  flex: none;
+  height: 100%;
+}
+.mtl-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.mtl-legend > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* A legend's key: a short bar, never a round swatch. */
+.mtl-sw {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 4px;
+  border-radius: 1px;
+}
+.mtl-lk {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.mtl-lv {
+  color: var(--u-text);
+  font: var(--u-t-val);
+  font-variant-numeric: tabular-nums;
+}
+.mtl .t1 {
+  background: var(--u-text);
+}
+.mtl .t2 {
+  background: color-mix(in srgb, var(--u-text) 62%, var(--u-control));
+}
+.mtl .t3 {
+  background: color-mix(in srgb, var(--u-text) 34%, var(--u-control));
+}
+.mtl .mtl-sw.t4 {
+  background: color-mix(in srgb, var(--u-text) 14%, var(--u-control));
+}
+
+/* ── apps by memory and by power ───────────────────────────────────────────────────────────────────────────── */
+.mtl-apps {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(48px, 1fr) max-content max-content;
+  column-gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mtl-apps[data-kind="power"] {
+  grid-template-columns: minmax(0, 1.6fr) minmax(48px, 1fr) max-content max-content max-content;
+}
+.mtl-apps > li {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: var(--u-row, 40px);
+  border-bottom: 1px solid var(--u-rule);
+}
+.mtl-apps > li:last-child {
+  border-bottom: 0;
+}
+.mtl-ah {
+  min-height: 32px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.mtl-ah > span:nth-child(n + 3) {
+  text-align: end;
+}
+/* The header's second name heads the bar and the count together: it sits over the count. */
+.mtl-ah > span:nth-child(2) {
+  grid-column: 3;
+  text-align: end;
+}
+.mtl-ah > span:first-child {
+  grid-column: 1 / 3;
+}
+.mtl-an {
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mtl-bar {
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  background: var(--u-control);
+}
+.mtl-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--u-text-2);
+}
+.mtl-pc {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.mtl-av,
+.mtl-av2 {
+  color: var(--u-text);
+  font: var(--u-t-val);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+.mtl-av2 {
+  color: var(--u-text-2);
+}
+
+/* The phone's choice of list: one pill track, a full width, a finger's height. */
+.mtl-seg-pick[data-slot="segmented-control"],
+.mtl-seg-pick {
+  display: flex;
+  gap: 2px;
+  margin: 12px 0 4px;
+  padding: 2px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step, var(--u-control));
+}
+.mtl-seg-pick > [data-slot="segmented-control-item"] {
+  display: grid;
+  flex: 1 1 0;
+  place-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.mtl-seg-pick > [data-slot="segmented-control-item"]:is([data-checked], [aria-checked="true"]) {
+  background: var(--u-surf, var(--u-ground));
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.mtl-seg-pick > [data-slot="segmented-control-item"]:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+.mtl-seg-pick [data-slot="segmented-control-indicator"] {
+  display: none;
+}
+
+/* ── the phone: one card a row; an app's name and figure on a line, its bar and count under them ─────────────── */
+html[data-u-at="phone"] .us-col > * + .mtl,
+html[data-u-at="phone"] .mtl {
+  gap: 28px;
+}
+html[data-u-at="phone"] .us-col > * + .mtl {
+  margin-top: 28px;
+}
+html[data-u-at="phone"] .us-col > .us-lead + .mtl {
+  margin-top: 16px;
+}
+html[data-u-at="phone"] .mtl-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-u-at="phone"] .mtl-v {
+  font: 600 28px/32px var(--u-sans);
+}
+html[data-u-at="phone"] .mtl-apps,
+html[data-u-at="phone"] .mtl-apps[data-kind="power"] {
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  column-gap: 12px;
+}
+html[data-u-at="phone"] .mtl-apps > li {
+  grid-template-columns: subgrid;
+  row-gap: 6px;
+  padding: 10px 0;
+}
+/* The phone keeps the list's head, the count's column left out: App, then what each figure is (Memory; CPU and 1 min). */
+html[data-u-at="phone"] .mtl-apps > li.mtl-ah {
+  min-height: 28px;
+  padding: 0 0 4px;
+}
+html[data-u-at="phone"] .mtl-ah > span:first-child {
+  grid-column: 1;
+  grid-row: 1;
+}
+html[data-u-at="phone"] .mtl-ah > span:nth-child(2) {
+  display: none;
+}
+html[data-u-at="phone"] .mtl-ah > span:nth-child(3) {
+  grid-column: 2 / -1;
+  grid-row: 1;
+  text-align: end;
+}
+html[data-u-at="phone"] .mtl-apps[data-kind="power"] .mtl-ah > span:nth-child(3) {
+  grid-column: 2;
+}
+html[data-u-at="phone"] .mtl-ah > span:nth-child(4) {
+  grid-column: 3;
+  grid-row: 1;
+  text-align: end;
+}
+html[data-u-at="phone"] .mtl-an {
+  grid-column: 1;
+  grid-row: 1;
+}
+html[data-u-at="phone"] .mtl-av {
+  grid-column: 2 / -1;
+  grid-row: 1;
+}
+html[data-u-at="phone"] .mtl-apps[data-kind="power"] .mtl-av {
+  grid-column: 2;
+}
+html[data-u-at="phone"] .mtl-av2 {
+  grid-column: 3;
+  grid-row: 1;
+}
+html[data-u-at="phone"] .mtl-bar {
+  grid-column: 1;
+  grid-row: 2;
+}
+html[data-u-at="phone"] .mtl-pc {
+  grid-column: 2 / -1;
+  grid-row: 2;
+}

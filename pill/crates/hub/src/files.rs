@@ -498,6 +498,10 @@ pub struct Files {
     /// skill folders ([`pill_proto::wire::HUB_SKILLS_FEATURE`]), as each
     /// last said; never a cloud sandbox's link.
     hub_skills: Mutex<HashMap<NodeId, bool>>,
+    /// Which machines said they answer a read of their telemetry
+    /// ([`pill_proto::wire::MACHINE_TELEMETRY_FEATURE`]), as each last
+    /// said; never a cloud sandbox's link.
+    machine_telemetry: Mutex<HashMap<NodeId, bool>>,
     /// Whether each node said it takes branch handoffs
     /// ([`pill_proto::wire::GIT_HANDOFF_FEATURE`]).
     git_handoff: Mutex<HashMap<NodeId, bool>>,
@@ -770,6 +774,7 @@ impl Files {
             integration_confinement_tier: Mutex::new(HashMap::new()),
             integration_profiles_v2: Mutex::new(HashMap::new()),
             hub_skills: Mutex::new(HashMap::new()),
+            machine_telemetry: Mutex::new(HashMap::new()),
             git_handoff: Mutex::new(HashMap::new()),
             git_fetch_refs: Mutex::new(HashMap::new()),
             git_checkpoint_branches: Mutex::new(HashMap::new()),
@@ -1374,6 +1379,8 @@ impl Files {
         self.integration_profiles_v2.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), profiles_v2);
         let skills = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE);
         self.hub_skills.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), skills);
+        let telemetry = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::MACHINE_TELEMETRY_FEATURE);
+        self.machine_telemetry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), telemetry);
         let handoffs = features.iter().any(|feature| feature == pill_proto::wire::GIT_HANDOFF_FEATURE);
         self.git_handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), handoffs);
         let fetch_refs = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_FETCH_REFS_FEATURE);
@@ -1525,6 +1532,7 @@ impl Files {
         drop_from(&self.integration_confinement_tier, node);
         drop_from(&self.integration_profiles_v2, node);
         drop_from(&self.hub_skills, node);
+        drop_from(&self.machine_telemetry, node);
         drop_from(&self.git_handoff, node);
         drop_from(&self.git_fetch_refs, node);
         drop_from(&self.git_checkpoint_branches, node);
@@ -1612,6 +1620,7 @@ impl Files {
             || has(&self.integration_confinement_tier, node)
             || has(&self.integration_profiles_v2, node)
             || has(&self.hub_skills, node)
+            || has(&self.machine_telemetry, node)
             || has(&self.sandbox_file_write, node)
             || has(&self.git_handoff, node)
             || has(&self.git_fetch_refs, node)
@@ -1751,6 +1760,17 @@ impl Files {
         } else {
             Err(format!("{} runs a pill.dev from before its volumes, Quick Go-To and recent files: update this machine's pill.dev, then retry", self.name_of(node)))
         }
+    }
+
+    /// Whether `node`, a machine, said at its last welcome that it answers a
+    /// read of its telemetry ([`pill_proto::wire::MACHINE_TELEMETRY_FEATURE`]).
+    pub fn takes_machine_telemetry(&self, node: &NodeId) -> bool {
+        self.machine_telemetry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` has a line to the hub now.
+    pub fn has_line(&self, node: &NodeId) -> bool {
+        self.outbox.connected(node)
     }
 
     /// Whether `node`, a machine, said at its last welcome that it reads its
@@ -2203,6 +2223,7 @@ impl Files {
             NodeFrame::IntegrationAnswer(answer) => answer.id.clone(),
             NodeFrame::PageActionResult(ran) => ran.id.clone(),
             NodeFrame::LocalSkillsDetected(found) => found.id.clone(),
+            NodeFrame::MachineTelemetry(said) => said.id.clone(),
             NodeFrame::GitBundleExported(said) => said.id.clone(),
             NodeFrame::GitBundlePiece(piece) => piece.id.clone(),
             NodeFrame::GitBundleBaseChecked(checked) => checked.id.clone(),
@@ -6484,9 +6505,133 @@ pub(crate) async fn find_place(record: &Record, actor: &Actor, place: Option<&pi
     found.map(Some).ok_or_else(|| format!("there is no place {id}"))
 }
 
+/// How long `node.telemetry` waits for a machine's answer: a sampler just
+/// started takes its first sample (CPU measured over a moment) first.
+pub const TELEMETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// `node.telemetry`: a paired machine's live telemetry
+/// (`pill_proto::telemetry::MachineTelemetry`), asked of the machine itself
+/// over its own line and answered as it says it, with `node` and
+/// `available: true`. A machine that cannot say it now (offline, or a
+/// pill.dev from before telemetry) is answered `available: false` with
+/// `why` (`offline`, `update_needed`), never a fault: a screen shows
+/// nothing for it, and an agent reads why. The owner's, or a thread's told
+/// of the machine, on one of `machines` (as `node.detect_local_skills`);
+/// never a cloud sandbox's.
+pub(crate) async fn machine_telemetry(way: Option<&crate::way_in::WayIn>, record: &Record, actor: &Actor, machines: &crate::registry::Machines, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::telemetry::NodeTelemetryArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `node.telemetry`: {err}"))?;
+    if !matches!(actor, Actor::Member { .. } | Actor::Thread { .. }) {
+        return Err("a machine's telemetry is read by a member or a thread".into());
+    }
+    machines.allow(&asked.node)?;
+    let node = asked.node.clone();
+    let paired = record.read(move |store| Ok(store.find::<pill_proto::Node>(node.as_str())?.is_some_and(|n| !n.revoked && n.sandbox.is_none()))).await.map_err(|err| err.to_string())?;
+    let seen = nodes_seen(record, actor).await?;
+    if !paired || !node_told(seen.as_ref(), &asked.node) {
+        return Err(format!("no node {}", asked.node));
+    }
+    let files = way.and_then(|way| way.files.get()).ok_or("a machine's telemetry is read through the hub")?;
+    let unavailable = |why: &str| Ok(json!({ "node": asked.node, "available": false, "why": why }));
+    if !files.has_line(&asked.node) {
+        return unavailable("offline");
+    }
+    if !files.takes_machine_telemetry(&asked.node) {
+        return unavailable("update_needed");
+    }
+    let id = files.order_id("telemetry");
+    let order = HubFrame::ReadMachineTelemetry(pill_proto::wire::ReadMachineTelemetry { id: id.clone() });
+    let said = match files.ask_within(&asked.node, id, order, TELEMETRY_WAIT).await {
+        Ok(NodeFrame::MachineTelemetry(said)) => said,
+        Ok(_) => return Err("the machine answered something else".into()),
+        Err(why) if why == MACHINE_WENT_AWAY => return unavailable("offline"),
+        Err(why) => return Err(why),
+    };
+    if let Some(mut why) = said.error {
+        cut_to(&mut why, pill_proto::telemetry::TELEMETRY_ERROR_CHARS_MOST);
+        return Err(why);
+    }
+    let mut telemetry = said.telemetry.ok_or("the machine said no telemetry")?;
+    clamp_telemetry(&mut telemetry);
+    let mut answer = serde_json::to_value(&telemetry).map_err(|err| err.to_string())?;
+    if let Some(fields) = answer.as_object_mut() {
+        fields.insert("node".into(), json!(asked.node));
+        fields.insert("available".into(), json!(true));
+    }
+    Ok(answer)
+}
+
+/// Cuts `text` to its first `most` characters.
+fn cut_to(text: &mut String, most: usize) {
+    if let Some((end, _)) = text.char_indices().nth(most) {
+        text.truncate(end);
+    }
+}
+
+/// What a machine says of itself, held to the sizes `node.telemetry`
+/// promises whatever it sent: at most [`TELEMETRY_APPS`] apps a list and
+/// [`TELEMETRY_SEGMENTS`] parts of memory, a minute of history
+/// ([`TELEMETRY_HISTORY`], the newest kept), app and GPU names of
+/// [`APP_NAME_CHARS_MOST`] characters, one-word facts (the OS, a memory
+/// part, the pressure, the power source) of [`TELEMETRY_WORD_CHARS_MOST`],
+/// and the disk's name and mount point of [`TELEMETRY_PATH_CHARS_MOST`].
+///
+/// [`TELEMETRY_APPS`]: pill_proto::telemetry::TELEMETRY_APPS
+/// [`TELEMETRY_HISTORY`]: pill_proto::telemetry::TELEMETRY_HISTORY
+/// [`APP_NAME_CHARS_MOST`]: pill_proto::telemetry::APP_NAME_CHARS_MOST
+/// [`TELEMETRY_SEGMENTS`]: pill_proto::telemetry::TELEMETRY_SEGMENTS
+/// [`TELEMETRY_WORD_CHARS_MOST`]: pill_proto::telemetry::TELEMETRY_WORD_CHARS_MOST
+/// [`TELEMETRY_PATH_CHARS_MOST`]: pill_proto::telemetry::TELEMETRY_PATH_CHARS_MOST
+pub(crate) fn clamp_telemetry(telemetry: &mut pill_proto::telemetry::MachineTelemetry) {
+    use pill_proto::telemetry::{APP_NAME_CHARS_MOST, TELEMETRY_APPS, TELEMETRY_HISTORY, TELEMETRY_PATH_CHARS_MOST, TELEMETRY_SEGMENTS, TELEMETRY_WORD_CHARS_MOST};
+    fn newest<T>(list: &mut Vec<T>) {
+        if list.len() > TELEMETRY_HISTORY {
+            list.drain(..list.len() - TELEMETRY_HISTORY);
+        }
+    }
+    let name = |name: &mut String| cut_to(name, APP_NAME_CHARS_MOST);
+    let word = |word: &mut String| cut_to(word, TELEMETRY_WORD_CHARS_MOST);
+    word(&mut telemetry.os);
+    if let Some(cpu) = telemetry.cpu.as_mut() {
+        newest(&mut cpu.history_pct);
+    }
+    if let Some(memory) = telemetry.memory.as_mut() {
+        newest(&mut memory.history_pct);
+        if let Some(pressure) = memory.pressure.as_mut() {
+            word(pressure);
+        }
+        memory.breakdown.truncate(TELEMETRY_SEGMENTS);
+        for part in &mut memory.breakdown {
+            word(&mut part.label);
+        }
+    }
+    if let Some(gpu) = telemetry.gpu.as_mut() {
+        newest(&mut gpu.history_pct);
+        name(&mut gpu.name);
+    }
+    if let Some(network) = telemetry.network.as_mut() {
+        newest(&mut network.history_rx);
+        newest(&mut network.history_tx);
+    }
+    if let Some(disk) = telemetry.disk.as_mut() {
+        cut_to(&mut disk.volume_name, TELEMETRY_PATH_CHARS_MOST);
+        cut_to(&mut disk.mount_point, TELEMETRY_PATH_CHARS_MOST);
+    }
+    if let Some(battery) = telemetry.battery.as_mut() {
+        word(&mut battery.power_source);
+    }
+    telemetry.memory_by_app.truncate(TELEMETRY_APPS);
+    telemetry.power_by_app.truncate(TELEMETRY_APPS);
+    for row in &mut telemetry.memory_by_app {
+        name(&mut row.app_name);
+    }
+    for row in &mut telemetry.power_by_app {
+        name(&mut row.app_name);
+    }
+}
+
 /// The paired machines a caller of the machine reads (`git.detect`,
-/// `memory.detect`, `node.detect_local_skills`, a harness's sign-in and
-/// updates) is told of, by id: `None` for the member and the hub, who are
+/// `memory.detect`, `node.detect_local_skills`, `node.telemetry`, a
+/// harness's sign-in and updates) is told of, by id: `None` for the member and the hub, who are
 /// told of every one. A thread (TP-2) is told of the machines its work
 /// reaches alone ([`crate::targets::machines_reached`]): any other is never
 /// named to it, nor what it says. Anyone else, and a thread the record does

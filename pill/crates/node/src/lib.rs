@@ -140,6 +140,7 @@ pub mod stop_watchdog;
 pub mod store;
 pub mod systemd_scope;
 pub(crate) mod tasks;
+pub mod telemetry;
 pub mod terminals;
 pub mod threads;
 pub mod tool_keys;

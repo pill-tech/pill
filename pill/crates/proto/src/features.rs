@@ -454,6 +454,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes `vault.item_retake`. Unsaid, a login that can't be read is
     // only said to be one, as before.
     hidden("vault_item_retake", "One synced login that can't be read, taken again from its password manager with the access it has"),
+    // The app's page alone. Its read (`node.telemetry`) is answered whatever
+    // this says; unsaid, a machine's page has no row that leads to it. Never
+    // the wire feature's own id (`machine_telemetry`,
+    // [`crate::wire::MACHINE_TELEMETRY_FEATURE`]), which a machine says.
+    redpill("machine_resource_usage", "A machine's live usage on a page of its own: memory and power by app, and its processor, graphics, disk, network and battery"),
 ];
 
 /// The features a hub says, and what it was told that names none.

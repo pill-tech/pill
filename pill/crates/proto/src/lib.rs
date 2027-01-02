@@ -136,6 +136,7 @@ pub mod status;
 pub mod spotlight;
 pub mod storage;
 pub mod targets;
+pub mod telemetry;
 pub mod terminal;
 pub mod tier;
 pub mod tool_run;

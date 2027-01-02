@@ -920,6 +920,7 @@ export const actions = english("actions", {
   "tool.sidebarPageActionRun": "Run a View's action",
   "tool.skillGetFile": "Read a skill's file",
   "tool.nodeDetectLocalSkills": "Find a machine's own skills",
+  "tool.nodeTelemetry": "Read a machine's live usage",
   "tool.gitDetect": "Find Git sign-ins on machines",
   "tool.gitVerify": "Check a Git account",
   "tool.hubMovePreflight": "Check a move of the hub",

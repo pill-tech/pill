@@ -79,6 +79,7 @@ async fn a_machine_is_looked_at_by_the_owner_alone() {
         ("git.detect", read("git.detect", json!({})), MACHINES_OWNER_ONLY),
         ("memory.detect", read("memory.detect", json!({})), MACHINES_OWNER_ONLY),
         ("local skills", read("node.detect_local_skills", json!({ "node": STUDIO })), MACHINES_OWNER_ONLY),
+        ("telemetry", read("node.telemetry", json!({ "node": STUDIO })), MACHINES_OWNER_ONLY),
     ];
     let mut req = 0;
     for (who, member) in &others {

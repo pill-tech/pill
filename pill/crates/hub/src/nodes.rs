@@ -5926,6 +5926,8 @@ impl Inner {
                 | NodeFrame::Storage(_)
                 // Nor its health a machine's of the workspace's.
                 | NodeFrame::Diagnostics(_)
+                // Nor its telemetry a machine's of the owner's.
+                | NodeFrame::MachineTelemetry(_)
                 // A sandbox hosts none of the hub's MCP servers.
                 | NodeFrame::McpProxyReply(_)
                 | NodeFrame::McpProxyServerNotice(_)
@@ -6452,6 +6454,9 @@ impl Inner {
             // A node's own skill folders, to the read that asked
             // (`node.detect_local_skills`): never from a sandbox's link.
             frame @ NodeFrame::LocalSkillsDetected(_) => self.files.answered(node, frame),
+            // A machine's own telemetry, to the read that asked
+            // (`node.telemetry`): never from a sandbox's link.
+            frame @ NodeFrame::MachineTelemetry(_) => self.files.answered(node, frame),
             // Answers to a branch handoff's orders (`crate::git_handoff`), to the call waiting.
             frame @ (NodeFrame::GitBundleExported(_) | NodeFrame::GitBundlePiece(_) | NodeFrame::GitBundleBaseChecked(_) | NodeFrame::GitBundleStaged(_) | NodeFrame::GitBundleApplied(_) | NodeFrame::GitCheckpointBranchesResult(_)) => self.files.answered(node, frame),
             NodeFrame::HarnessAnswer(answer) => self.asks.answered(node, answer),

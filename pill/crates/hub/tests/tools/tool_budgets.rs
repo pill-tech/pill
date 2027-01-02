@@ -1722,9 +1722,10 @@ mod ceilings {
     // 559_000 -> 560_500, 552_000 -> 553_500, 627_000 -> 628_500.
     // Hub-Served TTS-1 (+3, see home's note): Hive 544.
     // Hub-Served TTS-2 (`tts_status`, +1, see home's note): Hive 545.
-    pub const HIVE_TOOLS: usize = 545;
+    // `node_telemetry` (+1, see home's note): Hive 546.
+    pub const HIVE_TOOLS: usize = 546;
     // `thread_queued_list`'s `message` and `text_offset`: see the worker's note.
-    pub const HIVE_BYTES: usize = 565_000;
+    pub const HIVE_BYTES: usize = 565_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1928,10 +1929,15 @@ mod ceilings {
     // sent): home 542, owner 623. Over `wiki_split`'s figures above: Hive
     // 564,308 B, home 557,237 B, owner 632,503 B, so each ceiling is the next
     // 500 B.
-    pub const HOME_TOOLS: usize = 542;
+    // `node_telemetry` (+1 read to the Hive, home and owner, deferred, never
+    // core; no worker or writer has it): home 543, owner 624. Measured with it
+    // (`job_01MBA731WJ1FNNFZCBRHJM3201`): Hive 565,086 B, home 558,069 B,
+    // owner 633,332 B, so the Hive's and home's are the next 500 B and the
+    // owner's stays: 565_000 -> 565_500, 558_000 -> 558_500.
+    pub const HOME_TOOLS: usize = 543;
     // `thread_queued_list`'s `message` and `text_offset`: see the worker's note.
-    pub const HOME_BYTES: usize = 558_000;
-    pub const OWNER_TOOLS: usize = 623;
+    pub const HOME_BYTES: usize = 558_500;
+    pub const OWNER_TOOLS: usize = 624;
     pub const OWNER_BYTES: usize = 633_500;
 }
 
