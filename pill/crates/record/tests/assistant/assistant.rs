@@ -1306,7 +1306,7 @@ fn a_group_speaker_kept_by_an_address_is_told_without_it() {
     s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550112"), "I love jasmine tea"));
     let assistant = World::agent(&owners_assistant(&mut s));
     let conn = rusqlite::Connection::open(&path).unwrap();
-    for (kept, heard, by_member) in [("group:+15550119", "them", "group:+15550119"), ("group:Ali", "group:Ali", "group:Ali"), ("them", "them", "them")] {
+    for (kept, heard, by_member) in [("group:+15550119", "them", "group:+15550119"), ("group:user:4471Ab", "them", "group:user:4471Ab"), ("group:Ali", "group:Ali", "group:Ali"), ("them", "them", "them")] {
         assert!(conn.execute("UPDATE assistant_memory SET speaker = ?1", [kept]).unwrap() > 0);
         let member = s.w.member();
         for (reader, want) in [(&assistant, heard), (&member, by_member)] {

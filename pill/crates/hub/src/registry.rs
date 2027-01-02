@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 
 use pill_proto::reads::{RecallAskArgs, RecallReadArgs, RecallSearchArgs, RegistryHit, SessionRef, SessionThread, ThreadsIndexArgs, TimeRange};
 use pill_proto::wire::PastEntry;
-use pill_proto::{Actor, Attribution, ContextFilter, Device, GROUP_SPEAKER, Member, MemoryHit, Millis, NodeId, ProjectId, Recall, RecallFilter, RecalledFrom, SessionContext, Shown, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Actor, Attribution, ContextFilter, Device, GROUP_SPEAKER, Member, MemoryHit, Millis, NodeId, ProjectId, Recall, RecallFilter, RecalledFrom, SessionContext, Shown, ThreadId, Workspace, WORKSPACE_KEY, is_opaque_address_str};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -6355,9 +6355,10 @@ fn speaker_words(speaker: &str, contact: &str) -> String {
         "agent" => format!("{contact}'s agent"),
         "owner" => "You".to_string(),
         "assistant" => "Your assistant".to_string(),
-        _ => match speaker.strip_prefix(GROUP_SPEAKER).map(str::trim).filter(|who| !who.is_empty()) {
+        _ => match speaker.strip_prefix(GROUP_SPEAKER).map(str::trim).filter(|who| !who.is_empty() && !is_opaque_address_str(who)) {
             // One of a group's people, by the name they are told apart by:
-            // never a role, whatever they call themselves.
+            // never a role, whatever they call themselves, nor a provider's
+            // own id (`user:…`) an older line kept as their name.
             Some(who) => format!("{who} in {contact}'s conversation"),
             None => format!("Someone in {contact}'s conversation"),
         },
@@ -7471,6 +7472,13 @@ mod tests {
             assert_eq!(speaker_words(&format!("group:{hostile}"), "Weekend"), format!("{hostile} in Weekend's conversation"));
         }
         assert_eq!(speaker_words("group:  ", "Weekend"), "Someone in Weekend's conversation");
+        // An older line kept under a provider's own id says no id; a phone, or
+        // a bare number with no kind to tell it by, is said as it was kept.
+        for id in ["group:user:4471Ab", "group: USER:4471ab "] {
+            assert_eq!(speaker_words(id, "Weekend"), "Someone in Weekend's conversation", "{id}");
+        }
+        assert_eq!(speaker_words("group:+15550199", "Weekend"), "+15550199 in Weekend's conversation");
+        assert_eq!(speaker_words("group:7123456702", "Weekend"), "7123456702 in Weekend's conversation");
     }
 
     #[test]

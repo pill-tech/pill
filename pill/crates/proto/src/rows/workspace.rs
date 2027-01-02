@@ -1248,10 +1248,12 @@ impl Contact {
     }
 
     /// Adds or refreshes a group's person the line showed: the name it
-    /// showed kept as seen, never over the owner's own. Whether it changed.
+    /// showed kept as seen, never over the owner's own, and never one that is
+    /// only a provider's opaque id ([`crate::assistant::shown_sender_name`]): the
+    /// name last seen stays. Whether it changed.
     pub fn saw_member(&mut self, channel: &str, address: &ChannelAddress, seen_name: Option<&str>) -> bool {
         // The name the line showed is theirs, not the record's: made safe.
-        let seen = seen_name.map(|n| crate::assistant::untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty());
+        let seen = crate::assistant::shown_sender_name(address, seen_name).map(|n| crate::assistant::untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty());
         if address.address.trim().is_empty() {
             return false;
         }

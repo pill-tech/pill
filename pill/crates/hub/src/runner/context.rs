@@ -1408,13 +1408,14 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
     let group = contacts.iter().find(|c| c.addresses.iter().any(|at| group_address_is(at, via, &address)));
     let Some(group) = group else {
         // A group the record keeps no contact for: the owner by his
-        // handles, anyone else by what the line showed.
+        // handles, anyone else by what the line showed, never a provider's
+        // opaque id shown as their name (`shown_sender_name`).
         let reaches = |c: &pill_proto::Contact| {
             c.addresses.iter().any(|at| at.channel == via && at.kind.as_deref() != Some("group_id") && pill_proto::same_handle(&pill_proto::ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, from))
         };
         let owner = line.as_ref().and_then(|l| l.member_address.as_ref()).is_some_and(|me| pill_proto::same_handle(me, from))
             || contacts.iter().any(|c| c.tier() == pill_proto::Tier::Owner && reaches(c));
-        let who = match provider_name {
+        let who = match pill_proto::shown_sender_name(from, provider_name) {
             _ if message.via_unproven => GroupWho::Unproven(None),
             _ if owner => GroupWho::Owner { named: None },
             Some(name) if name != handle => GroupWho::SelfChosen(name.to_owned()),
@@ -1431,14 +1432,15 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
     let sender = pill_proto::resolve_group_sender(group, &contacts, line.as_ref(), via, from, provider_name);
     let owner_named = group.member(via, from).and_then(|m| m.name.as_deref()).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
     let who = match owner_named {
-        _ if message.via_unproven => GroupWho::Unproven(Some(sender.display_name).filter(|name| !sender.is_owner && name.trim() != handle)),
+        _ if message.via_unproven => GroupWho::Unproven(Some(sender.display_name).filter(|name| !sender.is_owner && !name.trim().is_empty() && name.trim() != handle)),
         named if sender.is_owner => GroupWho::Owner { named },
         Some(name) => GroupWho::OwnerNamed(name),
         // Known by the record's name for them: one it keeps under their own
         // address has none, and a name they chose is never said as yours.
         None => match sender.contact_id.as_ref().and_then(|id| contacts.iter().find(|c| c.id == *id)).and_then(pill_proto::Contact::name_told) {
             Some(name) => GroupWho::Contact(name),
-            None if sender.display_name.trim() != handle => GroupWho::SelfChosen(sender.display_name),
+            // No name at all: only a provider's opaque id tells them apart.
+            None if !sender.display_name.trim().is_empty() && sender.display_name.trim() != handle => GroupWho::SelfChosen(sender.display_name),
             None => GroupWho::Handle,
         },
     };

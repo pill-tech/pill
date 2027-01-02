@@ -287,7 +287,8 @@ fn group_of(contact: &Contact) -> ContactGroup {
 
 /// A group's people, each as told apart in it ([`resolve_group_sender`]):
 /// the owner's name for them, `You`, a contact they are known as, the name
-/// the line showed, or their handle.
+/// the line showed, or their handle; an empty `display_name` for one only a
+/// provider's opaque id tells apart (`address` and `kind` say which).
 fn members_json(contact: &Contact, contacts: &[Contact], lines: &[Channel]) -> Vec<Value> {
     contact
         .members
@@ -1767,6 +1768,14 @@ mod tests {
         assert_eq!((members[2]["contact_id"].as_str(), members[2]["contact_name"].as_str(), members[2]["seen_name"].as_str()), (Some(NOOR), Some("Ali"), Some("A. Hassan")));
         assert_eq!((members[0]["name"].as_str(), members[0]["kind"].as_str(), members[0]["channel"].as_str()), (Some("Mum"), Some("phone"), Some("imessage")));
         assert_eq!(members[1]["contact_id"].as_str(), Some(OWNER));
+        // One only a provider's opaque id tells apart has no name, never the id.
+        let mut opaque = on_line("ctc_01JDAS00000000000000000004", "Gym", "grp-2", "group_id", Tier::Trusted);
+        for (kind, address, seen) in [("user_id", "7123456702", None), ("handle", "user:4471Ab", Some("user:4471Ab")), ("user_id", "7123456703", Some("Kai"))] {
+            opaque.saw_member("imessage", &ChannelAddress { kind: kind.into(), address: address.into() }, seen);
+        }
+        let entry = contact_json(&opaque, &[], &contacts, std::slice::from_ref(&line), &WikiFacts::default());
+        let names: Vec<(&str, &str)> = entry["members"].as_array().unwrap().iter().map(|m| (m["address"].as_str().unwrap(), m["display_name"].as_str().unwrap())).collect();
+        assert_eq!(names, [("7123456702", ""), ("user:4471Ab", ""), ("7123456703", "Kai")]);
         let person = contact_json(&ali, &[], &contacts, &[line], &WikiFacts::default());
         assert_eq!((person["is_group"].clone(), person["members"].clone()), (json!(false), json!([])));
         // Contact wikis: a person's mode and page count; a group's people's

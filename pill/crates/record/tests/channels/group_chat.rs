@@ -383,6 +383,79 @@ fn what_a_groups_people_say_is_remembered_as_theirs() {
     assert_eq!(speaker("porridge"), "group:+15550199");
 }
 
+/// Someone the line shows only by a provider's own id (Telegram's numeric
+/// `user_id`, WhatsApp's `user:…`) is kept in Memory as `them`, never by
+/// that id, even when the line shows the id as their name; a name the line
+/// shows or the owner gave them is kept, and a phone still names them.
+#[test]
+fn a_group_person_only_a_providers_id_tells_apart_is_remembered_as_them() {
+    let mut s = setup();
+    let weekend = group(&mut s, "grp-1", Some("Weekend"), &["+15550177", OWNER_PHONE], Tier::Trusted);
+    let from = |kind: &str, address: &str, shown: Option<&str>, text: &str| {
+        let mut r = ChannelReceived::text("imessage", ChannelAddress { kind: kind.into(), address: address.into() }, text, 1);
+        r.from_name = shown.map(str::to_owned);
+        r.conversation = Conversation::Group { key: "grp-1".into(), name: Some("Weekend".into()), participants: Vec::new() };
+        Command::HubChannelReceived(r)
+    };
+    for (kind, address, shown, text) in [
+        ("user_id", "7123456702", None, "pancakes please"),
+        ("user_id", "7123456702", Some("7123456702"), "cereal for me"),
+        ("handle", "user:4471Ab", None, "toast here"),
+        ("handle", "user:4471Ab", Some("USER:4471ab"), "waffles"),
+        ("user_id", "7123456703", Some("Kai"), "porridge"),
+        ("user_id", "7123456703", None, "omelette"),
+        ("phone", "+15550199", None, "bagels"),
+    ] {
+        s.w.ok(Actor::Hub, from(kind, address, shown, text));
+    }
+    s.w.ok(
+        s.w.member(),
+        Command::AssistantContactUpdate(ContactAssistantUpdate {
+            contact: weekend.clone(),
+            name: None,
+            runs_at: None,
+            agent: None,
+            add_addresses: Vec::new(),
+            remove_addresses: Vec::new(),
+            sms: None,
+            member_names: vec![GroupMemberName { channel: "imessage".into(), address: "user:4471Ab".into(), kind: Some("handle".into()), name: Some("Coach".into()) }],
+        }),
+    );
+    s.w.ok(Actor::Hub, from("handle", "user:4471Ab", None, "crumpets"));
+    // The id shown with something unseen set inside it is still the id, and
+    // never takes the place of a name the line showed before.
+    let hiding = [('\u{200b}', "alpha"), ('\u{202e}', "bravo"), ('\u{feff}', "charlie"), ('\u{0000}', "delta"), ('\u{200d}', "echo")];
+    for (c, word) in hiding {
+        for (kind, address, who) in [("user_id", "7123456704", "one"), ("handle", "user:5582Cd", "two"), ("user_id", "7123456703", "kai")] {
+            let (head, tail) = address.split_at(3);
+            s.w.ok(Actor::Hub, from(kind, address, Some(&format!("{head}{c}{tail}")), &format!("{word}{who}")));
+        }
+    }
+    let row = contact(&s.w, &weekend);
+    assert_eq!((member(&row, "7123456703").seen_name.as_deref(), member(&row, "7123456704").seen_name.as_deref()), (Some("Kai"), None));
+    let me = s.w.member();
+    let speaker = |word: &str| {
+        let hits = s.w.store.assistant_memory_search(&me, word, &RecallFilter::default(), 20).unwrap();
+        assert_eq!(hits.len(), 1, "{word}: {hits:?}");
+        hits[0].speaker.clone()
+    };
+    for (_, word) in hiding {
+        assert_eq!((speaker(&format!("{word}one")), speaker(&format!("{word}two")), speaker(&format!("{word}kai"))), ("them".into(), "them".into(), "group:Kai".into()), "{word}");
+    }
+    for (word, kept) in [
+        ("pancakes", "them"),
+        ("cereal", "them"),
+        ("toast", "them"),
+        ("waffles", "them"),
+        ("porridge", "group:Kai"),
+        ("omelette", "group:Kai"),
+        ("bagels", "group:+15550199"),
+        ("crumpets", "group:Coach"),
+    ] {
+        assert_eq!(speaker(word), kept, "{word}");
+    }
+}
+
 /// Someone who calls themselves `owner`, `assistant`, `agent` or `them` is
 /// kept as one of the group's people by that name, never as the role; the
 /// real owner is kept as the owner, and a person the owner named by his

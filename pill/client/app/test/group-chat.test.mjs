@@ -330,6 +330,11 @@ test("Memory says a group's person by their name, never group:", () => {
   assert.equal(speakerWord("GROUP: A. Hassan "), "A. Hassan");
   assert.equal(speakerWord("group:"), "Contact");
   assert.equal(speakerWord("group:   "), "Contact");
+  // A provider's own id an older line kept as their name is never said; a phone, or a bare number, is as it was kept.
+  assert.equal(speakerWord("group:user:4471Ab"), "Contact");
+  assert.equal(speakerWord("GROUP: USER:4471ab "), "Contact");
+  assert.equal(speakerWord("group:+15550199"), "+15550199");
+  assert.equal(speakerWord("group:7123456702"), "7123456702");
   assert.equal(speakerWord("owner"), "You");
   assert.equal(speakerWord("them"), "Contact");
   assert.equal(speakerWord("assistant"), "Agent");

@@ -980,6 +980,18 @@ pub fn same_username(handle: &ChannelAddress, from_handle: Option<&str>) -> bool
     (handle.kind.is_empty() || handle.kind == "username") && normal_username(&handle.address).is_some_and(|name| vouched.is_some_and(|vouched| vouched == name))
 }
 
+/// Whether an address is written as a provider's own id for an account
+/// (WhatsApp's `user:…`, whatever its case), its kind aside.
+pub fn is_opaque_address_str(address: &str) -> bool {
+    address.trim().get(..5).is_some_and(|head| head.eq_ignore_ascii_case("user:"))
+}
+
+/// Whether a handle is a provider's opaque id (Telegram's numeric
+/// `user_id`, WhatsApp's `user:…`): saved and matched, never shown.
+pub fn opaque_handle(handle: &ChannelAddress) -> bool {
+    handle.kind == "user_id" || is_opaque_address_str(&handle.address)
+}
+
 // ------------------------------------------------------ untrusted words
 
 /// What a stranger wrote (their name, their group's, their words), made
@@ -1211,6 +1223,23 @@ fn comes_to_a_sender(after: &str) -> bool {
 
 // ------------------------------------------------------ group senders
 
+/// The name a line showed for `from`, trimmed, where it names them: none
+/// for one with nothing to see in it, or that is only a provider's opaque id
+/// ([`opaque_handle`]: any `user:…`, or `from`'s own id said back), whatever
+/// invisible characters or spaces are set inside it.
+pub fn shown_sender_name<'n>(from: &ChannelAddress, name: Option<&'n str>) -> Option<&'n str> {
+    // Only what is seen, with no space: `untrusted` alone makes a control
+    // character a space and keeps the zero-width joiners.
+    let seen = |text: &str| untrusted(text, usize::MAX).chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{200c}' | '\u{200d}')).collect::<String>();
+    let name = name.map(str::trim)?;
+    let plain = seen(name);
+    let echoes = || {
+        let of = |address: String| ChannelAddress { kind: from.kind.clone(), address };
+        opaque_handle(from) && same_handle(&of(plain.clone()), &of(seen(&from.address)))
+    };
+    (!plain.is_empty() && !is_opaque_address_str(&plain) && !echoes()).then_some(name)
+}
+
 /// What Memory keeps as who said something, for one of a group's people
 /// ([`group_speaker`]): `group:` and their name, never a role (`owner`,
 /// `assistant`, `agent`, `them`) whatever they call themselves.
@@ -1218,13 +1247,14 @@ pub const GROUP_SPEAKER: &str = "group:";
 
 /// Who said something in a group, as Memory keeps it: `owner` for the
 /// owner, else `group:` and their name made safe ([`untrusted`]), or
-/// `them` when nothing of it is left.
+/// `them` when nothing of it is left or it is a provider's own id
+/// ([`is_opaque_address_str`]).
 pub fn group_speaker(sender: &GroupSender) -> String {
     if sender.is_owner {
         return "owner".to_owned();
     }
     let name = untrusted(&sender.display_name, crate::rows::GROUP_MEMBER_NAME_MOST);
-    if name.is_empty() { "them".to_owned() } else { format!("{GROUP_SPEAKER}{name}") }
+    if name.is_empty() || is_opaque_address_str(&name) { "them".to_owned() } else { format!("{GROUP_SPEAKER}{name}") }
 }
 
 /// The `kind` a group message's sender address is kept under in a thread's
@@ -1236,7 +1266,8 @@ pub const UNPROVEN_SENDER_KIND: &str = "unproven_sms";
 /// Who wrote in a group, as told apart ([`resolve_group_sender`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupSender {
-    /// What they are called here.
+    /// What they are called here: empty when nothing names them and their
+    /// address is a provider's opaque id ([`opaque_handle`]).
     pub display_name: String,
     /// The owner, on one of his lines.
     pub is_owner: bool,
@@ -1253,12 +1284,14 @@ impl GroupSender {
     /// The same sender where the message came by SMS and nothing proves
     /// they sent it: never the owner, nor a contact, and said so. The owner's
     /// address is said as the bare address, anyone else's by the name it is
-    /// known by, cut where it is too long for the mark to be kept with it.
+    /// known by, cut where it is too long for the mark to be kept with it. An
+    /// address that is a provider's opaque id ([`opaque_handle`]) is never
+    /// said: with no other name they have none.
     pub fn unproven(self, from: &ChannelAddress) -> GroupSender {
         const MARK: &str = " (SMS, unverified)";
         let most = crate::rows::GROUP_MEMBER_NAME_MOST - MARK.len();
-        let name = Some(untrusted(&self.display_name, most)).filter(|name| !self.is_owner && !name.is_empty()).unwrap_or_else(|| untrusted(&from.address, most));
-        GroupSender { display_name: format!("{name}{MARK}"), is_owner: false, contact_id: None, contact_name: None }
+        let name = Some(untrusted(&self.display_name, most)).filter(|name| !self.is_owner && !name.is_empty()).or_else(|| (!opaque_handle(from)).then(|| untrusted(&from.address, most)));
+        GroupSender { display_name: name.map(|name| format!("{name}{MARK}")).unwrap_or_default(), is_owner: false, contact_id: None, contact_name: None }
     }
 }
 
@@ -1266,7 +1299,13 @@ impl GroupSender {
 /// the owner's own name for them in the group, `You` (the owner contact's
 /// handle there or the line's member address), a known non-group contact
 /// reached there, the name the line showed (`provider_name`, else the one
-/// last seen), else their raw address. Never a contact made or access given.
+/// last seen), else their address. A provider's opaque id
+/// ([`opaque_handle`]) the line showed as their name is passed over
+/// ([`shown_sender_name`]), and is never what they are called for want of one:
+/// their name is then empty. The owner's name for them comes first and is
+/// taken as it is, even one that is such an id; a contact's is
+/// [`Contact::name_told`], none for one kept under an address. Never a
+/// contact made or access given.
 pub fn resolve_group_sender(
     group: &Contact,
     contacts: &[Contact],
@@ -1281,16 +1320,16 @@ pub fn resolve_group_sender(
     let owner = contacts.iter().find(|c| c.tier() == Tier::Owner && reaches(c));
     let is_owner = owner.is_some() || line.and_then(|l| l.member_address.as_ref()).is_some_and(|me| same_handle(me, from));
     let known = contacts.iter().find(|c| c.id != group.id && c.tier() != Tier::Owner && !c.is_group() && reaches(c));
-    let named = |n: Option<&str>| n.map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
+    let shown = |n: Option<&str>| shown_sender_name(from, n).map(str::to_owned);
     // The owner's own name for them too: one he pasted holds what it held.
     let display_name = member.and_then(|m| m.name.as_deref()).map(|n| untrusted(n, SENDER_NAME_MOST)).filter(|n| !n.is_empty())
         .or_else(|| is_owner.then(|| "You".to_owned()))
         // One kept under their own address has no name of the record's: what
         // the line shows for them says more, and their address is the last.
         .or_else(|| known.and_then(Contact::name_told))
-        .or_else(|| named(provider_name))
-        .or_else(|| named(member.and_then(|m| m.seen_name.as_deref())))
-        .unwrap_or_else(|| from.address.clone());
+        .or_else(|| shown(provider_name))
+        .or_else(|| shown(member.and_then(|m| m.seen_name.as_deref())))
+        .unwrap_or_else(|| if opaque_handle(from) { String::new() } else { from.address.clone() });
     let contact = if is_owner { owner } else { known };
     GroupSender { display_name, is_owner, contact_id: contact.map(|c| c.id.clone()), contact_name: contact.and_then(Contact::name_told) }
 }
@@ -3897,6 +3936,113 @@ mod tests {
         }
         assert_eq!(said("Sam [x]", false), "group:Sam (x)");
         assert_eq!(said("\u{200b}", false), "them");
+        // Nor a provider's own id, however it is written.
+        for id in ["user:4471Ab", " USER:4471ab ", "us\u{200b}er:4471Ab"] {
+            assert_eq!(said(id, false), "them", "{id:?}");
+        }
+        assert_eq!(said("+15550177", false), "group:+15550177", "a phone still names them");
+        assert_eq!(said("User One", false), "group:User One");
+    }
+
+    /// A provider's own id is told by its kind or by `user:`, whatever its
+    /// case; a phone, an email, a username or a name is not one.
+    #[test]
+    fn an_opaque_handle_is_told_by_its_kind_or_its_prefix() {
+        let at = |kind: &str, address: &str| ChannelAddress { kind: kind.into(), address: address.into() };
+        for handle in [at("user_id", "7123456702"), at("handle", "user:4471Ab"), at("", " USER:4471ab")] {
+            assert!(opaque_handle(&handle), "{handle:?}");
+        }
+        for handle in [phone("+15550177"), at("email", "user@example.com"), at("username", "@username"), at("handle", "7123456702"), at("", ""), at("", "usér:1")] {
+            assert!(!opaque_handle(&handle), "{handle:?}");
+        }
+        assert!(is_opaque_address_str("user:") && is_opaque_address_str("\tUsEr:x"));
+        assert!(!is_opaque_address_str("user") && !is_opaque_address_str("a user:x") && !is_opaque_address_str("7123456702"));
+    }
+
+    /// What can be set inside a name unseen, or made a space.
+    const HIDING: [char; 8] = ['\u{200b}', '\u{202e}', '\u{feff}', '\u{0000}', '\u{200c}', '\u{200d}', '\u{00ad}', ' '];
+
+    /// `text` with `c` before it, inside it and after it.
+    fn hiding(text: &str, c: char) -> String {
+        let (head, tail) = text.split_at(3);
+        format!("{c}{head}{c}{tail}{c}")
+    }
+
+    /// The id a line says back as a name never takes the place of a name it
+    /// showed before, nor is kept as one for someone new.
+    #[test]
+    fn an_opaque_id_is_never_kept_as_the_name_last_seen() {
+        let at = |kind: &str, address: &str| ChannelAddress { kind: kind.into(), address: address.into() };
+        for from in [at("user_id", "7123456702"), at("handle", "user:4471Ab")] {
+            let echoes: Vec<String> = [from.address.clone(), from.address.to_uppercase(), "User:other".into()].into_iter().chain(HIDING.map(|c| hiding(&from.address, c))).collect();
+            for echo in &echoes {
+                let mut group = family();
+                assert!(group.saw_member("imessage", &from, Some(echo)), "someone new");
+                assert_eq!(group.members[0].seen_name, None, "{echo:?}");
+                assert!(group.saw_member("imessage", &from, Some("Kai")));
+                assert!(!group.saw_member("imessage", &from, Some(echo)), "unchanged: {echo:?}");
+                assert_eq!(group.members[0].seen_name.as_deref(), Some("Kai"));
+                assert!(group.saw_member("imessage", &from, Some("Kai B")), "a real name still follows");
+            }
+        }
+        // Names are spelled with the joiners, and a number is a name on a
+        // handle that is not opaque.
+        assert_eq!(shown_sender_name(&at("user_id", "7123456702"), Some(" \u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} ")), Some("\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}"));
+        assert_eq!(shown_sender_name(&at("user_id", "7123456702"), Some("7123456703")), Some("7123456703"), "another number is not their id");
+        assert_eq!(shown_sender_name(&phone("+15550177"), Some("+15550177")), Some("+15550177"));
+        assert_eq!(shown_sender_name(&phone("+15550177"), None), None);
+    }
+
+    /// Someone only a provider's opaque id tells apart has no name, whether
+    /// the line showed none or the id itself; a real name still holds, by
+    /// the same precedence as anyone's.
+    #[test]
+    fn a_group_sender_is_never_called_by_a_providers_id() {
+        let at = |kind: &str, address: &str| ChannelAddress { kind: kind.into(), address: address.into() };
+        for from in [at("user_id", "7123456702"), at("handle", "user:4471Ab"), at("user_id", "USER:4471ab")] {
+            let mut group = family();
+            let who = |group: &Contact, shown: Option<&str>| resolve_group_sender(group, std::slice::from_ref(group), None, "imessage", &from, shown);
+            let nameless = GroupSender { display_name: String::new(), is_owner: false, contact_id: None, contact_name: None };
+            let echo = format!(" {} ", from.address.to_uppercase());
+            for shown in [None, Some("  "), Some(from.address.as_str()), Some(echo.as_str()), Some("User:other")] {
+                assert_eq!(who(&group, shown), nameless, "{from:?} shown {shown:?}");
+                assert_eq!(group_speaker(&who(&group, shown)), "them");
+            }
+            // Nor with invisible characters or spaces set inside it.
+            for c in HIDING {
+                for shown in [hiding(&from.address, c), hiding("User:other", c), c.to_string()] {
+                    assert_eq!(who(&group, Some(&shown)), nameless, "{from:?} shown {shown:?}");
+                }
+            }
+            // The id an older row kept as the name last seen is passed over too.
+            group.saw_member("imessage", &from, None);
+            group.members[0].seen_name = Some(from.address.clone());
+            assert_eq!(who(&group, None), nameless);
+            // A name the line shows, now or last seen past an echo.
+            assert_eq!(who(&group, Some("Maya K")).display_name, "Maya K");
+            group.saw_member("imessage", &from, Some("Maya K"));
+            assert_eq!(who(&group, Some(&from.address)).display_name, "Maya K", "the name last seen past the id shown now");
+            // The owner's own name for them first.
+            group.members[0].name = Some("Mum".into());
+            assert_eq!(group_speaker(&who(&group, Some("Maya K"))), "group:Mum");
+        }
+        // Nor where nothing proves who sent it: the id is not put back.
+        for from in [at("user_id", "7123456702"), at("handle", "user:4471Ab")] {
+            let sender = resolve_group_sender(&family(), &[], None, "imessage", &from, None);
+            assert_eq!(group_speaker(&sender.clone().unproven(&from)), "them");
+            assert_eq!(group_speaker(&GroupSender { display_name: "You".into(), is_owner: true, ..sender.clone() }.unproven(&from)), "them");
+            assert_eq!(group_speaker(&GroupSender { display_name: "Kai".into(), ..sender }.unproven(&from)), "group:Kai (SMS, unverified)");
+        }
+        // The owner keeps his place on an opaque handle.
+        let mine = at("user_id", "100001");
+        let mut line = line(None, None, None);
+        line.member_address = Some(mine.clone());
+        let owner = resolve_group_sender(&family(), &[], Some(&line), "imessage", &mine, None);
+        assert_eq!((owner.display_name.as_str(), owner.is_owner), ("You", true));
+        // Any other handle still names them.
+        for from in [phone("+15550177"), at("email", "maya@example.com"), at("username", "@maya_k")] {
+            assert_eq!(resolve_group_sender(&family(), &[], None, "imessage", &from, None).display_name, from.address);
+        }
     }
 
     /// Naming a group's people is a change of its own: left out, nothing.

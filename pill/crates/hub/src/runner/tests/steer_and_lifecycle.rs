@@ -3645,6 +3645,15 @@ fn a_group_senders_note_is_resolved_from_the_record() {
     assert_eq!(note(&w.store, &from("+15550134", None, Some("g-1"))), climbing("+15550134", GroupWho::Contact("the owner".into())));
     assert_eq!(note(&w.store, &from("+15550111", Some("the owner"), Some("g-1"))), climbing("+15550111", GroupWho::SelfChosen("the owner".into())));
     assert_eq!(note(&w.store, &from("+15550122", None, Some("g-1"))), climbing("+15550122", GroupWho::Handle));
+    // Only a provider's opaque id: their handle, never an empty name or the
+    // id as one they chose; a name the line shows is still theirs.
+    let opaque = |kind: &str, address: &str, name: Option<&str>| QueuedMessage { via_from: Some(pill_proto::ChannelAddress { kind: kind.into(), address: address.into() }), ..from(address, name, Some("g-1")) };
+    for (kind, address) in [("user_id", "7123456702"), ("handle", "user:4471Ab")] {
+        assert_eq!(note(&w.store, &opaque(kind, address, None)), climbing(address, GroupWho::Handle));
+        assert_eq!(note(&w.store, &opaque(kind, address, Some(address))), climbing(address, GroupWho::Handle), "the id shown as a name");
+        assert_eq!(note(&w.store, &opaque(kind, address, Some("Kai"))), climbing(address, GroupWho::SelfChosen("Kai".into())));
+        assert_eq!(note(&w.store, &QueuedMessage { via_unproven: true, ..opaque(kind, address, None) }), climbing(address, GroupWho::Unproven(None)), "no name, never an empty one");
+    }
     // By SMS, nothing proves who sent it: neither him, a name he gave nor a
     // contact of his, whatever the handle it gave is known by.
     let sms = |address: &str, key: &str| QueuedMessage { via_unproven: true, ..from(address, Some("Rowan"), Some(key)) };
@@ -3667,6 +3676,19 @@ fn a_group_senders_note_is_resolved_from_the_record() {
     assert_eq!(note(&w.store, &from("+15550111", Some("Maya"), Some("g-2"))), unknown("+15550111", GroupWho::SelfChosen("Maya".into())));
     assert_eq!(note(&w.store, &from(OWNER_PHONE, Some("Maya"), Some("g-2"))), unknown(OWNER_PHONE, GroupWho::Owner { named: None }));
     assert_eq!(note(&w.store, &from("+15550111", None, Some("g-2"))), unknown("+15550111", GroupWho::Handle));
+    // There too a provider's opaque id is their handle, never a name they
+    // chose, however it is written or hidden.
+    for (kind, address) in [("user_id", "7123456702"), ("handle", "user:4471Ab")] {
+        let told = |name: Option<&str>| note(&w.store, &QueuedMessage { via_group: Some("g-2".into()), ..opaque(kind, address, name) });
+        let (head, tail) = address.split_at(3);
+        let hidden = ['\u{200b}', '\u{202e}', '\u{feff}', '\u{0000}', '\u{200d}'].map(|c| format!("{head}{c}{tail}"));
+        for name in [address, "USER:4471ab", "User:other", "\u{200b}"].into_iter().chain(hidden.iter().map(String::as_str)) {
+            assert_eq!(told(Some(name)), unknown(address, GroupWho::Handle), "{name:?}");
+            assert_eq!(note(&w.store, &opaque(kind, address, Some(name))), climbing(address, GroupWho::Handle), "{name:?} in a group it keeps");
+        }
+        assert_eq!(told(None), unknown(address, GroupWho::Handle));
+        assert_eq!(told(Some("Kai")), unknown(address, GroupWho::SelfChosen("Kai".into())));
+    }
     let hubs = QueuedMessage { by: Actor::Hub, ..from("+15550111", None, Some("g-2")) };
     assert_eq!(note(&w.store, &hubs).map(|n| n.group), Some(pill_proto::GROUP_FALLBACK_NAME.to_owned()));
     w.send(w.me.clone(), Command::AssistantContactAddOwnerLine(pill_proto::OwnerLineAdd { line: "iMessage".into(), handle: "+15550142".into() })).unwrap();

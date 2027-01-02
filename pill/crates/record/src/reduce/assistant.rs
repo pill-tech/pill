@@ -4298,12 +4298,6 @@ fn name_members(ctx: &Ctx, contact: &mut Contact, names: &[GroupMemberName]) -> 
     Ok(said)
 }
 
-/// Whether a handle is a provider's opaque id (Telegram's numeric
-/// `user_id`, WhatsApp's `user:…`): saved and matched, never shown.
-fn opaque_handle(handle: &ChannelAddress) -> bool {
-    handle.kind == "user_id" || handle.address.trim().get(..5).is_some_and(|head| head.eq_ignore_ascii_case("user:"))
-}
-
 pub(crate) fn block(ctx: &mut Ctx, a: &ContactBlock) -> R<Output> {
     owner_side(ctx, "blocking someone")?;
     match (&a.contact, &a.request) {
@@ -7590,9 +7584,10 @@ pub(crate) fn memory_search(
         let source = Attribution::assistant(contact.clone());
         let snippet: String = row.get(8)?;
         // Someone in a group the line showed no name for was kept by their
-        // address: one of the others to everyone but the member.
+        // address, a provider's own id among them: one of the others to
+        // everyone but the member.
         let speaker: String = row.get(7)?;
-        let unnamed = !matches!(actor, Actor::Member { .. }) && speaker.strip_prefix(GROUP_SPEAKER).is_some_and(reads_as_address);
+        let unnamed = !matches!(actor, Actor::Member { .. }) && speaker.strip_prefix(GROUP_SPEAKER).is_some_and(|who| reads_as_address(who) || is_opaque_address_str(who));
         out.push(MemoryHit {
             thread,
             at: row.get(6)?,

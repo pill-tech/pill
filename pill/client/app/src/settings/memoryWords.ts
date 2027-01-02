@@ -2,6 +2,7 @@
 // role words (`them`, `owner`, a group person's `group:`), in this app's punctuation. Pure, so it is tested with no page.
 
 import "../i18n/catalogs/en/memory";
+import { opaqueAddress } from "../chat/names";
 import { t } from "../i18n/t";
 import { localeNow } from "../i18n/current";
 import { dayWords, timeWords } from "../i18n/timeWords";
@@ -22,8 +23,12 @@ const SPEAKER: Record<string, string> = { get them() { return t("memory.memoryWo
 const GROUP_SPEAKER = "group:";
 export const speakerWord = (v: unknown): string => {
   const t = str(v).trim();
-  // One of a group's people, by the name they were told apart by; with no name left, a contact like any other.
-  if (t.toLowerCase().startsWith(GROUP_SPEAKER)) return t.slice(GROUP_SPEAKER.length).trim() || SPEAKER.them!;
+  // One of a group's people, by the name they were told apart by; with no name left, or only a provider's own id
+  // (`user:…`) an older line kept as one, a contact like any other.
+  if (t.toLowerCase().startsWith(GROUP_SPEAKER)) {
+    const who = t.slice(GROUP_SPEAKER.length).trim();
+    return !who || opaqueAddress({ address: who }) ? SPEAKER.them! : who;
+  }
   return SPEAKER[t.toLowerCase()] ?? t;
 };
 export const day = (at: number): string => {

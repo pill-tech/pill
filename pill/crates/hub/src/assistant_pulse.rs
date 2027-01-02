@@ -232,7 +232,7 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
     match &sibling.contact {
         Some(group) if group.is_group() => {
             // As the owner named them there, as he knows them 1:1, else as
-            // the line showed them.
+            // the line showed them, never by a provider's opaque id.
             let member = group.member(via, from);
             if let Some(name) = member.and_then(|m| m.name.as_deref()) {
                 return Speaker::Contact(name_of(name));
@@ -240,7 +240,7 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
             if let Some(name) = person.and_then(Contact::name_told) {
                 return Speaker::Contact(name);
             }
-            let shown = sender_name.as_deref().or(member.and_then(|m| m.seen_name.as_deref()));
+            let shown = pill_proto::shown_sender_name(from, sender_name.as_deref()).or_else(|| pill_proto::shown_sender_name(from, member.and_then(|m| m.seen_name.as_deref())));
             Speaker::Contact(shown.map_or_else(|| "Someone in the group".to_owned(), name_of))
         }
         Some(contact) if reached_at(contact, via, from) => Speaker::Contact(contact_name(contact)),

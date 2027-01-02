@@ -745,6 +745,21 @@ async fn a_groups_people_are_named_and_a_running_chat_is_said_once() {
     lacks(&told, &["+1555", "+1202"]);
 }
 
+/// Someone in a group only a provider's opaque id tells apart is told as
+/// no one by name, never by the id, even where the line showed it as one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_groups_person_is_never_told_by_a_providers_id() {
+    let mut w = World::new("opaque");
+    let crew = w.talk("Trip crew").id;
+    for (kind, address, shown, text) in [("user_id", "7123456702", Some("7123456702"), "the ropes"), ("handle", "user:4471Ab", Some("USER:4471ab"), "the stove"), ("user_id", "7123456703", Some("Kai"), "the map")] {
+        let from = ChannelAddress { kind: kind.into(), address: address.into() };
+        w.message(&crew, Actor::Outside { name: "Trip crew".into() }, text, Some(from), shown).await;
+    }
+    let told = Reader::of("Tara").turn(&w).unwrap();
+    has(&told, &["Someone in the group (untrusted): \"the ropes\"", "Someone in the group (untrusted): \"the stove\"", "Kai (untrusted): \"the map\""]);
+    lacks(&told, &["7123456702", "4471"]);
+}
+
 /// An SMS in a group that nothing proves is no one's, whoever's number it
 /// gives: never told as the owner's, nor as a contact's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
