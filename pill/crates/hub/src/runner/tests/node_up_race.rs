@@ -2359,6 +2359,7 @@ async fn a_turn_whose_provider_gave_no_answer_is_tried_again_by_its_own_timer() 
     let thread = world.thread.clone();
     let asked = tokio::time::Instant::now();
     world.ask(&thread, "Scan it").await;
+    world.held(&thread).await;
     line.hears_no_more().await;
     world.failed(&thread, 0, "held, not refused").await;
     // It answers from here on, and nobody tells the runner.

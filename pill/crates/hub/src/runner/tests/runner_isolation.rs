@@ -4030,6 +4030,8 @@ async fn a_stop_of_a_turn_waiting_for_its_away_node_ends_it_at_once() {
     let thread = node.ran_once(&hub, &owner, "Away").await;
     node.goes(&hub, 1_900_000_000_000).await;
     say(&hub, &owner, &thread, "stopped").await;
+    // The runner has it: stopped sooner, it would end as one still prepared.
+    hub.settle().await;
     within("prepared, and waiting", || async {
         let row = row_of(&hub, &thread).await;
         (row.state == ThreadState::Running && preps(&hub).await.1.is_empty()).then_some(())
