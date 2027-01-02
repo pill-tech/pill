@@ -21,7 +21,7 @@ use pill_proto::client::{FeedFrame, LiveScreenHeld, LiveScreenReceived, LIVE_SCR
 use pill_proto::{MemberId, Revision, ThreadId};
 use tokio::sync::Notify;
 
-use crate::codec::Packing;
+use crate::codec::{Packing, PACK_INLINE_MOST};
 use crate::mirror::Batch;
 
 /// What a queued message is, which decides whether it may be dropped.
@@ -41,6 +41,10 @@ pub(crate) enum Kind {
     /// packed yet. The writer packs them as it takes them, off the queue's
     /// lock ([`Conn::next`]), and they are [`Kind::Rows`] from then on.
     /// `size`: the JSON of their changes, which they count for meanwhile.
+    /// The frame they become is smaller, but this is what they keep in
+    /// memory. So a queue of them is full ([`Limits::bytes`]) sooner, and low
+    /// enough for a catch-up ([`Limits::low`]) later, than their frames would
+    /// make it: what finds no room stays held meanwhile.
     Run { from: Revision, batches: Run, size: usize },
     /// Live pieces of a thread. `after`: the last piece the client had
     /// before these.
@@ -73,7 +77,10 @@ pub(crate) enum Kind {
     Terminal,
 }
 
-/// Batches that follow on from one another ([`Kind::Run`]).
+/// Batches that follow on from one another ([`Kind::Run`]), kept whole: also
+/// the rows only other members are given, which [`Batch::size_for`] leaves
+/// out. Those are drafts alone, every line shares the one batch, and a run
+/// has no more batches than were held ([`Limits::held`]).
 #[derive(Clone)]
 pub(crate) struct Run(Vec<Arc<Batch>>);
 
@@ -1851,12 +1858,14 @@ impl Conn {
     /// What waits next, for the writer: up to `most` messages and, past
     /// the first, up to `bytes` of them, so one write never holds more
     /// than a slow line takes in a moment. `None` when the line has ended.
+    /// Once it has taken any it is not to be dropped before it is done, or
+    /// they are lost.
     pub(crate) async fn next(&self, most: usize, bytes: usize) -> Option<Vec<Entry>> {
         loop {
             let waiting = self.readable.notified();
             tokio::pin!(waiting);
             waiting.as_mut().enable();
-            {
+            let taken = {
                 let mut state = self.lock();
                 if state.closed {
                     return None;
@@ -1869,6 +1878,7 @@ impl Conn {
                     if state.wants_catch_up(&self.limits) {
                         self.nudge.notify_one();
                     }
+                    None
                 } else {
                     let mut out = Vec::new();
                     let mut taken = 0usize;
@@ -1891,17 +1901,42 @@ impl Conn {
                     }
                     // Room was made: batches held behind a catch-up take it.
                     state.drain(&self.member, &limits);
-                    let (with_counts, packing) = (state.other_item_counts, state.slow.map(|slow| slow.packing));
-                    drop(state);
-                    self.room.notify_waiters();
-                    for entry in &mut out {
-                        entry.pack(&self.member, with_counts, packing);
-                    }
-                    return Some(out);
+                    Some((out, state.other_item_counts, state.slow.map(|slow| slow.packing)))
                 }
+            };
+            if let Some((out, with_counts, packing)) = taken {
+                self.room.notify_waiters();
+                return self.packed(out, with_counts, packing).await;
             }
             waiting.await;
         }
+    }
+
+    /// What the writer took, with the batches queued unpacked packed
+    /// ([`Kind::Run`]): off the async threads when they are large together,
+    /// as one batch alone may be. None when that could not be done (the
+    /// runtime is stopping, or deflating panicked): the line is ended, as
+    /// what was taken is lost, and the client dials again.
+    async fn packed(&self, mut entries: Vec<Entry>, with_counts: bool, packing: Option<Packing>) -> Option<Vec<Entry>> {
+        let unpacked: usize = entries.iter().filter(|entry| matches!(entry.kind, Kind::Run { .. })).map(Entry::size).sum();
+        if unpacked <= PACK_INLINE_MOST {
+            for entry in &mut entries {
+                entry.pack(&self.member, with_counts, packing);
+            }
+            return Some(entries);
+        }
+        let member = self.member.clone();
+        let packed = tokio::task::spawn_blocking(move || {
+            for entry in &mut entries {
+                entry.pack(&member, with_counts, packing);
+            }
+            entries
+        })
+        .await;
+        if packed.is_err() {
+            self.close();
+        }
+        packed.ok()
     }
 
     /// After a write went out: whether the client, having been behind, is
@@ -3185,6 +3220,65 @@ mod gathering {
         let spans: Vec<_> = taken(&conn).iter().map(|rows| (rows.from, rows.to)).collect();
         assert_eq!(spans, [(Some(Revision(5)), Some(Revision(8))), (Some(Revision(8)), Some(Revision(9)))]);
         assert_eq!(conn.lock().bytes, 0);
+    }
+
+    /// A slow line with batches of about `sizes` bytes of JSON each held
+    /// behind a catch-up from 5, queued unpacked, and an answer after them.
+    fn queued_unpacked(sizes: &[usize]) -> Arc<Conn> {
+        let conn = slow();
+        conn.begin_catching(Revision(5));
+        for (from, size) in (5..).zip(sizes) {
+            let row = pill_proto::RowRef::new(pill_proto::RowKind::Thread, format!("{from}{}", "x".repeat(*size)));
+            conn.offer_rows(&Arc::new(Batch::gone(Revision(from), Revision(from + 1), row)));
+        }
+        conn.finish_catching();
+        assert!(conn.lock().queue.iter().all(|entry| matches!(entry.kind, Kind::Run { .. })));
+        assert!(conn.try_push_kept(Bytes::from_static(b"an answer")));
+        conn
+    }
+
+    /// Batches large together, be it one alone or several runs, are packed
+    /// on a thread that may block, and go in their order; small ones are
+    /// packed by the writer itself.
+    #[test]
+    fn large_batches_are_packed_off_the_async_threads() {
+        let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
+        let _in = runtime.enter();
+        for (sizes, runs, apart) in [(&[70 * 1024][..], 1, true), (&[30 * 1024; 3][..], 3, true), (&[30 * 1024; 2][..], 2, false)] {
+            let conn = queued_unpacked(sizes);
+            assert_eq!(queued(&conn).len(), runs);
+            // The one thread that may block is taken until it is let go.
+            let (let_go, kept) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || kept.recv());
+            let mut next = std::pin::pin!(conn.next(16, 1 << 20));
+            let at_once = next.as_mut().now_or_never();
+            assert_eq!(at_once.is_none(), apart, "{sizes:?}");
+            drop(let_go);
+            let entries = at_once.unwrap_or_else(|| runtime.block_on(next)).expect("the line is open");
+            let (answer, rows) = entries.split_last().unwrap();
+            assert_eq!(&answer.bytes[..], b"an answer");
+            let spans: Vec<_> = rows
+                .iter()
+                .map(|entry| match (&entry.kind, crate::codec::decode(&entry.bytes, 1 << 20).unwrap()) {
+                    (Kind::Rows { .. }, FeedFrame::Rows(rows)) => (rows.from.unwrap().0, rows.to.unwrap().0, rows.changes.len()),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(spans, (5..).take(runs).map(|from| (from, from + 1, 1)).collect::<Vec<_>>());
+            assert_eq!(conn.lock().bytes, 0);
+        }
+    }
+
+    /// Batches that could not be packed are not passed over: the line ends.
+    #[test]
+    fn a_line_ends_when_its_batches_cannot_be_packed() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let handle = runtime.handle().clone();
+        let _in = handle.enter();
+        runtime.shutdown_background();
+        let conn = queued_unpacked(&[70 * 1024]);
+        assert!(matches!(conn.next(16, 1 << 20).now_or_never(), Some(None)));
+        assert!(conn.lock().closed);
     }
 
     /// Dropped before the writer took them, they are what the client is

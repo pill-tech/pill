@@ -2050,6 +2050,12 @@ impl Batch {
         Batch { other_items: Some(counts.into_iter().collect()), ..Batch::empty(from, to) }
     }
 
+    /// [`Batch::empty`], but that `row` went.
+    #[cfg(test)]
+    pub(crate) fn gone(from: Revision, to: Revision, row: RowRef) -> Batch {
+        Batch { common: vec![gone_json(&row, to)], keys: vec![row], ..Batch::empty(from, to) }
+    }
+
     /// The batch as one message for `member`'s screens: the same bytes for
     /// every client, but for a member with changes of their own in it. One
     /// with none is told only that the revision moved. `with_counts`: the

@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, json_len, pack, read_client, CodecError, Packing, Unread};
+use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, json_len, pack, read_client, CodecError, Packing, Unread, PACK_INLINE_MOST};
 use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, Released, ScreenPicture, ScreenWords, Slow};
 use crate::gate::{Gate, Metered};
 use crate::mirror::{
@@ -1937,7 +1937,7 @@ async fn push_changes(
 /// None when that could not be done (the runtime is stopping, or deflating
 /// panicked).
 async fn pack_frame(json: Vec<u8>, packing: Packing) -> Option<Bytes> {
-    if json.len() > 64 * 1024 {
+    if json.len() > PACK_INLINE_MOST {
         tokio::task::spawn_blocking(move || pack(&json, packing)).await.ok()
     } else {
         Some(pack(&json, packing))
@@ -2036,6 +2036,11 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
         // first: the client would take it for older than the catch-up and
         // refuse it. Looked at with the copy locked, as such an answer is
         // read with it locked: none begins between this and the catch-up.
+        //
+        // The wait has no bound of its own. Only a client that always has
+        // one large answer being packed as it asks for the next can draw it
+        // out, and it keeps no one but itself: the copy is not locked
+        // meanwhile. To go ahead regardless would have it refuse the answer.
         let mirror = loop {
             {
                 let mirror = locked(&inner.mirror);
@@ -6049,8 +6054,14 @@ mod direct_line_tests {
         let early = tokio::time::timeout(Duration::from_millis(300), conn.next(64, 1 << 20)).await;
         let early = early.map(|sent| sent.map(|sent| sent.into_iter().map(|entry| entry.kind).collect::<Vec<_>>()));
         assert!(early.is_err(), "it went ahead of the answer: {early:?}");
-        assert!(!task.is_finished(), "it waits");
-        assert!(feed.inner.mirror.try_lock().is_ok(), "and keeps nobody from the copy meanwhile");
+        // Another of the feed's tasks may have the copy for a moment.
+        soon(async {
+            while feed.inner.mirror.try_lock().is_err() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        assert!(!task.is_finished(), "it waits, and keeps nobody from the copy meanwhile");
         (conn, held, task)
     }
 

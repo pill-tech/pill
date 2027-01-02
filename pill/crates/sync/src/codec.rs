@@ -43,6 +43,10 @@ impl Default for Packing {
     }
 }
 
+/// The most JSON packed on an async thread: deflating more keeps the others
+/// on it waiting, so it is done on a thread that may block.
+pub(crate) const PACK_INLINE_MOST: usize = 64 * 1024;
+
 /// A message from a frame's JSON.
 pub fn pack(json: &[u8], packing: Packing) -> Bytes {
     if json.len() >= packing.deflate_over {

@@ -631,6 +631,8 @@ async fn read_end(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Count
                     // Those who had it on screen before it was emptied.
                     nudge_open(&inner);
                 } else if read.first().is_some_and(|first| first.seq > inner.last() + 1) {
+                    let last = inner.last();
+                    send_gathered(tail, &mut inner, last);
                     seed(&mut inner, &read, &keeping, end);
                     Counts::add(&counts.holes, 1);
                     nudge_open(&inner);
@@ -1353,6 +1355,32 @@ mod tests {
             assert_eq!(sent(&conn).await, Some(vec!["2".to_owned(), "3".to_owned()]), "before {next}");
             assert_eq!(sent(&conn).await, None, "{next} is gathered in its turn");
         }
+    }
+
+    /// So they do when the hub let the tail's listener go, and by the time
+    /// it listens again more was written than the tail holds.
+    #[tokio::test]
+    async fn pieces_gathered_for_a_slow_line_go_before_their_tail_is_read_anew() {
+        let says = |seq: u64| EntryFrame { entry: Some(EntryBody::Text { text: seq.to_string() }), ..said(seq) };
+        let stub = Stub::new(Vec::new(), None);
+        let pieces: Arc<dyn Pieces> = stub.clone();
+        let counts = Arc::new(Counts::default());
+        let tail = a_tail(true);
+        let conn = line(1, &the_thread());
+        conn.pace(Some(crate::conn::Slow { every: Duration::from_secs(3_600), packing: Packing::default() }));
+        assert!(tail.attach(&conn, 0, 1));
+        assert_eq!(sent(&conn).await, Some(vec![]), "the thread opens with nothing in it yet");
+        for seq in 1..4 {
+            take(&tail, &pieces, &counts, &says(seq), Instant::now()).await;
+        }
+        assert_eq!(sent(&conn).await.as_deref(), Some(&["1".to_owned()][..]), "the first goes at once");
+        assert_eq!(sent(&conn).await, None, "those after it are gathered");
+        stub.written.lock().unwrap().extend((150..200).map(says));
+        read_end(&tail, &pieces, &counts, 199).await.unwrap();
+        let held: Vec<u64> = stamps(&tail).into_iter().map(|(seq, _)| seq).collect();
+        assert_eq!(held, (150..200).collect::<Vec<_>>(), "the tail started anew");
+        assert_eq!(sent(&conn).await, Some(vec!["2".to_owned(), "3".to_owned()]), "before the hole");
+        assert_eq!(sent(&conn).await, None, "once");
     }
 
     /// The texts a tail holds, and those of the messages made of all of it.
