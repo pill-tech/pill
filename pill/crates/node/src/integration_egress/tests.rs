@@ -4112,10 +4112,10 @@ fn the_spawn_scan_reads_past_a_files_tests_and_sees_status() {
 
 /// Step 3 audit P2-1: every process the node starts through a std or tokio
 /// `Command` that Windows builds starts under the spawn lock, so it never
-/// inherits a confined run's streams. Read from the sources (skipped where
-/// they are not there, as on a machine given the test program alone): a
-/// start outside tests ([`starts_outside_the_lock`]) names the lock, or its
-/// file is listed here with how many it has and why.
+/// inherits a confined run's streams. Read from the sources, so it fails
+/// where they are not (a machine given the test program alone has checked
+/// nothing): a start outside tests ([`starts_outside_the_lock`]) names the
+/// lock, or its file is listed here with how many it has and why.
 #[test]
 fn every_process_windows_starts_is_started_under_the_spawn_lock() {
     const NOT_UNDER_IT: &[(&str, usize, &str)] = &[
@@ -4134,9 +4134,7 @@ fn every_process_windows_starts_is_started_under_the_spawn_lock() {
         ("vm/linux.rs", 4, "Unix functions"),
     ];
     let src = crate::test_files::source("src");
-    if !src.is_dir() {
-        return;
-    }
+    assert!(src.is_dir(), "no sources to read at {}: send this crate's `src` along with the test program, and name the folder it is in with CARGO_MANIFEST_DIR", src.display());
     let mut found: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
     let mut dirs = vec![src.clone()];
     while let Some(dir) = dirs.pop() {

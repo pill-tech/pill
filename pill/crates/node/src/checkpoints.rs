@@ -3147,14 +3147,20 @@ mod tests {
         );
         #[cfg(unix)]
         crate::test_files::write_executable(&slow, says);
-        // Windows runs a batch file where Unix runs a script. What waits is
-        // its child, and outlives it: from a folder the test does not remove.
+        // Windows runs a batch file where Unix runs a script. It waits itself,
+        // reading a pipe this test holds and never writes to: a program it
+        // started to wait would outlive it, holding git's output open, and the
+        // test could not end before that did.
+        #[cfg(windows)]
+        let never = format!(r"\\.\pipe\pill-slow-git-{}", uuid::Uuid::new_v4().simple());
+        #[cfg(windows)]
+        let _unanswered = tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true).create(&never).unwrap();
         #[cfg(windows)]
         let slow = dir.0.join(".git").join("slow-git.cmd");
         #[cfg(windows)]
         std::fs::write(
             &slow,
-            format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"write-tree\" goto slow\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:slow\r\ntype nul >\"{}\"\r\ncd /d \"%SystemRoot%\"\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 31 127.0.0.1 >nul 2>nul\r\n", real.display(), reached.display()),
+            format!("@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"write-tree\" goto slow\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n:slow\r\ntype nul >\"{}\"\r\ncd /d \"%SystemRoot%\"\r\nset /p answer=<\"{never}\"\r\n", real.display(), reached.display()),
         )
         .unwrap();
         // A machine too busy to get as far as the tree in time has shown
