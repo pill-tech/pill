@@ -42,9 +42,10 @@ const names = (n) => Array.from({ length: n }, (_, i) => `o${i}`);
 const holding = (...lists) => new Map(lists.map((l) => [l, new Map([[`row of ${l}`, 0]])]));
 /**
  * The hook on `n` lists, its first reading done. `asks`: the lists asked for since last looked. `takes`: ms a page takes.
- * `holds`: what the device holds at first. `waits`: what a page waits for.
+ * `holds`: what the device holds at first. `waits`: what a page waits for. `says`: the
+ * hub's number for every list.
  */
-async function counting(n, { fails = () => false, takes = 0, holds = new Map(), waits = () => null } = {}) {
+async function counting(n, { fails = () => false, takes = 0, holds = new Map(), waits = () => null, says = () => 5 } = {}) {
   let asks = [], rev = 0, at = clock.now;
   const [lists, setLists] = createSignal(names(n));
   const [held, setHeld] = createSignal(holds);
@@ -56,7 +57,7 @@ async function counting(n, { fails = () => false, takes = 0, holds = new Map(), 
       const wait = waits(list);
       if (wait) await wait;
       if (fails(list)) throw new Error("busy");
-      return { rows: [], total: 5, rev: ++rev, hasMore: false };
+      return { rows: [], total: says(), rev: ++rev, hasMore: false };
     });
     return d;
   });
@@ -231,7 +232,7 @@ test("a line that comes back reads every list again; a slow one only those with 
   });
 });
 
-test("on a slow line that goes while lists are read again, those it took with it are read within the minute", () =>
+test("on a slow line that goes while lists are read again, those it took with it are read on the next", () =>
   slowly(async () => {
     let drops = false;
     const gone = () => (setLink((n) => n + 1), flush(), (drops = false), true);
@@ -239,8 +240,8 @@ test("on a slow line that goes while lists are read again, those it took with it
     for (let i = 0; i < 4; i++) await c.after(60_000);
     drops = true;
     assert.deepEqual(await c.after(60_000), ["o0", "o1", "o2"], "the one not come to yet is read on the new line");
-    assert.deepEqual(await c.after(10_000, "line"), []);
-    assert.deepEqual(await c.after(50_000), ["o0", "o1"], "its page came too late, or never");
+    assert.deepEqual(await c.after(10_000, "line"), ["o0", "o1"], "its page came too late, or never");
+    assert.deepEqual(await c.after(50_000), []);
     assert.deepEqual(await c.after(60_000), []);
     c.dispose();
   }));
@@ -289,5 +290,85 @@ test("on a slow line a list waiting to be read again is still read where the lis
     open();
     await settle();
     assert.deepEqual(c.taken(), ["o3", "o1"], "the new one and the one that waited, not the one that is gone");
+    c.dispose();
+  }));
+
+/** A promise, and what settles it. */
+const gate = () => {
+  let open;
+  return Object.assign(new Promise((r) => (open = r)), { open: () => open() });
+};
+
+for (const n of [1, 8, 150])
+  test(`on a slow line found dead as the device wakes, every number of ${n} is right as soon as the line is back`, () =>
+    slowly(async () => {
+      let dead = false, wait = null, total = 5;
+      const c = await counting(n, { fails: () => dead, waits: () => wait, says: () => total });
+      try {
+        total = 7;
+        clock.slept += 2 * 3_600_000;
+        const sent = (wait = gate());
+        const first = names(n).slice(0, 4);
+        assert.deepEqual(await c.after(1_000, "focus"), first, "asked of a line that still seems ready");
+        // As the engine has it: the pages on their way fail first, then the line is said to be gone, and what was asked
+        // between the two fails after. `link` stands until the next line opens.
+        dead = true;
+        const between = (wait = gate());
+        sent.open();
+        await settle();
+        const more = c.taken();
+        assert.ok(more.length <= 4, "no more than are read at once");
+        setReady(false);
+        await settle();
+        between.open();
+        await settle();
+        assert.deepEqual(c.taken(), [], "nothing is asked with no line");
+        dead = false;
+        wait = null;
+        assert.deepEqual(await c.after(8_000, "line"), [], "open, and not ready yet");
+        setReady(true);
+        await settle();
+        assert.deepEqual(c.taken().sort(), names(n).sort(), "each once");
+        assert.ok([...c.counts().values()].every((x) => x.total === 7));
+        assert.deepEqual(await c.after(1_000, "line"), [], "and a line after that asks for none again");
+      } finally {
+        setReady(true);
+        clock.slept = 0;
+        c.dispose();
+      }
+    }));
+
+test("on a slow line not ready for a moment, the lists being read go on where they were as it is ready again", () =>
+  slowly(async () => {
+    let wait = null;
+    const c = await counting(8, { waits: () => wait });
+    for (let i = 0; i < 4; i++) await c.after(60_000);
+    const held = (wait = gate());
+    assert.deepEqual(await c.after(60_000), names(4));
+    setReady(false);
+    await settle();
+    wait = null;
+    held.open();
+    await settle();
+    assert.deepEqual(c.taken(), [], "none while it is not ready");
+    setReady(true);
+    await settle();
+    assert.deepEqual(c.taken(), ["o4", "o5", "o6", "o7"], "the same line: those read stand");
+    c.dispose();
+  }));
+
+test("on a slow line a list the hub kept refusing before the line went waits its own time on the next", () =>
+  slowly(async () => {
+    let busy = false;
+    const c = await counting(3, { fails: (l) => busy && l === "o1" });
+    for (let i = 0; i < 4; i++) await c.after(60_000);
+    busy = true;
+    assert.equal((await c.after(60_000)).filter((l) => l === "o1").length, 3, "three tries");
+    setReady(false);
+    await settle();
+    setReady(true);
+    assert.deepEqual(await c.after(1_000, "line"), []);
+    busy = false;
+    assert.deepEqual(await c.after(59_000), ["o1"]);
     c.dispose();
   }));
