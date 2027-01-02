@@ -21,7 +21,16 @@ pill="$(cd "$here/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-desktop-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
 roaming="" local_="" # an app's data, once hooks_tests has made some
-trap 'rm -rf "$tmp" ${roaming:+"$roaming"} ${local_:+"$local_"}' EXIT
+sockets="" # and its sockets' folder, which has another beside it
+secrets=() # and its secrets
+tidy() {
+  local secret
+  for secret in ${secrets[@]+"${secrets[@]}"}; do cred delete "$secret"; done
+  rm -rf ${roaming:+"$roaming"} ${local_:+"$local_"} ${sockets:+"$sockets" "$sockets-2"} "$tmp"
+  # Not there before this test, or not empty.
+  [ -z "$sockets" ] || rmdir "${sockets%/*}" "${sockets%/*/*}" 2>/dev/null
+}
+trap tidy EXIT
 failed=0 passed=0
 ok() { passed=$((passed + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
@@ -34,12 +43,16 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f id kept deep share at
+  local hooks n old links f id kept deep share at data key token others held had
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
   # makensis on Windows, where a signed installer is packed, finds no file by a path with a slash in it.
   holds "  ... and name the file they pack as Windows does" grep -qxF '!define PILL_FILES_LIST "${__FILEDIR__}\..\resources\pill-files.json"' "$hooks"
+  # Its names for what is kept apart from the data are Pill's own, each written once more here.
+  holds "  ... name the hub's master key as the hub does" grep -qF 'SERVICE: &str = "pill-hub-master-key";' "$pill/crates/hub/src/keys/os_store.rs"
+  holds "  ... and this computer's sign-in as the app does" grep -qF '"pill-desktop-device-token"' "$pill/desktop/src/device_token.rs"
+  holds "  ... both of them" test "$(grep -cE '"pill-(hub-master-key|desktop-device-token):\$R1' "$hooks")" = 2
   if command -v makensis >/dev/null 2>&1; then
     n="$tmp/nsis"
     mkdir -p "$n/windows" "$n/resources"
@@ -120,6 +133,80 @@ Section
   System::Call 'kernel32::MoveFileW(w r0, w r1)'
 SectionEnd
 NSI
+    # Writes, reads or deletes the secret $PILL_SECRET, for this sign-in to
+    # Windows alone. It ends with 4 where there is none of that name.
+    cat >"$n/cred.nsi" <<'NSI'
+Unicode true
+!include LogicLib.nsh
+Name cred
+OutFile cred.exe
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  ReadEnvStr $0 PILL_SECRET
+  ReadEnvStr $1 PILL_DO
+  ${If} $1 == "write"
+    System::Call '*(&w1024 r0)p .r2'
+    System::Call '*(i 0, i 1, p r2, p 0, i 0, i 0, i 4, p r2, i 1, i 0, p 0, p 0, p 0)p .r3'
+    System::Call 'advapi32::CredWriteW(p r3, i 0) i .r4 ?e'
+  ${ElseIf} $1 == "read"
+    System::Call 'advapi32::CredReadW(w r0, i 1, i 0, *p .r3) i .r4 ?e'
+  ${Else}
+    System::Call 'advapi32::CredDeleteW(w r0, i 1, i 0) i .r4 ?e'
+  ${EndIf}
+  Pop $5
+  ${If} $4 == "1"
+    SetErrorLevel 0
+  ${ElseIf} $5 = 1168 ; ERROR_NOT_FOUND
+    SetErrorLevel 4
+  ${Else}
+    SetErrorLevel 5
+  ${EndIf}
+SectionEnd
+NSI
+    # Has the file $PILL_HOLD open, so that none can delete it, for as long as there is a file hold.
+    cat >"$n/hold.nsi" <<'NSI'
+Unicode true
+!include LogicLib.nsh
+Name hold
+OutFile hold.exe
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  ReadEnvStr $0 PILL_HOLD
+  FileOpen $1 $0 a
+  ${IfNot} ${Errors}
+    FileOpen $2 "$EXEDIR\held" w
+    FileClose $2
+    ${For} $3 1 1000
+      ${IfNot} ${FileExists} "$EXEDIR\hold"
+        ${ExitFor}
+      ${EndIf}
+      Sleep 100
+    ${Next}
+    FileClose $1
+  ${EndIf}
+SectionEnd
+NSI
+    # Makes the socket $PILL_SOCKET, and leaves it as a node that was killed does.
+    cat >"$n/socket.nsi" <<'NSI'
+Unicode true
+Name socket
+OutFile socket.exe
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  ReadEnvStr $0 PILL_SOCKET
+  System::Alloc 512
+  Pop $1
+  System::Call 'ws2_32::WSAStartup(i 0x202, p r1)'
+  System::Call 'ws2_32::socket(i 1, i 1, i 0) p .r2' ; AF_UNIX, SOCK_STREAM
+  System::Call '*(&i2 1, &m108 r0)p .r3'
+  System::Call 'ws2_32::bind(p r2, p r3, i 110) i .r4'
+  StrCmp $4 0 +2
+  SetErrorLevel 1
+SectionEnd
+NSI
     # An uninstaller that does what Tauri's does (its tauri-bundler's
     # installer.nsi, word for word) between the hooks. BOX is what it calls its
     # box's state. The installer says where the app's data goes.
@@ -182,15 +269,17 @@ Section Uninstall
   SetAutoClose true
 SectionEnd
 NSI
-    if (cd "$n" && makensis -V2 remove.nsi && makensis -V2 rename.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
+    if (cd "$n" && for f in remove rename cred hold socket; do makensis -V2 "$f.nsi" || exit 1; done) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
     # Of this test alone: on Windows it is among the person's own apps' data.
-    id="dev.pill.hooks-test.$$"
+    # A name with capitals, and more than ASCII: the sockets' folder is named by it in small letters.
+    id="dev.pill.Hooks-Test.Ünï.$$"
+    export LC_ALL=C.UTF-8
     if (cd "$n" && makensis -V2 -DID="$id" -DBOX=DeleteAppDataCheckboxState uninstall.nsi) >"$tmp/out" 2>&1; then ok "  ... and in an uninstaller as Tauri's"; else bad "makensis, an uninstaller as Tauri's: $(cat "$tmp/out")"; fi
     if (cd "$n" && makensis -V2 -DID="$id" -DBOX=Renamed uninstall.nsi) >"$tmp/out" 2>&1; then bad "an uninstaller whose box Tauri names otherwise is made"; else says "  ... but in none whose box Tauri names otherwise" DeleteAppDataCheckboxState; fi
-    if [ ! -f "$n/remove.exe" ] || [ ! -f "$n/uninstall-setup.exe" ]; then
+    if [ ! -f "$n/socket.exe" ] || [ ! -f "$n/uninstall-setup.exe" ]; then
       skip "what the hooks remove: nothing was compiled"
     elif [ "$windows" = 1 ] || command -v wine >/dev/null 2>&1; then
-      export LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+      export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
       # Windows' own programs, on Windows itself or in Wine. Git's bash would
       # take an argument like /d for a path, and write it as Windows has it.
       if [ "$windows" = 1 ]; then
@@ -283,6 +372,7 @@ NSI
 
       # The box for the app's data, in an uninstaller as Tauri's.
       if [ "$windows" = 1 ]; then unix() { cygpath -u "$1"; }; else unix() { winepath -u "$1" 2>/dev/null; }; fi
+      cred() { (cd "$tmp/nsis" && PILL_DO="$1" PILL_SECRET="$2" run ./cred.exe); }
       install_it() { (cd "$n" && run ./uninstall-setup.exe); }
       # _?= has it run where it is, and not from a copy it does not wait for.
       uninstall_it() { (cd "$n" && run ./Pill/uninstall.exe /S "$@" "_?=$(win "$n/Pill")"); }
@@ -297,19 +387,99 @@ NSI
         holds "  ... with links in its data" link /J "$(win "$roaming/hub/node/homes/skills")" "$(win "$n/kept")"
         holds "  ... in both folders" link /J "$(win "$local_/EBWebView/moved")" "$(win "$n/kept")"
       fi
+      # And what Pill keeps of it elsewhere: its secrets, and the folder of its VMs' sockets.
+      data="$(sed -n 1p "$n/places.txt" | tr -d '\r')\\$id"
+      key="pill-hub-master-key:$data\\hub" token="pill-desktop-device-token:$data"
+      # Other data folders', whose names begin or end as this one's do.
+      others=("pill-hub-master-key:$data-2\\hub" "pill-desktop-device-token:$data-2" "pill-hub-master-key:$data")
+      at="$data\\hub\\local-node\\data"
+      at="$(printf %s "${at,,}" | sha256sum | cut -c1-12)"
+      f="$(dirname "$local_")/Pill"
+      had=0; [ ! -e "$f" ] || had=1
+      sockets="$f/s/$at" secrets=("$key" "$token" "${others[@]}")
+      apart() {
+        local secret
+        mkdir -p "$sockets/e" "$sockets/g/vm-000000000001" "$sockets/n" "$sockets-2"
+        echo x >"$sockets-2/x.s"
+        for secret in "${secrets[@]}"; do cred write "$secret" || return 1; done
+      }
+      has() { cred read "$1"; }
+      gone() { cred read "$1"; [ "$?" = 4 ]; }
+      others_stay() {
+        local secret
+        for secret in "${others[@]}"; do has "$secret" || return 1; done
+        [ -f "$sockets-2/x.s" ]
+      }
+      holds "  ... and its secrets and sockets' folder, with another's beside them" apart
+      if (cd "$n" && PILL_SOCKET="$(win "$sockets/x.s")" run ./socket.exe); then ok "  ... and a socket in it"
+      elif [ "$windows" = 1 ]; then bad "  ... and a socket in it"
+      else echo x >"$sockets/x.s"; fi # Wine makes none before 11
       holds "it is uninstalled, its data not asked for" uninstall_it
       holds "  ... which stays" test -f "$roaming/hub/record" -a -f "$local_/EBWebView/b"
+      holds "  ... with the hub's master key" has "$key"
+      holds "  ... this computer's sign-in" has "$token"
+      holds "  ... and the sockets' folder" test -n "$(find "$sockets" -name x.s)" -a -d "$sockets/g/vm-000000000001"
       holds "  ... and the key that says where it was" run reg query "HKCU\\Software\\$id"
       holds "an update's uninstaller" uninstall_it /UPDATE /DELETEAPPDATA
       holds "  ... leaves it too" test -f "$roaming/hub/record" -a -f "$local_/EBWebView/b"
+      holds "  ... with the hub's master key" has "$key"
+      holds "  ... this computer's sign-in" has "$token"
+      holds "  ... and the sockets' folder" test -d "$sockets/g/vm-000000000001"
       holds "it is uninstalled with its data" uninstall_it /DELETEAPPDATA
       holds "  ... which is gone" test ! -e "$roaming" -a ! -e "$local_"
       holds "  ... and its key too" test -z "$(run reg query "HKCU\\Software\\$id" && echo there)"
       [ "$links" = 0 ] || holds "  ... and nothing the links in it led to" test -f "$kept"
+      holds "  ... nor the hub's master key left" gone "$key"
+      holds "  ... nor this computer's sign-in" gone "$token"
+      holds "  ... nor the sockets' folder" test ! -e "$sockets"
+      holds "  ... and nothing of another data folder's" others_stay
+
+      # A file in use keeps part of the hub's data, which its key alone can read.
+      mkdir -p "$roaming/hub/node"; echo x | tee "$roaming/hub/record" "$roaming/hub/node/a" >/dev/null
+      : >"$n/hold"
+      (cd "$n" && PILL_HOLD="$(win "$roaming/hub/record")" run ./hold.exe) &
+      held=$!
+      for f in $(seq 100); do [ ! -e "$n/held" ] || break; sleep 0.1; done
+      holds "data with a file of the hub's in use" test -e "$n/held"
+      holds "  ... and its secrets" apart
+      holds "  ... is uninstalled" uninstall_it /DELETEAPPDATA
+      holds "  ... but for that file" test -f "$roaming/hub/record" -a ! -e "$roaming/hub/node"
+      holds "  ... and the hub's master key" has "$key"
+      holds "  ... which is all that is left" gone "$token"
+      holds "  ... with the sockets' folder gone" test ! -e "$sockets"
+      rm -f "$n/hold"; wait "$held"
+      holds "  ... and uninstalled again, the file in use no more" uninstall_it /DELETEAPPDATA
+      holds "  ... nothing of it is left" test ! -e "$roaming"
+      holds "  ... nor the hub's master key" gone "$key"
+
+      # Removed by hand before, folder and all.
+      holds "secrets of data that is there no more" apart
+      holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
+      holds "  ... go: the hub's master key" gone "$key"
+      holds "  ... this computer's sign-in" gone "$token"
+      holds "  ... and the sockets' folder" test ! -e "$sockets"
+      holds "  ... and nothing of another data folder's" others_stay
       if [ "$links" = 1 ]; then
-        holds "data that is itself a link" link /J "$(win "$roaming")" "$(win "$n/kept")"
+        mkdir -p "$roaming"
+        holds "a hub's folder that is a link" link /J "$(win "$roaming/hub")" "$(win "$n/kept")"
+        holds "  ... with its secrets" apart
+        holds "  ... and its app uninstalled" uninstall_it /DELETEAPPDATA
+        holds "  ... is gone itself" test ! -e "$roaming"
+        holds "  ... and not what it leads to" test -f "$kept"
+        holds "  ... nor the hub's master key" has "$key"
+
+        mkdir -p "$n/kept-sockets"; echo x >"$n/kept-sockets/file"
+        holds "a sockets' folder that is a link" link /J "$(win "$sockets")" "$(win "$n/kept-sockets")"
+        holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
+        holds "  ... is not gone into" test -f "$n/kept-sockets/file"
+        holds "  ... and is there still, to be taken away" run cmd /d /c rmdir "$(win "$sockets")"
+        holds "data that is itself a link, with its secrets" apart
+        holds "  ... a link" link /J "$(win "$roaming")" "$(win "$n/kept")"
         holds "  ... with its app uninstalled" uninstall_it /DELETEAPPDATA
         holds "  ... is not gone into" test -f "$kept"
+        holds "  ... and keeps the hub's master key" has "$key"
+        holds "  ... this computer's sign-in" has "$token"
+        holds "  ... and the sockets' folder" test -d "$sockets"
         # The uninstaller has words of its own, and its other folder is gone already.
         mkdir -p "$local_/a"
         holds "  ... and again, with the window shown" uninstall_saying /DELETEAPPDATA
@@ -322,6 +492,11 @@ NSI
         # By Windows' own call: Wine keeps a link under another name than its own.
         holds "  ... and is there still, to be taken away" run cmd /d /c rmdir "$(win "$roaming")"
       fi
+      # The last of the sockets' folders takes those it is in with it.
+      rm -rf "$sockets-2"; mkdir -p "$sockets"
+      holds "the last data folder's sockets" uninstall_it /DELETEAPPDATA
+      if [ "$had" = 0 ]; then holds "  ... go with the folders they are in" test ! -e "${sockets%/*/*}"
+      else holds "  ... go" test ! -e "$sockets"; fi # Pill is on this computer, and keeps its own
     else
       skip "what the hooks remove: no Wine here"
     fi

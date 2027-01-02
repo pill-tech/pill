@@ -174,6 +174,149 @@ FunctionEnd
 !macroend
 !insertmacro PILL_REMOVE_FOLDER_FUNCTION un.
 
+; What Pill keeps for a data folder outside of it, which goes when that does:
+;
+; - Two secrets in the Credential Manager, each with the folder it is for in its
+;   name: the hub's master key (pill/crates/hub/src/keys/os_store.rs) and this
+;   computer's own sign-in to the hub (pill/desktop/src/device_token.rs).
+; - The folder of its VMs' sockets, %LOCALAPPDATA%\Pill\s\<12 hex>, named by the
+;   node's data folder (pill/crates/node/src/vm/sockets.rs).
+;
+; Each is looked for by the one name Pill gives it for this folder, made here as
+; it is there. Another data folder's may be beside it, and is not touched. Where
+; no such name can be made, they stay.
+
+; Whether the folder PATH is a link, in the register OUT: 1, or 0 where it is
+; none or is not there.
+!macro PILL_IS_LINK PATH OUT
+  StrCpy ${OUT} "${PATH}"
+  Push ${OUT}
+  System::Call 'kernel32::GetFileAttributesW(w s) i .s'
+  Pop ${OUT}
+  ${If} ${OUT} <> -1 ; INVALID_FILE_ATTRIBUTES
+    IntOp ${OUT} ${OUT} & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+    ${If} ${OUT} <> 0
+      StrCpy ${OUT} 1
+    ${EndIf}
+  ${Else}
+    StrCpy ${OUT} 0
+  ${EndIf}
+!macroend
+
+; Room for the longest of those names after the path of %APPDATA%: cut short, it
+; would be another's.
+!define /math PILL_LONGEST_APPDATA ${NSIS_MAX_STRLEN} - 200
+
+; Takes them away for the data folder %APPDATA%\ID, which was a folder itself
+; and has been removed, or as much of it as would go. HUB_LINKED: whether the
+; hub's in it was a link. Changes $R0 to $R6.
+!macro PILL_REMOVE_KEPT_APART ID HUB_LINKED
+  Push "${HUB_LINKED}"
+  Push "${ID}"
+  Call un.PillRemoveKeptApart
+!macroend
+
+Function un.PillRemoveKeptApart
+  Pop $R1
+  Pop $R6
+  ; $R0 is the data folder as Windows itself names it, which is what Pill goes
+  ; by: %APPDATA% may be by way of a link. It is \\?\ and the whole path.
+  StrCpy $R0 ""
+  StrCpy $R2 $APPDATA
+  ; Opened for its name alone, and shared with all. FILE_SHARE_READ, _WRITE and
+  ; _DELETE; OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS, which a folder needs.
+  System::Call 'kernel32::CreateFileW(w R2, i 0, i 7, p 0, i 3, i 0x02000000, p 0) p .R3'
+  ${If} $R3 <> -1 ; INVALID_HANDLE_VALUE
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p R3, w .R0, i ${PILL_LONGEST_APPDATA}, i 0) i .R2'
+    System::Call 'kernel32::CloseHandle(p R3)'
+    ${If} $R2 >= ${PILL_LONGEST_APPDATA} ; how long it would have been
+      StrCpy $R0 ""
+    ${EndIf}
+  ${EndIf}
+  StrCpy $R2 $R0 4
+  ${If} $R2 != "\\?\"
+    Return
+  ${EndIf}
+  StrCpy $R2 $R0 1 -1
+  ${If} $R2 == "\" ; a whole drive
+    StrCpy $R0 $R0 -1
+  ${EndIf}
+  StrCpy $R0 "$R0\$R1"
+
+  ; As the secrets name it: C:\... for \\?\C:\..., \\server\share for \\?\UNC\server\share.
+  StrCpy $R1 $R0 "" 4
+  StrCpy $R2 $R1 4
+  ${If} $R2 == "UNC\"
+    StrCpy $R1 $R1 "" 3
+    StrCpy $R1 "\$R1"
+  ${EndIf}
+  StrCpy $R2 "pill-desktop-device-token:$R1"
+  System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)' ; CRED_TYPE_GENERIC
+  ; What is sealed with the master key cannot be read again without it. So it
+  ; goes only once Windows says there is no such folder as the hub's: not where a
+  ; file in use has kept part of it, nor where it was a link, and is elsewhere.
+  ${If} $R6 = 0
+    StrCpy $R2 "$R0\hub"
+    System::Call 'kernel32::GetFileAttributesW(w R2) i .R3 ?e'
+    Pop $R4
+    ${If} $R3 = -1
+      ${If} $R4 = 2 ; ERROR_FILE_NOT_FOUND
+      ${OrIf} $R4 = 3 ; ERROR_PATH_NOT_FOUND
+        StrCpy $R2 "pill-hub-master-key:$R1\hub"
+        System::Call 'advapi32::CredDeleteW(w R2, i 1, i 0)'
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  ; The sockets' folder: the first 6 bytes of the SHA-256 of the node's data
+  ; folder, without its \\?\, in small letters and UTF-8. (Of a few letters, such
+  ; as a capital I with a dot, Rust and Windows make other small ones. The folder
+  ; is not found then, and stays.)
+  StrCpy $R1 ""
+  StrCpy $R2 $R0 "" 4
+  StrCpy $R2 "$R2\hub\local-node\data"
+  ; LOCALE_INVARIANT, LCMAP_LOWERCASE
+  System::Call 'kernel32::LCMapStringW(i 0x7F, i 0x100, w R2, i -1, w .R0, i ${NSIS_MAX_STRLEN}) i .R3'
+  ${If} $R3 > 0
+    ; CP_UTF8, and how many bytes it takes, its NUL too.
+    System::Call 'kernel32::WideCharToMultiByte(i 65001, i 0, w R0, i -1, p 0, i 0, p 0, p 0) i .R3'
+    ${If} $R3 > 1
+      System::Alloc 32
+      Pop $R4
+      System::Alloc $R3
+      Pop $R5
+      System::Call 'kernel32::WideCharToMultiByte(i 65001, i 0, w R0, i -1, p R5, i R3, p 0, p 0) i .R2'
+      ${If} $R2 = $R3
+        IntOp $R3 $R3 - 1
+        ; BCRYPT_SHA256_ALG_HANDLE. A call that could not be made answers "error", which as a number is 0.
+        System::Call 'bcrypt::BCryptHash(p 0x41, p 0, i 0, p R5, i R3, p R4, i 32) i .R2'
+        ${If} $R2 == "0"
+          ; CRYPT_STRING_HEXRAW, CRYPT_STRING_NOCRLF
+          System::Call 'crypt32::CryptBinaryToStringW(p R4, i 6, i 0x4000000C, w .R1, *i ${NSIS_MAX_STRLEN}) i .R2'
+        ${EndIf}
+      ${EndIf}
+      System::Free $R5
+      System::Free $R4
+    ${EndIf}
+  ${EndIf}
+  ; With no name it would be the folder all of them are in.
+  StrLen $R2 $R1
+  ${If} $R2 <> 12
+    Return
+  ${EndIf}
+  ; Never by way of a link, as the node has it. Those it is in go only if they
+  ; are left empty: another data folder's may be there, and the app itself.
+  !insertmacro PILL_IS_LINK "$LOCALAPPDATA\Pill" $R2
+  !insertmacro PILL_IS_LINK "$LOCALAPPDATA\Pill\s" $R3
+  ${If} $R2 = 0
+  ${AndIf} $R3 = 0
+  ${AndIf} ${FileExists} "$LOCALAPPDATA\Pill\s\*.*"
+    !insertmacro PILL_REMOVE_FOLDER "$LOCALAPPDATA\Pill\s\$R1"
+    RMDir "$LOCALAPPDATA\Pill\s"
+    RMDir "$LOCALAPPDATA\Pill"
+  ${EndIf}
+FunctionEnd
+
 ; What an update keeps beside the app (pill/desktop/src/swap_dir.rs): the
 ; version before, until the new one has come up, and what it could not remove
 ; yet. And its entry in RunOnce (win_swap.rs), first: at the next sign-in it
@@ -189,7 +332,7 @@ FunctionEnd
       !insertmacro PILL_REMOVE_FOLDER "$R0\.$R1.pill-old"
       !insertmacro PILL_REMOVE_FOLDER "$R0\.$R1.pill-gone"
     ${EndIf}
-    ; All that Tauri's own does, but for how the folders go.
+    ; All that Tauri's own does, but for how the folders go, and then some.
     ${If} $PillDeleteAppData = 1
       DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
       DeleteRegKey /ifempty SHCTX "${MANUKEY}"
@@ -197,8 +340,15 @@ FunctionEnd
       DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
       DeleteRegKey /ifempty HKCU "${MANUKEY}"
       SetShellVarContext current
+      !insertmacro PILL_IS_LINK "$APPDATA\${BUNDLEID}" $R0
+      !insertmacro PILL_IS_LINK "$APPDATA\${BUNDLEID}\hub" $R1
       !insertmacro PILL_REMOVE_FOLDER "$APPDATA\${BUNDLEID}"
       !insertmacro PILL_REMOVE_FOLDER "$LOCALAPPDATA\${BUNDLEID}"
+      ; And what is kept apart from them, which Tauri knows nothing of. Data that
+      ; is itself a link was left as it is, and so is what goes with it.
+      ${If} $R0 = 0
+        !insertmacro PILL_REMOVE_KEPT_APART "${BUNDLEID}" $R1
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend
