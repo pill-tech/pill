@@ -2088,7 +2088,7 @@ mod tests {
             for query in pages(after, AGENT_READ_DEFAULT) {
                 let (page, (rows, bytes)) = rows_read::by(|| store.read("job_long", &query).unwrap().unwrap());
                 let whole = read_chunks(all.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), all.total_end, &query);
-                assert!(page.to_string() == whole.to_string(), "{query:?}");
+                assert!(page == whole, "{query:?}");
                 assert!(rows <= 8 && bytes <= 4 * passes.len(), "{query:?}: {rows} chunks, {bytes} bytes");
             }
         }
