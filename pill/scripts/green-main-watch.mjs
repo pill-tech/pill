@@ -70,11 +70,12 @@
 //      those it could not check in full. Red on head with a step it `uses` that
 //      the culprit's red run was without, the incident says so and lists the
 //      skipped commits as candidates too (label `also_candidates`).
-//      A regression files a P0 incident on `ops/deploys` (labels kind=incident severity=p0 status=open
-//      source=green-main-watch culprit last_green red_head step) and replies
-//      on the culprit's `waves/merges` root when its merge names one. Its
-//      incident is in the state as soon as it is filed. A refused incident
-//      post records nothing (the next tick files it again) and exits 1.
+//      A regression files a P0 incident on `ops/deploys` (labels
+//      kind=incident severity=p0 status=open source=green-main-watch culprit
+//      last_green red_head step) and replies on the culprit's `waves/merges`
+//      root when its merge names one. Its incident is in the state as soon as
+//      it is filed. A refused incident post records nothing (the next tick
+//      files it again) and exits 1.
 //   7. --revert queue: a clean revert commit of the culprit on head (git
 //      plumbing, `merge-tree --merge-base`), checked on the failing step,
 //      pushed to `wip/green-main-revert-<sha>` and enqueued as a p0 root on
@@ -94,7 +95,8 @@
 //   8. Record the state and let the lock go: `last_green`, `last_checked`,
 //      `red_head` (only once every red step is on record, nothing killed twice
 //      or unsettled, and every skipped step sits behind a red one), one
-//      `inc.<step>=<seq>|<kind>|<culprit>|<revert>` label per open incident,
+//      `inc.<step>=<seq>|<kind>|<culprit>|<revert>` label per open incident
+//      (`|maybe-mended` after it where the culprit may be mended already),
 //      and `incident`/`red_step`/`culprit` mirroring the first (a
 //      hosted workflow's incident has its `inc.*` label alone).
 //
@@ -953,15 +955,16 @@ export function slugOf(step) {
   return `${plain.slice(0, SLUG_MAX - 7).replace(/-+$/, "")}-${hash}`;
 }
 
+/** `seq|kind|culprit|revert`, and `|maybe-mended` after it on one that is (`maybeMended`). */
 export function encodeIncident(i) {
-  return [i.seq, i.kind, i.culprit || "", i.revert || ""].join("|");
+  return [i.seq, i.kind, i.culprit || "", i.revert || "", ...(i.maybeMended ? ["maybe-mended"] : [])].join("|");
 }
 
 export function decodeIncident(value) {
-  const [seq, kind, culprit, revert] = String(value).split("|");
+  const [seq, kind, culprit, revert, mended] = String(value).split("|");
   const n = Number(seq);
   if (!Number.isFinite(n) || n <= 0 || !kind) return null;
-  return { seq: n, kind, culprit: culprit || null, revert: revert || null };
+  return { seq: n, kind, culprit: culprit || null, revert: revert || null, ...(mended === "maybe-mended" ? { maybeMended: true } : {}) };
 }
 
 function stateOf(get, incidents) {
@@ -1311,19 +1314,22 @@ export function runTick(opts, deps) {
       const res = state.heartbeat?.();
       if (res && res.ok === false) throw new Error(`state lock lost (heartbeat refused: ${res.error}); another watcher took it`);
     };
-    const killedOnHead = new Set(); // killed twice there
+    const killedTwice = new Set(); // on one commit, head or below, this tick
     /**
      * One step on one commit; killed twice (it, or one it needs) is TickAbort (infra), nobody blamed. One it only
-     * uses killed twice did not pass, no more: the step runs without it, as on head. Killed twice on head already,
-     * that one gets one try here, or every probe would wait for two timeouts.
+     * uses killed twice did not pass, no more: the step runs without it, as on head. Killed twice on any commit
+     * this tick, that one gets one try from then on, or every probe would wait for two timeouts.
      */
     const check = (args) => {
-      const pastKilled = [...needsOf(plannedSteps, args.onlyStep, { uses: true })].some((d) => killedOnHead.has(d));
+      const needed = needsOf(plannedSteps, args.onlyStep);
+      const pastKilled = [...needsOf(plannedSteps, args.onlyStep, { uses: true })].some((d) => !needed.has(d) && killedTwice.has(d));
       let r = verify({ lastGreen, beat, pastKilled, ...args });
       beat();
       if (!r.ok && r.infra) {
         log(`verify ${short(args.tip)}: ${r.failed} was killed (${r.timedOut ? "timed out" : r.signal || `exit ${r.code}`}); once more`);
+        const first = r.failed;
         r = verify({ lastGreen, beat, pastKilled: true, ...args });
+        if (failuresOf(r).some((x) => x.step === first && x.infra)) killedTwice.add(first);
         beat(); // still ours before anything is acted on: a watcher that lost its claim posts nothing
       }
       if (!r.ok && r.infra) throw new TickAbort("infra-error", { step: r.failed, tail: r.tail, logFile: r.logFile, tip: args.tip });
@@ -1367,7 +1373,7 @@ export function runTick(opts, deps) {
         const fa = againFailures.find((x) => x.step === name);
         if (fa?.infra) {
           infra.push({ step: name, tail: fa.tail, logFile: fa.logFile });
-          killedOnHead.add(name);
+          killedTwice.add(name);
         } else if (fa) failures.push(fa);
         else if (againSkipped.has(name)) skipped.push(name);
       }
@@ -1517,7 +1523,7 @@ function namedCulprit(i) {
 function stillRedWhy(i) {
   switch (i.kind) {
     case "regression":
-      return `culprit \`${short(i.culprit)}\`${i.revert ? `, revert \`${short(i.revert)}\` not on main yet` : ", not reverted yet"}`;
+      return `culprit \`${short(i.culprit)}\`${i.revert ? `, revert \`${short(i.revert)}\` not on main yet` : ", not reverted yet"}${i.maybeMended ? "; it may be mended already, and what is red on head another commit's (see the incident)" : ""}`;
     case "candidates":
       return `culprit not pinned to one commit (first seen red on \`${short(i.culprit)}\`): nothing reverted, find it by hand`;
     case "flaky":
@@ -1545,11 +1551,11 @@ function supersede(board, summary, old, by) {
  * A newly red step: no baseline, red on the last green too, flaky, or a
  * regression with its culprit (and revert). Files its incident. `without`: the
  * steps it only uses that had not passed either in the run that saw it red on head.
- * Returns { result, incident: { seq, kind, culprit, revert } | null }.
+ * Returns { result, incident: { seq, kind, culprit, revert, maybeMended? } | null }.
  */
 function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, log, sleep, summary, deps, reverts, repliedRoots, culprits = [], incidentOf = new Map() }) {
   const step = f.step;
-  const filed = (kind, seq, culprit = null, revert = null) => (seq ? { seq, kind, culprit, revert } : null);
+  const filed = (kind, seq, culprit = null, revert = null, more = {}) => (seq ? { seq, kind, culprit, revert, ...more } : null);
   if (!lastGreen) {
     const seq = fileIncident(opts, board, summary, {
       severity: "p0",
@@ -1734,15 +1740,17 @@ function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, 
       if (revert.pushed) writeOrNote(summary, board.label(seq, { set: { revert: revert.commit } }), `label #${seq}`);
     }
   }
+  // What is red on head may be another commit's (`headHad`), unless this step passed in full with the culprit reverted.
+  const maybeMended = headHad.length > 0 && !(revert?.pushed && revert.step === step);
   if (info.seq && seq && !repliedRoots.has(info.seq)) {
     repliedRoots.add(info.seq);
     writeOrNote(
       summary,
-      board.reply(info.seq, `**green-main-watch: this merge turned main red** (\`${step}\`, after the full post-merge suite). P0 incident: \`${opts.incidentChannel}\` #${seq}.${revert?.pushed === "main" ? ` Reverted in \`${short(revert.commit)}\`.` : revert?.pushed === "queue" ? ` Revert queued as #${revert.seq ?? "?"}.` : ""} Fix it, then enqueue again.`),
+      board.reply(info.seq, `**green-main-watch: this merge turned main red** (\`${step}\`, after the full post-merge suite). P0 incident: \`${opts.incidentChannel}\` #${seq}.${revert?.pushed === "main" ? ` Reverted in \`${short(revert.commit)}\`.` : revert?.pushed === "queue" ? ` Revert queued as #${revert.seq ?? "?"}.` : ""} ${maybeMended ? `But \`${step}\` was red on head with ${names(headHad)} passing, and here without: this may be mended already, and what is red on head another commit's (see the incident). If it is not mended, fix it` : "Fix it"}, then enqueue again.`),
       `reply #${info.seq}`,
     );
   }
-  return { result: { step, outcome: "red", incident: seq, culprit, culpritInfo: info, bisect, revert }, incident: filed("regression", seq, culprit, revert?.pushed ? revert.commit : null) };
+  return { result: { step, outcome: "red", incident: seq, culprit, culpritInfo: info, bisect, revert }, incident: filed("regression", seq, culprit, revert?.pushed ? revert.commit : null, maybeMended ? { maybeMended } : {}) };
 }
 
 /** Whether a check of `step` failed on `step` itself, not on a step it needs (a verifier naming no step: itself). */

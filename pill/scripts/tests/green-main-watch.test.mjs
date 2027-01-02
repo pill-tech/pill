@@ -27,6 +27,7 @@ import {
   bisectFirstRed,
   culpritInfo,
   decodeIncident,
+  encodeIncident,
   firstParentRange,
   fullSuite,
   githubRepo,
@@ -493,7 +494,7 @@ test("red: bisected over first-parent merges to the exact culprit; P0 incident o
   assert.match(inc.body, /P0 green-main-watch/);
   assert.match(inc.body, /found BROKEN\.txt/);
   assert.match(inc.body, /itm_BAD/);
-  assert.match(board.msgs.get(bad.seq).replies[0], /turned main red/);
+  assert.match(board.msgs.get(bad.seq).replies[0], /turned main red.*\. Fix it, then enqueue again\.$/);
   assert.match(board.msgs.get(bad.seq).replies[0], new RegExp(`#${inc.seq}`));
   const st = board.labels(board.state);
   assert.equal(st.last_green, green, "last_green stays at the green commit");
@@ -1247,7 +1248,7 @@ test("P2-1/P2-3 two red steps: each bisected and filed on its own; one fixed res
   assert.equal(v.calls.length, 1, "the full suite only: no base check, no bisect");
   assert.equal(incB.labels.status, "resolved");
   assert.equal(incA.labels.status, "open");
-  assert.match(incA.replies.at(-1), /still red.*culprit .*not reverted yet/);
+  assert.match(incA.replies.at(-1), /still red.*culprit .*not reverted yet\)\.$/);
   assert.equal(incidentsOf(board).length, 2, "no duplicate P0 for a's culprit");
   st = board.labels(board.state);
   assert.equal(st["inc.b"], undefined);
@@ -1554,6 +1555,8 @@ test("BoardState incidents: inc.<slug> labels within the hub's limits; a write r
   assert.deepEqual(legacyOf({ b: { seq: 2, kind: "flaky", culprit: sha, revert: "r" }, a: { seq: 1, kind: "no-baseline", culprit: "unknown" } }, ["a", "b"]), { incident: 1, red_step: "a", culprit: null });
   assert.deepEqual(legacyOf({ a: { seq: 3, kind: "candidates", culprit: sha, revert: null } }, ["a"]), { incident: 3, red_step: "a", culprit: null }, "an unpinned culprit is never mirrored");
   assert.deepEqual(decodeIncident(`3|candidates|${sha}|`), { seq: 3, kind: "candidates", culprit: sha, revert: null });
+  const mended = { seq: 4, kind: "regression", culprit: sha, revert: null, maybeMended: true };
+  assert.deepEqual(decodeIncident(encodeIncident(mended)), mended);
 });
 
 test("Minors: --interval / --step-timeout must be positive; USAGE warns about --reclaim-own with --once; bisect copy counts probes and the confirm run", (t) => {
@@ -1916,7 +1919,7 @@ test("M2 a pill-node killed on every run: a browser regression is still bisected
   assert.deepEqual([st.last_green, st.red_head], [green, undefined], "node was not judged: the head is looked at again");
 });
 
-test("M2 a pill-node killed twice below head alone: a pass without it is a part, tried twice, and nobody is blamed for sure", (t) => {
+test("M2 a pill-node killed twice below head alone: a pass without it is a part, tried twice on the first commit alone, and nobody is blamed for sure", (t) => {
   const { fx, board, tick } = setup(t);
   tick(nodeVerifier(t, fx));
   const green = fx.originMain();
@@ -1927,7 +1930,43 @@ test("M2 a pill-node killed twice below head alone: a pass without it is a part,
   assert.deepEqual(outcomesOf(s), [["browser", "red"]]);
   assert.deepEqual([s.bisect.candidates, s.revert], [[n0.sha, bad.sha], null]);
   assert.match(incidentsOf(board)[0].body, new RegExp(`could not check it in full: \`${n0.sha.slice(0, 10)}\``));
-  for (const sha of [green, n0.sha]) assert.deepEqual(v.calls.filter((c) => c.tip === sha).map((c) => c.ran), [["build", "node"], ["build", "node", "browser"]]);
+  const ranAt = (sha) => v.calls.filter((c) => c.tip === sha).map((c) => c.ran);
+  assert.deepEqual(ranAt(green), [["build", "node"], ["build", "node", "browser"]]);
+  assert.deepEqual(ranAt(n0.sha), [["build", "node", "browser"]], "killed twice on the last green already: one try");
+});
+
+test("M2 a pill-node killed on every commit below head, built on head: tried twice on the first probe alone, and the culprit still pinned", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  const green = fx.originMain();
+  for (let i = 0; i < 7; i++) fx.merge(`feat/a${i}`, { [`a${i}.txt`]: "x\n" });
+  const bad = fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
+  for (let i = 0; i < 4; i++) fx.merge(`feat/b${i}`, { [`b${i}.txt`]: "x\n" });
+  const head = fx.originMain();
+  const v = nodeVerifier(t, fx, { kill: ({ step, tip }) => step === "node" && tip !== head && tip !== green });
+  const s = tick(v);
+  assert.deepEqual(outcomesOf(s), [["browser", "red"]]);
+  assert.deepEqual([s.culprit, s.bisect.candidates], [bad.sha, undefined]);
+  assert.equal(incidentsOf(board)[0].labels.culprit, bad.sha);
+  const probes = v.calls.filter((c) => c.onlyStep === "browser" && c.tip !== green);
+  assert.ok(s.bisect.tested.length > 2, "several probes");
+  assert.deepEqual(probes[0].ran, ["build", "node"], "the first stops at the killed pill-node, and is run again");
+  assert.equal(probes[1].tip, probes[0].tip);
+  assert.ok(probes.slice(1).every((c) => c.ran.join() === "build,node,browser"), "none after it does");
+  assert.equal(probes.length, 1 + s.bisect.tested.length + 1, "that one more, each probe, the confirm run");
+});
+
+test("M2 a pill-node killed once on each commit below head: run again on every one, as none was killed twice", (t) => {
+  const { fx, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  for (let i = 0; i < 3; i++) fx.merge(`feat/a${i}`, { [`a${i}.txt`]: "x\n" });
+  const bad = fx.merge("feat/bad-real-node", { "BROKEN_REALNODE.txt": "x\n" });
+  fx.merge("feat/b0", { "b0.txt": "x\n" });
+  const head = fx.originMain();
+  const seen = new Set();
+  const once = ({ step, tip }) => step === "node" && tip !== head && !seen.has(tip) && !!seen.add(tip);
+  const s = tick(nodeVerifier(t, fx, { kill: once }));
+  assert.deepEqual([s.culprit, s.bisect.candidates, s.bisect.skipped], [bad.sha, undefined, undefined], "each checked in full");
 });
 
 test("M2 the browser step itself, or the build it needs, killed twice below head: infra-error still, nothing filed", (t) => {
@@ -1983,6 +2022,7 @@ test("M2 a browser regression landed while pill-node was broken, and pill-node m
   const outage = fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
   const bad = fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
   fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  board.addRoot(bad.seq, { status: "merged", lane: "A", branch: "feat/bad-browser" });
   const s = tick(nodeVerifier(t, fx), { revert: "main" });
   assert.deepEqual(outcomesOf(s), [["browser", "red"]]);
   assert.equal(s.culprit, bad.sha);
@@ -1992,6 +2032,9 @@ test("M2 a browser regression landed while pill-node was broken, and pill-node m
   assert.equal(inc.labels.candidates, undefined);
   assert.match(inc.body, /^\*\*P0 green-main-watch:\*\* main went red at /);
   assert.equal(s.revert.pushed, "main", "green in full with it reverted: it was the one");
+  const [reply] = board.msgs.get(bad.seq).replies;
+  assert.match(reply, /Reverted in `[0-9a-f]{10}`\. Fix it, then enqueue again\.$/, "so its thread has no doubt to tell");
+  assert.ok(!board.labels(board.state)["inc.browser"].includes("maybe-mended"));
 });
 
 test("M2 two browser regressions in one pill-node outage, the plain one mended: the incident names it and keeps the skipped commits as candidates", (t) => {
@@ -2005,6 +2048,7 @@ test("M2 two browser regressions in one pill-node outage, the plain one mended: 
   fx.merge("fix/browser", { "BROKEN_BROWSER.txt": null });
   fx.merge("fix/node", { "BROKEN_NODE.txt": null });
   const tip = fx.originMain();
+  board.addRoot(plain.seq, { status: "merged", lane: "A", branch: "feat/bad-browser" });
   const s = tick(nodeVerifier(t, fx), { revert: "main" });
   assert.deepEqual(outcomesOf(s), [["browser", "red"]]);
   assert.deepEqual([s.culprit, s.bisect.candidates], [plain.sha, undefined]);
@@ -2016,6 +2060,27 @@ test("M2 two browser regressions in one pill-node outage, the plain one mended: 
   assert.match(inc.body, new RegExp(`Also candidates: .*\`${cut(real.sha)}\`.* \\(skipped by the bisect, not cleared\\), and any commit after \`${cut(plain.sha)}\``));
   assert.equal(s.revert.pushed, undefined, "its revert mends nothing");
   assert.equal(fx.originMain(), tip);
+  // Its merge's thread, and a later tick's reply on the incident, say so too.
+  const [reply] = board.msgs.get(plain.seq).replies;
+  assert.match(reply, /this merge turned main red.* But `browser` was red on head with `node` passing, and here without: this may be mended already, and what is red on head another commit's \(see the incident\)\. If it is not mended, fix it, then enqueue again\.$/);
+  assert.equal(board.labels(board.state)["inc.browser"], `${inc.seq}|regression|${plain.sha}||maybe-mended`);
+  fx.merge("feat/more", { "more.txt": "x\n" });
+  assert.equal(tick(nodeVerifier(t, fx)).status, "still-red");
+  assert.match(inc.replies.at(-1), new RegExp(`still red.*culprit \`${cut(plain.sha)}\`, not reverted yet; it may be mended already, and what is red on head another commit's \\(see the incident\\)\\)\\.$`));
+  assert.equal(board.labels(board.state)["inc.browser"], `${inc.seq}|regression|${plain.sha}||maybe-mended`, "kept for the next one");
+});
+
+test("M2 a culprit reverted for another step it broke: its browser incident may still be mended, as the revert was not checked on that step", (t) => {
+  const { fx, board, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  const bad = fx.merge("feat/bad-both", { "BROKEN_UNIT.txt": "x\n", "BROKEN_BROWSER.txt": "x\n" });
+  fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  const s = tick(nodeVerifier(t, fx), { revert: "main" });
+  assert.deepEqual(s.results.map((r) => [r.step, r.culprit, r.revert.pushed, r.revert.step]), [["unit", bad.sha, "main", "unit"], ["browser", bad.sha, "main", "unit"]]);
+  const st = board.labels(board.state);
+  assert.ok(!st["inc.unit"].includes("maybe-mended"));
+  assert.ok(st["inc.browser"].endsWith("|maybe-mended"));
 });
 
 test("M2 the head's own browser regression landed after the culprit: a candidate too, and no commit skipped before a pass in full is", (t) => {
