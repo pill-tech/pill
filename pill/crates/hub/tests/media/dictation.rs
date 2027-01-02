@@ -3345,10 +3345,16 @@ async fn a_short_clip_whose_model_does_not_answer_never_fetches_ffmpeg() {
     std::fs::write(scratch.join("tone.wav"), wav()).unwrap();
     let archive = ffmpeg_tar_gz(&ffmpeg_script(&scratch.join("tone.wav"), &scratch.join("ffmpeg.log")));
     let files = ffmpeg_standin(archive.clone(), Duration::ZERO, None, Vec::new());
-    // A port that refuses every dial: bound and never listening, and held to
-    // the end of the test, so no other test running now can be given it.
+    // A port that refuses every dial at once: the one a held connection was
+    // made from, where nothing ever listened. One only bound refuses on Linux,
+    // but macOS says nothing to a dial there, and each would wait out its time
+    // to connect. Both ends are held until the hub has stopped, so no other
+    // test running now can be given the port. Bound by hand: the system may
+    // give a port it picks by itself to another connection too.
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let refusing = tokio::net::TcpSocket::new_v4().unwrap();
     refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let refusing = refusing.connect(peer.local_addr().unwrap()).await.unwrap();
     let nobody = refusing.local_addr().unwrap();
     h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("http://{nobody}/v1"), "wire_format": "audio_transcriptions", "model": "m", "key": KEY })).await;
     let pin = ffmpeg_pin(&files.url(), &archive, ArchiveFormat::TarGz, "ffmpeg-test");
@@ -3359,8 +3365,8 @@ async fn a_short_clip_whose_model_does_not_answer_never_fetches_ffmpeg() {
         assert!(said.error.as_deref().unwrap().contains("could not be reached"), "{len}: {said:?}");
         assert_eq!(files.seen("/ffmpeg.archive").len(), fetched, "{len} bytes");
     }
-    drop(refusing);
     h.hub.stop().await;
+    drop((refusing, peer));
 }
 
 /// Called off once it has ended, a long recording is written down no
