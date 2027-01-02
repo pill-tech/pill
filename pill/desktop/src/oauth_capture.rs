@@ -856,7 +856,8 @@ fn response(status: u16, content_type: &str, extra: &str, body: &str) -> String 
     format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\
          Content-Security-Policy: default-src 'none'; script-src 'sha256-{SCRUB_URL_SCRIPT_SHA256}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
-         Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n{extra}Connection: close\r\n\r\n{body}",
+         Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
+         Permissions-Policy: camera=(), geolocation=(), microphone=()\r\n{extra}Connection: close\r\n\r\n{body}",
         body.len()
     )
 }
@@ -1046,6 +1047,7 @@ mod tests {
             other => panic!("{other}"),
         }
         assert!(has(&format!("Content-Length: {}", body.len())) && has("Cache-Control: no-store") && has("Referrer-Policy: no-referrer") && has("X-Content-Type-Options: nosniff"), "{head}");
+        assert!(has("Permissions-Policy: camera=(), geolocation=(), microphone=()"), "{head}");
         assert!(!response.contains(STATE) && !response.contains("a%2Fb"), "{response}");
     }
 
@@ -1676,6 +1678,7 @@ mod tests {
             "Cache-Control: no-store",
             "Referrer-Policy: no-referrer",
             "X-Content-Type-Options: nosniff",
+            "Permissions-Policy: camera=(), geolocation=(), microphone=()",
             "Connection: close",
             &format!("Content-Security-Policy: default-src 'none'; script-src 'sha256-{SCRUB_URL_SCRIPT_SHA256}'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         ] {
