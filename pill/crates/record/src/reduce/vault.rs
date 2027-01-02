@@ -146,6 +146,7 @@ pub(crate) fn source_add(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceAdd) -
         has_credential: a.has_credential,
         settings: a.settings.clone(),
         node_settings: a.node_settings.clone(),
+        reach: 0,
         created_at: ctx.now,
         status: VaultSourceStatus { next_pull_at: a.schedule.next_after(None, ctx.now), ..Default::default() },
     };
@@ -226,6 +227,10 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
         || source.scope != before.scope
         || source.settings != before.settings
         || source.node_settings != before.node_settings;
+    // Counted, halted or not: a run still out on it as it was may yet halt it.
+    if mends {
+        source.reach = source.reach.saturating_add(1);
+    }
     if mends && (source.status.halted || source.status.consecutive_failures > 0) {
         source.status.halted = false;
         source.status.consecutive_failures = 0;
@@ -268,7 +273,8 @@ pub(crate) fn source_delete(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceDel
 
 /// `hub.vault_source_status`: the hub notes how a source's sync stands.
 /// A source let go meanwhile is skipped, and so is a status judged on where
-/// the source synced (`if_locality`) once the owner has moved it.
+/// the source synced (`if_locality`) once the owner has moved it, or on how it
+/// reached its manager (`if_reach`) once that has changed.
 pub(crate) fn source_status(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceStatusSet) -> R<Output> {
     if a.status.last_error_code.as_deref().is_some_and(|code| !pill_proto::vault::error_code_ok(code)) {
         return no(Rejected::invalid("an error code is `[a-z0-9_]`, 1 to 40"));
@@ -279,6 +285,9 @@ pub(crate) fn source_status(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceSta
     };
     if a.if_locality.is_some_and(|judged| judged != source.locality) {
         return Ok(Output::Skipped { reason: "the source has been moved since".into() });
+    }
+    if a.if_reach.is_some_and(|judged| judged != source.reach) {
+        return Ok(Output::Skipped { reason: "how the source reaches its manager has been changed since".into() });
     }
     let mut status = a.status.clone();
     // Whose error it is goes with the error.

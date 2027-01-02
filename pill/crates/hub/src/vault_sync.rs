@@ -2984,20 +2984,29 @@ impl WayIn {
             report.error = Some("already_running".into());
             return report;
         };
-        // As it is set now: fetched live since it was read, no value of it is
-        // to be kept. Not known, it does not run: as it was read, it may bring
-        // them back.
-        let mut source = source.clone();
-        match self.vault_source(&source.id).await {
-            Ok(now) => (source.mode, source.direction) = (now.mode, now.direction),
+        // As it is set now, whole: its credential is opened below as it is
+        // now, and goes with no older settings; fetched live since it was
+        // read, no value of it is to be kept. Not known, it does not run: as
+        // it was read, it may bring them back.
+        let source = match self.vault_source(&source.id).await {
+            Ok(now) => now,
             Err(why) => {
                 // Disconnected since, its key went with it.
                 let unread = matches!(why, Rejected::Failed { .. });
                 report.error = Some(if unread { STORE_FAILED } else { "source_key_missing" }.into());
                 return report;
             }
-        }
+        };
         let source = &source;
+        // Paused, halted or moved since it was read.
+        if (source.paused || source.status.halted) && !asked {
+            return report;
+        }
+        if misplaced(source.provider, source.locality) {
+            report.error = Some(LOCALITY_MISMATCH.into());
+            self.note_misplaced(source).await;
+            return report;
+        }
         // Whether or not its manager answers, or its key is there: what it
         // owes and never sends goes, then those kept from before a change to
         // live fetch let them go, or that a move or a stop cut short.
@@ -3096,7 +3105,7 @@ impl WayIn {
                             // `unread` tells that beside it.
                             let unwritten = failed_writeback_code(&self.keys, &source.id);
                             let items = left_unread || items_unread(&self.keys, source);
-                            self.note_status(source, |status| {
+                            self.note_judged(&source.id, Some(source.reach), |_, status| {
                                 status.last_pull_at = Some(now);
                                 status.next_pull_at = source.schedule.next_after(Some(now), now);
                                 status.pull_behind_since = None;
@@ -3121,6 +3130,7 @@ impl WayIn {
                                 }
                                 status.active_node = node;
                                 status.supports_writeback = writeback;
+                                true
                             })
                             .await;
                             if missing_vault {
@@ -3862,6 +3872,13 @@ impl WayIn {
     /// [`Self::note_status`], `change` also given the source as it is kept,
     /// the one reading of it there is: `false` writes nothing.
     async fn note_kept(&self, id: &str, change: impl FnOnce(&VaultSource, &mut VaultSourceStatus) -> bool) {
+        self.note_judged(id, None, change).await;
+    }
+
+    /// [`Self::note_kept`], of a run that read the source when its
+    /// [`VaultSource::reach`] was `judged`: a halt it notes holds for the
+    /// source as that run knew it. None: as it is kept.
+    async fn note_judged(&self, id: &str, judged: Option<u64>, change: impl FnOnce(&VaultSource, &mut VaultSourceStatus) -> bool) {
         let Ok(kept) = self.vault_source(id).await else { return };
         let mut status = kept.status.clone();
         status.unread = keeps_unread(&self.keys, &kept);
@@ -3890,12 +3907,16 @@ impl WayIn {
         // read, as his move is what lifts it.
         let halts_here = status.halted && status.last_error_code.as_deref() == Some(LOCALITY_MISMATCH);
         let if_locality = halts_here.then_some(kept.locality);
+        // And any halt, for how the source reached its manager as it was
+        // judged: what the owner changed of that since (a new credential, other
+        // settings) may have mended it, and is never halted for what was.
+        let if_reach = status.halted.then(|| judged.unwrap_or(kept.reach));
         // Each write its own id: two in one millisecond are never taken for
         // one replayed.
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let write = format!("vault-status:{id}:{}:{n}:{}", self.clock.now(), crate::keys::random_hex(4).unwrap_or_default());
-        if let Err(err) = self.record.hub(write, Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status, if_locality })).await {
+        if let Err(err) = self.record.hub(write, Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status, if_locality, if_reach })).await {
             eprintln!("pill-hub: source `{id}`'s status was not kept: {err:?}");
         }
     }
@@ -3909,7 +3930,11 @@ impl WayIn {
 
     async fn note_error_halting(&self, source: &VaultSource, code: &str, halts: bool) {
         let now = self.clock.now();
-        self.note_status(source, |status| failed(status, source, code, halts, now)).await;
+        self.note_judged(&source.id, Some(source.reach), |_, status| {
+            failed(status, source, code, halts, now);
+            true
+        })
+        .await;
     }
 
     /// Halts a source kept where its provider does not run, unless the owner
@@ -3938,7 +3963,7 @@ impl WayIn {
         let now = self.clock.now();
         let code = refused.status_code();
         let halts = refused.permanent() || v::error_halts(refused.0);
-        self.note_kept(&source.id, |kept, status| {
+        self.note_judged(&source.id, Some(source.reach), |kept, status| {
             failed(status, source, &code, halts, now);
             status.lost_vaults = match &refused.1 {
                 Some(vs::SyncError::VaultsLost { named, open }) => lost_from_scope(&self.keys, kept, named, open),

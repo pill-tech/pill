@@ -1868,10 +1868,19 @@ pub struct VaultSource {
     /// on that machine).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_settings: BTreeMap<crate::ids::NodeId, BTreeMap<String, String>>,
+    /// How many times the owner changed how it reaches its manager (its
+    /// credential, settings, scope, mode or where it syncs): what a halt is
+    /// judged on ([`VaultSourceStatusSet::if_reach`]).
+    #[serde(default, skip_serializing_if = "never_changed")]
+    pub reach: u64,
     #[serde(default)]
     pub created_at: Millis,
     #[serde(default)]
     pub status: VaultSourceStatus,
+}
+
+fn never_changed(reach: &u64) -> bool {
+    *reach == 0
 }
 
 /// Whether `id` reads as a source's id: `vs_` and 1 to 32 of `[a-z0-9]`.
@@ -2272,6 +2281,11 @@ pub struct VaultSourceStatusSet {
     /// status was judged. None: wherever it syncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_locality: Option<SyncLocality>,
+    /// Kept only while the source still reaches its manager as it did when
+    /// this status was judged: its [`VaultSource::reach`] then. None: however
+    /// it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_reach: Option<u64>,
 }
 
 /// The one field typed.

@@ -44,6 +44,7 @@ fn source(direction: SyncDirection) -> VaultSource {
         has_credential: false,
         settings: Default::default(),
         node_settings: Default::default(),
+        reach: 0,
         created_at: 0,
         status: VaultSourceStatus::default(),
     }
@@ -810,7 +811,7 @@ async fn a_pool_away_clears_a_stale_backoff_for_its_return() {
     let Output::VaultSourceKept { id } = added.output else { panic!() };
     let now = h.hub.way.clock.now();
     let failed = VaultSourceStatus { consecutive_failures: 2, last_error_code: Some("provider_locked".into()), last_error_at: Some(now - 60 * 60 * 1000), next_pull_at: Some(now - 1), ..Default::default() };
-    h.hub.way.record.hub("seed-status", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: failed, if_locality: None })).await.unwrap();
+    h.hub.way.record.hub("seed-status", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: failed, if_locality: None, if_reach: None })).await.unwrap();
     h.hub.way.vault_sync_tick().await;
     let status = h.workspace().await.vault_sources[0].status.clone();
     assert!(status.due_when_online && status.consecutive_failures == 0, "{status:?}");
@@ -959,6 +960,89 @@ async fn a_move_landing_as_a_misplaced_source_is_halted_stands() {
     way.note_kept(&id, halt).await;
     let status = h.workspace().await.vault_sources[0].status.clone();
     assert_eq!((status.halted, status.last_error_code.as_deref()), (true, Some(LOCALITY_MISMATCH)), "{status:?}");
+}
+
+/// A manual Keeper source on the hub: its id.
+async fn kept_keeper(h: &Hub) -> String {
+    let added = h.owner("vault.source_add", json!({ "provider": "keeper", "label": "Keeper", "locality": "hub", "schedule": { "every": "manual" }, "credential": "ksm-0123456789" })).await.unwrap();
+    let Output::VaultSourceKept { id } = added.output else { panic!() };
+    id
+}
+
+/// The owner's change of how a source reaches its manager, landing as a run
+/// that reached it the old way is refused, stands: it is not halted for what
+/// was. With no such change, or a rename alone, the same refusal halts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_changed_under_a_run_is_not_halted_by_what_the_run_found() {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+    let _one = ONE_AT_A_TIME.lock().await;
+    let keeper = &adapters().keeper;
+    let h = Hub::start("changed-under-a-run").await;
+    let id = kept_keeper(&h).await;
+    for (change, halts) in [(json!({ "scope": { "vaults": ["Work"] } }), false), (json!({ "label": "Work" }), true)] {
+        let manager = keeper.hold(&id);
+        let running = sent(&h, None, "vault.source_sync", json!({ "id": id, "mode": "pull" }));
+        tokio::time::timeout(WAIT, manager.asked()).await.expect("the premise: its manager is asked");
+        let mut update = change.clone();
+        update["id"] = json!(id);
+        h.owner("vault.source_update", update).await.unwrap();
+        keeper.vault.lock().unwrap().fail_with = Some(pill_vault_sync::SyncError::BadCredential);
+        manager.answer();
+        let ran = running.await.unwrap();
+        keeper.vault.lock().unwrap().fail_with = None;
+        keeper.let_go(&id);
+        ran.unwrap();
+        let now = status(&h, &id).await;
+        assert_eq!((now.halted, now.last_error_code.as_deref()), (halts, halts.then_some("bad_credential")), "{change}: {now:?}");
+    }
+}
+
+/// A new credential is such a change, though the record shows no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_credential_is_not_halted_for_the_one_before_it() {
+    adapters();
+    let h = Hub::start("new-credential").await;
+    let way = &h.hub.way;
+    let id = kept_keeper(&h).await;
+    let was = way.vault_source(&id).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "credential": "ksm-9876543210" })).await.unwrap();
+    way.note_error(&was, "bad_credential").await;
+    let now = way.vault_source(&id).await.unwrap();
+    assert!(!now.status.halted && now.status.last_error_code.is_none(), "{:?}", now.status);
+    assert_eq!(VaultSource { reach: was.reach, ..now.clone() }, was, "the premise: nothing else tells them apart");
+    way.note_error(&now, "bad_credential").await;
+    assert!(status(&h, &id).await.halted, "the new one refused");
+}
+
+/// A run goes by the source as it is once its turn comes: what it takes is as
+/// it is scoped now, and a scheduled one of a source paused or halted
+/// meanwhile does not run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_goes_by_the_source_as_it_is_when_it_begins() {
+    let onepassword = &adapters().onepassword;
+    let h = Hub::start("stale-reading").await;
+    let way = &h.hub.way;
+    let (id, _) = synced_vault(&h, "StaleOne", &["One"]).await;
+    let opened = open_source(&way.keys, &id).unwrap();
+    onepassword.put_upstream(&opened.salt, login("StaleTwo-Two", "Two", "upstream").with(|i| i.vault = Some("StaleTwo".into())));
+    let was = way.vault_source(&id).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "scope": { "vaults": ["StaleOne", "StaleTwo"] } })).await.unwrap();
+    let ran = way.run_source(&was, v::SyncRunMode::Pull, Asked::Schedule, None).await;
+    assert_eq!(ran.error, None);
+    assert!(way.keys.synced_name_of(&id, "StaleTwo-Two").is_some(), "in scope now");
+
+    let pulls = || onepassword.vault.lock().unwrap().pulls_by[&id];
+    let was = way.vault_source(&id).await.unwrap();
+    let before = pulls();
+    h.owner("vault.source_update", json!({ "id": id, "paused": true })).await.unwrap();
+    way.run_source(&was, v::SyncRunMode::Pull, Asked::Schedule, None).await;
+    assert_eq!(pulls(), before, "paused since");
+    h.owner("vault.source_update", json!({ "id": id, "paused": false })).await.unwrap();
+    seed(&h, &id, |status| (status.halted, status.last_error_code) = (true, Some("bad_credential".into()))).await;
+    way.run_source(&was, v::SyncRunMode::Pull, Asked::Schedule, None).await;
+    assert_eq!(pulls(), before, "halted since");
+    way.run_source(&was, v::SyncRunMode::Pull, Asked::Owner { allow_mass: false }, None).await;
+    assert_eq!(pulls(), before + 1, "the owner's own still runs");
 }
 
 /// VS-1R R2-4: a manual source that fails is never retried unattended.
@@ -3134,7 +3218,7 @@ async fn a_writeback_that_goes_through_lifts_no_halt() {
     }
     set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused", MEMORY_PUSH_FAILS_ON: "Refused" })).await;
     let halted = VaultSourceStatus { halted: true, consecutive_failures: 1, last_error_code: Some("bad_credential".into()), last_error_at: Some(h.hub.way.clock.now()), ..status(&h, &id).await };
-    h.hub.way.record.hub("seed-halt", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: halted, if_locality: None })).await.unwrap();
+    h.hub.way.record.hub("seed-halt", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: halted, if_locality: None, if_reach: None })).await.unwrap();
     let pushed = sync(&h, &id, "push").await;
     assert_eq!((pushed["pushed"].as_u64(), pushed["failed"].as_u64(), pushed["error"].as_str()), (Some(1), Some(1), Some("memory_refused")), "{pushed}");
     let now = status(&h, &id).await;
@@ -3534,7 +3618,7 @@ async fn seed(h: &Hub, id: &str, change: impl FnOnce(&mut VaultSourceStatus)) {
     let mut seeded = status(h, id).await;
     change(&mut seeded);
     let n = crate::keys::random_hex(4).unwrap();
-    h.hub.way.record.hub(format!("seed-{n}"), Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status: seeded, if_locality: None })).await.unwrap();
+    h.hub.way.record.hub(format!("seed-{n}"), Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status: seeded, if_locality: None, if_reach: None })).await.unwrap();
 }
 
 /// Its last pull failed now, as one of a manual source, with no other to come.
