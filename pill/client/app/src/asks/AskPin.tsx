@@ -646,6 +646,12 @@ export function AskPin(props: {
    * its file's notes stood then (`notesAt`); undefined, one kept back whose last asking got no answer.
    */
   let repliesAsked = new Map<string, string | undefined>();
+  /**
+   * The newest asking about each, by its number (`askings`), never by where its file's notes stood: one that left the
+   * count and came back is asked about again with its file's notes unchanged.
+   */
+  let repliesNewest = new Map<string, number>();
+  let askings = 0;
   /** Those of them known to be on a draft: the hub said so, or that send kept them back. No answer leaves one held. */
   let repliesHeld = new Set<string>();
   /** How many askings about each are still on their way: its file's notes may change before the first is answered. */
@@ -666,6 +672,7 @@ export function AskPin(props: {
       for (const key of [...repliesAsked.keys()]) {
         if (keys.has(key)) continue;
         repliesAsked.delete(key);
+        repliesNewest.delete(key);
         repliesHeld.delete(key);
         repliesUnsaid.delete(key);
       }
@@ -674,8 +681,10 @@ export function AskPin(props: {
       const held = repliesHeld;
       // One kept back is asked about again only once its file's notes changed: its draft may have been sent elsewhere.
       const fresh = counted.filter((r) => !asked.has(r.key) || (!cleared.has(r.key) && asked.get(r.key) !== at.get(r.deliverable)));
+      const asking = ++askings;
       for (const r of fresh) {
         asked.set(r.key, at.get(r.deliverable));
+        repliesNewest.set(r.key, asking);
         repliesPending.set(r.key, (repliesPending.get(r.key) ?? 0) + 1);
         repliesUnsaid.delete(r.key);
       }
@@ -692,8 +701,8 @@ export function AskPin(props: {
             if (!asked.has(r.key)) continue;
             // Heard on a draft, if by an older asking: held, should the newer one get no answer.
             if (drafts.has(r.note)) held.add(r.key);
-            // One asked about again since (its file's notes changed) is otherwise that newer asking's to say.
-            if (asked.get(r.key) === at.get(id)) {
+            // One asked about again since is otherwise that newer asking's to say.
+            if (repliesNewest.get(r.key) === asking) {
               if (unanswered.has(r.note)) repliesUnsaid.add(r.key);
               else {
                 repliesUnsaid.delete(r.key);
@@ -717,6 +726,7 @@ export function AskPin(props: {
     // Every reply still counted was just kept back by the send (`carry`), which asked at `at`; opened at the press,
     // there is none.
     repliesAsked = new Map(countedReplies().map((r) => [r.key, at.get(r.deliverable)]));
+    repliesNewest = new Map();
     repliesHeld = new Set(repliesAsked.keys());
     repliesPending = new Map();
     repliesUnsaid = new Set();

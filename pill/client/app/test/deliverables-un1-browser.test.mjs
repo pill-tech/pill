@@ -1291,6 +1291,53 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     assert.equal(await promptOpen(), false, "sent elsewhere: its reply can go");
   });
 
+  // waves/active #107575 Minors 1 and 2: three askings about one reply at once.
+  test("a reply's second asking fails, a third begins, and the first then says it is on a draft: the third's word closes What changes?", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
+    await then(`(window.__gate = new Promise((r) => (window.__open = r)), __m.reply("del_a", "dnt_e", "Waits too"))`);
+    await then(`(window.__gate = null, window.__mute = true, window.__tellDrafts.del_a([], 6))`);
+    await then(`(window.__asked = [], window.__mute = false, window.__draftNotes = ["dnt_d"], window.__gate = new Promise((r) => (window.__open3 = r)), window.__tellDrafts.del_a([], 7))`);
+    assert.deepEqual(await page.run(`window.__asked.sort()`), ["dnt_d", "dnt_e"], "the third, with the first on its way");
+    await then(`window.__open()`);
+    assert.equal(await promptOpen(), true, "the third may yet say");
+    // Read again, nothing changed: an asking begun now would never be answered, and the third's word would not count.
+    await then(`(window.__asked = [], window.__gate = new Promise(() => {}), window.__tellDrafts.del_a([]))`);
+    const again = await page.run(`window.__asked`);
+    await then(`window.__open3()`);
+    assert.equal(await promptOpen(), false, "the newest said it was sent: its reply can go");
+    assert.deepEqual(again, [], "the third was on its way: not asked again");
+  });
+
+  test("a reply that left and came back with its file's notes unchanged: only its newest asking is heard as the newest", async () => {
+    const o = { ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } };
+    const backAgain = async () => {
+      await then(`__m.reply("del_a", "dnt_e", null)`);
+      await then(`__m.reply("del_a", "dnt_e", "Waits again")`);
+      assert.deepEqual(await page.run(`window.__asked`), ["dnt_e"], "back: asked about again");
+    };
+    // Three: the second fails, the first says it is on a draft, the third says it was sent.
+    await answer(o);
+    await then(`(window.__gate = new Promise((r) => (window.__open = r)), __m.reply("del_a", "dnt_e", "Waits too"))`);
+    await then(`(window.__gate = new Promise((_, no) => (window.__fail = no)), window.__tellDrafts.del_a([], 6))`);
+    await then(`(window.__asked = [], window.__draftNotes = ["dnt_d"], window.__gate = new Promise((r) => (window.__open3 = r)))`);
+    await backAgain();
+    await then(`window.__fail(new Error("offline"))`);
+    await then(`window.__open()`);
+    assert.equal(await promptOpen(), true, "the third may yet say");
+    await then(`window.__open3()`);
+    assert.equal(await promptOpen(), false, "the newest said it was sent: its reply can go");
+
+    // Two: the first says it was sent, as it was before its Send was refused; the newer says it is on a draft.
+    await answer({ ...o, drafts: ["dnt_d"] });
+    await then(`(window.__gate = new Promise((r) => (window.__open = r)), __m.reply("del_a", "dnt_e", "Waits too"))`);
+    await then(`(window.__asked = [], window.__draftNotes = ["dnt_d", "dnt_e"], window.__gate = new Promise((r) => (window.__open2 = r)))`);
+    await backAgain();
+    await then(`window.__open()`);
+    assert.equal(await promptOpen(), true, "the newer may yet say");
+    await then(`window.__open2()`);
+    assert.equal(await promptOpen(), true, "still a draft");
+  });
+
   test("its draft sent while the press was asking about it: asked again as What changes? opens, not left waiting", async () => {
     await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } })}), true)`);
     await page.until(`!!document.querySelector(".akp-answers .btn.pri")`);
