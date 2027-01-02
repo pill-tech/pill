@@ -1929,7 +1929,8 @@ struct SpoolPermit {
     /// given back.
     wait_bound: Vec<pill_proto::SandboxProviderId>,
     /// The thread it is counted for ([`SpoolLine::by_thread`]) until it is
-    /// given back: none for a job run in a kept sandbox.
+    /// given back, or its job placed ([`SpoolPermit::mark_placed`]): none
+    /// for a job run in a kept sandbox.
     thread: Option<ThreadId>,
 }
 
@@ -1951,7 +1952,7 @@ impl SpoolPermit {
         let Some(gate) = self.gate.clone() else { return };
         let mut line = gate.line();
         SpoolGate::unbind(&mut line, self);
-        (self.waited, self.bound, self.followup_bound) = (false, None, None);
+        (self.waited, self.bound, self.followup_bound, self.thread) = (false, None, None, None);
         self.wait_bound.clear();
         gate.give(&mut line);
     }
@@ -8436,6 +8437,8 @@ impl Jobs {
                     // Its first try has its room, and its sandbox on its way.
                     Some(grant) => {
                         drop(unpaused);
+                        // Said to run next meanwhile: it joins no line to say so in.
+                        self.say_run_next(&row.id, RUN_NEXT_LINE.into());
                         Some(Ok(grant))
                     }
                     None => tokio::select! {
@@ -23495,9 +23498,12 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             comes_true("its sandbox is made", || made().len() == so_far + 1).await;
             assert!(!all_text(&jobs, &job).contains("sandbox: on "), "{}", all_text(&jobs, &job));
             assert_eq!(w.row(&job).await.state, JobState::Queued, "it runs once its folder is here");
+            // In no line to be put first in, the second still says so, once.
+            assert!(so_far == 0 || (jobs.run_next(&job) && jobs.run_next(&job)));
             w.answer_until(&jobs, &folder, "it ended", || !jobs.inner().stops.contains_key(&job)).await;
             let (row, text) = (w.ended(&job).await, all_text(&jobs, &job));
             assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text}");
+            assert_eq!(text.matches(RUN_NEXT_LINE).count(), so_far, "{text}");
             assert!(text.contains("hello from the folder\n") && !text.contains("is not used"), "{text}");
             assert_eq!((text.matches("sandbox: on Mock").count(), made().len()), (1, so_far + 1), "{text}");
             assert_eq!((lines(&plugin.join("destroyed")), uploads(&w)), (made(), 0));
@@ -24494,6 +24500,29 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                     assert_eq!(next.rx.try_recv().ok().and_then(|turn| turn.bound.clone()), Some(id(1)));
                 }
             }
+        });
+    }
+
+    /// A job placed while its folder is on its way counts once against its
+    /// thread's share, where it is placed: its turn no longer does, nor does
+    /// giving that back take another of the thread's turns off the count.
+    #[test]
+    fn a_job_placed_before_its_folder_is_here_counts_once_against_its_thread() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (scheduler, _grant, ask, _id) = spool_world(9, 8);
+            let gate = SpoolGate::placed(16, 16, scheduler.clone());
+            let join = || gate.ask_at("g", Some(SpoolPlace { ask: for_thread(1, ask(false, &[1])), node: IdGen::new().id(8) })).0;
+            let (mut first, mut second) = (join(), join());
+            let (mut placed, _uploading) = (first.rx.try_recv().expect("a turn"), second.rx.try_recv().expect("a turn"));
+            let _running = scheduler.ask(for_thread(1, ask(false, &[1]))).try_take().expect("A has room");
+            placed.mark_placed();
+            let (mut third, mut fourth) = (join(), join());
+            let _third = third.rx.try_recv().expect("one runs and one uploads: room for a third");
+            assert!(fourth.rx.try_recv().is_err(), "three of its own");
+            drop(placed);
+            assert!(fourth.rx.try_recv().is_err(), "still three: the turn given back was counted no more");
+            assert_eq!(gate.line().by_thread.values().map(|turns| turns.bound + turns.waited).collect::<Vec<_>>(), [2]);
         });
     }
 
