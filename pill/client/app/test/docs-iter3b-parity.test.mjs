@@ -1681,6 +1681,11 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
       const PLACE = 30;
       const aligned = (to) => `getComputedStyle(document.querySelector(${Q('[data-block="1"]')})).textAlign === ${J(to)}`;
       const textOf = () => app.run(`document.querySelector(${boxOf(1)})?.value ?? document.querySelector(${Q('[data-block="1"] [data-text]')})?.textContent ?? null`);
+      /** The box left, and its words drawn in the paragraph: for a moment after it closes, those from before it show. */
+      const leave = async ({ block, text }) => {
+        if (block) await k.key("Escape", "Escape", 27);
+        await until(`!document.querySelector(${boxOf(1)}) && document.querySelector(${Q('[data-block="1"] [data-text]')})?.textContent === ${J(text)}`);
+      };
       const got = {};
       const E = ["E", "KeyE", 69, CTRL | SHIFT];
       const R = ["R", "KeyR", 82, CTRL | SHIFT];
@@ -1713,8 +1718,7 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
         got[when] = { early, was, typed, after, then };
         console.log(`# pressed in the same paragraph, ${when}:`, J(got[when]));
         // Left, its words are staged and the tool's format is there.
-        if (then.block) await k.key("Escape", "Escape", 27);
-        await until(`!document.querySelector(${boxOf(1)}) && !!document.querySelector(${Q('[data-block="1"] [data-text] span')})`);
+        await leave(then);
         await until(landed);
         got[when].left = await textOf();
       }
@@ -1737,8 +1741,7 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
         await k.type("on ");
         own[when] = { was, after, then: { ...(await at()), text: await textOf() } };
         console.log(`# pressed in the same paragraph at once, ${when}:`, J(own[when]));
-        if (own[when].then.block) await k.key("Escape", "Escape", 27);
-        await until(`!document.querySelector(${boxOf(1)}) && !!document.querySelector(${Q('[data-block="1"] [data-text] span')})`);
+        await leave(own[when].then);
       }
       for (const [when, { early, was, typed, after, then, left }] of Object.entries(got)) {
         assert.equal(early.opened, true, `${when}: the box opened while the tool was being written`);
