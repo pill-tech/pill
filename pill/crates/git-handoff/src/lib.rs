@@ -116,13 +116,18 @@ const CLEAN_UP_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a command ended gently ([`Git::ends_gently`]) has to take its
 /// locks and half-made files away.
 const END_GRACE: Duration = Duration::from_secs(5);
-/// How long a look at what was done may take once the time for it all is up
-/// ([`Git::last_look`]).
+/// How long a look at what was done may take however little of the time for it
+/// all is left, or none ([`Git::last_look`]).
 const LAST_LOOK: Duration = Duration::from_secs(5);
 /// The most that is done past a [`Git::with_deadline`]: the command under way
-/// ended (asked first, then made to, each with its grace), and a last look at
-/// what it left.
+/// ended (asked first, then made to, each with its grace), and one last look at
+/// what it left. Where none had to be ended, at most two such looks.
 pub const PAST_DEADLINE_MOST: Duration = Duration::from_secs(2 * END_GRACE.as_secs() + LAST_LOOK.as_secs());
+const _: () = assert!(2 * LAST_LOOK.as_secs() <= PAST_DEADLINE_MOST.as_secs(), "a checkout that ended in time is looked at twice");
+/// The least of the time for it all that a checkout is begun with in a working
+/// tree that was there before ([`Git::with_undo`]): one cut short leaves it
+/// half changed.
+const CHECKOUT_LEAST: Duration = Duration::from_secs(30);
 /// What a run ended for its time says of itself ([`timed_out`]).
 const TOOK_LONGER: &str = " took longer than ";
 /// How many commits a shallow checkout's bridge may carry at most.
@@ -256,6 +261,8 @@ pub struct Git {
     ends_gently: bool,
     /// Asked before a bridge is split ([`Git::with_split_room`]).
     split_room: Option<SplitRoom>,
+    /// What fails is taken away whole by whoever runs it ([`Git::with_undo`]).
+    undone: bool,
 }
 
 /// Given the bytes a bridge split into several packs may take on disk: room
@@ -624,6 +631,8 @@ fn create_private(path: &Path) -> Result<std::fs::File, String> {
 /// How a command ended.
 struct Ran {
     ok: bool,
+    /// What it ended with; none where it was made to end.
+    code: Option<i32>,
     stdout: Vec<u8>,
     /// Its words: those that may be passed on, where it failed in a folder it
     /// is kept to.
@@ -1880,7 +1889,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, deadline: None, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false, split_room: None }
+        Git { bin: bin.into(), wait: GIT_WAIT, deadline: None, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false, split_room: None, undone: false }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1910,10 +1919,35 @@ impl Git {
         self.deadline.is_some_and(|until| Instant::now() >= until)
     }
 
-    /// The same git for one short look at what was done, past its deadline
-    /// too: whether a ref landed is known however the time went.
+    /// Refused once the time for all it runs is up ([`Git::out_of_time`]).
+    fn in_time(&self) -> Result<(), String> {
+        if self.out_of_time() {
+            return Err("the time for all of it together was up".into());
+        }
+        Ok(())
+    }
+
+    /// `said`, of something git did not find; or that the time was up, when it
+    /// may not have looked.
+    fn or_late(&self, said: String) -> String {
+        self.in_time().err().unwrap_or(said)
+    }
+
+    /// The same git for a look at what was done, past its deadline too:
+    /// whether a ref landed is known however the time went. It has the time
+    /// that is left, and [`LAST_LOOK`] where that is less. It changes nothing,
+    /// so it has no lock to take away: out of time, it is ended at once.
     fn last_look(&self) -> Git {
-        Git { deadline: None, ..self.clone() }.with_wait_at_most(LAST_LOOK)
+        let left = self.deadline.map_or(self.wait, |until| until.saturating_duration_since(Instant::now()).max(LAST_LOOK));
+        Git { deadline: None, ends_gently: false, ..self.clone() }.with_wait_at_most(left)
+    }
+
+    /// A handoff is fetched by it into a repository made for that alone, which
+    /// is taken away whole should the fetch fail: a checkout there is begun
+    /// with whatever time is left.
+    pub fn with_undo(mut self) -> Git {
+        self.undone = true;
+        self
     }
 
     /// Each run's wait held to at most `most`: a shorter one stands.
@@ -2301,7 +2335,7 @@ impl Git {
             told => (stderr, told),
         };
         let in_repository = held.as_ref().is_some_and(|held| held.in_repository());
-        Ok(Ran { ok, stdout, stderr, told, overflowed, in_repository })
+        Ok(Ran { ok, code: status.and_then(|status| status.code()), stdout, stderr, told, overflowed, in_repository })
     }
 
     /// Runs git in `dir` (a working tree or a bare repository), its output
@@ -2375,9 +2409,21 @@ impl Git {
 
     /// A revision's commit, 40 hex; none when it names none.
     pub fn resolve(&self, dir: &Path, rev: &str) -> Option<String> {
-        let ran = self.git(dir, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok()?;
+        self.resolve_told(dir, rev).ok().flatten()
+    }
+
+    /// [`Git::resolve`]; refused when git did not say: it could not be run, was
+    /// ended, or failed. (That a revision names none is its exit 1.)
+    fn resolve_told(&self, dir: &Path, rev: &str) -> Result<Option<String>, String> {
+        let ran = self.git(dir, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])?;
         let sha = ran.line();
-        (ran.ok && check_commit_sha(&sha).is_ok()).then_some(sha)
+        if ran.ok && check_commit_sha(&sha).is_ok() {
+            return Ok(Some(sha));
+        }
+        if ran.code == Some(1) {
+            return Ok(None);
+        }
+        Err(format!("git rev-parse failed: {}", said(&ran.stderr)))
     }
 
     /// Whether the repository holds the commit itself.
@@ -2574,8 +2620,8 @@ impl Git {
         check_git_ref_name(&branch)?;
         let head = match req.commit {
             Some(commit) if self.has_commit(root, commit) => commit.to_owned(),
-            Some(commit) => return Err(format!("the commit {commit} is not held here")),
-            None => self.resolve(root, &format!("refs/heads/{branch}")).ok_or_else(|| format!("there is no branch `{branch}` here"))?,
+            Some(commit) => return Err(self.or_late(format!("the commit {commit} is not held here"))),
+            None => self.resolve(root, &format!("refs/heads/{branch}")).ok_or_else(|| self.or_late(format!("there is no branch `{branch}` here")))?,
         };
         let (base_commit, base_ref) = self.base_of(root, &branch, &head, req.base)?;
         let count: u64 = self.git_ok(root, &["rev-list", "--count", &format!("{base_commit}..{head}")])?.line().parse().map_err(|_| "git rev-list --count said no number".to_owned())?;
@@ -2608,6 +2654,8 @@ impl Git {
         if bytes > req.max_bytes {
             return Err(format!("the bundle of `{branch}` is {} MiB, past the {} MiB a handoff carries: publish fewer or smaller commits", bytes.div_ceil(1 << 20), req.max_bytes >> 20));
         }
+        // (Up to a gigabyte read, for nothing once the time is up.)
+        self.in_time()?;
         let bundle_sha256 = sha256_file(req.out)?;
         let range = format!("{base_commit}..{head}");
         let subjects = self.git_ok(root, &["log", "--format=%s", "-n", &GIT_HANDOFF_SUBJECTS_MOST.to_string(), &range])?.text().lines().map(|s| s.chars().take(200).collect()).collect();
@@ -2790,6 +2838,8 @@ impl Git {
         let until = Instant::now() + CHECKPOINT_DIRTY_WAIT;
         for f in found {
             let base = if listed.branches.len() < GIT_CHECKPOINT_BRANCHES_MOST { Some(self.base_of(&root, &f.branch, &f.commit, None)) } else { None };
+            // (None is left out for want of time: then nothing is listed.)
+            self.in_time()?;
             match base {
                 Some(Ok((base_commit, _))) => {
                     let dirty = f.checked_out.is_some_and(|path| self.dirty_inside(&path, &own, &common, until));
@@ -2801,6 +2851,9 @@ impl Git {
                 _ => listed.leave_out(&f.branch),
             }
         }
+        // An `origin`, a HEAD or a change not looked for in time would read as
+        // none.
+        self.in_time()?;
         Ok(listed)
     }
 
@@ -2976,8 +3029,8 @@ impl Git {
     /// else the shallow root under the head.
     fn base_of(&self, root: &Path, branch: &str, head: &str, base: Option<&str>) -> Result<(String, String), String> {
         if let Some(base) = base {
-            let at = self.resolve(root, base).ok_or_else(|| format!("`{base}` names no commit here"))?;
-            let merge = self.merge_base(root, &at, head).ok_or_else(|| format!("`{branch}` and `{base}` share no history here"))?;
+            let at = self.resolve(root, base).ok_or_else(|| self.or_late(format!("`{base}` names no commit here")))?;
+            let merge = self.merge_base(root, &at, head).ok_or_else(|| self.or_late(format!("`{branch}` and `{base}` share no history here")))?;
             return Ok((merge, base.to_owned()));
         }
         let own = format!("refs/heads/{branch}");
@@ -3000,6 +3053,8 @@ impl Git {
                 return Ok((shallow, "shallow".to_owned()));
             }
         }
+        // (A base not looked for in time is not one that is not there.)
+        self.in_time()?;
         if let Some(label) = level {
             return Err(format!("`{branch}` has no commits past its base ({label}): commit first"));
         }
@@ -3028,7 +3083,7 @@ impl Git {
         let wanted = checked_prerequisites(prerequisites)?;
         let repo = self.repo_info(folder)?;
         if base_commit == ZERO_OID && wanted.is_empty() {
-            return Ok(BaseCheck {
+            let checked = BaseCheck {
                 has_base: false,
                 head_commit: None,
                 is_shallow: repo.is_shallow,
@@ -3037,7 +3092,9 @@ impl Git {
                 missing_prerequisites: Vec::new(),
                 origin_url: self.origin_url(&repo.root),
                 root_dir: repo.root.to_string_lossy().into_owned(),
-            });
+            };
+            self.in_time()?;
+            return Ok(checked);
         }
         // Only boundary commits the repository can walk are said to be
         // held: one an interrupted bridge or a hand edit left in
@@ -3054,7 +3111,7 @@ impl Git {
         // nothing.
         let empty_repo = !repo.is_shallow && head_commit.is_none() && self.is_empty_repo(&repo.root)?;
         let is_shallow = repo.is_shallow || empty_repo;
-        Ok(BaseCheck {
+        let checked = BaseCheck {
             has_base,
             // With a boundary commit left unsaid, the hub would take what lies
             // under it for held: then nothing above the boundary is said.
@@ -3071,7 +3128,10 @@ impl Git {
             shallow_roots: roots,
             origin_url: self.origin_url(&repo.root),
             root_dir: repo.root.to_string_lossy().into_owned(),
-        })
+        };
+        // (What was not looked for in time would read as not held.)
+        self.in_time()?;
+        Ok(checked)
     }
 
     /// Whether the repository holds `sha` as a commit it can walk: the
@@ -3245,7 +3305,8 @@ impl Git {
             }
             just_cut = self.fetch_past_hidden_parents(root, req, &refspec, failed)?;
         }
-        let landed = self.last_look().resolve(root, req.target_ref).ok_or("the handoff ref is not there after the fetch")?;
+        let landed = self.last_look().resolve_told(root, req.target_ref).map_err(|why| format!("the handoff was fetched, but whether it is at `{}` could not be told: {why}", req.target_ref))?;
+        let landed = landed.ok_or("the handoff ref is not there after the fetch")?;
         if landed != req.expected_commit {
             return Err(format!("`{}` is at {}, not the handoff's {}", req.target_ref, &landed[..12], &req.expected_commit[..12]));
         }
@@ -3258,16 +3319,24 @@ impl Git {
         if req.checkout {
             let not_out = |why: String| format!("the handoff was fetched onto `{}` but could not be checked out: {why}", req.target_ref);
             let linked = self.within.as_deref().map_or(Ok(None), |within| Linked::at(root, within)).map_err(not_out)?;
+            // Git changes a working tree file by file: one that was there
+            // before is not begun on without the time to end it.
+            let left = self.deadline.map(|until| until.saturating_duration_since(Instant::now())).filter(|left| !self.undone && *left < CHECKOUT_LEAST);
+            if let Some(left) = left {
+                return Err(not_out(format!("{} was left of the time for all of it together, and no checkout is begun with less than {}. The working tree is as it was: fetch again", seconds(left), seconds(CHECKOUT_LEAST))));
+            }
+            let cut_short = |why: String| not_out(if self.undone { why } else { format!("{why}. The working tree may be changed in part: `git status` says how") });
             // (No submodule is gone into, whatever any config asks for: the git
             // started there would run what that one's own config names.)
             let ran = match req.target_ref.strip_prefix("refs/heads/") {
                 Some(short) => {
                     // The short name is a branch, never an option.
                     check_git_ref_name(short)?;
-                    self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--no-recurse-submodules", short, "--"])?
+                    self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--no-recurse-submodules", short, "--"])
                 }
-                None => self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--no-recurse-submodules", "--detach", req.expected_commit, "--"])?,
+                None => self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--no-recurse-submodules", "--detach", req.expected_commit, "--"]),
             };
+            let ran = ran.map_err(cut_short)?;
             if !ran.ok {
                 return Err(not_out(said(&ran.stderr)));
             }
@@ -3276,7 +3345,7 @@ impl Git {
             let untold = |why: String| format!("the handoff was fetched onto `{}` and checked out, but whether all of it was could not be told: {why}", req.target_ref);
             let but_for_the_lock = linked.as_ref().and_then(|linked| linked.but_for_the_lock(&ran.stderr));
             let complaint = but_for_the_lock.as_deref().unwrap_or(&ran.stderr);
-            if self.within.is_some() && self.left_undone(root, complaint).map_err(untold)? {
+            if self.within.is_some() && self.last_look().left_undone(root, complaint).map_err(untold)? {
                 let why = if complaint.trim().is_empty() { "files are missing".to_owned() } else { said(ran.told.as_deref().unwrap_or(complaint)) };
                 let put_aside = complaint.lines().filter_map(|line| line.strip_prefix(NOT_STORED)).find(|id| check_commit_sha(id).is_ok());
                 let hint = put_aside.map(|id| format!(". Changes a merge had put aside could not be stashed: `git stash apply {id}` brings them back")).unwrap_or_default();
@@ -3288,7 +3357,7 @@ impl Git {
             checked_out = true;
         }
         // A full checkout is never made shallow: not asked again.
-        let shallow = if can_shallow { self.shallow_roots(root).ok().map(|roots| !roots.is_empty()) } else { Some(false) };
+        let shallow = if can_shallow { self.last_look().shallow_roots(root).ok().map(|roots| !roots.is_empty()) } else { Some(false) };
         Ok(Applied { target_ref: req.target_ref.to_owned(), commit: landed, checked_out, bridged, root_dir: root.to_string_lossy().into_owned(), shallow })
     }
 
@@ -3308,7 +3377,8 @@ impl Git {
     /// nothing to cut (the fetch failed for another reason), and with why
     /// when the cut could not be worked out or made. When the fetch fails
     /// again, the boundary is put back as it was, unless the handoff's ref
-    /// landed at its commit all the same: that commit needs the new roots.
+    /// landed at its commit all the same, or git could not say whether it did:
+    /// that commit needs the new roots, and without it they hide nothing held.
     /// Says the roots it put in when the fetch went through.
     fn fetch_past_hidden_parents(&self, root: &Path, req: &ApplyRequest<'_>, refspec: &str, failed: String) -> Result<Vec<String>, String> {
         let cuts = self.hidden_parent_cuts(root, req.bundle, req.expected_commit).map_err(|why| recovery_failed(&failed, &why))?;
@@ -3324,7 +3394,7 @@ impl Git {
             Err(why) => why,
         };
         // (Asked though the time is up: the commit may have landed on them.)
-        if self.last_look().resolve(root, req.target_ref).as_deref() != Some(req.expected_commit) {
+        if self.last_look().resolve_told(root, req.target_ref).is_ok_and(|at| at.as_deref() != Some(req.expected_commit)) {
             // Only the roots put in are taken out: the boundary is as it was.
             let _ = self.move_shallow(root, &[], &to_add);
         }
@@ -3436,9 +3506,7 @@ impl Git {
         let (trusted, others): (BTreeSet<&str>, BTreeSet<&str>) = outside.into_iter().partition(|p| prerequisites.contains(*p));
         let mut connected: HashSet<&str> = self.reached_from_refs(root, &self.commits_held(root, &others).unwrap_or_default());
         // (Nor said to be deepened when there was no time to ask.)
-        if self.out_of_time() {
-            return Err("the time for all of it together was up".into());
-        }
+        self.in_time()?;
         connected.extend(trusted);
         // A bundle commit whose every parent the bundle or `root` holds.
         let droppable = |c: &str| !parents_of(c).is_empty() && parents_of(c).iter().all(|p| commits.contains(p) || connected.contains(p.as_str()));
@@ -6988,7 +7056,7 @@ mod tests {
 
     #[test]
     fn what_origin_answered_is_read_from_the_refs_own_line() {
-        let ran = |stdout: &str| Ran { ok: false, stdout: stdout.as_bytes().to_vec(), stderr: "error: failed to push some refs to 'x' (non-fast-forward, rejected)".into(), told: None, overflowed: false, in_repository: true };
+        let ran = |stdout: &str| Ran { ok: false, code: Some(1), stdout: stdout.as_bytes().to_vec(), stderr: "error: failed to push some refs to 'x' (non-fast-forward, rejected)".into(), told: None, overflowed: false, in_repository: true };
         let said = "To x\n!\tabc:refs/heads/a\t[rejected] (stale info)\n!\t(delete):refs/heads/b\t[remote rejected] (hook declined)\n!\t:refs/heads/rejected\t[remote failure] (remote failed to report status)\nDone\n";
         for (branch, why) in [("a", NotTaken::Moved), ("b", NotTaken::Refused), ("rejected", NotTaken::Failed), ("unnamed", NotTaken::Failed)] {
             assert_eq!(not_taken(&ran(said), &format!("refs/heads/{branch}")), why, "{branch}");
@@ -7813,6 +7881,108 @@ mod tests {
         assert_eq!(times(), before, "nothing more was run");
         assert!(git.last_look().git_ok(&repo, &["rev-parse", "--git-dir"]).is_ok());
         assert!(git.last_look().wait <= LAST_LOOK);
+    }
+
+    /// A last look has the time that is left, its usual wait where no time was
+    /// set for it all, and never less than [`LAST_LOOK`]: a repository slow to
+    /// answer is not taken for one without the ref that landed in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_last_look_has_the_time_that_is_left() {
+        let (scratch, repo) = a_repository("last-look");
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let wait = Duration::from_secs(600);
+        let git = Git::default().with_wait(wait);
+        assert_eq!(git.last_look().wait, wait, "no time was set");
+        let within = |left: u64| git.clone().with_deadline(Instant::now() + Duration::from_secs(left)).last_look();
+        for (left, least, most) in [(0, LAST_LOOK, LAST_LOOK), (2, LAST_LOOK, LAST_LOOK), (100, Duration::from_secs(60), Duration::from_secs(100)), (3600, wait, wait)] {
+            let look = within(left);
+            assert!(look.wait >= least && look.wait <= most, "{left}: {:?}", look.wait);
+            assert!(look.deadline.is_none() && !look.ends_gently, "{left}: ended at once, past the time too");
+        }
+        assert_eq!(git.clone().with_wait(Duration::from_secs(1)).with_deadline(Instant::now()).last_look().wait, Duration::from_secs(1), "a shorter wait stands");
+
+        let slow = git_that(&scratch.0, "rev-parse", "sleep 6").with_wait(wait).with_deadline(Instant::now() + wait);
+        assert_eq!(slow.last_look().resolve_told(&repo, "HEAD"), Ok(Some(sh(&repo, &["rev-parse", "HEAD"]))), "slower than the least it may have");
+    }
+
+    /// What a ref names is told apart from what git did not say.
+    #[cfg(unix)]
+    #[test]
+    fn a_ref_git_did_not_tell_of_is_not_one_that_is_not_there() {
+        let (scratch, repo) = a_repository("untold");
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        assert_eq!(Git::default().resolve_told(&repo, "refs/heads/none"), Ok(None));
+        for (what, first) in [("fails", "exit 128"), ("killed", "kill -9 $$"), ("slow", "sleep 60")] {
+            let dir = scratch.0.join(what);
+            std::fs::create_dir(&dir).unwrap();
+            let git = git_that(&dir, "rev-parse", first).with_wait(Duration::from_secs(2));
+            assert!(git.resolve_told(&repo, "HEAD").is_err(), "{what}");
+            assert_eq!(git.resolve(&repo, "HEAD"), None, "{what}");
+        }
+    }
+
+    /// What was not looked for in time is not said to be missing: no branch, no
+    /// commit, no base, no `origin`.
+    #[cfg(unix)]
+    #[test]
+    fn what_was_not_looked_for_in_time_is_not_said_to_be_missing() {
+        let (scratch, repo) = a_repository("not-in-time");
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = sh(&repo, &["rev-parse", "HEAD"]);
+        sh(&repo, &["checkout", "-q", "-b", "feat"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let head = sh(&repo, &["rev-parse", "HEAD"]);
+        let out = scratch.0.join("bundle");
+        let stalled = |step: &str| git_that(&scratch.0, step, "sleep 60").with_wait(Duration::from_secs(600)).with_deadline(Instant::now() + Duration::from_secs(3));
+        let export = |step: &str, commit: Option<&str>, base: Option<&str>| stalled(step).export(&ExportRequest { folder: &repo, branch: Some("feat"), commit, base, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).map(drop);
+        for (what, done) in [
+            ("a branch", export("--verify", None, None)),
+            ("a commit", export("cat-file", Some(&head), None)),
+            ("a named base", export("main^{commit}", None, Some("main"))),
+            ("a base", export("merge-base", None, None)),
+            ("a repository", stalled("remote.origin.url").check_prerequisites(&repo, ZERO_OID, &[]).map(drop)),
+            ("a prerequisite", stalled("rev-list").check_prerequisites(&repo, &base, &[]).map(drop)),
+            ("a checkpoint's base", stalled("merge-base").list_checkpoint_candidates(&repo, &repo).map(drop)),
+            ("a checkpoint's origin", stalled("remote.origin.url").list_checkpoint_candidates(&repo, &repo).map(drop)),
+        ] {
+            let why = done.unwrap_err();
+            assert!(why.contains("for all of it together"), "{what}: {why}");
+        }
+        assert!(!out.exists());
+        assert!(Git::default().check_prerequisites(&repo, &base, &[]).unwrap().has_base);
+    }
+
+    /// The roots put in for a fetch that then failed are taken out again only
+    /// when git says that the handoff did not land: one that did stands on them.
+    #[cfg(unix)]
+    #[test]
+    fn roots_a_handoff_may_stand_on_are_not_taken_out_unless_git_says_it_is_not_there() {
+        let (dir, origin) = repo("roots-stay");
+        let [_, c, t] = ["P", "C", "T"].map(|n| commit(&origin, "f.txt", format!("{n}\n").as_bytes(), n));
+        let publisher = dir.0.join("publisher");
+        sh(&dir.0, &["clone", "-q", "--depth=2", &format!("file://{}", origin.display()), publisher.to_str().unwrap()]);
+        let bundle = dir.0.join("t.bundle");
+        sh(&publisher, &["bundle", "create", bundle.to_str().unwrap(), "main"]);
+        let target = "refs/pill/handoffs/t";
+        // Whether the fetch lands before it fails, what the look at its ref
+        // does, and whether the roots are to stay.
+        for (n, lands, look, stay) in [(0, true, "", true), (1, true, "echo 'fatal: no' >&2; exit 128", true), (2, true, "sleep 60", true), (3, false, "", false), (4, false, "exit 128", true)] {
+            let r = dir.0.join(format!("r{n}"));
+            std::fs::create_dir(&r).unwrap();
+            sh(&r, &["init", "-q"]);
+            let bin = dir.0.join(format!("git{n}"));
+            let body = format!("#!/bin/sh\ncase \" $* \" in\n*\" fetch \"*) {} exit 1 ;;\n*\" {target}^{{commit}} \"*) {look} ;;\nesac\nexec git \"$@\"\n", if lands { "git \"$@\";" } else { "" });
+            assert!(Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
+            let git = Git::new(&bin).with_wait(Duration::from_secs(4));
+            let req = ApplyRequest { folder: &r, branch: "main", bundle: &bundle, bundle_sha256: "", bridge: None, target_ref: target, expected_commit: &t, checkout: false, reads_only: true };
+            git.fetch_past_hidden_parents(&r, &req, &format!("+refs/heads/main:{target}"), "it failed".into()).unwrap_err();
+            assert_eq!(Git::default().shallow_roots(&r).unwrap(), if stay { vec![c.clone()] } else { vec![] }, "{n}");
+            if lands {
+                assert_eq!(Git::default().resolve(&r, target).as_ref(), Some(&t), "{n}: the premise");
+                assert!(sh_ok(&r, &["rev-list", "--all"]), "{n}: what landed can be walked");
+            }
+        }
     }
 
     /// One command ended for the time of all of it says so as one ended for

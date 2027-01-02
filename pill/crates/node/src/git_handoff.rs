@@ -312,10 +312,13 @@ pub fn within(own: &Path, asked: Option<&str>) -> Result<PathBuf, String> {
 /// make, check or fetch than the library's own default gives one command, and
 /// the hub waits 300 s for the whole answer (its `git_handoff::NODE_WAIT`).
 /// The 30 s less are for the command under way then to be ended and what it
-/// left looked at ([`pill_git_handoff::PAST_DEADLINE_MOST`]), a repository
-/// made for it undone, and the answer itself.
+/// left looked at ([`pill_git_handoff::PAST_DEADLINE_MOST`], 15 s), and for
+/// what no git does ([`UNDO_AND_ANSWER`]).
 const NODE_GIT_WAIT: Duration = Duration::from_secs(270);
-const _: () = assert!(NODE_GIT_WAIT.as_secs() + 2 * pill_git_handoff::PAST_DEADLINE_MOST.as_secs() <= 300, "an order cut short must be answered while the hub still waits for it");
+/// Kept after that for a repository made for the order to be taken away, and
+/// for the answer to reach the hub.
+const UNDO_AND_ANSWER: Duration = Duration::from_secs(15);
+const _: () = assert!(NODE_GIT_WAIT.as_secs() + pill_git_handoff::PAST_DEADLINE_MOST.as_secs() + UNDO_AND_ANSWER.as_secs() <= 300, "an order cut short must be answered while the hub still waits for it");
 
 /// The git of one order, its time ([`NODE_GIT_WAIT`]) counted from now: one
 /// is made as the order is taken, and all it runs is run by that one.
@@ -1046,6 +1049,8 @@ fn checkpoint_by(git: Git, own: &Path, asked: Option<&str>) -> Result<pill_git_h
     let folder = within(own, asked)?;
     let mut listed = git.list_checkpoint_candidates(&folder, own)?;
     resolve_origin(&git, own, &folder, &mut listed.origin_url);
+    // (An `origin` not followed to its end in time is not where it is from.)
+    in_time(&git)?;
     Ok(listed)
 }
 
@@ -1344,9 +1349,13 @@ fn apply_with(git: &Git, dir: &Path, reads_only: bool, order: &GitBundleApply, l
         };
         // A refusal sure to come (a reader asking to check out, a name or
         // digest that is wrong, a bridge past what one may be) comes before
-        // any folder or repository is made for it.
+        // any folder or repository is made for it. (Up to a gigabyte is read
+        // for it: not once the time is up.)
+        in_time(git)?;
         let checked = request(order, dir, &bundle, bridge.clone(), reads_only).precheck()?;
-        let folder = landed.insert(landing()?).folder.clone();
+        let landing = landed.insert(landing()?);
+        let folder = landing.folder.clone();
+        let git = if landing.undo.is_some() { git.clone().with_undo() } else { git.clone() };
         let applied = git.apply_prechecked(&request(order, &folder, &bundle, bridge, reads_only), &checked)?;
         Ok(GitBundleApplied { id: order.id.clone(), target_ref: applied.target_ref, commit: applied.commit, checked_out: applied.checked_out, bridged: applied.bridged, root_dir: applied.root_dir, shallow: applied.shallow, error: None })
     })();
@@ -3331,7 +3340,7 @@ mod tests {
     /// given far longer, which gets no further than `step`.
     #[cfg(unix)]
     fn git_stalled_at(f: &Fixture, step: &str) -> Git {
-        let bin = f.root.join(format!("stalled-{step}"));
+        let bin = f.root.join(format!("stalled-{}", step.replace('/', "-")));
         script(&bin, &format!("case \" $* \" in\n*\" {step} \"*) sleep 120 ;;\nesac\nexec git \"$@\""));
         Git::new(&bin).with_wait(NODE_GIT_WAIT).with_deadline(Instant::now() + STALLED)
     }
@@ -3351,18 +3360,133 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fetch_held_up_at_any_command_ends_by_its_one_time_and_lands_when_asked_again() {
-        for step in ["init", "index-pack", "verify", "fetch"] {
+        for step in ["init", "index-pack", "verify", "fetch", "checkout"] {
             let f = Fixture::new("held-up");
+            let mut order = f.good();
+            order.checkout = step == "checkout";
             let target = within_for_fetch(&f.own, Some("empty")).unwrap();
             let git = git_stalled_at(&f, step);
             let began = Instant::now();
-            let why = apply_to_by(&git, &f.dir, &f.own, &target, true, &f.good()).unwrap_err();
+            let why = apply_to_by(&git, &f.dir, &f.own, &target, false, &order).unwrap_err();
             assert!(says_its_time_was_up(&why), "{step}: {why}");
             assert!(began.elapsed() < STALLED + 2 * pill_git_handoff::PAST_DEADLINE_MOST, "{step}: {:?}", began.elapsed());
             assert_eq!(std::fs::read_dir(f.own.join("empty")).unwrap().count(), 0, "{step}: empty again");
             assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "{step}: nothing staged is kept");
-            assert_eq!(apply_to(&f.dir, &f.own, &target, true, &f.good()).unwrap().commit, f.c1, "{step}");
+            let done = apply_to(&f.dir, &f.own, &target, false, &order).unwrap();
+            assert_eq!((done.commit, done.checked_out), (f.c1.clone(), order.checkout), "{step}");
         }
+    }
+
+    /// A clone of the publisher's, on `main` at the handoff's base, in the
+    /// thread's folder: its folder, and an order to check the handoff out there.
+    #[cfg(unix)]
+    fn a_clone_in_use(f: &Fixture) -> (PathBuf, FetchTarget, GitBundleApply) {
+        sh(&f.own, &["clone", "-q", "--single-branch", "-b", "main", f.root.join("src").to_str().unwrap(), "repo"]);
+        let repo = f.own.join("repo");
+        let target = within_for_fetch(&f.own, Some("repo")).unwrap();
+        assert_eq!(target, FetchTarget::ExistingRepo(repo.clone()));
+        let mut order = f.good();
+        (order.checkout, order.bridge) = (true, None);
+        (repo, target, order)
+    }
+
+    /// A working tree that was there is changed file by file, and nothing puts
+    /// it back: with too little time left no checkout is begun in it. The
+    /// handoff is fetched, as is said, and asked again it is checked out.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_is_not_begun_in_a_repository_in_use_with_too_little_time_left() {
+        let f = Fixture::new("too-late-to-check-out");
+        let (repo, target, order) = a_clone_in_use(&f);
+        let given = Duration::from_secs(25);
+        let begun = f.root.join("begun");
+        let bin = f.root.join("git-begun");
+        script(&bin, &format!("case \" $* \" in\n*\" checkout \"*) : > '{}' ;;\nesac\nexec git \"$@\"", begun.display()));
+        let git = Git::new(&bin).with_wait(NODE_GIT_WAIT).with_deadline(Instant::now() + given);
+        let why = apply_to_by(&git, &f.dir, &f.own, &target, false, &order).unwrap_err();
+        assert!(why.contains(&format!("fetched onto `{}` but could not be checked out", order.target_ref)) && says_its_time_was_up(&why) && why.contains("as it was"), "{why}");
+        assert!(!begun.exists() && !git.out_of_time(), "never begun, though there was time left");
+        assert_eq!(sh(&repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+        assert!(!repo.join("b").exists());
+        assert_eq!(sh(&repo, &["rev-parse", &order.target_ref]), f.c1, "it was fetched");
+        assert!(apply_to(&f.dir, &f.own, &target, false, &order).unwrap().checked_out);
+        assert_eq!(sh(&repo, &["rev-parse", "HEAD"]), f.c1);
+    }
+
+    /// A checkout cut short in such a one says what was done: the handoff is
+    /// there, and the working tree may be changed in part.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_cut_short_in_a_repository_in_use_says_what_was_done() {
+        let f = Fixture::new("cut-short");
+        let (repo, target, order) = a_clone_in_use(&f);
+        // One file of it is there when it is held up.
+        let bin = f.root.join("git-cut-short");
+        script(&bin, "case \" $* \" in\n*\" checkout \"*) echo b > b; sleep 120 ;;\nesac\nexec git \"$@\"");
+        let why = apply_to_by(&Git::new(&bin).with_wait(STALLED), &f.dir, &f.own, &target, false, &order).unwrap_err();
+        assert!(why.contains(&format!("fetched onto `{}` but could not be checked out", order.target_ref)) && why.contains("git checkout took longer than") && why.contains("may be changed in part"), "{why}");
+        assert!(repo.join("b").exists() && repo.join(".git/HEAD").is_file(), "a repository that was there stays");
+        assert_eq!(sh(&repo, &["rev-parse", &order.target_ref]), f.c1, "it was fetched");
+    }
+
+    /// The time is up just as a checkout has ended well: it is looked at all the
+    /// same, and a folder made a repository for it is not emptied again.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_that_ended_as_the_time_was_up_is_kept() {
+        let f = Fixture::new("just-in-time");
+        let mut order = f.good();
+        order.checkout = true;
+        let target = within_for_fetch(&f.own, Some("empty")).unwrap();
+        let (bin, go) = (f.root.join("git-just-in-time"), f.root.join("go"));
+        // Held until two seconds before, and then three to look at it.
+        script(&bin, &format!("case \" $* \" in\n*\" checkout \"*) git \"$@\"; ended=$?; while [ ! -e '{}' ]; do sleep 0.1; done; exit $ended ;;\n*\" --ignore-submodules=all \"*) sleep 3 ;;\nesac\nexec git \"$@\"", go.display()));
+        let until = Instant::now() + Duration::from_secs(12);
+        let git = Git::new(&bin).with_wait(NODE_GIT_WAIT).with_deadline(until);
+        let done = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep((until - Duration::from_secs(2)).saturating_duration_since(Instant::now()));
+                std::fs::write(&go, "").unwrap();
+            });
+            apply_to_by(&git, &f.dir, &f.own, &target, false, &order)
+        });
+        assert!(git.out_of_time(), "the premise");
+        assert!(done.unwrap().checked_out);
+        assert_eq!(sh(&f.own.join("empty"), &["rev-parse", "HEAD"]), f.c1);
+        assert!(f.own.join("empty/b").is_file());
+    }
+
+    /// Out of time before a handoff's files are read through, none is: not even
+    /// that they are not the ones named is told, and no folder is made.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_out_of_time_reads_no_bundle_through() {
+        let f = Fixture::new("late-digest");
+        let order = f.order(&"0".repeat(64), false, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+        let apply = |git: Git| apply_with(&git, &f.dir, true, &order, || panic!("nothing is to be made for it")).unwrap_err();
+        let why = apply(git());
+        assert!(!says_its_time_was_up(&why), "{why}");
+        let why = apply(git().with_deadline(Instant::now()));
+        assert!(says_its_time_was_up(&why), "{why}");
+        assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "nothing staged is kept");
+    }
+
+    /// A checkpoint's list cut short is no list: no branch is passed over, and
+    /// no `origin` said to be none, for want of time.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkpoint_out_of_time_lists_nothing() {
+        let f = Fixture::new("held-up-checkpoint");
+        sh(&f.own, &["clone", "-q", "-b", "feat/n", f.root.join("src").to_str().unwrap(), "repo"]);
+        sh(&f.own.join("repo"), &["commit", "-q", "--allow-empty", "-m", "past origin"]);
+        for step in ["remote.origin.url", "merge-base"] {
+            let why = checkpoint_by(git_stalled_at(&f, step), &f.own, Some("repo")).map(drop).unwrap_err();
+            assert!(says_its_time_was_up(&why), "{step}: {why}");
+        }
+        let listed = checkpoint_by(git(), &f.own, Some("repo")).unwrap();
+        assert_eq!(listed.branches.iter().map(|branch| branch.branch.as_str()).collect::<Vec<_>>(), ["feat/n"]);
+        assert!(listed.omitted.is_empty() && listed.origin_url.is_some());
     }
 
     /// Out of time between a bridge put in and the fetch on it, a repository
@@ -3402,7 +3526,7 @@ mod tests {
             let why = check_base_by(git_stalled_at(&f, step), &f.own, &base).map(drop).unwrap_err();
             assert!(says_its_time_was_up(&why), "{step}: {why}");
         }
-        for step in ["remote.origin.url", "log"] {
+        for step in ["remote.origin.url", "log", "refs/heads/feat/n^{commit}", "origin/main^{commit}", "merge-base"] {
             let why = export_by(git_stalled_at(&f, step), &f.dir, &f.own, &export).map(drop).unwrap_err();
             assert!(says_its_time_was_up(&why), "{step}: {why}");
             assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "{step}: no bundle is left");
