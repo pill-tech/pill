@@ -194,8 +194,10 @@ fn maker_of(name: &str) -> Option<u32> {
     let rest = PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)?.strip_prefix('-'))?;
     let mut parts = rest.split('-');
     let (pid, nanos, n) = (parts.next()?, parts.next()?, parts.next()?);
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let hex = !nanos.is_empty() && nanos.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    // As `{}` and `{:x}` write a number: never with a zero before it.
+    let plain = |text: &str| text == "0" || (!text.is_empty() && !text.starts_with('0'));
+    let number = |text: &str| plain(text) && text.bytes().all(|b| b.is_ascii_digit());
+    let hex = plain(nanos) && nanos.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if parts.next().is_some() || !number(pid) || !number(n) || !hex {
         return None;
     }
@@ -203,20 +205,25 @@ fn maker_of(name: &str) -> Option<u32> {
     pid.parse::<i32>().ok().filter(|pid| *pid > 0).map(i32::unsigned_abs)
 }
 
-/// Whether `entry` is a folder itself (never a link to one), and on Unix one
-/// this user made ([`made_by`]): in a `/tmp` all share, another user's is
-/// theirs to sweep.
+/// Whether `entry` is a folder itself (never a link or junction to one) that
+/// this user made: in a `/tmp` or `C:\Windows\Temp` all share, another user's
+/// is theirs to sweep. On Unix by its owner and mode ([`made_by`]); on Windows
+/// by its owner alone, since [`PrivateHome::new`] sets the access list only
+/// once the folder is there, and one left in between is this user's too.
 fn is_private_folder(entry: &std::fs::DirEntry) -> bool {
     // Of the entry, not of what it links to.
-    let Ok(meta) = entry.metadata() else { return false };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        meta.is_dir() && made_by(pill_platform::storage::effective_uid(), meta.uid(), meta.mode())
+        entry.metadata().is_ok_and(|meta| meta.is_dir() && made_by(pill_platform::storage::effective_uid(), meta.uid(), meta.mode()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        meta.is_dir()
+        pill_platform::storage::windows::is_own_dir(&entry.path()).unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        entry.metadata().is_ok_and(|meta| meta.is_dir())
     }
 }
 
@@ -382,6 +389,7 @@ mod tests {
         for other in [
             "pill-bw", "pill-bw-", "pill-bw-41", "pill-bw-41-18c3f0", "pill-bw-41-18c3f0-7-1", "pill-bw-41-18c3f0-7.bak", "pill-bw-41-18C3F0-7", "pill-bw-41-xyz-7", "pill-bw--41-18c3f0-7", "pill-bw-+41-18c3f0-7", "pill-bw-0-18c3f0-7",
             "pill-bw-4294967295-18c3f0-7", "pill-bw-test-urls-41", "pill-home-test-41-18c3f0-7", "pill-dcli41-18c3f0-7", "my-pill-bw-41-18c3f0-7", "bw-41-18c3f0-7",
+            "pill-bw-041-18c3f0-7", "pill-bw-41-018c3f0-7", "pill-bw-41-18c3f0-07", "pill-bw-41-18c3f0-00",
         ] {
             assert_eq!(maker_of(other), None, "{other}");
         }
@@ -435,6 +443,39 @@ mod tests {
         }
         drop(live);
         assert_eq!(sweep(&root.path.join("missing"), |_| false, wipe), 0);
+    }
+
+    /// `link` made a junction to the folder `target` (no privilege needed,
+    /// unlike a symbolic link); whether it was. Wine makes none before 10.
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) -> bool {
+        let made = beside("cmd").args(["/D", "/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        let there = made.status.success() && std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink());
+        // Wine tells what it runs so in its environment.
+        let wine = std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("WINE"));
+        assert!(there || wine, "Windows makes junctions: {made:?}");
+        there
+    }
+
+    /// A junction by such a name is not a folder of ours, and one inside a
+    /// folder that goes is taken away itself: what either leads to stays.
+    #[cfg(windows)]
+    #[test]
+    fn a_sweep_never_follows_a_junction() {
+        let root = home();
+        let gone = ended();
+        let (elsewhere, left) = (root.path.join("elsewhere"), root.path.join(format!("pill-bw-{gone}-18c3f0-0")));
+        make(&elsewhere);
+        make(&left);
+        let link = root.path.join(format!("pill-bw-{gone}-18c3f0-1"));
+        if !junction(&link, &elsewhere) || !junction(&left.join("link"), &elsewhere) {
+            eprintln!("skipped: this Wine makes no junction");
+            return;
+        }
+        assert_eq!(sweep(&root.path, |_| false, wipe), 1);
+        assert!(!left.exists());
+        assert!(link.symlink_metadata().is_ok(), "the junction is not ours to delete");
+        assert_eq!(std::fs::read(elsewhere.join("vault.db")).unwrap(), b"x");
     }
 
     /// Another user's folder is never this one's to delete, root's sweep

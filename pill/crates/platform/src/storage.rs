@@ -971,6 +971,38 @@ pub mod windows {
         Ok(())
     }
 
+    /// Who owns the open `dir` when this process does not ([`own`]): a SID,
+    /// or `nobody`. `None` for one of its own.
+    fn owned_by_another(dir: &File, path: &Path, user: &User) -> io::Result<Option<String>> {
+        let mut owner: PSID = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: the handle is the open folder's; `owner` points into the
+        // descriptor it allocates, freed by `Local` after its last use.
+        let error = unsafe { GetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor) };
+        if error != ERROR_SUCCESS {
+            return Err(os_error(error, format!("{}: its owner could not be read (Windows error {error})", path.display())));
+        }
+        let _descriptor = Local(descriptor);
+        if owner.is_null() {
+            return Ok(Some("nobody".into()));
+        }
+        Ok(if own(owner, user)? { None } else { Some(sid_text(owner)) })
+    }
+
+    /// Whether `path` is a folder itself (never a link or junction to one)
+    /// that this process's own user made ([`own`]), as Unix's `uid == euid`:
+    /// what to ask before deleting one from a folder all may write to
+    /// (`C:\Windows\Temp`). Says nothing of who else may enter it
+    /// ([`check_owner_only`] does).
+    pub fn is_own_dir(path: &Path) -> io::Result<bool> {
+        let dir = open_itself(path, READ_CONTROL | FILE_READ_ATTRIBUTES)?;
+        let meta = dir.metadata()?;
+        if is_reparse_point(&meta) || !meta.is_dir() {
+            return Ok(false);
+        }
+        Ok(owned_by_another(&dir, path, &User::current()?)?.is_none())
+    }
+
     /// [`super::PrivateStorage::ensure_dir_private`]'s change, through one
     /// handle on the folder itself (a link or junction is refused, never
     /// followed): a folder of this process's own ([`own`]) that others may
@@ -990,17 +1022,7 @@ pub mod windows {
             return Err(super::denied(path, "is not a folder"));
         }
         let user = User::current()?;
-        let mut owner: PSID = null_mut();
-        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-        // SAFETY: the handle is the open folder's; `owner` points into the
-        // descriptor it allocates, freed by `Local` after its last use.
-        let error = unsafe { GetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor) };
-        if error != ERROR_SUCCESS {
-            return Err(os_error(error, format!("{}: its owner could not be read (Windows error {error})", path.display())));
-        }
-        let _descriptor = Local(descriptor);
-        if owner.is_null() || !own(owner, &user)? {
-            let who = if owner.is_null() { "nobody".to_owned() } else { sid_text(owner) };
+        if let Some(who) = owned_by_another(&dir, path, &user)? {
             return Err(super::denied(path, &format!("is owned by {who}, not this user")));
         }
         if check_handle(&dir, path).is_ok() {
@@ -1086,6 +1108,35 @@ pub mod windows {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Giving a folder away takes a privilege a test has not, so who counts as
+        /// its owner is asked of the SIDs themselves.
+        #[test]
+        fn only_this_user_and_the_owner_its_token_gives_own_what_it_makes() {
+            /// A well-known SID of one sub-authority: `S-1-<authority>-<last>`.
+            fn sid(authority: u8, last: u32) -> Vec<u32> {
+                let mut bytes = vec![1, 1, 0, 0, 0, 0, 0, authority];
+                bytes.extend(last.to_le_bytes());
+                bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect()
+            }
+            let user = User::current().unwrap();
+            assert!(own(user.sid(), &user).unwrap());
+            let owner = token_info(TokenOwner).unwrap();
+            // SAFETY: the buffer holds the TOKEN_OWNER GetTokenInformation wrote.
+            assert!(own(unsafe { (*(owner.as_ptr() as *const TOKEN_OWNER)).Owner }, &user).unwrap());
+            let mine = sid_text(user.sid());
+            for (authority, last, text) in [(1, 0, "S-1-1-0"), (5, 11, "S-1-5-11"), (5, 18, "S-1-5-18")] {
+                let mut other = sid(authority, last);
+                let other: PSID = other.as_mut_ptr().cast();
+                assert_eq!(sid_text(other), text);
+                assert_eq!(own(other, &user).unwrap(), mine == text, "{text}");
+            }
+        }
+    }
 }
 
 /// Neither Unix nor Windows: nothing is made private, so every call is
@@ -1166,6 +1217,7 @@ impl Drop for Scratch {
 
 #[cfg(all(test, windows))]
 mod tests {
+    use super::windows::is_own_dir;
     use super::*;
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
@@ -1252,6 +1304,30 @@ mod tests {
         drop(OsStorage.create_file_private(&path).unwrap());
         denied_kind(OsStorage.create_dir_private(&path));
         assert!(OsStorage.ensure_dir_private(&path).is_err());
+    }
+
+    #[test]
+    fn a_folder_is_an_own_one_by_its_owner_alone() {
+        let scratch = Scratch::new("own-dir");
+        let dir = scratch.0.join("made");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(is_own_dir(&dir).unwrap());
+        // Who may enter it is another question.
+        let_everyone_read(&dir);
+        assert!(is_own_dir(&dir).unwrap());
+        let file = scratch.0.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!is_own_dir(&file).unwrap(), "a file is no folder");
+        assert_eq!(is_own_dir(&scratch.0.join("missing")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_junction_to_an_own_folder_is_not_one() {
+        let scratch = Scratch::new("own-junction");
+        let (real, link) = (scratch.0.join("real"), scratch.0.join("link"));
+        std::fs::create_dir(&real).unwrap();
+        junction(&link, &real);
+        assert!(is_own_dir(&real).unwrap() && !is_own_dir(&link).unwrap());
     }
 
     #[test]
