@@ -266,24 +266,24 @@ mod tests {
 
     #[tokio::test]
     async fn all_failures_surface_the_last_error() {
-        // Two closed ports on loopback: both refuse, the error must surface
-        // rather than the loop hanging or panicking.
-        let a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (pa, pb) = (
-            a.local_addr().unwrap().port(),
-            b.local_addr().unwrap().port(),
-        );
-        drop((a, b));
-        let queue: VecDeque<SocketAddr> = vec![
-            format!("127.0.0.1:{pa}").parse().unwrap(),
-            format!("127.0.0.1:{pb}").parse().unwrap(),
-        ]
-        .into();
+        // Two loopback ports that refuse: the error must surface rather than
+        // the loop hanging or panicking. Each is the port a live connection
+        // was made from, held to the end so no other test can take it: a
+        // just-closed listener's could be taken, and macOS never answers a
+        // dial to a port that is only bound.
+        let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind(addr("127.0.0.1:0")).unwrap();
+            held.push(socket.connect(peer.local_addr().unwrap()).await.unwrap());
+        }
+        let queue = held.iter().map(|s| s.local_addr().unwrap()).collect();
         let err = tokio::time::timeout(Duration::from_secs(5), race_connect(queue))
             .await
             .expect("failed race must resolve promptly")
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused);
+        drop((held, peer));
     }
 }
