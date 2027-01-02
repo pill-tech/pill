@@ -1352,7 +1352,7 @@ test("the PDF worker is pdf.js's own build, bundled locally; nothing is fetched 
   assert.match(c, /class ReMintablePdfRangeTransport extends p\.PDFDataRangeTransport/);
   assert.match(c, /getDocument\(\{ range: rangeTransport\(p, r, src\.total, src\.initial, .*?\), rangeChunkSize: RANGE_CHUNK, enableXfa: false, disableAutoFetch: true, disableStream: true \}\)/);
   // A whole answer is held in the shared bytes for Compare and Edit; pdf.js is handed a copy, its own to transfer.
-  assert.match(c, /if \(release\) void sharedPdfBytes\.read\(url, \(\) => Promise\.resolve\(src\.data\)\)/);
+  assert.match(c, /if \(release\) void sharedPdfBytes\.read\(held, \(\) => Promise\.resolve\(src\.data\)\)/);
   assert.match(c, /getDocument\(\{ data: src\.data\.slice\(\), enableXfa: false, disableAutoFetch: true, disableStream: true \}\)/);
   assert.match(c, /host\?\.remintFileUrl/);
   assert.doesNotMatch(c, /getDocument\(\{ url/);

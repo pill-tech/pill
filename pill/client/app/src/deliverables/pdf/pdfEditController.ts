@@ -262,6 +262,22 @@ export class PdfBytesCache {
     return bytes;
   }
 
+  /**
+   * A hold moved to the fresh address of the same file (a ticket minted again): the old address is let go through its
+   * `release`, and the fresh one is held, with the bytes read at the old one. A read still in flight hands them on once
+   * it lands, and nothing if it fails: the fresh address is then read for itself. Answers the fresh hold's release.
+   */
+  rehold(release: () => void, from: string, to: string): () => void {
+    const bytes = this.entries.get(from)?.bytes;
+    const keep = this.retain(to);
+    release();
+    bytes?.then(
+      (b) => void (this.entries.has(to) && this.read(to, () => Promise.resolve(b))),
+      () => undefined,
+    );
+    return keep;
+  }
+
   /** Whether an address's whole bytes are held or being read now. */
   has(url: string): boolean {
     return Boolean(this.entries.get(url)?.bytes);

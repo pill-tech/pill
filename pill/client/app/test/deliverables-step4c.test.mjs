@@ -405,6 +405,7 @@ import { pdfAdapter } from ${JSON.stringify(resolve(SRC, "deliverables/adapters/
 import { DeliverableHostContext } from ${JSON.stringify(resolve(SRC, "deliverables/hostContext.ts"))};
 import { dropLocalFile, holdLocalRange } from ${JSON.stringify(resolve(SRC, "deliverables/localBytes.ts"))};
 import { RelayRangeSource } from ${JSON.stringify(resolve(SRC, "files/relayRange.ts"))};
+import { sharedPdfBytes } from ${JSON.stringify(resolve(SRC, "deliverables/pdf/pdfEditController.ts"))};
 
 /** Every address the page's code fetches, one refused before it leaves the page (\`local:\`) counted too. */
 const fetched: string[] = [];
@@ -498,7 +499,7 @@ function mount(kind: "video" | "pdf", first: string, opts: { remintDelay?: numbe
   };
 }
 
-(window as any).__t = { mount, overRelay, dropLocalFile, fetched };
+(window as any).__t = { mount, overRelay, dropLocalFile, fetched, pdfBytes: sharedPdfBytes };
 (window as any).__ready = true;
 `;
 
@@ -1245,6 +1246,31 @@ describe("P1-N1: the adapters in Chrome", () => {
     } finally {
       await page.run(`(window.__p.dispose(), true)`);
     }
+  });
+
+  test("a PDF read whole (as Edit does) whose ticket then ran out: its bytes are held under the fresh address, never the old one, and let go with the view", async () => {
+    const words = `(window.__p.el.querySelector(".textLayer")?.textContent ?? "").trim()`;
+    const next = `__press(window.__p, "Next page")`;
+    const held = `({ old: __t.pdfBytes.has("/long/b1"), fresh: __t.pdfBytes.has("/long/b2") })`;
+    const size = await page.run(`__t.pdfBytes.size`);
+    await page.run(`(window.__p = __t.mount("pdf", "/long/b1"), true)`);
+    try {
+      await page.until(`${words} === "Page 1"`);
+      await page.run(next);
+      await page.until(`${words} === "Page 2"`);
+      await page.run(`__t.pdfBytes.read("/long/b1", async () => new Uint8Array(await (await fetch("/long/b1")).arrayBuffer())).then(() => true)`);
+      assert.deepEqual(await page.run(held), { old: true, fresh: false });
+      h.longGone.add("/long/b1");
+      await page.run(next);
+      await page.until(`${words} === "Page 3"`);
+      assert.equal(await page.run(`window.__p.url()`), "/long/b2");
+      assert.deepEqual(await page.run(held), { old: false, fresh: true });
+      assert.equal(await page.run(`__t.pdfBytes.read("/long/b2", () => Promise.reject(new Error("read again"))).then((b) => b.length)`), LONG_PDF.length, "the next whole read asks the hub for nothing");
+      assert.equal(await page.run(`__t.pdfBytes.size`), size + 1, "one address held");
+    } finally {
+      await page.run(`(window.__p.dispose(), true)`);
+    }
+    assert.equal(await page.run(`__t.pdfBytes.size`), size, "let go with the view");
   });
 
   test("a PDF opened again on the same view stays on the page turned to, a note still chosen; another note chosen goes to its page", async () => {

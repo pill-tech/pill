@@ -872,6 +872,71 @@ describe("PdfBytesCache: one GET per address while held", () => {
     assert.equal(c.size, 0);
     assert.ok(E.sharedPdfBytes instanceof E.PdfBytesCache, "one shared cache for the app");
   });
+
+  test("rehold: a hold moved to a fresh address takes the bytes along, and the old address is let go", async () => {
+    const c = new E.PdfBytesCache();
+    const never = () => assert.fail("read again");
+    const first = new Uint8Array([1, 2]);
+    const r1 = c.retain("/a");
+    await c.read("/a", async () => first);
+    const r2 = c.rehold(r1, "/a", "/b");
+    await tick();
+    assert.deepEqual([c.has("/a"), c.has("/b"), c.size], [false, true, 1]);
+    assert.equal(await c.read("/b", never), first, "the same bytes, never read again");
+    r1();
+    assert.equal(c.size, 1, "the old release is spent");
+    // Held by another view too (Compare): its hold on the old address stays.
+    const other = c.retain("/b");
+    const r3 = c.rehold(r2, "/b", "/c");
+    await tick();
+    assert.deepEqual([c.has("/b"), c.has("/c"), c.size], [true, true, 2]);
+    other();
+    r3();
+    assert.equal(c.size, 0, "the fresh hold's release lets it go");
+    // Nothing read at the old address: nothing is at the fresh one.
+    const r4 = c.rehold(c.retain("/d"), "/d", "/e");
+    await tick();
+    assert.deepEqual([c.has("/d"), c.has("/e"), c.size], [false, false, 1]);
+    r4();
+    assert.equal(c.size, 0);
+  });
+
+  test("rehold while the old address is being read: its bytes come over once they land, a failure never does, nor bytes landing after the fresh hold is let go", async () => {
+    const c = new E.PdfBytesCache();
+    const d = deferred();
+    const r1 = c.retain("/a");
+    const p = c.read("/a", () => d.promise);
+    const r2 = c.rehold(r1, "/a", "/b");
+    assert.deepEqual([c.has("/a"), c.has("/b")], [false, false], "not at the fresh address before they land");
+    const bytes = new Uint8Array([7]);
+    d.resolve(bytes);
+    assert.equal(await p, bytes, "whoever asked still gets them");
+    await tick();
+    assert.equal(c.has("/b"), true);
+    r2();
+    assert.equal(c.size, 0);
+
+    const gone = deferred();
+    const r3 = c.retain("/a");
+    const failed = c.read("/a", () => gone.promise);
+    const r4 = c.rehold(r3, "/a", "/b");
+    gone.reject(Object.assign(new Error("gone"), { status: 404 }));
+    await assert.rejects(failed, /gone/);
+    await tick();
+    assert.equal(c.has("/b"), false, "the fresh address is read for itself");
+    assert.deepEqual([...(await c.read("/b", async () => new Uint8Array([8])))], [8]);
+    r4();
+    assert.equal(c.size, 0);
+
+    const late = deferred();
+    const r5 = c.retain("/a");
+    const q = c.read("/a", () => late.promise);
+    c.rehold(r5, "/a", "/b")();
+    late.resolve(bytes);
+    await q;
+    await tick();
+    assert.equal(c.size, 0, "nothing holds the fresh address any more");
+  });
 });
 
 describe("Compare read again: wiring", () => {
@@ -894,12 +959,15 @@ describe("Compare read again: wiring", () => {
     assert.match(a, /import \{ createPdfEditController, isOversizedPdfRevision, readHeldPdfBytes, sharedPdfBytes \} from "\.\.\/pdf\/pdfEditController";/);
     // An inline card never Edits or Compares and stays mounted near the viewport: it holds no bytes.
     // Nor does a PDF read by range over pill.link (`localRangeOf`, #31391): its parts are its own, Compare and Edit read it whole.
-    assert.match(a, /const release = localFileOf\(url\) \|\| localRangeOf\(url\) \|\| untrack\(\(\) => props\.placement\) === "inline" \? null : sharedPdfBytes\.retain\(url\);/);
+    assert.match(a, /let release = localFileOf\(url\) \|\| localRangeOf\(url\) \|\| untrack\(\(\) => props\.placement\) === "inline" \? null : sharedPdfBytes\.retain\(url\);/);
     // Two places: the address it opens, and (instant auto-save, #43660) the address of its own save's revision, taken in
     // place by the surface, under which the bytes that save stored are held, never read again.
     assert.equal([...a.matchAll(/sharedPdfBytes\.retain\(/g)].length, 2, "the view retains in two places");
     assert.match(a, /const keep = sharedPdfBytes\.retain\(url\);\s*void sharedPdfBytes\.read\(url, \(\) => Promise\.resolve\(own\)\)/);
     assert.match(a, /release\?\.\(\);/);
+    // An address minted again under the open document: the hold goes with it, never a third one of its own.
+    assert.match(a, /r\.adopt\(url\);\s*rehold\?\.\(url\);\s*return;/);
+    assert.match(a, /release = sharedPdfBytes\.rehold\(release, held, fresh\);\s*held = fresh;/);
     assert.match(a, /readBytesFor\(url, true, superseded\.signal\)\.then\(\(shared\) =>\s*openAfterTeardowns\(\(\) => \{[\s\S]*?const buf = shared\.slice\(\);\s*task = p\.getDocument\(\{ data: buf,/);
     assert.match(a, /getDocument\(\{ data: bytes\.slice\(\),/);
     assert.match(a, /return await sharedPdfBytes\.read\(url, \(\) => fetchWhole\(url\)\);/);

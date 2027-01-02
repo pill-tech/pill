@@ -350,11 +350,14 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
    * closed, never as its address changes: one that reads on from a fresh address goes on saying what it reads.
    */
   let endOpen: (() => void) | null = null;
+  /** Moves the shared bytes held for the document open now to the address it reads on from. */
+  let rehold: ((fresh: string) => void) | null = null;
   const close = () => {
     const t = task;
     task = undefined;
     endOpen?.();
     endOpen = null;
+    rehold = null;
     // Every part still being read is let go: nothing it read lands.
     reader?.abort();
     reader = null;
@@ -381,6 +384,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       const r = reader;
       if (isTicketAddress(url) && r && untrack(doc) && untrack(shownView) === opened && (r.url === url || r.isReminting)) {
         r.adopt(url);
+        rehold?.(url);
         return;
       }
       // The revision a save here made, taken in place by the surface (never remounted): the document drawn is the one
@@ -419,7 +423,13 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       if (!url) return void setFailed(t("deliverables.pdf.thisPdfHasNoAddressTo"));
       // Its bytes held while this address is shown: Compare and Edit read them from here, never again.
       // An inline card never Edits or Compares, and stays mounted near the viewport: it holds nothing.
-      const release = localFileOf(url) || localRangeOf(url) || untrack(() => props.placement) === "inline" ? null : sharedPdfBytes.retain(url);
+      let release = localFileOf(url) || localRangeOf(url) || untrack(() => props.placement) === "inline" ? null : sharedPdfBytes.retain(url);
+      let held = url;
+      rehold = (fresh) => {
+        if (!release || fresh === held) return;
+        release = sharedPdfBytes.rehold(release, held, fresh);
+        held = fresh;
+      };
       let live = true;
       const superseded = new AbortController();
       endOpen = () => {
@@ -484,7 +494,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             openAfterTeardowns((progressed) => {
               if (!live || r.aborted) return null;
               if (src.kind === "whole") {
-                if (release) void sharedPdfBytes.read(url, () => Promise.resolve(src.data)).catch(() => undefined);
+                if (release) void sharedPdfBytes.read(held, () => Promise.resolve(src.data)).catch(() => undefined);
                 task = p.getDocument({ data: src.data.slice(), enableXfa: false, disableAutoFetch: true, disableStream: true });
                 return task.promise;
               }
@@ -505,7 +515,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             });
           },
           (e: unknown) => {
-            if (!live) return;
+            // An edit staged while this opened is drawn, whole in memory: it stays, never this notice over it.
+            if (!live || editDrawn) return;
             const name = (e as { name?: string })?.name;
             setFailed(name === "PasswordException" ? t("deliverables.pdf.thisPdfIsLockedWithA") : name === "InvalidPDFException" ? t("deliverables.pdf.thisFileIsntAPdfThis") : t("deliverables.pdf.thisPdfCouldntBeOpened"));
           },
@@ -1032,6 +1043,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             editTask = t;
             // Staged on a view since left for another: never taken for that one's edits.
             editDrawn = of === viewing;
+            // The revision failed to open before its edit was drawn: the page is shown in place of that notice.
+            if (editDrawn) setFailed(null);
             setDoc(d);
             if (untrack(page) >= d.numPages) setPage(Math.max(0, d.numPages - 1));
             // The document drawn before is let go once the new one has drawn.

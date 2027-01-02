@@ -161,7 +161,7 @@ function mount(o: any) {
   const r = { id: "rev_2", deliverable: "del_pdf", seq: 2, state: "committed", parents: ["rev_1"], actor: AGENT, summary: "Drafted", created_at: 0, byte_size: 1000 };
   const r1 = { id: "rev_1", deliverable: "del_pdf", seq: 1, state: "committed", parents: [], actor: AGENT, summary: "First draft", created_at: 0, byte_size: 900 };
   const log = { saved: [] as any[] };
-  const [url, setUrl] = createSignal("/f/contract.pdf");
+  const [url, setUrl] = createSignal(o.url ?? "/f/contract.pdf");
   /** \`gate\`: every save waits to land until \`land()\`. */
   let land = () => {};
   const gate = o.gate ? new Promise<void>((r) => (land = r)) : null;
@@ -275,6 +275,31 @@ const OLDER = samplePdf({ words: "Invoice 2026 net 30 total due", field: false }
 const SERVED = new Map();
 const GONE = new Set();
 const AFTER = samplePdf({ words: "Invoice 2026 SECRET-42 total due" });
+/**
+ * `/f/slow.pdf`: the view's own read (by `Range`) begins and stops there, till `land` sends the rest or `fail` breaks
+ * it off. Edit's whole read is answered at once, or kept too (`holdWhole`) till `whole` is called.
+ */
+const slow = {
+  base: null,
+  holdWhole: false,
+  whole: null,
+  land: () => new Promise((r) => slow.base.end(Buffer.from(AFTER.subarray(100)), r)),
+  fail: () => slow.base.destroy(),
+  reset: () => {
+    slow.base?.destroy();
+    Object.assign(slow, { base: null, holdWhole: false, whole: null });
+  },
+  answer(req, res) {
+    res.writeHead(200, { "content-type": "application/pdf", "content-length": AFTER.length, "cache-control": "no-store" });
+    if (req.headers.range) {
+      slow.base = res;
+      return void res.write(Buffer.from(AFTER.subarray(0, 100)));
+    }
+    const whole = () => res.end(Buffer.from(AFTER));
+    if (slow.holdWhole) slow.whole = whole;
+    else whole();
+  },
+};
 
 async function harness(flags = []) {
   const { build } = await import("vite");
@@ -306,6 +331,7 @@ async function harness(flags = []) {
       const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
       if (path.startsWith("/f/")) SERVED.set(path, (SERVED.get(path) ?? 0) + 1);
       if (GONE.has(path)) return void res.writeHead(404).end();
+      if (path === "/f/slow.pdf") return void slow.answer(req, res);
       if (path === "/f/older.pdf") return void res.writeHead(200, { "content-type": "application/pdf", "content-length": OLDER.length }).end(Buffer.from(OLDER));
       if (path === "/f/contract.pdf") return void res.writeHead(200, { "content-type": "application/pdf", "content-length": AFTER.length }).end(Buffer.from(AFTER));
       if (path === "/f/before.pdf") return void res.writeHead(200, { "content-type": "application/pdf", "content-length": BEFORE.length }).end(Buffer.from(BEFORE));
@@ -490,6 +516,84 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
     } finally {
       await page.run(`window.__m.dispose(); true`);
     }
+  });
+
+  describe("staged edits over a revision still opening", () => {
+    const readout = `(document.querySelector(".dla-pdf .dla-readout")?.textContent ?? "")`;
+    const at = `({ of: ${readout}.match(/of \\d+/)?.[0] ?? null, notice: document.querySelector(".dla-notice-t")?.textContent ?? null, ink: window.__ink() > 0 })`;
+    const DRAWN = { of: "of 2", notice: null, ink: true };
+    const served = async (what, ready) => {
+      for (const end = Date.now() + 20_000; !ready(); ) {
+        assert.ok(Date.now() < end, `in time: ${what}`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    };
+    /** Edit on (its save never lands), a blank page added and drawn, and the first page shown again. */
+    const addPage = async (page, url) => {
+      await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", hold: true, url: ${J(url)} }); true`);
+      await page.until(`!!document.querySelector(".pdfe-toggle")`);
+      await page.run(`document.querySelector(".pdfe-toggle").click()`);
+      await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
+      await page.run(`window.__btn("Add a blank page").click()`);
+      await page.until(`${readout}.includes("of 2")`, 30_000);
+      await page.run(`window.__btn("Previous page").click()`);
+      await page.until(`window.__ink() > 0`);
+    };
+    /** The edited document still turns its pages. */
+    const turns = async (page) => {
+      await page.run(`window.__btn("Next page").click()`);
+      await page.until(`window.__ink() === 0`);
+      await page.run(`window.__btn("Previous page").click()`);
+      await page.until(`window.__ink() > 0`);
+      assert.deepEqual(await page.run(at), DRAWN);
+    };
+    const clean = async (page) => {
+      await page.run(`(window.__m.dispose(), sessionStorage.clear(), true)`);
+      slow.reset();
+    };
+
+    for (const [what, end] of [
+      ["opens", () => slow.land()],
+      ["fails to open", () => slow.fail()],
+    ])
+      test(`the revision ${what} after an edit was drawn: the edit stays on screen, with no notice over it`, async () => {
+        const { page } = h;
+        await page.run(`(sessionStorage.clear(), true)`);
+        try {
+          await addPage(page, "/f/slow.pdf");
+          assert.ok(slow.base && !slow.base.writableEnded, "the revision is still being read");
+          await end();
+          await new Promise((r) => setTimeout(r, 1500));
+          assert.deepEqual(await page.run(at), DRAWN);
+          await turns(page);
+        } finally {
+          await clean(page);
+        }
+      });
+
+    test("the revision failed to open before its edit was drawn: the page takes the notice's place", async () => {
+      const { page } = h;
+      await page.run(`(sessionStorage.clear(), true)`);
+      try {
+        // An edit whose save never landed: kept in the journal, and staged again as Edit is next turned on.
+        await addPage(page, "/f/contract.pdf");
+        await page.until(`Object.values({ ...sessionStorage }).some((v) => v.includes("insert_blank"))`);
+        await page.run(`window.__m.dispose(); true`);
+        slow.holdWhole = true;
+        await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", hold: true, url: "/f/slow.pdf" }); true`);
+        await page.until(`!!document.querySelector(".pdfe-toggle")`);
+        await page.run(`document.querySelector(".pdfe-toggle").click()`);
+        await served("the view's read and Edit's", () => slow.base && slow.whole);
+        slow.fail();
+        await page.until(`document.querySelector(".dla-notice-t")?.textContent === "This PDF couldn’t be opened"`);
+        slow.whole();
+        await page.until(`${readout}.includes("of 2") && window.__ink() > 0`, 30_000);
+        assert.deepEqual(await page.run(at), DRAWN);
+        await turns(page);
+      } finally {
+        await clean(page);
+      }
+    });
   });
 
   test("Compare fills the stepper from the engine's diff", async () => {
