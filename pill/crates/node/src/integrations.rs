@@ -1581,14 +1581,16 @@ impl Redact {
         Ok(Some(Redact { presets: rule.presets.clone(), patterns }))
     }
 
-    /// `text` scrubbed: cut out of something longer at its `front` or
-    /// `back`, what a cut there left of a match goes first.
+    /// `text` scrubbed, as it is and as it shows ([`replace_shown`],
+    /// [`redact_split_digits`]): cut out of something longer at its `front`
+    /// or `back`, what a cut there left of a match goes first.
     pub(crate) fn apply(&self, text: &str, front: bool, back: bool) -> String {
         let mut out = redact_output(text, &self.presets, front, back);
+        if !self.presets.is_empty() {
+            out = owned_if_changed(redact_split_digits(&out)).unwrap_or(out);
+        }
         for pattern in &self.patterns {
-            if pattern.is_match(&out) {
-                out = pattern.replace_all(&out, CARD_REDACTED).into_owned();
-            }
+            out = owned_if_changed(replace_shown(&out, pattern, CARD_REDACTED)).unwrap_or(out);
         }
         out
     }
@@ -8579,11 +8581,103 @@ fn taken(read: &Captured) -> (Vec<u8>, usize, bool) {
 
 /// `text` with whatever the manifest's pairing-link pattern matches put as
 /// [`REDACTED`] (B0.7 P1-2): a one-time link a helper prints never comes
-/// back in another run's output or error.
+/// back in another run's output or error, nor the rest of one an escape
+/// split ([`replace_shown`]).
 pub fn scrub_links(text: &str, link: Option<&regex::Regex>) -> String {
     match link {
-        Some(pattern) if pattern.is_match(text) => pattern.replace_all(text, REDACTED).into_owned(),
-        _ => text.to_owned(),
+        Some(pattern) => replace_shown(text, pattern, REDACTED).into_owned(),
+        None => text.to_owned(),
+    }
+}
+
+/// What a screen shows nothing of: a terminal escape, as
+/// [`pill_proto::integrations_exec::strip_ansi`] reads one but never past its
+/// line's end (a reason is stripped line by line), a bell, or a bidi control.
+const SHOWS_NOTHING: &str = r"\x1b(?:\[[^\x40-\x7e\n]*[\x40-\x7e]?|[\]P_^][^\x07\x1b\n]*(?:\x07|\x1b\\?)?|[()*+#%][^\n]?|[^\n])?|\x07|[\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]";
+
+fn shows_nothing() -> &'static regex::Regex {
+    static FOUND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(SHOWS_NOTHING).expect("a fixed pattern"));
+    &FOUND
+}
+
+/// `text` with every match of `pattern` put as `mark`, found in it as it is
+/// and as it shows, without what shows nothing ([`SHOWS_NOTHING`]); matches
+/// that overlap go as one. Looked for only as it is, an open-ended pattern
+/// stops at an escape (`tok_[a-z]+` on `tok_ab<ESC>[1mcdef`): the rest of
+/// the match is then left alone in the text, where nothing after can tell
+/// it. What shows nothing outside every match stays. Borrowed where nothing
+/// matches.
+fn replace_shown<'t>(text: &'t str, pattern: &regex::Regex, mark: &str) -> std::borrow::Cow<'t, str> {
+    if !shows_nothing().is_match(text) {
+        return pattern.replace_all(text, regex::NoExpand(mark));
+    }
+    let mut found: Vec<(usize, usize)> = pattern.find_iter(text).map(|hit| (hit.start(), hit.end())).collect();
+    found.extend(shown_matches(text, pattern));
+    replace_at(text, found, mark)
+}
+
+/// Where `pattern` matches `text` as it shows, without what shows nothing
+/// ([`SHOWS_NOTHING`]): each match's start and end in `text` itself, never in
+/// an escape.
+fn shown_matches(text: &str, pattern: &regex::Regex) -> Vec<(usize, usize)> {
+    // Each piece that shows: where it starts in `shown`, and in `text`.
+    let (mut shown, mut pieces, mut at) = (String::with_capacity(text.len()), Vec::new(), 0);
+    for (from, to) in shows_nothing().find_iter(text).map(|gone| (gone.start(), gone.end())).chain([(text.len(), text.len())]) {
+        if at < from {
+            pieces.push((shown.len(), at));
+            shown.push_str(&text[at..from]);
+        }
+        at = to;
+    }
+    let in_text = |byte: usize| {
+        let (starts, from) = pieces[pieces.partition_point(|piece| piece.0 <= byte) - 1];
+        from + byte - starts
+    };
+    // A match ends past its last byte's own place, never past an escape
+    // after it.
+    pattern.find_iter(&shown).filter(|hit| !hit.is_empty()).map(|hit| (in_text(hit.start()), in_text(hit.end() - 1) + 1)).collect()
+}
+
+/// `text` with what is `found` in it put as `mark`, what overlaps as one.
+fn replace_at<'t>(text: &'t str, mut found: Vec<(usize, usize)>, mark: &str) -> std::borrow::Cow<'t, str> {
+    if found.is_empty() {
+        return text.into();
+    }
+    found.sort_unstable();
+    found.dedup_by(|next, last| {
+        let overlap = next.0 < last.1 || next == last;
+        if overlap {
+            last.1 = last.1.max(next.1);
+        }
+        overlap
+    });
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for (from, to) in found {
+        out.push_str(&text[at..from]);
+        out.push_str(mark);
+        at = to;
+    }
+    out.push_str(&text[at..]);
+    out.into()
+}
+
+/// `text`, redacted by its presets ([`redact_output`]), without the digits
+/// that touch a [`CARD_REDACTED`] as it shows: the rest of a number or a code
+/// that reads as one before an escape too (`cvc: 123<ESC>[1m4`). Looked for
+/// only as it shows, so that an escape's own digits (`<ESC>[0m`) stay.
+fn redact_split_digits(text: &str) -> std::borrow::Cow<'_, str> {
+    static TOUCHING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(&format!("[0-9]*{}[0-9]*", regex::escape(CARD_REDACTED))).expect("a fixed pattern"));
+    if !shows_nothing().is_match(text) {
+        return text.into();
+    }
+    replace_at(text, shown_matches(text, &TOUCHING), CARD_REDACTED)
+}
+
+/// What a replacement made, or none where it changed nothing.
+fn owned_if_changed(text: std::borrow::Cow<'_, str>) -> Option<String> {
+    match text {
+        std::borrow::Cow::Owned(text) => Some(text),
+        std::borrow::Cow::Borrowed(_) => None,
     }
 }
 
@@ -8658,7 +8752,9 @@ fn finished(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[String],
 /// step's go as the next has its own: one copy is held where nothing in them
 /// is to be scrubbed, two at most while secrets and links are, and up to
 /// five for a moment where cards are redacted ([`Redact::apply`]: the text,
-/// and the copy each pass of [`redact_output`] makes of it).
+/// and the copy each pass of [`redact_output`] makes of it). Text with
+/// escapes in it is held once more, as it shows, while a pattern is looked
+/// for ([`replace_shown`]).
 fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: &[String], link: Option<&regex::Regex>, redact: Option<&Redact>) -> Result<(Vec<u8>, bool), String> {
     let read_short = !eof || total > bytes.len();
     let as_text = link.is_some() || redact.is_some();
@@ -8679,8 +8775,8 @@ fn finished_raw(mut bytes: Vec<u8>, total: usize, eof: bool, cap: usize, forms: 
         };
         // As [`scrub_links`], but never copied where there is no link.
         let text = match link {
-            Some(link) if link.is_match(&text) => link.replace_all(&text, REDACTED).into_owned(),
-            _ => text,
+            Some(link) => owned_if_changed(replace_shown(&text, link, REDACTED)).unwrap_or(text),
+            None => text,
         };
         match redact {
             Some(redact) => {
@@ -18084,6 +18180,110 @@ esac
             }
             other => panic!("{other:?}"),
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What shows nothing is what [`pill_proto::integrations_exec::strip_ansi`]
+    /// drops of a line; and a match goes whole, as it is or as it shows, the
+    /// escapes around it kept.
+    #[test]
+    fn a_match_an_escape_split_is_replaced_whole() {
+        for line in ["a\u{1b}[1;31mb", "a\u{1b}[", "a\u{1b}]0;t\u{7}b", "a\u{1b}]8;;u\u{1b}\\b\u{1b}]8;;\u{1b}\\c", "a\u{1b}]0;t\u{1b}[1mb", "a\u{1b}(Bb", "a\u{1b}=b", "a\u{1b}", "a\u{1b}\u{1b}[1mb", "a\u{7}b", "é\u{1b}[0mü"] {
+            assert_eq!(shows_nothing().replace_all(line, ""), pill_proto::integrations_exec::strip_ansi(line), "{line:?}");
+        }
+        let token = regex::Regex::new("tok_[a-z]+").unwrap();
+        for (text, said) in [
+            ("no match\u{1b}[0m", "no match\u{1b}[0m"),
+            ("a tok_ab b", "a # b"),
+            ("\u{1b}[1mtok_ab\u{1b}[0m b", "\u{1b}[1m#\u{1b}[0m b"),
+            ("é tok_ab\u{1b}[1mcd\u{200e}ef\u{1b}[0m ü", "é #\u{1b}[0m ü"),
+            ("to\u{1b}[1mk_ab tok_cd", "# #"),
+            // Only as it is: in a title, which shows nothing.
+            ("\u{1b}]0;tok_ab\u{7}x", "\u{1b}]0;#\u{7}x"),
+            // An escape never ended hides nothing on the next line.
+            ("\u{1b}]0;t\ntok_ab\u{1b}[1mcd", "\u{1b}]0;t\n#"),
+        ] {
+            assert_eq!(replace_shown(text, &token, "#"), said, "{text:?}");
+        }
+        // A match that holds only as it is goes too.
+        let code = regex::Regex::new(r"\b[0-9]{6}\b").unwrap();
+        assert_eq!(replace_shown("123456\u{1b}]0;t\u{7}789", &code, "#"), "#\u{1b}]0;t\u{7}789");
+        for (text, said) in [
+            ("1\u{1b}[1m[redacted]\u{1b}[0m\u{1b}[1m42 x", "[redacted] x"),
+            ("12\u{1b}[1m3[redacted]\u{1b}[0m", "[redacted]\u{1b}[0m"),
+            // Digits apart from a card's own stay, and an escape's own.
+            ("[redacted]\u{1b}[0m 5 left, 12 \u{1b}[1m[redacted]", "[redacted]\u{1b}[0m 5 left, 12 \u{1b}[1m[redacted]"),
+            ("\u{1b}7[redacted]\u{1b}[0;31m\u{1b}8", "\u{1b}7[redacted]\u{1b}[0;31m\u{1b}8"),
+            ("[redacted]5", "[redacted]5"),
+        ] {
+            assert_eq!(redact_split_digits(text), said, "{text:?}");
+        }
+    }
+
+    /// Every reason a failed step says itself (a pairing's start, its live
+    /// test, a revoke, a service's stop, a profile's test and its cleanup):
+    /// a secret, a link, a card's number and code and a manifest's own
+    /// pattern an escape or a bidi control split go whole. One that matches
+    /// before the split too (`tok_[a-z]+` on `tok_ab<ESC>[1mcdef`) leaves no
+    /// tail once the escape is out.
+    #[tokio::test]
+    async fn no_failed_steps_reason_says_a_piece_an_escape_split() {
+        let dir = scratch("reasons-split");
+        // What is printed, with `{}` where it is split, and what is said.
+        let cases = [
+            ("kept-{}value-one", REDACTED.to_owned()),
+            ("4242 4242 {}4242 4242", CARD_REDACTED.to_owned()),
+            ("424242424242424{}2", CARD_REDACTED.to_owned()),
+            ("cvc: 123{}4", format!("cvc: {CARD_REDACTED}")),
+            ("tok{}_abcdef", CARD_REDACTED.to_owned()),
+            ("tok_ab{}cdef", CARD_REDACTED.to_owned()),
+            ("tok_ab{}cd{}ef", CARD_REDACTED.to_owned()),
+            ("ws://127.0.0.1:{}52800/#bsk-local.v1.SECRETLINK", REDACTED.to_owned()),
+            ("ws://127.0.0.1:52800/#bsk-local.v1.SECRET{}LINK", REDACTED.to_owned()),
+        ];
+        let mut wrong = Vec::new();
+        // A colour, one after another, a title, a line cleared, a bidi mark.
+        for split in ["\\033[1m", "\\033[0m\\033[1;31m", "\\033]0;title\\007", "\\033[2K", "\\342\\200\\216"] {
+            for (printed, said) in &cases {
+                let printed = printed.replace("{}", split);
+                let on = |fd: u8| format!("printf 'bad {printed} end\\n' >&{fd}; exit 1");
+                // Its test's cleanup says it on its standard output.
+                let runner = runner(&dir, "bsk", &format!("#!/bin/sh\nif [ \"$1\" = end ]; then {}; fi\n{}\n", on(1), on(2)));
+                keep(&runner, "your-browser", "studio", r#"{"EX_TOKEN":"kept-value-one"}"#);
+                // The link is the run's own: one the pairing looks for is
+                // found on its standard error too, and is no failure.
+                let mut pair = setup_spec();
+                pair.pair_link_regex = Some("https://pair\\.example/p/[a-z]+".into());
+                pair.run.output_redaction = Some(OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: vec!["tok_[a-z]+".into()] });
+                let mut run = pair.run.clone();
+                run.argv = vec!["test".into()];
+                let said = format!("bad {said} end");
+                let steps = [
+                    (start_op(&runner, pair.clone()), format!("the helper could not make a pairing link: {said}")),
+                    (IntegrationOp::ExtensionPairTest { pair: pair.clone(), browser_id: None }, format!("the browser did not answer: {said}")),
+                    (IntegrationOp::ExtensionPairRevoke { pair: pair.clone(), browser_id: None }, format!("the helper did not revoke the pairing: {said}")),
+                    (IntegrationOp::ExtensionPairCancel { pair, remove_helper: false, stop_service: true }, format!("the helper's service did not stop: {said}")),
+                    (
+                        IntegrationOp::Probe { run, timeout_ms: 5_000, cleanup_args: vec!["end".into()], http: None, mcp: None, expect_json: Default::default() },
+                        format!("its test failed: {said}; its test's cleanup did not finish: {said}"),
+                    ),
+                ];
+                for (op, expected) in steps {
+                    let reason = match runner.answer(op).await {
+                        IntegrationResult::Refused { reason } => reason,
+                        IntegrationResult::PairTested { ok: false, reason: Some(reason) }
+                        | IntegrationResult::PairRevoked { ok: false, reason: Some(reason) }
+                        | IntegrationResult::PairCancelled { ok: false, reason: Some(reason) }
+                        | IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => reason,
+                        other => format!("{other:?}"),
+                    };
+                    if reason != expected {
+                        wrong.push(format!("{printed}: {reason}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} said wrong:\n{}", wrong.len(), wrong.join("\n"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
