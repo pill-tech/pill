@@ -1,15 +1,15 @@
-//! Sessions a harness keeps where no file of them can be read: listed, read,
-//! copied and taken out by the harness's own commands, which its settings
-//! name ([`SessionCommands`]). The node never opens the harness's own store.
+//! Sessions a harness keeps where no file of them can be read: listed, read
+//! and taken out by the harness's own commands, which its settings name
+//! ([`SessionCommands`]). The node never opens the harness's own store.
 //!
 //! The list is run at a bounded rate, newest first where the command can be
 //! asked for its newest few (`{count}`), and compared with the index by id
 //! and time of last change: only a session that changed is read again. The
-//! whole list is run now and then, to notice sessions that went. A copy for
-//! a thread is the session as the harness printed it, with its ids made new,
-//! taken in by the harness into its own store in its folder inside the
-//! node's (its home's variables); the session it was made from, in the
-//! person's own store, is only read.
+//! whole list is run now and then, to notice sessions that went. The sessions
+//! are in the person's own store, and only read. A copy an older node had the
+//! harness take into its own store inside the node's folder, for a thread to
+//! go on from, is left out of the index, and taken out by the harness when
+//! that thread is removed.
 //!
 //! Sessions an earlier version of the harness kept in files, which its
 //! commands no longer list, are read beside them ([`super::stored`]): only
@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pill_proto::wire::{FreshIds, PastEntry, SessionCommands, SessionShape, SourceState};
+use pill_proto::wire::{PastEntry, SessionCommands, SessionShape, SourceState};
 use rusqlite::params;
 use serde_json::Value;
 
@@ -66,7 +66,7 @@ impl Sessions {
     /// harness's setup says, when it is the harness's command.
     ///
     /// `at_home`: run in the harness's own folder inside the node's (a copy
-    /// taken in or out); else as the person, reading their own store.
+    /// taken out); else as the person, reading their own store.
     fn command(&self, harness: &str, words: &[String], fill: &[(&str, &str)], dir: &Path, at_home: bool) -> anyhow::Result<Vec<u8>> {
         let env = self.command_env(harness, at_home)?;
         let filled: Vec<String> = words
@@ -267,44 +267,6 @@ impl Sessions {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// A copy of a session for a thread: the session as the harness prints
-    /// it, every id in it made new, taken in by the harness in the thread's
-    /// folder.
-    pub(super) fn copy_listed(&self, thread: &str, harness: &str, commands: &SessionCommands, session: &str, folder: String) -> anyhow::Result<Continued> {
-        let import = commands.import.as_ref().ok_or_else(|| anyhow::anyhow!("a session of {harness} cannot be continued: its settings name no command to take in a copy"))?;
-        let rule = commands.fresh_ids.as_ref().ok_or_else(|| anyhow::anyhow!("a session of {harness} cannot be continued: its settings do not say which ids a copy makes new"))?;
-        // A copy is taken into the harness's own home inside the node's, never
-        // into the person's own store: a harness whose settings name no home
-        // has none to take it into.
-        if !self.homes.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(harness).is_some_and(|row| row.home.is_some()) {
-            anyhow::bail!("a session of {harness} cannot be continued: its settings name no home of its own to take the copy into, and the person's own store is not written to");
-        }
-        let mut document = match self.export(harness, commands, session, false) {
-            Ok(document) => document,
-            Err(err) => match commands.stored.as_ref().and_then(|kept| stored::find(kept, session)) {
-                Some(path) => anyhow::bail!(
-                    "the session {session} is one an earlier version of {harness} kept in files ({}): it can be read, but not continued, as {harness} takes in only a session its own commands print",
-                    path.display()
-                ),
-                None => return Err(err),
-            },
-        };
-        let mut made = HashMap::new();
-        fresh_ids(&mut document, rule, &mut made);
-        let fresh = made.get(session).cloned().ok_or_else(|| anyhow::anyhow!("the session's id {session} is not one its settings make new"))?;
-        let copy = self.data.join("sessions").join(thread).join(format!("{}.json", plain_name(&fresh)));
-        std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
-        std::fs::write(&copy, serde_json::to_vec(&document)?)?;
-        // Taken into the harness's own store in its folder inside the node's,
-        // where its runs find it.
-        self.command(harness, import, &[("file", &copy.to_string_lossy()), ("folder", &folder)], Path::new(&folder), true)?;
-        // Taken in: the harness prints the copy under its new id.
-        let read = commands.read_home.as_ref().unwrap_or(&commands.read);
-        let printed = self.command(harness, read, &[("id", &fresh)], &home(), true).map_err(|err| anyhow::anyhow!("{harness} did not take in the copy: {err:#}"))?;
-        json_in(&printed, b'{')?.ok_or_else(|| anyhow::anyhow!("{harness} did not take in the copy: it printed nothing for {fresh}"))?;
-        Ok(Continued { harness: harness.to_owned(), resume: fresh, folder, copy, placed: PathBuf::new() })
-    }
-
     /// A thread that went on from a copy is removed: the harness takes the
     /// copy out, where its settings say how.
     pub(super) fn remove_listed(&self, continued: &Continued) -> anyhow::Result<bool> {
@@ -480,50 +442,6 @@ fn home() -> PathBuf {
     expand("~")
 }
 
-/// A name for a file from an id: letters, digits, `-` and `_` only.
-fn plain_name(id: &str) -> String {
-    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
-}
-
-/// Make new every id in `value` the rule names, the same old id always to
-/// the same new one. `made` holds what each old id became.
-fn fresh_ids(value: &mut Value, rule: &FreshIds, made: &mut HashMap<String, String>) {
-    match value {
-        Value::String(text) => {
-            if let Some(new) = fresh_id(text, rule, made) {
-                *text = new;
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(|item| fresh_ids(item, rule, made)),
-        Value::Object(map) => map.values_mut().for_each(|item| fresh_ids(item, rule, made)),
-        _ => {}
-    }
-}
-
-fn fresh_id(text: &str, rule: &FreshIds, made: &mut HashMap<String, String>) -> Option<String> {
-    let prefix = rule.prefixes.iter().find(|prefix| !prefix.is_empty() && text.starts_with(prefix.as_str()))?;
-    let rest = &text[prefix.len()..];
-    if rest.len() <= rule.keep || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(made.entry(text.to_owned()).or_insert_with(|| format!("{prefix}{}{}", &rest[..rule.keep], letters(rest.len() - rule.keep))).clone())
-}
-
-/// `n` random letters and digits.
-fn letters(n: usize) -> String {
-    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    let mut out = String::with_capacity(n);
-    while out.len() < n {
-        for byte in uuid::Uuid::new_v4().into_bytes() {
-            // 248 = 4 * 62: every letter as likely as the next.
-            if byte < 248 && out.len() < n {
-                out.push(ALPHABET[(byte % 62) as usize] as char);
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,28 +458,6 @@ mod tests {
         assert_eq!(sessions.copies_of("h").unwrap(), HashSet::from(["ses_1".to_owned()]));
         assert_eq!(sessions.continued("t1").unwrap().unwrap().harness, "h");
         let _ = std::fs::remove_dir_all(&data);
-    }
-
-    #[test]
-    fn a_copy_shares_no_id_with_its_session_and_keeps_their_order() {
-        let rule = FreshIds { prefixes: vec!["ses_".into(), "msg_".into()], keep: 4 };
-        let mut document = serde_json::json!({
-            "info": { "id": "ses_0001aaaa", "title": "ses_ is not an id here" },
-            "messages": [
-                { "info": { "id": "msg_0001bbbb", "sessionID": "ses_0001aaaa" } },
-                { "info": { "id": "msg_0002cccc", "sessionID": "ses_0001aaaa", "parentID": "msg_0001bbbb" } }
-            ]
-        });
-        let mut made = HashMap::new();
-        fresh_ids(&mut document, &rule, &mut made);
-        let session = &made["ses_0001aaaa"];
-        assert!(session.starts_with("ses_0001") && session.len() == 12 && session != "ses_0001aaaa");
-        assert_eq!(document["info"]["id"], *session);
-        assert_eq!(document["messages"][1]["info"]["sessionID"], *session);
-        assert_eq!(document["messages"][1]["info"]["parentID"], document["messages"][0]["info"]["id"]);
-        assert!(document["messages"][1]["info"]["id"].as_str().unwrap().starts_with("msg_0002"));
-        assert_eq!(document["info"]["title"], "ses_ is not an id here");
-        assert_eq!(made.len(), 3);
     }
 
     /// 1.x history: a session on its own and one started from it (a part

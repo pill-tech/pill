@@ -15,15 +15,16 @@
 //! reconnect the hub says the last version it holds whole and gets what is
 //! newer.
 //! Nothing here writes to a source's folder: the person's own sessions,
-//! under their own home (`~/`, [`expand`]), are only read. Where a thread is
-//! continued from a session, the copy is placed where the thread's harness
-//! finds it: in the harness's own folder inside the node's
-//! (`<data>/homes/<harness>/…`, its shape's `place_in`), or for the open
-//! format in the thread's work folder (`.pill/`, with one line in its
-//! repository's `.git/info/exclude`). A harness that keeps its sessions in
-//! a store of its own takes the copy into its own store in its folder inside
-//! the node's. Copies are taken away when the thread is archived or removed.
-//! The index leaves out the copies it placed.
+//! under their own home (`~/`, [`expand`]), are only read. A past session is
+//! for Memory only: no thread is made to go on from one. An older node did
+//! make such threads, and what it kept of them (`continued`) is still looked
+//! after: the copy a thread goes on from is placed again for its turns where
+//! its harness finds it (in the harness's own folder inside the node's,
+//! `<data>/homes/<harness>/…`, or for the open format in the thread's work
+//! folder, `.pill/`, with one line in its repository's `.git/info/exclude`),
+//! and taken away when the thread is archived or removed. A copy a harness
+//! took into a store of its own is taken out by the harness. The index leaves
+//! those copies out.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -206,7 +207,7 @@ struct Known {
     head: Head,
 }
 
-/// A thread made from a past session.
+/// A thread an older node made from a past session.
 #[derive(Clone, Debug)]
 pub struct Continued {
     pub harness: String,
@@ -255,7 +256,7 @@ pub struct Sessions {
     /// Each harness's setup, from its settings: where its commands are.
     setups: RwLock<HashMap<String, pill_proto::wire::HarnessSetup>>,
     /// Each harness's home, from its settings: where a copy of a session is
-    /// taken in by the harness's own command. Kept as the harness's row cut
+    /// taken out by the harness's own command. Kept as the harness's row cut
     /// down to what that needs ([`home_row`]).
     homes: RwLock<HashMap<String, pill_proto::wire::HarnessSettings>>,
     /// Where the node writes and where it only reads.
@@ -807,8 +808,10 @@ impl Sessions {
         Ok(entries)
     }
 
-    // --- continuing a session -----------------------------------------------
+    // --- threads an older node continued from a session ---------------------
 
+    /// What a thread an older node made from a past session goes on from. None
+    /// is made now; these rows are kept up until their threads are removed.
     pub fn continued(&self, thread: &str) -> anyhow::Result<Option<Continued>> {
         Ok(self
             .db()
@@ -824,129 +827,12 @@ impl Sessions {
             .optional()?)
     }
 
-    /// Copy a session into the node's folder and place the copy where the
-    /// thread finds it. A harness's own session is copied under a new id and
-    /// placed in the harness's folder of sessions, for the harness to resume.
-    /// A session of the open format is copied as written and placed in the
-    /// thread's folder as `.pill/<file name>`, for the agent to read. The
-    /// session's own file is only read.
-    pub fn copy_for(&self, thread: &str, source: &str, session: &str, harness: Option<&str>, folder: Option<&str>) -> anyhow::Result<Continued> {
-        if let Some(done) = self.continued(thread)? {
-            return Ok(done);
-        }
-        let (path, relative, format) = self.session_file(source, session)?;
-        // A session kept as a SQLite file is not copied as bytes: its
-        // commits may sit in its log, and opening and closing it raw here
-        // would let go of the locks of any connection this node holds on it
-        // (`past::with_unopened_rows_db`). Refused before anything else is
-        // looked up, the folder it is to work in included: that is the
-        // reason, whatever else is missing.
-        if let SourceFormat::Harness { harness: own } = &format
-            && let Some(shape) = self.shape(own)
-        {
-            anyhow::ensure!(
-                shape.commands.is_some() || shape.rows.is_none(),
-                "a session of {own} is kept in a SQLite file, which is not copied to go on from: its settings name no commands to take a copy in (sessions.commands)"
-            );
-        }
-        let worked_in: Option<String> = self
-            .db()
-            .query_row("SELECT folder FROM files WHERE source = ?1 AND path = ?2", params![source, relative], |row| row.get(0))
-            .optional()?
-            .flatten();
-        let folder = match folder.map(str::trim).filter(|folder| !folder.is_empty()) {
-            Some(folder) => expand(folder).to_string_lossy().into_owned(),
-            None => worked_in.ok_or_else(|| anyhow::anyhow!("the session does not say what folder it worked in, and none was named"))?,
-        };
-        anyhow::ensure!(Path::new(&folder).is_dir(), "the folder the thread is to work in, {folder}, is not on this machine");
-        let name = |relative: &str| Path::new(relative).file_name().unwrap_or_default().to_owned();
-        let body = || std::fs::read(&path).map_err(|err| anyhow::anyhow!("{}: {err}", path.display()));
-        let done = match format {
-            SourceFormat::Harness { harness: own } => {
-                if let Some(asked) = harness.filter(|asked| *asked != own) {
-                    anyhow::bail!("a session of {own} goes on in {own}, not in {asked}");
-                }
-                let shape = self.shape(&own).ok_or_else(|| anyhow::anyhow!("the settings of {own} say nothing of where its sessions are"))?;
-                if let Some(commands) = &shape.commands {
-                    let done = self.copy_listed(thread, &own, commands, &relative, folder)?;
-                    self.remember(thread, source, session, &done)?;
-                    return Ok(done);
-                }
-                // Refused above, before the folder; checked again on the
-                // shape read here, in case the settings changed since.
-                anyhow::ensure!(
-                    shape.rows.is_none(),
-                    "a session of {own} is kept in a SQLite file, which is not copied to go on from: its settings name no commands to take a copy in (sessions.commands)"
-                );
-                let body = body()?;
-                anyhow::ensure!(relative.contains(session), "the session's id is not in its file's name");
-                // A new id of the same kind as the old: a harness may check it.
-                let fresh = new_id_like(session);
-                let renamed = relative.replace(session, &fresh);
-                let copy = self.data.join("sessions").join(thread).join(name(&renamed));
-                std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
-                std::fs::write(&copy, replace_all(&body, session.as_bytes(), fresh.as_bytes()))?;
-                // An archive holds its files side by side; the harness looks
-                // for one to resume under its day.
-                let under = if is_archive(&own, &expand(source)) { by_day(&renamed)? } else { renamed };
-                let placed = self.placed_at(&own, &shape, &under)?;
-                Continued { harness: own, resume: fresh, folder, copy, placed }
-            }
-            SourceFormat::Open => {
-                let harness = harness
-                    .map(str::trim)
-                    .filter(|harness| !harness.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("a session of the open format goes on in a harness the order names"))?;
-                let copy = self.data.join("sessions").join(thread).join(name(&relative));
-                std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
-                std::fs::write(&copy, body()?)?;
-                let placed = Path::new(&folder).join(PILL_FOLDER).join(name(&relative));
-                anyhow::ensure!(!placed.exists(), "{} is there already", placed.display());
-                Continued { harness: harness.to_owned(), resume: String::new(), folder, copy, placed }
-            }
-        };
-        // (Until it is remembered, below.)
-        let _placing = done.open_format().then(|| self.placing());
-        if done.open_format() {
-            // Kept out of the repository the folder is in, before it is there.
-            exclude(|| self.db(), Path::new(&done.folder), &done.placed)?;
-            place_in_folder(&done.copy, &done.placed)?;
-        } else {
-            place(&done.copy, &done.placed)?;
-        }
-        self.placed.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(done.placed.clone());
-        self.remember(thread, source, session, &done)?;
-        Ok(done)
-    }
-
-    /// Where a copy of a harness's session is placed for the harness to
-    /// resume: in its own folder inside the node's (`place_in`). A shape
-    /// that names none places it beside the session, and only where that is
-    /// inside the node's folder too: the node writes nowhere else.
-    fn placed_at(&self, harness: &str, shape: &SessionShape, relative: &str) -> anyhow::Result<PathBuf> {
-        let plain = Path::new(relative).components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        anyhow::ensure!(plain && !relative.is_empty(), "the session's file {relative} is not a plain path in its folder");
-        let placed = match &shape.place_in {
-            Some(place_in) => self.paths.write_target(harness, place_in).map_err(|why| anyhow::anyhow!(why))?.join(relative),
-            None => expand(&folder_here(shape)).join(relative),
-        };
-        self.paths.inside(&placed).map_err(|why| {
-            match &shape.place_in {
-                Some(_) => anyhow::anyhow!(why),
-                None => anyhow::anyhow!(
-                    "the settings of {harness} name no place in its own folder for a copy (sessions.place_in), and the node writes nothing outside its own folder: {why}"
-                ),
-            }
-        })?;
-        Ok(placed)
-    }
-
     /// The variables a harness's own command runs with, on top of the
     /// node's own (which are the person's: the node never changes its own).
     /// The person's own store is read as theirs: their variables as they set
     /// them (an `XDG_DATA_HOME` of their own, say), and their own home. A
-    /// copy is taken in, and taken out, in the harness's own folder inside
-    /// the node's: its home's variables.
+    /// copy is taken out in the harness's own folder inside the node's: its
+    /// home's variables.
     pub(crate) fn command_env(&self, harness: &str, at_home: bool) -> anyhow::Result<Vec<(String, Option<String>)>> {
         let mut env: Vec<(String, Option<String>)> = Vec::new();
         if !self.paths.real_home.as_os_str().is_empty() {
@@ -980,8 +866,9 @@ impl Sessions {
         index_all(self, source, kind.kind(), &root).map(|indexed| indexed.changed)
     }
 
-    /// That a thread goes on from a copy.
-    fn remember(&self, thread: &str, source: &str, session: &str, done: &Continued) -> anyhow::Result<()> {
+    /// That a thread goes on from a copy, as an older node noted it: for tests.
+    #[cfg(test)]
+    pub(crate) fn remember(&self, thread: &str, source: &str, session: &str, done: &Continued) -> anyhow::Result<()> {
         self.db().execute(
             "INSERT OR IGNORE INTO continued (thread, source, session, harness, resume, folder, copy, placed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
@@ -1389,8 +1276,8 @@ fn is_copy(copy: &Path, placed: &Path, meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() { std::fs::read_link(placed).is_ok_and(|target| target == copy) } else { same_file(copy, meta) }
 }
 
-/// Whether what is at `placed` is the copy of a past session the node at
-/// `data` placed there for `thread` to go on from ([`Sessions::copy_for`]),
+/// Whether what is at `placed` is the copy of a past session a node at
+/// `data` placed there for `thread` to go on from ([`Sessions::continued`]),
 /// which its next turn places again ([`Sessions::place_again`]) from the one
 /// the node keeps: that very file, or a link to it. A file of the same name
 /// that is not, is the member's.
@@ -1848,30 +1735,6 @@ fn line_of(entry: &PastEntry) -> Option<String> {
     None
 }
 
-/// A new id shaped like `old`: a UUID of the same version where `old` is a
-/// UUID, otherwise a new UUID.
-fn new_id_like(old: &str) -> String {
-    match uuid::Uuid::parse_str(old) {
-        Ok(id) if id.get_version_num() == 7 => uuid::Uuid::now_v7().to_string(),
-        _ => uuid::Uuid::new_v4().to_string(),
-    }
-}
-
-fn replace_all(body: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len());
-    let mut at = 0;
-    while at < body.len() {
-        if body[at..].starts_with(old) {
-            out.extend_from_slice(new);
-            at += old.len();
-        } else {
-            out.push(body[at]);
-            at += 1;
-        }
-    }
-    out
-}
-
 // --- finding and reading files ---------------------------------------------
 
 fn relative_of(root: &Path, path: &Path) -> Option<String> {
@@ -1899,20 +1762,6 @@ pub(crate) fn shape_in(harness: &str, mut shape: SessionShape, folder: &Path) ->
         shape.files = name.to_owned();
     }
     shape
-}
-
-/// Where an archived rollout is among the sessions: under its day, as its
-/// name says it (`rollout-2026-11-18T…` under `2026/11/18`).
-fn by_day(name: &str) -> anyhow::Result<String> {
-    let day = name.strip_prefix("rollout-").and_then(|rest| rest.get(..11)).filter(|day| {
-        day.bytes().enumerate().all(|(at, byte)| match at {
-            4 | 7 => byte == b'-',
-            10 => byte == b'T',
-            _ => byte.is_ascii_digit(),
-        })
-    });
-    let day = day.ok_or_else(|| anyhow::anyhow!("the archived session's file does not say its day in its name"))?;
-    Ok(format!("{}/{}/{}/{name}", &day[..4], &day[5..7], &day[8..10]))
 }
 
 /// A harness's own folder of sessions and its others, first to last, whole.
@@ -4126,13 +3975,9 @@ pub(crate) mod tests {
         dir
     }
 
-    fn shape_placing(folder: &Path, place_in: Option<&str>) -> SessionShape {
-        serde_json::from_value(serde_json::json!({ "folder": folder, "files": "*/{id}.jsonl", "place_in": place_in })).unwrap()
-    }
-
     /// Reading the person's own store adds none of the variables a
     /// harness's home sets, so their own (`XDG_DATA_HOME`, say) reach the
-    /// command as they set them; taking a copy in sets the home's.
+    /// command as they set them; taking a copy out sets the home's.
     #[test]
     fn the_persons_own_store_is_read_with_their_own_variables() {
         let config = "{home}/xdg/config/opencode/opencode.json";
@@ -4286,35 +4131,6 @@ pub(crate) mod tests {
             assert!(!usage_only(&SourceFormat::Harness { harness: harness.into() }), "{harness}");
         }
         assert!(!usage_only(&SourceFormat::Open));
-    }
-
-    /// A copy is placed only in the node's folder: under `place_in`, or
-    /// beside the session where that is in the node's folder, wherever the
-    /// node's folder is (under the home folder, too). Anywhere else, the
-    /// home folder or not, is refused.
-    #[test]
-    fn a_copy_is_placed_only_inside_the_nodes_folder() {
-        let dir = scratch("placed");
-        let data = dir.join("home/.local/share/pill");
-        std::fs::create_dir_all(&data).unwrap();
-        let sessions = Sessions::open(&data).unwrap();
-        let data = sessions.paths.data.clone();
-        let placed = sessions.placed_at("mock", &shape_placing(&dir.join("kept"), Some("{home}/sessions")), "-work/fresh.jsonl").unwrap();
-        assert_eq!(placed, data.join("homes/mock/sessions/-work/fresh.jsonl"));
-        let beside = data.join("store");
-        assert_eq!(sessions.placed_at("mock", &shape_placing(&beside, None), "-work/fresh.jsonl").unwrap(), beside.join("-work/fresh.jsonl"));
-        for outside in [dir.join("kept"), dir.join("home/.a-harness/sessions"), PathBuf::from("/tmp/pill-elsewhere"), PathBuf::from("/etc")] {
-            let refused = sessions.placed_at("mock", &shape_placing(&outside, None), "-work/fresh.jsonl").unwrap_err().to_string();
-            assert!(refused.contains("sessions.place_in") && refused.contains("outside"), "{}: {refused}", outside.display());
-        }
-        for place_in in ["~/sessions", "{home}/../../elsewhere", "/tmp/pill-elsewhere"] {
-            assert!(sessions.placed_at("mock", &shape_placing(&dir.join("kept"), Some(place_in)), "a.jsonl").is_err(), "{place_in}");
-        }
-        assert!(sessions.placed_at("mock", &shape_placing(&beside, None), "../a.jsonl").is_err());
-        assert!(sessions.placed_at("mock", &shape_placing(&beside, None), "/etc/a.jsonl").is_err());
-        assert!(!dir.join("kept").exists() && !std::path::Path::new("/tmp/pill-elsewhere").exists(), "nothing is written by asking");
-        drop(sessions);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A source's walk reads through what the shared folder reader does: a
@@ -5211,67 +5027,47 @@ pub(crate) mod tests {
         }
     }
 
-    /// A copy being placed in a repository as another thread's is taken away
-    /// there ends with the line that keeps it out of `git status`, whichever
-    /// was first, as a thread is made to go on from a session and as its copy is
-    /// placed again. That line is still the node's to take out.
+    /// A copy being placed again in a repository as another thread's is taken
+    /// away there ends with the line that keeps it out of `git status`,
+    /// whichever was first. That line is still the node's to take out.
     #[test]
     fn a_copy_placed_as_anothers_is_taken_away_keeps_its_line() {
         let dir = scratch("placed-meanwhile").canonicalize().unwrap();
-        for again in [false, true] {
-            for placed_first in [true, false] {
-                let what = format!("placed again: {again}, placed first: {placed_first}");
-                let at = dir.join(format!("{again}-{placed_first}"));
-                let (repo, data, source) = (at.join("repo"), at.join("data"), at.join("sessions"));
-                git_folder(&repo.join(".git"));
-                std::fs::create_dir_all(repo.join("sub")).unwrap();
-                std::fs::create_dir_all(&source).unwrap();
-                std::fs::create_dir_all(&data).unwrap();
-                std::fs::write(
-                    source.join("s-1.session.jsonl"),
-                    "{\"pill_session\":1,\"id\":\"s-1\",\"started_at\":\"2026-03-04T09:12:00Z\"}\n{\"from\":\"person\",\"text\":\"hello\"}\n",
-                )
-                .unwrap();
-                let sessions = Arc::new(Sessions::open(&data).unwrap());
-                let source = source.to_string_lossy().into_owned();
-                sessions.index_now(&source, &SourceFormat::Open).unwrap();
-                let folder = repo.to_string_lossy().into_owned();
-                let copied = move |sessions: &Sessions| sessions.copy_for("thr_new", &source, "s-1", Some("codex"), Some(&folder)).unwrap();
-                if again {
-                    copied(&sessions);
-                    assert!(sessions.unplace("thr_new", false).unwrap(), "{what}");
-                }
-                let place = move |sessions: &Sessions| {
-                    if again {
-                        sessions.place_again("thr_new").unwrap();
-                    } else {
-                        copied(sessions);
-                    }
-                };
-                goes_on_in(&sessions, &data, "thr_beside", &repo.join("sub"));
-                let take = |sessions: &Sessions| assert!(sessions.unplace("thr_beside", true).unwrap());
-                let file = repo.join(".git/info/exclude");
-                assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}");
+        for placed_first in [true, false] {
+            let what = format!("placed first: {placed_first}");
+            let at = dir.join(placed_first.to_string());
+            let (repo, data) = (at.join("repo"), at.join("data"));
+            git_folder(&repo.join(".git"));
+            std::fs::create_dir_all(repo.join("sub")).unwrap();
+            std::fs::create_dir_all(&data).unwrap();
+            let sessions = Arc::new(Sessions::open(&data).unwrap());
+            goes_on_in(&sessions, &data, "thr_new", &repo);
+            assert!(sessions.unplace("thr_new", false).unwrap(), "{what}");
+            assert!(!repo.join(".pill").exists(), "{what}");
+            let place = |sessions: &Sessions| sessions.place_again("thr_new").unwrap();
+            goes_on_in(&sessions, &data, "thr_beside", &repo.join("sub"));
+            let take = |sessions: &Sessions| assert!(sessions.unplace("thr_beside", true).unwrap());
+            let file = repo.join(".git/info/exclude");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}");
 
-                let other = sessions.clone();
-                let meanwhile = if placed_first {
-                    let meanwhile = at_race("line in", move || take(&other));
-                    place(&sessions);
-                    meanwhile
-                } else {
-                    let meanwhile = at_race("no copy left", move || place(&other));
-                    take(&sessions);
-                    meanwhile
-                };
-                meanwhile.try_recv().expect("the race point was not met").join().unwrap();
+            let other = sessions.clone();
+            let meanwhile = if placed_first {
+                let meanwhile = at_race("line in", move || take(&other));
+                place(&sessions);
+                meanwhile
+            } else {
+                let meanwhile = at_race("no copy left", move || place(&other));
+                take(&sessions);
+                meanwhile
+            };
+            meanwhile.try_recv().expect("the race point was not met").join().unwrap();
 
-                assert!(repo.join(".pill/s-1.session.jsonl").is_file(), "{what}");
-                assert!(!repo.join("sub/.pill").exists(), "{what}");
-                assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}: the copy there has its line");
-                assert_eq!(noted(&sessions), 1, "{what}: and it is the node's");
-                assert!(sessions.unplace("thr_new", true).unwrap(), "{what}");
-                assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "{what}: none is left");
-            }
+            assert!(repo.join(".pill/past.jsonl").is_file(), "{what}");
+            assert!(!repo.join("sub/.pill").exists(), "{what}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}: the copy there has its line");
+            assert_eq!(noted(&sessions), 1, "{what}: and it is the node's");
+            assert!(sessions.unplace("thr_new", true).unwrap(), "{what}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "{what}: none is left");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -5880,44 +5676,6 @@ pub(crate) mod tests {
         let warm = read();
         assert!(Arc::ptr_eq(&warm, &read()), "let go of: the entries read last");
         drop(sessions);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A session kept as a SQLite file is refused a copy before its file is
-    /// opened: its bytes alone are not the session, and opening and closing
-    /// it raw would let go of the locks of this node's own connections to
-    /// it. (A FIFO in its place would block any open.) Refused for that
-    /// reason even where no folder is named and it says none it worked in.
-    #[cfg(unix)]
-    #[test]
-    fn a_sqlite_session_is_refused_a_copy_before_its_file_is_opened() {
-        use std::os::unix::ffi::OsStrExt;
-        let (dir, sessions, path, name) = agy_sessions("agy-copy");
-        let agy = SourceFormat::Harness { harness: "antigravity".into() };
-        assert_eq!(sessions.index_now(&name, &agy).unwrap(), 1);
-        let work = dir.join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `fifo` is a valid NUL-terminated path that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let sessions = Arc::new(sessions);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let copying = sessions.clone();
-        let folder = work.to_string_lossy().into_owned();
-        let source = name.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(copying.copy_for("thr_copy", &source, AGY_ID, Some("antigravity"), Some(&folder)).map_err(|err| format!("{err:#}")));
-            copying.db().execute("UPDATE files SET folder = NULL", []).unwrap();
-            let _ = tx.send(copying.copy_for("thr_copy", &source, AGY_ID, None, None).map_err(|err| format!("{err:#}")));
-        });
-        for _ in 0..2 {
-            let copied = rx.recv_timeout(Duration::from_secs(10)).expect("the session's file was opened");
-            let err = copied.unwrap_err();
-            assert!(err.contains("kept in a SQLite file"), "{err}");
-        }
-        assert!(!sessions.data.join("sessions").join("thr_copy").exists(), "nothing copied");
-        assert!(sessions.continued("thr_copy").unwrap().is_none(), "nothing remembered");
         let _ = std::fs::remove_dir_all(dir);
     }
 

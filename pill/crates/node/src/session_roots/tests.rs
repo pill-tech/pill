@@ -354,22 +354,6 @@ fn an_archive_is_flat_and_archiving_a_chat_leaves_it_in_memory() {
     assert_eq!(w.import("codex", archive), [id(1), id(5)]);
 }
 
-#[test]
-fn an_archived_session_goes_on_from_under_its_day() {
-    let w = World::new("resume");
-    let archive = "~/.codex/archived_sessions";
-    w.codex(&format!(".codex/archived_sessions/{}", rollout(1)), 1);
-    w.codex(&format!(".codex/archived_sessions/rollout-20z6-11-18T10-00-00-{}.jsonl", id(2)), 2);
-    w.look();
-    assert_eq!(w.import("codex", archive), [id(1), id(2)]);
-    let done = w.sessions.copy_for("thr-1", archive, &id(1), None, None).unwrap();
-    assert_ne!(done.resume, id(1), "a copy under an id of its own");
-    assert_eq!(done.placed, w.machine.data.join(format!("homes/codex/sessions/2026/11/18/rollout-2026-11-18T10-00-00-{}.jsonl", done.resume)));
-    assert!(done.placed.is_file());
-    let refused = w.sessions.copy_for("thr-2", archive, &id(2), None, None).unwrap_err().to_string();
-    assert!(refused.contains("does not say its day"), "{refused}");
-}
-
 // --- T3 Code's settings ---------------------------------------------------------
 
 /// What is logged meanwhile, every field of every event.

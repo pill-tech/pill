@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use pill_node::engine::RunHook;
 use pill_node::harness_tools::{self, Paths};
 use pill_node::node::{Config, Shared};
-use pill_node::sessions::Sessions;
+use pill_node::sessions::{Continued, Sessions};
 use pill_node::settings;
 use pill_node::store::{Store, ThreadRow};
 use pill_proto::wire::{AskBefore, HarnessSettings, Settings, SourceFormat};
@@ -492,6 +492,41 @@ fn config(fixture: &Fixture) -> Config {
     }
 }
 
+/// A thread an older node made to go on from the fixture's past session of a
+/// harness, as that node left it: its row in the index's file, its copy under
+/// an id of its own, and the copy where the harness finds it, in the
+/// harness's folder inside the node's (for OpenCode, taken into its store).
+fn continued_before(fixture: &Fixture, sessions: &Sessions, thread: &str, harness: &str) -> Continued {
+    let (source, session, resume, file, kept) = match harness {
+        "claude-code" => ("~/.claude/projects", CLAUDE_SESSION, "7b2d4f6a-9c0e-4f3a-b7c8-1d2e3f4a5b6c", format!("-work/{CLAUDE_SESSION}.jsonl"), ".claude/projects"),
+        "codex" => ("~/.codex/sessions", CODEX_SESSION, "019a9f3c-1d2e-7f40-9b6c-7d8e9f0a1b2c", format!("2026/11/18/rollout-2026-11-18T10-00-00-{CODEX_SESSION}.jsonl"), "sessions"),
+        "opencode" => ("~/.local/share/opencode/store", OPENCODE_SESSION, "ses_9a1b2c3d4e5fZyXwVuTsRqPoNm", format!("{OPENCODE_SESSION}.json"), "xdg/data/opencode/store"),
+        _ => panic!("{harness} has no past session here"),
+    };
+    let original = fixture.real.join(source.trim_start_matches("~/")).join(&file);
+    let body = std::fs::read_to_string(&original).unwrap().replace(session, resume);
+    let in_home = fixture.data.join("homes").join(harness).join(kept).join(file.replace(session, resume));
+    let copy = fixture.data.join("sessions").join(thread).join(in_home.file_name().unwrap());
+    fixture.write(&copy, &body);
+    // What a harness took in by its own command has no place of the node's,
+    // and its source is the folder its commands run in.
+    let (source, placed) = if harness == "opencode" {
+        fixture.write(&in_home, &body);
+        ("~", PathBuf::new())
+    } else {
+        (source, in_home)
+    };
+    let db = rusqlite::Connection::open(fixture.data.join("sessions.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO continued (thread, source, session, harness, resume, folder, copy, placed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![thread, source, session, harness, resume, fixture.work.to_string_lossy(), copy.to_string_lossy(), placed.to_string_lossy()],
+    )
+    .unwrap();
+    drop(db);
+    sessions.place_again(thread).unwrap();
+    sessions.continued(thread).unwrap().unwrap()
+}
+
 fn read_json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))).unwrap()
 }
@@ -899,22 +934,15 @@ fn drive(fixture: &Fixture) {
     assert_eq!(sessions.index_now("~", &SourceFormat::Harness { harness: "opencode".into() }).unwrap(), 2);
     let (page, _) = sessions.read("~", OPENCODE_STORED_SESSION, 0, None).unwrap();
     assert_eq!(page.first().and_then(|entry| entry.text.as_deref()), Some("Why does the build fail on the new runner?"));
-    let work = fixture.work.to_string_lossy().into_owned();
 
-    // Continued: each copy where its harness's run finds it.
-    let claude = sessions.copy_for("t-claude", claude_source, CLAUDE_SESSION, Some("claude-code"), Some(&work)).unwrap();
-    assert!(claude.placed.starts_with(homes.join("claude-code/.claude/projects")), "{}", claude.placed.display());
-    let codex = sessions.copy_for("t-codex", codex_source, CODEX_SESSION, Some("codex"), Some(&work)).unwrap();
-    assert!(codex.placed.starts_with(homes.join("codex/sessions")), "{}", codex.placed.display());
-    let opencode = sessions.copy_for("t-opencode", "~", OPENCODE_SESSION, Some("opencode"), Some(&work)).unwrap();
+    // Continued by an older node: each copy where its harness's run finds it.
+    let claude = continued_before(fixture, &sessions, "t-claude", "claude-code");
+    assert!(claude.placed.starts_with(homes.join("claude-code/.claude/projects")) && claude.placed.is_file(), "{}", claude.placed.display());
+    let codex = continued_before(fixture, &sessions, "t-codex", "codex");
+    assert!(codex.placed.starts_with(homes.join("codex/sessions")) && codex.placed.is_file(), "{}", codex.placed.display());
+    let opencode = continued_before(fixture, &sessions, "t-opencode", "opencode");
     assert!(opencode.by_command());
-    assert!(homes.join(format!("opencode/xdg/data/opencode/store/{}.json", opencode.resume)).is_file(), "taken into the harness's own store in the node's folder");
-    assert!(!fixture.real.join(format!(".local/share/opencode/store/{}.json", opencode.resume)).exists());
-    let taken = read_json(&homes.join(format!("opencode/xdg/data/opencode/store/{}.json", opencode.resume)));
-    assert_eq!(taken["info"]["location"]["directory"], work.as_str(), "taken in for the thread's folder");
-    // A session 1.x kept in its files is read, but 2.x cannot take it in.
-    let refused = sessions.copy_for("t-opencode-1", "~", OPENCODE_STORED_SESSION, Some("opencode"), Some(&work)).unwrap_err().to_string();
-    assert!(refused.contains("earlier version of opencode") && refused.contains("not continued"), "{refused}");
+    let taken_in = homes.join(format!("opencode/xdg/data/opencode/store/{}.json", opencode.resume));
     for (harness, command, continued) in [("claude-code", "claude", &claude), ("codex", "codex", &codex)] {
         let (_, files) = run_stand_in(fixture, command, &runs[harness].0);
         assert!(files.iter().any(|file| file.contains(&continued.resume)), "{harness} finds its copy: {files:?}");
@@ -929,11 +957,12 @@ fn drive(fixture: &Fixture) {
         sessions.place_again(thread).unwrap();
     }
     assert!(claude.placed.exists() && codex.placed.exists());
+    assert!(taken_in.is_file(), "in the harness's own store until its thread is removed");
     for thread in ["t-claude", "t-codex", "t-opencode"] {
         sessions.unplace(thread, true).unwrap();
     }
     assert!(!claude.placed.exists() && !codex.placed.exists());
-    assert!(!homes.join(format!("opencode/xdg/data/opencode/store/{}.json", opencode.resume)).exists(), "taken out of the harness's own store");
+    assert!(!taken_in.exists(), "taken out of the harness's own store");
 
     // A skill removed and an MCP server switched off.
     settings.skills.retain(|skill| skill.name != "local-skill");
@@ -1350,10 +1379,7 @@ fn a_copy_is_placed_again_only_inside_the_nodes_folder() {
     let settings = node_settings(&fixture);
     let sessions = Sessions::open(&fixture.data).unwrap();
     sessions.set_shapes(&settings.harnesses);
-    let source = "~/.claude/projects";
-    assert!(sessions.index_now(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap() >= 1);
-    let work = fixture.work.to_string_lossy().into_owned();
-    let claude = sessions.copy_for("t-claude", source, CLAUDE_SESSION, Some("claude-code"), Some(&work)).unwrap();
+    let claude = continued_before(&fixture, &sessions, "t-claude", "claude-code");
     assert!(claude.placed.starts_with(&fixture.data));
     sessions.unplace("t-claude", false).unwrap();
     sessions.place_again("t-claude").unwrap();
