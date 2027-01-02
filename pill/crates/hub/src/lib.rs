@@ -1005,8 +1005,10 @@ impl Hub {
         // Never on a copy a move left: a refresh token used there is used up
         // for the hub it moved to.
         if let Some(refreshing) = (!no_turns).then(|| integrations::oauth_pkce::spawn_refresher(&way)).flatten() {
+            // Not in `tasks`: a plain stop never cuts a renewal short between
+            // sending a refresh token that rotates and keeping the new one
+            // (as `mcp_proxy`'s `sign_in_ready`). Only a demotion aborts it.
             stops_early.push(refreshing.abort_handle());
-            tasks.push(refreshing);
         }
         // Metered integration sessions (NI-P4): kept as they start, their
         // frames held, stopped by the leader's supervisor below.
