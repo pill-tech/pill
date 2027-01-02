@@ -82,7 +82,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("pill_router.connect", "Connect pill-router", ""),
     ("pill_router.update", "Change pill-router", ""),
     ("pill_router.sync", "Look at pill-router again and sync its models", ""),
-    ("pill_router.set_model", "Turn the pill-router model {} on or off", "a model"),
+    ("pill_router.set_model", "Turn the pill-router model {} on or off", "a pill-router model"),
     ("pill_router.disconnect", "Disconnect pill-router", ""),
     ("dictation.set_transcription", "Change how speech is written down", ""),
     ("dictation.set_cleanup", "Change how dictation is tidied up", ""),
@@ -270,7 +270,7 @@ const TITLES: &[(&str, &str, &str)] = &[
 
 /// The title of a setting's ask, as it would read with this row's name.
 /// With none, the kind is said once: "Rename a device", never "Rename the
-/// device a device".
+/// device a device", and "Create a new project" for a row only being made.
 pub(crate) fn title(name: &str, subject: Option<&str>) -> String {
     let Some((_, words, none)) = TITLES.iter().find(|(command, _, _)| *command == name) else {
         return "Change a setting".to_owned();
@@ -278,7 +278,7 @@ pub(crate) fn title(name: &str, subject: Option<&str>) -> String {
     if let Some(subject) = subject.filter(|s| !s.trim().is_empty()) {
         return words.replace("{}", subject);
     }
-    let kind = none.strip_prefix("a ").or_else(|| none.strip_prefix("an ")).unwrap_or(none);
+    let kind = ["a new ", "a ", "an "].iter().find_map(|article| none.strip_prefix(article)).unwrap_or(none);
     words.replace(&format!("the {kind} {{}}"), none).replace("{}", none)
 }
 
@@ -446,6 +446,11 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
     // Auto-settle, in words: Off, or after how long.
     if name == "workspace.set_auto_settle" {
         said.push((String::new(), auto_settle_words(args.get("after_ms").and_then(Value::as_i64))));
+    }
+    // A device's link taken away: no machine given is the change itself,
+    // where [`noise`] takes it for nothing.
+    if name == "device.set_node" && args.get("node").is_none_or(Value::is_null) {
+        said.push((label_in(name, "node"), "Not linked to a machine".to_owned()));
     }
     if let Some(map) = args.as_object() {
         for (key, value) in map {
@@ -976,8 +981,8 @@ fn looks_like_id(text: &str) -> bool {
 }
 
 /// What a thread asking sees by: its work, and whether it is a contact's
-/// conversation (which sees no skill, no MCP server and no machine, as a
-/// read shows it none), and the machine it runs on.
+/// conversation (which sees no skill, no MCP server, no machine and no
+/// device, as a read shows it none), and the machine it runs on.
 pub(super) struct Sight {
     reaching: Reaching,
     contact: bool,
@@ -4392,7 +4397,7 @@ mod tests {
             id if id == node => Name::Is("Studio".to_owned()),
             _ => Name::NotFound,
         };
-        for (node, then) in [(Some(node), "Node: Studio"), (None, "")] {
+        for (node, then) in [(Some(node), "Node: Studio"), (None, "Node: Not linked to a machine")] {
             let (title, after) = words_with("device.set_node", &serde_json::json!({ "device": device, "node": node }), &named);
             assert_eq!((title.as_str(), after.as_str()), ("Change which machine the device Desk runs on", then));
         }
@@ -4408,6 +4413,10 @@ mod tests {
             ("mcp_server.update", "Change an MCP server"),
             ("project.pause", "Pause a project"),
             ("reach.set", "Change who may use it"),
+            ("project.create", "Create a new project"),
+            ("mcp_server.add", "Add a new MCP server"),
+            ("agent_node.attach", "Attach a new server for agents to manage"),
+            ("pill_router.set_model", "Turn a pill-router model on or off"),
         ] {
             assert_eq!(title(command, None), title_then);
             assert_eq!(title(command, Some(" ")), title_then, "a blank name is none");
@@ -4415,8 +4424,11 @@ mod tests {
         for (command, _, none) in TITLES {
             let said = title(command, None);
             assert!(!said.contains("{}"), "{command}: {said}");
-            if let Some(kind) = none.strip_prefix("a ").or_else(|| none.strip_prefix("an ")) {
-                assert!(!said.contains(&format!("the {kind} {none}")), "{command}: {said}");
+            // The noun of what it is called with no name is there once,
+            // found apart from how `title` takes the kind from its article.
+            if let Some(noun) = none.split(|c: char| !c.is_alphanumeric()).rfind(|word| word.len() > 1) {
+                let times = said.split(|c: char| !c.is_alphanumeric()).filter(|word| *word == noun).count();
+                assert_eq!(times, 1, "{command}: {said}");
             }
         }
     }
@@ -4425,8 +4437,9 @@ mod tests {
     /// every thread of work, open or sealed in, signed out or not, as the
     /// hub's `record_rows` tells it each one. One that is not there is not
     /// named, and a contact's conversation is told of none: to it, every id
-    /// reads as one that is not there does, byte for byte. A device's
-    /// machine is still told apart from it, by the machine's own reach.
+    /// reads as one that is not there does, byte for byte. The machine it
+    /// would be linked to is named by that machine's own reach, whoever is
+    /// told of the device; a link taken away is said to anyone.
     #[test]
     fn a_device_is_named_in_an_ask_to_every_thread_of_work_and_to_no_contact() {
         use fleet::{command, Fleet};
@@ -4484,6 +4497,20 @@ mod tests {
                             assert!(words.iter().all(|words| words.contains(name)), "{who}: {name} in each: {words:?}");
                         }
                     }
+                    // Linked to a machine, and to none.
+                    let linked = |node: Option<&str>| -> R<String> {
+                        let asked = command("device.set_node", json!({ "device": desk, "node": node }));
+                        let (_, _, after) = words(ctx, &asked)?;
+                        assert_eq!(fields(ctx, &asked)?.map(|rows| joined(&rows)), Some(after.clone()), "{who}: the words and the rows say the same");
+                        Ok(after)
+                    };
+                    for machine in &machines {
+                        let told = !matches!(actor, Actor::Thread { .. }) || machine.told(false, who);
+                        let then = if told { machine.name } else { "one not found" };
+                        assert_eq!(linked(Some(machine.id.as_str()))?, format!("Node: {then}"), "{who}: {}", machine.name);
+                    }
+                    assert_eq!(linked(Some(fleet::MISSING))?, "Node: one not found", "{who}");
+                    assert_eq!(linked(None)?, "Node: Not linked to a machine", "{who}");
                 }
                 Ok(())
             })
