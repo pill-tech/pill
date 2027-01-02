@@ -304,7 +304,9 @@ fn unanswered<T>(last_why: Option<String>, judge: &mut impl FnMut(Option<T>) -> 
 /// oauth/access/refresh token" and the like, not signed in, a flag the
 /// tool does not know) never is, whatever transient words come with it;
 /// other words that merely say "invalid" (a broken answer from the
-/// network, "invalid response from token endpoint") do not make one.
+/// network, "invalid response from token endpoint") do not make one. Nor
+/// does a 403 alone where the forge says it is its rate limit
+/// ([`crate::sandbox_git::is_rate_limit_error`]).
 pub(crate) fn is_transient_cli_error(said: &str) -> bool {
     let words: Vec<&str> = said.split_whitespace().filter(|word| !word.contains("://")).collect();
     let lower = format!(" {} ", words.join(" ").to_ascii_lowercase());
@@ -345,7 +347,9 @@ pub(crate) fn is_transient_cli_error(said: &str) -> bool {
     let invalid_token = plain.iter().enumerate().any(|(at, word)| {
         *word == "invalid" && plain[at + 1..].iter().find(|next| !QUALIFIERS.contains(next)).is_some_and(|next| matches!(*next, "token" | "tokens"))
     });
-    if token_refused || invalid_token || PERMANENT.iter().any(|p| lower.contains(p)) {
+    let rate_limited = crate::sandbox_git::is_rate_limit_error(&lower);
+    let refused = PERMANENT.iter().any(|p| lower.contains(p) && !(rate_limited && matches!(*p, "http 403" | " 403 ")));
+    if token_refused || invalid_token || refused {
         return false;
     }
     const TRANSIENT: &[&str] = &[
@@ -1883,6 +1887,7 @@ mod tests {
             failing("error", "Get \"https://api.github.com/\": EOF"),
             failing("error", "net/http: TLS handshake timeout"),
             failing("error", "HTTP 429: API rate limit exceeded"),
+            failing("error", "HTTP 403: API rate limit exceeded for user ID 12951142"),
         ];
         for (n, first) in first_fails.into_iter().enumerate() {
             let (got, asks) = ask_scripted(FAST, within, vec![first, signed_in()]).await;
@@ -2182,6 +2187,10 @@ mod tests {
             "HTTP 502: invalid response from token endpoint",
             "HTTP 503: invalid JSON in token response",
             "HTTP 500: invalid number of tokens",
+            // GitHub's rate limits, which it answers with a 403.
+            "HTTP 403: API rate limit exceeded for user ID 12951142. If you reach out to GitHub Support for help, please include the request ID.",
+            "HTTP 403: You have exceeded a secondary rate limit",
+            "the forge answered status 403 : API rate limit exceeded",
         ] {
             assert!(is_transient_cli_error(transient), "{transient}");
         }
@@ -2205,6 +2214,11 @@ mod tests {
             "invalid personal access token (HTTP 502)",
             "HTTP 401: Requires authentication; connection reset",
             "HTTP 403: rate limited; HTTP 502",
+            // A refusal, whatever it says of the rate limit.
+            "HTTP 403: API rate limit exceeded; Bad credentials",
+            "HTTP 403: Forbidden; API rate limit exceeded",
+            "HTTP 401: API rate limit exceeded",
+            "HTTP 403 (https://api.github.com/repos/acme/api-rate-limit-exceeded)",
             "You are not logged into any GitHub hosts. To log in, run: gh auth login",
             "unknown flag: --json",
             "x509: certificate signed by unknown authority",

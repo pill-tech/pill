@@ -454,17 +454,31 @@ impl Retry {
     const PROD: Retry = Retry { backoffs: &GIT_BACKOFFS, verified_window: VERIFIED_COALESCE_WINDOW };
 }
 
+/// How Git says a forge answered 403: a refusal, but where the forge says
+/// it is its rate limit ([`is_rate_limit_error`]).
+const FORBIDDEN: &str = "returned error: 403";
+
+/// Whether `lower` (in lowercase, with no address in it) holds GitHub's own
+/// word that it is asked too often for now. It answers that with a 403, as
+/// it does a refusal: only that code is then no refusal, and any other word
+/// of one (a 401, bad credentials, `forbidden`) still is.
+pub(crate) fn is_rate_limit_error(lower: &str) -> bool {
+    ["api rate limit exceeded", "secondary rate limit"].iter().any(|limit| lower.contains(limit))
+}
+
 /// Whether Git's failure is the forge or the network failing for a while
 /// (a 5xx, a 429, a dropped or refused connection, a timeout): worth
 /// another attempt, or a cached clone. A refusal (401, 403, 404, a key
 /// refused, no such repository, a redirect) never is: it is never retried
-/// and never answered from the cache.
+/// and never answered from the cache. But a 403 the forge says is its rate
+/// limit (`is_rate_limit_error`) refuses nothing by itself.
 pub fn is_transient_git_error(said: &str) -> bool {
     // One line of words, ending in a space (so `curl 6 ` is never `curl
     // 60`'s start), with no address in it: a repository or host named
     // `url-redirector` or `503-demo` never reads as what went wrong.
     let words: Vec<&str> = said.split_whitespace().filter(|word| !word.contains("://")).collect();
     let said = format!("{} ", words.join(" ").to_ascii_lowercase());
+    let rate_limited = is_rate_limit_error(&said);
     const PERMANENT: &[&str] = &[
         "returned error: 401",
         "returned error: 403",
@@ -545,7 +559,7 @@ pub fn is_transient_git_error(said: &str) -> bool {
     ];
     // `could not read from remote repository` is neither: a refusal unless
     // the transport said it failed.
-    !PERMANENT.iter().any(|p| said.contains(p)) && TRANSIENT.iter().any(|t| said.contains(t))
+    !PERMANENT.iter().any(|p| said.contains(p) && !(rate_limited && *p == FORBIDDEN)) && TRANSIENT.iter().any(|t| said.contains(t))
 }
 
 /// One piece of a clone sent to the sandbox: 2 MiB, under 3 MiB in base64,
@@ -1548,10 +1562,12 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
                     None => format!("{} profile {}", profile.integration_id, profile.name.trim()),
                 };
                 // Its own machine; a profile named outright, else its
-                // connection's. A moved account's profile is asked of the
-                // machine it names alone.
+                // connection's. So is one of the member's own that an account
+                // moved onto: its move leaves it on its connection's machine.
+                // One made for an account at its move is asked of the machine
+                // it names alone.
                 let connection_node = || connections.iter().find(|c| c.integration_id == profile.integration_id).and_then(|c| c.default_node_id.clone());
-                let node = profile.node_id.clone().or_else(|| if moved_from.is_none() { connection_node() } else { None });
+                let node = profile.node_id.clone().or_else(|| if moved_from.as_ref().is_none_or(|from| pill_record::moved_onto_own(profile, &from.id)) { connection_node() } else { None });
                 let forge_kept = pill_proto::integrations_exec::GIT_TOKEN_SECRETS.iter().any(|(id, _)| *id == profile.integration_id);
                 if let Some(node) = node.filter(|_| forge_kept) {
                     seed.profile_ask = Some(ProfileAsk { profile: profile.id.clone(), integration_id: profile.integration_id.clone(), slug: profile.slug.clone(), node, host: account.host.clone(), login: account.login.trim().to_owned() });
@@ -3615,9 +3631,10 @@ fn says_gone(said: &str) -> bool {
 }
 
 /// Whether `said` holds the forge's own word that it refuses the key or the
-/// repository.
+/// repository: not a 403 it says is its rate limit ([`is_rate_limit_error`]).
 fn says_refused(said: &str) -> bool {
     let said = without_addresses(said);
+    let rate_limited = is_rate_limit_error(&said);
     const REFUSED: &[&str] = &[
         "returned error: 401",
         "returned error: 403",
@@ -3631,7 +3648,7 @@ fn says_refused(said: &str) -> bool {
         "could not read password",
         "terminal prompts disabled",
     ];
-    REFUSED.iter().any(|r| said.contains(r))
+    REFUSED.iter().any(|r| said.contains(r) && !(rate_limited && *r == FORBIDDEN))
 }
 
 /// The hub's `git`, with no one's settings and redirects off, its home
@@ -5650,6 +5667,89 @@ pub(crate) mod tests {
         assert_eq!(off[0].url, "https://github.com/octo/site.git");
     }
 
+    /// A CLI account moved onto the member's own profile, which names no
+    /// machine of its own (its connection names one): the connection's
+    /// machine is asked for the profile's kept token, and the account's CLI
+    /// (a call to the forge's API each time) never.
+    #[tokio::test]
+    async fn a_moved_accounts_own_profile_is_asked_of_its_connections_machine() {
+        use pill_proto::integrations_exec::{IntegrationResult, SecretString, INTEGRATION_EXEC_FEATURE, INTEGRATION_GIT_TOKEN_FEATURE};
+        use pill_proto::wire::HubFrame;
+        let mut w = World::new("moved-onto-own");
+        let node = w.run("node.pair", serde_json::json!({ "name": "the mac", "public_key": format!("sha256:{}", "5e".repeat(32)) }));
+        w.mirror();
+        w.run("integration.connect", serde_json::json!({ "integration_id": "github", "default_node": node }));
+        let personal = w.run("integration.profile_add", serde_json::json!({ "integration_id": "github", "name": "Personal", "account_label": "octo", "capability_tier": "standard" }));
+        let account = w.run("git_account.add", serde_json::json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": node, "program": "gh" } }));
+        let account_id: GitAccountId = account.parse().unwrap();
+        let moved: IntegrationProfileRow = w.store.find(&personal).unwrap().unwrap();
+        assert_eq!(moved.git_config.as_ref().and_then(|g| g.legacy_git_account.as_ref()), Some(&account_id), "moved onto the member's own");
+        assert!(moved.node_id.is_none() && pill_record::moved_onto_own(&moved, &account_id), "{moved:?}");
+        let project = w.run("project.create", serde_json::json!({ "name": "Site" }));
+        w.run("project.set_repos", serde_json::json!({ "project": project, "repos": [{ "repo": "octo/site", "git_account": account }] }));
+        let project: ProjectId = project.parse().unwrap();
+        let node_id: pill_proto::NodeId = node.parse().unwrap();
+        let connection = w.store.all::<IntegrationConnectionRow>().unwrap().into_iter().find(|c| c.integration_id == "github").unwrap();
+
+        let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
+        let ask = seeds[0].profile_ask.as_ref().expect("its connection's machine is asked");
+        assert_eq!((Some(&ask.node), ask.profile.as_str(), &*ask.slug, &*ask.login), (connection.default_node_id.as_ref(), &*personal, "personal", "octo"));
+        assert!(seeds[0].cli_account.is_some(), "its CLI is still what goes where that machine gives none: {seeds:?}");
+
+        let outbox = crate::outbox::Outbox::default();
+        let files = crate::files::Files::new(outbox.clone(), w.keys.clone());
+        let shapes = crate::forges::load(None).unwrap();
+        let setup = std::sync::Arc::new(crate::setup::Setup::with_forges(shapes.clone()));
+        let forges = crate::git::Forges::new(files.clone(), setup, w.keys.clone(), shapes, Vec::new());
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node_id, 1, line);
+        files.note_features(&node_id, &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_GIT_TOKEN_FEATURE.to_owned()], false);
+        // The machine, each order it is sent kept: the profile's token is
+        // given, and any other order left unanswered.
+        let machine = async {
+            let (mut asked, mut others) = (0, 0);
+            while let Ok(Some(out)) = tokio::time::timeout(Duration::from_secs(1), sent.recv()).await {
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                match serde_json::from_str::<HubFrame>(&text) {
+                    Ok(HubFrame::Integration(order)) => {
+                        asked += 1;
+                        assert!(matches!(&order.op, pill_proto::integrations_exec::IntegrationOp::ProfileGitToken { integration_id, profile, .. } if integration_id == "github" && profile == "personal"), "{:?}", order.op);
+                        let result = IntegrationResult::GitToken { token: SecretString::new("gho_fromTheMachine7") };
+                        files.answered(&node_id, pill_proto::wire::NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id: order.id, result }));
+                    }
+                    Ok(HubFrame::ForgeCall(_)) => others += 1,
+                    _ => {}
+                }
+            }
+            (asked, others)
+        };
+        let ((), asked) = tokio::join!(resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(5)), machine);
+        assert_eq!(asked, (1, 0), "the profile's token asked once, its CLI never");
+        assert!(seeds[0].token.as_deref() == Some("gho_fromTheMachine7") && seeds[0].token_note.is_none() && seeds[0].cli_account.is_none(), "{seeds:?}");
+    }
+
+    /// A profile made for an app-token account at its move names no machine:
+    /// its connection's is not asked for a key it does not hold.
+    #[test]
+    fn a_profile_made_for_a_moved_app_account_is_asked_of_no_machine() {
+        let mut w = World::new("moved-made");
+        let node = w.run("node.pair", serde_json::json!({ "name": "the mac", "public_key": format!("sha256:{}", "6f".repeat(32)) }));
+        w.mirror();
+        w.keys.put_secret("git:octo", "ghp_accountsOwn8", 1).unwrap();
+        w.run("integration.connect", serde_json::json!({ "integration_id": "github", "default_node": node }));
+        let account = w.run("git_account.add", serde_json::json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:octo" } }));
+        let account_id: GitAccountId = account.parse().unwrap();
+        let made = moved_to(&w.store.all::<IntegrationProfileRow>().unwrap(), &account_id).expect("a profile made for it");
+        assert!(made.node_id.is_none() && !pill_record::moved_onto_own(&made, &account_id), "{made:?}");
+        let connection = w.store.all::<IntegrationConnectionRow>().unwrap().into_iter().find(|c| c.integration_id == "github").unwrap();
+        assert_eq!(connection.default_node_id.as_ref().map(|n| n.as_str()), Some(node.as_str()));
+        let project = w.run("project.create", serde_json::json!({ "name": "Site" }));
+        w.run("project.set_repos", serde_json::json!({ "project": project, "repos": [{ "repo": "octo/site", "git_account": account }] }));
+        let seeds = seeds_of(&w.store, &w.keys, &project.parse().unwrap(), &in_sandbox()).unwrap();
+        assert!(seeds[0].profile_ask.is_none() && seeds[0].cli_account.is_none(), "{seeds:?}");
+        assert_eq!(seeds[0].token.as_deref(), Some("ghp_accountsOwn8"));
+    }
+
     /// P2-3 / M6: a moved account's profile the member took away from a
     /// project gives no key there, its own reach or not.
     #[test]
@@ -6344,6 +6444,29 @@ pub(crate) mod tests {
         // Unpacked as the sandbox user's own, never as who packed it.
         assert!(CHECKOUT.contains("tar -xozf") && CHECKOUT.contains("tar -xof") && !CHECKOUT.contains("tar -xf") && CHECKOUT.contains("safe.directory=\"$dest\""));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// GitHub answers its rate limits with a 403: waited out, never read as
+    /// the key refused, unless another word of a refusal comes with it.
+    #[test]
+    fn a_403_of_the_rate_limit_is_no_refusal() {
+        let refused_with = |said: &str| format!("remote: {said}\nfatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403");
+        for limit in ["API rate limit exceeded for user ID 12951142", "You have exceeded a secondary rate limit"] {
+            let said = refused_with(limit);
+            assert!(is_transient_git_error(&said) && !says_refused(&said), "{said}");
+            for refusal in ["Authentication failed for 'https://github.com/a/b.git/'", "The requested URL returned error: 401", "Repository not found.", "Invalid username or token."] {
+                let said = format!("{said}\nfatal: {refusal}");
+                assert!(!is_transient_git_error(&said) && says_refused(&said), "{said}");
+            }
+        }
+        // A 403 alone, or of a repository named for the limit: a refusal.
+        for said in [
+            refused_with("Write access to repository not granted."),
+            "fatal: unable to access 'https://github.com/acme/api-rate-limit-exceeded.git/': The requested URL returned error: 403".to_owned(),
+            "fatal: unable to access 'https://github.com/acme/secondary-rate-limit.git/': The requested URL returned error: 403".to_owned(),
+        ] {
+            assert!(!is_transient_git_error(&said) && says_refused(&said), "{said}");
+        }
     }
 
     #[test]
@@ -8105,6 +8228,8 @@ exit $rc
                 }
             }
             assert_eq!(by(&cannot("timeout", "")), Failing);
+            // GitHub's rate limit, which it answers with a 403.
+            assert_eq!(by(&format!("gh on {name} cannot sign in to github.com as octo (error): HTTP 403: API rate limit exceeded for user ID 12951142")), Failing);
             // Refused, whatever words of a failure for a while come with it.
             for error in [
                 "HTTP 401: Bad credentials; connection timed out",

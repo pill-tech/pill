@@ -1983,8 +1983,8 @@ fn same_account_profile(ctx: &Ctx, integration_id: &str, account: &GitAccount) -
 }
 
 /// Whether a moved account's profile is one the member had already
-/// ([`same_account_profile`]), not one made for it.
-fn moved_onto_own(profile: &IntegrationProfileRow, account: &GitAccountId) -> bool {
+/// (made by them for the same account), not one made for it at its move.
+pub fn moved_onto_own(profile: &IntegrationProfileRow, account: &GitAccountId) -> bool {
     made_from::<IntegrationProfileId>("ipf_", account).as_ref() != Some(&profile.id)
 }
 
