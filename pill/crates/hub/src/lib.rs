@@ -1323,7 +1323,7 @@ impl Hub {
         // runner once it runs and wakes whoever waits on it; a reattached
         // job handing its files on waits for its link as any job does.
         // Never from a shadow, whose sandboxes are the live hub's.
-        let mut watching_creates = None;
+        let mut sandboxes_looked_after = Vec::new();
         if !shadow {
             // Those to be reached again are marked before all of it: a job
             // reattached to may wake a sandbox to hand its files on, making
@@ -1335,12 +1335,14 @@ impl Hub {
             // healthy and lets its links be dialled: none reaches, stops or
             // makes room with a sandbox for a start that may yet fail.
             tasks.push(sandbox_links.start_recovering(recovery));
-            tasks.push(sandbox_links.reaping());
+            let reaping = sandbox_links.reaping();
+            sandboxes_looked_after.push(reaping.abort_handle());
+            tasks.push(reaping);
             // After it as well: room for a thread waiting is made by putting an
             // idle one to sleep, never one to be reached again.
             tasks.push(sandbox_links.admitting());
             let watching = sandbox_links.watching_creates();
-            watching_creates = Some(watching.abort_handle());
+            sandboxes_looked_after.push(watching.abort_handle());
             tasks.push(watching);
         }
 
@@ -1942,9 +1944,10 @@ impl Hub {
         }
 
         // What stops once the hub is demoted: channels kept, pull requests
-        // followed, the clock's tick, the providers counted and the threads'
-        // sandboxes left being made (the hub that moved looks for those).
-        let mut stop_on_demotion = Vec::from_iter(watching_creates);
+        // followed, the clock's tick, the providers counted, and the threads'
+        // sandboxes put to sleep once idle (a sweep under way too) or left
+        // being made: those are the hub's that moved.
+        let mut stop_on_demotion = sandboxes_looked_after;
         // The pill.link relay: connected while the owner keeps it on, and
         // never otherwise (never from a shadow, which holds the live hub's
         // key). Screens' streams through it go to the feed.

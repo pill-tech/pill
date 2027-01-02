@@ -5504,7 +5504,13 @@ impl SandboxLinks {
     /// again by its next turn. One its provider says is already gone
     /// (`not_found`) is let go for good ([`SandboxLinks::expire_gone`]):
     /// never counted as running again, nor stopped again each sweep.
+    ///
+    /// On a copy the hub left ([`SandboxLinks::left_by_a_move`]) it is left
+    /// running: looked at for each, as the hub may move during a sweep.
     async fn sleep_idle(&self, b: &Binding, provider: &SandboxProvider, cutoff: Millis, why: &str, budget: Duration) -> Slept {
+        if self.left_by_a_move().await {
+            return Slept::InUse;
+        }
         // Counted as awake until its provider stopped it: nothing takes its
         // room while it still runs there.
         let _counted = self.store.ledger.get().map(|scheduler| scheduler.hold_awake_slot(&b.thread, &provider.id));
@@ -8327,7 +8333,14 @@ impl SandboxLinks {
     /// whose live threads' sandboxes come near the most jobs the member set
     /// it ([`pressure_idle`]): those idle longest go first, and each one put
     /// to sleep eases the pressure for the next.
+    ///
+    /// Nothing at all on a copy the hub left when it moved
+    /// ([`SandboxLinks::left_by_a_move`]): what looks idle here may be in
+    /// use by the hub that moved.
     pub async fn reap_now(self: &Arc<Self>) -> usize {
+        if self.left_by_a_move().await {
+            return 0;
+        }
         // Warm bases' staging sandboxes left: every one noted the first
         // time after the hub started but those a base is being made in now
         // (a make may start before this first sweep: [`Warm::reap_leftovers`]
@@ -8931,7 +8944,7 @@ fn unpaused_first<'a>(providers: &[&'a SandboxProvider], paused: impl Fn(&Sandbo
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Slept {
     Stopped,
-    /// Used since the cutoff: left running.
+    /// Used since the cutoff, or the hub's that moved: left running.
     InUse,
     /// Its provider has no such sandbox (`not_found`): let go for good
     /// ([`SandboxLinks::expire_gone`]). It held no VM there, so no room
@@ -12553,6 +12566,51 @@ esac
             w.links().reconcile_creates().await;
             assert_eq!((first.listed(), w.left_creating().len()), (0, 1));
             assert!(first.runs(&first.created()[0]));
+        }
+
+        /// On a copy the hub left when it moved, no idle sandbox is put to
+        /// sleep, by the reaper or to make room: the hub that moved may be
+        /// using it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_copy_the_hub_left_puts_no_idle_sandbox_to_sleep() {
+            let mut w = World::start("reaper-moved").await;
+            let (thread, _) = w.made("Build").await;
+            let other = w.thread("Other").await;
+            w.moves(true);
+            assert_eq!(w.reaped().await, 0);
+            assert_eq!(w.links().pause_idle(&other, &[&w.provider]).await, Paused::NoneIdle);
+            assert!(lines(&w.here.join("stops-asked")).is_empty());
+            assert_eq!(w.state(&thread), BindingState::Running);
+
+            w.moves(false);
+            assert_eq!(w.reaped().await, 1, "the premise: idle, but for the move");
+            assert_eq!(w.state(&thread), BindingState::Sleeping);
+        }
+
+        /// The hub moves while the reaper waits for a provider to stop one
+        /// idle sandbox: the next is not put to sleep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_hub_that_moves_during_a_sweep_puts_no_further_sandbox_to_sleep() {
+            let mut w = World::start("reaper-moves").await;
+            let (first, _) = w.made("First").await;
+            let (second, _) = w.made("Second").await;
+            std::fs::write(w.here.join("stop-held"), "").unwrap();
+            w.clock.advance(61_000);
+            let links = w.links().clone();
+            let sweep = tokio::spawn(async move { links.reap_now().await });
+            for _ in 0..1_000 {
+                if !lines(&w.here.join("stops-asked")).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(lines(&w.here.join("stops-asked")).len(), 1, "the premise: begun before the move");
+            w.moves(true);
+            std::fs::remove_file(w.here.join("stop-held")).unwrap();
+            assert_eq!(sweep.await.unwrap(), 1);
+            assert_eq!(lines(&w.here.join("stops-asked")).len(), 1);
+            let running = [&first, &second].into_iter().filter(|t| w.state(t) == BindingState::Running).count();
+            assert_eq!(running, 1);
         }
 
         /// A provider removed is kept for as long as anything is left there:

@@ -28,7 +28,7 @@ use common::*;
 use pill_hub::runner::Msg;
 use pill_hub::sandbox_links::{Binding, BindingState, EnsureOpts, LinksConfig, SandboxLinks, Store, DIALLING_REFUSED};
 use pill_hub::{Clock, Config, Hub, ManualClock};
-use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{IdGen, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -39,8 +39,9 @@ const A_WHILE: Duration = Duration::from_millis(700);
 const AT_ONCE: Duration = Duration::from_secs(5);
 
 /// Notes every call in `calls`; makes no sandbox (`unavailable`), and knows
-/// of none. It lists no live sandboxes (`live_sandboxes` off), so the
-/// links' recovery asks the `status` of each sleeping one it would stop.
+/// of none. A `stop` waits while `stop-held` is there. It lists no live
+/// sandboxes (`live_sandboxes` off), so the links' recovery asks the
+/// `status` of each sleeping one it would stop.
 const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); c="$1"
 echo "$*" >> "$here/calls"
@@ -49,6 +50,7 @@ describe) echo '{"api":1,"name":"Gate Cloud","create":["project","ttl","inbound"
 create) echo '{"error":{"code":"unavailable","message":"cannot make one now"}}'; exit 1 ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
 count) echo '{"active":0}' ;;
+stop) while [ -f "$here/stop-held" ]; do sleep 0.02; done; echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1 ;;
 *) echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1 ;;
 esac
 "#;
@@ -117,30 +119,33 @@ impl Gated {
         (links, rx)
     }
 
+    /// A new thread's binding to `sandbox`, in `state`, last used long ago.
+    fn binding(&self, sandbox: &str, state: BindingState) -> Binding {
+        let thread: ThreadId = IdGen::new().id(pill_hub::now_ms());
+        Binding {
+            thread: thread.clone(),
+            provider: self.provider.id.clone(),
+            sandbox_id: sandbox.into(),
+            link: IdGen::new().id(pill_hub::now_ms()),
+            state,
+            isolated: false,
+            closed: false,
+            fresh: false,
+            workspace: String::new(),
+            inbound: pill_hub::sandbox_links::DEFAULT_INBOUND.into(),
+            last_active_at: 0,
+            created_at: 0,
+            secret_key: format!("{}{thread}", pill_hub::sandbox_links::SECRET_PREFIX),
+        }
+    }
+
     /// A sleeping sandbox kept for a thread, in the links' store (before
     /// the links are made): woken (`resume`) once dialled.
     fn keep_sleeping(&self, sandbox: &str) -> ThreadId {
-        let thread: ThreadId = IdGen::new().id(pill_hub::now_ms());
-        let link: NodeId = IdGen::new().id(pill_hub::now_ms());
         let store = Store::open(&self.links_data.join("sandbox_threads.db")).unwrap();
-        store
-            .put(&Binding {
-                thread: thread.clone(),
-                provider: self.provider.id.clone(),
-                sandbox_id: sandbox.into(),
-                link,
-                state: BindingState::Sleeping,
-                isolated: false,
-                closed: false,
-                fresh: false,
-                workspace: String::new(),
-                inbound: pill_hub::sandbox_links::DEFAULT_INBOUND.into(),
-                last_active_at: 0,
-                created_at: 0,
-                secret_key: format!("{}{thread}", pill_hub::sandbox_links::SECRET_PREFIX),
-            })
-            .unwrap();
-        thread
+        let binding = self.binding(sandbox, BindingState::Sleeping);
+        store.put(&binding).unwrap();
+        binding.thread
     }
 
     /// The calls to the provider that make, wake, stop or reach a sandbox
@@ -429,6 +434,33 @@ async fn a_hub_demoted_while_it_runs_refuses_its_links() {
     let why = tokio::time::timeout(AT_ONCE, links.ensure_ready(&thread, std::slice::from_ref(&g.provider), EnsureOpts::default())).await.expect("at once").unwrap_err();
     assert_eq!(why, DIALLING_REFUSED);
     assert!(g.dials().is_empty(), "{:?}", g.dials());
+    g.hub.stop().await;
+}
+
+/// A hub demoted while its reaper puts idle sandboxes to sleep stops that
+/// sweep where it is: none after the one being stopped is asked to stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_demoted_during_a_sweep_puts_no_further_sandbox_to_sleep() {
+    let g = setup_with("dial-gate-demoted-sweep", |config| config.sandbox_check_ms = 50).await;
+    let links = g.hub.sandbox_links.clone();
+    std::fs::write(g.here.join("stop-held"), "").unwrap();
+    for sandbox in ["sb-first", "sb-second"] {
+        links.put_binding_for_tests(&Binding { last_active_at: g.clock.now(), ..g.binding(sandbox, BindingState::Running) }).unwrap();
+    }
+    let stops = || g.dials().into_iter().filter(|c| c.starts_with("stop")).count();
+    assert_eq!(stops(), 0, "in use until now");
+    // Both idle at once, so one sweep finds both.
+    g.clock.advance(31 * 60_000);
+    wait_for("the sweep to ask one to stop", || stops() > 0).await;
+    assert_eq!(stops(), 1, "one at a time");
+    // The signal alone: the record does not say the hub moved, so nothing
+    // but the demotion stops the sweep.
+    g.hub.places.demote();
+    wait_for("the demoted hub to refuse its links", || !links.dialling()).await;
+    tokio::time::sleep(A_WHILE).await;
+    std::fs::remove_file(g.here.join("stop-held")).unwrap();
+    tokio::time::sleep(A_WHILE).await;
+    assert_eq!(stops(), 1, "{:?}", g.dials());
     g.hub.stop().await;
 }
 
