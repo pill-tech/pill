@@ -46,9 +46,10 @@
 # is said before and after each batch, and at the end the peak seen of it
 # and of memory in use (RAM and swap, from /proc/meminfo), sampled every
 # PILL_HUB_TEST_DF_EVERY seconds (default 15). What failed comes last, on
-# stderr, whichever batch it was in: each failed batch's failing tests (from
-# its JUnit), or its build errors, short enough for an incident that quotes
-# the end of this output. Exits 0 only when
+# stderr, whichever batch it was in: each failed batch's failing tests and why
+# (from its JUnit: the panic, where, and what it said; a timeout or an abort
+# with the end of the test's output), or its build errors, short enough for an
+# incident that quotes the end of this output. Exits 0 only when
 # every batch built and passed; 2 for a usage error (0 for --help).
 set -eu
 
@@ -220,17 +221,83 @@ logged() {
   fi
   return "$(cat "$work/rc")"
 }
-# The failing tests a JUnit file names, one `binary test` line each. A
-# record per tag: a test's output is escaped there, so holds no `<`.
+# The failing tests a JUnit file names, one `binary test` line each, and under
+# each why, on up to 12 lines that start with a tab: its panic (where, and
+# what it said, without the backtrace), or how it ended and, where nothing
+# panicked, the last of its output. A record per tag: a test's output is
+# escaped there, so holds no `<`. A retry's own output (in its rerunFailure) is
+# left out: the first try's is the test's.
 failing_tests() {
   awk '
     function attr(name) {
       if (!match($0, "[ \n]" name "=\"[^\"]*\"")) return ""
       return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
     }
+    # The text after the tag, and how a test that did not just fail ended.
+    function body() { return substr($0, index($0, ">") + 1) }
+    function ended() { return type (time != "" ? " after " time " s" : "") }
+    # The last 3 lines of an output, each after what it is.
+    function last(what, text,   part, n, i, kept) {
+      if (length(text) > 4000) text = substr(text, length(text) - 3999)
+      kept = ""
+      tails = 0
+      for (i = split(text, part, "\n"); i > 0 && tails < 3; i--) {
+        if (part[i] !~ /[^ \t\r]/ || part[i] ~ /^running [0-9]+ tests?$/) continue
+        kept = "\t" what ": " clean(part[i]) "\n" kept
+        tails++
+      }
+      return kept
+    }
+    function clean(line) { gsub(/[\t\r]/, " ", line); return substr(line, 1, 1500) }
+    function flush(   i) {
+      if (red) {
+        print test
+        for (i = 1; i <= whys; i++) print "\t" why[i]
+        printf "%s", (err != "" ? err : out)
+      }
+      red = 0
+    }
     BEGIN { RS = "<" }
-    /^testcase[ \n]/ { test = attr("classname") " " attr("name"); next }
-    /^(failure|error)[ \n>\/]/ && test != "" { print test; test = "" }
+    /^testcase[ \n]/ {
+      flush()
+      own = attr("name"); time = attr("time")
+      test = attr("classname") " " own
+      next
+    }
+    /^rerunFailure[ \n>]/ { rerun = 1; next }
+    /^\/rerunFailure>/ { rerun = 0; next }
+    /^(failure|error)[ \n>\/]/ && test != "" && !red {
+      red = 1; rerun = whys = 0; out = err = ""
+      type = attr("type")
+      if (type == "") type = "failed"
+      n = split(body(), part, "\n")
+      for (i = 1; i <= n && whys < 13; i++) {
+        if (part[i] ~ /^(note: run with |stack backtrace:)/) break
+        if (part[i] ~ /[^ \t\r]/) why[++whys] = clean(part[i])
+      }
+      # The thread is said only when it is not the one of the test itself.
+      mine = "thread &apos;" own "&apos; "
+      if (whys && index(why[1], mine) == 1) {
+        why[1] = substr(why[1], length(mine) + 1)
+        sub(/^\([0-9]+\) /, "", why[1])
+      }
+      panicked = whys && why[1] ~ /panicked at /
+      # Where it panicked and the first line of what it said, on one line.
+      if (panicked && whys > 1) {
+        why[1] = why[1] " " why[2]
+        for (i = 2; i < whys; i++) why[i] = why[i + 1]
+        whys--
+      }
+      if (whys > 12) whys = 12
+      # Its output is wanted when nothing panicked and it did not say why.
+      quote = !panicked && (!whys || type !~ /^test failure/)
+      if (!whys) why[++whys] = ended()
+      else if (type !~ /^(test failure|failed)/) why[1] = ended() ": " why[1]
+      next
+    }
+    /^system-out>/ && red && !rerun && quote { out = last("stdout", body()); next }
+    /^system-err>/ && red && !rerun && quote { err = last("stderr", body()); next }
+    END { flush() }
   ' "$1" | sed 's/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&apos;/'"'"'/g; s/&amp;/\&/g'
 }
 # The errors in a cargo's kept stderr: each `error` line and where it points,
@@ -240,13 +307,14 @@ build_errors() {
     /^error/ { print; at = 1; next }
     at && /^ *--> / { print; at = 0; next }
     /os error [0-9]|signal: [0-9]|No space left/ { print }
-  ' "$work/stderr"
+  ' "$work/stderr" | tr '\t' ' '
 }
 # Keeps what failed in batch $n for the end: $1 says how, the lines are on
-# stdin; with none, the end of the cargo's stderr stands in.
+# stdin (one that starts with a tab is about the one before it); with none,
+# the end of the cargo's stderr stands in.
 keep_failures() {
   cat > "$work/what-$n"
-  [ -s "$work/what-$n" ] || tail -n 15 "$work/stderr" > "$work/what-$n"
+  [ -s "$work/what-$n" ] || tail -n 15 "$work/stderr" | tr '\t' ' ' > "$work/what-$n"
   echo "batch $n $1:" > "$work/how-$n"
 }
 
@@ -313,7 +381,11 @@ cat "$work/results"
 if [ -n "$failed" ]; then
   # green-main-watch quotes the last 60 lines and 6000 characters of this
   # output: the failed batches share 50 lines and 5000 characters of it. Past
-  # 16 of them some do not fit; the line after names every one.
+  # 16 of them some do not fit; the line after names every one. Of a batch's
+  # share, the tests' names take half at most when there is a why to say; the
+  # rest goes to the first line of each one's why, then to each one's second,
+  # and so on: a long why never costs another test its own (past 12 failed
+  # batches there is room for a name alone).
   count=$(find "$work" -name 'how-*' | grep -c . || true)
   [ "$count" -gt 0 ] || count=1
   i=0
@@ -322,10 +394,28 @@ if [ -n "$failed" ]; then
     [ -f "$work/how-$i" ] || continue
     cat "$work/how-$i"
     awk -v lines=$((50 / count - 2)) -v chars=$((5000 / count - 80)) '
-      { line = "  " substr($0, 1, 240) }
-      NR == 1 || (!more && NR <= lines && used + length(line) < chars) { print line; used += length(line) + 1; next }
-      { more++ }
-      END { if (more) print "  ... and " more " more" }
+      /^\t/ && names { if (deep[names] < 12) why[names, ++deep[names]] = substr($0, 2); whys = 1; next }
+      { name[++names] = $0 }
+      END {
+        for (k = 1; k <= names; k++) {
+          line = "  " substr(name[k], 1, 240)
+          if (k > 1 && (k > (whys ? lines / 2 : lines) || used + length(line) >= (whys ? chars / 2 : chars))) break
+          name[k] = line; used += length(line) + 1; shown = k
+        }
+        left = lines - shown
+        for (d = 1; d <= 12; d++) for (k = 1; k <= shown && left > 0; k++) {
+          if (d > deep[k] || said[k] < d - 1) continue
+          line = "    " substr(why[k, d], 1, 240)
+          room = chars - used - 1
+          if (length(line) > room) { if (room < 60) continue; line = substr(line, 1, room) }
+          why[k, d] = line; used += length(line) + 1; said[k] = d; left--
+        }
+        for (k = 1; k <= shown; k++) {
+          print name[k]
+          for (d = 1; d <= said[k]; d++) print why[k, d]
+        }
+        if (names > shown) print "  ... and " (names - shown) " more"
+      }
     ' "$work/what-$i"
   done | head -n 55 >&2
   echo "boat-hub-tests: failed batches:$failed" >&2

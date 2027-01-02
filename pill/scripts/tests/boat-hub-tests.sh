@@ -8,8 +8,9 @@
 # `--lib --bins`), that each batch's test binaries are there when nextest
 # runs and deleted after (the bin itself kept), that a failing or unbuildable
 # batch fails the run without stopping the next, that the end of the output
-# names what failed in every batch, that each batch's JUnit is
-# kept, --keep, the args after `--`, that no cargo can eat the plan from
+# names what failed in every batch and why (the panics, timeouts and aborts of
+# a JUnit as nextest writes it) within what an incident quotes, that each
+# batch's JUnit is kept, --keep, the args after `--`, that no cargo can eat the plan from
 # stdin, --help (exit 0, also called by a relative path) and usage errors
 # (exit 2), the memory warning, and that its sampler holds no output open.
 # Runs its script under sh, dash and bash. The merge train runs it when
@@ -55,7 +56,8 @@ done
 # run`: logs its args and which of its test binaries are there, writes
 # junit.xml and fails when FAKE_FAIL (names, spaces between) has one of its
 # tests: FAKE_FAILURES of them in the JUnit (default 1; 0: it names none),
-# beside a pass and a flake. With FAKE_DRAIN set, both read all of
+# beside a pass and a flake; or, with FAKE_JUNIT, the testcases in that file.
+# With FAKE_DRAIN set, both read all of
 # their stdin first, as a cargo that ate the runner's plan would.
 cat > "$tmp/bin/cargo" <<'EOF'
 #!/bin/sh
@@ -102,6 +104,7 @@ if [ "$1 $2" = "nextest run" ]; then
     echo '    </testcase>'
     echo '    <testcase name="flaky" classname="pill-hub::any"><flakyFailure type="test failure">x</flakyFailure></testcase>'
     i=0
+    if [ -n "$red" ] && [ -n "${FAKE_JUNIT:-}" ]; then cat "$FAKE_JUNIT"; i=${FAKE_FAILURES:-1}; fi
     while [ -n "$red" ] && [ "$i" -lt "${FAKE_FAILURES:-1}" ]; do
       i=$((i + 1))
       echo "    <testcase name=\"group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_$i\" classname=\"pill-hub::$red\" time=\"1.0\">"
@@ -119,6 +122,92 @@ echo "fake cargo: $*" >&2
 exit 3
 EOF
 chmod +x "$tmp/bin/cargo"
+
+# Testcases as cargo-nextest 0.9.152 writes them (job_01MBBEJ3NWW56CP58HZ1DQBXBG),
+# and two it was not seen to: a panic with its backtrace (RUST_BACKTRACE=1),
+# and a passing test's output that says `panicked`.
+cat > "$tmp/real.xml" <<'EOF'
+        <testcase name="t::quiet" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.473+00:00" time="0.007">
+            <system-err>thread &apos;t::quiet&apos; (1) panicked at src/quiet.rs:1:1:
+not a failure
+</system-err>
+        </testcase>
+        <testcase name="t::eq" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.473+00:00" time="0.012">
+            <failure message="thread &apos;t::eq&apos; (10865) panicked at src/lib.rs:3:89" type="test failure with exit code 101">thread &apos;t::eq&apos; (10865) panicked at src/lib.rs:3:89:
+assertion `left == right` failed: the lists &amp; &quot;things&quot; differ
+  left: [1, 2]
+ right: [1, 3]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+out line
+</system-out>
+            <system-err>some &lt;log&gt; red
+</system-err>
+        </testcase>
+        <testcase name="t::hang" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.483+00:00" time="600.015">
+            <failure type="test timeout"/>
+            <system-out>
+running 1 test
+</system-out>
+            <system-err>one
+two
+three
+waiting for the &lt;node&gt;
+</system-err>
+        </testcase>
+        <testcase name="t::hang_after_panic" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.483+00:00" time="2.009">
+            <failure message="thread &apos;&lt;unnamed&gt;&apos; (10868) panicked at src/lib.rs:11:67" type="test timeout">thread &apos;&lt;unnamed&gt;&apos; (10868) panicked at src/lib.rs:11:67:
+in a thread
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-err>
+thread &apos;&lt;unnamed&gt;&apos; (10868) panicked at src/lib.rs:11:67:
+in a thread
+</system-err>
+        </testcase>
+        <testcase name="t::abort" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.473+00:00" time="0.480">
+            <failure message="process aborted with signal 6 (SIGABRT)" type="test abort">process aborted with signal 6 (SIGABRT)</failure>
+            <system-out>
+running 1 test
+</system-out>
+            <system-err>bye
+</system-err>
+        </testcase>
+        <testcase name="t::exit" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.474+00:00" time="0.007">
+            <failure type="test failure with exit code 3"/>
+            <system-out>
+running 1 test
+only on stdout
+</system-out>
+            <system-err></system-err>
+        </testcase>
+        <testcase name="t::result" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.506+00:00" time="0.009">
+            <failure message="Error: &quot;returned error&quot;" type="test failure with exit code 101">Error: &quot;returned error&quot;</failure>
+            <system-err>Error: &quot;returned error&quot;
+</system-err>
+        </testcase>
+        <testcase name="t::retried" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.515+00:00" time="0.012">
+            <failure type="test timeout"/>
+            <rerunFailure timestamp="2027-01-02T14:58:58.529+00:00" time="0.008" type="test timeout">
+                <system-err>of the retry
+</system-err>
+            </rerunFailure>
+            <system-err>of the first try
+</system-err>
+        </testcase>
+        <testcase name="t::backtrace" classname="pill-hub::real" timestamp="2027-01-02T14:58:58.515+00:00" time="0.012">
+            <failure message="thread &apos;t::backtrace&apos; (9) panicked at src/lib.rs:16:28" type="test failure with exit code 101">thread &apos;t::backtrace&apos; (9) panicked at src/lib.rs:16:28:
+always
+stack backtrace:
+   0: std::panicking::begin_panic</failure>
+        </testcase>
+EOF
+# 30 failures, each with a why of 40 long lines: more than any share holds.
+for i in $(seq 30); do
+  echo "<testcase name=\"group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_$i\" classname=\"pill-hub::long\" time=\"1.0\"><failure type=\"test failure with exit code 101\">thread &apos;tokio-runtime-worker&apos; (7) panicked at crates/hub/tests/long.rs:$i:9:"
+  for j in $(seq 40); do printf 'line %s of why %s %0300d\n' "$j" "$i" 0; done
+  echo '</failure></testcase>'
+done > "$tmp/long.xml"
 
 # Its output as green-main-watch joins it (stdout, then stderr) is in
 # $tmp/<case>.out, its exit status in $tmp/<case>.rc.
@@ -206,10 +295,62 @@ nextest --locked --profile boat --no-tests=pass -p pill-hub --test gamma -E test
   same "$sh: the batch after a failure runs" "$(grep -c '^nextest' "$tmp/fail.log")" 3
   same "$sh: a failed batch's binaries are deleted too" "$(deps)" "pill_hub-fedcba9876543210 "
   # The batch after it passed, and prints more than an incident quotes.
-  same "$sh: the end of the output is the failed test, by its binary and name" "$(tail -n 3 "$tmp/fail.out")" \
+  same "$sh: the end of the output is the failed test, by its binary and name, and why" "$(tail -n 4 "$tmp/fail.out")" \
     "batch 2 FAILED (exit 100):
   pill-hub::alpha group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1
+    assertion <failure> failed
 boat-hub-tests: failed batches: 2"
+
+  # Why each failed, from a JUnit as nextest writes it: a panic and its
+  # assertion, how long a hung test ran and the last it said, an abort, an
+  # exit, an error returned; the first try's of a retried one, no backtrace.
+  run "$sh" why FAKE_FAIL=alpha FAKE_JUNIT="$tmp/real.xml" -- --batch 2
+  same "$sh: the end of the output says why each test failed" "$(sed -n '/^batch 2 FAILED (exit 100):$/,$p' "$tmp/why.out")" \
+    "batch 2 FAILED (exit 100):
+  pill-hub::real t::eq
+    panicked at src/lib.rs:3:89: assertion \`left == right\` failed: the lists & \"things\" differ
+      left: [1, 2]
+     right: [1, 3]
+  pill-hub::real t::hang
+    test timeout after 600.015 s
+    stderr: two
+    stderr: three
+    stderr: waiting for the <node>
+  pill-hub::real t::hang_after_panic
+    test timeout after 2.009 s: thread '<unnamed>' (10868) panicked at src/lib.rs:11:67: in a thread
+  pill-hub::real t::abort
+    test abort after 0.480 s: process aborted with signal 6 (SIGABRT)
+    stderr: bye
+  pill-hub::real t::exit
+    test failure with exit code 3 after 0.007 s
+    stdout: only on stdout
+  pill-hub::real t::result
+    Error: \"returned error\"
+  pill-hub::real t::retried
+    test timeout after 0.012 s
+    stderr: of the first try
+  pill-hub::real t::backtrace
+    panicked at src/lib.rs:16:28: always
+boat-hub-tests: failed batches: 2"
+
+  # Every batch red, each with more and longer whys than fit: an incident
+  # still quotes each batch, and why its first test failed.
+  run "$sh" long FAKE_FAIL="pill_hub alpha beta gamma" FAKE_JUNIT="$tmp/long.xml" -- --batch 1
+  quoted long
+  same "$sh: long whys: every batch is quoted" "$(grep -c '^batch [1-4] FAILED (exit 100):$' "$tmp/long.quoted")" 4
+  same "$sh: long whys: and why its first test failed" \
+    "$(grep -c "^    thread 'tokio-runtime-worker' (7) panicked at crates/hub/tests/long.rs:1:9: line 1 of why 1 0" "$tmp/long.quoted")" 4
+  same "$sh: long whys: and how many more" "$(grep -c '^  \.\.\. and [0-9]* more$' "$tmp/long.quoted")" 4
+  long_end=$(sed -n '/^batch 1 FAILED (exit 100):$/,$p' "$tmp/long.out")
+  if [ "$(printf '%s\n' "$long_end" | wc -l)" -le 56 ] && [ "${#long_end}" -le 5200 ]; then
+    ok "$sh: long whys: the summary keeps to its share (${#long_end} characters)"
+  else
+    bad "$sh: long whys: the summary is ${#long_end} characters, $(printf '%s\n' "$long_end" | wc -l) lines"
+  fi
+  # One test alone gets the first 12 lines of its why.
+  awk '/<testcase/ && n++ { exit } { print }' "$tmp/long.xml" > "$tmp/one.xml"
+  run "$sh" one FAKE_FAIL=alpha FAKE_JUNIT="$tmp/one.xml" -- --batch 2
+  same "$sh: a long why is cut at 12 lines" "$(grep -c '^    .*line [0-9]* of why 1 ' "$tmp/one.out")" 12
 
   # More failures than fit, in two batches, and the last batch green: each is
   # in what an incident quotes, with how many were left out.
@@ -217,7 +358,8 @@ boat-hub-tests: failed batches: 2"
   quoted many
   same "$sh: many failures fail the run" "$(cat "$tmp/many.rc")" 1
   for want in "batch 1 FAILED (exit 100):" "  pill-hub::pill_hub group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1" \
-    "batch 2 FAILED (exit 100):" "  pill-hub::beta group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1" "failed batches: 1 2"; do
+    "batch 2 FAILED (exit 100):" "  pill-hub::beta group::a_failing_test_with_a_name_as_long_as_the_hubs_own_often_are_1" \
+    "    assertion <failure> failed" "failed batches: 1 2"; do
     says "$sh: many failures: '$want' is quoted" "$tmp/many.quoted" "$want"
   done
   same "$sh: each batch says how many more" "$(grep -c '^  \.\.\. and [0-9]* more$' "$tmp/many.quoted")" 2
