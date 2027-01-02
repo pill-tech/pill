@@ -718,6 +718,12 @@ pub const ITEM_HOLD_HIVES_ALONE: &[&str] = &["auto_dispatch"];
 /// ([`argument_schemas`]).
 pub const THREAD_REGISTER_OMITTED: &[&str] = &["lineage_note"];
 
+/// The words of `thread_register` its thread's tool shows as a string or
+/// `null`: each is read as left out when `null`, so a harness that checks a
+/// call against the shown schema (Pi's) is told so. Display only
+/// ([`argument_schemas`]).
+pub const THREAD_REGISTER_OR_NULL: &[&str] = &["title", "short_desc"];
+
 /// What `item_file`'s tool says of each of its `things`, in place of the
 /// thing's whole shape. Display only: each is read as before
 /// ([`argument_schemas`]).
@@ -893,7 +899,15 @@ fn for_threads(command: &str, mut input: Value) -> Value {
             shown_as(&mut input, "handoff", json!({ "type": ["object", "null"] }));
             shown_as(&mut input, "handoff_post", json!({ "type": ["integer", "null"] }));
         }
-        "thread.register" => without_properties(&mut input, THREAD_REGISTER_OMITTED),
+        "thread.register" => {
+            without_properties(&mut input, THREAD_REGISTER_OMITTED);
+            // `null` keeps the registered words, as leaving either out does.
+            for field in THREAD_REGISTER_OR_NULL {
+                if let Some(shown) = input.pointer_mut(&format!("/properties/{field}")).and_then(Value::as_object_mut) {
+                    shown.insert("type".into(), json!(["string", "null"]));
+                }
+            }
+        }
         "contact_channel.cards_set" => without_properties(&mut input, CARDS_SET_OMITTED),
         "settings.propose" | "project.propose" | "ask.edit" => said_in_a_line(&tool_name(command), &mut input),
         _ => match SKILLS_OMITTED.iter().find(|(name, _)| *name == command) {

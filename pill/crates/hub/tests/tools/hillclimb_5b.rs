@@ -77,7 +77,7 @@ fn wave_5b_tools_keep_to_their_schema_gates() {
 fn what_is_read_as_null_is_shown_so() {
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive, AssistantCaller::Work] {
         let all = tools(&caller);
-        let (file, hold) = (find(&all, "item_file").input, find(&all, "item_hold").input);
+        let (file, hold, register) = (find(&all, "item_file").input, find(&all, "item_hold").input, find(&all, "thread_register").input);
         for (tool, at, types) in [
             (&file, "/properties/holder/type", json!(["string", "object", "null"])),
             (&file, "/properties/closes_on/type", json!(["string", "object", "null"])),
@@ -88,6 +88,8 @@ fn what_is_read_as_null_is_shown_so() {
             (&hold, "/properties/handoff_post/type", json!(["integer", "null"])),
             (&hold, "/properties/target/type", json!(["string", "null"])),
             (&hold, "/properties/holder/type", json!(["string", "object"])),
+            (&register, "/properties/title/type", json!(["string", "null"])),
+            (&register, "/properties/short_desc/type", json!(["string", "null"])),
         ] {
             assert_eq!(tool.pointer(at), Some(&types), "{at}: {tool}");
         }
@@ -98,6 +100,8 @@ fn what_is_read_as_null_is_shown_so() {
     let hold = |holder: Value| command("item.hold", json!({ "item": ITEM, "holder": holder, "note": null, "handoff": null, "handoff_post": null, "target": null }));
     assert!(matches!(hold(json!("none")), Ok(Command::ItemHold(hold)) if hold.note.is_none() && hold.handoff.is_none() && hold.handoff_post.is_none()));
     assert!(hold(json!(null)).is_err());
+    let registered = command("thread.register", json!({ "title": null, "short_desc": null, "focus_paths": null }));
+    assert!(matches!(registered, Ok(Command::ThreadRegister(said)) if said.title.is_empty() && said.short_desc.is_empty() && said.focus_paths.is_none()));
 }
 
 /// Hill-Climb 7D: a long `short_desc` is the record's to cut, so no schema
@@ -107,9 +111,9 @@ fn what_is_read_as_null_is_shown_so() {
 fn thread_register_leaves_a_long_short_desc_to_the_record() {
     let raw = pill_proto::registry().into_iter().find(|spec| spec.name == "thread.register").expect("a command").args.clone();
     let shown = [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive, AssistantCaller::Work].map(|caller| find(&tools(&caller), "thread_register").input);
-    for schema in shown.iter().chain([&raw]) {
+    for (schema, kind) in shown.iter().map(|shown| (shown, json!(["string", "null"]))).chain([(&raw, json!("string"))]) {
         let field = &schema["properties"]["short_desc"];
-        assert_eq!(field["type"], json!("string"), "{schema}");
+        assert_eq!(field["type"], kind, "{schema}");
         assert!(field.get("maxLength").is_none(), "{field}");
         assert!(field["description"].as_str().is_some_and(|says| says.contains("180")), "its words still say its most: {field}");
         let required = schema.get("required").and_then(Value::as_array).cloned().unwrap_or_default();
