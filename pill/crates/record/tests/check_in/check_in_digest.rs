@@ -1007,6 +1007,90 @@ fn the_claims_long_jobs_hold_are_capped_longest_first() {
     assert!(section(&text, JOB_HELD_LABEL).ends_with("; +2 more"), "{text}");
 }
 
+/// A claim is named once however many long jobs hold it, with the oldest and
+/// how many more: a thread of many jobs leaves room for other claims.
+#[test]
+fn a_claim_many_long_jobs_hold_is_named_once_with_its_oldest() {
+    let mut w = World::new();
+    heavy_provider(&mut w);
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let worker = w.thread_in(&project, &workhorse, "Builds all");
+    let mut jobs = vec![job_on(&mut w, &worker, &worker, "make 0")];
+    w.pass(MINUTE);
+    let mut claims: Vec<ItemId> = ["A", "B", "C"].iter().map(|t| w.file(World::agent(&hive), held_for(&outcome, t, &workhorse)).0).collect();
+    for item in &claims {
+        w.claim(&worker, item, 10 * DAY).unwrap();
+    }
+    for n in 1..4 {
+        w.pass(MINUTE);
+        jobs.push(job_on(&mut w, &worker, &worker, &format!("make {n}")));
+    }
+    w.pass(MINUTE);
+    let other = w.thread_in(&project, &workhorse, "Builds one");
+    let (alone, _) = w.file(World::agent(&hive), held_for(&outcome, "D", &workhorse));
+    w.claim(&other, &alone, 10 * DAY).unwrap();
+    let single = job_on(&mut w, &other, &other, "make alone");
+
+    // The first job and the claims are that old; the three later jobs not.
+    w.pass(JOB_HELD_AFTER_MS - 4 * MINUTE);
+    claims.sort();
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(digest.job_held.iter().map(|h| (&h.item, &h.job, h.more_jobs)).collect::<Vec<_>>(), claims.iter().map(|item| (item, &jobs[0], 0)).collect::<Vec<_>>(), "{text}");
+    assert!(!section(&text, JOB_HELD_LABEL).contains("more"), "{text}");
+    assert!(serde_json::to_value(&digest).unwrap()["job_held"][0].get("more_jobs").is_none(), "left out while there are none");
+
+    w.pass(4 * MINUTE);
+    let (digest, text) = digest_now(&w, &project);
+    let mut want: Vec<(&ItemId, &JobId, Millis, usize)> = claims.iter().map(|item| (item, &jobs[0], JOB_HELD_AFTER_MS + 4 * MINUTE, 3)).collect();
+    want.push((&alone, &single, JOB_HELD_AFTER_MS, 0));
+    assert_eq!(digest.job_held.iter().map(|h| (&h.item, &h.job, h.held_ms, h.more_jobs)).collect::<Vec<_>>(), want, "{text}");
+    assert_eq!(digest.job_held_count, 4, "claims, not jobs");
+    let line = section(&text, JOB_HELD_LABEL);
+    assert_eq!(line.matches(", queued, +3 more jobs)").count(), 3, "{line}");
+    assert!(jobs[1..].iter().all(|job| !line.contains(job.as_str())), "only the oldest is named: {line}");
+
+    // The oldest ended: the next one is named, from its own start.
+    job_is(&mut w, &jobs[0], JobState::Done);
+    job_is(&mut w, &jobs[1], JobState::Done);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(digest.job_held.iter().filter(|h| h.job == jobs[2] && h.more_jobs == 1 && h.held_ms == JOB_HELD_AFTER_MS + 2 * MINUTE).count(), 3, "{text}");
+    assert!(section(&text, JOB_HELD_LABEL).contains(", queued, +1 more job)"), "{text}");
+}
+
+/// A claim held by a job the reader sees and an older one on a thread it
+/// does not: the one it sees is named, and nothing says there is another.
+#[test]
+fn a_hidden_long_job_is_never_counted_beside_one_the_reader_sees() {
+    let mut w = World::new();
+    heavy_provider(&mut w);
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let worker = w.thread_in(&project, &workhorse, "Builds");
+    let (item, _) = w.file(World::agent(&hive), item_under(&outcome, "Ship it"));
+    w.claim(&hive, &item, 10 * DAY).unwrap();
+    let hidden = job_on(&mut w, &hive, &worker, "cargo test --locked");
+    w.pass(HOUR);
+    let own = job_on(&mut w, &hive, &hive, "npm run dev");
+    w.pass(JOB_HELD_AFTER_MS);
+    let named = |digest: &pill_record::CheckInDigest| digest.job_held.iter().map(|h| (h.item.clone(), h.job.clone(), h.held_ms, h.more_jobs)).collect::<Vec<_>>();
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(named(&digest), vec![(item.clone(), hidden.clone(), 5 * HOUR, 1)], "the premise: both hold it: {text}");
+
+    let sees = |thread: &ThreadId| *thread != worker;
+    let (digest, text) = digest_paged(&w, &project, Some(&sees), pill_proto::reads::CheckInStateArgs::default());
+    assert_eq!(named(&digest), vec![(item, own, JOB_HELD_AFTER_MS, 0)], "{text}");
+    assert_eq!(digest.job_held_count, 1);
+    let state = serde_json::to_string(&digest).unwrap();
+    assert!(!section(&text, JOB_HELD_LABEL).contains("more") && !state.contains("more_jobs"), "nothing hints at it: {text}");
+    assert!(!text.contains(hidden.as_str()) && !state.contains(hidden.as_str()) && !text.contains(worker.as_str()), "{text}");
+}
+
+/// The label says the hours a job is let hold a claim.
+#[test]
+fn the_label_of_claims_long_jobs_hold_says_its_hours() {
+    assert!(JOB_HELD_LABEL.starts_with(&format!("Claims a job has held {}h+ (", JOB_HELD_AFTER_MS / HOUR)), "{JOB_HELD_LABEL}");
+    assert_eq!(JOB_HELD_AFTER_MS % HOUR, 0, "whole hours");
+}
+
 /// An item a Hive thread is placing mid-turn is not offered as ready to a
 /// check-in opened meanwhile; once its turn ends, it is.
 #[test]

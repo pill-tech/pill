@@ -91,11 +91,18 @@ const FAILED_CLAIMS_LABEL: &str = "Failed claims, longest failed first (resume, 
 const STUCK_LABEL: &str = "Stuck (unblock or escalate)";
 const NEEDS_RECOVERY_LABEL: &str = "Needs recovery, lapsed or reclaimed (re-dispatch, or hold with a reason)";
 const STALLED_LABEL: &str = "Stalled or warm claims, oldest idle first";
+/// The hours of [`JOB_HELD_AFTER_MS`], as a literal [`JOB_HELD_LABEL`] can
+/// say too.
+macro_rules! job_held_hours {
+    () => {
+        4
+    };
+}
 /// How a digest's line of the claims a long job holds starts ([`job_held`]).
-pub const JOB_HELD_LABEL: &str = "Claims a job has held 4h+ (check it with `job_output`; `job_stop` a wedged one)";
+pub const JOB_HELD_LABEL: &str = concat!("Claims a job has held ", job_held_hours!(), "h+ (check it with `job_output`; `job_stop` a wedged one)");
 /// How long a job queued or running may hold a claim before a check-in is
 /// told ([`job_held`]).
-pub const JOB_HELD_AFTER_MS: Millis = 4 * 60 * 60 * 1000;
+pub const JOB_HELD_AFTER_MS: Millis = job_held_hours!() * 60 * 60 * 1000;
 /// The most claims held by a long job a digest names.
 const JOB_HELD_MOST: usize = 10;
 const ASKS_FOR_HIVE_LABEL: &str = "Asks for Hive (first)";
@@ -385,11 +392,16 @@ pub struct JobHeldClaim {
     pub title: String,
     pub role: Option<String>,
     pub thread: ThreadId,
+    /// The oldest such job.
     pub job: JobId,
     /// Queued or running.
     pub job_state: JobState,
     /// How long the job has held the claim: since the later of the two.
     pub held_ms: Millis,
+    /// The other such jobs the digest sees holding it: left out while there
+    /// are none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_jobs: usize,
 }
 
 /// An open item said to be stuck.
@@ -801,8 +813,9 @@ pub struct CheckInDigest {
     /// The stalled claims whose thread's last turn failed.
     pub failed_count: usize,
     /// Claims a job queued or running has held for [`JOB_HELD_AFTER_MS`] or
-    /// more ([`job_held`]), longest held first (at most [`JOB_HELD_MOST`]):
-    /// left out while there are none.
+    /// more ([`job_held`]), each once however many such jobs hold it,
+    /// longest held first (at most [`JOB_HELD_MOST`]): left out while there
+    /// are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub job_held: Vec<JobHeldClaim>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -1745,54 +1758,77 @@ pub(crate) fn long_jobs_sql() -> String {
     format!("({}) = 1 AND +json_extract(body, '$.at') <= ?", crate::schema::JOB_ACTIVE)
 }
 
-/// The project's claims a long job holds ([`JobHeldClaim`]): one entry for
-/// each such job of a claim's thread, longest held first. Read from the live
-/// jobs that old alone, most often none, then the claims of the threads they
-/// name.
+/// The project's claims a long job holds ([`JobHeldClaim`]): one entry a
+/// claim, with the oldest such job of its thread and how many more there
+/// are, longest held first. So a thread of many jobs takes no more of the
+/// [`JOB_HELD_MOST`] named than it has claims. Read from the live jobs that
+/// old alone, most often none, then the claims of the threads they name.
 ///
 /// Only a claim the project's check-in governs, on an item the digest sees
 /// ([`AskSight::governed_claim_thread`], [`BehindSight::sees`]), and only a
 /// job whose own thread it sees too: one across a sealed wall is never named
-/// nor hinted at. A thread at work otherwise (its turn running, or waiting
-/// for room) is moving; one a job does not keep at work (parked, archived)
-/// is among the stalled claims.
+/// nor hinted at, not by a redacted line nor in `more_jobs`, which would say
+/// that work goes on behind the wall and for how long. A job named here is
+/// one the reader may know of, not always one it may stop: that asks it to
+/// answer for the job's thread too (`reduce::job::stop`). A thread at work
+/// otherwise (its turn running, or waiting for room) is moving; one a job
+/// does not keep at work (parked, archived) is among the stalled claims.
 fn job_held(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<JobHeldClaim>> {
     use crate::check_in_ops::ActiveWork;
-    let mut out = Vec::new();
-    let mut roles: HashMap<RoleId, Option<String>> = HashMap::new();
     let since = ctx.now.saturating_sub(JOB_HELD_AFTER_MS);
+    // By the thread whose claims they hold: the oldest such job, and how
+    // many more.
+    let mut holding: BTreeMap<ThreadId, (Job, usize)> = BTreeMap::new();
     for job in ctx::list_readable::<Job>(ctx.conn, &long_jobs_sql(), &[Sql::Integer(since)])? {
         if !seen.thread_seen(ctx, &job.thread)? {
             continue;
         }
         let other = job.notify_thread.as_ref().filter(|thread| **thread != job.thread);
         for claimer in std::iter::once(&job.thread).chain(other) {
-            for item in ctx.list::<Item>(crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(claimer.to_string())])? {
-                let Some(claim) = item.claim.as_ref().filter(|_| item.project.as_ref() == Some(project)) else { continue };
-                let from = claimed_at(ctx, claim)?.map_or(job.at, |at| at.max(job.at));
-                if from > since || !behind_seen.sees(ctx, &item)? {
-                    continue;
+            match holding.get_mut(claimer) {
+                Some((oldest, more)) => {
+                    *more += 1;
+                    if (job.at, &job.id) < (oldest.at, &oldest.id) {
+                        *oldest = job.clone();
+                    }
                 }
-                let Some(thread) = seen.governed_claim_thread(ctx, &item, claimer)? else { continue };
-                if !matches!(crate::check_in_ops::thread_active_work(ctx, &thread)?, Some(ActiveWork::LiveJob | ActiveWork::HoldsWork)) {
-                    continue;
+                None => {
+                    holding.insert(claimer.clone(), (job.clone(), 0));
                 }
-                out.push(JobHeldClaim {
-                    title: cut(&item.title, TITLE_CHARS),
-                    role: match &thread.role {
-                        Some(role) => role_name(ctx, &mut roles, role)?,
-                        None => None,
-                    },
-                    item: item.id,
-                    thread: thread.id,
-                    job: job.id.clone(),
-                    job_state: job.state,
-                    held_ms: ctx.now.saturating_sub(from),
-                });
             }
         }
     }
-    out.sort_by(|a, b| b.held_ms.cmp(&a.held_ms).then_with(|| a.item.cmp(&b.item)).then_with(|| a.job.cmp(&b.job)));
+    let mut out = Vec::new();
+    let mut roles: HashMap<RoleId, Option<String>> = HashMap::new();
+    for (claimer, (job, more_jobs)) in &holding {
+        for item in ctx.list::<Item>(crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(claimer.to_string())])? {
+            let Some(claim) = item.claim.as_ref().filter(|_| item.project.as_ref() == Some(project)) else { continue };
+            // Every job here is that old: a claim that is too is held by
+            // them all, one made since by none for long enough.
+            let from = claimed_at(ctx, claim)?.map_or(job.at, |at| at.max(job.at));
+            if from > since || !behind_seen.sees(ctx, &item)? {
+                continue;
+            }
+            let Some(thread) = seen.governed_claim_thread(ctx, &item, claimer)? else { continue };
+            if !matches!(crate::check_in_ops::thread_active_work(ctx, &thread)?, Some(ActiveWork::LiveJob | ActiveWork::HoldsWork)) {
+                continue;
+            }
+            out.push(JobHeldClaim {
+                title: cut(&item.title, TITLE_CHARS),
+                role: match &thread.role {
+                    Some(role) => role_name(ctx, &mut roles, role)?,
+                    None => None,
+                },
+                item: item.id,
+                thread: thread.id,
+                job: job.id.clone(),
+                job_state: job.state,
+                held_ms: ctx.now.saturating_sub(from),
+                more_jobs: *more_jobs,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.held_ms.cmp(&a.held_ms).then_with(|| a.item.cmp(&b.item)));
     Ok(out)
 }
 
@@ -5216,8 +5252,13 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             .job_held
             .iter()
             .map(|h| {
+                let more = match h.more_jobs {
+                    0 => String::new(),
+                    1 => ", +1 more job".to_owned(),
+                    n => format!(", +{n} more jobs"),
+                };
                 format!(
-                    "{} `{}` ({}, `{}`, held {} by job `{}`, {})",
+                    "{} `{}` ({}, `{}`, held {} by job `{}`, {}{more})",
                     h.title,
                     h.item,
                     h.role.as_deref().unwrap_or("no role"),

@@ -996,9 +996,9 @@ pub(super) fn parked_renewal_lease(margin_ms: Millis, period_ms: Millis) -> Mill
 /// The claims of `thread` the hub renews while it waits (on a limit, a job
 /// whose end wakes it, its role's room), each with its epoch and the lease
 /// it has now: open items it holds whose lease is still live (a lapsed one
-/// is never revived) and ends within `margin_ms`; with `tracked_epochs`, only the claims (item and epoch)
-/// it held when it was parked, so a claim settled, reclaimed or taken
-/// again since is never touched.
+/// is never revived) and ends within `margin_ms`; with `tracked_epochs`,
+/// only the claims (item and epoch) it held when it was parked, so a claim
+/// settled, reclaimed or taken again since is never touched.
 pub(super) fn claims_needing_limit_renewal(
     items: &[Item],
     thread: &ThreadId,
