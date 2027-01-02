@@ -2853,14 +2853,15 @@ fn put_row<T: pill_record::Stored>(hub: &pill_hub::Hub, row: &T) {
 
 /// A thread's `places.list` fits in one tool result (10,240 bytes, past
 /// which a harness spills it to a file) with two places of 35 skills each, a
-/// machine that says its computer use and eight sandbox providers, and names
-/// no path on the member's machines. The member's and the hub's are whole,
-/// to the byte.
+/// machine that says its computer use and eight sandbox providers, and leaves
+/// out where each skill comes from and where the computer-use driver was
+/// found. The member's and the hub's are whole, to the byte.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_threads_places_list_is_slim_and_the_members_and_hubs_are_whole() {
     const SPILLS_AT: usize = 10_240;
     const DRIVER: &str = "/Applications/Pill.app/Contents/Resources/cua-driver/bin/cua-driver";
+    const MOST_READS: usize = 100;
     let scratch = Scratch::new("places-list-slim");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -2975,8 +2976,12 @@ esac
     // The member and the hub: every byte the record's own read gives, and
     // the sandbox jobs with what is unset.
     for actor in [&me, &pill_proto::Actor::Hub] {
-        // Read of one revision: the hub may write a row of its own between.
+        // Read of one revision: the hub may write a row of its own between,
+        // but one that never stops writing fails here rather than hangs.
+        let mut reads = 0;
         let (mut kept, plain, list) = loop {
+            reads += 1;
+            assert!(reads <= MOST_READS, "{actor:?}: the record moved on between the reads, {MOST_READS} times over");
             let mut kept = pill_hub::upkeep::read(&hub.record, "places.list", actor, now).await.unwrap();
             kept["agent_managed_sandboxes"] = json!([]);
             let plain = pill_hub::board::read(&hub.record, &bare, actor, "places.list", json!({})).await.unwrap();
