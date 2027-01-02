@@ -4312,6 +4312,13 @@ impl SessionsEngine {
         marks.iter().filter(|mark| mark.of_message(chat_id, message_id)).map(|mark| mark.command.clone()).collect()
     }
 
+    /// Whether a later Stop cancelled `message_id` while it was on its way;
+    /// its mark is taken if so, for the caller drops it, as a dispatch would
+    /// ([`Self::dispatch`]).
+    pub(crate) fn take_cancelled_message(&self, chat_id: &str, message_id: &str) -> bool {
+        self.inner.take_cancelled_send(chat_id, Some(message_id))
+    }
+
     /// For tests: [`Self::cancel_sent_command`] of messages each sent by a
     /// command of the same id. A Stop marks what it finds pending by its
     /// command ([`crate::doc_host::DocHost::cancel_pending_prompt`]).
