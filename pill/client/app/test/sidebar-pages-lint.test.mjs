@@ -298,6 +298,7 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "positions by name": "<script>" + fill("'position', ") + "</script>",
     "positions by name, of choices": "<script>" + fill("'position',a?b:") + "</script>",
     "positions by name before spaces": "<script>" + fill("'position',a" + " ".repeat(1000)) + "</script>",
+    "positions by name, of choices in choices": "<script>" + fill("'position'," + "a ".repeat(40) + "?" + "b ?".repeat(39)) + "</script>",
     "positions set when nothing else is": "<script>" + fill("position||=a||") + "</script>",
     // Elements whose body is words: many, and one that holds the rest of the page.
     "words in elements": fill("<xmp><script></xmp><noscript><style></noscript>"),
@@ -408,6 +409,8 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "functions in functions": "<script>" + fill("async function*a(b=") + "</script>",
     "bodies in bodies": "<script>" + fill("x=function(){") + "</script>",
     "classes with no body": "<script>" + fill("class a extends ") + "</script>",
+    "generators after fields": "<script>class a{" + fill("x=async in b\ny\n*g(){}") + "</script>",
+    "classes in fields": "<script>" + fill("class a{x\n*g(){}y=") + "</script>",
     "arrows that give arrows": "<script>" + fill("async a=>") + "</script>",
   };
   for (const [name, html] of Object.entries(cases)) {

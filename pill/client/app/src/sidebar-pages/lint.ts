@@ -192,8 +192,10 @@ export interface LintOpts {
  * `setProperty`; at once or as one side of a `?`, `||`, `??` or `&&` within 40 characters, spaces not counted, over however
  * many lines. One that only compares (`position === 'fixed'`) sets nothing, nor does a word `fixed` starts (`'fixed-top'`).
  * Missed, and left so: a choice past a comma (`position = f(a, b) ? 'fixed' : ''`), which could as well be the next key's;
- * a `('fixed')` in brackets; and CSS joined from parts (`'position:' + 'fixed'`). Each run of spaces, and of `=`, is matched
- * one way alone, so a page is read in linear time. The hub's `SETS_FIXED`, kept the same.
+ * a `('fixed')` in brackets; and CSS joined from parts (`'position:' + 'fixed'`). Past a name and a comma, a `:` before any
+ * `?` is an object's next key (`{ key: 'position', width: 'fixed' }`), so a choice there is read up to its `?` and then
+ * within 40 characters more. Each run of spaces, and of `=`, is matched one way alone, so a page is read in linear time.
+ * The hub's `SETS_FIXED`, kept the same.
  */
 const SETS_FIXED = (() => {
   const space = "[\\s\\uFEFF]*";
@@ -201,10 +203,11 @@ const SETS_FIXED = (() => {
   const quote = "[\"'`]";
   const whole = `${quote}${space}fixed${space}${quote}`;
   const side = `(?:[^>${not}]|\\$\\{)(?:${space}(?:[^${not}]|\\$\\{|===?(?!=)|[!<>]=(?!=))){0,40}${space}[?:|&]${space}${whole}`;
+  const asks = `(?:[^>:?${not}]|\\$\\{)(?:${space}(?:[^:?${not}]|\\$\\{|===?(?!=)|[!<>]=(?!=))){0,40}${space}(?:[|&]|\\?(?:(?:${space}(?:[^${not}]|\\$\\{|===?(?!=)|[!<>]=(?!=))){0,40}${space}[?:|&])?)${space}${whole}`;
   const plain = `(?:${quote}${space})?fixed(?:[^0-9A-Za-z_-]|$)`;
   const sets = "(?:[:=]|\\|\\|=|\\?\\?=|&&=)";
   const set = `${quote}?${space}(?:\\]${space})?${sets}${space}(?:${side}|${plain})`;
-  return new RegExp(`position(?:${set}|${quote}${space},${space}(?:${side}|${whole}))`, "gi");
+  return new RegExp(`position(?:${set}|${quote}${space},${space}(?:${asks}|${whole}))`, "gi");
 })();
 
 /** `navigator.clipboard`'s own methods, reached through the global `navigator` (`window.navigator` too, `?.` or not). */
@@ -1855,16 +1858,15 @@ const NO_WORDS: Words = { awaits: false, yields: false };
 /**
  * What the word that came last says of what follows it. A `head`'s `(…)` is no value (`if (a) /b/.test(c)`), nor is a
  * `for`'s, which may have an `of`. What `ends` (a `return`, a `yield`) a line's end ends: a `{` on the next line opens a
- * block. After a `default` a function or a class is declared, and after a `static` a `*` opens a generator. An `arrow` is a
- * `=>`. A function may follow an `async` on its line, `called` is the `(…)` right after one (what an arrow takes, or a
- * call's), and a {@link Head} is a function's up to its `{`. A `class` is one that its name, its `extends` or its `{` is
- * right after. Where a value starts, so that the function or the class is one, it is an `async value` or a `class value`.
- * The hub's `Said`.
+ * block. After a `default` a function or a class is declared. An `arrow` is a `=>`. A function may follow an `async` on its
+ * line, `called` is the `(…)` right after one (what an arrow takes, or a call's), and a {@link Head} is a function's up to
+ * its `{`. A `class` is one that its name, its `extends` or its `{` is right after. Where a value starts, so that the
+ * function or the class is one, it is an `async value` or a `class value`. The hub's `Said`.
  */
-type Said = "" | "head" | "for" | "ends" | "default" | "static" | "arrow" | "async" | "async value" | "called" | "class" | "class value" | Head;
+type Said = "" | "head" | "for" | "ends" | "default" | "arrow" | "async" | "async value" | "called" | "class" | "class value" | Head;
 /** A function's head: a `function`, or the `async` or `*` of a method, and what follows it. `value`: it is written as a value. */
 type Head = { readonly words: Words; readonly value: boolean };
-const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["default", "default"], ["static", "static"]]);
+const SAID = new Map<string, Said>([["if", "head"], ["while", "head"], ["with", "head"], ["for", "for"], ["return", "ends"], ["default", "default"]]);
 const isAsync = (said: Said) => said === "async" || said === "async value";
 /** What it says past a name: an `async` is that of a method, or of an arrow that takes the name, and the head of a function goes on. The hub's `Said::named`. */
 const named = (said: Said): Said => (typeof said === "object" ? said : isAsync(said) ? { words: { awaits: true, yields: false }, value: false } : "");
@@ -1938,10 +1940,10 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
   let statement = true;
   /** How many `?` in this `{…}` still wait for their `:`. */
   let asks = 0;
-  /** Each `{` and `${` still open: what it is, and the `asks` and the words around it. */
-  const braces: { brace: Brace; asks: number; words: Words }[] = [];
+  /** Each `{` and `${` still open: what it is, and the `asks` and the words around it. `sets`: it is a class's, and past the `=` of a member, so that what comes is a value and no member's name. */
+  const braces: { brace: Brace; asks: number; words: Words; sets: boolean }[] = [];
   const open = (brace: Brace, around: Words) => {
-    braces.push({ brace, asks, words: around });
+    braces.push({ brace, asks, words: around, sets: false });
     asks = 0;
   };
   const push = (round: Said) => {
@@ -1953,6 +1955,12 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
   const inBody = () => {
     const within = braces.length > 0 ? braces[braces.length - 1]!.brace : "";
     return within === "object" || within === "class" || within === "class value";
+  };
+  /** Whether a member of an object or a class is named here: right in its `{`, and not in what a class's member is set to. The hub's `names_member`. */
+  const namesMember = () => inBody() && !braces[braces.length - 1]!.sets && (withins.length === 0 || withins[withins.length - 1]! < braces.length);
+  /** What a class's member is set to starts, or is over. */
+  const setTo = (sets: boolean) => {
+    if (braces.length > 0) braces[braces.length - 1]!.sets = sets;
   };
   /** Each class whose `{` is still to come: whether it is a value, and how many brackets are open around it. */
   const classes: { brace: "class" | "class value"; depth: number }[] = [];
@@ -2000,11 +2008,13 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       i++;
       continue;
     }
-    const first = lineStart;
+    /** Whether it is past a value on a new line, where a word or a string starts a statement, or a class's next member. */
+    const past = lineStart && value && !dot;
     lineStart = false;
     const depth = rounds.length + braces.length;
     const putsEnd = c === "}" && braces[braces.length - 1]?.brace === "put";
     if (c === '"' || c === "'" || c === "`" || putsEnd) {
+      if (past && (c === '"' || c === "'")) setTo(false);
       dot = statement = false;
       // A method's name may be a string.
       said = c === '"' || c === "'" ? named(said) : "";
@@ -2051,8 +2061,11 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       const word = js.slice(from, i);
       // `for (a of b)` has an `of` past what it sets; any other is a name.
       const of: boolean = word === "of" && value && rounds[rounds.length - 1] === "for" && withins[withins.length - 1] === braces.length;
-      // A word on a new line past a value starts a statement.
-      if (first && value && !dot && word !== "in" && word !== "instanceof") endArrows(depth);
+      const compares = word === "in" || word === "instanceof";
+      if (past && !compares) {
+        endArrows(depth);
+        setTo(false);
+      }
       // `for await (…)` is a `for (…)`.
       const operator: boolean = word === "await" ? module || words.awaits || said === "for" : word === "yield" ? words.yields : of || BEFORE_REGEX.has(word);
       /** Whether a value starts here, and so a function's or a class's is one. */
@@ -2064,7 +2077,8 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       if (typeof said !== "object") {
         if (dot || of) said = "";
         else if (word === "function") said = { words: isAsync(said) ? { awaits: true, yields: false } : NO_WORDS, value: isAsync(said) ? said === "async value" : starts };
-        else if (isAsync(said)) said = named(said);
+        // `async in b` compares a name, but for a method's (`async in() {}`).
+        else if (isAsync(said)) said = compares && !namesMember() ? "" : named(said);
         else if (word === "async") said = starts ? "async value" : "async";
         else if (word === "class") said = starts ? "class value" : "class";
         else if (word === "await" && said === "for") said = "for";
@@ -2105,14 +2119,16 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
     const wasValue = value;
     const wasStatement = statement;
     const was: Said = said;
+    const member = namesMember();
+    const inClass = member && braces[braces.length - 1]!.brace !== "object";
     said = "";
     if (c === "#") said = named(was);
     else if (c === "*") {
-      // Anywhere but in an object or a class, an `async` is a name there.
-      if (isAsync(was)) said = inBody() ? { words: { awaits: true, yields: true }, value: false } : "";
+      // Anywhere but where a member is named, an `async` is a name.
+      if (isAsync(was)) said = member ? { words: { awaits: true, yields: true }, value: false } : "";
       else if (typeof was === "object") said = { words: { awaits: was.words.awaits, yields: true }, value: was.value };
-      // A method's, where nothing is there to multiply.
-      else if ((was === "static" && inBody()) || !(value || was === "ends" || js[i - 1] === "*")) said = { words: { awaits: false, yields: true }, value: false };
+      // A method's: in a class (`x` and, on the next line, `*g() {}`), and where nothing is there to multiply.
+      else if (inClass || !(value || was === "ends" || js[i - 1] === "*")) said = { words: { awaits: false, yields: true }, value: false };
     }
     value = c === ".";
     statement = c === ";";
@@ -2166,6 +2182,9 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       if (asks > 0) asks--;
       else statement = braces[braces.length - 1]?.brace !== "object";
     }
+    // A `;`, the body of a method or of an arrow, or a private name on a new line: what a member is set to is over.
+    if (statement || (c === "#" && past)) setTo(false);
+    else if (c === "=" && inClass) setTo(true);
     dot = c === "." || c === "#";
     i++;
   }

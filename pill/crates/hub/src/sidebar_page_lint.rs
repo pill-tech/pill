@@ -2723,19 +2723,22 @@ fn joined_lines(text: &str) -> std::borrow::Cow<'_, str> {
 /// sets nothing, nor does a word `fixed` starts (`'fixed-top'`). Missed, and
 /// left so: a choice past a comma (`position = f(a, b) ? 'fixed' : ''`), which
 /// could as well be the next key's; a `('fixed')` in brackets; and CSS joined
-/// from parts (`'position:' + 'fixed'`). Each run of spaces is matched one way
-/// alone, so a page is read in linear time. The app's `SETS_FIXED`, kept the
-/// same.
+/// from parts (`'position:' + 'fixed'`). Past a name and a comma, a `:` before
+/// any `?` is an object's next key (`{ key: 'position', width: 'fixed' }`), so
+/// a choice there is read up to its `?` and then within 40 characters more.
+/// Each run of spaces is matched one way alone, so a page is read in linear
+/// time. The app's `SETS_FIXED`, kept the same.
 static SETS_FIXED: LazyLock<Regex> = LazyLock::new(|| {
     const SPACE: &str = r"[\s\u{FEFF}]*";
     const NOT: &str = r"\s\u{FEFF};,{}=";
     let (quote, fixed) = (r#"["'`]"#, "(?-u:fixed)");
     let whole = format!("{quote}{SPACE}{fixed}{SPACE}{quote}");
     let side = format!(r"(?:[^>{NOT}]|\$\{{)(?:{SPACE}(?:[^{NOT}]|\$\{{|===?|[!<>]=)){{0,40}}{SPACE}[?:|&]{SPACE}{whole}");
+    let asks = format!(r"(?:[^>:?{NOT}]|\$\{{)(?:{SPACE}(?:[^:?{NOT}]|\$\{{|===?|[!<>]=)){{0,40}}{SPACE}(?:[|&]|\?(?:(?:{SPACE}(?:[^{NOT}]|\$\{{|===?|[!<>]=)){{0,40}}{SPACE}[?:|&])?){SPACE}{whole}");
     let plain = format!(r"(?:{quote}{SPACE})?{fixed}(?:[^0-9A-Za-z_-]|$)");
     let sets = r"(?:[:=]|\|\|=|\?\?=|&&=)";
     let set = format!(r"{quote}?{SPACE}(?:\]{SPACE})?{sets}{SPACE}(?:{side}|{plain})");
-    Regex::new(&format!("(?i)(?-u:position)(?:{set}|{quote}{SPACE},{SPACE}(?:{side}|{whole}))")).expect("the fixed position pattern")
+    Regex::new(&format!("(?i)(?-u:position)(?:{set}|{quote}{SPACE},{SPACE}(?:{asks}|{whole}))")).expect("the fixed position pattern")
 });
 
 /// The text just before an offset on its line, lowercase, at most `most`
@@ -3354,8 +3357,6 @@ enum Said {
     Ends,
     /// A `default`, after which a function or a class is declared.
     Default,
-    /// A `static`, after which a `*` opens a generator.
-    Static,
     /// A `=>`.
     Arrow,
     /// An `async` on this line, which a function may follow. `value`: where a
@@ -3421,11 +3422,21 @@ fn blank_parts(text: &str, module: bool, blanks: impl Fn(Part) -> bool) -> Strin
 }
 
 /// A `{` or a `${` still open: what it is, and the `asks` and the words around
-/// it.
+/// it. `sets`: it is a class's, and past the `=` of a member, so that what comes
+/// is a value and no member's name.
 struct Open {
     brace: Brace,
     asks: usize,
     words: Words,
+    sets: bool,
+}
+
+/// Whether a member of an object or a class is named where a script is: right
+/// in its `{`, and not in what a class's member is set to. The app's
+/// `namesMember`.
+fn names_member(braces: &[Open], parens: &[(Said, usize, Words)]) -> bool {
+    let body = braces.last().is_some_and(|open| matches!(open.brace, Brace::Object | Brace::Class { .. }) && !open.sets);
+    body && parens.last().is_none_or(|round| round.1 < braces.len())
 }
 
 /// An arrow whose body is an expression still going: how many brackets are open
@@ -3520,12 +3531,17 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             i += c.len_utf8();
             continue;
         }
-        let first = std::mem::take(&mut line_start);
+        // Whether it is past a value on a new line, where a word or a string
+        // starts a statement, or a class's next member.
+        let past = std::mem::take(&mut line_start) && value && !dot;
         let depth = parens.len() + braces.len();
         let puts_end = b == b'}' && braces.last().is_some_and(|open| open.brace == Brace::Put);
         if matches!(b, b'"' | b'\'' | b'`') || puts_end {
             // A method's name may be a string.
             said = if matches!(b, b'"' | b'\'') { said.named() } else { Said::Nothing };
+            if let Some(open) = braces.last_mut().filter(|_| past && matches!(b, b'"' | b'\'')) {
+                open.sets = false;
+            }
             (dot, statement) = (false, false);
             value = true;
             let from = i + 1;
@@ -3542,7 +3558,7 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             i = from;
             while i < bytes.len() && bytes[i] != b'`' {
                 if bytes[i..].starts_with(b"${") {
-                    braces.push(Open { brace: Brace::Put, asks: std::mem::take(&mut asks), words });
+                    braces.push(Open { brace: Brace::Put, asks: std::mem::take(&mut asks), words, sets: false });
                     value = false;
                     break;
                 }
@@ -3569,9 +3585,12 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             let word = &text[i..end];
             // `for (a of b)` has an `of` past what it sets; any other is a name.
             let of = word == "of" && value && parens.last().is_some_and(|round| round.0 == Said::For && round.1 == braces.len());
-            // A word on a new line past a value starts a statement.
-            if first && value && !dot && !matches!(word, "in" | "instanceof") {
+            let compares = matches!(word, "in" | "instanceof");
+            if past && !compares {
                 end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
+                if let Some(open) = braces.last_mut() {
+                    open.sets = false;
+                }
             }
             let operator = match word {
                 // `for await (…)` is a `for (…)`.
@@ -3593,6 +3612,8 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
                 _ if dot || of => Said::Nothing,
                 ("function", Said::Async { value }) => Said::Function { words: Words { awaits: true, yields: false }, value },
                 ("function", _) => Said::Function { words: Words::default(), value: starts },
+                // `async in b` compares a name, but for a method's (`async in() {}`).
+                (_, Said::Async { .. }) if compares && !names_member(&braces, &parens) => Said::Nothing,
                 (_, Said::Async { .. }) => said.named(),
                 ("async", _) => Said::Async { value: starts },
                 ("class", _) => Said::Class { value: starts },
@@ -3601,7 +3622,6 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
                 ("return", _) => Said::Ends,
                 ("yield", _) if operator => Said::Ends,
                 ("default", _) => Said::Default,
-                ("static", _) => Said::Static,
                 _ => Said::Nothing,
             };
             dot = false;
@@ -3634,15 +3654,18 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             continue;
         }
         let in_body = braces.last().is_some_and(|open| matches!(open.brace, Brace::Object | Brace::Class { .. }));
+        let member = names_member(&braces, &parens);
+        let in_class = member && braces.last().is_some_and(|open| open.brace != Brace::Object);
         let after = match b {
             b'#' => said.named(),
             b'*' => match said {
-                // Anywhere but in an object or a class, an `async` is a name.
-                Said::Async { .. } if !in_body => Said::Nothing,
+                // Anywhere but where a member is named, an `async` is a name.
+                Said::Async { .. } if !member => Said::Nothing,
                 Said::Async { .. } => Said::Function { words: Words { awaits: true, yields: true }, value: false },
                 Said::Function { words, value } => Said::Function { words: Words { yields: true, ..words }, value },
-                // A method's, where nothing is there to multiply.
-                _ if (said == Said::Static && in_body) || !(value || said == Said::Ends || bytes[..i].ends_with(b"*")) => Said::Function { words: Words { awaits: false, yields: true }, value: false },
+                // A method's: in a class (`x` and, on the next line, `*g() {}`),
+                // and where nothing is there to multiply.
+                _ if in_class || !(value || said == Said::Ends || bytes[..i].ends_with(b"*")) => Said::Function { words: Words { awaits: false, yields: true }, value: false },
                 _ => Said::Nothing,
             },
             _ => Said::Nothing,
@@ -3676,7 +3699,7 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
                 while classes.last().is_some_and(|class| class.1 > depth) {
                     classes.pop();
                 }
-                let mut open = Open { brace: Brace::Block, asks: std::mem::take(&mut asks), words: around };
+                let mut open = Open { brace: Brace::Block, asks: std::mem::take(&mut asks), words: around, sets: false };
                 match before {
                     Said::Function { words: own, value: written } if value => {
                         open.brace = if written { Brace::Function } else { Brace::Block };
@@ -3701,7 +3724,7 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             }
             b'}' => {
                 end_arrows(&mut arrows, &mut words, |arrow| arrow.depth >= depth);
-                let open = braces.pop().unwrap_or(Open { brace: Brace::Block, asks: 0, words });
+                let open = braces.pop().unwrap_or(Open { brace: Brace::Block, asks: 0, words, sets: false });
                 (asks, words) = (open.asks, open.words);
                 let value = matches!(open.brace, Brace::Object | Brace::Function | Brace::Class { value: true });
                 (value, !value)
@@ -3727,6 +3750,15 @@ fn read_js(text: &str, module: bool, mut told: impl FnMut(Part, usize, usize)) {
             b'.' => (true, false),
             _ => (false, false),
         };
+        // A `;`, the body of a method or of an arrow, or a private name on a
+        // new line: what a member is set to is over.
+        if let Some(open) = braces.last_mut() {
+            if statement || (b == b'#' && past) {
+                open.sets = false;
+            } else if b == b'=' && in_class {
+                open.sets = true;
+            }
+        }
         dot = matches!(b, b'.' | b'#');
         i += 1;
     }
@@ -5310,6 +5342,8 @@ mod tests {
             ("functions in functions", format!("<script>{}</script>", "async function*a(b=".repeat((most - 48) / 19))),
             ("bodies in bodies", format!("<script>{}</script>", "x=function(){".repeat((most - 48) / 13))),
             ("classes with no body", format!("<script>{}</script>", "class a extends ".repeat((most - 48) / 16))),
+            ("generators after fields", format!("<script>class a{{{}</script>", "x=async in b\ny\n*g(){}".repeat((most - 48) / 21))),
+            ("classes in fields", format!("<script>{}</script>", "class a{x\n*g(){}y=".repeat((most - 48) / 18))),
             ("arrows that give arrows", format!("<script>{}</script>", "async a=>".repeat((most - 48) / 9))),
         ]);
     }
@@ -5330,6 +5364,7 @@ mod tests {
             ("positions by name", script("'position', ")),
             ("positions by name, of choices", script("'position',a?b:")),
             ("positions by name before spaces", script(&format!("'position',a{}", " ".repeat(1000)))),
+            ("positions by name, of choices in choices", script(&format!("'position',{}?{}", "a ".repeat(40), "b ?".repeat(39)))),
             ("positions set when nothing else is", script("position||=a||")),
             ("words in elements", "<xmp><script></xmp><noscript><style></noscript>".repeat(most / 47)),
             ("words with no end", "<xmp><script></xmpx>".repeat(most / 20)),

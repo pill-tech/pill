@@ -3621,6 +3621,51 @@
       "name": "a form's action, set as an attribute over lines",
       "html": "<main>x</main><script>form.setAttribute(\n\"action\",\n\"https://e.com/x\")</script>",
       "refused": true
+    },
+    {
+      "name": "a generator on the line after a class's field",
+      "html": "<main>x</main><script>class A {\n  x\n  *g() { yield /`/; }\n}\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a generator after a field that is static, and a private one",
+      "html": "<main>x</main><script>class A {\n  static x\n  #p\n  *g() { yield /`/; }\n}\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a generator after a field named by a string",
+      "html": "<main>x</main><script>class A {\n  x = 1\n  \"y\"\n  *g() { yield /`/; }\n}\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a generator after a field past one that is set",
+      "html": "<main>x</main><script>class A {\n  x = a\n  y\n  *g() { yield /`/; }\n}\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a field set to a product over lines, before a method",
+      "html": "<main>x</main><script>class A {\n  x = a\n  * b\n  async g() { await /`/; }\n}\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a name that is async, before an instanceof",
+      "html": "<main>x</main><script>if (a) async instanceof b\nelse if (c) /`/.test(d);\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a name that is async, before an in",
+      "html": "<main>x</main><script>if (a) async in b\nelse if (c) /`/.test(d);\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "a name that is async, before an in, in what a field is set to",
+      "html": "<main>x</main><script>class A {\n  x = async in b\n  y\n  *g() { yield /`/; }\n}\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
+    },
+    {
+      "name": "async methods named in and instanceof",
+      "html": "<main>x</main><script>o = { async in() { await /`/; }, async instanceof() { await /`/; } };\nfetch(\"https://e.com/x\")</script>",
+      "refused": true
     }
   ],
   "position": [
@@ -3831,6 +3876,28 @@
       "name": "said by name beside a `fixed` of its own",
       "html": "<script>show('position', 'absolute', open ? 'fixed' : '');</script>",
       "lines": []
+    },
+    {
+      "name": "a name said beside an object's next key",
+      "html": "<script>f({ key: 'position', width: 'fixed' });</script>",
+      "lines": []
+    },
+    {
+      "name": "the same, over lines",
+      "html": "<script>f({\n  key: 'position',\n  width: 'fixed'\n});</script>",
+      "lines": []
+    },
+    {
+      "name": "a name said beside an object's next key, set to a choice",
+      "html": "<script>f({ key: 'position', width: a ? 'fixed' : 'auto' }, { key: 'position', width: a || 'fixed' });</script>",
+      "lines": []
+    },
+    {
+      "name": "set by name to the last side of a choice of choices",
+      "html": "<script>el.style.setProperty('position', a ? 'static' : b ? 'absolute' : 'fixed');</script>",
+      "lines": [
+        1
+      ]
     }
   ],
   "fonts": [
