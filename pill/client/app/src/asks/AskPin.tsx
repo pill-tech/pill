@@ -648,6 +648,10 @@ export function AskPin(props: {
   let repliesAsked = new Map<string, string | undefined>();
   /** Those of them known to be on a draft: the hub said so, or that send kept them back. No answer leaves one held. */
   let repliesHeld = new Set<string>();
+  /** How many askings about each are still on their way: its file's notes may change before the first is answered. */
+  let repliesPending = new Map<string, number>();
+  /** Those whose newest asking got no answer while an older one was still on its way: that one may yet say. */
+  let repliesUnsaid = new Set<string>();
   /** Those of them that can go: not on a draft, or the hub could not say of one it had never said was. */
   const [repliesCleared, setRepliesCleared] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
   /** What is known to go with the answer: the drafts, the ask's own notes, and the replies cleared. */
@@ -663,28 +667,48 @@ export function AskPin(props: {
         if (keys.has(key)) continue;
         repliesAsked.delete(key);
         repliesHeld.delete(key);
+        repliesUnsaid.delete(key);
       }
       setRepliesCleared((was) => ([...was].every((key) => keys.has(key)) ? was : new Set([...was].filter((key) => keys.has(key)))));
       const asked = repliesAsked;
       const held = repliesHeld;
       // One kept back is asked about again only once its file's notes changed: its draft may have been sent elsewhere.
       const fresh = counted.filter((r) => !asked.has(r.key) || (!cleared.has(r.key) && asked.get(r.key) !== at.get(r.deliverable)));
-      for (const r of fresh) asked.set(r.key, at.get(r.deliverable));
+      for (const r of fresh) {
+        asked.set(r.key, at.get(r.deliverable));
+        repliesPending.set(r.key, (repliesPending.get(r.key) ?? 0) + 1);
+        repliesUnsaid.delete(r.key);
+      }
       for (const id of new Set(fresh.map((r) => r.deliverable))) {
         const mine = fresh.filter((r) => r.deliverable === id);
         const here = new Set([...untrack(() => queuedReplies(id)).keys()].filter((note) => !mine.some((r) => r.note === note)));
         void askGoneReplies(id, here).then(({ drafts, unanswered }) => {
           // Opened again since: what that send kept back stands.
           if (asked !== repliesAsked) return;
-          // Heard on a draft, if by an older asking: held, should the newer one get no answer.
-          for (const r of mine) if (asked.has(r.key) && drafts.has(r.note)) held.add(r.key);
-          // One asked about again since (its file's notes changed) is otherwise that newer asking's to say.
-          const latest = mine.filter((r) => asked.has(r.key) && asked.get(r.key) === at.get(id));
-          // One held stays so when the hub gave no answer, and is asked about again the next time its file is read.
-          const unsure = latest.filter((r) => held.has(r.key) && unanswered.has(r.note));
-          for (const r of unsure) asked.set(r.key, undefined);
-          const go = latest.filter((r) => !drafts.has(r.note) && !unsure.includes(r));
-          if (go.length) setRepliesCleared((was) => new Set([...was, ...go.map((r) => r.key)]));
+          const go: string[] = [];
+          for (const r of mine) {
+            const pending = repliesPending.get(r.key)! - 1;
+            repliesPending.set(r.key, pending);
+            if (!asked.has(r.key)) continue;
+            // Heard on a draft, if by an older asking: held, should the newer one get no answer.
+            if (drafts.has(r.note)) held.add(r.key);
+            // One asked about again since (its file's notes changed) is otherwise that newer asking's to say.
+            if (asked.get(r.key) === at.get(id)) {
+              if (unanswered.has(r.note)) repliesUnsaid.add(r.key);
+              else {
+                repliesUnsaid.delete(r.key);
+                if (!drafts.has(r.note)) go.push(r.key);
+              }
+            }
+            if (!repliesUnsaid.has(r.key)) continue;
+            // The newest got no answer. One held stays so, and is asked about again the next time its file is read; any
+            // other can go, but only once no other asking is left that may say it is on a draft.
+            if (held.has(r.key)) asked.set(r.key, undefined);
+            else if (pending > 0) continue;
+            else go.push(r.key);
+            repliesUnsaid.delete(r.key);
+          }
+          if (go.length) setRepliesCleared((was) => new Set([...was, ...go]));
         });
       }
     },
@@ -694,6 +718,8 @@ export function AskPin(props: {
     // there is none.
     repliesAsked = new Map(countedReplies().map((r) => [r.key, at.get(r.deliverable)]));
     repliesHeld = new Set(repliesAsked.keys());
+    repliesPending = new Map();
+    repliesUnsaid = new Set();
     setRepliesCleared(new Set<string>());
     setRequesting(true);
     flush();

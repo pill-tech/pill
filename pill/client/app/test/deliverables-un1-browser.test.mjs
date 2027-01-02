@@ -1245,9 +1245,35 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
 
   test("a reply never known to be on a draft, asked about twice with no answer: it can go, as what is counted would be sent", async () => {
     await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
-    await then(`(window.__gate = new Promise(() => {}), __m.reply("del_a", "dnt_1", "Yes"))`);
+    await then(`(window.__gate = new Promise((_, no) => (window.__fail = no)), __m.reply("del_a", "dnt_1", "Yes"))`);
     assert.equal(await promptOpen(), true, "on its way");
     await then(`(window.__gate = null, window.__mute = true, window.__tellDrafts.del_a([], 6))`);
+    assert.equal(await promptOpen(), true, "the first may yet say");
+    await then(`window.__fail(new Error("offline"))`);
+    assert.equal(await promptOpen(), false, "neither said");
+  });
+
+  // waves/active #107296 Minor 1: the newer one fails first.
+  test("a reply's newer asking fails before its first is answered: What changes? waits for the first's word", async () => {
+    const o = { ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } };
+    const newerFails = async () => {
+      await answer(o);
+      await then(`(window.__gate = new Promise((r) => (window.__open = r)), __m.reply("del_a", "dnt_e", "Waits too"))`);
+      await then(`(window.__asked = [], window.__gate = null, window.__mute = true, window.__tellDrafts.del_a([], 6))`);
+      assert.equal(await promptOpen(), true, "the first may yet say");
+      assert.deepEqual(await page.run(`window.__asked.sort()`), ["dnt_d", "dnt_e"], "asked again while the first is on its way");
+    };
+    await newerFails();
+    await then(`window.__open()`);
+    assert.equal(await promptOpen(), true, "still a draft");
+    await then(`(window.__asked = [], window.__mute = false, window.__draftNotes = ["dnt_d"], window.__tellDrafts.del_a([]))`);
+    assert.deepEqual(await page.run(`window.__asked.sort()`), ["dnt_d", "dnt_e"], "the newer never answered: asked again");
+    assert.equal(await promptOpen(), false, "sent elsewhere: its reply can go");
+
+    // The first says it can go.
+    o.drafts = ["dnt_d"];
+    await newerFails();
+    await then(`window.__open()`);
     assert.equal(await promptOpen(), false);
   });
 
