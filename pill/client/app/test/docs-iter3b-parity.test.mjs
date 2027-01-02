@@ -1672,6 +1672,93 @@ describe("Iter 3B · a Word file as people send it, drawn live", { skip: browser
     }
   });
 
+  // A press in the tool's own paragraph: its box opened while the tool was being written, and the tool's edit, drawing
+  // that paragraph again, took the box away.
+  test("a press in the same paragraph while a tool is being written keeps its box, its caret and the words typed in it", { timeout: 300_000 }, async (t) => {
+    const { app, k, down, letter, boxed, boxOf, at, release, bold } = await pressApp(t, "Pressed Same");
+    const { Q, until } = k;
+    try {
+      const PLACE = 30;
+      const aligned = (to) => `getComputedStyle(document.querySelector(${Q('[data-block="1"]')})).textAlign === ${J(to)}`;
+      const textOf = () => app.run(`document.querySelector(${boxOf(1)})?.value ?? document.querySelector(${Q('[data-block="1"] [data-text]')})?.textContent ?? null`);
+      const got = {};
+      const E = ["E", "KeyE", 69, CTRL | SHIFT];
+      const R = ["R", "KeyR", 82, CTRL | SHIFT];
+      const B = ["b", "KeyB", 66, CTRL];
+      for (const [when, from, to, keys, landed, typed] of [
+        ["align, words selected", 5, 12, E, aligned("center"), "firmly "],
+        ["align, a caret", 8, 8, R, aligned("right"), "firmly "],
+        ["bold, words selected", 5, 12, B, bold(true), "firmly "],
+        ["bold, a caret", 8, 8, B, bold(false), "firmly "],
+        ["align, nothing typed", 5, 12, E, aligned("center"), ""],
+        ["bold, nothing typed", 5, 12, B, bold(true), ""],
+      ]) {
+        await boxed(1, from, to);
+        await app.run("window.__edits.hold()");
+        await k.key(...keys);
+        await until(`window.__edits.waiting() > 0 && !document.querySelector(${boxOf(1)})`);
+        const was = await textOf();
+        const c = await letter(1, PLACE);
+        await down(c);
+        const early = await release(1, c);
+        if (typed) await k.type(typed);
+        // The box as it stands before the edit lands: gone from the page once its paragraph is drawn again.
+        await app.run(`(window.__box = document.querySelector(${boxOf(1)}), true)`);
+        assert.ok((await app.run("window.__edits.go()")) > 0, `${when}: still being written`);
+        await until("!window.__box?.isConnected");
+        await sleep(HOLD);
+        const after = { ...(await at()), text: await textOf() };
+        await k.type("on ");
+        const then = { ...(await at()), text: await textOf() };
+        got[when] = { early, was, typed, after, then };
+        console.log(`# pressed in the same paragraph, ${when}:`, J(got[when]));
+        // Left, its words are staged and the tool's format is there.
+        if (then.block) await k.key("Escape", "Escape", 27);
+        await until(`!document.querySelector(${boxOf(1)}) && !!document.querySelector(${Q('[data-block="1"] [data-text] span')})`);
+        await until(landed);
+        got[when].left = await textOf();
+      }
+      // At the edit's own pace, the press straight after the key: whichever comes first, its box is there to type in.
+      const own = {};
+      for (const [when, from, to, keys] of [
+        ["align, words selected", 5, 12, E.with(0, "L").with(1, "KeyL").with(2, 76)],
+        ["align, a caret", 8, 8, E],
+        ["bold, words selected", 5, 12, B],
+        ["bold, a caret", 8, 8, B],
+      ]) {
+        const was = await textOf();
+        const c = await letter(1, PLACE);
+        await boxed(1, from, to);
+        await k.key(...keys);
+        await down(c);
+        await release(1, c);
+        await sleep(2000);
+        const after = await at();
+        await k.type("on ");
+        own[when] = { was, after, then: { ...(await at()), text: await textOf() } };
+        console.log(`# pressed in the same paragraph at once, ${when}:`, J(own[when]));
+        if (own[when].then.block) await k.key("Escape", "Escape", 27);
+        await until(`!document.querySelector(${boxOf(1)}) && !!document.querySelector(${Q('[data-block="1"] [data-text] span')})`);
+      }
+      for (const [when, { early, was, typed, after, then, left }] of Object.entries(got)) {
+        assert.equal(early.opened, true, `${when}: the box opened while the tool was being written`);
+        assert.ok(Math.abs(early.caret - PLACE) <= 1, `${when}: the caret where the press landed (${early.caret})`);
+        const put = (words) => was.slice(0, early.caret) + words + was.slice(early.caret);
+        const caret = early.caret + typed.length;
+        assert.deepEqual([after.block, after.from, after.to], ["1", caret, caret], `${when}: the box is still open, its caret where it was`);
+        assert.equal(after.text, put(typed), `${when}: the words typed before the edit landed are kept`);
+        assert.deepEqual([then.block, then.from, then.text], ["1", caret + 3, put(`${typed}on `)], `${when}: typing goes on there`);
+        assert.equal(left, put(`${typed}on `), `${when}: the words stay once the box is left`);
+      }
+      for (const [when, { was, after, then }] of Object.entries(own)) {
+        assert.deepEqual([after.block, after.from], ["1", after.to], `at once, ${when}: the box is open, a caret in it`);
+        assert.deepEqual([then.block, then.from, then.text], ["1", after.from + 3, `${was.slice(0, after.from)}on ${was.slice(after.from)}`], `at once, ${when}: typing goes on there`);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
   // Words selected across two paragraphs, one of them drawn again under the press: one end of the selection moves with
   // its words and the other stays, so the selection is neither gone nor the one the press found, and no box opened.
   test("a press held on words selected across two paragraphs opens a box where it landed when one of them is drawn again under it", { timeout: 300_000 }, async (t) => {

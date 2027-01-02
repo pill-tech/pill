@@ -2175,7 +2175,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    * Runs a tool, a menu item or a shortcut on the words they act on, whichever way it was pressed. The edit box's
    * selection is taken first (or the one taken as a toolbar or menu was pressed): words formatted stay selected and
    * drawn, so the next format finds them; anything else puts the caret back where it was, so typing goes on. Not when
-   * the page was pressed meanwhile: that press has the caret, and the box it opened may hold words typed since.
+   * the page was pressed meanwhile: that press has the caret, and the box it opened may hold words typed since
+   * (in this same paragraph too: it stays open as the tool's edit draws that again, `onBlur`).
    */
   async function keep(run: () => Promise<Range16 | boolean | null>): Promise<void> {
     const box = editNow && editor ? { block: editNow.block, from: editor.selectionStart, to: editor.selectionEnd } : captured;
@@ -4285,9 +4286,14 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             onKeyUp={(e) => trackBox(e.currentTarget)}
             onMouseUp={(e) => trackBox(e.currentTarget)}
             onKeyDown={onEditKey}
-            onBlur={() => {
+            onBlur={(e) => {
               // Only the box left commits: one taken away as its paragraph moved on is drawn again where that stands.
-              if (editNow && whereNow(editNow)?.block === b.block_index) void commitEdit();
+              if (!editNow || whereNow(editNow)?.block !== b.block_index) return;
+              if (shownBlocks.includes(b)) return void commitEdit();
+              // So is one whose paragraph is drawn anew in its place (a tool still being written as the box opened there
+              // has landed): it goes on in the new drawing, its words and its caret as they were (`mountEditor`).
+              editNow = { ...editNow, caret: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd };
+              boxStage.composing(false);
             }}
           />
         </Show>

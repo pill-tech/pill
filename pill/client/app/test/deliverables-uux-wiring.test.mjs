@@ -1224,8 +1224,9 @@ describe("Step 4 addendum (#43660 Design Reads C and D): a failed save in the fa
     const docs = code(read("deliverables/office/DocumentEditor.tsx"));
     assert.match(docs, /const boxStage = idleStage\(\{/);
     assert.match(docs, /const words = draftNow;\s*if \(!paragraphTextOps\(b\.block_index, b\.text, words\)\.length\) return null;/);
-    // Step 4b P1-B: the box is never drawn again under its own stage, so a blur is always the person's own.
-    assert.match(docs, /onBlur=\{\(\) => \{\s*if \(editNow && whereNow\(editNow\)\?\.block === b\.block_index\) void commitEdit\(\);\s*\}\}/);
+    // Step 4b P1-B: the box is never drawn again under its own stage, so a blur is the person's own, but for one whose
+    // paragraph another edit drew anew: that box goes on in the new drawing.
+    assert.match(docs, /onBlur=\{\(e\) => \{\s*if \(!editNow \|\| whereNow\(editNow\)\?\.block !== b\.block_index\) return;\s*if \(shownBlocks\.includes\(b\)\) return void commitEdit\(\);\s*editNow = \{ \.\.\.editNow, caret: e\.currentTarget\.selectionStart, end: e\.currentTarget\.selectionEnd \};/);
     assert.doesNotMatch(docs + read("deliverables/office/PresentationEditor.tsx") + read("deliverables/office/SpreadsheetEditor.tsx"), /restaging/);
     assert.match(docs, /const cellStage = idleStage\(\{/);
     const deck = code(read("deliverables/office/PresentationEditor.tsx"));
