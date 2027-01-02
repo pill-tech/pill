@@ -2030,6 +2030,10 @@ pub struct McpHub {
     /// its manifest says ([`McpHub::host_needs`]).
     #[cfg(test)]
     needs_instead: Mutex<HashMap<String, HostNeeds>>,
+    /// Tests only: what was logged of each View's call not run off a list
+    /// read in part ([`McpHub::view_unread`]).
+    #[cfg(test)]
+    view_cuts: Mutex<Vec<String>>,
     /// Tests only: run once, as the next message is put on its host's line
     /// ([`McpHub::relay`]).
     #[cfg(test)]
@@ -2371,6 +2375,8 @@ impl McpHub {
             envelopes: OnceLock::new(),
             #[cfg(test)]
             needs_instead: Mutex::default(),
+            #[cfg(test)]
+            view_cuts: Mutex::default(),
             #[cfg(test)]
             at_send: Mutex::default(),
         });
@@ -6904,8 +6910,7 @@ impl McpHub {
             Err(why) => return Err(before(why)),
         }
         // Its tools, every page within the hub's bounds.
-        let mut given: Vec<Value> = Vec::new();
-        let mut bytes = 0usize;
+        let mut given = HubListed::default();
         let mut cursor: Option<Value> = None;
         for page in 0..HYDRATE_PAGES_MOST {
             let id = format!("pill-view-list-{page}");
@@ -6919,18 +6924,17 @@ impl McpHub {
             }
             let answer = listed.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
             let Some(result) = answer.filter(|answer| answer.get("error").is_none()).and_then(|answer| answer.get("result")) else { return Err(ViewMcpError::NotRun) };
-            let full = take_page(&mut given, &mut bytes, result);
             cursor = crate::remote_mcp::next_cursor(result);
-            if cursor.is_none() || full {
+            if given.take(result).is_none() {
                 break;
             }
         }
         // Read in part, it says nothing of what is past the end: the same
         // tool listed again, as something else. Nothing is called.
         if cursor.is_some() {
-            return Err(ViewMcpError::NotRun);
+            return Err(self.view_unread(given, &call.integration, &view_remote_server(call)));
         }
-        let tools = given;
+        let tools = given.tools;
         media_render::log_hosted_tool_drift(&s.plan.integration, &tools);
         // Held to the View's level under the sign-in it goes with, and to
         // the input schema approved: else nothing is called.
@@ -6962,6 +6966,22 @@ impl McpHub {
         let Some(mut answer) = answer else { return Err(lost) };
         crate::remote_mcp::scrub_secrets(&mut answer, &s.secrets);
         view_answer(answer, call, lost)
+    }
+
+    /// A View's call not run, its `server`'s tools `listed` with a page left
+    /// unread: which bound cut them short is said in the log, as of the
+    /// hub's own list ([`HubListed::cut_line`]), since the View says only
+    /// that it is unavailable.
+    fn view_unread(&self, mut listed: HubListed, integration: &str, server: &McpServerId) -> ViewMcpError {
+        // Past neither bound, it was the last page read: one whose cursor is
+        // no string is not said to be cut ([`HubListed::take`]).
+        listed.cut.get_or_insert("pages");
+        if let Some(line) = listed.cut_line(Some(integration), server) {
+            eprintln!("{line}");
+            #[cfg(test)]
+            self.view_cuts.lock().unwrap().push(line);
+        }
+        ViewMcpError::NotRun
     }
 
     /// [`McpHub::view_adapter_call`] of a `stdio_mcp` server, on `host`:
@@ -7010,8 +7030,7 @@ impl McpHub {
         if !self.view_host_say(host, &call.integration, &key, self.id("view-initialized"), initialized, false) {
             return Err(ViewMcpError::NotRun);
         }
-        let mut given: Vec<Value> = Vec::new();
-        let mut bytes = 0usize;
+        let mut given = HubListed::default();
         let mut cursor: Option<Value> = None;
         for page in 0..HYDRATE_PAGES_MOST {
             let params = cursor.as_ref().map_or_else(|| serde_json::json!({}), |cursor| serde_json::json!({ "cursor": cursor }));
@@ -7023,18 +7042,17 @@ impl McpHub {
                 return Err(ViewMcpError::NotRun);
             }
             let Some(result) = listed.get("result").filter(|_| listed.get("error").is_none()) else { return Err(ViewMcpError::NotRun) };
-            let full = take_page(&mut given, &mut bytes, result);
             cursor = crate::remote_mcp::next_cursor(result);
-            if cursor.is_none() || full {
+            if given.take(result).is_none() {
                 break;
             }
         }
         // Read in part, it says nothing of what is past the end: the same
         // tool listed again, as something else. Nothing is called.
         if cursor.is_some() {
-            return Err(ViewMcpError::NotRun);
+            return Err(self.view_unread(given, &call.integration, &key.1));
         }
-        let tools = given;
+        let tools = given.tools;
         crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &policy).map_err(|_| ViewMcpError::NotRun)?;
         if !schema_pinned(&tools, &call.tool, &call.tool_schema_sha256) {
             return Err(ViewMcpError::NotRun);
@@ -8114,6 +8132,17 @@ pub struct ViewMcpCall {
 /// any thread's, never given a turn.
 fn view_thread() -> ThreadId {
     ThreadId::parse("thr_00000000000000000000000000").expect("26 Crockford zeroes are a ULID")
+}
+
+/// The id a hosted server a View calls is said by in the log: the one its
+/// profile's threads know it by, a bundle's server by its own. `default`
+/// is the profile's, even where that is a bundle's only server.
+fn view_remote_server(call: &ViewMcpCall) -> McpServerId {
+    let key = call.profile.as_ref().map_or(call.connection_id.as_str(), |p| p.as_str());
+    match call.server.as_str() {
+        "default" => integration_server_id(&call.integration, key),
+        member => integration_server_id(&call.integration, &bundle_member_key(key, member)),
+    }
 }
 
 /// Whether `tool` is listed once with an input schema whose canonical
@@ -22522,9 +22551,11 @@ mod tests {
     }
 
     /// The lists a View's call of `update_item` is tried off: what each is,
-    /// its pages, how many of them are read and whether the tool is called.
-    /// `again` is the tool listed once more, as something else.
-    fn view_lists() -> Vec<(&'static str, Vec<serde_json::Value>, usize, bool)> {
+    /// its pages, how many of them are read, whether the tool is called, and
+    /// how many tools were kept and by which bound where the log says it was
+    /// cut short. `again` is the tool listed once more, as something else.
+    #[allow(clippy::type_complexity)]
+    fn view_lists() -> Vec<(&'static str, Vec<serde_json::Value>, usize, bool, Option<(usize, &'static str)>)> {
         let tool = view_tools(list_schema())["tools"][1].clone();
         let again = serde_json::json!({ "name": "update_item", "annotations": { "destructiveHint": true }, "inputSchema": { "type": "object" } });
         let filler = |n: usize| serde_json::json!({ "name": format!("u{n}") });
@@ -22542,23 +22573,34 @@ mod tests {
         };
         // As many tools as are kept, in one page.
         let full: Vec<serde_json::Value> = std::iter::once(tool.clone()).chain((1..TOOLS_KEPT_MOST).map(filler)).collect();
+        // Its last page read names the next by a number.
+        let mut numbered = long(HYDRATE_PAGES_MOST + 1, &again);
+        numbered[HYDRATE_PAGES_MOST - 1]["nextCursor"] = serde_json::json!(7);
+        let by_pages = Some((HYDRATE_PAGES_MOST, "pages"));
         vec![
-            ("again on a page past those read", long(HYDRATE_PAGES_MOST + 1, &again), HYDRATE_PAGES_MOST, false),
-            ("again past a full page", vec![page(&full, serde_json::json!("c0")), page(std::slice::from_ref(&again), none.clone())], 1, false),
-            ("again on a page read", long(3, &again), 3, false),
-            ("as many pages as are read", long(HYDRATE_PAGES_MOST, &filler(0)), HYDRATE_PAGES_MOST, true),
-            ("a full last page", vec![page(&full, none.clone())], 1, true),
-            ("a full last page, its cursor empty", vec![page(&full, serde_json::json!(""))], 1, true),
+            ("again on a page past those read", long(HYDRATE_PAGES_MOST + 1, &again), HYDRATE_PAGES_MOST, false, by_pages),
+            ("again on a page past those read, its cursor a number", numbered, HYDRATE_PAGES_MOST, false, by_pages),
+            ("again past a full page", vec![page(&full, serde_json::json!("c0")), page(std::slice::from_ref(&again), none.clone())], 1, false, Some((TOOLS_KEPT_MOST, "count"))),
+            ("again on a page read", long(3, &again), 3, false, None),
+            ("as many pages as are read", long(HYDRATE_PAGES_MOST, &filler(0)), HYDRATE_PAGES_MOST, true, None),
+            ("a full last page", vec![page(&full, none.clone())], 1, true, None),
+            ("a full last page, its cursor empty", vec![page(&full, serde_json::json!(""))], 1, true, None),
         ]
+    }
+
+    /// All that is logged of a View's call not run off a list cut short
+    /// after `read` pages: no tool's name, no cursor.
+    fn view_cut_said(integration: &str, server: &McpServerId, read: usize, cut: Option<(usize, &str)>) -> Vec<String> {
+        cut.map(|(kept, reason)| format!("pill-hub: the hub's own list of an MCP server's tools was cut short: integration={integration} server={} kept={kept} dropped=0 pages={read} reason={reason}", server.as_str())).into_iter().collect()
     }
 
     /// `itm_01MBAZ8N5ZSJXQS8VFXPX01TV6`: a View's call of a hosted server's
     /// tool is never made off a list with a page left unread, which may list
-    /// it again as something else; off one read to its end it is, however
-    /// many pages or tools.
+    /// it again as something else, and the log says what cut it short; off
+    /// one read to its end it is, however many pages or tools.
     #[tokio::test]
     async fn a_views_call_is_never_made_off_a_list_with_a_page_unread() {
-        for (n, (what, pages, read, called)) in view_lists().into_iter().enumerate() {
+        for (n, (what, pages, read, called, cut)) in view_lists().into_iter().enumerate() {
             let (hub, _node, _sent, dir) = a_hub(&format!("view-unread-{n}")).await;
             let script = Arc::new(Script::default());
             hub.set_remote_transport(script.clone());
@@ -22576,6 +22618,8 @@ mod tests {
             }
             let listed = bodies(&script).iter().filter(|body| body["method"] == "tools/list").count();
             assert_eq!((listed, calls_sent(&script)), (read, usize::from(called)), "{what}");
+            let server = integration_server_id("coingecko", "con_01ARZ3NDEKTSV4RRFFQ69G5F01");
+            assert_eq!(*hub.view_cuts.lock().unwrap(), view_cut_said("coingecko", &server, read, cut), "{what}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -22584,7 +22628,7 @@ mod tests {
     /// `stdio_mcp` server on its host.
     #[tokio::test]
     async fn a_views_stdio_call_is_never_made_off_a_list_with_a_page_unread() {
-        for (n, (what, pages, read, called)) in view_lists().into_iter().enumerate() {
+        for (n, (what, pages, read, called, cut)) in view_lists().into_iter().enumerate() {
             let (hub, node, mut sent, dir) = a_hub(&format!("view-host-unread-{n}")).await;
             hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, held: HOLDS, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
             let call = ViewMcpCall { integration: "openscad".into(), ..view_call("update_item", true, CapabilityTier::Standard, Some(node.clone())) };
@@ -22592,9 +22636,10 @@ mod tests {
                 let hub = hub.clone();
                 tokio::spawn(async move { hub.view_adapter_call(call).await })
             };
-            let (mut listed, mut calls) = (0, 0);
+            let (mut listed, mut calls, mut server) = (0, 0, None);
             // Until its session is closed on its host.
             while let HubFrame::McpProxyReq(req) = next_req(&mut sent).await {
+                server = Some(req.server.clone());
                 let result = match req.message["method"].as_str().unwrap_or_default() {
                     "initialize" => serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
                     "notifications/initialized" => continue,
@@ -22617,6 +22662,7 @@ mod tests {
                 assert_eq!(got, Err(ViewMcpError::NotRun), "{what}");
             }
             assert_eq!((listed, calls), (read, usize::from(called)), "{what}");
+            assert_eq!(*hub.view_cuts.lock().unwrap(), view_cut_said("openscad", &server.expect(what), read, cut), "{what}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
