@@ -3096,8 +3096,11 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
 /// the one that unpinned it. Either way it is held to the walls of where it
 /// lands then (`remote::check_move`): wherever the hub sends it, or, for one
 /// that stays, the machine it stays on. So a thread kept on a machine turned
-/// off by more than its pin is not unpinned from elsewhere: it would wait there
-/// all the same, and is refused with what would let it run.
+/// off by more than its pin is not unpinned from elsewhere, though unpinning it
+/// moves nothing and the hub may go on running it there
+/// (`pill_hub::targets::exec_withheld` holds back none that lives there or that
+/// the member placed): a thread changes nothing of where another runs on a
+/// machine that takes no work from elsewhere, and is told what would let it.
 pub(crate) fn thread_pin_place(ctx: &mut Ctx, a: &ThreadPinPlace) -> R<Output> {
     let mut row: Thread = ctx.need(a.thread.as_str())?;
     own_or_member(ctx, &row, "thread.pin_place")?;

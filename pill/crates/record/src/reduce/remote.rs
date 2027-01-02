@@ -493,7 +493,7 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
             Ok(crosses.then_some(Onto::Machine(dest)))
         }
         Lands::Pool => {
-            let machines = machines_reaching(ctx, after)?;
+            let machines = machines_for(ctx, after)?;
             if machines.is_empty() {
                 // No machine may take it yet.
                 let loose = before.map(|before| let_loose(ctx, before, home.as_ref())).transpose()?.unwrap_or(false);
@@ -614,19 +614,46 @@ impl Fleet {
         Ok(Fleet { places: ctx.list::<Place>("1", &[])?, nodes: ctx.list::<Node>("1", &[])? })
     }
 
-    /// [`machines_reaching`], of this fleet.
+    /// The machines that reach `thread`'s work.
     fn reaching(&self, ctx: &Ctx, thread: &Thread) -> R<impl Iterator<Item = &Node>> {
         let reaching = super::reach::reaching(ctx, thread)?;
         Ok(self.nodes.iter().filter(move |n| n.is_machine() && pill_proto::targets::machine_reaches(&[], &self.places, &n.id, Some(n), false, &reaching)))
     }
+
+    /// [`machines_for`], of this fleet: those of the places the hub would pick
+    /// from (`fallback::offered`), and of the one `thread` was let in at where
+    /// its role may use it still: the hub keeps it there while it can, whatever
+    /// its project offers. Where no place takes threads at all, the hub's own
+    /// node runs one whose role names none: any that reaches it then.
+    fn may_take(&self, ctx: &Ctx, thread: &Thread) -> R<Vec<&Node>> {
+        let role = thread.role.as_ref().map(|id| ctx.get::<Role>(id.as_str())).transpose()?.flatten();
+        let confined = crate::may::confined_to(role.as_ref());
+        if confined.is_none() && !self.places.iter().any(|p| p.kind.takes_threads()) {
+            return Ok(self.reaching(ctx, thread)?.collect());
+        }
+        let project = thread.project.as_ref().map(|id| ctx.get::<Project>(id.as_str())).transpose()?.flatten();
+        let reaching = super::reach::reaching(ctx, thread)?;
+        let mut places = crate::fallback::offered(&self.places, &reaching, project.as_ref(), role.as_ref());
+        places.extend(self.may_leave(thread).filter(|p| reaching.covers(&p.reach) && confined.is_none_or(|only| only.contains(&p.id))));
+        Ok(self.nodes.iter().filter(|n| n.is_machine() && places.iter().any(|p| p.node.as_ref() == Some(&n.id))).collect())
+    }
+
+    /// The place `thread` was let in at, where the hub may run it at another
+    /// (`fallback::may_leave`).
+    fn may_leave(&self, thread: &Thread) -> Option<&Place> {
+        let at = thread.place.as_ref()?;
+        self.places.iter().find(|p| p.id == *at && p.kind.takes_threads() && crate::fallback::may_leave(thread, p))
+    }
 }
 
-/// The machines `thread` may be sent to when nothing names one: each that
-/// reaches its work. One the member paused or turned off counts: the thread
-/// may be placed there once he resumes it, and no wall is weighed again then
-/// (`pill_hub::targets::exec_withheld` looks only at its remote commands).
-fn machines_reaching(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
-    Ok(Fleet::read(ctx)?.reaching(ctx, thread)?.cloned().collect())
+/// The machines `thread` may be sent to when nothing names one: each of a place
+/// that reaches its work, that its project offers (where it offers any that
+/// does) and that its role may use ([`Fleet::may_take`]). One the member paused
+/// or turned off counts: the thread may be placed there once he resumes it, and
+/// no wall is weighed again then (`pill_hub::targets::exec_withheld` looks only
+/// at its remote commands).
+fn machines_for(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
+    Ok(Fleet::read(ctx)?.may_take(ctx, thread)?.into_iter().cloned().collect())
 }
 
 /// Holds a thread the calling thread starts (`before` none) or moves to the
@@ -669,11 +696,14 @@ fn held_in_vm(ctx: &Ctx, caller: &Thread, after: &Thread) -> R<()> {
 /// Where a thread may run from now on: where it lands, and the machines that
 /// may take it there (none where it lands off every one of the owner's, or on
 /// one that does not reach its work). One paused or off counts: it may take
-/// the thread later.
+/// the thread later. `at` is the machine of the place it was let in at, where
+/// the hub may run it at another: it is there until that one is away or no
+/// longer may take it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stands {
     lands: Lands,
     on: BTreeSet<NodeId>,
+    at: Option<NodeId>,
 }
 
 impl Stands {
@@ -682,22 +712,27 @@ impl Stands {
         let on = match &lands {
             Lands::Away => BTreeSet::new(),
             Lands::Machine(node) => fleet.reaching(ctx, thread)?.filter(|n| n.id == *node).map(|n| n.id.clone()).collect(),
-            Lands::Pool => fleet.reaching(ctx, thread)?.map(|n| n.id.clone()).collect(),
+            Lands::Pool => fleet.may_take(ctx, thread)?.into_iter().map(|n| n.id.clone()).collect(),
         };
-        Ok(Stands { lands, on })
+        let at = match &lands {
+            Lands::Pool => fleet.may_leave(thread).and_then(|p| p.node.clone()).filter(|node| on.contains(node)),
+            _ => None,
+        };
+        Ok(Stands { lands, on, at })
     }
 
     /// Whether one that stood so and stands as `now` goes on where it was: it
-    /// lands the same, and no machine may take it that might not before.
+    /// lands the same, no machine may take it that might not before, and the one
+    /// it was at still may: else it goes from there to another.
     fn holds(&self, now: &Stands) -> bool {
-        self.lands == now.lands && now.on.is_subset(&self.on)
+        self.lands == now.lands && now.on.is_subset(&self.on) && self.at.as_ref().is_none_or(|at| now.on.contains(at))
     }
 }
 
 /// Whether a thread moved between projects goes on where it was: what it
-/// inherits there names the same machine, or none as before, and no machine
-/// reaches it there that did not before ([`Stands`]). Such a move puts
-/// nothing on another machine.
+/// inherits there names the same machine, or none as before, no machine may
+/// take it there that might not before, and the one of the place it was let in
+/// at still may ([`Stands`]). Such a move puts nothing on another machine.
 pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
     let fleet = Fleet::read(ctx)?;
     Ok(Stands::of(ctx, &fleet, before)?.holds(&Stands::of(ctx, &fleet, after)?))
@@ -855,7 +890,7 @@ fn elsewhere(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<bool> {
     Ok(match lands(ctx, after)? {
         Lands::Away => false,
         Lands::Machine(dest) => home.as_ref() != Some(&dest),
-        Lands::Pool => machines_reaching(ctx, after)?.iter().any(|m| Some(&m.id) != home.as_ref()),
+        Lands::Pool => machines_for(ctx, after)?.iter().any(|m| Some(&m.id) != home.as_ref()),
     })
 }
 
@@ -883,7 +918,7 @@ fn takes_it_there(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<bool>
 /// yet.
 fn some_machine_on(ctx: &Ctx, caller: Option<&Thread>, after: &Thread) -> R<()> {
     let home = caller.map(|caller| home_node(ctx, caller)).transpose()?.flatten();
-    let machines = machines_reaching(ctx, after)?;
+    let machines = machines_for(ctx, after)?;
     if machines.is_empty() || machines.iter().any(|m| m.remote_commands || Some(&m.id) == home.as_ref()) {
         return Ok(());
     }
@@ -946,6 +981,11 @@ const LEFT_TASK: &str = "the thread that placed this task is held to an Isolated
 /// What a thread whose approvals ask everything is told when a task it
 /// files, hands on or dispatches would run on another machine.
 const TASK_ASKS: &str = "this task would run on another machine, and approvals here ask the member before that: start its worker with `thread_create` (with `claim_item`), which asks him, or leave the machine out";
+
+/// [`TASK_ASKS`], where nothing keeps the task's worker on one machine: a place
+/// the task only needs does not (`fallback::may_leave`), though it may be on the
+/// filer's own.
+const TASK_MAY_LEAVE: &str = "this task could run on another machine, and approvals here ask the member before that: start its worker with `thread_create` (with `claim_item`), which asks him, or, for one that can run on your own machine, name that machine's place as its `place`";
 
 /// A place a thread names for a task (its `place`, or one it `needs`): one
 /// its work reaches, any other reading as not there; and, where the task's
@@ -1063,7 +1103,7 @@ pub(crate) fn check_start(ctx: &Ctx, by: &ThreadId, worker: &Thread) -> R<()> {
         None => ctx.get::<Workspace>(WORKSPACE_KEY)?.is_some_and(|w| w.asks_first == AsksFirst::Everything),
     };
     if asks {
-        return not_allowed(TASK_ASKS);
+        return not_allowed(if lands(ctx, worker)? == Lands::Pool { TASK_MAY_LEAVE } else { TASK_ASKS });
     }
     Ok(())
 }
