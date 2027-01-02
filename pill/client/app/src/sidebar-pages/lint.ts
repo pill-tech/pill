@@ -258,6 +258,8 @@ interface Part {
 interface Script extends Part {
   /** Whether it runs as a module, which has no HTML-like comments: `a<!--b` compares there. */
   module: boolean;
+  /** What {@link readOnce} keeps. */
+  read?: Read;
 }
 
 interface Parsed {
@@ -490,7 +492,10 @@ const KIT3_TONES = ["ok", "warn", "info", "merged", "muted"];
 /** The icons kit 3 adds. */
 const KIT3_ICONS = KIT_ICON_NAMES.filter((n) => !ICON_NAMES.includes(n));
 
-const isIdent = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_-]/.test(c);
+/** Which of ASCII `of` has: a look-up, since a hostile Page has millions of characters to ask about and a RegExp each is slow. */
+const asciiOf = (of: RegExp) => Uint8Array.from({ length: 128 }, (_, i) => (of.test(String.fromCharCode(i)) ? 1 : 0));
+const IDENT = asciiOf(/[A-Za-z0-9_-]/);
+const isIdent = (c: string | undefined) => c !== undefined && IDENT[c.charCodeAt(0)] === 1;
 const isQuote = (c: string | undefined) => c === '"' || c === "'" || c === "`";
 
 /** Past the whitespace from `i`, and back over the whitespace before `i`, as a script reads it: U+2028 and a no-break space too. */
@@ -1246,15 +1251,19 @@ type Literal = { text: string; at: number; sure: boolean };
  * and those {@link readJs} tells that these pass over, which a template puts in. The first alone see a tag in a template
  * inside another. The hub's `literals` reads alike.
  */
-function literals({ text: js, module }: Script): Literal[] {
+function literals(s: Script): Literal[] {
+  const js = s.text;
   const sure: Literal[] = [];
-  readJs(js, module, (part, from, to) => {
+  const { parts, ends } = readOnce(s);
+  for (let p = 0; p < parts.length; p++) {
+    const from = ends[2 * p]!;
+    const to = ends[2 * p + 1]!;
     // What follows a `${…}` in a template starts past its `}`, and only a template has a `${` right past what is told of it.
-    if (part === "string" && js[from - 1] !== "}") sure.push({ text: js.slice(from, js.startsWith("${", to) ? to + 2 : to), at: from, sure: true });
-  });
+    if (parts[p] === "string" && js[from - 1] !== "}") sure.push({ text: js.slice(from, js.startsWith("${", to) ? to + 2 : to), at: from, sure: true });
+  }
   const out: Literal[] = [];
   let k = 0;
-  for (const l of quoted(blankParts(js, module, (part) => part !== "string"))) {
+  for (const l of quoted(blankParts(s, "comment regex"))) {
     while (k < sure.length && sure[k]!.at < l.at) out.push(sure[k++]!);
     const same = sure[k]?.at === l.at;
     if (same) k++;
@@ -1303,7 +1312,8 @@ function before(js: string, at: number): string {
 }
 
 /** Whether `c` may be part of a name in a script: any letter past ASCII too (`\u00e9pill` is no `pill`), and a private name's `#`. */
-const inName = (c: string | undefined) => c !== undefined && (/[A-Za-z0-9_$#]/.test(c) || (c > "\x7f" && !isWide(c)));
+const inName = (c: string | undefined) => c !== undefined && (c > "\x7f" ? !isWide(c) : IN_NAME[c.charCodeAt(0)] === 1);
+const IN_NAME = asciiOf(/[A-Za-z0-9_$#]/);
 /** The spaces past ASCII, which end a name. The hub's `wide_space`. */
 const isWide = (c: string) => c > "\x7f" && /[\p{White_Space}\ufeff]/u.test(c);
 
@@ -1339,7 +1349,7 @@ function pastGap(js: string, from: number, most: number, module: boolean): numbe
   let lineStart = false;
   let i = from;
   for (;;) {
-    for (; i < most && (isJsSpace(js[i]) || isWide(js[i]!)); i++) lineStart ||= LINE_END.test(js[i]!);
+    for (; i < most && (isJsSpace(js[i]) || isWide(js[i]!)); i++) lineStart ||= isLineEnd(js[i]);
     if (i >= most) return ended;
     if (js.startsWith("//", i) || (!module && htmlComment(js, i, lineStart))) {
       i = lineEnd(js, i, most);
@@ -1370,9 +1380,9 @@ function globalPill(js: string, end: number): boolean {
  * `function pill`), sets (`pill = …`, `[pill] = …`, `for (pill of …)`) or takes (`(pill) => …`, `catch (pill)`). A `with (…)`
  * may bring one too. One it only hands on (`draw(pill)`, `{ pill }`) is the SDK. The hub's `own_pill` answers the same.
  */
-function ownPill({ text: js, module }: Script): boolean {
-  if (!js.includes("pill")) return false;
-  const code = blankJs(js, false, module);
+function ownPill(s: Script): boolean {
+  if (!s.text.includes("pill")) return false;
+  const code = blankJs(s, false);
   for (const { index: at } of code.matchAll(/with/g)) if (!inName(code[at - 1]) && code[backJs(code, at) - 1] !== "." && code[pastJs(code, at + 4)] === "(") return true;
   /** Each opening bracket's closing one, and each place's innermost bracket: worked out once, and only where one is needed. */
   let nest: ReturnType<typeof nestOf> | null = null;
@@ -1388,11 +1398,11 @@ function ownPill({ text: js, module }: Script): boolean {
     if (/^(?:(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^])?=(?!=)|of(?![\w$]))/.test(code.slice(to, to + 5))) return true;
     if (!/[,)\]}]/.test(code[to] ?? "")) continue;
     nest ??= nestOf(code, ats);
-    let open = nest.round.get(at);
-    while (open !== undefined && !seen.has(open)) {
+    let open = nest.round[at]!;
+    while (open >= 0 && !seen.has(open)) {
       seen.add(open);
-      const close = nest.closes.get(open);
-      if (close === undefined) break;
+      const close = nest.closes[open]!;
+      if (close < 0) break;
       const next = pastJs(code, close + 1);
       if (code[open] === "(") {
         // What a function takes, or a `catch`: never what an `if (…) {` asks.
@@ -1401,27 +1411,27 @@ function ownPill({ text: js, module }: Script): boolean {
       }
       // Taken out of a list or an object.
       if (/^(?:=(?![=>])|of(?![\w$]))/.test(code.slice(next, next + 3))) return true;
-      open = nest.round.get(open);
+      open = nest.round[open]!;
     }
   }
   return false;
 }
 
-/** The brackets of `code` (strings and comments blanked): which closes which, and what is right round each of `ats` and each bracket. */
-function nestOf(code: string, ats: readonly number[]): { closes: Map<number, number>; round: Map<number, number> } {
-  const closes = new Map<number, number>();
-  const round = new Map<number, number>();
+/** The brackets of `code` (strings and comments blanked): by where it is, which closes which, and what is right round each of `ats` and each bracket; -1 for none. */
+function nestOf(code: string, ats: readonly number[]): { closes: Int32Array; round: Int32Array } {
+  const closes = new Int32Array(code.length).fill(-1);
+  const round = new Int32Array(code.length).fill(-1);
   const stack: number[] = [];
   let k = 0;
   for (let i = 0; i < code.length; i++) {
     const c = code[i]!;
     if (i === ats[k]) {
-      if (stack.length) round.set(i, stack[stack.length - 1]!);
+      if (stack.length) round[i] = stack[stack.length - 1]!;
       k++;
     } else if (c === "(" || c === "[" || c === "{") {
-      if (stack.length) round.set(i, stack[stack.length - 1]!);
+      if (stack.length) round[i] = stack[stack.length - 1]!;
       stack.push(i);
-    } else if ((c === ")" || c === "]" || c === "}") && stack.length) closes.set(stack.pop()!, i);
+    } else if ((c === ")" || c === "]" || c === "}") && stack.length) closes[stack.pop()!] = i;
   }
   return { closes, round };
 }
@@ -1494,7 +1504,7 @@ class Calls {
   /** The quotes of the addresses, in order. */
   private readonly ats: readonly number[];
   /** The script with its comments, strings and regexes blanked, and what is round each of `ats`: worked out once, and only where one is needed. */
-  private nest: { bare: string; round: Map<number, number> } | null = null;
+  private nest: { bare: string; round: Int32Array } | null = null;
   /** What each call looked at is, by its `(` or its first object's `{`. */
   private readonly seen = new Map<number, Call>();
 
@@ -1511,17 +1521,17 @@ class Calls {
    */
   load(at: number): boolean {
     if (!this.nest) {
-      const bare = blankParts(this.s.text, this.s.module, () => true);
+      const bare = blankParts(this.s, "comment string regex");
       this.nest = { bare, round: nestOf(bare, this.ats).round };
     }
     const { bare, round } = this.nest;
-    const open = round.get(at);
+    const open = round[at] ?? -1;
     let call: Call | undefined = "";
-    if (open !== undefined) {
+    if (open >= 0) {
       call = this.seen.get(open);
       if (call === undefined) this.seen.set(open, (call = this.round(bare, open)));
     }
-    return call === "loads" || saysLoad(expressionBefore(this.code, at, open !== undefined && bare[open] === "(" ? open : null, call === "pill" ? bare : null), false);
+    return call === "loads" || saysLoad(expressionBefore(this.code, at, open >= 0 && bare[open] === "(" ? open : null, call === "pill" ? bare : null), false);
   }
 
   /** What the bracket at `open` makes of an address right in it. */
@@ -1556,29 +1566,27 @@ function callOf(js: string, code: string, bare: string, paren: number, own: bool
 
 /**
  * The code just before `at`, at most 80 bytes back, as the hub counts: back over a line's end too where what is before it
- * goes on past it, every run of spaces as one. A `_` stands for the rest of a name it starts in. `paren`: the `(` `at` is
- * right in, if it is in one. `pills`: `at` is right in what a call of Pill's own is given, whose word it is but for what a
+ * goes on past it, every run of spaces counted as one (and left as it is: no word {@link saysLoad} looks for has one in
+ * it). A `_` stands for the rest of a name it starts in. `paren`: the `(` `at` is right in, if it is in one. `pills`: `at` is right in what a call of Pill's own is given, whose word it is but for what a
  * callback does with it (`() => img.src = …`) and what it is set to on the way (`img.src = …`): that alone, then, and the
  * script with its comments, strings and regexes blanked. The hub's `expression_before`.
  */
 function expressionBefore(code: string, at: number, paren: number | null, pills: string | null): string {
-  let said = "";
   let i = at;
-  /** From `i` to here is what stands before `said` and is not in it yet: put there a piece at a time. */
-  let to = at;
-  /** In a call of Pill's own: the brackets closed and not yet opened, how much of the end of `said` is past what is set, and whether a callback starts it. */
+  /** In a call of Pill's own: the brackets closed and not yet opened, where what is set ends, and whether a callback starts it. */
   let closed = 0;
   let set: number | null = null;
   let callback = false;
   for (let left = 80; left > 0 && i > 0; ) {
-    const from = backJs(code, i);
+    const c = code.charCodeAt(i - 1);
+    // No character from `!` to the end of ASCII is a space: most are told from one at once.
+    const from = c > 0x20 && c < 0x80 ? i : backJs(code, i);
     if (from < i) {
       const last = from > 0 ? code[from - 1]! : " ";
       const goesOn = "(=?:&|+>.!".includes(last) || "(=?:&|+.".includes(code[i]!) || (last === "," && paren !== null && paren < from) || (last === "{" && code[from - 2] === "$");
       if (!goesOn && LINE_END.test(code.slice(from, i))) break;
-      said = ` ${code.slice(i, to)}${said}`;
       left--;
-      i = to = from;
+      i = from;
       continue;
     }
     if (pills !== null) {
@@ -1591,17 +1599,15 @@ function expressionBefore(code: string, at: number, paren: number | null, pills:
       else if (closed === 0 && b === ">" && pills[i - 2] === "=") {
         callback = true;
         break;
-      } else if (closed === 0 && b === "=" && set === null && pills[i] !== "=" && pills[i] !== ">" && !(i > 1 && "=!<>".includes(pills[i - 2]!))) set = said.length + to - i;
+      } else if (closed === 0 && b === "=" && set === null && pills[i] !== "=" && pills[i] !== ">" && !(i > 1 && "=!<>".includes(pills[i - 2]!))) set = i;
     }
-    const c = code.charCodeAt(i - 1);
     const pair = c >= 0xdc00 && c <= 0xdfff && i > 1;
     left -= c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
     if (left < 0) break;
     i -= pair ? 2 : 1;
   }
-  said = code.slice(i, to) + said;
-  if (inName(code[i - 1])) said = `_${said}`;
-  return pills === null || callback ? said : set === null ? "" : said.slice(0, said.length - set);
+  const to = pills === null || callback ? at : set;
+  return to === null ? "" : (inName(code[i - 1]) ? "_" : "") + code.slice(i, to);
 }
 
 /**
@@ -1772,7 +1778,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
   const own = doc.scripts.some(ownPill);
   for (const s of doc.scripts) {
     if (done()) return result();
-    const code = blankJs(s.text, true, s.module);
+    const code = blankJs(s, true);
     const scan = (rule: Rule, re: RegExp, text = s.text) => {
       for (const m of text.matchAll(re)) {
         if (full(rule)) break;
@@ -1876,7 +1882,7 @@ const isLineEnd = (c: string | undefined) => c === "\n" || c === "\r" || c === "
 /** Where the line `from` is on ends, as a script's `//` reads it: at any of its line ends, or at `most`. */
 function lineEnd(js: string, from: number, most: number): number {
   let i = from;
-  while (i < most && !LINE_END.test(js[i]!)) i++;
+  while (i < most && !isLineEnd(js[i])) i++;
   return i;
 }
 
@@ -1899,22 +1905,52 @@ type Arrow = { readonly depth: number; readonly asks: number; readonly words: Wo
 /**
  * A script with its comments blanked and, unless `keepStrings`, what is inside its string literals ('…', "…", `…`,
  * escapes read) blanked too: the same length, every line break kept, so an offset in it is the same offset in the
- * script. `module`: the script is one. The hub's `blank_js` reads alike.
+ * script. The hub's `blank_js` reads alike.
  */
-function blankJs(js: string, keepStrings: boolean, module: boolean): string {
-  return blankParts(js, module, (part) => part === "comment" || (part === "string" && !keepStrings));
+function blankJs(s: Script, keepStrings: boolean): string {
+  return blankParts(s, keepStrings ? "comment" : "comment string");
 }
 
-/** The same, with the parts blanked that `blanks` says. */
-function blankParts(js: string, module: boolean, blanks: (part: JsPart) => boolean): string {
+/** The same, with the parts blanked that `blanks` names. */
+function blankParts(s: Script, blanks: Blanks): string {
+  const read = readOnce(s);
+  const known = read.blanked[blanks];
+  if (known !== undefined) return known;
+  const js = s.text;
+  const { parts, ends } = read;
+  const named = blanks.split(" ");
   let out = "";
   let done = 0;
-  readJs(js, module, (part, from, to) => {
-    if (!blanks(part)) return;
+  for (let k = 0; k < parts.length; k++) {
+    const from = ends[2 * k]!;
+    const to = ends[2 * k + 1]!;
+    if (from === to || !named.includes(parts[k]!)) continue;
     out += js.slice(done, from) + js.slice(from, to).replace(/[^\n]/g, " ");
     done = to;
-  });
-  return out + js.slice(done);
+  }
+  out += js.slice(done);
+  read.blanked[blanks] = out;
+  return out;
+}
+
+/** The parts {@link blankParts} blanks. */
+type Blanks = "comment" | "comment string" | "comment regex" | "comment string regex";
+
+/** What {@link readJs} tells of a script: each part, where each starts and ends by turns, and the script with some of them blanked as it is asked for. */
+type Read = { readonly parts: JsPart[]; readonly ends: number[]; readonly blanked: { [blanks in Blanks]?: string } };
+
+/** What {@link readJs} tells of `s`, which is walked once however many rules ask: the walk is most of what a lint takes. */
+function readOnce(s: Script): Read {
+  if (!s.read) {
+    const parts: JsPart[] = [];
+    const ends: number[] = [];
+    readJs(s.text, s.module, (part, from, to) => {
+      parts.push(part);
+      ends.push(from, to);
+    });
+    s.read = { parts, ends, blanked: {} };
+  }
+  return s.read;
 }
 
 /** What of a script is no code, as {@link readJs} tells it: of a template, a `string` is up to what it puts in; a `regex` is whole, but for its flags. */
@@ -1940,11 +1976,27 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
   let statement = true;
   /** How many `?` in this `{…}` still wait for their `:`. */
   let asks = 0;
-  /** Each `{` and `${` still open: what it is, and the `asks` and the words around it. `sets`: it is a class's, and past the `=` of a member, so that what comes is a value and no member's name. */
-  const braces: { brace: Brace; asks: number; words: Words; sets: boolean }[] = [];
+  /** Each `{` and `${` still open: what it is, and the `asks` and the words around it. Lists and no objects, as the `(` and `[` are. */
+  const braces: Brace[] = [];
+  const asked: number[] = [];
+  const arounds: Words[] = [];
+  /** Whether the innermost `{` is a class's, and past the `=` of a member, so that what comes is a value and no member's name; and, in `setsOut`, each one's around it. */
+  let sets = false;
+  const setsOut: boolean[] = [];
   const open = (brace: Brace, around: Words) => {
-    braces.push({ brace, asks, words: around, sets: false });
+    braces.push(brace);
+    asked.push(asks);
+    arounds.push(around);
+    setsOut.push(sets);
     asks = 0;
+    sets = false;
+  };
+  /** Closes the innermost `{`, with the `asks` and the words around it again. */
+  const shut = (): Brace | undefined => {
+    asks = asked.pop() ?? 0;
+    words = arounds.pop() ?? words;
+    sets = setsOut.pop() ?? false;
+    return braces.pop();
   };
   const push = (round: Said) => {
     rounds.push(round);
@@ -1953,14 +2005,14 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
   };
   /** Whether the innermost `{` is an object's or a class's, where a name before a `(` is a method's. */
   const inBody = () => {
-    const within = braces.length > 0 ? braces[braces.length - 1]!.brace : "";
+    const within = braces.length > 0 ? braces[braces.length - 1]! : "";
     return within === "object" || within === "class" || within === "class value";
   };
   /** Whether a member of an object or a class is named here: right in its `{`, and not in what a class's member is set to. The hub's `names_member`. */
-  const namesMember = () => inBody() && !braces[braces.length - 1]!.sets && (withins.length === 0 || withins[withins.length - 1]! < braces.length);
+  const namesMember = () => !sets && inBody() && (withins.length === 0 || withins[withins.length - 1]! < braces.length);
   /** What a class's member is set to starts, or is over. */
-  const setTo = (sets: boolean) => {
-    if (braces.length > 0) braces[braces.length - 1]!.sets = sets;
+  const setTo = (to: boolean) => {
+    sets = to && braces.length > 0;
   };
   /** Each class whose `{` is still to come: whether it is a value, and how many brackets are open around it. */
   const classes: { brace: "class" | "class value"; depth: number }[] = [];
@@ -2000,7 +2052,7 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       continue;
     }
     if (isJsSpace(c) || isWide(c)) {
-      if (LINE_END.test(c)) {
+      if (isLineEnd(c)) {
         lineStart = true;
         if (said === "ends") statement = true;
         if (isAsync(said)) said = "";
@@ -2012,7 +2064,7 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
     const past = lineStart && value && !dot;
     lineStart = false;
     const depth = rounds.length + braces.length;
-    const putsEnd = c === "}" && braces[braces.length - 1]?.brace === "put";
+    const putsEnd = c === "}" && braces[braces.length - 1] === "put";
     if (c === '"' || c === "'" || c === "`" || putsEnd) {
       if (past && (c === '"' || c === "'")) setTo(false);
       dot = statement = false;
@@ -2027,7 +2079,7 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       }
       if (putsEnd) {
         endArrows(depth);
-        ({ asks, words } = braces.pop()!);
+        shut();
       }
       const from = ++i;
       while (i < n && js[i] !== "`") {
@@ -2120,7 +2172,7 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
     const wasStatement = statement;
     const was: Said = said;
     const member = namesMember();
-    const inClass = member && braces[braces.length - 1]!.brace !== "object";
+    const inClass = member && braces[braces.length - 1] !== "object";
     said = "";
     if (c === "#") said = named(was);
     else if (c === "*") {
@@ -2167,10 +2219,8 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       statement = brace !== "object";
     } else if (c === "}") {
       endArrows(depth);
-      const closed = braces.pop();
-      asks = 0;
-      if (closed) ({ asks, words } = closed);
-      value = closed?.brace === "object" || closed?.brace === "function" || closed?.brace === "class value";
+      const closed = shut();
+      value = closed === "object" || closed === "function" || closed === "class value";
       statement = !value;
     } else if (c === "," || c === ";") endArrows(depth);
     else if (c === "?") {
@@ -2180,7 +2230,7 @@ function readJs(js: string, module: boolean, told: (part: JsPart, from: number, 
       // A `?`'s, a property's, or a label's and a `case`'s.
       endArrows(depth, asks);
       if (asks > 0) asks--;
-      else statement = braces[braces.length - 1]?.brace !== "object";
+      else statement = braces[braces.length - 1] !== "object";
     }
     // A `;`, the body of a method or of an arrow, or a private name on a new line: what a member is set to is over.
     if (statement || (c === "#" && past)) setTo(false);
@@ -2198,10 +2248,10 @@ function regexEnd(js: string, at: number): { end: number; closed: boolean } {
   let inClass = false;
   for (let i = at + 1; i < js.length; i++) {
     const c = js[i]!;
-    if (LINE_END.test(c)) return { end: i, closed: false };
+    if (isLineEnd(c)) return { end: i, closed: false };
     if (c === "\\") {
       // What it escapes, but never the line's end.
-      if (!LINE_END.test(js[i + 1] ?? "")) i++;
+      if (!isLineEnd(js[i + 1])) i++;
     } else if (c === "[") inClass = true;
     else if (c === "]") inClass = false;
     else if (c === "/" && !inClass) return { end: i + 1, closed: true };
@@ -2209,7 +2259,8 @@ function regexEnd(js: string, at: number): { end: number; closed: boolean } {
   return { end: js.length, closed: false };
 }
 
-const isJsIdent = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
+const JS_IDENT = asciiOf(/[A-Za-z0-9_$]/);
+const isJsIdent = (c: string | undefined) => c !== undefined && JS_IDENT[c.charCodeAt(0)] === 1;
 const isJsSpace = (c: string | undefined) => c === " " || c === "\n" || c === "\t" || c === "\r" || c === "\f" || c === "\v";
 
 /** The member a script reaches after `at` (`.name` or `?.name`, spaces round the dot): its name and where it ends. */
@@ -2334,7 +2385,7 @@ function kit2(doc: Parsed, add: (rule: Rule, at: number, excerpt: string) => voi
   const later: [Rule, number, string][] = [];
   for (const s of doc.scripts) {
     const raw = s.text;
-    const code = blankJs(raw, false, s.module);
+    const code = blankJs(s, false);
     for (let at = code.indexOf("pill"); at >= 0; at = code.indexOf("pill", at + 1)) {
       // The global pill: bare, or window.pill, self.pill, globalThis.pill; never another object's.
       if ((at > 0 && isJsIdent(code[at - 1])) || !throughGlobal(code, at)) continue;
@@ -2376,7 +2427,7 @@ function kit2(doc: Parsed, add: (rule: Rule, at: number, excerpt: string) => voi
       const o = objectBefore(code, at);
       if (o && /^(?:window|self|globalThis)$/.test(o.name) && !objectBefore(code, o.start)) later.push(["port-escape", s.at + at, `${o.name}.top`]);
     }
-    const lower = blankJs(raw, true, s.module).toLowerCase();
+    const lower = blankJs(s, true).toLowerCase();
     if (lower.includes("keydown")) keydown = true;
     for (let at = lower.indexOf("dragstart"); at >= 0; at = lower.indexOf("dragstart", at + 1)) dragstarts.push(s.at + at);
   }
