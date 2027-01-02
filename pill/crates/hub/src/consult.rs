@@ -56,7 +56,9 @@
 //! hub restarted) is the same consult: one already settled answers as it
 //! ended, one still said to run goes on with what is left of its time. What
 //! could not be said (the thread's node away) is kept, the last of each
-//! consult, and said when the node is back ([`Consults::node_up`]); then
+//! consult, and said when the node is back ([`Consults::node_up`]), unless
+//! its thread is archived or removed first ([`Consults::thread_gone`]) or
+//! the node is back older than consults, and takes none; then
 //! too, a consult its transcript still says runs that nobody runs any
 //! longer (the hub restarted under it) is settled as cancelled: only one
 //! this hub never ran ([`Inner::ours`]), looked for once per node and
@@ -107,7 +109,7 @@
 //! one named, is refused, nothing stopped.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -809,8 +811,7 @@ pub fn node_says(nodes: &Nodes, node: &NodeId, feature: &str) -> bool {
 /// Whether `node` (a node, or a cloud sandbox's link) is connected now:
 /// then whether it says `feature`; None while it is away.
 fn says_while_connected(nodes: &Nodes, node: &NodeId, feature: &str) -> Option<bool> {
-    let connected = nodes.is_sandbox_link(node) || nodes.connected_now().iter().any(|(id, _)| id == node);
-    connected.then(|| nodes.says(node, feature))
+    nodes.says_while_connected(node, feature)
 }
 
 /// Says `entry` into `thread`'s transcript under `key` (open while it is
@@ -967,6 +968,10 @@ pub struct Op {
     /// Its entry's last say: true once its settled entry was said, after
     /// which it is never said running again.
     said: Mutex<bool>,
+    /// Its thread was archived or removed ([`Consults::thread_gone`]): what
+    /// it says after, settling, is kept for no node. Set and read under the
+    /// lock of [`Inner::pending`], so nothing is kept once that was pruned.
+    thread_gone: AtomicBool,
 }
 
 impl Op {
@@ -1612,10 +1617,18 @@ impl Consults {
 
     /// `thread` was archived or removed: every consult of it is stopped,
     /// whether it blocks or went on in the background, and what was kept to
-    /// say into it is let go of.
+    /// say into it is let go of. Those stopped settle after this: what they
+    /// say then is said where the thread's node is there, and kept nowhere.
     pub fn thread_gone(&self, thread: &ThreadId) {
         self.stop_where(false, |live| &live.thread == thread);
-        self.inner().pending.retain(|(of, _), _| of != thread);
+        {
+            let mut inner = self.inner();
+            // One settled already may still be about to say so.
+            for op in inner.live.values().map(|live| &live.op).chain(inner.settled.values()).filter(|op| &op.thread == thread) {
+                op.thread_gone.store(true, Ordering::Relaxed);
+            }
+            inner.pending.retain(|(of, _), _| of != thread);
+        }
         // Its warm sessions go with it.
         let gone: Vec<Warm> = {
             let mut inner = self.inner();
@@ -1686,14 +1699,21 @@ impl Consults {
     /// that does not take entries (older than consults) is never kept for: it
     /// would not take this one later either. Whether it was said now.
     pub fn say(&self, thread: &ThreadId, key: &str, open: bool, entry: EntryBody) -> bool {
+        self.say_of(None, thread, key, open, entry)
+    }
+
+    /// [`Consults::say`], of the consult `op` this hub runs: kept no more
+    /// once its thread is gone ([`Consults::thread_gone`]).
+    fn say_of(&self, op: Option<&Op>, thread: &ThreadId, key: &str, open: bool, entry: EntryBody) -> bool {
         let Some(wired) = self.wired.get() else { return false };
         let sent = send_thread_entry(&wired.nodes, &wired.record, &wired.transcripts, thread, key, open, entry.clone());
         let holder = wired.transcripts.view(thread).and_then(|view| view.runner());
         let takes = |node: &NodeId| says_while_connected(&wired.nodes, node, THREAD_ENTRY_FEATURE);
         let keep = !sent && worth_keeping(holder.as_ref(), takes);
         let mut inner = self.inner();
+        let gone = op.is_some_and(|op| op.thread_gone.load(Ordering::Relaxed));
         let at = (thread.clone(), key.to_owned());
-        if sent || !keep {
+        if sent || !keep || gone {
             inner.pending.remove(&at);
         } else if inner.pending.contains_key(&at) || inner.pending.len() < PENDING_MOST {
             inner.pending.insert(at, (open, entry));
@@ -1702,10 +1722,11 @@ impl Consults {
     }
 
     /// `node` is back (`NodeUp`): every entry kept for a thread it holds is
-    /// said now. A little after ([`ORPHAN_GRACE`], time for it to send again
-    /// the calls it still waits on), every consult of its threads that its
-    /// transcript still says runs, and nobody runs (the hub restarted under
-    /// it), is settled as cancelled.
+    /// said now, or let go of where it is back as one that takes none
+    /// ([`worth_keeping`]). A little after ([`ORPHAN_GRACE`], time for it to
+    /// send again the calls it still waits on), every consult of its threads
+    /// that its transcript still says runs, and nobody runs (the hub
+    /// restarted under it), is settled as cancelled.
     pub fn node_up(self: &Arc<Self>, node: &NodeId) {
         let Some(wired) = self.wired.get() else { return };
         self.flush(|thread| wired.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(node));
@@ -1731,12 +1752,16 @@ impl Consults {
     }
 
     /// Says what is kept for the threads `pick` takes: what is said now is
-    /// kept no more.
+    /// kept no more, nor is what the thread's node, connected, never takes
+    /// ([`worth_keeping`]).
     fn flush(&self, pick: impl Fn(&ThreadId) -> bool) {
         let Some(wired) = self.wired.get() else { return };
         let kept: Vec<((ThreadId, String), (bool, EntryBody))> = self.inner().pending.iter().filter(|((thread, _), _)| pick(thread)).map(|(at, kept)| (at.clone(), kept.clone())).collect();
         for ((thread, key), (open, entry)) in kept {
-            if send_thread_entry(&wired.nodes, &wired.record, &wired.transcripts, &thread, &key, open, entry.clone()) {
+            let sent = send_thread_entry(&wired.nodes, &wired.record, &wired.transcripts, &thread, &key, open, entry.clone());
+            let holder = wired.transcripts.view(&thread).and_then(|view| view.runner());
+            let takes = |node: &NodeId| says_while_connected(&wired.nodes, node, THREAD_ENTRY_FEATURE);
+            if sent || !worth_keeping(holder.as_ref(), takes) {
                 let mut inner = self.inner();
                 let at = (thread, key);
                 // Unless a later state was kept meanwhile.
@@ -2396,6 +2421,7 @@ impl Consults {
             settled: watch::channel(false).0,
             idle: Notify::new(),
             said: Mutex::new(false),
+            thread_gone: AtomicBool::new(false),
         });
         let run = Run { consults: self.clone(), thread: thread.clone(), consult_id: consult_id.clone(), target: target.clone(), asked: asked.clone(), started_at, exec, harness: choice.harness.clone(), slot: 0, op: op.clone(), turn, call: call.clone() };
         // Kept before it is said or sent: a give-up or a turn's end from
@@ -2952,7 +2978,7 @@ impl Run {
     fn say_running(&self) {
         let said = self.op.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !*said {
-            self.consults.say(&self.thread, &turn_key(&self.consult_id, self.turn), true, self.entry(ConsultState::Running, None, None, None, None));
+            self.consults.say_of(Some(&self.op), &self.thread, &turn_key(&self.consult_id, self.turn), true, self.entry(ConsultState::Running, None, None, None, None));
         }
     }
 
@@ -2960,7 +2986,7 @@ impl Run {
     fn say_settled(&self, entry: EntryBody) {
         let mut said = self.op.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *said = true;
-        self.consults.say(&self.thread, &turn_key(&self.consult_id, self.turn), false, entry);
+        self.consults.say_of(Some(&self.op), &self.thread, &turn_key(&self.consult_id, self.turn), false, entry);
     }
 
     /// Asks, until the model answers, fails, runs out of its most time
@@ -3788,6 +3814,7 @@ mod tests {
             settled: watch::channel(false).0,
             idle: Notify::new(),
             said: Mutex::new(false),
+            thread_gone: AtomicBool::new(false),
         })
     }
 
@@ -4072,6 +4099,55 @@ mod tests {
         assert_eq!(kept, [(b.clone(), entry_key("cst_1"))]);
         consults.thread_gone(&b);
         assert_eq!(consults.pending(), 0);
+    }
+
+    /// `itm_01M9HZPZKFNGWC2SA5MZ3YGTAB`: a consult stopped with its thread
+    /// settles after what was kept for the thread is let go of: what it says
+    /// then is not kept again, whether it still ran or had just settled as
+    /// the thread went. Another thread's is, as is one of the thread's asked
+    /// once it is brought back.
+    #[tokio::test]
+    async fn a_consult_that_settles_after_its_thread_is_gone_keeps_nothing() {
+        let dir = std::env::temp_dir().join(format!("pill-consult-gone-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let consults = hub.tools.consults().clone();
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let b = ThreadId::parse("thr_01JD0000000000000000000042").unwrap();
+        let kept = || {
+            let mut kept: Vec<_> = consults.inner().pending.iter().map(|((thread, key), (open, _))| (thread.clone(), key.clone(), *open)).collect();
+            kept.sort();
+            kept
+        };
+        let begun = |id: &str, thread: &ThreadId| {
+            let stopped = live(&consults, id, thread, id, None, false);
+            let run = run_of(&consults, &op_of(&consults, id), 1, id);
+            run.say_running();
+            (stopped, run)
+        };
+        let (_a1, runs) = begun("cst_1", &a);
+        let (_a2, settled) = begun("cst_2", &a);
+        let (_b1, other) = begun("cst_3", &b);
+        assert_eq!(kept(), [(a.clone(), entry_key("cst_1"), true), (a.clone(), entry_key("cst_2"), true), (b.clone(), entry_key("cst_3"), true)], "the premise: kept, no node holding either thread");
+        // Its slot given back, its closed entry not said yet.
+        consults.inner().settle("cst_2", 0, 1);
+
+        consults.thread_gone(&a);
+        assert_eq!(kept(), [(b.clone(), entry_key("cst_3"), true)]);
+        runs.say_running();
+        runs.settle_now(&Ended::Failed(CANCELLED));
+        settled.settle_now(&Ended::Failed(CANCELLED));
+        other.settle_now(&Ended::Failed(CANCELLED));
+        assert_eq!(kept(), [(b.clone(), entry_key("cst_3"), false)], "nothing of the thread that went");
+
+        let (_a3, later) = begun("cst_4", &a);
+        later.settle_now(&Ended::Failed(CANCELLED));
+        assert_eq!(kept(), [(a.clone(), entry_key("cst_4"), false), (b.clone(), entry_key("cst_3"), false)], "brought back, kept for as before");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `op_wait` and `op_cancel` reach only the asking thread's own

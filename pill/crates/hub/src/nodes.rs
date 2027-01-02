@@ -2521,6 +2521,15 @@ impl Nodes {
         node || self.inner.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).is_some_and(|(_, said)| said.iter().any(|f| f == feature))
     }
 
+    /// [`Nodes::says`] of `id` while it is connected, None while it is away:
+    /// both as of one moment, so one whose line goes as it is asked of is
+    /// never taken for one connected that does not say `feature`.
+    pub fn says_while_connected(&self, id: &NodeId, feature: &str) -> Option<bool> {
+        let says = |said: &[String]| said.iter().any(|f| f == feature);
+        let node = self.inner.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).filter(|now| now.connected).map(|now| says(&now.features));
+        node.or_else(|| self.inner.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).map(|(_, said)| says(said)))
+    }
+
     /// Whether `id` is a cloud sandbox's link connected now: never a node
     /// (one [`Nodes::connected_now`] lists), only a link served on its
     /// present connection, and no longer once that ends.

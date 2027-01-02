@@ -17,8 +17,10 @@
 //!    `read_only_consult`, and what a call names is checked before anything
 //!    runs.
 //! 6. What could not be said while the thread's node was away is said when
-//!    it is back; after a hub restart, the same call sent again goes on as
-//!    the same consult, and one nobody runs any longer is settled.
+//!    it is back, and let go of where the thread was archived meanwhile, or
+//!    the node is back as one that takes no entry; after a hub restart, the
+//!    same call sent again goes on as the same consult, and one nobody runs
+//!    any longer is settled.
 //! 7. A thread archived or removed mid-consult has it stopped, and nothing
 //!    delivered to it; a role's model, harness and effort are used; a
 //!    consult asked with no turn running answers; at most four run for a
@@ -735,6 +737,66 @@ async fn an_entry_settled_while_the_node_was_away_is_said_when_it_is_back() {
     assert_eq!((settled.id.as_str(), settled.started_at), (running.id.as_str(), running.started_at));
     assert_ne!(settled.state, ConsultState::Running, "settled, never left running");
     assert!(settled.error.is_some());
+}
+
+/// Reads what the node is sent until `within` is over: none of it closes
+/// the entry of consult `id`.
+async fn never_closed(w: &mut World, id: &str, within: Duration) {
+    let key = format!("consult:{id}");
+    w.node
+        .none("the consult's settled entry", within, |frame| match frame {
+            HubFrame::ThreadEntry(order) if order.key == key => Some(order.open),
+            _ => None,
+        })
+        .await;
+}
+
+/// 6. The thread's node is back as one that takes no entry (put back to an
+/// older version): what was kept for it is let go of, never said, not even
+/// once it is newer again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_kept_for_a_node_back_without_thread_entry_is_let_go_of() {
+    let mut w = World::open("consult-away-older", ALL).await;
+    w.run("Plan the locking").await;
+    let thread = w.thread.clone();
+    let _call = w.consult(json!({ "question": "q", "model": MODEL, "harness": "claude-code", "timeout_ms": 5000 })).await;
+    let running = card(&w.node.entry(&thread, true).await);
+    let _job = w.node.job().await;
+    w.node.line.take().expect("connected").close().await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+
+    w.features.retain(|feature| feature != pill_proto::wire::THREAD_ENTRY_FEATURE);
+    w.reconnect().await;
+    never_closed(&mut w, &running.id, Duration::from_secs(3)).await;
+    w.node.line.take().expect("connected").close().await;
+
+    w.features = ALL.iter().map(|feature| (*feature).to_owned()).collect();
+    w.reconnect().await;
+    never_closed(&mut w, &running.id, Duration::from_secs(3)).await;
+}
+
+/// 6. The thread is archived while its node is away: its consult, stopped
+/// by that, settles after, and its settled entry is kept for no node. A
+/// second node goes on with the consult's job once the thread's is gone:
+/// with none it would fail there and then, settled before the archive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_settled_as_its_thread_is_archived_while_the_node_is_away_is_never_said() {
+    let mut w = World::open("consult-away-archived", ALL).await;
+    w.run("Plan the locking").await;
+    let thread = w.thread.clone();
+    let (other_id, other_key) = w.hub.pair("the desktop");
+    let mut other = Node { line: Some(hello(&w.hub, &other_id, &other_key, &w.features).await), held: Vec::new() };
+    let _ = w.consult(json!({ "question": "q", "model": MODEL, "harness": "claude-code", "blocking": false })).await;
+    let running = card(&w.node.entry(&thread, true).await);
+    // Connected longer, the thread's own node has the job first.
+    let _job = w.node.job().await;
+    w.node.line.take().expect("connected").close().await;
+    let job = other.job().await;
+    w.client.done("thread.archive", json!({ "thread": thread }));
+    other.cancelled(&job.id).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    w.reconnect().await;
+    never_closed(&mut w, &running.id, Duration::from_secs(3)).await;
 }
 
 /// 6. After a hub restart: the same call sent again goes on as the same
