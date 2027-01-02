@@ -165,7 +165,8 @@ Section
   ${EndIf}
 SectionEnd
 NSI
-    # Has the file $PILL_HOLD open, so that none can delete it, for as long as there is a file hold.
+    # Has the file $PILL_HOLD open, so that none can delete it, for as long as there is a file hold.on.
+    # Not one named hold: to Git's bash on Windows that is hold.exe, which it would empty.
     cat >"$n/hold.nsi" <<'NSI'
 Unicode true
 !include LogicLib.nsh
@@ -180,7 +181,7 @@ Section
     FileOpen $2 "$EXEDIR\held" w
     FileClose $2
     ${For} $3 1 1000
-      ${IfNot} ${FileExists} "$EXEDIR\hold"
+      ${IfNot} ${FileExists} "$EXEDIR\hold.on"
         ${ExitFor}
       ${EndIf}
       Sleep 100
@@ -440,8 +441,9 @@ NSI
 
       # A file in use keeps part of the hub's data, which its key alone can read.
       mkdir -p "$roaming/hub/node"; echo x | tee "$roaming/hub/record" "$roaming/hub/node/a" >/dev/null
-      : >"$n/hold"
-      (cd "$n" && PILL_HOLD="$(win "$roaming/hub/record")" run ./hold.exe) &
+      : >"$n/hold.on"
+      # By the name Windows has for it: Wine's own for it has a second colon, which NSIS takes out.
+      (cd "$n" && PILL_HOLD="$data\\hub\\record" run ./hold.exe) &
       held=$!
       for f in $(seq 100); do [ ! -e "$n/held" ] || break; sleep 0.1; done
       holds "data with a file of the hub's in use" test -e "$n/held"
@@ -452,7 +454,7 @@ NSI
       holds "  ... and this computer's sign-in to it" has "$token"
       holds "  ... and its sign-in to another device" has "$connected"
       holds "  ... with the sockets' folder gone" test ! -e "$sockets"
-      rm -f "$n/hold"; wait "$held"
+      rm -f "$n/hold.on"; wait "$held"
       holds "  ... and uninstalled again, the file in use no more" uninstall_it /DELETEAPPDATA
       holds "  ... nothing of it is left" test ! -e "$roaming"
       holds "  ... nor the hub's master key" gone "$key"
