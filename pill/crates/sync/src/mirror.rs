@@ -2044,6 +2044,12 @@ impl Batch {
         Batch { from, to, common: Vec::new(), keys: Vec::new(), own: HashMap::new(), other_items: None, packing: Packing::default(), shared: OnceLock::new(), shared_counts: OnceLock::new() }
     }
 
+    /// [`Batch::empty`], with the counts of items in no outcome it changed.
+    #[cfg(test)]
+    pub(crate) fn counting(from: Revision, to: Revision, counts: impl IntoIterator<Item = (ProjectId, u32)>) -> Batch {
+        Batch { other_items: Some(counts.into_iter().collect()), ..Batch::empty(from, to) }
+    }
+
     /// The batch as one message for `member`'s screens: the same bytes for
     /// every client, but for a member with changes of their own in it. One
     /// with none is told only that the revision moved. `with_counts`: the

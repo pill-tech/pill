@@ -238,6 +238,23 @@ test("a line busy all along is measured as often as asked, one ping out at a tim
   assert.equal(pings().length, 2);
 });
 
+test("a line moved to another way is not measured there until the hub welcomes it there", (t) => {
+  const { line, made } = openLine(t);
+  pass(t, 100);
+  made[0]!.hear(welcome());
+  const { Socket } = sockets();
+  const better = new Socket("wss://better/") as unknown as Fake;
+  better.readyState = 1;
+  line.measureEvery = 1;
+  assert.equal(line.swap(better as unknown as WebSocket), true);
+  const said = () => better.sent.map((f) => f.t);
+  pass(t, 10_000);
+  assert.deepEqual(said(), ["hello"], "welcomed on the old one, not on this one");
+  better.hear(welcome());
+  pass(t, 3_000);
+  assert.deepEqual(said(), ["hello", "ping"]);
+});
+
 // ---------------------------------------------------------------- the ways
 
 const HUB_KEY = "hpk_0123456789abcdef0123";

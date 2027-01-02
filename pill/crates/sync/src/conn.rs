@@ -37,6 +37,11 @@ pub(crate) enum Kind {
     Deliverables,
     /// A batch of live changes to rows.
     Rows { from: Revision },
+    /// Batches held behind a slow line's catch-up, to go as one frame: not
+    /// packed yet. The writer packs them as it takes them, off the queue's
+    /// lock ([`Conn::next`]), and they are [`Kind::Rows`] from then on.
+    /// `size`: the JSON of their changes, which they count for meanwhile.
+    Run { from: Revision, batches: Run, size: usize },
     /// Live pieces of a thread. `after`: the last piece the client had
     /// before these.
     Pieces { thread: ThreadId, after: u64 },
@@ -68,6 +73,16 @@ pub(crate) enum Kind {
     Terminal,
 }
 
+/// Batches that follow on from one another ([`Kind::Run`]).
+#[derive(Clone)]
+pub(crate) struct Run(Vec<Arc<Batch>>);
+
+impl std::fmt::Debug for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} batches", self.0.len())
+    }
+}
+
 /// How a push that waits for room went ([`Conn::push_terminal_wait`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Queued {
@@ -89,6 +104,27 @@ pub(crate) struct Entry {
     pub kind: Kind,
     /// When the piece in it reached the feed.
     pub born: Option<Instant>,
+}
+
+impl Entry {
+    /// What it counts for in the queue's bytes.
+    fn size(&self) -> usize {
+        match &self.kind {
+            Kind::Run { size, .. } => *size,
+            _ => self.bytes.len(),
+        }
+    }
+
+    /// Packs batches queued unpacked ([`Kind::Run`]); any other is left as
+    /// it is. Never called with the queue locked.
+    fn pack(&mut self, member: &MemberId, with_counts: bool, packing: Option<Packing>) {
+        let Kind::Run { from, batches, .. } = &self.kind else { return };
+        // None only of no batch, and a run has one at least.
+        if let Some(bytes) = Batch::merged(&batches.0, member, with_counts, packing, MERGED_HARD_MOST, usize::MAX) {
+            self.bytes = bytes;
+            self.kind = Kind::Rows { from: *from };
+        }
+    }
 }
 
 /// Where a client is with rows.
@@ -347,7 +383,7 @@ const LEFT_MOST: usize = 64;
 
 impl State {
     fn push(&mut self, entry: Entry) {
-        self.bytes += entry.bytes.len();
+        self.bytes += entry.size();
         if matches!(entry.kind, Kind::Terminal) {
             self.terminal_frames += 1;
             self.terminal_bytes += entry.bytes.len();
@@ -357,7 +393,7 @@ impl State {
 
     /// An entry left the queue (written, or let go).
     fn left_queue(&mut self, entry: &Entry) {
-        self.bytes -= entry.bytes.len();
+        self.bytes -= entry.size();
         if matches!(entry.kind, Kind::Terminal) {
             self.terminal_frames -= 1;
             self.terminal_bytes -= entry.bytes.len();
@@ -429,7 +465,7 @@ impl State {
         self.queue.retain(|entry| {
             let gone = gone(&entry.kind);
             if gone {
-                freed += entry.bytes.len();
+                freed += entry.size();
             }
             !gone
         });
@@ -460,14 +496,6 @@ impl State {
     /// Something live was sent: on a slow line, what follows is gathered.
     fn sent_live(&mut self, now: Instant) {
         self.gather_until = self.slow.map(|slow| now + slow.every);
-    }
-
-    /// Queues batches that follow on from one another as one frame.
-    fn push_merged(&mut self, batches: &[Arc<Batch>], member: &MemberId) -> bool {
-        let merged = Batch::merged(batches, member, self.other_item_counts, self.slow.map(|slow| slow.packing), MERGED_HARD_MOST, usize::MAX);
-        let (Some(first), Some(bytes)) = (batches.first(), merged) else { return false };
-        self.push(Entry { bytes, kind: Kind::Rows { from: first.from }, born: None });
-        true
     }
 
     /// Whether terminal output of `len` bytes fits: the line's queue has
@@ -548,18 +576,21 @@ impl State {
                 if !self.queue.is_empty() && (self.queue.len() + 1 > frames_most || self.bytes >= bytes_most) {
                     return queued;
                 }
-                let mut size = 0;
-                let run = held.iter().take_while(|batch| {
-                    let first = size == 0;
-                    size += batch.size_for(member).max(1);
-                    first || size <= MERGED_HARD_MOST
-                });
-                let run = run.count();
-                let batches: Vec<Arc<Batch>> = held.drain(..run).collect();
-                if let Some(last) = batches.last() {
-                    *at = last.to;
+                let (from, mut run, mut size) = (batch.from, 0, 0);
+                for batch in held.iter() {
+                    let more = batch.size_for(member).max(1);
+                    if run > 0 && size + more > MERGED_HARD_MOST {
+                        break;
+                    }
+                    *at = batch.to;
+                    run += 1;
+                    size += more;
                 }
-                queued |= self.push_merged(&batches, member);
+                // Not packed here: the pump, which holds the copy's lock,
+                // waits for this one.
+                let batches = Run(held.drain(..run).collect());
+                self.push(Entry { bytes: Bytes::new(), kind: Kind::Run { from, batches, size }, born: None });
+                queued = true;
                 continue;
             }
             let bytes = batch.frame(member, self.other_item_counts);
@@ -587,7 +618,7 @@ impl State {
                     kept.push_back(entry);
                     continue;
                 }
-                Kind::Rows { .. } if soft => {
+                Kind::Rows { .. } | Kind::Run { .. } if soft => {
                     kept.push_back(entry);
                     continue;
                 }
@@ -600,7 +631,7 @@ impl State {
                         held.told = None;
                     }
                 }
-                Kind::Rows { from } => {
+                Kind::Rows { from } | Kind::Run { from, .. } => {
                     first_from.get_or_insert(*from);
                 }
                 Kind::Pieces { thread, after } => {
@@ -611,7 +642,7 @@ impl State {
                     }
                 }
             }
-            self.bytes -= entry.bytes.len();
+            self.bytes -= entry.size();
         }
         self.queue = kept;
         if !soft {
@@ -698,7 +729,8 @@ pub(crate) struct Conn {
     readable: Notify,
     /// Something live is gathered, to be sent when its time comes.
     gathering: Notify,
-    /// Room appeared in the queue.
+    /// Room appeared in the queue, or the last answer being packed off the
+    /// copy's lock was queued ([`Conn::rows_let_go`]).
     room: Notify,
     /// The connection's own task has something to do: catch the client up
     /// again, or send what it lacks of its open threads.
@@ -1036,6 +1068,34 @@ impl Conn {
         state.holds += 1;
         drop(state);
         Some(HeldRows(self.clone()))
+    }
+
+    /// Whether an answer read from the copy is being packed off its lock
+    /// ([`Conn::hold_rows`]). With the copy locked, a no stands until that
+    /// lock is let go.
+    pub(crate) fn holds_rows(&self) -> bool {
+        self.lock().holds > 0
+    }
+
+    /// Waits until no answer is being packed off the copy's lock: false when
+    /// the line ended first. Never called with the copy locked.
+    pub(crate) async fn rows_let_go(&self) -> bool {
+        loop {
+            let waiting = self.room.notified();
+            tokio::pin!(waiting);
+            // Listed before the look, as in [`Conn::push_terminal_wait`].
+            waiting.as_mut().enable();
+            {
+                let state = self.lock();
+                if state.closed || state.ending {
+                    return false;
+                }
+                if state.holds == 0 {
+                    return true;
+                }
+            }
+            waiting.await;
+        }
     }
 
     /// Asks the connection's own task to look at what the client lacks.
@@ -1604,7 +1664,9 @@ impl Conn {
 
     /// From here on the pump's batches are held for this client: a
     /// catch-up to `at` is about to be sent. Called with the copy locked,
-    /// so no batch falls between the catch-up and what is held.
+    /// so no batch falls between the catch-up and what is held, and with no
+    /// answer being packed ([`Conn::holds_rows`]), which the catch-up would
+    /// go ahead of.
     pub(crate) fn begin_catching(&self, at: Revision) {
         let mut state = self.lock();
         if !state.closed && !state.ending {
@@ -1814,13 +1876,13 @@ impl Conn {
                         let Some(next) = state.queue.front() else {
                             break;
                         };
-                        if !out.is_empty() && taken + next.bytes.len() > bytes {
+                        if !out.is_empty() && taken + next.size() > bytes {
                             break;
                         }
                         let Some(entry) = state.queue.pop_front() else {
                             break;
                         };
-                        taken += entry.bytes.len();
+                        taken += entry.size();
                         state.left_queue(&entry);
                         if let Kind::Pip { thread, slot, picture: Some(seq) } = &entry.kind {
                             state.screens.written(thread, slot, *seq);
@@ -1829,8 +1891,12 @@ impl Conn {
                     }
                     // Room was made: batches held behind a catch-up take it.
                     state.drain(&self.member, &limits);
+                    let (with_counts, packing) = (state.other_item_counts, state.slow.map(|slow| slow.packing));
                     drop(state);
                     self.room.notify_waiters();
+                    for entry in &mut out {
+                        entry.pack(&self.member, with_counts, packing);
+                    }
                     return Some(out);
                 }
             }
@@ -1862,6 +1928,7 @@ impl Drop for HeldRows {
             let wake = state.drain(&conn.member, &conn.limits);
             (wake, matches!(state.rows, RowsState::Behind { .. }), !state.gathered.is_empty(), state.gathers(Instant::now()))
         };
+        conn.room.notify_waiters();
         if wake {
             conn.readable.notify_one();
         }
@@ -2421,7 +2488,7 @@ mod slow_lines {
         // The catch-up ends: what was held follows it, and the line is live.
         conn.finish_catching();
         assert_eq!(rows_state(&conn), "live");
-        let rows = conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::Rows { .. })).count();
+        let rows = conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::Rows { .. } | Kind::Run { .. })).count();
         assert_eq!(rows, 2);
     }
 
@@ -2447,7 +2514,7 @@ mod slow_lines {
         assert_eq!(rows_state(&conn), "behind");
         assert_eq!(conn.lock().behind_from(), Some(Revision(10)));
         assert_eq!(conn.lock().lagged, 1);
-        assert!(!conn.lock().queue.iter().any(|e| matches!(e.kind, Kind::Rows { .. })), "the live batch waiting was dropped");
+        assert!(!conn.lock().queue.iter().any(|e| matches!(e.kind, Kind::Rows { .. } | Kind::Run { .. })), "the live batch waiting was dropped");
     }
 
     #[tokio::test]
@@ -2768,7 +2835,7 @@ mod slow_lines {
         assert_eq!(conn.lock().queue.len(), 6, "three quarters of 8");
         conn.stalled();
         assert_eq!(rows_state(&conn), "draining");
-        let rows = conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::Rows { .. })).count();
+        let rows = conn.lock().queue.iter().filter(|e| matches!(e.kind, Kind::Rows { .. } | Kind::Run { .. })).count();
         assert_eq!(rows, 1, "the piece's room went to a held batch");
         assert!(!conn.lock().queue.iter().any(|e| matches!(e.kind, Kind::Pieces { .. })));
     }
@@ -2892,7 +2959,7 @@ mod gathering {
 
     /// Where each batch queued starts.
     fn queued(conn: &Conn) -> Vec<u64> {
-        conn.lock().queue.iter().filter_map(|e| match e.kind { Kind::Rows { from } => Some(from.0), _ => None }).collect()
+        conn.lock().queue.iter().filter_map(|e| match e.kind { Kind::Rows { from } | Kind::Run { from, .. } => Some(from.0), _ => None }).collect()
     }
 
     #[test]
@@ -3082,5 +3149,142 @@ mod gathering {
         drop(held);
         assert_eq!(queued(&conn), [5], "as one");
         assert!(matches!(conn.lock().rows, RowsState::Live { at: Revision(8) }));
+    }
+
+    /// What the writer takes next, as it reads on the wire.
+    fn taken(conn: &Conn) -> Vec<pill_proto::client::Rows> {
+        let entries = conn.next(16, 1 << 20).now_or_never().flatten().expect("something waits");
+        entries
+            .iter()
+            .map(|entry| match (&entry.kind, crate::codec::decode(&entry.bytes, 1 << 20).unwrap()) {
+                (Kind::Rows { .. }, FeedFrame::Rows(rows)) => rows,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// Batches held behind a catch-up are queued as they are, and packed as
+    /// the writer takes them: the pump, with the copy locked, waits for the
+    /// queue's lock, never for the packing.
+    #[test]
+    fn batches_behind_a_catch_up_are_packed_by_the_writer_not_under_the_queues_lock() {
+        let conn = slow();
+        conn.begin_catching(Revision(5));
+        for from in 5..8 {
+            conn.offer_rows(&batch(from));
+        }
+        conn.finish_catching();
+        {
+            let state = conn.lock();
+            assert!(matches!(&state.queue[0].kind, Kind::Run { batches, .. } if batches.0.len() == 3), "{:?}", state.queue[0].kind);
+            assert!(state.queue[0].bytes.is_empty(), "nothing was packed yet");
+            assert_eq!(state.bytes, 3, "and it counts for its size meanwhile");
+        }
+        // One that comes meanwhile goes after them.
+        conn.offer_rows(&batch(8));
+        let spans: Vec<_> = taken(&conn).iter().map(|rows| (rows.from, rows.to)).collect();
+        assert_eq!(spans, [(Some(Revision(5)), Some(Revision(8))), (Some(Revision(8)), Some(Revision(9)))]);
+        assert_eq!(conn.lock().bytes, 0);
+    }
+
+    /// Dropped before the writer took them, they are what the client is
+    /// behind from, as any batch is; kept, where a slow write keeps batches.
+    #[test]
+    fn batches_queued_unpacked_are_kept_or_let_go_as_any_other() {
+        let conn = slow();
+        conn.begin_catching(Revision(5));
+        for from in 5..8 {
+            conn.offer_rows(&batch(from));
+        }
+        conn.finish_catching();
+        assert!(matches!(conn.lock().rows, RowsState::Live { at: Revision(8) }));
+        conn.fall_behind();
+        assert_eq!(conn.lock().behind_from(), Some(Revision(5)));
+        assert!(queued(&conn).is_empty());
+        assert_eq!(conn.lock().bytes, 0);
+
+        // Draining still, as the queue has no room for the rest: they stay.
+        let conn = slow();
+        conn.begin_catching(Revision(5));
+        for from in 5..8 {
+            conn.offer_rows(&batch(from));
+        }
+        conn.finish_catching();
+        conn.lock().rows = RowsState::Draining { at: Revision(8), held: VecDeque::new() };
+        conn.stalled();
+        assert_eq!(queued(&conn), [5]);
+        assert_eq!(conn.lock().lagged, 0);
+    }
+
+    /// The counts of items in no outcome that batches held behind a slow
+    /// line's catch-up changed go with them, each as the last left it, to a
+    /// client that takes them alone.
+    #[test]
+    fn batches_behind_a_catch_up_say_the_last_counts_of_items_in_no_outcome() {
+        let project = |n: u8| pill_proto::ProjectId::parse(&format!("prj_01JD00000000000000000000{n:02}")).unwrap();
+        for takes in [true, false] {
+            let conn = slow();
+            conn.lock().other_item_counts = takes;
+            conn.begin_catching(Revision(5));
+            for (from, counts) in [(5, vec![(project(1), 3), (project(2), 1)]), (6, vec![(project(1), 4)]), (7, vec![(project(2), 0)])] {
+                conn.offer_rows(&Arc::new(Batch::counting(Revision(from), Revision(from + 1), counts)));
+            }
+            conn.offer_rows(&batch(8));
+            conn.finish_catching();
+            let rows = taken(&conn);
+            assert_eq!(rows.len(), 1, "as one");
+            assert_eq!((rows[0].from, rows[0].to), (Some(Revision(5)), Some(Revision(9))));
+            let last = [(project(1), 4), (project(2), 0)].into_iter().collect();
+            assert_eq!(rows[0].other_items, takes.then_some(last), "a count of none left is said too");
+        }
+    }
+
+    /// Answers packed at once may be done in any order, each naming what it
+    /// answers: the batches wait for the last of them, whichever it is.
+    #[test]
+    fn answers_done_out_of_order_keep_every_batch_behind_the_last() {
+        let conn = slow();
+        conn.offer_rows(&batch(1));
+        let first = conn.hold_rows(2).unwrap();
+        conn.offer_rows(&batch(2));
+        let second = conn.hold_rows(2).unwrap();
+        conn.pace(None);
+        conn.offer_rows(&batch(3));
+        for (held, answer) in [(second, &b"second"[..]), (first, b"first")] {
+            assert!(conn.try_push_kept(Bytes::from_static(answer)));
+            assert_eq!(queued(&conn), [1]);
+            drop(held);
+        }
+        let order: Vec<String> = conn
+            .lock()
+            .queue
+            .iter()
+            .map(|e| match e.kind {
+                Kind::Rows { from } | Kind::Run { from, .. } => format!("rows {}", from.0),
+                _ => String::from_utf8_lossy(&e.bytes).into_owned(),
+            })
+            .collect();
+        assert_eq!(order, ["rows 1", "second", "first", "rows 2"]);
+    }
+
+    /// Who waits for the answers being packed goes on once the last is, or
+    /// is told that the line ended.
+    #[test]
+    fn a_wait_for_answers_being_packed_ends_with_the_last_or_the_line() {
+        let conn = slow();
+        assert_eq!(conn.rows_let_go().now_or_never(), Some(true));
+        let (first, second) = (conn.hold_rows(2).unwrap(), conn.hold_rows(2).unwrap());
+        let mut waiting = std::pin::pin!(conn.rows_let_go());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        drop(first);
+        assert!(waiting.as_mut().now_or_never().is_none());
+        drop(second);
+        assert_eq!(waiting.as_mut().now_or_never(), Some(true));
+
+        let _held = conn.hold_rows(1).unwrap();
+        let mut waiting = std::pin::pin!(conn.rows_let_go());
+        assert!(waiting.as_mut().now_or_never().is_none());
+        conn.close();
+        assert_eq!(waiting.as_mut().now_or_never(), Some(false));
     }
 }

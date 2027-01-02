@@ -1328,6 +1328,33 @@ mod tests {
         Some(pieces.into_iter().map(|piece| match piece.entry { Some(EntryBody::Text { text }) => text, other => panic!("{other:?}") }).collect())
     }
 
+    /// Pieces gathered for a slow line are in the tail alone: before it
+    /// starts anew, at a piece whose earlier ones never came (10) or at what
+    /// was read afresh as more was missing than it holds (200), they go.
+    #[tokio::test]
+    async fn pieces_gathered_for_a_slow_line_go_before_their_tail_starts_anew() {
+        let says = |seq: u64| EntryFrame { entry: Some(EntryBody::Text { text: seq.to_string() }), ..said(seq) };
+        for (next, written, starts) in [(10, vec![], 10), (200, (150..200).map(says).collect::<Vec<_>>(), 150)] {
+            let pieces: Arc<dyn Pieces> = Stub::new(written, None);
+            let counts = Arc::new(Counts::default());
+            let tail = a_tail(true);
+            let conn = line(1, &the_thread());
+            conn.pace(Some(crate::conn::Slow { every: Duration::from_secs(3_600), packing: Packing::default() }));
+            assert!(tail.attach(&conn, 0, 1));
+            assert_eq!(sent(&conn).await, Some(vec![]), "the thread opens with nothing in it yet");
+            for seq in 1..4 {
+                take(&tail, &pieces, &counts, &says(seq), Instant::now()).await;
+            }
+            assert_eq!(sent(&conn).await.as_deref(), Some(&["1".to_owned()][..]), "the first goes at once");
+            assert_eq!(sent(&conn).await, None, "those after it are gathered");
+            take(&tail, &pieces, &counts, &says(next), Instant::now()).await;
+            let held: Vec<u64> = stamps(&tail).into_iter().map(|(seq, _)| seq).collect();
+            assert_eq!(held, (starts..=next).collect::<Vec<_>>(), "the tail started anew");
+            assert_eq!(sent(&conn).await, Some(vec!["2".to_owned(), "3".to_owned()]), "before {next}");
+            assert_eq!(sent(&conn).await, None, "{next} is gathered in its turn");
+        }
+    }
+
     /// The texts a tail holds, and those of the messages made of all of it.
     fn texts(tail: &Tail) -> Vec<String> {
         let text = |piece: &Piece| match &piece.entry { Some(EntryBody::Text { text }) => text.clone(), other => panic!("{other:?}") };

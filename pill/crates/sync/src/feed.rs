@@ -2032,7 +2032,21 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
         None => (chunk, config.packing),
     };
     let (at, steps, mut other_items) = {
-        let mirror = locked(&inner.mirror);
+        // An answer read from the copy and being packed off its lock goes
+        // first: the client would take it for older than the catch-up and
+        // refuse it. Looked at with the copy locked, as such an answer is
+        // read with it locked: none begins between this and the catch-up.
+        let mirror = loop {
+            {
+                let mirror = locked(&inner.mirror);
+                if !conn.holds_rows() {
+                    break mirror;
+                }
+            }
+            if !conn.rows_let_go().await {
+                return;
+            }
+        };
         let mut snapshots = locked(&inner.snapshots);
         let on_screen = parts.clone().flatten();
         // What a first screen draws: the asks, and the threads of the place
@@ -2781,7 +2795,7 @@ async fn write(inner: Arc<Inner>, conn: Arc<Conn>, mut say: impl Say) {
         for entry in &entries {
             let size = entry.bytes.len() as u64;
             match entry.kind {
-                Kind::Rows { .. } => {
+                Kind::Rows { .. } | Kind::Run { .. } => {
                     Counts::add(&counts.rows_frames, 1);
                     Counts::add(&counts.rows_bytes, size);
                 }
@@ -4285,6 +4299,13 @@ const DEFLATE_HARD_LOCKED_MOST: usize = 8 * 1024;
 /// How many answers read from the copy one slow line has packed off its
 /// lock at once: past it one goes as on any other line, so a client that
 /// asks for many holds no more than its queue's bound and these.
+///
+/// They are packed side by side, so a small one may be queued before a
+/// larger one asked for first. That is safe: each names the `req` it
+/// answers, which is how a client knows it; each says the revision it was
+/// read at, and a client takes no row older than its copy's; and nothing
+/// that builds on them passes any of them, as batches and catch-ups wait
+/// until the last is queued ([`Conn::hold_rows`], [`Conn::rows_let_go`]).
 const PACKED_APART_MOST: u32 = 8;
 
 /// The most threads by id answered on the line itself ([`from_copy`]): a
@@ -6015,6 +6036,44 @@ mod direct_line_tests {
         soon(line.task).await.unwrap();
         assert_eq!(line.to.send(vec![1]).await, Err(LineEnded));
         assert_eq!(feed.stats().connected, 0);
+        feed.stop();
+    }
+
+    /// A line given its catch-up once what it was to send was decided, as an
+    /// answer read from the copy before that is packed still.
+    async fn caught_up_as_an_answer_is_packed(feed: &Feed) -> (Arc<Conn>, crate::conn::HeldRows, tokio::task::JoinHandle<()>) {
+        let limits = Limits { frames: 64, bytes: 1 << 20, held: 16, low: 1 << 20 };
+        let conn = Arc::new(Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, limits));
+        let held = conn.hold_rows(1).unwrap();
+        let task = tokio::spawn(catch_up(feed.inner.clone(), conn.clone(), Have::default(), false, None, None));
+        let early = tokio::time::timeout(Duration::from_millis(300), conn.next(64, 1 << 20)).await;
+        let early = early.map(|sent| sent.map(|sent| sent.into_iter().map(|entry| entry.kind).collect::<Vec<_>>()));
+        assert!(early.is_err(), "it went ahead of the answer: {early:?}");
+        assert!(!task.is_finished(), "it waits");
+        assert!(feed.inner.mirror.try_lock().is_ok(), "and keeps nobody from the copy meanwhile");
+        (conn, held, task)
+    }
+
+    /// A catch-up never goes ahead of an answer read from the copy before
+    /// it, which the client would then refuse as older than what it has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_catch_up_waits_for_an_answer_being_packed() {
+        let feed = feed(Config::default()).await;
+        let (conn, held, task) = caught_up_as_an_answer_is_packed(&feed).await;
+        assert!(conn.try_push_kept(Bytes::from_static(b"a page")));
+        drop(held);
+        soon(task).await.unwrap();
+        let mut sent = Vec::new();
+        while !matches!(sent.last(), Some(Entry { kind: Kind::CaughtUp, .. })) {
+            sent.extend(soon(conn.next(64, 1 << 20)).await.expect("the line is open"));
+        }
+        assert_eq!(&sent[0].bytes[..], b"a page");
+        assert!(sent.len() > 1, "then the catch-up");
+
+        // A line that ends meanwhile is waited for no more.
+        let (conn, _held, task) = caught_up_as_an_answer_is_packed(&feed).await;
+        conn.close();
+        soon(task).await.unwrap();
         feed.stop();
     }
 
