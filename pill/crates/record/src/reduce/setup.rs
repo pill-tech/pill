@@ -1114,9 +1114,14 @@ fn would_add(ctx: &Ctx, row: &Model, family: Option<&'static str>) -> R<Vec<Stri
 /// account, signed out, no provider) is not: adding it is how it gets set
 /// up, so this is narrower than [`pill_proto::api::auth_ready_with`].
 fn on_switched_off(harness: &str, routing: &Routing, accounts: &[Account]) -> bool {
-    let off = |auth: &pill_proto::api::EffectiveAuth| auth.account().or(auth.api()).is_some_and(|name| accounts.iter().any(|a| a.name == name && a.state == AccountState::Off));
     let sources = pill_proto::api::effective_sources(harness, routing, accounts);
-    !sources.is_empty() && sources.iter().all(off)
+    !sources.is_empty() && sources.iter().all(|auth| is_switched_off(auth, accounts))
+}
+
+/// Whether `auth` names an account or API provider a member switched off:
+/// never one not set up yet, which names none, nor pill-router.
+fn is_switched_off(auth: &pill_proto::api::EffectiveAuth, accounts: &[Account]) -> bool {
+    auth.account().or(auth.api()).is_some_and(|name| accounts.iter().any(|a| a.name == name && a.state == AccountState::Off))
 }
 
 /// Whether `harness` may run `row`, of the maker's `family`, by what it is:
@@ -1181,7 +1186,10 @@ fn serves_model(account: &Account, row: &Model) -> bool {
 /// the provider serves the rest.
 ///
 /// A multi-source harness on several sources ([`pill_proto::api::effective_sources`])
-/// is off only where none of them serves `row` with it on for the harness.
+/// is off only where none of them serves `row` with it on for the harness. One
+/// a member switched off serves nothing: counted, a turn would resolve to it
+/// ([`pill_proto::api::resolve_turn_auth`]) whatever else is on. Its own
+/// account not set up yet still counts, as it may serve `row` once it is.
 /// An AI lab's harness on an API provider or pill-router is off a model the
 /// harness itself does not list ([`Natives`]).
 fn on_other_provider(harness: &str, row: &Model, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>, natives: &Natives) -> bool {
@@ -1189,6 +1197,9 @@ fn on_other_provider(harness: &str, row: &Model, routing: &Routing, accounts: &[
     let linked = |a: &str| row.accounts.iter().any(|n| n == a);
     if pill_proto::api::chosen_sources(harness, routing).is_some() {
         let serves_on = |auth: &EffectiveAuth| {
+            if is_switched_off(auth, accounts) {
+                return false;
+            }
             let Some(key) = pill_proto::api::source_key_for_auth(harness, auth) else { return false };
             let serves = match auth {
                 EffectiveAuth::Api { provider: Some(provider) } => accounts.iter().any(|a| &a.name == provider && serves_model(a, row)),

@@ -494,21 +494,100 @@ fn a_harness_on_a_switched_off_sign_in_is_not_suggested_to_add() {
     let both_off = suggested(&mut w);
     assert_eq!(both_off, codex_off.iter().filter(|h| *h != "claude-code").cloned().collect::<Vec<_>>());
 
-    // OpenCode on several sources is suggested while one of them is on.
-    w.ok(w.member(), sign_in("OpenCode", "opencode", &[]));
+    w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "Codex".into() }));
+    let made = thread_with(&mut w, "bare", Some("codex")).unwrap();
+    assert_eq!(harness_of(&w, &made).as_deref(), Some("codex"));
+}
+
+/// OpenCode on its own account and the API provider `router`, at once.
+fn opencode_on_account_and_router(w: &mut World) {
     w.ok(w.member(), api_provider("router", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &["kimi"]));
     w.ok(
         w.member(),
         Command::HarnessSetSources(HarnessSetSources { harness: "opencode".into(), account: true, pill_router: false, providers: vec!["router".into()] }),
     );
-    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "OpenCode".into() }));
-    assert!(suggested(&mut w).iter().any(|h| h == "opencode"), "its router is on");
-    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "router".into() }));
-    assert!(!suggested(&mut w).iter().any(|h| h == "opencode"), "both its sources are off");
+}
 
-    w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "Codex".into() }));
-    let made = thread_with(&mut w, "bare", Some("codex")).unwrap();
-    assert_eq!(harness_of(&w, &made).as_deref(), Some("codex"));
+/// OpenCode on its own account and a router is suggested for a model only
+/// where a source that is on serves it: the router for what it serves, and
+/// the account, on or not set up yet, for a model no account knows.
+#[test]
+fn a_harness_on_several_sources_is_suggested_only_where_one_that_is_on_serves_the_model() {
+    let mut w = World::new();
+    w.harness("codex");
+    w.ok(w.member(), sign_in("Codex", "codex", &[]));
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "Codex".into() }));
+    model_named(&mut w, "bare", &[]);
+    opencode_on_account_and_router(&mut w);
+    let suggested = |w: &mut World, model: &str| match thread_with(w, model, Some("codex")).unwrap_err() {
+        Rejected::HarnessNeeded { harnesses, .. } => harnesses.iter().any(|h| h == "opencode"),
+        other => panic!("{other}"),
+    };
+    assert!(suggested(&mut w, "bare"), "its account is only not set up yet");
+    w.ok(w.member(), sign_in("OpenCode", "opencode", &[]));
+    assert!(suggested(&mut w, "bare"), "its account is on");
+
+    // The account off: the router, still on, serves `kimi` and not `bare`.
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "OpenCode".into() }));
+    assert!(suggested(&mut w, "kimi"), "its router is on and serves it");
+    assert!(!suggested(&mut w, "bare"), "its router is on but does not serve it");
+
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "router".into() }));
+    for model in ["kimi", "bare"] {
+        assert!(!suggested(&mut w, model), "both its sources are off: {model}");
+    }
+    w.ok(w.member(), Command::AccountTurnOn(OnAccount { account: "OpenCode".into() }));
+    assert!(suggested(&mut w, "bare"), "its account is on again");
+}
+
+/// A thread is refused where its turn would resolve to a source switched
+/// off, though another of the harness's sources, which does not serve the
+/// model, is on: its own account, or an API provider.
+#[test]
+fn a_harness_on_several_sources_never_runs_a_model_on_one_switched_off() {
+    use pill_proto::api::EffectiveAuth;
+    let mut w = World::new();
+    w.harness("opencode");
+    w.ok(w.member(), sign_in("OpenCode", "opencode", &[]));
+    opencode_on_account_and_router(&mut w);
+    // One with no harness names, and one named for OpenCode.
+    model_named(&mut w, "bare", &[]);
+    model_named(&mut w, "named", &["opencode"]);
+    let resolves = |w: &World, model: &str| {
+        let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+        pill_proto::api::resolve_turn_auth("opencode", Some(model), None, &ws.routing, &w.store.all::<Account>().unwrap(), ws.pill_router.as_ref())
+    };
+    let refused = |w: &mut World, model: &str| match thread_with(w, model, Some("opencode")) {
+        Err(Rejected::HarnessNeeded { harnesses, .. }) => assert!(!harnesses.iter().any(|h| h == "opencode"), "{model}: {harnesses:?}"),
+        other => panic!("{model} is not refused: {other:?}"),
+    };
+    for model in ["bare", "named"] {
+        thread_with(&mut w, model, Some("opencode")).unwrap_or_else(|e| panic!("{model}: {e}"));
+    }
+
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "OpenCode".into() }));
+    for model in ["bare", "named"] {
+        assert_eq!(resolves(&w, model), EffectiveAuth::Account { account: Some("OpenCode".into()) }, "{model}: the account switched off");
+        refused(&mut w, model);
+    }
+    // What the router serves runs on it all the same.
+    assert_eq!(resolves(&w, "kimi"), EffectiveAuth::Api { provider: Some("router".into()) });
+    let made = thread_with(&mut w, "kimi", Some("opencode")).unwrap();
+    assert_eq!(harness_of(&w, &made).as_deref(), Some("opencode"));
+
+    // A provider switched off, its model served besides by one OpenCode is
+    // not on.
+    let serves_named = |name: &str, harnesses: &[&str]| api_provider(name, pill_proto::api::ApiWire::OpenaiCompatible, Some(harnesses), &["named"]);
+    w.ok(w.member(), serves_named("router-off", &["opencode"]));
+    w.ok(w.member(), serves_named("elsewhere", &[]));
+    w.ok(
+        w.member(),
+        Command::HarnessSetSources(HarnessSetSources { harness: "opencode".into(), account: false, pill_router: false, providers: vec!["router".into(), "router-off".into()] }),
+    );
+    thread_with(&mut w, "named", Some("opencode")).unwrap();
+    w.ok(w.member(), Command::AccountTurnOff(OnAccount { account: "router-off".into() }));
+    assert_eq!(resolves(&w, "named"), EffectiveAuth::Api { provider: Some("router-off".into()) });
+    refused(&mut w, "named");
 }
 
 fn role_named(name: &str, model: &str) -> RoleCreate {
