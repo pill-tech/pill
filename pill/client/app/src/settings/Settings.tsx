@@ -1497,12 +1497,14 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
           // compare), and the path is read again at every move of the place, the same address too.
           const pagePath = createMemo(() => props.path.join("/"));
           // A frame gone with Settings left: the page it showed is no longer where Back starts from. A frame drawn again
-          // in its place (a phone's list and page, another area) sets it first, in the same flush, so it stays.
+          // in its place (a phone's list and page, another area) sets it first, in the same flush, so it stays. With no page
+          // on show what was pressed on each is let go too: a page opened later is never given a row pressed long ago.
           onCleanup(() => {
             if (asking) cancelAnimationFrame(asking);
             const was = shownPath;
             queueMicrotask(() => {
               if (shownPath === was && !document.querySelector(".us-page:not(.us-root)")) shownPath = null;
+              if (shownPath === null) openers.clear();
             });
           });
           createEffect(
@@ -1745,7 +1747,7 @@ export function SettingsPlace(): JSX.Element {
     setTimeout(openNewProject, 0);
   });
   // Every page scrolls in this one pane, which stays where the page before was read to: a page starts at its top, and
-  // one gone back up to (a page inside it was on show, and it was not picked: `picked`) stands where it was left. Its
+  // one gone back up to (a page inside it was on show, and it was not opened afresh: `picked`, `afresh`) stands where it was left. Its
   // rows may still be coming in, so it is held there as it grows, until a hand scrolls or presses, a search brings a row
   // into view, or its time is up (`holdScroll`). The control that opened the page inside takes the keyboard meanwhile, and stays in sight.
   let pane: HTMLDivElement | undefined;
@@ -1773,16 +1775,20 @@ export function SettingsPlace(): JSX.Element {
   };
   // On a desktop or an iPad, Settings with no area named is General.
   const address = createMemo(() => path().join("/") || (phone() ? "" : "general"));
+  // Settings itself opened by a press (its keys, the member's name in the sidebar), from a page inside General too: General
+  // from its top. A step back through the history to it is a step back up, as to any page.
+  const afresh = () => untrack(path).length === 0 && !untrack(phone) && pressedSinceStep();
   createEffect(address, (at) => {
-    const back = !wasPicked(at) && shown !== null && shown.startsWith(at && `${at}/`);
+    const back = !wasPicked(at) && !afresh() && shown !== null && shown.startsWith(at && `${at}/`);
     const top = back ? (left.get(at) ?? 0) : 0;
     stop();
     shown = at;
     // Kept now: a pane that is there already says nothing of it.
     left.set(at, top);
-    if (back && !untrack(revealing)) putBack(top);
+    if (back) putBack(top);
     else pane?.scrollTo(0, top);
   });
+  // A find pressed with no hand heard (a screen reader's press is a click alone) while the page it is on is held.
   createEffect(revealing, (words) => {
     if (!words || !letGo) return;
     stop();

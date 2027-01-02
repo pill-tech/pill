@@ -588,6 +588,76 @@ test("an area picked in the sidebar from a page inside it opens at its top, whet
   }
 });
 
+test("Settings opened by its keys or the member's name, from a page inside General, is General at its top; Back to Settings still restores", opts, async () => {
+  const NAME = `document.querySelector('.sft button.wsb')`;
+  const ways = {
+    "its keys": async () => {
+      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: ",", code: "Comma", windowsVirtualKeyCode: 188, modifiers: 2 });
+    },
+    "the member's name": async (finger) => {
+      const at = await app.run(`(() => { const r = ${NAME}.getBoundingClientRect(); const x = r.left + 20, y = r.top + r.height / 2; return { x, y, seen: ${NAME}.contains(document.elementFromPoint(x, y)) }; })()`);
+      assert.ok(at.seen, "the member's name can be pressed");
+      if (finger) {
+        await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+        await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+    },
+  };
+  const red = [];
+  try {
+    for (const frame of ["desktop", "iPad"]) {
+      for (const [way, opened] of Object.entries(ways)) {
+        const what = `${frame}, ${way}`;
+        const finger = frame !== "desktop";
+        await frameAs(frame, "skills");
+        await open("general", "General");
+        await scrollBy();
+        assert.ok((await pressAsIs(LICENSES, finger, what)) > 200, `${what}: General was far down`);
+        await opened(finger);
+        await app.until(`location.hash === '#/settings' && document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General'`, 10_000);
+        for (const ms of [300, 1_300]) {
+          await wait(ms);
+          const top = await app.run(TOP);
+          if (top !== 0) red.push(`${what}: General is at ${top}, ${ms}ms on`);
+        }
+        // A step back to that same address is a step back up: where it was left, on the row that led on.
+        await scrollBy();
+        const was = await pressAsIs(LICENSES, finger, what);
+        assert.ok(was > 200, `${what}: Settings was far down`);
+        await goBack("General");
+        assert.equal(await app.run(`location.hash`), "#/settings", what);
+        await stands(LICENSES, was, `${what}: Back`);
+      }
+    }
+    assert.deepEqual(red, [], "General opens at its top");
+  } finally {
+    await frameAs("desktop");
+  }
+});
+
+test("a row pressed before Settings was left is not gone back to once Settings is opened again", opts, async () => {
+  try {
+    for (const frame of ["desktop", "iPad", "phone"]) {
+      await frameAs(frame, "skills");
+      await open("general", "General");
+      await scrollBy();
+      const was = await pressAsIs(LICENSES, frame !== "desktop", frame);
+      await goBack("General");
+      await stands(LICENSES, was, `${frame}: while Settings is up, Back is on the row`);
+      await app.run(`(location.hash = '#/files', true)`);
+      await app.until(`!document.querySelector('.us-page')`, 10_000);
+      await wait(500);
+      // Another page inside General by its address, never by a row of General's; then General.
+      await open("general/snooze", "Snooze intervals");
+      await open("general", "General");
+      await wait(1_300);
+      assert.deepEqual(await app.run(`[${TOP}, document.activeElement === ${LICENSES}]`), [0, false], `${frame}: General is at its top, the row pressed before without the keyboard`);
+    }
+  } finally {
+    await frameAs("desktop");
+  }
+});
+
 test("a page being put back where it was left gives way to the wheel, and to a row the search brings into view", opts, async () => {
   const last = `${PROJECTS}.at(-1)`;
   await open("notifications", "Notifications");
@@ -601,7 +671,7 @@ test("a page being put back where it was left gives way to the wheel, and to a r
   await wait(1_500);
   const at = await app.run(TOP);
   assert.ok(at > 0 && at < was - 150, `the wheel's scroll stands: ${at}, left at ${was}`);
-  // Picked from a page inside General, a setting of General's is a step back up to it.
+  // Picked from a page inside General, a setting of General's opens General afresh (never a step back up to it), on its row.
   await open("general", "General");
   await scrollBy();
   const far = await pressAsIs(LICENSES, false, "General");
@@ -609,8 +679,37 @@ test("a page being put back where it was left gives way to the wheel, and to a r
   await key("Enter");
   await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General'`, 10_000);
   await wait(1_500);
-  const zone = await app.run(`(() => { const r = ${rowOf("Time zone")}.getBoundingClientRect(); return { top: ${TOP}, seen: r.top >= 0 && r.bottom <= innerHeight }; })()`);
+  const zoneNow = () => app.run(`(() => { const r = ${rowOf("Time zone")}.getBoundingClientRect(); return { top: ${TOP}, seen: r.top >= 0 && r.bottom <= innerHeight }; })()`);
+  const zone = await zoneNow();
   assert.ok(zone.seen && zone.top < far, `Time zone is in view: ${J(zone)}, General was left at ${far}`);
+  // Gone back up to and still held there, its foot still growing (a frame at a time, as rows come in), a find pressed with
+  // no hand heard, as a screen reader presses: a click alone. The hold lets go of it, or would put General back over it.
+  await open("skills", "Skills");
+  await open("general", "General");
+  await scrollBy();
+  const held = await pressAsIs(LICENSES, false, "General again");
+  await search("time zone");
+  const FIND = `[...document.querySelectorAll('.us-side .us-find button')].find((b) => b.textContent.includes('Time zone'))`;
+  await app.until(`!!${FIND}`, 10_000);
+  await app.run(`(history.back(), true)`);
+  await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General' && ${TOP} === ${held}`, 10_000);
+  const pressed = await app.run(`(() => {
+    const pane = document.querySelector('.us-main'), foot = pane.appendChild(document.createElement('div')), end = performance.now() + 1500;
+    let h = 0;
+    const grow = () => { foot.style.height = ++h + 'px'; if (performance.now() < end) requestAnimationFrame(grow); else foot.remove(); };
+    grow();
+    const holding = pane.style.getPropertyValue('overflow-anchor') === 'none';
+    ${FIND}.click();
+    return holding;
+  })()`);
+  assert.equal(pressed, true, "General was still held as the find was pressed");
+  // While it would still be held, and after.
+  for (const ms of [400, 1_600]) {
+    await wait(ms);
+    const at = await zoneNow();
+    assert.ok(at.seen && at.top < held, `Time zone is in view: ${J(at)}, General was left at ${held}`);
+  }
+  await search("");
 });
 
 test("S6 and S7: Sidebar is one section of switches that say what is shown; a short choice is all on its row, one press each", opts, async () => {
