@@ -94,14 +94,15 @@ pub const FEW_FILES_READERS: usize = 2;
 /// index (`board::board_read_threads_is_fast`; one filtered or without
 /// notices stays shared), a wiki page read by its slug (`wiki::read_page`:
 /// the page or its version by index, its caller by key, a missing page's
-/// folder by its slugs' index range; a group's conversation, whose people
-/// are resolved from every contact, is read on the shared readers
-/// instead), a recovery's
-/// claims (`resume_fenced`), and a batch of work taken on alone with its
-/// duplicates' walls (`runner::lifecycle`, the leader's narrow view) and
-/// the threads stale or duplicate work matched, read again by key
-/// (`Runner::read_targets`), a deliverable note's or pin's look-ups by
-/// key before its first revision (`deliverables::{deliverable_seen_by,
+/// folder by its slugs' index range, each page there looked up by key to
+/// count them, so that grows with the folder; a group's conversation,
+/// whose people are resolved from every contact, is read on the shared
+/// readers instead), a recovery's claims (`resume_fenced`), and a batch
+/// of work taken on alone with its duplicates' walls (`runner::lifecycle`,
+/// the leader's narrow view) and the threads stale or duplicate work
+/// matched, read again by key (`Runner::read_targets`), a deliverable
+/// note's or pin's look-ups by key before its first
+/// revision (`deliverables::{deliverable_seen_by,
 /// initial_revisions_wanted}`, and the head a first revision's commit
 /// lands on, `deliverables::head_of`), and whether a thread only reads
 /// (`deliverables::thread_only_reads`, by key): asked once for a note's
@@ -1407,6 +1408,40 @@ impl Record {
             has_queued_watchers: Arc::default(),
             threads: Arc::default(),
         }
+    }
+
+    /// Every shared reader held by a long read, and as many reads again
+    /// waiting behind them: let go by storing `false`. For tests.
+    #[cfg(test)]
+    pub(crate) async fn hold_every_shared_reader(&self) -> (Arc<AtomicBool>, Vec<tokio::task::JoinHandle<Result<(), RecordError>>>) {
+        let held = Arc::new(AtomicBool::new(true));
+        let inside = Arc::new(AtomicUsize::new(0));
+        let long: Vec<_> = (0..self.readers() * 2)
+            .map(|_| {
+                let (record, held, inside) = (self.clone(), held.clone(), inside.clone());
+                tokio::spawn(async move {
+                    record
+                        .read(move |_| {
+                            inside.fetch_add(1, Ordering::SeqCst);
+                            while held.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Ok(())
+                        })
+                        .await
+                })
+            })
+            .collect();
+        let until = Instant::now() + Duration::from_secs(5);
+        // Both: the last of the reads may still be on their way into the
+        // queue once every reader is held.
+        while (inside.load(Ordering::SeqCst) != self.readers() || self.read_queue_depth() < self.readers()) && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (inside, waiting, readers) = (inside.load(Ordering::SeqCst), self.read_queue_depth(), self.readers());
+        assert_eq!(inside, readers, "every shared reader held: {inside} of {readers}, {waiting} waiting");
+        assert!(waiting >= readers, "and as many waiting behind them: {waiting} waiting, {readers} readers");
+        (held, long)
     }
 
     /// How many handles hold this record open now: with none its threads and

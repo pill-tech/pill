@@ -922,9 +922,13 @@ fn missing_hint(conn: &Connection, of: &WikiOf, slug: &str) -> R<String> {
 /// reach it. The list stops at its limit; the count looks up every page
 /// of the folder, so it grows with the folder. Should `slow_fast_read`
 /// lines name `wiki.read`, an index on `(wiki, archived, gone, slug)`
-/// would cover both. `?1` the wiki's key; the folder never its own page, as a
-/// slug range from `?2` (`folder/`) up to, not including, `?3` (`folder0`,
-/// `0` the byte after `/`), so `folder-x` and `folder0/x` are left out as
+/// would cover both, but not by being added alone: `INDEXED BY` pins the
+/// slug index here, so the pin moves to the new one too, for a project's
+/// wiki (`r_wiki_page_slug`) and a contact's (`r_wiki_page_contact_slug`),
+/// and with it the plan `a_missing_wiki_pages_hint_is_read_through_the_slug_index`
+/// expects. `?1` the wiki's key; the folder never its own page, as a slug
+/// range from `?2` (`folder/`) up to, not including, `?3` (`folder0`, `0`
+/// the byte after `/`), so `folder-x` and `folder0/x` are left out as
 /// [`wiki_under`] leaves them.
 fn missing_hint_sql(of: &WikiOf) -> (String, String) {
     let index = match of {

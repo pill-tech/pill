@@ -1158,41 +1158,6 @@ mod tests {
         assert_eq!(got, said);
     }
 
-    /// Every shared reader of `record` held by a long read, and as many
-    /// reads again waiting behind them: let go by storing `false`.
-    async fn hold_every_shared_reader(record: &Record) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, Vec<tokio::task::JoinHandle<Result<(), crate::record::RecordError>>>) {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
-        let held = Arc::new(AtomicBool::new(true));
-        let inside = Arc::new(AtomicUsize::new(0));
-        let long: Vec<_> = (0..record.readers() * 2)
-            .map(|_| {
-                let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while held.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(5);
-        // Both: the last of the reads may still be on their way into the
-        // queue once every reader is held.
-        while (inside.load(Ordering::SeqCst) < record.readers() || record.read_queue_depth() < record.readers()) && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
-        assert!(record.read_queue_depth() >= record.readers(), "and more waiting behind them");
-        (held, long)
-    }
-
     /// #52771: with every shared reader held by a long read and more
     /// waiting behind them, `wiki.read` is answered at once, on the short
     /// readers, for the member and a project's thread alike: a page, an
@@ -1214,7 +1179,7 @@ mod tests {
         };
         let agent = Actor::Thread { thread };
 
-        let (held, long) = hold_every_shared_reader(&record).await;
+        let (held, long) = record.hold_every_shared_reader().await;
 
         for who in [&me, &agent] {
             let named = |slug: &str| if matches!(who, Actor::Thread { .. }) { json!({ "slug": slug }) } else { json!({ "project": project, "slug": slug }) };
@@ -1395,7 +1360,7 @@ mod tests {
 
         // On the shared readers: it waits while they are held, as Rory's
         // own conversation does not, and is answered once they are free.
-        let (held, long) = hold_every_shared_reader(&record).await;
+        let (held, long) = record.hold_every_shared_reader().await;
         let own = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &in_rorys, "wiki.read", json!({ "contact": rory, "slug": "notes" }), now)).await.expect("a person's conversation is answered at once").unwrap();
         assert_eq!(own["page"]["body"], json!("Rory likes jazz."), "{own}");
         let waiting = tokio::spawn({

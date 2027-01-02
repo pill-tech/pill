@@ -19486,7 +19486,7 @@ pub(crate) mod tests {
         assert_eq!(error, None, "{content}");
 
         // Every shared reader held, and as many reads again waiting in line.
-        let (held, long) = hold_every_shared_reader(&hub.record).await;
+        let (held, long) = hub.record.hold_every_shared_reader().await;
 
         let (content, error) = tokio::time::timeout(FAST_ANSWER, hub.tools.run_for_socket(&thread, true, "board.read", page(), "c1".into()))
             .await
@@ -19599,41 +19599,6 @@ pub(crate) mod tests {
         (hub, dir, thread, roots)
     }
 
-    /// Every shared reader of `record` held by a long read, and as many
-    /// reads again waiting behind them: let go by storing `false`.
-    async fn hold_every_shared_reader(record: &crate::record::Record) -> (Arc<std::sync::atomic::AtomicBool>, Vec<tokio::task::JoinHandle<Result<(), crate::record::RecordError>>>) {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
-        let held = Arc::new(AtomicBool::new(true));
-        let inside = Arc::new(AtomicUsize::new(0));
-        let long: Vec<_> = (0..record.readers() * 2)
-            .map(|_| {
-                let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while held.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(5);
-        // Both: the last of the reads may still be on their way into the
-        // queue once every reader is held.
-        while (inside.load(Ordering::SeqCst) != record.readers() || record.read_queue_depth() < record.readers()) && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let (inside, waiting, readers) = (inside.load(Ordering::SeqCst), record.read_queue_depth(), record.readers());
-        assert_eq!(inside, readers, "every shared reader held: {inside} of {readers}, {waiting} waiting");
-        assert!(waiting >= readers, "and as many waiting behind them: {waiting} waiting, {readers} readers");
-        (held, long)
-    }
-
     /// How long a call on the short readers may take while every shared
     /// reader is held. The readers are let go only once it has answered, so
     /// one that waits on them never does, however long this is: it only
@@ -19697,8 +19662,8 @@ pub(crate) mod tests {
     /// read and more waiting behind them, a thread's `tool_find`, its
     /// `wiki_read` of a page (and of a missing one, with its folder's
     /// hint) and its `board_read` of a batch of threads, sent at once, are
-    /// all answered, on the short readers alone; its
-    /// `wiki_index` still waits its turn on the shared ones.
+    /// all answered, on the short readers alone; its `wiki_index` still
+    /// waits its turn on the shared ones.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tool_find_wiki_read_and_a_threads_batch_are_answered_while_every_shared_reader_is_held() {
         use std::sync::atomic::Ordering;
@@ -19713,7 +19678,7 @@ pub(crate) mod tests {
         let (page, error) = tools.run_for_socket(&thread, true, "wiki.read", json!({ "slug": "ops/guide" }), "w0".into()).await;
         assert_eq!(error, None, "{page}");
 
-        let (held, long) = hold_every_shared_reader(&hub.record).await;
+        let (held, long) = hub.record.hold_every_shared_reader().await;
         let burst = async {
             tokio::join!(
                 direct_call(tools, &thread, "f1", TOOL_FIND, json!({ "query": "wiki page" })),
@@ -19755,7 +19720,7 @@ pub(crate) mod tests {
         let (hub, dir, thread, _roots) = a_hub_with_a_wiki_and_a_board("admit").await;
         let tools = &hub.tools;
         tools.set_limits(ToolLimits { max_read_queue: 2, ..ToolLimits::default() });
-        let (held, long) = hold_every_shared_reader(&hub.record).await;
+        let (held, long) = hub.record.hold_every_shared_reader().await;
         assert!(hub.record.read_queue_depth() >= 3, "{}", hub.record.read_queue_depth());
         wait_fast_read_queue_drained(&hub.record).await;
 
@@ -20104,7 +20069,7 @@ pub(crate) mod tests {
     async fn sandbox_provider_named_waits_for_no_long_read() {
         let mut w = Named::new("provider-named-fast").await;
         let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
-        let (held, long) = hold_every_shared_reader(&w.hub.record).await;
+        let (held, long) = w.hub.record.hold_every_shared_reader().await;
         let named = tokio::time::timeout(FAST_ANSWER, w.named(&w.open, "job_start", json!("boat"))).await;
         held.store(false, std::sync::atomic::Ordering::SeqCst);
         for read in long {
@@ -20170,7 +20135,8 @@ pub(crate) mod tests {
     /// for a project's Hive, a thread that only reads, a Hive Review of the
     /// wiki and a thread the record does not have, nothing is listed that it
     /// may not call, and one that only reads is kept from the same tools in
-    /// both.
+    /// both, as is one the record does not have from the skills the hub
+    /// keeps ([`SKILLS_TOOLS`]).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_threads_list_is_held_as_its_calls_are() {
         use pill_proto::{Command, Envelope, Output, Thread};
@@ -20218,12 +20184,19 @@ pub(crate) mod tests {
             }
             callable_by.push((facts, listed, callable));
         }
-        let [(work, _, may), (reads, reader_listed, reader_may), (wiki, ..), (none, ..)] = &callable_by[..] else { panic!("four threads") };
+        let [(work, _, may), (reads, reader_listed, reader_may), (wiki, ..), (none, none_listed, none_may)] = &callable_by[..] else { panic!("four threads") };
         assert!(!work.held.reads_only && may.iter().any(|name| held_from_reader(name)), "the premise: the Hive is held none of it back");
         assert!(reads.held.reads_only && reads.held.kept_from_skills);
         assert!(!reader_listed.iter().chain(reader_may).any(|name| held_from_reader(name)), "{reader_may:?}");
         assert!(wiki.held.flags.wiki_review);
         assert_eq!(none.held, HeldFacts::unread(ThreadFlags::default()), "one the record does not have: the narrowest");
+        // A thread of work, which its caller alone would offer them.
+        assert_eq!(none.caller, AssistantCaller::Work);
+        let by_caller: Vec<String> = tools.held_to_caller(&none.caller, none.held.flags, none.held.actions).into_iter().map(|tool| tool.name).collect();
+        for name in SKILLS_TOOLS {
+            assert!(by_caller.iter().any(|tool| tool == name), "the premise: {name} is offered to a thread of work");
+            assert!(!none_listed.iter().chain(none_may).any(|tool| tool == name), "{name} is kept from a thread the record does not have");
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
