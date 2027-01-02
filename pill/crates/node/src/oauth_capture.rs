@@ -753,7 +753,7 @@ fn reply(status: u16, kind: &str, body: &str) -> String {
         _ => "Bad Request",
     };
     format!(
-        "HTTP/1.1 {status} {reason}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\ncontent-security-policy: {}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\ncontent-security-policy: {}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\npermissions-policy: camera=(), geolocation=(), microphone=()\r\nconnection: close\r\n\r\n{body}",
         body.len(),
         csp()
     )
@@ -847,7 +847,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()))
         };
         let policy = format!("content-security-policy: default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", hash("script"), hash("style"));
-        for header in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", "connection: close", &format!("content-length: {}", body.len()), &policy] {
+        for header in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", "permissions-policy: camera=(), geolocation=(), microphone=()", "connection: close", &format!("content-length: {}", body.len()), &policy] {
             assert!(head.lines().any(|line| line == header), "{header}: {head}");
         }
         assert!(body.contains(&format!("<title>{title}</title>")), "{body}");
@@ -861,6 +861,7 @@ mod tests {
     /// `answer` is `status` in plain words, with none of `sent` said back.
     fn plain(answer: &str, status: &str, sent: &[&str]) {
         assert!(answer.starts_with(&format!("HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\n")), "{answer}");
+        assert!(answer.contains("\r\npermissions-policy: camera=(), geolocation=(), microphone=()\r\n"), "{answer}");
         for never in sent {
             assert!(!answer.contains(never), "{never}: {answer}");
         }
