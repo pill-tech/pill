@@ -301,7 +301,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub acts on it by itself: only where it is said does it ask its
     // machines for the folders besides a harness's own
     // (`wire::LookAround::more_sessions`).
-    hidden("onboarding_memory_import", "Past sessions imported to Memory from the setup guide, those in a harness's other folders and other apps' too"),
+    redpill("onboarding_memory_import", "Past sessions imported to Memory from the setup guide, those in a harness's other folders and other apps' too"),
     // Whole, but with no e-signature integration to connect: DocuSign's was
     // taken out. Read through `deliverables.signature_status`
     // ([`crate::reads::SIGNATURE_STATUS_READ`]).
@@ -669,6 +669,21 @@ mod tests {
         assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-sandbox_screens")));
         for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some(id)), "{public}");
+        }
+    }
+
+    /// Past sessions offered in the setup guide, until that has been lived with
+    /// on Redpill: a public build neither offers them nor has its machines look
+    /// in the folders besides a harness's own.
+    #[test]
+    fn onboarding_memory_import_is_offered_on_redpill_and_not_stable() {
+        let id = "onboarding_memory_import";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("1.0.4-redpill.1", None) && !offers("1.0.4-redpill.1", Some("-onboarding_memory_import")));
+        for public in ["1.0.4", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && !offers(public, Some("onboarding_flow")) && offers(public, Some(id)), "{public}");
         }
     }
 

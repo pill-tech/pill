@@ -1081,15 +1081,15 @@ while that machine's **remote commands** are on.
 ## Looking for past sessions
 
 To offer your past sessions to Memory, a machine's node counts the files in each harness's own folder
-of sessions, by name, size and time. Where a hub offers `onboarding_memory_import` (off by default),
-it also looks for sessions kept elsewhere: Codex's archive, Antigravity's second folder, other homes
-beside a harness's own (`~/.claude-work`), those `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
-`PI_CODING_AGENT_DIR` name, and those Orca keeps or T3 Code's settings name. For that it reads the
-names of session files in those folders, whether the folders of T3 Code, Orca, Paradev and Conductor
-are there, and T3 Code's `settings.json`. That file can hold keys: only the homes it names for
-Codex and Claude Code are taken from it (`homePath`, and `CODEX_HOME` or `CLAUDE_CONFIG_DIR` where not
-marked sensitive), and nothing in it is logged. The hub is sent each folder's path, how many sessions
-it holds, their size and the newest's time, and the apps' names.
+of sessions, by name, size and time. Where a hub offers `onboarding_memory_import` (on in Redpill
+builds, off in public ones), it also looks for sessions kept elsewhere: Codex's archive, Antigravity's
+second folder, other homes beside a harness's own (`~/.claude-work`), those `CLAUDE_CONFIG_DIR`,
+`CODEX_HOME` and `PI_CODING_AGENT_DIR` name, and those Orca keeps or T3 Code's settings name. For that
+it reads the names of session files in those folders, whether the folders of T3 Code, Orca, Paradev and
+Conductor are there, and T3 Code's `settings.json`. That file can hold keys: only the homes it names
+for Codex and Claude Code are taken from it (`homePath`, and `CODEX_HOME` or `CLAUDE_CONFIG_DIR` where
+not marked sensitive), and nothing in it is logged. The hub is sent each folder's path, how many
+sessions it holds, their size and the newest's time, and the apps' names.
 
 A look opens no session and no other app's database, writes nothing outside Pill's own folder, and
 passes over anything in your Documents, Desktop, Downloads and Library (but those apps' folders), and on
